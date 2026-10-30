@@ -79,8 +79,8 @@ pub(crate) fn forget_endpoint(local: EndpointId) {
     with_table(|table| table.remove(&local));
 }
 
-/// Whether `local` must not send through `relay`: a monitor found it dead, or privacy mode
-/// does not trust it (`super::trusted`).
+/// Whether `local` must not send through `relay`: a monitor found it dead, or its relay
+/// policy does not trust it (`super::trusted`), in privacy mode or without a running bind.
 #[must_use]
 pub(crate) fn is_unreachable(local: EndpointId, relay: &RelayUrl) -> bool {
     with_table(|table| {
@@ -90,8 +90,9 @@ pub(crate) fn is_unreachable(local: EndpointId, relay: &RelayUrl) -> bool {
     }) || !super::trusted::is_trusted(local, relay)
 }
 
-/// `addr` without the relays `local` must not send through: the dead ones, and in privacy
-/// mode every relay it does not trust (`super::trusted`); unchanged while there are none.
+/// `addr` without the relays `local` must not send through: the dead ones, and those its
+/// relay policy does not trust (`super::trusted`), every relay without a running bind;
+/// unchanged while there are none.
 #[must_use]
 pub(crate) fn reachable_addr(local: EndpointId, mut addr: EndpointAddr) -> EndpointAddr {
     with_table(|table| {
@@ -128,9 +129,15 @@ mod tests {
     use iroh::SecretKey;
 
     use super::*;
+    use crate::relays::{RelayChoice, trusted};
 
     fn url(text: &str) -> RelayUrl {
         text.parse().unwrap()
+    }
+
+    /// A running bind of `local` outside privacy mode, which trusts every relay.
+    fn public_bind(local: EndpointId) -> trusted::BindPolicy {
+        trusted::install(local, None, &RelayChoice::Default)
     }
 
     #[test]
@@ -138,6 +145,7 @@ mod tests {
         let local = SecretKey::from_bytes(&[0x61; 32]).public();
         let other = SecretKey::from_bytes(&[0x62; 32]).public();
         let peer = SecretKey::from_bytes(&[0x63; 32]).public();
+        let _binds = (public_bind(local), public_bind(other));
         let (dead, alive) = (
             url("https://dead.example.org"),
             url("https://alive.example.org"),
@@ -166,6 +174,7 @@ mod tests {
     #[test]
     fn the_fallback_and_the_last_resort_keep_their_own_dead_relays() {
         let local = SecretKey::from_bytes(&[0x66; 32]).public();
+        let _bind = public_bind(local);
         let (custom, ours) = (
             url("https://custom.example.org"),
             url("https://ours.example.org"),

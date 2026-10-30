@@ -171,6 +171,8 @@ async fn space_recovery_does_not_release_dead_custom_routes_or_block_healthy_sta
         .bind()
         .await
         .unwrap();
+    // Bound outside `EndpointConfig`, so its relay policy is set here: every relay.
+    let _bind = crate::relays::trusted::install(endpoint.id(), None, &choice);
     avoid_dead_custom_relays(endpoint.id(), custom.urls(), &RelayMap::empty());
     let mut driver = Driver::new(
         endpoint.clone(),
@@ -758,6 +760,8 @@ async fn the_monitor_falls_back_when_the_custom_relay_goes_down() {
         .bind()
         .await
         .expect("bind the monitored endpoint");
+    // Bound outside `EndpointConfig`, so its relay policy is set here: every relay.
+    let _bind = crate::relays::trusted::install(endpoint.id(), None, &RelayChoice::Default);
     // The monitor starts once the custom relay is connected, so its first
     // status is `Custom` and the grace never races the first connection.
     tokio::time::timeout(Duration::from_secs(20), endpoint.online())

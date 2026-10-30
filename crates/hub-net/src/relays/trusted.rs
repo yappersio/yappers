@@ -30,13 +30,16 @@
 //! outside the set. A privacy-mode endpoint has no IP transport, so no direct path
 //! either.
 //!
-//! The policy is set when a relay-only endpoint binds (`crate::EndpointConfig::bind`) and
-//! follows the relay choice and the own devices' relays the app hands
-//! [`trust_relay_choice`] and [`trust_own_device_relays`] afterwards; a bind starts
-//! afresh. An endpoint of another mode has none, and every relay passes. At most one
-//! entry per bound relay-only endpoint id: the endpoint's shared relay map, the chosen
-//! relays and the own devices' relays, a few dozen at most. The entry goes once the
-//! endpoint closes, unless a newer bind of the same id replaced it meanwhile.
+//! Every bind of an endpoint sets a policy for its endpoint id (`crate::EndpointConfig::bind`)
+//! from before the endpoint runs until it closes ([`BindPolicy`]): every relay in another
+//! mode, the trusted ones in privacy mode, which then follow the relay choice and the own
+//! devices' relays the app hands [`trust_relay_choice`] and [`trust_own_device_relays`]; a
+//! bind starts afresh. The table fails closed: an id without a running bind trusts no
+//! relay, and while several binds of one id run, a relay must pass each of their policies,
+//! so a bind of the same id in another mode never opens a privacy endpoint's relays, and no
+//! bind's close removes another's policy. One entry per running bind: a privacy one holds
+//! the endpoint's shared relay map, the chosen relays and the own devices' relays, a few
+//! dozen at most.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -46,16 +49,31 @@ use std::{
     },
 };
 
-use iroh::{EndpointAddr, EndpointId, RelayMap, RelayUrl, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMap, RelayUrl, TransportAddr};
 
 use super::RelayChoice;
 
-/// What one privacy-mode endpoint trusts.
+/// What one bind of an endpoint may send through.
+#[derive(Debug)]
+enum Policy {
+    /// Every relay: a bind outside privacy mode.
+    Any,
+    /// Privacy mode: the relays its user chose alone.
+    Trusted(Trusted),
+}
+
+impl Policy {
+    fn allows(&self, relay: &RelayUrl, remote: Option<EndpointId>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Trusted(trusted) => trusted.allows(relay, remote),
+        }
+    }
+}
+
+/// What one privacy-mode bind trusts.
 #[derive(Debug)]
 struct Trusted {
-    /// Which bind of the endpoint id installed this, so the close of an older bind never
-    /// removes a newer one's policy.
-    generation: u64,
     /// The endpoint's own relay map, shared with it, so its changes count at once.
     own: RelayMap,
     /// The defaults and every relay of the user's choice, in the map or not.
@@ -82,7 +100,17 @@ impl Trusted {
     }
 }
 
-type Table = HashMap<EndpointId, Trusted>;
+/// The running binds of each endpoint id, by the generation [`install`] gave each. An id's
+/// map is never empty: the close of its last bind removes the id.
+type Table = HashMap<EndpointId, BTreeMap<u64, Policy>>;
+
+/// Whether every running bind of `local` lets `relay` carry traffic toward `remote`: never
+/// without one.
+fn allows(table: &Table, local: EndpointId, relay: &RelayUrl, remote: Option<EndpointId>) -> bool {
+    table
+        .get(&local)
+        .is_some_and(|binds| binds.values().all(|policy| policy.allows(relay, remote)))
+}
 
 /// The relays `choice` trusts: the build's defaults and each relay of the choice.
 fn chosen(choice: &RelayChoice) -> BTreeSet<RelayUrl> {
@@ -91,69 +119,92 @@ fn chosen(choice: &RelayChoice) -> BTreeSet<RelayUrl> {
     relays
 }
 
-/// `local`, bound in privacy mode on `own` with `choice`, sends only through trusted
-/// relays from now on. Answers the bind's generation, for [`forget_bind`].
-pub(crate) fn install(local: EndpointId, own: RelayMap, choice: &RelayChoice) -> u64 {
+/// A bind of `local` sets its policy while the returned guard lives: in privacy mode, on its
+/// relay map `own` with `choice`, the trusted relays alone; in another mode (no `own`),
+/// every relay.
+pub(crate) fn install(
+    local: EndpointId,
+    own: Option<RelayMap>,
+    choice: &RelayChoice,
+) -> BindPolicy {
     static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-    let chosen = chosen(choice);
-    with_table(|table| {
-        table.insert(
-            local,
-            Trusted {
-                generation,
-                own,
-                chosen,
-                own_devices: BTreeSet::new(),
-                attempts: BTreeMap::new(),
-            },
-        );
+    let policy = own.map_or(Policy::Any, |own| {
+        Policy::Trusted(Trusted {
+            own,
+            chosen: chosen(choice),
+            own_devices: BTreeSet::new(),
+            attempts: BTreeMap::new(),
+        })
     });
-    generation
-}
-
-/// `local` was bound again: it keeps no policy until its bind sets one.
-pub(crate) fn forget_endpoint(local: EndpointId) {
-    with_table(|table| table.remove(&local));
-}
-
-/// The bind of `local` that installed `generation` closed: its policy goes, unless a newer
-/// bind of `local` installed its own meanwhile.
-pub(crate) fn forget_bind(local: EndpointId, generation: u64) {
     with_table(|table| {
-        if table
-            .get(&local)
-            .is_some_and(|trusted| trusted.generation == generation)
-        {
-            table.remove(&local);
+        table.entry(local).or_default().insert(generation, policy);
+    });
+    BindPolicy { local, generation }
+}
+
+/// One bind's policy ([`install`]): it goes when this drops, and no other bind's with it.
+#[derive(Debug)]
+#[must_use = "the policy holds only while the guard lives"]
+pub(crate) struct BindPolicy {
+    local: EndpointId,
+    generation: u64,
+}
+
+impl BindPolicy {
+    /// Keeps the policy until `endpoint` starts closing (an account switch, a network stop)
+    /// or the runtime it runs on stops; the task holds no clone of the endpoint.
+    pub(crate) fn hold_until_closed(self, endpoint: &Endpoint) {
+        let closed = endpoint.closed();
+        tokio::spawn(async move {
+            closed.await;
+            drop(self);
+        });
+    }
+}
+
+impl Drop for BindPolicy {
+    fn drop(&mut self) {
+        with_table(|table| {
+            if let Some(binds) = table.get_mut(&self.local) {
+                binds.remove(&self.generation);
+                if binds.is_empty() {
+                    table.remove(&self.local);
+                }
+            }
+        });
+    }
+}
+
+/// Applies `change` to each running privacy-mode bind of `local`.
+fn for_each_trusted(local: EndpointId, mut change: impl FnMut(&mut Trusted)) {
+    with_table(|table| {
+        let Some(binds) = table.get_mut(&local) else {
+            return;
+        };
+        for policy in binds.values_mut() {
+            if let Policy::Trusted(trusted) = policy {
+                change(trusted);
+            }
         }
     });
 }
 
 /// The privacy-mode endpoint `local` now runs on `choice`, as the app's relay plan
 /// changed it (a Space trusted or no longer, its pins changed): it trusts that
-/// choice's relays in place of the last. Nothing changes for an endpoint without a
-/// policy, one of another mode.
+/// choice's relays in place of the last. Nothing changes for a bind of another mode.
 pub fn trust_relay_choice(local: EndpointId, choice: &RelayChoice) {
     let next = chosen(choice);
-    with_table(|table| {
-        if let Some(trusted) = table.get_mut(&local) {
-            trusted.chosen = next;
-        }
-    });
+    for_each_trusted(local, |trusted| trusted.chosen.clone_from(&next));
 }
 
 /// The privacy-mode endpoint `local` belongs to an account whose other devices name
 /// `relays` in their own signed routes, as the app read them from the account's signed
 /// manifest and device route records, never from a peer: it trusts those in place of the
-/// last ones. Nothing changes for an endpoint without a policy.
+/// last ones. Nothing changes for a bind of another mode.
 pub fn trust_own_device_relays(local: EndpointId, relays: impl IntoIterator<Item = RelayUrl>) {
     let next: BTreeSet<RelayUrl> = relays.into_iter().collect();
-    with_table(|table| {
-        if let Some(trusted) = table.get_mut(&local) {
-            trusted.own_devices = next;
-        }
-    });
+    for_each_trusted(local, |trusted| trusted.own_devices.clone_from(&next));
 }
 
 /// Relays trusted for one attempt the user started; they stop being trusted when this
@@ -167,10 +218,8 @@ pub struct AttemptRelayTrust {
 
 impl Drop for AttemptRelayTrust {
     fn drop(&mut self) {
-        with_table(|table| {
-            if let Some(trusted) = table.get_mut(&self.local) {
-                trusted.attempts.remove(&self.token);
-            }
+        for_each_trusted(self.local, |trusted| {
+            trusted.attempts.remove(&self.token);
         });
     }
 }
@@ -179,8 +228,8 @@ impl Drop for AttemptRelayTrust {
 /// returned guard lives: for one attempt the user started with that peer, such as the
 /// relay a pairing code names that the user entered or scanned from another device of
 /// theirs, toward the joiner the code names. Another peer naming the same relay is not
-/// dialed over it. Nothing is trusted for an endpoint without a policy, nor after a new
-/// bind of `local`.
+/// dialed over it. Nothing is trusted for a bind of another mode, nor for a bind of
+/// `local` that starts later.
 pub fn trust_relays_for_attempt(
     local: EndpointId,
     remote: EndpointId,
@@ -189,22 +238,16 @@ pub fn trust_relays_for_attempt(
     static NEXT_TOKEN: AtomicU64 = AtomicU64::new(1);
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let relays: BTreeSet<RelayUrl> = relays.into_iter().collect();
-    with_table(|table| {
-        if let Some(trusted) = table.get_mut(&local) {
-            trusted.attempts.insert(token, (remote, relays));
-        }
+    for_each_trusted(local, |trusted| {
+        trusted.attempts.insert(token, (remote, relays.clone()));
     });
     AttemptRelayTrust { local, token }
 }
 
-/// Whether `local` may send through `relay` toward any peer: always without a policy.
+/// Whether `local` may send through `relay` toward any peer: never without a running bind.
 #[must_use]
 pub(crate) fn is_trusted(local: EndpointId, relay: &RelayUrl) -> bool {
-    with_table(|table| {
-        table
-            .get(&local)
-            .is_none_or(|trusted| trusted.allows(relay, None))
-    })
+    with_table(|table| allows(table, local, relay, None))
 }
 
 /// Whether `addr` names relays and `local` trusts none of them toward its peer: the
@@ -213,27 +256,21 @@ pub(crate) fn is_trusted(local: EndpointId, relay: &RelayUrl) -> bool {
 pub fn names_only_untrusted_relays(local: EndpointId, addr: &EndpointAddr) -> bool {
     let mut relays = addr.relay_urls().peekable();
     relays.peek().is_some()
-        && with_table(|table| {
-            table
-                .get(&local)
-                .is_some_and(|trusted| relays.all(|relay| !trusted.allows(relay, Some(addr.id))))
-        })
+        && with_table(|table| relays.all(|relay| !allows(table, local, relay, Some(addr.id))))
 }
 
-/// `addrs`, toward the peer `remote`, without the relays `local` does not trust toward it;
-/// unchanged without a policy.
+/// `addrs`, toward the peer `remote`, without the relays `local` does not trust toward it:
+/// every relay without a running bind of `local`.
 pub(super) fn retain_trusted(
     local: EndpointId,
     remote: EndpointId,
     addrs: &mut BTreeSet<TransportAddr>,
 ) {
     with_table(|table| {
-        if let Some(trusted) = table.get(&local) {
-            addrs.retain(|address| {
-                !matches!(address, TransportAddr::Relay(url)
-                    if !trusted.allows(url, Some(remote)))
-            });
-        }
+        addrs.retain(|address| {
+            !matches!(address, TransportAddr::Relay(url)
+                if !allows(table, local, url, Some(remote)))
+        });
     });
 }
 
@@ -275,9 +312,9 @@ mod tests {
         );
         let default = super::super::default_relay_map().urls::<Vec<_>>()[0].clone();
         let map = RelayMap::from_iter([own.clone()]);
-        install(
+        let _policy = install(
             local,
-            map.clone(),
+            Some(map.clone()),
             &custom(&[own.as_str()]).with_space_relays([pinned.clone()]),
         );
         let direct: SocketAddr = "192.0.2.1:4433".parse().unwrap();
@@ -303,12 +340,113 @@ mod tests {
             std::sync::Arc::new(iroh::RelayConfig::from(standing_in.clone())),
         );
         assert!(is_trusted(local, &standing_in));
+    }
 
-        // Another endpoint of the process has no policy: every relay passes.
-        let other = SecretKey::from_bytes(&[0x73; 32]).public();
-        assert!(is_trusted(other, &theirs));
-        forget_endpoint(local);
+    /// An endpoint id without a running bind trusts no relay, not even the defaults or one
+    /// the app trusts for it meanwhile: a dial of it keeps a peer's direct address alone.
+    /// Once a bind of it closed, it is so again.
+    #[test]
+    fn an_endpoint_without_a_running_bind_trusts_no_relay() {
+        let local = SecretKey::from_bytes(&[0x73; 32]).public();
+        let peer = SecretKey::from_bytes(&[0x7e; 32]).public();
+        let (own, theirs) = (
+            url("https://own.example.org"),
+            url("https://theirs.example.org"),
+        );
+        let default = super::super::default_relay_map().urls::<Vec<_>>()[0].clone();
+        let direct: SocketAddr = "192.0.2.1:4433".parse().unwrap();
+        let addr = [&own, &default, &theirs].into_iter().fold(
+            EndpointAddr::new(peer).with_ip_addr(direct),
+            |addr, relay| addr.with_relay_url(relay.clone()),
+        );
+        let trusts_none = || {
+            let mut addrs = addr.addrs.clone();
+            retain_trusted(local, peer, &mut addrs);
+            assert_eq!(addrs, BTreeSet::from([TransportAddr::Ip(direct)]));
+            assert!(names_only_untrusted_relays(local, &addr));
+            assert!(!is_trusted(local, &own) && !is_trusted(local, &default));
+        };
+        trusts_none();
+        trust_relay_choice(local, &custom(&[theirs.as_str()]));
+        trust_own_device_relays(local, [theirs.clone()]);
+        let _attempt = trust_relays_for_attempt(local, peer, [theirs.clone()]);
+        trusts_none();
+
+        let policy = install(
+            local,
+            Some(RelayMap::from_iter([own.clone()])),
+            &custom(&[own.as_str()]),
+        );
+        assert!(is_trusted(local, &own));
+        drop(policy);
+        trusts_none();
+    }
+
+    /// A bind outside privacy mode trusts every relay, whatever the app hands the
+    /// privacy-mode trust of its id.
+    #[test]
+    fn a_bind_of_another_mode_trusts_every_relay() {
+        let local = SecretKey::from_bytes(&[0x6c; 32]).public();
+        let peer = SecretKey::from_bytes(&[0x6d; 32]).public();
+        let theirs = url("https://theirs.example.org");
+        let stored = custom(&["https://own.example.org"]);
+        let _policy = install(local, None, &stored);
+        trust_relay_choice(local, &stored);
+        trust_own_device_relays(local, []);
+        let route = EndpointAddr::new(peer).with_relay_url(theirs.clone());
         assert!(is_trusted(local, &theirs));
+        assert!(!names_only_untrusted_relays(local, &route));
+        let mut addrs = route.addrs.clone();
+        retain_trusted(local, peer, &mut addrs);
+        assert_eq!(addrs, route.addrs);
+    }
+
+    /// While binds of one id run in privacy mode and in another, bound and closed in either
+    /// order, the id sends through the privacy bind's trusted relays alone: a relay only a
+    /// peer names stays out until the privacy bind itself closes, and the other bind's close
+    /// leaves its policy in place.
+    #[test]
+    fn a_bind_of_another_mode_never_opens_a_privacy_binds_relays() {
+        let local = SecretKey::from_bytes(&[0x6e; 32]).public();
+        let peer = SecretKey::from_bytes(&[0x6d; 32]).public();
+        let (own, theirs) = (
+            url("https://own.example.org"),
+            url("https://peer-chosen.example.org"),
+        );
+        let stored = custom(&[own.as_str()]);
+        let private = || install(local, Some(RelayMap::from_iter([own.clone()])), &stored);
+        let route = EndpointAddr::new(peer).with_relay_url(theirs.clone());
+        for (privacy_first, privacy_closes_first) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let (privacy, other) = if privacy_first {
+                let privacy = private();
+                (privacy, install(local, None, &stored))
+            } else {
+                let other = install(local, None, &stored);
+                (private(), other)
+            };
+            assert!(is_trusted(local, &own));
+            assert!(!is_trusted(local, &theirs));
+            assert!(names_only_untrusted_relays(local, &route));
+            if privacy_closes_first {
+                drop(privacy);
+                assert!(
+                    is_trusted(local, &theirs),
+                    "the other bind trusts every relay"
+                );
+                drop(other);
+            } else {
+                drop(other);
+                assert!(
+                    !is_trusted(local, &theirs),
+                    "the privacy bind keeps its policy"
+                );
+                assert!(is_trusted(local, &own));
+                drop(privacy);
+            }
+            assert!(!is_trusted(local, &own), "no policy once both binds closed");
+        }
     }
 
     /// A Space's pin is trusted only while the choice carries it: once the app drops an
@@ -321,7 +459,7 @@ mod tests {
             url("https://pin.example.org"),
         );
         let stored = custom(&[own.as_str()]);
-        install(local, RelayMap::from_iter([own.clone()]), &stored);
+        let _policy = install(local, Some(RelayMap::from_iter([own.clone()])), &stored);
         assert!(!is_trusted(local, &pinned));
 
         trust_relay_choice(local, &stored.with_space_relays([pinned.clone()]));
@@ -330,11 +468,10 @@ mod tests {
 
         trust_relay_choice(local, &stored);
         assert!(!is_trusted(local, &pinned));
-        forget_endpoint(local);
     }
 
     /// A relay the account's own other device names is trusted, until the app hands a
-    /// set without it; a new bind starts with none.
+    /// set without it; a new bind starts with none, and keeps none once the older closed.
     #[test]
     fn the_own_devices_relays_are_trusted_as_the_app_names_them() {
         let local = SecretKey::from_bytes(&[0x77; 32]).public();
@@ -343,7 +480,8 @@ mod tests {
             url("https://laptop-relay.example.org"),
         );
         let stored = custom(&[own.as_str()]);
-        install(local, RelayMap::from_iter([own.clone()]), &stored);
+        let bind = || install(local, Some(RelayMap::from_iter([own.clone()])), &stored);
+        let older = bind();
         assert!(!is_trusted(local, &sibling));
         trust_own_device_relays(local, [sibling.clone()]);
         assert!(is_trusted(local, &sibling));
@@ -353,9 +491,10 @@ mod tests {
         trust_own_device_relays(local, []);
         assert!(!is_trusted(local, &sibling));
         trust_own_device_relays(local, [sibling.clone()]);
-        install(local, RelayMap::from_iter([own.clone()]), &stored);
+        let _newer = bind();
         assert!(!is_trusted(local, &sibling));
-        forget_endpoint(local);
+        drop(older);
+        assert!(!is_trusted(local, &sibling));
     }
 
     /// A relay trusted for an attempt carries traffic toward that attempt's peer alone, while
@@ -372,9 +511,9 @@ mod tests {
             url("https://joiner-relay.example.org"),
             url("https://second-joiner.example.org"),
         );
-        install(
+        let _policy = install(
             local,
-            RelayMap::from_iter([own.clone()]),
+            Some(RelayMap::from_iter([own.clone()])),
             &custom(&[own.as_str()]),
         );
         let to = |peer: EndpointId, relay: &RelayUrl| {
@@ -409,10 +548,10 @@ mod tests {
             local,
             &to(second_joiner, &other)
         ));
-        forget_endpoint(local);
     }
 
-    /// The close of a bind removes its policy, but never a newer bind's of the same id.
+    /// The close of a bind removes its policy alone: never a newer bind's of the same id,
+    /// nor an older one's.
     #[test]
     fn a_closed_bind_forgets_only_its_own_policy() {
         let local = SecretKey::from_bytes(&[0x7c; 32]).public();
@@ -421,15 +560,20 @@ mod tests {
             url("https://theirs.example.org"),
         );
         let stored = custom(&[own.as_str()]);
-        let old = install(local, RelayMap::from_iter([own.clone()]), &stored);
-        let new = install(local, RelayMap::from_iter([own.clone()]), &stored);
-        forget_bind(local, old);
-        assert!(
-            !is_trusted(local, &theirs),
-            "the newer bind keeps its policy"
-        );
-        forget_bind(local, new);
-        assert!(is_trusted(local, &theirs), "no policy once the bind closed");
+        let bind = || install(local, Some(RelayMap::from_iter([own.clone()])), &stored);
+        for older_closes_first in [true, false] {
+            let (older, newer) = (bind(), bind());
+            let (first, second) = if older_closes_first {
+                (older, newer)
+            } else {
+                (newer, older)
+            };
+            drop(first);
+            assert!(is_trusted(local, &own), "the other bind keeps its policy");
+            assert!(!is_trusted(local, &theirs));
+            drop(second);
+            assert!(!is_trusted(local, &own), "no policy once both binds closed");
+        }
     }
 
     #[test]
@@ -441,17 +585,16 @@ mod tests {
         let bare = EndpointAddr::new(peer);
         let foreign = EndpointAddr::new(peer).with_relay_url(theirs.clone());
         let mixed = foreign.clone().with_relay_url(own.clone());
-        // Without a policy nothing is untrusted.
-        assert!(!names_only_untrusted_relays(local, &foreign));
+        // Without a running bind every relay is untrusted.
+        assert!(names_only_untrusted_relays(local, &mixed));
 
-        install(
+        let _policy = install(
             local,
-            RelayMap::from_iter([own.clone()]),
+            Some(RelayMap::from_iter([own.clone()])),
             &custom(&[own.as_str()]),
         );
         assert!(names_only_untrusted_relays(local, &foreign));
         assert!(!names_only_untrusted_relays(local, &mixed));
         assert!(!names_only_untrusted_relays(local, &bare));
-        forget_endpoint(local);
     }
 }

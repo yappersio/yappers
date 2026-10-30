@@ -232,8 +232,9 @@ impl EndpointConfig {
             .flatten();
         #[cfg(any(test, feature = "test-support"))]
         let dht = if local_network.is_some() { None } else { dht };
+        let local = self.secret_key.public();
         let lookup = AddressLookupConfig {
-            local: self.secret_key.public(),
+            local,
             pkarr_relays,
             // The map the endpoint binds on itself: its clones share one map,
             // so the hint follows a fallback's changes to it.
@@ -277,8 +278,14 @@ impl EndpointConfig {
         } else {
             builder
         };
-        // R7-4: privacy mode trusts its own map, shared with the endpoint as above.
-        let trusted = trusted_relay_map(self.mode, &relay_mode);
+        // R7-4: this bind's own relay policy, beside any other bind's of the same id, from
+        // before the endpoint runs until it closes; a failed bind drops it. Privacy mode
+        // trusts its own map, shared with the endpoint as above.
+        let policy = crate::relays::trusted::install(
+            local,
+            trusted_relay_map(self.mode, &relay_mode),
+            &self.relays,
+        );
         let builder = with_relay_mode(self.tls.apply(builder), relay_mode).hooks(observer.clone());
         // Test-only: the bot swarm's partition (`swarm_hooks`), refusing nobody
         // until the swarm names peers.
@@ -289,18 +296,7 @@ impl EndpointConfig {
         // A fresh bind is a restart of this endpoint: it keeps no refusals (D7).
         crate::peer_protocol::forget_local_endpoint(endpoint.id());
         crate::relays::unreachable::forget_endpoint(endpoint.id());
-        crate::relays::trusted::forget_endpoint(endpoint.id());
-        if let Some(own) = trusted {
-            let local = endpoint.id();
-            let generation = crate::relays::trusted::install(local, own, &self.relays);
-            // The policy goes with the endpoint (an account switch, a network stop); the
-            // future holds no clone of the endpoint.
-            let closed = endpoint.closed();
-            tokio::spawn(async move {
-                closed.await;
-                crate::relays::trusted::forget_bind(local, generation);
-            });
-        }
+        policy.hold_until_closed(&endpoint);
         Ok(endpoint)
     }
 }
@@ -811,6 +807,60 @@ mod tests {
         );
         endpoint.close().await;
         server.shutdown().await.expect("stop the test relay");
+    }
+
+    /// Waits until `condition` holds: a closed endpoint's relay policy goes on a task.
+    async fn until(condition: impl Fn() -> bool) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !condition() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the closed bind's relay policy goes in time");
+    }
+
+    /// R7-4: while binds of one endpoint id run in privacy mode and in another, bound in
+    /// either order, a relay only a peer names leaves every dial of the id. Each bind's
+    /// policy goes with its own close: the other mode's then trusts every relay again, the
+    /// privacy one keeps its own, and with both closed the id trusts no relay.
+    #[tokio::test]
+    async fn a_same_id_bind_in_another_mode_never_opens_a_privacy_endpoints_relays() {
+        use crate::relays::{trusted::is_trusted, unreachable::reachable_addr};
+        let secret = SecretKey::from_bytes(&[0x4f; 32]);
+        let local = secret.public();
+        let choice = unserved_relay();
+        let own = choice.preferred_urls()[0].clone();
+        let bind = |mode| {
+            EndpointConfig::new(secret.clone(), mode)
+                .relays(choice.clone())
+                .test_pkarr_relays(Vec::new())
+                .bind()
+        };
+        let route = iroh::EndpointAddr::new(SecretKey::from_bytes(&[0x8a; 32]).public())
+            .with_relay_url("https://peer-chosen.example.org".parse().unwrap());
+        let peer_relay_kept = || reachable_addr(local, route.clone()).relay_urls().count() == 1;
+        for privacy_first in [true, false] {
+            let (private, public) = if privacy_first {
+                let private = bind(EndpointMode::RelayOnly).await.unwrap();
+                (private, bind(EndpointMode::Public).await.unwrap())
+            } else {
+                let public = bind(EndpointMode::Public).await.unwrap();
+                (bind(EndpointMode::RelayOnly).await.unwrap(), public)
+            };
+            assert!(crate::relays::names_only_untrusted_relays(local, &route));
+            assert!(!peer_relay_kept());
+            if privacy_first {
+                private.close().await;
+                until(peer_relay_kept).await;
+                public.close().await;
+            } else {
+                public.close().await;
+                assert!(!peer_relay_kept() && is_trusted(local, &own));
+                private.close().await;
+            }
+            until(|| !is_trusted(local, &own)).await;
+        }
     }
 
     #[tokio::test]
