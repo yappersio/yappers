@@ -714,11 +714,12 @@ async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
                 Ok(ViewerEvent::Ended(WatchEnd::Unavailable))
             ));
         } else {
-            for action in [ChildAction::ADD, ChildAction::REMOVE] {
+            // The REMOVE names another generation, so the answer shows which one was answered.
+            for (generation, action) in [(7, ChildAction::ADD), (9, ChildAction::REMOVE)] {
                 hub.handle_control(
                     2,
                     StreamControl::Child(StreamChild {
-                        generation: 7,
+                        generation,
                         child: relay.peer.peer,
                         action,
                     }),
@@ -737,6 +738,7 @@ async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
             assert_eq!(children.len(), 1);
             assert_eq!(children[0].child, relay.peer.peer);
             assert_eq!(children[0].action, ChildAction::REMOVE);
+            assert_eq!(children[0].generation, 7);
             drop(received);
             assert!(!hub.viewer_link_wants().contains(&relay.peer.peer));
         }

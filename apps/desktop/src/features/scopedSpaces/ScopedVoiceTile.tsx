@@ -1,5 +1,6 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { AudioLines, HeadphoneOff, Laptop, MicOff, TriangleAlert, Video } from "lucide-react";
+import { AudioLines, HeadphoneOff, Laptop, MicOff, Smartphone, TriangleAlert,
+  Video } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -8,6 +9,7 @@ import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
 
 import { ScopedVoiceBlockedTag } from "./ScopedBlockedNotice";
@@ -101,20 +103,23 @@ function pathShort(tile: VoiceTileModel, text: VoiceText): string | null {
 }
 
 /**
- * The path as one inline mark beside the name, so it never adds a line: this device's laptop, or
- * the link's dot. Its words (with the round trip) are its name and its tooltip.
+ * The path as one inline mark beside the name, so it never adds a line: this device (a laptop, a
+ * phone on phones), a relayed link's warning sign, or the link's dot. Its words (with the round
+ * trip) are its name and its tooltip, which a focus or a touch press opens too.
  */
 function VoicePathMark({ scope, path, label }: {
   scope: "voice-tile" | "voice-list-row"; path: VoiceTilePath; label: string;
 }) {
+  const Device = isMobileRuntime() ? Smartphone : Laptop;
   return (
-    <HubTooltip content={label}>
+    <HubTooltip content={label} revealOnPress>
       <span data-scope={scope} data-part="path-icon" data-path={path} role="img" aria-label={label}
-        className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-icon`}>
-        {path === "self" ? <Laptop size={14} aria-hidden="true" /> : (
-          <span data-scope={scope} data-part="path-dot" aria-hidden="true"
-            className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-dot`} />
-        )}
+        tabIndex={0} className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-icon`}>
+        {path === "self" ? <Device size={14} aria-hidden="true" />
+          : path === "relayed" ? <TriangleAlert size={12} aria-hidden="true" /> : (
+            <span data-scope={scope} data-part="path-dot" aria-hidden="true"
+              className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-dot`} />
+          )}
       </span>
     </HubTooltip>
   );

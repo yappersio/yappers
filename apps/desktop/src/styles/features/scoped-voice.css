@@ -616,7 +616,8 @@
 
 .hub-scope-voice-stage.hub-part-title:focus-visible {
   border-radius: var(--hub-radius-xs);
-  box-shadow: var(--hub-focus-ring);
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
 }
 
 .hub-scope-voice-stage.hub-part-meta {
@@ -1026,7 +1027,8 @@
 }
 
 /* The path is one mark in the name line, so no tile grows for it; its words are its tooltip.
-   Positioned, it stays above a look's frame decoration, so its tooltip opens on hover. */
+   Positioned, it stays above a look's frame decoration, so its tooltip opens on hover. Its
+   negative margins keep it to a 12 px line (Workspace cards), whatever its icon. */
 .hub-scope-voice-tile.hub-part-path-icon,
 .hub-scope-voice-list-row.hub-part-path-icon {
   position: relative;
@@ -1037,6 +1039,8 @@
   justify-content: center;
   inline-size: 14px;
   block-size: 14px;
+  margin-block: -1px;
+  border-radius: var(--hub-radius-xs);
   color: var(--hub-text-tertiary);
 }
 
@@ -1048,12 +1052,14 @@
   background: var(--hub-link-direct);
 }
 
-.hub-part-path-icon[data-path="relayed"] > .hub-part-path-dot {
-  background: var(--hub-link-relay);
+.hub-part-path-icon[data-path="relayed"] {
+  color: var(--hub-link-relay);
 }
 
+/* Not colour alone: a link still being reached is a ring, a relayed one a warning sign. */
 .hub-part-path-icon:is([data-path="connecting"], [data-path="reconnecting"]) > .hub-part-path-dot {
-  background: var(--hub-link-unknown);
+  border: 1.5px solid var(--hub-link-unknown);
+  background: transparent;
 }
 
 /* The relay sentence stays readable to assistive technology in every dialect; only some draw it. */
@@ -1351,6 +1357,17 @@
 
 /* Forced colours: state stays in words and system colours. */
 @media (forced-colors: active) {
+  .hub-part-path-icon > .hub-part-path-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .hub-part-path-icon:is([data-path="connecting"], [data-path="reconnecting"])
+    > .hub-part-path-dot {
+    border-color: CanvasText;
+    background: transparent;
+  }
+
   .hub-scope-voice-tile.hub-part-root,
   .hub-scope-voice-list-row.hub-part-root,
   .hub-scope-voice-panel.hub-part-root {

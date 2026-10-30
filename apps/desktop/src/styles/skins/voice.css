@@ -252,8 +252,14 @@
   color: var(--hub-text-secondary);
 }
 
+/* The first name shows; the full one stays the tile's name for assistive technology. */
 .hub-exp-sky .hub-scope-voice-tile.hub-part-name-full {
-  display: none;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .hub-exp-sky .hub-scope-voice-tile.hub-part-name-first {
@@ -1707,6 +1713,15 @@
   color: var(--hub-warning);
   font: 650 10.5px/1 var(--hub-font-ui);
   letter-spacing: 0.03em;
+}
+
+/* Horizon draws no link mark, so its relay chip carries the round trip: "Via relay · 80 ms". */
+.hub-exp-horizon .hub-scope-voice-tile.hub-part-relay-chip-rtt {
+  display: inline;
+}
+
+.hub-exp-horizon .hub-scope-voice-tile.hub-part-relay-chip-rtt::before {
+  content: "\00b7  " / "";
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-name {

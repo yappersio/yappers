@@ -1,6 +1,6 @@
 // Pure view model of the voice stage (design-system 10.3, plan 7.11): the
 // tiles of a voice channel's participants in join order, their state chip
-// and path line, how crowded the stage is, the counts, the voice session's
+// and path mark, how crowded the stage is, the counts, the voice session's
 // link map, the channel's "live since", the members presence says are online
 // but not in the call, and the per-member facts `scoped_space_presence`
 // answers. No React, store or bridge calls: plain functions over what the
@@ -34,7 +34,7 @@ export type VoiceTileBaseState = "deafened" | "muted" | "listening" | "present";
 export type VoiceTileState = VoiceTileBaseState | "speaking";
 
 /**
- * A tile's path line: `self` for this device, the link's standing for a
+ * A tile's path mark: `self` for this device, the link's standing for a
  * participant this device has media with, `none` where it has no link to
  * show (not joined, or a path the backend could not classify).
  */

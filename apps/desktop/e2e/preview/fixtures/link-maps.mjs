@@ -97,6 +97,8 @@ export function linkMapSpaces(scenario, base) {
     base.map((spec) => (spec.key === "tokyo" ? { ...spec, presence } : spec));
   switch (scenario) {
     case "link-map-mixed":
+    // The call's tiles read their round trips from the same presence.
+    case "voice-paths":
       return scripted(MIXED_PRESENCE);
     case "link-map-alone":
       return scripted(ALONE_PRESENCE);

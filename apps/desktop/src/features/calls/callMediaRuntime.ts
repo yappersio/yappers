@@ -184,7 +184,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
   function sync() {
     const mine = ++revision;
     const now = Date.now();
-    const back = screen === null && restart !== null && now <= restart.until ? restart : null;
+    // A new stream first seen late in the minute still gets its spread wait.
+    const back = screen === null && restart !== null &&
+      now <= Math.max(restart.until, restart.at ?? 0) ? restart : null;
     restart = back;
     if (back !== null && screenGenerations(back.peer).some(g => !back.old.includes(g))) {
       // The viewers that lost the stream together do not all ask its sharer at once.
@@ -248,7 +250,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
         prepared = await session.prepareReception(peers).then(() => true, () => false);
         if (prepared) preparedPage = key;
         // A page the hub refused shows its cameras as unavailable and is asked for again.
-        else retryPrepare ??= setTimeout(() => { retryPrepare = null; sync(); }, PREPARE_RETRY_MS);
+        else if (mine === revision) {
+          retryPrepare ??= setTimeout(() => { retryPrepare = null; sync(); }, PREPARE_RETRY_MS);
+        }
       }
     }
     if (mine !== revision || !visible || !shown || !session?.ready || !session.current()) return;
@@ -287,7 +291,9 @@ export function createCallMediaRuntime(deps: Dependencies = {
     if (visible && waiting && next.ready && next.requested && next.granted &&
       next.available !== null && (!next.available || !next.mayShare)) {
       void next.synchronizeCamera?.(false).catch(() => undefined);
-      deps.notify({ tone: "warning", title: deps.text().cameraFailed, key: "camera-start-failed" });
+      // No camera here, or no right to send one (as the native refusal says).
+      deps.notify({ tone: "warning", key: "camera-start-failed",
+        title: next.available ? deps.text().cameraNotAllowed : deps.text().cameraFailed });
     }
     if (!visible && newlyGranted) cancelCapture();
     if (decision.start && visible && next.current()) {

@@ -57,6 +57,7 @@ interface AnchorProps {
   onPointerEnter?(event: PointerEvent<HTMLElement>): void;
   onPointerMove?(event: PointerEvent<HTMLElement>): void;
   onPointerLeave?(event: PointerEvent<HTMLElement>): void;
+  onPointerDown?(event: PointerEvent<HTMLElement>): void;
   onFocus?(event: FocusEvent<HTMLElement>): void;
   onBlur?(event: FocusEvent<HTMLElement>): void;
 }
@@ -75,6 +76,8 @@ export interface HubTooltipProps {
   defaultOpen?: boolean;
   /** Never opens while set; an open tooltip closes. The anchor is rendered the same. */
   disabled?: boolean;
+  /** An anchor that is no control: a touch or pen press opens it too (it has no hover). */
+  revealOnPress?: boolean;
 }
 
 function isClipped(anchor: HTMLElement): boolean {
@@ -93,6 +96,7 @@ export function HubTooltip({
   portal = true,
   defaultOpen = false,
   disabled = false,
+  revealOnPress = false,
 }: HubTooltipProps) {
   const staticSpecimen = !portal;
   const [openState, setOpenState] = useState(staticSpecimen && defaultOpen);
@@ -173,9 +177,14 @@ export function HubTooltip({
     },
     onPointerLeave(event: PointerEvent<HTMLElement>) {
       props.onPointerLeave?.(event);
-      if (staticSpecimen) return;
+      // A finger leaves as it lifts: a pressed tooltip stays until the next press elsewhere.
+      if (staticSpecimen || (revealOnPress && event.pointerType !== "mouse")) return;
       if (open) closeLater();
       else clearTimer();
+    },
+    onPointerDown(event: PointerEvent<HTMLElement>) {
+      props.onPointerDown?.(event);
+      if (revealOnPress && event.pointerType !== "mouse" && !staticSpecimen) setOpen(true);
     },
     onFocus(event: FocusEvent<HTMLElement>) {
       props.onFocus?.(event);

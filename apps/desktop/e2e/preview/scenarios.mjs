@@ -56,7 +56,7 @@ export const PREVIEW_SCENARIOS = {
   "content-people": "Twenty people for Lens avatar scene variety",
   "content-landmarks": "Twenty Spaces for skyline art variety at desktop and phone sizes",
   "voice-reconnecting": "Like voice-connected, but Aiko's link is retrying",
-  "voice-paths": "Like voice-connected, with no link to Elif yet: a tile of every path",
+  "voice-paths": "Like voice-connected, with no link to Elif yet: self, direct, relayed and no-path tiles",
   "voice-ptt-transmitting": "Like voice-connected, with push-to-talk on and this device transmitting",
   "voice-storm": "Like voice-connected, with 24 other people in the Lounge for P3's and P5's storm checks",
   "space-update-required":

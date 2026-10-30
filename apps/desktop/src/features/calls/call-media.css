@@ -155,6 +155,15 @@
     max-block-size:min(38dvh,320px);
     border-block-end:1px solid var(--hub-line-default);
   }
+  /* A watched screen fills the visible stage; the people follow below it. */
+  .call-surface:has(> [data-scope="stream-frame"]) {
+    display:grid;
+    grid-template-rows:100% auto;
+    row-gap:var(--hub-space-2);
+  }
+  .call-surface[data-mobile]:has(> [data-scope="stream-frame"]) {
+    block-size:min(38dvh,320px);
+  }
   /* The stage's bottom edge: a full-width bar with a grip, never the native corner. */
   .call-stage-handle {
     position:relative;
@@ -177,9 +186,9 @@
   .call-stage-handle:is(:hover,:focus-visible,[data-dragging])::after {
     background:var(--hub-accent);
   }
+  /* The house ring, drawn inside the bar: the expansion clips anything outside it. */
   .call-stage-handle:focus-visible {
-    outline:none;
-    box-shadow:var(--hub-focus-ring);
+    outline-offset:calc(-1 * var(--hub-focus-width));
   }
   .call-surface[data-mobile]:has([data-call-camera-grid] > :nth-child(3)) {
     --call-picture-h:min(12dvh,100px);
@@ -267,6 +276,5 @@
     grid-template-columns:48px minmax(0,1fr) auto;
     min-inline-size:0;
   }
-  .call-surface[data-mobile] .hub-scope-voice-list-row.hub-part-path { grid-column:2/-1; }
   .call-surface[data-mobile] .hub-scope-voice-list-row.hub-part-name { min-inline-size:0; }
 }

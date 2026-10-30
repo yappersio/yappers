@@ -207,13 +207,14 @@
   .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { padding:0; }
   /* The rail runs through the middle of the smaller station. */
   .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-frame { inset-block-start:25px; }
-  /* The corner line, the path line and the relay sentence are the stage's room to spare; the card keeps
-     the avatar, the name, the state chip and the relay chip, which carry the same facts. */
+  /* The corner line and the relay sentence are the stage's room to spare; the card keeps the
+     avatar, the name with its path mark, the state chip and the relay chip: the same facts. */
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile:is(.hub-part-topline,.hub-part-relay-note,.hub-part-level,.hub-part-meter) { display:none; }
   /* Horizon's relay chip rides in the pod's top band. */
   .hub-exp-horizon .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { padding-block-start:26px; }
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-avatar { margin-block-end:8px; }
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root { inline-size:56px; block-size:56px; font-size:20px; }
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-name { font-size:12px; }
-  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-state { max-inline-size:100%; block-size:auto; min-block-size:18px; gap:4px; padding-block:2px; font-size:10px; line-height:1.2; text-align:center; white-space:normal; overflow-wrap:normal; word-break:keep-all; }
+  /* The relay chip stands in a relayed listener's state chip in some looks: the same size here. */
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile:is(.hub-part-state,.hub-part-relay-chip) { max-inline-size:100%; block-size:auto; min-block-size:18px; gap:4px; padding-block:2px; font-size:10px; line-height:1.2; text-align:center; white-space:normal; overflow-wrap:normal; word-break:keep-all; }
 }
