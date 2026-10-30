@@ -13,9 +13,12 @@
 //! naming the same relay is not dialed over it. The relays in the endpoint's own relay
 //! map are trusted too, whatever put them there: its home relay is always one of them, and
 //! the defaults while the custom relays' fallback stands in. n0's public relays never are,
-//! not even as the last resort (owner decision 2026-10-30, `super::last_resort_allowed`),
-//! whether the map, an own device's route or a pairing code names one, unless the user
-//! chose that relay.
+//! not even as the last resort (owner decision 2026-10-30), whether the map, an own
+//! device's route or a pairing code names one (`super::is_n0_relay`, told by host), unless
+//! the user chose that relay: one of their own, or a pin of a Space they trust. This only
+//! filters the addresses a dial names; the endpoint's own relay map, where iroh elects the
+//! home relay, never gains n0's relays because nothing adds them in privacy mode
+//! (`super::last_resort_allowed`).
 //!
 //! iroh 1.3 opens a relay connection for any relay URL a dial names toward a peer
 //! (`iroh::socket::transports::relay::actor`, `RelayActor::active_relay_handle_for_endpoint`)
@@ -88,8 +91,6 @@ struct Trusted {
     /// Each running attempt the user started, by its guard's token: its one peer and the
     /// relays trusted toward it.
     attempts: BTreeMap<u64, (EndpointId, BTreeSet<RelayUrl>)>,
-    /// n0's public relays ([`super::n0_relay_map`]), trusted only when the user chose one.
-    n0: BTreeSet<RelayUrl>,
 }
 
 impl Trusted {
@@ -97,7 +98,7 @@ impl Trusted {
     /// which an attempt's relay never does.
     fn allows(&self, relay: &RelayUrl, remote: Option<EndpointId>) -> bool {
         self.chosen.contains(relay)
-            || (!self.n0.contains(relay)
+            || (!super::is_n0_relay(relay)
                 && (self.own_devices.contains(relay)
                     || self.own.contains(relay)
                     || remote.is_some_and(|remote| {
@@ -144,7 +145,6 @@ pub(crate) fn install(
             chosen: chosen(choice),
             own_devices: BTreeSet::new(),
             attempts: BTreeMap::new(),
-            n0: super::n0_relay_map().urls(),
         })
     });
     let modes_meet = with_table(|table| {
@@ -412,28 +412,38 @@ mod tests {
     }
 
     /// R7-4 (owner decision 2026-10-30): a privacy bind never trusts n0's relays, whether
-    /// its own map, an own device's route or a pairing code names one; only one the user
-    /// chose is.
+    /// its own map, an own device's route or a pairing code names one, however the URL is
+    /// written (another iroh's form of the host, a path, a port, a staging host); only one
+    /// the user chose is.
     #[test]
     fn a_privacy_bind_never_trusts_n0s_relays_unless_the_user_chose_one() {
         let local = SecretKey::from_bytes(&[0x7d; 32]).public();
         let peer = SecretKey::from_bytes(&[0x7e; 32]).public();
         let n0: Vec<RelayUrl> = super::super::n0_relay_map().urls();
         let (named, chosen) = (n0[0].clone(), n0[1].clone());
+        let host = named
+            .host_str()
+            .unwrap()
+            .trim_end_matches('.')
+            .to_uppercase();
+        let variant = url(&format!("https://{host}:8443/relay"));
+        let staging: Vec<RelayUrl> = iroh::defaults::staging::default_relay_map().urls();
         let own = url("https://own.example.org");
         let _policy = install(
             local,
             Some(RelayMap::from_iter([own.clone(), named.clone()])),
             &custom(&[own.as_str()]),
         );
-        trust_own_device_relays(local, [named.clone()]);
-        let _attempt = trust_relays_for_attempt(local, peer, [named.clone()]);
+        trust_own_device_relays(local, [variant.clone(), staging[0].clone()]);
+        let _attempt = trust_relays_for_attempt(local, peer, [named.clone(), variant.clone()]);
         assert!(is_trusted(local, &own));
-        assert!(!is_trusted(local, &named));
-        assert!(names_only_untrusted_relays(
-            local,
-            &EndpointAddr::new(peer).with_relay_url(named.clone())
-        ));
+        for relay in [&named, &variant, &staging[0]] {
+            assert!(!is_trusted(local, relay), "{relay}");
+            assert!(names_only_untrusted_relays(
+                local,
+                &EndpointAddr::new(peer).with_relay_url(relay.clone())
+            ));
+        }
         // A Space the user trusts pins one.
         trust_relay_choice(
             local,

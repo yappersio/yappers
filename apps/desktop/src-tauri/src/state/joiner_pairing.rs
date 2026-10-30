@@ -443,7 +443,7 @@ impl DesktopState {
     /// Installs a `Starting(Fresh)` reservation under a short `operations`
     /// acquisition, performing every check `prepare_joiner_pairing` performed
     /// before starting the endpoint today (uninitialized account, no other
-    /// pairing in progress, no orphaned task, current endpoint mode).
+    /// pairing in progress, no orphaned task, the connection privacy mode).
     /// `operations` is released as soon as this returns.
     async fn reserve_fresh_pairing_start(
         &self,
@@ -451,8 +451,9 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingStart);
         }
-        // Read before `operations`, never waited on under it (code review P5 #3).
-        let mode = self.network.lock().await.endpoint_mode();
+        // The device's connection privacy choice, also while the network is unconfigured:
+        // a Private choice pairs relay-only (R7-4).
+        let mode = self.connection_privacy.mode();
         let _operation = self.operations.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingStart);
@@ -489,8 +490,9 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingRecovery);
         }
-        // Read before `operations`, never waited on under it (code review P5 #3).
-        let mode = self.network.lock().await.endpoint_mode();
+        // The device's connection privacy choice, also while the network is unconfigured:
+        // a Private choice pairs relay-only (R7-4).
+        let mode = self.connection_privacy.mode();
         let _operation = self.operations.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingRecovery);

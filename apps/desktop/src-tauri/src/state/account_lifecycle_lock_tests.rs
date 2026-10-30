@@ -101,8 +101,8 @@ async fn start_mailbox() -> (
 }
 
 /// A fresh, uninitialized, network-configured `DesktopState` (needed for
-/// `prepare_joiner_pairing`, which reads the endpoint mode from a configured
-/// network). The mailbox and its directory must outlive the state.
+/// `prepare_joiner_pairing`: the configured local network keeps its endpoint on
+/// loopback). The mailbox and its directory must outlive the state.
 async fn networked_fresh_state() -> (
     tempfile::TempDir,
     MailboxService,

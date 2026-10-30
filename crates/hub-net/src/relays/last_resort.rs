@@ -66,7 +66,8 @@ impl Default for LastResortTimings {
 /// doc), publishing whether they stand in to `status`. `engaged` starts with them in at
 /// once, as on an endpoint bound again because they came in ([`avoid_dead_relays`]); our
 /// relays are then probed after `probe_initial`. In a mode that takes no last resort
-/// ([`super::last_resort_allowed`], privacy mode) the task does nothing, `engaged` or not.
+/// ([`super::last_resort_allowed`], privacy mode) the task does nothing, `engaged` or not,
+/// beyond reporting that no last resort stands in, whatever an earlier runtime left.
 /// Must be called within a Tokio runtime; the returned task is aborted when dropped.
 pub fn spawn_last_resort(
     endpoint: Endpoint,
@@ -78,6 +79,7 @@ pub fn spawn_last_resort(
     engaged: bool,
 ) -> LastResortTask {
     if !super::last_resort_allowed(mode) {
+        status.set_last_resort(false);
         return LastResortTask {
             stop: None,
             task: None,
@@ -627,7 +629,9 @@ mod tests {
         assert!(public.remove_relay(&stand_in).await.is_some());
 
         // Over the same stretch the privacy endpoint's monitor did nothing, and one started
-        // on the last resort does nothing either.
+        // on the last resort does nothing either, but clear a flag an earlier runtime left.
+        assert!(!private_status.current().last_resort);
+        private_status.set_last_resort(true);
         let restarted = spawn_last_resort(
             private.clone(),
             crate::EndpointMode::RelayOnly,

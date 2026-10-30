@@ -31,7 +31,7 @@ mod last_resort;
 pub(crate) mod trusted;
 pub(crate) mod unreachable;
 
-use std::{net::IpAddr, time::Duration};
+use std::{collections::BTreeSet, net::IpAddr, sync::OnceLock, time::Duration};
 
 use hub_core::limits::RELAY_URL_BYTES;
 use iroh::{
@@ -398,6 +398,30 @@ pub fn last_resort_relay_map() -> RelayMap {
 /// n0's public relays, which iroh names: the last resort outside privacy mode.
 pub(crate) fn n0_relay_map() -> RelayMap {
     iroh::defaults::prod::default_relay_map()
+}
+
+/// Whether `relay` is one of n0's: its host is one that iroh's n0 relay maps name
+/// (production and staging), whatever its case, trailing dot, port or path. An IP literal
+/// never is: only DNS could tell which addresses are n0's.
+pub(crate) fn is_n0_relay(relay: &RelayUrl) -> bool {
+    static HOSTS: OnceLock<BTreeSet<String>> = OnceLock::new();
+    let hosts = HOSTS.get_or_init(|| {
+        n0_relay_map()
+            .urls::<Vec<RelayUrl>>()
+            .into_iter()
+            .chain(iroh::defaults::staging::default_relay_map().urls::<Vec<_>>())
+            .filter_map(|url| relay_domain(&url))
+            .collect()
+    });
+    relay_domain(relay).is_some_and(|domain| hosts.contains(&domain))
+}
+
+/// `relay`'s domain, lowercase and without a trailing dot; none for an IP literal.
+fn relay_domain(relay: &RelayUrl) -> Option<String> {
+    match relay.host()? {
+        url::Host::Domain(domain) => Some(domain.trim_end_matches('.').to_ascii_lowercase()),
+        url::Host::Ipv4(_) | url::Host::Ipv6(_) => None,
+    }
 }
 
 /// Whether an endpoint bound in `mode` may take the relays of last resort: the public mode
