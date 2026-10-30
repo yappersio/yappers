@@ -191,6 +191,16 @@ pub async fn stage_missing_peer_governance(
         events: RelationshipLaneEvents::new(vec![event.clone()]).unwrap(),
     });
     let sender_governance = sender.governance();
+    state
+        .app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(
+            identity.account_id(),
+            sender.account_id(),
+            &sender_governance,
+        )
+        .unwrap();
     let complete_governance =
         validate_complete_governance(sender.account_id(), &sender_governance).unwrap();
     let mut catalog = ManifestCatalog::new();
@@ -317,6 +327,12 @@ pub async fn stage_missing_peer_governance(
             .unwrap()
             .is_some()
     );
+    hub_store::mailbox::test_support::lose_peer_governance(
+        state.app.store(),
+        identity.account_id(),
+        sender.account_id(),
+    )
+    .unwrap();
     local_device.lock();
     MissingGovernanceCase {
         local_account: identity.account_id(),

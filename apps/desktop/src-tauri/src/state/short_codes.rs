@@ -540,9 +540,11 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("short-codes.v2");
         let old = b"unreadable existing short code book";
-        std::fs::write(&path, old).unwrap();
         let state = DesktopState::open(Some(directory.path())).unwrap();
         state.create_account().await.unwrap();
+        drop(state);
+        std::fs::write(&path, old).unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
         assert!(matches!(
             state.current_friend_short_code().await,
             Err(DesktopStateError::ShortCodeFailed)
