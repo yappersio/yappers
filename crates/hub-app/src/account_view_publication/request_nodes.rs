@@ -41,6 +41,8 @@ pub(super) fn reduce(
         peer: Vec::new(),
     };
     let unavailable_manifests = ManifestCatalog::new();
+    let mut local_catalog = None;
+    let mut peer_catalog = None;
     for request in requests {
         let local = request.sender == descriptor.owner_account;
         let (governance, manifests) = if local {
@@ -71,7 +73,12 @@ pub(super) fn reduce(
             })
             .transpose()?
             .unwrap_or_default();
-        let mut request_manifests = manifests.clone();
+        let request_manifests = if local {
+            &mut local_catalog
+        } else {
+            &mut peer_catalog
+        }
+        .get_or_insert_with(|| manifests.clone());
         let operations = if local {
             evidence.governance()
         } else {
@@ -89,7 +96,7 @@ pub(super) fn reduce(
                 &request,
                 operations,
                 governance,
-                &mut request_manifests,
+                request_manifests,
             )
         });
         let inert = match resolution {
@@ -118,7 +125,7 @@ pub(super) fn reduce(
                 peer: descriptor.peer_account,
                 request: &request,
                 governance,
-                manifests: &request_manifests,
+                manifests: request_manifests,
                 quarantine,
             })
         });
