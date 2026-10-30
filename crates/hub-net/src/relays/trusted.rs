@@ -33,13 +33,16 @@
 //! Every bind of an endpoint sets a policy for its endpoint id (`crate::EndpointConfig::bind`)
 //! from before the endpoint runs until it closes ([`BindPolicy`]): every relay in another
 //! mode, the trusted ones in privacy mode, which then follow the relay choice and the own
-//! devices' relays the app hands [`trust_relay_choice`] and [`trust_own_device_relays`]; a
+//! devices' relays the app hands [`trust_relay_choice`] and [`trust_own_device_relays`]
+//! (only a privacy runtime may: each call reaches every running privacy bind of the id); a
 //! bind starts afresh. The table fails closed: an id without a running bind trusts no
 //! relay, and while several binds of one id run, a relay must pass each of their policies,
 //! so a bind of the same id in another mode never opens a privacy endpoint's relays, and no
-//! bind's close removes another's policy. One entry per running bind: a privacy one holds
-//! the endpoint's shared relay map, the chosen relays and the own devices' relays, a few
-//! dozen at most.
+//! bind's close removes another's policy. The accepted cost: while a privacy bind of an id
+//! runs, a bind of that id in another mode is held to the privacy bind's relays too
+//! ([`install`] warns when such binds meet). One entry per running bind: a privacy one
+//! holds the endpoint's shared relay map, the chosen relays and the own devices' relays, a
+//! few dozen at most.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -129,6 +132,7 @@ pub(crate) fn install(
 ) -> BindPolicy {
     static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
+    let privacy = own.is_some();
     let policy = own.map_or(Policy::Any, |own| {
         Policy::Trusted(Trusted {
             own,
@@ -137,9 +141,22 @@ pub(crate) fn install(
             attempts: BTreeMap::new(),
         })
     });
-    with_table(|table| {
-        table.entry(local).or_default().insert(generation, policy);
+    let modes_meet = with_table(|table| {
+        let binds = table.entry(local).or_default();
+        let meet = binds
+            .values()
+            .any(|running| matches!(running, Policy::Trusted(_)) != privacy);
+        binds.insert(generation, policy);
+        meet
     });
+    if modes_meet {
+        tracing::warn!(
+            generation,
+            privacy,
+            "a bind starts while a bind of its endpoint id runs in another mode: both keep to \
+             the privacy bind's relays until it closes"
+        );
+    }
     BindPolicy { local, generation }
 }
 
@@ -191,8 +208,9 @@ fn for_each_trusted(local: EndpointId, mut change: impl FnMut(&mut Trusted)) {
 }
 
 /// The privacy-mode endpoint `local` now runs on `choice`, as the app's relay plan
-/// changed it (a Space trusted or no longer, its pins changed): it trusts that
-/// choice's relays in place of the last. Nothing changes for a bind of another mode.
+/// changed it (a Space trusted or no longer, its pins changed): every running privacy
+/// bind of `local` trusts that choice's relays in place of the last, so only a privacy
+/// runtime's choice may come here. Nothing changes for a bind of another mode.
 pub fn trust_relay_choice(local: EndpointId, choice: &RelayChoice) {
     let next = chosen(choice);
     for_each_trusted(local, |trusted| trusted.chosen.clone_from(&next));
@@ -200,8 +218,9 @@ pub fn trust_relay_choice(local: EndpointId, choice: &RelayChoice) {
 
 /// The privacy-mode endpoint `local` belongs to an account whose other devices name
 /// `relays` in their own signed routes, as the app read them from the account's signed
-/// manifest and device route records, never from a peer: it trusts those in place of the
-/// last ones. Nothing changes for a bind of another mode.
+/// manifest and device route records, never from a peer: every running privacy bind of
+/// `local` trusts those in place of the last ones, so only a privacy runtime may hand
+/// them. Nothing changes for a bind of another mode.
 pub fn trust_own_device_relays(local: EndpointId, relays: impl IntoIterator<Item = RelayUrl>) {
     let next: BTreeSet<RelayUrl> = relays.into_iter().collect();
     for_each_trusted(local, |trusted| trusted.own_devices.clone_from(&next));
@@ -378,6 +397,10 @@ mod tests {
             &custom(&[own.as_str()]),
         );
         assert!(is_trusted(local, &own));
+        assert!(
+            !is_trusted(local, &theirs),
+            "what the app trusted before the bind does not carry into it"
+        );
         drop(policy);
         trusts_none();
     }
