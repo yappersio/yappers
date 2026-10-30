@@ -105,7 +105,8 @@ function pathShort(tile: VoiceTileModel, text: VoiceText): string | null {
 /**
  * The path as one inline mark beside the name, so it never adds a line: this device (a laptop, a
  * phone on phones), a relayed link's warning sign, or the link's dot. Its words (with the round
- * trip) are its name and its tooltip, which a focus or a touch press opens too.
+ * trip) are its name and its tooltip, which a touch press opens too; the keyboard reaches them in
+ * the person's menu, so the mark is no tab stop of its own.
  */
 function VoicePathMark({ scope, path, label }: {
   scope: "voice-tile" | "voice-list-row"; path: VoiceTilePath; label: string;
@@ -114,7 +115,7 @@ function VoicePathMark({ scope, path, label }: {
   return (
     <HubTooltip content={label} revealOnPress>
       <span data-scope={scope} data-part="path-icon" data-path={path} role="img" aria-label={label}
-        tabIndex={0} className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-icon`}>
+        className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-icon`}>
         {path === "self" ? <Device size={14} aria-hidden="true" />
           : path === "relayed" ? <TriangleAlert size={12} aria-hidden="true" /> : (
             <span data-scope={scope} data-part="path-dot" aria-hidden="true"
@@ -182,6 +183,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
     isLocal: tile.isLocal,
     spaceId: spaceId ?? null,
     pressable,
+    detail: voicePathLabel(tile, text),
   });
   const state = voiceTileState(tile.baseState, speaking);
   const shownSpeaking = state === "speaking";
@@ -394,6 +396,7 @@ export const ScopedVoiceListRow = memo(function ScopedVoiceListRow({
     isLocal: tile.isLocal,
     spaceId: spaceId ?? null,
     pressable,
+    detail: voicePathLabel(tile, text),
   });
   const state = voiceTileState(tile.baseState, speaking);
   const label = stateLabel(state, text);

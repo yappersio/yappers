@@ -17,7 +17,7 @@ import { useLiveKeys } from "../screenShare/streamersStore";
 import { useAnnouncedStreams } from "../screenShare/screenShareStore";
 import { useShareState } from "../screenShare/useScreenShare";
 import { callPeople } from "./callPeopleModel";
-import { useVoicePresence, voiceLinkSignature } from "../scopedSpaces/ScopedVoiceStage";
+import { useHeldVoicePresence } from "../scopedSpaces/ScopedVoiceStage";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import { useCallExpanded, setCallExpanded } from "./callPresentation";
 
@@ -43,9 +43,8 @@ export function useCallStrip() {
     scopedVoiceParticipantsKey(channel?.spaceId ?? "", channel?.channelId ?? ""));
   const participants = entry?.kind === "voiceParticipants" ? entry.participants : NO_PARTICIPANTS;
   const naming = useScopedNaming(channel?.spaceId ?? null, participants);
-  // The round trips the call's path marks and relay chips show.
-  const presence = useVoicePresence(channel?.spaceId ?? "", channel !== undefined,
-    voiceLinkSignature(participants));
+  // The round trips the call's path marks and relay chips show, read from the voice panel's hold.
+  const presence = useHeldVoicePresence(channel?.spaceId ?? "");
   const liveScreens = useLiveKeys(channel?.spaceId ?? "", channel?.channelId ?? "");
   const streams = useAnnouncedStreams(), share = useShareState();
   const adapter = useMemo(() => callStripAdapter(owner, accountId, messages),
@@ -63,8 +62,8 @@ export function useCallStrip() {
     return dmCallPeople(owner.call, owner.state.state, accountId, selfName, peerName,
       share, streams);
   }, [participants, ready, naming, liveScreens, streams, presence.links, channel !== undefined,
-    call,
-    accountId, selfName, peerName, adapter?.muted, adapter?.deafened, share.surface, share.phase]);
+    call, accountId, selfName, peerName, adapter?.muted, adapter?.deafened, share.surface,
+    share.phase]);
   if (!session || !adapter) return null;
   const name = channel ? group?.name ?? (channels?.kind === "channels" ?
     channels.channels.find(c => c.channelId === channel.channelId)?.name : null)

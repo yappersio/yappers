@@ -184,9 +184,10 @@ export function createCallMediaRuntime(deps: Dependencies = {
   function sync() {
     const mine = ++revision;
     const now = Date.now();
-    // A new stream first seen late in the minute still gets its spread wait.
+    // A new stream first seen late in the minute still gets its spread wait: the restart lives
+    // while its own timer is pending, however late that timer runs.
     const back = screen === null && restart !== null &&
-      now <= Math.max(restart.until, restart.at ?? 0) ? restart : null;
+      (now <= restart.until || restartTimer !== null) ? restart : null;
     restart = back;
     if (back !== null && screenGenerations(back.peer).some(g => !back.old.includes(g))) {
       // The viewers that lost the stream together do not all ask its sharer at once.
@@ -195,7 +196,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
         screen = back.peer;
         restart = null;
       } else {
-        restartTimer ??= setTimeout(() => { restartTimer = null; sync(); }, back.at - now);
+        restartTimer ??= setTimeout(() => { sync(); restartTimer = null; }, back.at - now);
       }
     }
     const shown = [...stageHolds.values()].includes(session?.requestKey ?? "");

@@ -433,6 +433,29 @@ it.each([[30_000, 2], [61_000, 1]] as const)(
   },
 );
 
+it("re-watches a stream first seen at the end of the minute when its wait runs late", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0.99);
+  try {
+    const f = fixture(), peer = f.session.participants[0]!;
+    const screenOf = (generation: string) => ({ ...f.session, streams: f.session.streams.map(
+      (stream, i) => i === 0 ? { ...stream, info: { source: "screen" as const, generation } }
+        : stream) }) as CallMediaSession;
+    const lease = await enter(f, screenOf("1"));
+    expect(await f.runtime.watchScreen(peer)).toBe(true);
+    f.screen.emit({ phase: "idle", sharer: null,
+      ended: { reason: "stream_ended", sharer: peer, seq: 1 } });
+    await vi.advanceTimersByTimeAsync(59_500);
+    // Its wait (1485 ms) ends past the minute, and the timer runs 5 ms late.
+    lease.update(screenOf("2"));
+    vi.setSystemTime(Date.now() + 5);
+    await vi.advanceTimersByTimeAsync(1_485);
+    expect(f.screen.watch).toHaveBeenCalledTimes(2);
+    expect(f.runtime.getSnapshot().mode).toBe("screen");
+    lease.release(); await settle();
+  } finally { vi.useRealTimers(); vi.restoreAllMocks(); }
+});
+
 it("takes a new stream that was announced before the watched one ended", async () => {
   vi.useFakeTimers();
   try {

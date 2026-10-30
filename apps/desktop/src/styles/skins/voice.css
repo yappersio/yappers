@@ -3152,3 +3152,15 @@
 .hub-exp-pixel .hub-voice-meter .hub-scope-meter.hub-part-threshold {
   border-radius: 0;
 }
+
+/* Keyboard focus rings every look's tile, over the outlines the looks drop (a speaker's too). */
+.hub-scope-voice-tile.hub-part-root:is(.hub-exp-sky *, .hub-exp-night *, .hub-exp-lens *,
+  .hub-exp-horizon *, .hub-exp-pixel *, .hub-exp-relay *):focus-visible {
+  outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+  outline-offset: var(--hub-focus-offset);
+}
+
+/* Relay's cut card clips anything outside it: its ring is drawn inside the cut. */
+.hub-exp-relay .hub-scope-voice-tile.hub-part-root:focus-visible {
+  outline-offset: calc(-1 * var(--hub-focus-width));
+}

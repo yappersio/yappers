@@ -215,6 +215,8 @@
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-avatar { margin-block-end:8px; }
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-avatar > .hub-scope-avatar.hub-part-root { inline-size:56px; block-size:56px; font-size:20px; }
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-name { font-size:12px; }
-  /* The relay chip stands in a relayed listener's state chip in some looks: the same size here. */
-  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile:is(.hub-part-state,.hub-part-relay-chip) { max-inline-size:100%; block-size:auto; min-block-size:18px; gap:4px; padding-block:2px; font-size:10px; line-height:1.2; text-align:center; white-space:normal; overflow-wrap:normal; word-break:keep-all; }
+  .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-state { max-inline-size:100%; block-size:auto; min-block-size:18px; gap:4px; padding-block:2px; font-size:10px; line-height:1.2; text-align:center; white-space:normal; overflow-wrap:normal; word-break:keep-all; }
+  /* Night and Pixel City put the relay chip in a relayed listener's state slot: its size here. */
+  :is(.hub-exp-night,.hub-exp-pixel) .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-relay-chip {
+    block-size:auto; min-block-size:18px; padding-block:2px; font-size:10px; line-height:1.2; }
 }

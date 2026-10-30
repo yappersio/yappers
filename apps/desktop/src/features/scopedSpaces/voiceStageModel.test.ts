@@ -74,7 +74,7 @@ describe("tile state", () => {
 });
 
 describe("voiceTilePath", () => {
-  it("maps this device's link to each participant onto the path line", () => {
+  it("maps this device's link to each participant onto the path mark", () => {
     expect(voiceTilePath(participant(LOCAL, 1, { isLocal: true, link: null }))).toBe("self");
     expect(voiceTilePath(participant(MERT, 1, { link: null }))).toBe("none");
     expect(voiceTilePath(participant(MERT, 1, { link: { state: "dialing" } }))).toBe("connecting");

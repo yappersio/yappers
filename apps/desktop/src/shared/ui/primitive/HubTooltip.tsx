@@ -10,6 +10,8 @@ import { anatomyProps } from "../anatomy";
 // any press and an ancestor scroll close it. Portaled into the tooltip layer.
 // `disabled` keeps the anchor and the tree shape but never opens (a tooltip
 // that applies only in some states must not remount its anchor).
+// `revealOnPress` is for an anchor that is no control: a touch or pen press
+// opens it too, and it stays open as the finger lifts, until the next press.
 
 import { FloatingPortal, useMergeRefs } from "@floating-ui/react";
 import {

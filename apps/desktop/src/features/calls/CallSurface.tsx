@@ -70,6 +70,7 @@ function CallStage({ model }: { model: CallStripModel }) {
     </ul>
   </div>
   {!mobile && <CallStageHandle surface={surface} kind={model.scope.kind === "dm" ? "dm" : "space"}
+    screen={state.mode === "screen"}
     content={`${state.mode}:${list}:${[...pictures, ...roster].map(person => person.key)}`} />}
   </>;
 }

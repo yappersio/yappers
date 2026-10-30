@@ -174,6 +174,11 @@ export function voiceLinkSignature(participants: readonly ScopedVoiceParticipant
 }
 
 /** `spaceId`'s presence facts while `held` (this device is in its voice channel); nothing otherwise. */
+/** `spaceId`'s presence while another surface holds it (the voice panel does in every call). */
+export function useHeldVoicePresence(spaceId: string): VoicePresence {
+  return useStore(voicePresenceStore, (state) => state.bySpace[spaceId] ?? NO_VOICE_PRESENCE);
+}
+
 export function useVoicePresence(spaceId: string, held: boolean, signature: string): VoicePresence {
   useEffect(() => (held ? holdVoicePresence(spaceId) : undefined), [spaceId, held]);
   useEffect(() => {
