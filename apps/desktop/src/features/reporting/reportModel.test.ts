@@ -6,7 +6,9 @@ import {
   reportErrorMessage,
   canSubmit,
   pendingReportSteps,
+  reportModerators,
   selectEvidence,
+  shortNameList,
   validNote,
   type Evidence,
   type ReportDraft,
@@ -77,6 +79,12 @@ describe("report privacy and pure logic", () => {
       "7",
     ]);
     expect(selectEvidence(input, "other", "8")).toEqual([]);
+    const others = (count: number) => `${count} others`;
+    expect(shortNameList(["A", "B", "C"], others, "en")).toBe("A, B, and C");
+    expect(shortNameList(["A", "B", "C", "D", "E"], others, "en")).toBe("A, B, and 3 others");
+    const long = { ...evidence[0], text: "😀".repeat(4001) };
+    const selected = selectEvidence([long], "channel", "0")[0];
+    expect([...selected.text]).toHaveLength(4000);
   });
   it("has EN/TR key parity and uses Şikayet separately from notification copy", () => {
     expect(Object.keys(tr)).toEqual(Object.keys(en));
@@ -98,9 +106,31 @@ it("guards all Turkish copy against mojibake and replacement glyphs", () => {
   inspect(trCatalog);
 });
 
+it("names owners, admins and moderating role holders except the excluded", () => {
+  const member = (accountId: string, extra: object) =>
+    ({ accountId, isOwner: false, isAdmin: false, roleIds: [], ...extra }) as never;
+  const roles = [
+    { roleId: "mod", permissions: ["kick"] },
+    { roleId: "fan", permissions: ["send_messages"] },
+  ] as never;
+  const members = [
+    member("owner", { isOwner: true }),
+    member("admin", { isAdmin: true }),
+    member("mod", { roleIds: ["fan", "mod"] }),
+    member("fan", { roleIds: ["fan"] }),
+    member("target", { isAdmin: true }),
+  ];
+  expect(reportModerators(members, roles, ["target", null]).map((m) => m.accountId)).toEqual([
+    "owner",
+    "admin",
+    "mod",
+  ]);
+});
+
 it("gives a full report book its own short EN/TR copy", () => {
   for (const text of [en, tr]) {
     expect(reportErrorMessage({ code: "scoped_space_full" }, text)).toBe(text.spaceFull);
+    expect(reportErrorMessage({ code: "scoped_send_paced" }, text)).toBe(text.paced);
     expect(reportErrorMessage({ code: "scoped_rejected" }, text)).toBe(text.error);
     expect(text.spaceFull).not.toBe(text.error);
   }

@@ -1,10 +1,10 @@
-import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
 import { useNavigate } from "react-router";
 import { LayoutGrid } from "lucide-react";
 import { groupDataSnapshot } from "../groups/groupData";
 import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorkspaceSource";
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
-import { Copy, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { Copy, Flag, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
+import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
 import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 
@@ -335,20 +335,6 @@ export function ScopedMessageRow({
   }
 
   const menuItems: HubMenuEntry[] = [];
-  if (!own && live && pendingId === null && canReportSpace(spaceId)) {
-    menuItems.push({
-      id: "report",
-      label: messages.reporting.report,
-      tone: "danger",
-      onSelect: () => openReport(scopedMessageReport(
-        spaceId,
-        channelId,
-        message.createOperationId,
-        message.authorAccountId,
-        messages.reporting.unknownPerson,
-      )),
-    });
-  }
   if (reactable) {
     menuItems.push({
       id: "react",
@@ -400,8 +386,21 @@ export function ScopedMessageRow({
       onSelect: () => void setPinned(!message.pinned),
     });
   }
+  const reportable = !own && live && pendingId === null && canReportSpace(spaceId);
+  if ((deletable || reportable) && menuItems.length > 0) {
+    menuItems.push({ kind: "separator", id: "danger" });
+  }
+  if (reportable) {
+    menuItems.push({
+      id: "report",
+      label: messages.reporting.report,
+      tone: "danger",
+      icon: <Flag aria-hidden="true" />,
+      onSelect: () => openReport(scopedMessageReport(spaceId, channelId, message.createOperationId,
+        message.authorAccountId, messages.reporting.unknownPerson)),
+    });
+  }
   if (deletable) {
-    if (menuItems.length > 0) menuItems.push({ kind: "separator", id: "danger" });
     menuItems.push({
       id: "delete",
       label: text.deleteMessage,

@@ -16,7 +16,9 @@
 // scene renders inline through the slots' own fallbacks.
 
 import { canReportSpace, openReport } from "../reporting/reportStore";
-import { FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus } from "lucide-react";
+import {
+  Flag, FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus,
+} from "lucide-react";
 import {
   lazy,
   memo,
@@ -650,6 +652,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   if (space?.isMember && !space.archived && canReportSpace(spaceId)) {
     menuEntries.push({
       id: "report-space", label: messages.reporting.reportSpace, tone: "danger",
+      icon: <Flag aria-hidden="true" />,
       onSelect: () => openReport({
         kind: "space", name, spaceId, spaceName: name,
         accountId: null, channelId: null, messageId: null, evidence: [],

@@ -31,7 +31,6 @@ export function reportingHandlers(context) {
               authorId: author,
               createdAtMs: Date.now() - 150000,
               text: "You do not belong here. Leave this group.",
-
               check: "matches",
             },
           ],
@@ -63,8 +62,8 @@ export function reportingHandlers(context) {
       refuse("scoped_rejected");
   }
   return {
-    report_delivery_status() {
-      return { received: false, hasRecipients: true };
+    report_delivery_status(args) {
+      return { reportId: args.reportId, received: false, hasRecipients: true };
     },
     private_report_facts(args) {
       const space = context.memberSpace(args.spaceId);
@@ -86,7 +85,9 @@ export function reportingHandlers(context) {
       return {
         accountId: context.localAccountId(),
         spaceId: space.spaceId,
-        rows: args.cursor ? [] : book(space),
+        rows: args.cursor
+          ? []
+          : book(space).filter((r) => r.targetAccount !== context.localAccountId()),
         nextCursor: null,
       };
     },
@@ -97,7 +98,7 @@ export function reportingHandlers(context) {
         book(space).push({
           reportId,
           reporter: context.localAccountId(),
-          canOpenMessage: true,
+          canOpenMessage: input.targetKind === 1,
           createdAtMs: input.createdAtMs,
           targetAccount: input.targetAccount,
           channelId: input.channelId,
@@ -113,8 +114,9 @@ export function reportingHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       permitted(space);
       const row = book(space).find((r) => r.reportId === args.reportId);
-      if (!row) refuse("scoped_not_found");
-      row.state = Math.max(row.state, args.terminal);
+      if (!row) refuse("scoped_rejected");
+      // Resolved wins over dismissed, as signed decisions merge.
+      if (row.state !== "resolved") row.state = args.terminal;
     },
   };
 }

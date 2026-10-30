@@ -1,5 +1,8 @@
 /** Pure evidence selection, consent payload and local comparison. */
 import { commandErrorCode } from "../../bridge/commandErrors";
+import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
+import { mayReadReports } from "./reportPermissions";
 export const REASONS = [1, 2, 3, 4, 5, 6, 7] as const;
 export interface Evidence {
   channelId: string;
@@ -52,19 +55,45 @@ export function selectEvidence(
   const conversation = messages.filter((message) => message.channelId === channelId);
   const index = conversation.findIndex((message) => message.messageId === messageId);
   if (index < 0) return [];
-  return conversation.slice(Math.max(0, index - 5), index + 1);
+  // A received message is not held to the send cap; the report body is.
+  return conversation.slice(Math.max(0, index - 5), index + 1).map((message) => ({
+    ...message,
+    text: [...message.text].slice(0, 4000).join(""),
+  }));
 }
 export function canSubmit(draft: ReportDraft): boolean {
   return REASONS.includes(draft.reason as 1)
     && validNote(draft.note) && draft.target.spaceId !== null;
 }
 
+/** The members who will read a report: every moderator but `excluded`. */
+export function reportModerators(
+  members: readonly ScopedSpaceMember[],
+  roles: readonly ScopedRoleSummary[],
+  excluded: readonly (string | null)[],
+): ScopedSpaceMember[] {
+  const granting = new Set(roles.filter((r) => mayReadReports(r.permissions)).map((r) => r.roleId));
+  return members.filter((m) => !excluded.includes(m.accountId)
+    && (m.isOwner || m.isAdmin || m.roleIds.some((id) => granting.has(id))));
+}
+/** "A, B and 3 others": every name up to three, else two and a count. */
+export function shortNameList(names: readonly string[], others: (count: number) => string,
+  locale: string): string {
+  const shown = names.length > 3 ? [...names.slice(0, 2), others(names.length - 2)] : names;
+  return new Intl.ListFormat(locale, { style: "long", type: "conjunction" }).format(shown);
+}
 export const REPORT_STATES = ["open", "dismissed", "resolved", "delivered"] as const;
 export type ReportState = (typeof REPORT_STATES)[number];
 export const REPORT_PAGE_SIZE = 50;
 export const REPORT_MAX_PAGES = Math.ceil(4096 / REPORT_PAGE_SIZE);
-export function reportErrorMessage(error: unknown, text: { spaceFull: string; error: string }) {
-  return commandErrorCode(error) === "scoped_space_full" ? text.spaceFull : text.error;
+export function reportErrorMessage(
+  error: unknown,
+  text: { spaceFull: string; paced: string; error: string },
+) {
+  const code = commandErrorCode(error);
+  return code === "scoped_space_full" ? text.spaceFull
+    : code === "scoped_send_paced" ? text.paced
+    : text.error;
 }
 
 export type QueuedReportRefresh = Readonly<{ refresh: boolean; more: boolean }>;

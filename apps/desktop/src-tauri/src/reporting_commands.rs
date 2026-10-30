@@ -1,7 +1,9 @@
 //! Commands for private Space reports.
 use crate::{
     commands::CommandError,
-    state::{DesktopState, ReportInput, ReportReceiptResponse, ReportsResponse},
+    state::{
+        DesktopState, ReportFactsResponse, ReportInput, ReportReceiptResponse, ReportsResponse,
+    },
 };
 use tauri::State;
 #[tauri::command]
@@ -20,7 +22,7 @@ pub async fn private_report_facts(
     space_id: String,
     cursor: Option<String>,
     state: State<'_, DesktopState>,
-) -> Result<crate::state::ReportFactsResponse, CommandError> {
+) -> Result<ReportFactsResponse, CommandError> {
     state
         .private_report_facts(space_id, cursor)
         .await

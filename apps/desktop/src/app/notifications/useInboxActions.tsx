@@ -51,8 +51,7 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
     else if (source.type === "report") {
       path = buildSpaceRoute(source.space);
       reportStore.getState().openQueue(accountId, source.space);
-    }
-    else if (source.type === "direct" || source.type === "invite" || source.type === "call")
+    } else if (source.type === "direct" || source.type === "invite" || source.type === "call")
       path = buildConversationRoute(source.peer);
     else if (source.type === "join") path = buildSpaceRoute(source.space);
     else if (source.type === "ownJoin")
@@ -74,7 +73,10 @@ export function useInboxActions(accountId: string, onNavigate: () => void) {
   async function act(item: InboxItem, actor: string, negative = false) {
     if (busy) return;
     const source = item.source;
-    if (source.type === "report") {jump(item);return;}
+    if (source.type === "report") {
+      jump(item);
+      return;
+    }
     if (source.type === "buddy") {
       if (negative) recordInboxOutcome(item.id, "dismissed");
       else openBackupBuddy(source.peer, actor);

@@ -453,6 +453,7 @@ fn is_query_scope(scope: &InvalidationScope) -> bool {
             | InvalidationScope::SpaceChannel { .. }
             | InvalidationScope::SpacePresence { .. }
             | InvalidationScope::SpaceMemberProfiles { .. }
+            | InvalidationScope::SpaceReports { .. }
             | InvalidationScope::MessageClock
             | InvalidationScope::Mirror
     )
@@ -735,7 +736,14 @@ mod tests {
             &mut last_sequence,
         );
         batch.push(
-            event(2, account_id, [StateInvalidationScope::Space { room_id }]),
+            event(
+                2,
+                account_id,
+                [
+                    StateInvalidationScope::Space { room_id },
+                    StateInvalidationScope::SpaceReports { room_id },
+                ],
+            ),
             &mut last_sequence,
         );
         assert_eq!(batch.sequence_range(), (1, 2));
@@ -744,7 +752,7 @@ mod tests {
         assert_eq!(prepared.full_cause, None);
         assert!(!prepared.refresh_network);
         assert!(!prepared.serialize);
-        assert_eq!(prepared.scopes.len(), 3);
+        assert_eq!(prepared.scopes.len(), 4);
     }
 
     /// MC3 F1-b: a direct conversation's page reads its data before its
@@ -1097,16 +1105,15 @@ mod tests {
         );
         assert_eq!(within.prepare_for(local).unwrap().full_cause, None);
     }
-}
 
-#[cfg(test)]
-#[test]
-fn reporting_scope_serializes_without_broadening_to_space() {
-    let scope = map_scope(StateInvalidationScope::SpaceReports {
-        room_id: RoomId::from_bytes([1; 32]),
-    })
-    .unwrap();
-    let value = serde_json::to_value(scope).unwrap();
-    assert_eq!(value["kind"], "spaceReports");
-    assert_eq!(value["spaceId"], "01".repeat(32));
+    #[test]
+    fn reporting_scope_serializes_without_broadening_to_space() {
+        let scope = map_scope(StateInvalidationScope::SpaceReports {
+            room_id: RoomId::from_bytes([1; 32]),
+        })
+        .unwrap();
+        let value = serde_json::to_value(scope).unwrap();
+        assert_eq!(value["kind"], "spaceReports");
+        assert_eq!(value["spaceId"], "01".repeat(32));
+    }
 }

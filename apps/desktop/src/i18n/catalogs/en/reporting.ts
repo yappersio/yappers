@@ -6,8 +6,7 @@ export const reportingMessages = {
   unknownPerson: "Unknown person",
   filedBy: "Reported by",
   goToMessage: "Go to message",
-  noRecipients: "Saved locally; no independent moderator is available.",
-
+  noRecipients: "Saved. No other moderator can see it yet.",
   report: "Report",
   reportSpace: "Report Space",
   reports: "Reports",
@@ -30,6 +29,9 @@ export const reportingMessages = {
   consentIncluded:
     "Shares the report ID, reason, note, account/Space/message IDs and the report time, plus the previewed message texts, authors and times.",
   destination: (name: string) => `For ${name}'s moderators`,
+  recipients: (names: string) => `Read by ${names}`,
+  others: (count: number) => `${count} others`,
+  thisSpace: "This Space",
   sent: "Report received by moderators",
   pending: "Saved; waiting for a moderator",
   dismiss: "Dismiss",
@@ -40,6 +42,7 @@ export const reportingMessages = {
   empty: "No reports",
   more: "Load more",
   spaceFull: "Too many reports are still waiting to be delivered. Try again later.",
+  paced: "You have sent many reports. Try again in an hour.",
   error: "Could not complete this action. Try again.",
   matches: "Matches the message",
   differs: "Differs from the message",

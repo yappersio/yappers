@@ -195,7 +195,7 @@ export function trimInbox(items: readonly InboxItem[], now: number): InboxItem[]
 }
 /** Persist metadata only, even if a producer accidentally supplies a content excerpt. */
 export function metadataInboxEvent(event: InboxEvent): InboxEvent {
-  if (event.source.type === "report") return {...event,actor:"",context:"",ext:{}};
+  if (event.source.type === "report") return { ...event, actor: "", context: "", ext: {} };
   const privateContext =
     event.source.type === "direct" ||
     event.source.type === "invite" ||
@@ -360,7 +360,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
             ? "call"
             : definition.action === "recheck"
               ? "status"
-              : definition.action === "report" ? "report" : null;
+              : definition.action === "report"
+                ? "report"
+                : null;
   if (requiredSource && source.type !== requiredSource) return null;
   if (definition.category === "security" && source.type !== "status") return null;
   if (
@@ -381,7 +383,7 @@ export function parseInboxItem(value: unknown): InboxItem | null {
   )
     return null;
   const keys =
-    source.type === "report" ? ["space", "report"] : source.type === "friend"
+    source.type === "friend"
       ? ["peer", "requestId"]
       : source.type === "join"
         ? ["space", "peer"]
@@ -399,7 +401,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
                     ? ["peer", "callId"]
                     : source.type === "status"
                       ? ["key", "route"]
-                      : null;
+                      : source.type === "report"
+                        ? ["space", "report"]
+                        : null;
   if (!keys || !keys.every((key) => text(source[key], 1000))) return null;
   if (
     (source.type === "direct" || source.type === "invite") &&

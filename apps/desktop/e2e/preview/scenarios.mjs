@@ -594,6 +594,7 @@ export const SCENARIO_MODULE_OWNERS = {
   "devices-activity": "P8",
   settings: "P9",
   onboarding: "P10",
+  reporting: "P4",
 };
 
 const SCENARIO_MODULES = {

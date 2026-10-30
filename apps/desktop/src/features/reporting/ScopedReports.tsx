@@ -1,4 +1,4 @@
-import { scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
+import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import {
   NO_REPORT_REFRESH,
   nextReportRefresh,
@@ -9,10 +9,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { privateReports, resolveReport, type ReportRow } from "../../bridge/reportingBridge";
 import { scopedDeleteMessage } from "../../bridge/scopedMessagesBridge";
-import { listenForInvalidations } from "../../bridge/stateEvents";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { useScopedModeration } from "../scopedSpaces/ScopedModerationDialog";
@@ -25,7 +26,7 @@ import { contactKnownName, useKnownMemberNames } from "../people/personName";
 import { productRouter } from "../../app/router/router";
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
 import { reportStore } from "./reportStore";
-import { reportInvalidationSpace } from "./reportPermissions";
+import { onReportChanges } from "./reportPermissions";
 import "./reporting.css";
 
 export function groupReports(rows: readonly ReportRow[]): ReportRow[][] {
@@ -36,7 +37,23 @@ export function groupReports(rows: readonly ReportRow[]): ReportRow[][] {
     group.push(row);
     groups.set(key, group);
   }
-  return [...groups.values()].sort((a, b) => Number(a[0].state !== "open") - Number(b[0].state !== "open"));
+  const closed = (group: ReportRow[]) => Number(group[0].state !== "open");
+  return [...groups.values()].sort((a, b) => closed(a) - closed(b));
+}
+
+/** One name per account for report rows and sheets. */
+export function usePersonName(): (id: string) => string {
+  const { messages } = useI18n();
+  const load = useCanonicalStore((s) => s.loadState);
+  const ready =
+    load.kind === "ready" && load.snapshot.account.state === "ready" ? load.snapshot.account : null;
+  const names = useKnownMemberNames();
+  return (id) => {
+    if (id === ready?.accountId && ready.profile?.displayName) return ready.profile.displayName;
+    const contact = ready?.contacts.find((c) => c.accountId === id);
+    return (contact ? contactKnownName(contact, names) : names.get(id))
+      || messages.reporting.unknownPerson;
+  };
 }
 
 function ReportPerson({ id, name, prefix, count }: {
@@ -50,7 +67,9 @@ function ReportPerson({ id, name, prefix, count }: {
   </div>;
 }
 
-export function ScopedReports({ spaceId, permissions }: { spaceId: string; permissions: readonly string[] }) {
+export function ScopedReports({ spaceId, permissions }: {
+  spaceId: string; permissions: readonly string[];
+}) {
   const { messages, localeTag } = useI18n();
   const text = messages.reporting;
   const stateLabel: Record<ReportState, string> = {
@@ -60,23 +79,23 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
     resolved: text.resolved,
   };
   const load = useCanonicalStore((s) => s.loadState);
-  const ready =
-    load.kind === "ready" && load.snapshot.account.state === "ready" ? load.snapshot.account : null;
-  const account = ready?.accountId ?? "";
-  const names = useKnownMemberNames();
-  function personName(id: string | null): string {
-    if (id === null) return text.reportSpace;
-    if (id === account && ready?.profile?.displayName) return ready.profile.displayName;
-    const contact = ready?.contacts.find((c) => c.accountId === id);
-    return (contact ? contactKnownName(contact, names) : names.get(id)) || text.unknownPerson;
+  const account =
+    load.kind === "ready" && load.snapshot.account.state === "ready"
+      ? load.snapshot.account.accountId : "";
+  const personName = usePersonName();
+  function targetName(id: string | null): string {
+    if (id !== null) return personName(id);
+    const list = scopedSpaceQueryStore.getState().entries[SCOPED_SPACE_LIST_KEY];
+    return (list?.kind === "spaceList" ? list.spaces.find((s) => s.spaceId === spaceId)?.name : null)
+      || text.thisSpace;
   }
   function channelName(id: string | null): string {
     const entry = scopedSpaceQueryStore.getState().entries[scopedChannelsKey(spaceId)];
     return (entry?.kind === "channels" ? entry.channels.find((c) => c.channelId === id)?.name : null)
       ?? text.unknownChannel;
   }
-  const [{ rows, next, binding }, setPage] = useState({
-    rows: [] as ReportRow[], next: null as string | null, binding: "",
+  const [{ rows, next, binding, failed }, setPage] = useState({
+    rows: [] as ReportRow[], next: null as string | null, binding: "", failed: false,
   });
   const generation = useRef(0);
   const flight = useRef<number | null>(null);
@@ -93,7 +112,7 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
       flight.current = token;
       let after = cursor;
       try {
-        let collected: ReportRow[] = [];
+        const collected: ReportRow[] = [];
         for (let page = 0; page < (cursor ? 1 : pages.current); page++) {
           const result = await privateReports(account, spaceId, after);
           collected.push(...result.rows);
@@ -103,20 +122,16 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
         if (token !== generation.current) return;
         if (cursor) pages.current++;
         setPage((old) => ({
-          binding: `${account}:${spaceId}`, next: after,
+          binding: `${account}:${spaceId}`, next: after, failed: false,
           rows: cursor ? [...old.rows, ...collected.filter(
             (r) => !old.rows.some((previous) => previous.reportId === r.reportId),
           )] : collected,
         }));
       } catch {
+        // Keep what was read; the callout offers another read.
         if (token === generation.current) {
-          setPage({ rows: [], next: null, binding: `${account}:${spaceId}` });
+          setPage((old) => ({ ...old, binding: `${account}:${spaceId}`, failed: true }));
           pending.current = NO_REPORT_REFRESH;
-          toast.show({
-            tone: "warning",
-            title: text.error,
-            dedupeKey: `report-queue-read:${account}:${spaceId}`,
-          });
         }
       } finally {
         if (flight.current === token && token === generation.current) {
@@ -127,32 +142,21 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
         }
       }
     },
-    [account, spaceId, text.error],
+    [account, spaceId],
   );
   useEffect(() => {
     generation.current++;
     pages.current = 1;
     pending.current = NO_REPORT_REFRESH;
-    setPage({ rows: [], next: null, binding: "" });
+    setPage({ rows: [], next: null, binding: "", failed: false });
     void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId).catch(() => {});
     void refresh();
-    let stop: (() => void) | undefined;
-    let alive = true;
-    void listenForInvalidations((event) => {
-      if (event.accountId !== null && event.accountId !== account) return;
-      if (event.full || event.scopes.some((s) => reportInvalidationSpace(s) === spaceId)) {
-        void refresh();
-      }
-    }).then((unlisten) => {
-      if (alive) stop = unlisten;
-      else unlisten();
-    });
+    const stop = onReportChanges(account, spaceId, () => void refresh());
     const timer = setInterval(() => void refresh(), 60_000);
     return () => {
-      alive = false;
       generation.current++;
       clearInterval(timer);
-      stop?.();
+      stop();
     };
   }, [refresh, account, spaceId]);
   const confirm = useConfirm();
@@ -160,7 +164,7 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
   function terminal(row: ReportRow, state: "dismissed" | "resolved") {
     void confirm({
       title: state === "dismissed" ? text.dismiss : text.resolve,
-      description: row.targetAccount ? personName(row.targetAccount) : text.reasons[row.reason - 1],
+      description: targetName(row.targetAccount),
       confirmLabel: state === "dismissed" ? text.dismiss : text.resolve,
       tone: "neutral",
       action: async () => {
@@ -206,15 +210,26 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
       state: { ...productLocationState(account), jumpToOperationId: row.messageId },
     });
   }
-  if (!account || binding !== `${account}:${spaceId}`) return null;
+  if (!account) return null;
+  if (binding !== `${account}:${spaceId}`) {
+    return <HubSpinner size={20} label={messages.common.loading} />;
+  }
+  const time = (ms: number) => new Date(ms).toLocaleString(localeTag);
   return (
     <section className="report-queue" aria-label={text.reports} data-reports-queue="">
-      {rows.length === 0 ? (
+      {failed && (
+        <HubCallout tone="warning" title={text.error} actions={
+          <HubButton variant="secondary" size="sm" onClick={() => void refresh()}>
+            {messages.common.retry}
+          </HubButton>
+        } />
+      )}
+      {rows.length === 0 && !failed ? (
         <p>{text.empty}</p>
       ) : (
         groupReports(rows).map((group) => (
           <section key={group[0].reportId} className="report-target-group">
-            <ReportPerson id={group[0].targetAccount} name={personName(group[0].targetAccount)}
+            <ReportPerson id={group[0].targetAccount} name={targetName(group[0].targetAccount)}
               count={group.length} />
             {group.map((row) => (
               <article className="report-row" key={row.reportId}>
@@ -224,7 +239,7 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
                   <strong>{text.reasons[row.reason - 1]}</strong>
                   <small>{stateLabel[row.state]}</small>
                 </div>
-                <small>{new Date(row.createdAtMs).toLocaleString(localeTag)}</small>
+                <small>{time(row.createdAtMs)}</small>
                 {row.canOpenMessage && (
                   <HubButton variant="link" size="sm" onClick={() => goToMessage(row)}>
                     {text.goToMessage}
@@ -236,7 +251,8 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
                     {row.evidence.map((e) => (
                       <blockquote key={e.messageId}>
                         <small>
-                          {text[e.check]} · {new Date(e.createdAtMs).toLocaleString(localeTag)}
+                          <strong dir="auto">{personName(e.authorId)}</strong>
+                          {` · ${text[e.check]} · ${time(e.createdAtMs)}`}
                         </small>
                         <p dir="auto">{e.text}</p>
                       </blockquote>
@@ -245,10 +261,12 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
                 )}
                 {row.state === "open" && (
                   <div className="report-actions">
-                    <HubButton variant="secondary" size="sm" onClick={() => terminal(row, "dismissed")}>
+                    <HubButton variant="secondary" size="sm"
+                      onClick={() => terminal(row, "dismissed")}>
                       {text.dismiss}
                     </HubButton>
-                    <HubButton variant="primary" size="sm" onClick={() => terminal(row, "resolved")}>
+                    <HubButton variant="primary" size="sm"
+                      onClick={() => terminal(row, "resolved")}>
                       {text.resolve}
                     </HubButton>
                     {row.canOpenMessage && permissions.includes("delete_others_messages") && (
@@ -264,7 +282,7 @@ export function ScopedReports({ spaceId, permissions }: { spaceId: string; permi
                     ] as const).filter((action) => action.allowed).map((action) => (
                       <HubButton key={action.kind} variant="quiet" size="sm" onClick={() =>
                         moderate({ kind: action.kind, accountId: row.targetAccount! },
-                          personName(row.targetAccount), () => toast.show({
+                          targetName(row.targetAccount), () => toast.show({
                             tone: "info", title: action.notice,
                             action: { label: text.resolve, onAction: () => terminal(row, "resolved") },
                           }))

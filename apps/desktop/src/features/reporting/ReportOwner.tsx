@@ -1,6 +1,15 @@
 import { useStore } from "zustand";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
-import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  scopedMembersKey,
+  scopedRolesKey,
+} from "../scopedSpaces/scopedSpaceQueryRuntime";
+import {
+  fetchScopedSpaceMembers,
+  fetchScopedSpaceRoles,
+} from "../scopedSpaces/scopedSpaceQueries";
+import { usableScopedPermissions } from "../scopedSpaces/scopedSpaceCapabilities";
 import { mayReadReports } from "./reportPermissions";
 import { reportErrorMessage } from "./reportModel";
 import { watchReportDelivery } from "./watchReportDelivery";
@@ -22,12 +31,14 @@ import {
   canSubmit,
   pendingReportSteps,
   REASONS,
+  reportModerators,
+  shortNameList,
   validNote,
   type ReportDraft,
   type ReportTarget,
 } from "./reportModel";
 import { reportStore } from "./reportStore";
-import { ScopedReports } from "./ScopedReports";
+import { ScopedReports, usePersonName } from "./ScopedReports";
 import "./reporting.css";
 const randomHex = (size: number) =>
   [...crypto.getRandomValues(new Uint8Array(size))]
@@ -43,8 +54,8 @@ export function ReportOwner() {
       : "";
   const list = useStore(scopedSpaceQueryStore, (s) =>
     s.accountId === current ? s.entries[SCOPED_SPACE_LIST_KEY] : undefined);
-  const permissions = list?.kind === "spaceList" && overlay.kind === "queue"
-    ? list.spaces.find((s) => s.spaceId === overlay.space)?.permissions ?? [] : [];
+  const permissions = usableScopedPermissions(list?.kind === "spaceList" && overlay.kind === "queue"
+    ? list.spaces.find((s) => s.spaceId === overlay.space) ?? null : null);
   useEffect(() => {
     if (overlay.kind !== "closed" && overlay.account !== current) close();
   }, [overlay, close, current]);
@@ -56,15 +67,28 @@ export function ReportOwner() {
       <SheetPanel><ScopedReports spaceId={overlay.space} permissions={permissions} /></SheetPanel>
     </HubSheet>
   ) : (
-    <ReportSheet
-      key={`${current}:${overlay.target.kind}:${overlay.target.accountId}:${overlay.target.messageId}:${overlay.target.spaceId}`}
-      target={overlay.target} account={current}
-    />
+    <ReportSheet key={`${current}:${Object.values(overlay.target).join(":")}`}
+      target={overlay.target} account={current} />
   );
 }
 export function ReportSheet({ target, account }: { target: ReportTarget; account: string }) {
-  const { messages } = useI18n(),
+  const { messages, localeTag } = useI18n(),
     text = messages.reporting;
+  const personName = usePersonName();
+  const space = target.spaceId;
+  const members = useStore(scopedSpaceQueryStore, (s) =>
+    space ? s.entries[scopedMembersKey(space)] : undefined);
+  const roles = useStore(scopedSpaceQueryStore, (s) =>
+    space ? s.entries[scopedRolesKey(space)] : undefined);
+  useEffect(() => {
+    if (!space) return;
+    void fetchScopedSpaceMembers(scopedSpaceQueryStore, space).catch(() => {});
+    void fetchScopedSpaceRoles(scopedSpaceQueryStore, space).catch(() => {});
+  }, [space]);
+  const moderators = members?.kind === "members" && roles?.kind === "roles"
+    ? reportModerators(members.members, roles.roles, [account, target.accountId])
+      .map((m) => personName(m.accountId))
+    : [];
   const confirm = useConfirm();
   const [overlayAtOpen] = useState(() => reportStore.getState().overlay);
   const [draft, setDraft] = useState<ReportDraft>(() => ({
@@ -93,7 +117,7 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
       ...draft,
       target: { ...target, evidence: target.evidence.map((e) => ({ ...e })) },
     };
-    const notices: string[] = [];
+    const notices: { title: string; tone: "positive" | "info" }[] = [];
     const result = await confirm({
       title: text.report,
       description: withCallLines(
@@ -106,7 +130,7 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
       confirmLabel: text.report,
       details: (
         <div className="report-review">
-          <strong>{target.name}</strong>
+          <strong dir="auto">{target.name}</strong>
           <p>{text.reasons[frozen.reason - 1]}</p>
           <p dir="auto">{frozen.note}</p>
           <p>{frozen.include ? text.consentIncluded : text.consent}</p>
@@ -133,13 +157,9 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
           if (steps.includes("save")) {
             const receipt = await submitReport(frozen);
             progress.current.saved = true;
-            notices.push(
-              receipt.received
-                ? text.sent
-                : receipt.hasRecipients
-                  ? text.pending
-                  : text.noRecipients,
-            );
+            notices.push(receipt.received || receipt.hasRecipients
+              ? { title: receipt.received ? text.sent : text.pending, tone: "positive" }
+              : { title: text.noRecipients, tone: "info" });
             if (!receipt.received && receipt.hasRecipients)
               watchReportDelivery(account, target.spaceId!, receipt.reportId, text.sent);
           }
@@ -163,7 +183,7 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
       },
     });
     if (result.status === "confirmed") reportStore.getState().close();
-    for (const title of notices) toast.show({ tone: "positive", title });
+    for (const notice of notices) toast.show(notice);
   }
   return (
     <HubSheet
@@ -191,7 +211,10 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
       <SheetPanel>
         <div className="report-form" data-report-sheet="">
           <strong dir="auto">{target.name}</strong>
-          <p>{text.destination(target.spaceName)}</p>
+          {target.spaceName && <p>{text.destination(target.spaceName)}</p>}
+          {moderators.length > 0 && (
+            <p dir="auto">{text.recipients(shortNameList(moderators, text.others, localeTag))}</p>
+          )}
           <HubSelect
             label={text.reason}
             labelVisibility="hidden"
@@ -225,9 +248,13 @@ export function ReportSheet({ target, account }: { target: ReportTarget; account
             <div className="report-evidence">
               {target.evidence.map((e) => (
                 <blockquote key={e.messageId}>
-                  <time>{new Date(e.createdAtMs).toLocaleString()}</time>
+                  <small>
+                    <strong dir="auto">{personName(e.authorId)}</strong>{" · "}
+                    <time dateTime={new Date(e.createdAtMs).toISOString()}>
+                      {new Date(e.createdAtMs).toLocaleString(localeTag)}
+                    </time>
+                  </small>
                   <p dir="auto">{e.text}</p>
-
                 </blockquote>
               ))}
             </div>

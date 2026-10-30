@@ -84,7 +84,14 @@ export function ScopedModerationSection({
     >
       {canPrune && <ScopedPruneControl spaceId={spaceId} spaceName={spaceName} />}
       <ScopedModerationLog spaceId={spaceId} names={logNames} />
-      {mayReadReports(permissions) && <ScopedReports spaceId={spaceId} permissions={permissions} />}
+      {mayReadReports(permissions) && <>
+        <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
+          className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
+        >
+          {messages.reporting.reports}
+        </h5>
+        <ScopedReports spaceId={spaceId} permissions={permissions} />
+      </>}
       {canModerateMessages && <>
         <ScopedReviewQueue
           spaceId={spaceId}

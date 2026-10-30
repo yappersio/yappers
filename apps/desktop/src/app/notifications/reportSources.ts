@@ -1,6 +1,9 @@
 import { REPORT_MAX_PAGES } from "../../features/reporting/reportModel";
 import type { ReportState } from "../../features/reporting/reportModel";
-import { mayReadReports, reportInvalidationSpace } from "../../features/reporting/reportPermissions";
+import {
+  mayReadReports,
+  reportInvalidationSpace,
+} from "../../features/reporting/reportPermissions";
 import type { AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { privateReportFacts } from "../../bridge/reportingBridge";
 import { commandErrorCode } from "../../bridge/commandErrors";

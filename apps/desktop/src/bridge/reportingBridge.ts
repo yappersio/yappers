@@ -32,39 +32,43 @@ export interface ReportFactsPage {
 const fail = () => {
   throw new BridgeValidationError("Invalid private report");
 };
-export function parseReports(value: unknown, account: string, space: string): ReportsPage {
-  const page = record(value, "Reports");
-  exactKeys(page, ["accountId", "spaceId", "rows", "nextCursor"], "Reports");
+/** The page fields both report reads share; `row` checks one row. */
+function parsePage<T extends { reportId: string }>(
+  value: unknown,
+  account: string,
+  space: string,
+  name: string,
+  row: (value: Record<string, unknown>) => void,
+): { accountId: string; spaceId: string; rows: T[]; nextCursor: string | null } {
+  const page = record(value, name);
+  exactKeys(page, ["accountId", "spaceId", "rows", "nextCursor"], name);
   if (page.accountId !== account || page.spaceId !== space) fail();
-  const rows = array(page.rows, "Reports");
+  const rows = array(page.rows, name);
   if (rows.length > REPORT_PAGE_SIZE) fail();
   for (const value of rows) {
-    const row = record(value, "Report");
+    const r = record(value, name);
+    assertScopedId(r.reportId, "Report ID");
+    assertSafeCount(r.createdAtMs, "Report time");
+    if (!REPORT_STATES.includes(r.state as ReportState)) fail();
+    row(r);
+  }
+  if (page.nextCursor !== null) assertScopedId(page.nextCursor, "Report cursor");
+  if (new Set(rows.map((r) => (r as T).reportId)).size !== rows.length) fail();
+  return page as unknown as ReturnType<typeof parsePage<T>>;
+}
+const REPORT_KEYS = [
+  "reporter", "canOpenMessage", "reportId", "createdAtMs", "targetAccount", "channelId",
+  "messageId", "reason", "note", "evidence", "state",
+];
+const EVIDENCE_KEYS = ["channelId", "messageId", "authorId", "createdAtMs", "text", "check"];
+export function parseReports(value: unknown, account: string, space: string): ReportsPage {
+  return parsePage<ReportRow>(value, account, space, "Reports", (row) => {
+    exactKeys(row, REPORT_KEYS, "Report");
     assertScopedId(row.reporter, "Reporter");
-    if (typeof row.canOpenMessage !== "boolean") fail();
-    assertScopedId(row.reportId, "Report ID");
-    assertSafeCount(row.createdAtMs, "Report time");
-    exactKeys(
-      row,
-      [
-        "reporter",
-        "canOpenMessage",
-        "reportId",
-        "createdAtMs",
-        "targetAccount",
-        "channelId",
-        "messageId",
-        "reason",
-        "note",
-        "evidence",
-        "state",
-      ],
-      "Report",
-    );
     if (
+      typeof row.canOpenMessage !== "boolean" ||
       typeof row.reason !== "number" ||
       ![1, 2, 3, 4, 5, 6, 7].includes(row.reason) ||
-      !REPORT_STATES.includes(row.state as ReportState) ||
       typeof row.note !== "string" ||
       [...row.note].length > 500
     )
@@ -75,7 +79,7 @@ export function parseReports(value: unknown, account: string, space: string): Re
     if (evidence.length > 6) fail();
     for (const value of evidence) {
       const e = record(value, "Evidence");
-      exactKeys(e, ["channelId", "messageId", "authorId", "createdAtMs", "text", "check"], "Evidence");
+      exactKeys(e, EVIDENCE_KEYS, "Evidence");
       for (const key of ["channelId", "messageId", "authorId"]) assertScopedId(e[key], key);
       assertSafeCount(e.createdAtMs, "Evidence time");
       if (
@@ -85,10 +89,7 @@ export function parseReports(value: unknown, account: string, space: string): Re
       )
         fail();
     }
-  }
-  if (page.nextCursor !== null) assertScopedId(page.nextCursor, "Report cursor");
-  if (new Set(rows.map((row) => (row as ReportRow).reportId)).size !== rows.length) fail();
-  return page as unknown as ReportsPage;
+  });
 }
 export async function privateReports(
   accountId: string,
@@ -100,21 +101,8 @@ export async function privateReports(
   return parseReports(await invoke("private_reports", { spaceId, cursor }), accountId, spaceId);
 }
 export function parseReportFacts(value: unknown, account: string, space: string): ReportFactsPage {
-  const page = record(value, "Report facts");
-  exactKeys(page, ["accountId", "spaceId", "rows", "nextCursor"], "Report facts");
-  if (page.accountId !== account || page.spaceId !== space) fail();
-  const rows = array(page.rows, "Report facts");
-  if (rows.length > REPORT_PAGE_SIZE) fail();
-  for (const value of rows) {
-    const row = record(value, "Report fact");
-    exactKeys(row, ["reportId", "createdAtMs", "state"], "Report fact");
-    assertScopedId(row.reportId, "Report");
-    assertSafeCount(row.createdAtMs, "Report time");
-    if (!REPORT_STATES.includes(row.state as ReportState)) fail();
-  }
-  if (page.nextCursor !== null) assertScopedId(page.nextCursor, "Report cursor");
-  if (new Set(rows.map((row) => (row as ReportFact).reportId)).size !== rows.length) fail();
-  return page as unknown as ReportFactsPage;
+  return parsePage<ReportFact>(value, account, space, "Report facts", (row) =>
+    exactKeys(row, ["reportId", "createdAtMs", "state"], "Report fact"));
 }
 export async function privateReportFacts(
   accountId: string,
@@ -148,24 +136,31 @@ export async function submitReport(draft: ReportDraft) {
     }),
     "Report receipt",
   );
-  assertScopedId(response.reportId, "Report ID");
-  if (typeof response.received !== "boolean") fail();
-  return {
-    reportId: response.reportId as string,
-    received: response.received as boolean,
-    hasRecipients: response.hasRecipients as boolean,
-  };
+  return parseReceipt(response, null);
 }
-export async function resolveReport(spaceId: string, reportId: string, terminal: "dismissed" | "resolved") {
+/** A submit or delivery answer about one report. */
+function parseReceipt(value: Record<string, unknown>, reportId: string | null) {
+  exactKeys(value, ["reportId", "received", "hasRecipients"], "Report receipt");
+  assertScopedId(value.reportId, "Report ID");
+  if (
+    (reportId !== null && value.reportId !== reportId) ||
+    typeof value.received !== "boolean" ||
+    typeof value.hasRecipients !== "boolean"
+  )
+    fail();
+  return value as { reportId: string; received: boolean; hasRecipients: boolean };
+}
+export async function resolveReport(
+  spaceId: string,
+  reportId: string,
+  terminal: "dismissed" | "resolved",
+) {
   assertScopedId(spaceId, "Space");
   assertScopedId(reportId, "Report");
   await invoke("resolve_private_report", { spaceId, reportId, terminal });
 }
 export async function reportDelivery(spaceId: string, reportId: string) {
-  const result = record(
-    await invoke("report_delivery_status", { spaceId, reportId }),
-    "Report delivery",
-  );
-  if (typeof result.received !== "boolean" || typeof result.hasRecipients !== "boolean") fail();
-  return { received: result.received as boolean, hasRecipients: result.hasRecipients as boolean };
+  const answer = await invoke("report_delivery_status", { spaceId, reportId });
+  const { received, hasRecipients } = parseReceipt(record(answer, "Report delivery"), reportId);
+  return { received, hasRecipients };
 }

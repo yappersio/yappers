@@ -68,30 +68,21 @@ export function scopedMessageReport(
   const page = entries.find(
     (e) => e.kind === "messages" && e.spaceId === spaceId && e.channelId === channelId,
   );
-  const ordered = page?.kind === "messages" ? page.messages.slice().reverse() : [];
-  const index = ordered.findIndex((m) => m.createOperationId === messageId);
-  const evidence =
-    index < 0
-      ? []
-      : ordered.slice(Math.max(0, index - 5), index + 1).flatMap((m) =>
-          m.content.kind === "available"
-            ? [
-                {
-                  channelId,
-                  messageId: m.createOperationId,
-                  authorId: m.authorAccountId,
-                  createdAtMs: m.createdAtMs,
-                  text: m.content.text ?? "",
-                },
-              ]
-            : [],
-        );
+  const readable = (page?.kind === "messages" ? page.messages.slice().reverse() : []).flatMap(
+    (m) => m.content.kind === "available" ? [{
+      channelId,
+      messageId: m.createOperationId,
+      authorId: m.authorAccountId,
+      createdAtMs: m.createdAtMs,
+      text: m.content.text ?? "",
+    }] : [],
+  );
   return {
     ...personReport(accountId, name, spaceId),
     kind: "message",
     channelId,
     messageId,
-    evidence: selectEvidence(evidence, channelId, messageId),
+    evidence: selectEvidence(readable, channelId, messageId),
   };
 }
 export function profileReport(accountId: string, name: string) {
