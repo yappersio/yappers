@@ -318,6 +318,19 @@
   background: var(--hub-surface-hover);
 }
 
+/* The search hovers as the window controls beside it do: a square tint, a brighter glyph. */
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]::before {
+  border-radius: 0;
+}
+
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled) {
+  color: var(--hub-text-primary);
+}
+
+.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled)::before {
+  background: var(--hub-surface-hover);
+}
+
 @container hub-shell (width < 1180px) {
   .hub-exp-relay [data-layout="relay"]
     .hub-scope-shell.hub-part-status:not(:has(.hub-scope-voice-chip)),
