@@ -19,6 +19,7 @@ export type InvalidationScope =
     }
   | { kind: "spaceList" }
   | { kind: "space"; spaceId: string }
+  | { kind: "spaceReports"; spaceId: string }
   | { kind: "spaceChannel"; spaceId: string; channelId: string }
   | { kind: "spacePresence"; spaceId: string }
   /** G7-01: these members' cards changed, nothing else of the Space; `accountIds` null for many. */
@@ -95,7 +96,7 @@ export function parseInvalidation(value: unknown): AppInvalidatedEvent {
 const SCOPE_FIELDS = {
   account: [], profilePhoto: ["accountId"], dmHistory: [], conversation: ["peerAccountId"],
   activity: [], delivery: ["peerAccountId", "deliveryId"], spaceList: [], space: ["spaceId"],
-  spaceChannel: ["spaceId", "channelId"], spacePresence: ["spaceId"],
+  spaceReports: ["spaceId"], spaceChannel: ["spaceId", "channelId"], spacePresence: ["spaceId"],
   spaceMemberProfiles: ["spaceId", "accountIds"], messageClock: [], mirror: [],
 } satisfies {
   [K in InvalidationScope["kind"]]:

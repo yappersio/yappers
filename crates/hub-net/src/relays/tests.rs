@@ -261,3 +261,36 @@ fn space_relays_are_bounded_ordered_and_secondary_to_the_stored_choice() {
         space_only
     );
 }
+
+/// R7-4: n0's relays are told by host, for every host iroh's n0 maps name, however a URL
+/// writes it: with or without the trailing dot, in any case, with a port or a path. A
+/// lookalike host, another relay and an IP literal are not n0's.
+#[test]
+fn n0s_relays_are_told_by_host() {
+    let n0 = n0_relay_map()
+        .urls::<Vec<RelayUrl>>()
+        .into_iter()
+        .chain(iroh::defaults::staging::default_relay_map().urls::<Vec<_>>());
+    for relay in n0 {
+        let host = relay.host_str().unwrap();
+        let bare = host.trim_end_matches('.');
+        for text in [
+            relay.to_string(),
+            format!("https://{bare}"),
+            format!("https://{}", bare.to_uppercase()),
+            format!("https://{host}:8443/relay"),
+            format!("http://{bare}/path?query"),
+        ] {
+            assert!(is_n0_relay(&text.parse().unwrap()), "{text}");
+        }
+        let lookalike = format!("https://{bare}.example.org");
+        assert!(!is_n0_relay(&lookalike.parse().unwrap()), "{lookalike}");
+    }
+    for text in [
+        "https://relay.example.org",
+        "https://203.0.113.7",
+        "https://[2001:db8::1]",
+    ] {
+        assert!(!is_n0_relay(&text.parse().unwrap()), "{text}");
+    }
+}

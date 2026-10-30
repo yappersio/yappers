@@ -145,7 +145,7 @@ it("accepts every native invalidation scope and full cause", () => {
     ...["account", "dmHistory", "activity", "spaceList", "messageClock", "mirror"].map((kind) => ({ kind })),
     { kind: "profilePhoto", accountId: id }, { kind: "conversation", peerAccountId: id },
     { kind: "delivery", peerAccountId: id, deliveryId: "a".repeat(32) },
-    ...["space", "spacePresence"].map((kind) => ({ kind, spaceId: id })),
+    ...["space", "spacePresence", "spaceReports"].map((kind) => ({ kind, spaceId: id })),
     { kind: "spaceChannel", spaceId: id, channelId: id },
     { kind: "spaceMemberProfiles", spaceId: id, accountIds: null },
     { kind: "spaceMemberProfiles", spaceId: id, accountIds: [id] },

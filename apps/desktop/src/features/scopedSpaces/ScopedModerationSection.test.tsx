@@ -7,6 +7,7 @@ import { canOpenSpaceSettings, spaceSettingsSections } from "./ScopedSpaceSettin
 vi.mock("./ScopedModerationLog", () => ({ ScopedModerationLog: () => <div>log marker</div> }));
 vi.mock("./ScopedReviewQueue", () => ({ ScopedReviewQueue: () => <div>queue marker</div> }));
 vi.mock("./ScopedWordFilterEditor", () => ({ ScopedWordFilterEditor: () => <div>filter marker</div> }));
+vi.mock("../reporting/ScopedReports", () => ({ ScopedReports: () => <div>reports marker</div> }));
 describe("moderation settings permission split", () => {
   it.each(["delete_others_messages", "kick", "ban", "unban", "moderate_messages"] as const)(
     "opens the log for %s without broadening queue/filter authority", (bit) => {
@@ -15,11 +16,12 @@ describe("moderation settings permission split", () => {
       expect(canOpenSpaceSettings(false, [bit])).toBe(true);
       expect(spaceSettingsSections(false, [bit])).toContain("moderation");
       const html = renderToStaticMarkup(<I18nProvider initialPreference="en" systemLanguages={["en"]}>
-        <ScopedModerationSection spaceId={"a".repeat(64)} spaceName="Space" channels={[]} membersEntry={null}
+        <ScopedModerationSection permissions={[bit]} spaceId={"a".repeat(64)} spaceName="Space" channels={[]} membersEntry={null}
           rolesEntry={null} canDeleteOthers={bit === "delete_others_messages"}
           canModerateMessages={can.moderateMessages} canPrune={false} />
       </I18nProvider>);
       expect(html).toContain("log marker");
+      expect(html.includes("reports marker")).toBe(["delete_others_messages", "kick", "ban"].includes(bit));
       expect(html.includes("queue marker")).toBe(bit === "moderate_messages");
       expect(html.includes("filter marker")).toBe(bit === "moderate_messages");
     });

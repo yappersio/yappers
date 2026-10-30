@@ -1577,7 +1577,7 @@ pub fn spawn_scoped_sync(
     let peer_endpoint_id = link.remote().endpoint_id();
     let peer_device = (session.peer_device_id, session.peer_device_generation);
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
-    let queue = WriterQueue::new();
+    let queue = WriterQueue::with_cancellation(cancel.child_token());
     let writer = queue.cut_handle();
     let serving = ServingWindow::default();
     let task_serving = serving.clone();
@@ -1687,7 +1687,7 @@ pub(super) fn spawn_from_established_stream(
     // resolved here rather than only inside the loop.
     let peer_endpoint_id = link.remote().endpoint_id();
     let (permit_tx, permit_rx) = mpsc::channel(SCOPED_SYNC_ATTACHMENT_PERMIT_COMMAND_CAPACITY);
-    let queue = WriterQueue::new();
+    let queue = WriterQueue::with_cancellation(cancel.child_token());
     let writer = queue.cut_handle();
     let serving = ServingWindow::default();
     let task_serving = serving.clone();
@@ -1894,6 +1894,7 @@ enum LoopStep {
     HistoryDue,
     HistoryWake,
     HistoryCapacity,
+    ReportChanged,
     Frame(Option<Result<RoomScopedFrame, ScopedSyncError>>),
     /// ADR 0055 plan slice S23c2a: one command from this session's own
     /// `permit_commands` channel; `None` once every sender (every
@@ -2008,7 +2009,15 @@ async fn run_scoped_sync_loop(
         });
     let (registrations, result) = match joined {
         Ok((gossip, voice, presence, profiles, viewing, holders)) => {
-            let result = run_scoped_sync_loop_body(
+            // Backpressure can suspend frame handling outside the loop's select.
+            let result = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    queue.enqueue_close(RoomScopedCloseCode::DONE);
+                    Ok(())
+                },
+                closed = link.closed() => Err(ScopedSyncError::LinkClosed(closed)),
+                result = run_scoped_sync_loop_body(
                 app,
                 room_id,
                 peer_account_id,
@@ -2028,7 +2037,8 @@ async fn run_scoped_sync_loop(
                 opening,
                 serving,
             )
-            .await;
+                => result,
+            };
             (
                 Some((gossip, voice, presence, profiles, viewing, holders)),
                 result,
@@ -2145,6 +2155,7 @@ async fn run_scoped_sync_loop_body(
     viewing.tell(queue);
     mention_notice::session_started(app, room_id, peer_account_id, queue)?;
     join_request_relay::session_started(app, room_id, peer_account_id, queue);
+    super::reporting::session_changed(app, room_id, peer_account_id, queue, true);
     // ADR 0055 plan slice S46g: the channel objects this device reads and
     // does not hold, which its history's widening leaves it without.
     want_objects(app, room_id, peer_account_id, &mut peer)?;
@@ -2254,6 +2265,7 @@ async fn run_scoped_sync_loop_body(
                     ScopedSyncError::Protocol("writer task ended without reporting an error"),
                 )),
                 work = async { tokio::select! {
+                _ = queue.reports().changes() => LoopStep::ReportChanged,
                 _ = interval.tick() => LoopStep::Tick,
                 _ = app.sibling_wake.catchup.notified() => LoopStep::Tick,
                 _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
@@ -2334,7 +2346,14 @@ async fn run_scoped_sync_loop_body(
                     tokio::time::Instant::now(),
                 )?;
             }
+            LoopStep::ReportChanged => {
+                super::reporting::session_changed(app, room_id, peer_account_id, queue, false);
+            }
             LoopStep::Tick => {
+                queue.reports().tick(
+                    super::voice_presence::presence_now_ms().unwrap_or(0),
+                    tokio::time::Instant::now(),
+                );
                 answered_digests.clear();
                 send_all_digests(app, room_id, peer_account_id, queue, gossip, &mut peer)?;
                 // ADR 0055 plan slice S27a: piggybacks on the existing
@@ -3001,6 +3020,13 @@ async fn handle_inbound_frame(
         // 13).
         // 6e E1: join requests another device holding `invite` relays (see
         // the module doc's step 14).
+        frame @ (RoomScopedFrameKind::ReportExchange { .. }
+        | RoomScopedFrameKind::ReportRelay { .. }
+        | RoomScopedFrameKind::ReportStatusRelay { .. }
+        | RoomScopedFrameKind::ReportReceipt { .. }) => {
+            super::reporting::received(app, room_id, peer_account_id, queue, frame).await;
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::JoinRequestRelay { topic, entries, .. } => {
             join_request_relay::received(app, room_id, peer_account_id, topic, entries.into_inner());
             Ok(LoopControl::Continue)
@@ -3135,6 +3161,9 @@ async fn handle_inbound_frame(
         // fewer kinds, so an answer here names a notice it sent, or a request
         // a later build adds and marks unavailable for the peer: dropped.
         RoomScopedFrameKind::Unsupported { kind } => {
+            if hub_core::reporting::REPORT_FRAME_TAGS.contains(&kind) {
+                queue.mark_report_unsupported();
+            }
             if kind == 54
                 && let Some(session) = &peer.history_session
             {

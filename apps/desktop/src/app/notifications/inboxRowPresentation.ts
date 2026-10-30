@@ -30,6 +30,7 @@ export function inboxRowActions(
       ? { icon: "video", label: text.videoCall } : { icon: "phone", label: text.call },
     recheck: { icon: "shield", label: text.recheck },
     invite: { icon: "arrow", label: text.open },
+    report: { icon: "arrow", label: text.open },
   };
   const primary = action && !outcome ? table[action] : undefined;
   const secondary: InboxActionPresentation | undefined = primary

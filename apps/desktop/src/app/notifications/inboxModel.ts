@@ -1,3 +1,4 @@
+import type { ReportState } from "../../features/reporting/reportModel";
 import { INBOX_KINDS, inboxDefinition, type InboxKind } from "./inboxRegistry";
 export const INBOX_LIMIT = 500;
 export const INBOX_RECEIPT_LIMIT = 20;
@@ -15,6 +16,7 @@ export type InboxOutcome =
   | "gone"
   | "dismissed";
 export type InboxSource =
+  | { type: "report"; space: string; report: string }
   | { type: "friend"; peer: string; requestId: string }
   | { type: "join"; space: string; peer: string; requestedAt: number }
   | { type: "ownJoin"; space: string; requestedAt: number; verdict: "approved" | "declined" }
@@ -56,6 +58,8 @@ export interface InboxItem extends InboxEvent {
   readSources?: Extract<InboxSource, { type: "direct" }>[];
 }
 export interface InboxFacts {
+  reportSpaces?: ReadonlySet<string>;
+  reports?: Readonly<Record<string, Readonly<Record<string, ReportState>>>>;
   contacts?: Readonly<
     Record<string, { state: string; requestId: string | null; canAccept: boolean }>
   >;
@@ -87,6 +91,15 @@ export function resolveInboxItem(item: InboxItem, facts: InboxFacts): InboxOutco
       : null;
   const source = item.source;
   switch (source.type) {
+    case "report": {
+      if (facts.reportSpaces && !facts.reportSpaces.has(source.space)) return "gone";
+      const reports = facts.reports?.[source.space];
+      if (reports === undefined) return null;
+      const state = reports[source.report];
+      if (state === "resolved") return "handled";
+      if (state === "dismissed") return "dismissed";
+      return state === undefined ? "gone" : null;
+    }
     case "friend": {
       if (!facts.contacts) return null;
       const contact = facts.contacts[source.peer];
@@ -182,6 +195,7 @@ export function trimInbox(items: readonly InboxItem[], now: number): InboxItem[]
 }
 /** Persist metadata only, even if a producer accidentally supplies a content excerpt. */
 export function metadataInboxEvent(event: InboxEvent): InboxEvent {
+  if (event.source.type === "report") return { ...event, actor: "", context: "", ext: {} };
   const privateContext =
     event.source.type === "direct" ||
     event.source.type === "invite" ||
@@ -346,7 +360,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
             ? "call"
             : definition.action === "recheck"
               ? "status"
-              : null;
+              : definition.action === "report"
+                ? "report"
+                : null;
   if (requiredSource && source.type !== requiredSource) return null;
   if (definition.category === "security" && source.type !== "status") return null;
   if (
@@ -385,7 +401,9 @@ export function parseInboxItem(value: unknown): InboxItem | null {
                     ? ["peer", "callId"]
                     : source.type === "status"
                       ? ["key", "route"]
-                      : null;
+                      : source.type === "report"
+                        ? ["space", "report"]
+                        : null;
   if (!keys || !keys.every((key) => text(source[key], 1000))) return null;
   if (
     (source.type === "direct" || source.type === "invite") &&

@@ -41,6 +41,8 @@ import type { DeadhandBackend } from "../../e2e/preview/deadhand-backend.mjs";
  * (`PAIRING_SCRIPT_NAMES`), to reach a pairing state that needs no second device.
  */
 export type PreviewStep =
+  | { readonly kind: "seed-reporting";
+      readonly view: "sheet" | "queue" | "review" | "submitted" | "profile" }
   | { readonly kind: "click" | "scroll"; readonly role: string; readonly nameKey: string }
   /** A click on what a fixture names (a person, a Space), optionally only a `data-scope`'s: the same in every locale. */
   | { readonly kind: "click-named"; readonly role: string; readonly name: string; readonly scope?: string }
@@ -223,6 +225,7 @@ async function waitForRole(role: string, name: string, scope: string | null = nu
 async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
   for (const step of steps) {
     switch (step.kind) {
+      case "seed-reporting": await (await import("./previewReporting")).seedReportingPreview(step.view); break;
       case "scroll":
       case "click": {
         const name = t(step.nameKey);
