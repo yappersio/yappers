@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { HomeHero as SharedHomeHero } from "../../../../app/shell/decor-defaults/HomeHero";
 import type { HomeHeroProps } from "../../../theme/decorSlots";
-import { catalogSource } from "../../../ui/art/catalogImages";
+import { catalogSource, catalogThumbnail } from "../../../ui/art/catalogImages";
 import { LOOK_DEFAULT_IMAGE } from "../../../ui/art/catalogModel";
 
 export function HomeHero(props: HomeHeroProps) {
@@ -13,6 +13,7 @@ export function HomeHero(props: HomeHeroProps) {
       void catalogSource(id).then(url => { if (active) setImage({ id, url }); });
     return () => { active = false; };
   }, [id]);
-  return <SharedHomeHero {...props} art={image?.id === id &&
-    <img className="terminal-home-picture" src={image.url} alt="" draggable={false} />} />;
+  const source = image?.id === id ? image.url : catalogThumbnail(id);
+  return <SharedHomeHero {...props} art={id !== LOOK_DEFAULT_IMAGE["terminal-dark"] &&
+    <img className="terminal-home-picture" src={source} alt="" draggable={false} />} />;
 }

@@ -181,7 +181,8 @@ export function useHorizontalNavFit(
       const gap = px(getComputedStyle(nav.querySelector('[data-part="list"]')!).columnGap);
       if (namesFirst && docked) {
         const iconWidth = widths.icons.reduce((sum, item) => sum + item.width + gap, -gap);
-        budget -= Math.max(0, Math.min(preferred - floor, budget - iconWidth));
+        if (preferred - floor <= budget - iconWidth + FIT_TOLERANCE)
+          budget -= Math.max(0, preferred - floor);
       }
       const named = widths.labels.reduce((sum, item) => sum + item.width + gap, -gap);
       const icons = !labels || named > budget + FIT_TOLERANCE;

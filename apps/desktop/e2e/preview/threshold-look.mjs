@@ -9,7 +9,7 @@ import { installFidelityClock } from "./fidelity-page.mjs";
 
 const port = Number(process.argv[2] ?? 1421);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid preview port");
-const root = "e2e/preview/out/threshold/slice2-fixes";
+const root = "e2e/preview/out/threshold/slice2-fixes2";
 const desktop = [[900, 640], [1024, 768], [1060, 720], [1280, 800],
   [1325, 900], [1366, 768], [1440, 900], [1920, 1080]];
 const phones = [[320, 760], [360, 800], [375, 812], [390, 844], [430, 932]];

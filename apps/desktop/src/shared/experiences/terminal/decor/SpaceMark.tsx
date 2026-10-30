@@ -1,4 +1,4 @@
-import { createContext, memo, useContext, useLayoutEffect, useSyncExternalStore } from "react";
+import { createContext, memo, useContext, useLayoutEffect, useState } from "react";
 import { useStore } from "zustand";
 import { scopedSpaceQueryStore } from "../../../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
@@ -6,29 +6,30 @@ import { spaceArtStore } from "../../../../state/appearance/spaceArtStore";
 import { catalogThumbnail } from "../../../ui/art/catalogImages";
 import { LOOK_DEFAULT_IMAGE } from "../../../ui/art/catalogModel";
 import type { DecorSlotProps } from "../../../theme/decorSlots";
-import { SpacePlanetCache } from "../art/planets";
+import { PlanetAtlas, type PlanetMark } from "../art/planets";
 
-const cache = new SpacePlanetCache();
-const DockAccount = createContext<string | undefined>(undefined);
+const cache = new PlanetAtlas();
+const DockMarks = createContext<ReadonlyMap<string, PlanetMark> | null>(null);
 
 export function SpaceMarks({ accountId, ids, children }: DecorSlotProps["SpaceMarks"]) {
-  useLayoutEffect(() => cache.prepare(accountId, ids), [accountId, ids]);
-  return <DockAccount.Provider value={accountId}>{children}</DockAccount.Provider>;
+  const [marks, setMarks] = useState<ReadonlyMap<string, PlanetMark> | null>(null);
+  useLayoutEffect(() => setMarks(cache.prepare(accountId, ids)), [accountId, ids]);
+  return <DockMarks.Provider value={marks}>{marks && children}</DockMarks.Provider>;
 }
 
+// Fallback children are replaced by generated art, so unread badges cannot invalidate the mark.
 export const SpaceMark = memo(function SpaceMark({ spaceId }: DecorSlotProps["SpaceMark"]) {
-  const batch = useContext(DockAccount);
-  const reader = useStore(scopedSpaceQueryStore, state => state.accountId);
-  const account = batch ?? reader;
-  const mark = useSyncExternalStore(cache.subscribe,
-    () => cache.read(account, spaceId), () => undefined);
+  const batch = useContext(DockMarks);
+  const account = useStore(scopedSpaceQueryStore, state => state.accountId);
+  const [single, setSingle] = useState(() => cache.read(account, spaceId));
   useLayoutEffect(() => {
-    if (batch === undefined) cache.ensure(account, spaceId);
+    if (!batch) setSingle(cache.prepare(account, [spaceId]).get(spaceId));
   }, [account, batch, spaceId]);
+  const mark = batch?.get(spaceId) ?? single;
   const chosen = useStore(spaceArtStore, state => state.entries[spaceId]);
   const picture = useSpaceIconUrl(spaceId) ?? (chosen &&
     chosen.id !== LOOK_DEFAULT_IMAGE["terminal-dark"] ? catalogThumbnail(chosen.id) : null);
   return picture ? <img className="terminal-space-mark" src={picture} alt="" draggable={false} /> :
     <svg className="terminal-space-mark" viewBox="0 0 32 32" shapeRendering="crispEdges"
       aria-hidden="true"><path fill="currentColor" d={mark?.path} /></svg>;
-});
+}, (previous, next) => previous.spaceId === next.spaceId);

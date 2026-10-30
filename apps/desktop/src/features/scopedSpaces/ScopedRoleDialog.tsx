@@ -1,3 +1,4 @@
+import { useRoleColor } from "./useRoleColor";
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";
 
@@ -17,7 +18,7 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 
 import { ScopedIconField } from "./ScopedIconField";
-import { ScopedRoleBadge, roleNameStyle, useRoleColor } from "./ScopedRoleName";
+import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
 import { ScopedRoleColorField } from "./ScopedRoleColorField";
 import { readRoleColorDraft, roleColorCss } from "./roleColor";
 import {

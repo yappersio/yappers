@@ -9,7 +9,7 @@
 // something new starts showing it, so an icon that is missing today arrives once a peer is back
 // without the reader doing anything. A new icon (a new operation id) loads behind the old one.
 
-import { useSyncExternalStore } from "react";
+import { useRef, useSyncExternalStore } from "react";
 
 import { scopedFetchSpaceAvatar, scopedSpaceAvatarImage } from "../../bridge/scopedAvatarBridge";
 import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
@@ -85,7 +85,13 @@ function avatarSummaryOf(state: ScopedSpaceQueryState, spaceId: string): ScopedS
 export function useSpaceAvatarSummary(spaceId: string): ScopedSpaceAvatarSummary | null {
   // Read from the store's current state on the server render too (zustand's own hook reads its
   // initial state there), so a markup test sees the Space list the app holds.
-  const read = () => avatarSummaryOf(scopedSpaceQueryStore.getState(), spaceId);
+  const previous = useRef<ScopedSpaceAvatarSummary | null>(null);
+  const read = () => {
+    const next = avatarSummaryOf(scopedSpaceQueryStore.getState(), spaceId);
+    if (next?.operationId !== previous.current?.operationId ||
+      next?.available !== previous.current?.available) previous.current = next;
+    return previous.current;
+  };
   return useSyncExternalStore(scopedSpaceQueryStore.subscribe, read, read);
 }
 

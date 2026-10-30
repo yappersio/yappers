@@ -1,3 +1,4 @@
+import { terminalPaints, type TerminalColors } from "../../state/appearance/terminalColors";
 // Role colours (test round 1, T10): the palette the role form offers, how a hex
 // text becomes a colour, and how a colour is made readable in a look. Pure: no
 // React, store or bridge calls.
@@ -229,4 +230,15 @@ export function readableRoleColor(
   if (readable.size >= READABLE_CACHE_MAX) readable.clear();
   readable.set(key, css);
   return css;
+}
+
+let pair: TerminalColors | undefined, backgrounds: readonly string[];
+/** One paint calculation per pair, shared by names on every Space surface. */
+export function roleSurfaces(look: LookId, colors: TerminalColors): readonly string[] | undefined {
+  if (look !== "terminal-dark") return undefined;
+  if (pair?.ink !== colors.ink || pair?.paper !== colors.paper) {
+    const { ink, line } = terminalPaints(colors);
+    pair = colors; backgrounds = [ink, line];
+  }
+  return backgrounds;
 }

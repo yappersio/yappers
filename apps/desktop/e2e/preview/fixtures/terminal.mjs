@@ -33,6 +33,7 @@ Object.assign(spaces[0], {
   messages: { general: [
     [person("aiko"), 8, "Rooftop on Saturday? Let’s meet at the ferry a little before sunset."],
     [person("kenji"), 5, "Made a packing list. Keeping it simple.\n\n```text\n# Saturday\n- Camera + spare batteries\n- A warm jacket\n- Something good to listen to\n```"],
+    [person("maya"), 3, "I’ll bring the snacks. See you by the ferry!"],
     [LOCAL_KEY, 2, "Ben hazırım. I’ll bring the spare mic. See you on Saturday."],
   ] },
   voice: { lounge: [

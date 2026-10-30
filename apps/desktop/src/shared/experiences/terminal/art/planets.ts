@@ -110,7 +110,20 @@ export function distinct(a: PlanetMark, b: PlanetMark): boolean {
 /** The caller owns one atlas per account/look lifetime; a bounded cache reuses recent marks. */
 export class PlanetAtlas {
   private cache = new Map<string, PlanetMark>();
+  private account: string | null = null;
+  private order = "";
+  private layout: ReadonlyMap<string, PlanetMark> = new Map();
   constructor(private limit = 512) {}
+
+  prepare(account: string | null, ids: readonly string[]): ReadonlyMap<string, PlanetMark> {
+    const order = ids.join(",");
+    if (account !== this.account) { this.clear(); this.account = account; }
+    if (order !== this.order) { this.layout = this.dock(ids); this.order = order; }
+    return this.layout;
+  }
+  read(account: string | null, id: string): PlanetMark | undefined {
+    return account === this.account ? this.peek(id) : undefined;
+  }
 
   dock(ids: readonly string[]): ReadonlyMap<string, PlanetMark> {
     const marks = new Map<string, PlanetMark>();
@@ -135,31 +148,6 @@ export class PlanetAtlas {
   }
 
   peek(id: string): PlanetMark | undefined { return this.cache.get(id); }
-  clear(): void { this.cache.clear(); }
+  clear(): void { this.cache.clear(); this.order = ""; this.layout = new Map(); }
   get size(): number { return this.cache.size; }
-}
-
-/** Effects prepare pixels; render reads stable snapshots without touching the LRU. */
-export class SpacePlanetCache {
-  private atlas = new PlanetAtlas();
-  private account: string | null = null;
-  private order = "";
-  private listeners = new Set<() => void>();
-  subscribe = (listener: () => void) => {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
-  };
-  read(account: string | null, id: string): PlanetMark | undefined {
-    return account === this.account ? this.atlas.peek(id) : undefined;
-  }
-  prepare(account: string | null, ids: readonly string[]): void {
-    const order = ids.join(",");
-    if (account === this.account && order === this.order) return;
-    if (account !== this.account) { this.atlas.clear(); this.account = account; }
-    this.atlas.dock(ids); this.order = order;
-    this.listeners.forEach(listener => listener());
-  }
-  ensure(account: string | null, id: string): void {
-    if (!this.read(account, id)) this.prepare(account, [id]);
-  }
 }

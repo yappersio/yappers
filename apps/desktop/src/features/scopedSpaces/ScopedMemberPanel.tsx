@@ -1,3 +1,4 @@
+import { useRoleColor } from "./useRoleColor";
 import { createMemberPersonPresenceProjection } from "./memberPersonPresence";
 import { MobileMembers } from "../../mobile/MobileMembers";
 import { memberMenuItems } from "./memberRowActions";
@@ -37,7 +38,7 @@ import type { MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
-import { ScopedRoleBadge, useRoleColor } from "./ScopedRoleName";
+import { ScopedRoleBadge } from "./ScopedRoleName";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,

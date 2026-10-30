@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { distinct, PlanetAtlas, SpacePlanetCache, planetParams } from "./planets";
+import { distinct, PlanetAtlas, planetParams } from "./planets";
 import { EMPTY_ART_KINDS } from "../../../ui/art/emptyArtKinds";
 import { renderEmpty } from "./renderEmpty";
 import { renderAvatar } from "./renderAvatar";
@@ -34,18 +34,11 @@ describe("Threshold planets", () => {
     expect(atlas.peek(subset[0])).toBeUndefined();
   });
   it("prepares once per order, retains snapshots on remount and isolates accounts", () => {
-    const cache = new SpacePlanetCache();
-    let notifications = 0;
-    const unsubscribe = cache.subscribe(() => notifications++);
-    cache.prepare("a", ids);
-    const first = cache.read("a", ids[0]);
-    cache.prepare("a", [...ids]);
-    cache.ensure("a", ids[0]);
-    expect(notifications).toBe(1);
+    const cache = new PlanetAtlas();
+    const prepared = cache.prepare("a", ids), first = cache.read("a", ids[0]);
+    expect(cache.prepare("a", [...ids])).toBe(prepared);
     expect(cache.read("a", ids[0])).toBe(first);
-    unsubscribe();
-    cache.prepare("a", ids);
-    expect(cache.read("a", ids[0])).toBe(first);
+    expect(cache.prepare("a", ids)).toBe(prepared);
     cache.prepare("b", ids);
     expect(cache.read("a", ids[0])).toBeUndefined();
     expect(cache.read("b", ids[0])).not.toBe(first);

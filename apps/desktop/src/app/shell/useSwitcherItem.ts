@@ -4,22 +4,8 @@
 // from the item's own rectangle. A skin renders `SwitcherProps.items` and spreads
 // `useSwitcherItem(props, index)` on each item's one focusable element; it
 // never handles keys or pointer gestures itself.
-//
-// Overflow: a skin shows only whole items. It measures what fits (the
-// current Space always does), reports the rest with `onOverflow`, marks them
-// hidden, and renders one "More" item with `moreProps()`, which opens the
-// menu of the hidden items and joins the roving tab stop.
-
-import {
-  useEffect,
-  type DragEvent,
-  type RefObject,
-  useMemo,
-  useRef,
-  type KeyboardEvent,
-  type MouseEvent,
-  type PointerEvent,
-} from "react";
+import { useEffect, useMemo, useRef, type DragEvent, type KeyboardEvent,
+  type MouseEvent, type PointerEvent } from "react";
 
 import type { SwitcherItem } from "./switcherModel";
 import { createPrepareIntent } from "./usePortalPrepare";
@@ -83,38 +69,25 @@ export interface SwitcherProps {
 }
 
 /** Bindings for item `index`; call it once per item from the item's own component. */
-export function useSwitcherItem(
-  input: SwitcherProps | RefObject<SwitcherProps>, index: number,
-): SwitcherItemBindings {
-  const latest = useRef({ input, index });
-  latest.current = { input, index };
-  const read = () => {
-    const source = latest.current.input;
-    return "current" in source ? source.current : source;
-  };
-  const props = read(), item = props.items[index], base = props.itemProps(index);
-  const current = () => read().itemProps(latest.current.index);
+export function useSwitcherItem(props: SwitcherProps, index: number): SwitcherItemBindings {
+  const item = props.items[index];
+  const base = props.itemProps(index);
   const element = useRef<HTMLElement | null>(null);
+  const latest = useRef({ props, item });
+  latest.current = { props, item };
   const intent = useMemo(() => createPrepareIntent(() => {
-    const props = read(), item = props.items[latest.current.index];
+    const { props, item } = latest.current;
     if (item?.kind === "space") props.onPrepare(item, element.current?.getBoundingClientRect());
   }), []);
   useEffect(() => () => intent.dispose(), [intent]);
-  const isSpace = item?.kind === "space";
+
+  if (item === undefined) return base;
+  const isSpace = item.kind === "space";
   return {
     ...base,
-    ref(node) { element.current = node; (node === null ? base : current()).ref(node); },
-    onClick(event) { current().onClick(event); },
-    onKeyDown(event) { current().onKeyDown(event); },
-    onContextMenu(event) { current().onContextMenu(event); },
-    onFocus() { current().onFocus(); if (isSpace) intent.focus(); },
-    onPointerEnter() { current().onPointerEnter(); if (isSpace) intent.pointerEnter(); },
-    onPointerLeave() { current().onPointerLeave(); intent.pointerLeave(); },
-    onPointerDown(event) { current().onPointerDown(event); },
-    onPointerMove(event) { current().onPointerMove(event); },
-    onPointerUp(event) { current().onPointerUp(event); },
-    onPointerCancel(event) { current().onPointerCancel(event); },
-    onLostPointerCapture(event) { current().onLostPointerCapture(event); },
-    onDragStart(event) { current().onDragStart(event); },
+    ref(node) { element.current = node; base.ref(node); },
+    onFocus() { base.onFocus(); if (isSpace) intent.focus(); },
+    onPointerEnter() { base.onPointerEnter(); if (isSpace) intent.pointerEnter(); },
+    onPointerLeave() { base.onPointerLeave(); intent.pointerLeave(); },
   };
 }

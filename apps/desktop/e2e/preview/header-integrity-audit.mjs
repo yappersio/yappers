@@ -207,7 +207,8 @@ export async function collectHeaderIntegrity() {
         Math.max(0, entries.length - 1) * num(getComputedStyle(scroller).columnGap) +
         (actions ? rect(actions).width / scale + num(getComputedStyle(dock).columnGap) : 0);
       if (density === undefined) delete dock.dataset.density; else dock.dataset.density = density;
-      budget -= Math.max(0, Math.min(preferred - compact, budget - total(probe.icons)));
+      if (preferred - compact <= budget - total(probe.icons) + .01)
+        budget -= Math.max(0, preferred - compact);
     }
     const hiddenIds = [...nav.querySelectorAll('[data-fit-hidden]')]
       .map(n => n.dataset.destination).filter(id => id !== 'overflow');
