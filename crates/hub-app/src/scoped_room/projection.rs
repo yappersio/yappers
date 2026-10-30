@@ -1388,13 +1388,15 @@ impl ScopedRoomUseCases {
         let blocked = blocks::blocked_accounts(&self.app);
         Ok(participants
             .into_iter()
-            .map(|participant| ScopedVoiceParticipant {
-                can_stream: state.stream_standing(participant.account_id, channel_id),
-                video: participant.video
-                    && state.stream_standing(participant.account_id, channel_id),
-                display_name: names.get(&participant.account_id).cloned(),
-                blocked: blocked.contains(&participant.account_id),
-                ..participant
+            .map(|participant| {
+                let can_stream = state.stream_standing(participant.account_id, channel_id);
+                ScopedVoiceParticipant {
+                    can_stream,
+                    video: participant.video && can_stream,
+                    display_name: names.get(&participant.account_id).cloned(),
+                    blocked: blocked.contains(&participant.account_id),
+                    ..participant
+                }
             })
             .collect())
     }

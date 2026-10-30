@@ -385,7 +385,7 @@ async fn startup_applies_the_saved_choice_to_hub_app() {
 }
 
 #[tokio::test]
-async fn without_a_call_every_command_is_refused_as_not_in_a_call() {
+async fn without_a_call_commands_are_refused_as_not_in_a_call_or_not_watching() {
     let (_directory, state) = open_state();
     let sink: SharerSink = Arc::new(|_| true);
     assert_eq!(
@@ -686,7 +686,7 @@ fn arming_the_capture_lets_one_capture_through() {
 }
 
 #[tokio::test]
-async fn camera_slots_isolate_acks_stale_completion_and_lock_cancellation() {
+async fn camera_slots_isolate_stale_completion_and_lock_cancellation() {
     let (_directory, state) = open_state();
     let (_first, cancel_first) = hold_watch(&state, 7);
     let (_second, cancel_second) = hold_watch(&state, 8);

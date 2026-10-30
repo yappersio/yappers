@@ -77,6 +77,10 @@ pub(super) struct Sharer {
 }
 
 impl Sharer {
+    fn is_camera(&self) -> bool {
+        self.settings.stream.source.is_camera()
+    }
+
     pub(super) fn info(&self) -> StreamInfo {
         let stream = self.settings.stream;
         let mut info = StreamInfo {
@@ -390,12 +394,8 @@ impl ShareHub {
         };
         let bitrate = sharer.rate.bitrate_bps();
         sharer.tree.set_bitrate(bitrate);
-        sharer.tree.set_root(root_capacity(
-            bitrate,
-            budget,
-            reserved,
-            sharer.settings.stream.source.is_camera(),
-        ));
+        let capacity = root_capacity(bitrate, budget, reserved, sharer.is_camera());
+        sharer.tree.set_root(capacity);
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
     }
 
@@ -425,12 +425,6 @@ impl ShareHub {
             self.sharer_pause(from, !watch.video);
             return;
         }
-        if sharer.settings.stream.source.is_camera()
-            && sharer.tree.viewers().len() >= usize::from(CAMERA_VIEWERS)
-        {
-            self.send_to(from, StreamControl::Refused(StreamRefusal::FULL));
-            return;
-        }
         let paused = !watch.video;
         let Some(sharer) = self.sharer.as_mut() else {
             return;
@@ -438,6 +432,10 @@ impl ShareHub {
         if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
             queued.decoders = watch.decoders;
             queued.paused = paused;
+            return;
+        }
+        if sharer.is_camera() && sharer.tree.viewers().len() >= usize::from(CAMERA_VIEWERS) {
+            self.send_to(from, StreamControl::Refused(StreamRefusal::FULL));
             return;
         }
         if self.admit(from, watch.decoders, paused) {
@@ -741,7 +739,7 @@ impl ShareHub {
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
-        if sharer.settings.stream.source.is_camera() || sharer.generation != capacity.generation {
+        if sharer.is_camera() || sharer.generation != capacity.generation {
             return;
         }
         let bitrate = sharer.rate.bitrate_bps();
@@ -855,7 +853,7 @@ impl ShareHub {
             sharer.rate.bitrate_bps(),
             budget,
             reserved,
-            sharer.settings.stream.source.is_camera(),
+            sharer.is_camera(),
         );
         sharer.tree.set_root(capacity);
         let excess: Vec<_> = sharer
@@ -907,11 +905,7 @@ impl ShareHub {
             match self.place_viewer(viewer) {
                 Some(placement) => self.assign(viewer, placement),
                 None => {
-                    if self
-                        .sharer
-                        .as_ref()
-                        .is_some_and(|s| s.settings.stream.source.is_camera())
-                    {
+                    if self.sharer.as_ref().is_some_and(Sharer::is_camera) {
                         self.send_to(viewer, StreamControl::Refused(StreamRefusal::FULL));
                         self.remove_viewer(viewer);
                     } else if let Some(sharer) = self.sharer.as_mut() {
@@ -955,12 +949,7 @@ impl ShareHub {
             && sharer.rate.bitrate_after_climb().is_none_or(|next| {
                 sharer.tree.fits_at(
                     next,
-                    root_capacity(
-                        next,
-                        budget,
-                        reserved,
-                        sharer.settings.stream.source.is_camera(),
-                    ),
+                    root_capacity(next, budget, reserved, sharer.is_camera()),
                 )
             });
         match sharer.rate.tick(majority, may_climb, now) {

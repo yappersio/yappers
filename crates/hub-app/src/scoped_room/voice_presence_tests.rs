@@ -1137,6 +1137,14 @@ async fn camera_join_without_stream_standing_joins_voice_without_the_camera() {
     let presence = listener.app.scoped_room_runtime.voice_presence();
     let (_, state) = presence.own_state(room_id).unwrap();
     assert!(state.unsigned.ext.video.is_none());
+    let refused = listener
+        .app
+        .scoped_rooms()
+        .set_voice_video(state.unsigned.join_id, true);
+    assert!(matches!(
+        refused,
+        Err(ScopedRoomError::NoStreamStanding { .. })
+    ));
     let _ = listener_session.stop().await;
     let _ = owner_session.stop().await;
 }

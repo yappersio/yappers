@@ -53,6 +53,8 @@ pub(crate) enum ForwardEnd {
     SinkClosed,
     /// The viewer stopped the watch.
     Cancelled,
+    /// The webview stopped confirming a camera's frames.
+    Stalled,
 }
 
 /// Forwards a share's events to `sink`, up to the one that ends it.
@@ -125,6 +127,7 @@ pub(super) async fn forward_viewer_events(
     let mut camera = false;
     loop {
         let event = tokio::select! {
+            biased;
             () = cancel.notified() => return ForwardEnd::Cancelled,
             event = events.recv() => match event {
                 Some(event) => event,
@@ -151,19 +154,25 @@ pub(super) async fn forward_viewer_events(
                 let Some(generation) = generation else {
                     continue;
                 };
-                tokio::select! {
-                    () = cancel.notified() => return ForwardEnd::Cancelled,
-                    room = async {
-                        let room = room_for_a_frame(&mut acked, sent);
-                        if camera {
-                            tokio::time::timeout(CAMERA_ACK_TIMEOUT, room).await
-                        } else { Ok(room.await) }
-                    } => {
-                        if room.is_err() {
-                            sink(ViewerMessage::Event(ViewerEventDto::ended(WatchEnd::LinkLost)));
-                            return ForwardEnd::SinkClosed;
-                        }
+                let room = room_for_a_frame(&mut acked, sent);
+                let stalled = async move {
+                    if camera {
+                        tokio::time::timeout(CAMERA_ACK_TIMEOUT, room)
+                            .await
+                            .is_err()
+                    } else {
+                        room.await;
+                        false
                     }
+                };
+                tokio::select! {
+                    biased;
+                    () = cancel.notified() => return ForwardEnd::Cancelled,
+                    stalled = stalled => if stalled {
+                        let ended = ViewerEventDto::ended(WatchEnd::Unavailable);
+                        sink(ViewerMessage::Event(ended));
+                        return ForwardEnd::Stalled;
+                    },
                 }
                 sent += 1;
                 ViewerMessage::Frame(
@@ -544,13 +553,13 @@ pub(super) mod tests {
             tokio::spawn(
                 async move { forward_viewer_events(receiver, &sink, acked, &cancel).await },
             );
-        assert_eq!(task.await.unwrap(), ForwardEnd::SinkClosed);
+        assert_eq!(task.await.unwrap(), ForwardEnd::Stalled);
         assert_eq!(frames_seen(&seen), MAX_FRAMES_IN_FLIGHT as usize);
         assert_eq!(
             seen.lock().unwrap().last(),
             Some(&ViewerMessage::Event(ViewerEventDto::ended(
-                WatchEnd::LinkLost
-            ),))
+                WatchEnd::Unavailable
+            )))
         );
         assert!(events.is_closed());
     }

@@ -542,23 +542,18 @@ mod tests {
                 .ringing
         );
     }
-}
-
-#[cfg(test)]
-#[test]
-fn video_changes_update_the_same_episode_without_extending_or_restarting_ringing() {
-    let calls = GroupCalls::default();
-    let room = RoomId::from_bytes([1; 32]);
-    let voice = RoomChannelId::from_bytes([2; 32]);
-    let local = AccountId::from_bytes([3; 32]);
-    let peer = AccountId::from_bytes([4; 32]);
-    let first = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 1_000, false);
-    let video = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 2_000, true);
-    assert!(first.ringing && video.ringing && video.video);
-    assert_eq!(video.ring_until_ms, first.ring_until_ms);
-    calls.decline(room);
-    let off = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 3_000, false);
-    let again = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 4_000, true);
-    assert!(!off.ringing && !again.ringing);
-    assert_eq!(again.ring_until_ms, first.ring_until_ms);
+    #[test]
+    fn video_changes_update_the_same_episode_without_extending_or_restarting_ringing() {
+        let calls = GroupCalls::default();
+        let (room, voice, local, peer) = ids();
+        let first = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 1_000, false);
+        let video = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 2_000, true);
+        assert!(first.ringing && video.ringing && video.video);
+        assert_eq!(video.ring_until_ms, first.ring_until_ms);
+        calls.decline(room);
+        let off = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 3_000, false);
+        let again = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 4_000, true);
+        assert!(!off.ringing && !again.ringing);
+        assert_eq!(again.ring_until_ms, first.ring_until_ms);
+    }
 }

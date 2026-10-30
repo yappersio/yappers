@@ -1651,7 +1651,7 @@ impl ScopedRoomUseCases {
             && !governance::state(&self.app, local.room_id)?
                 .stream_standing(local.account_id, local.channel_id)
         {
-            return Err(ScopedRoomError::NoVoiceStanding {
+            return Err(ScopedRoomError::NoStreamStanding {
                 room_id: local.room_id,
                 channel_id: local.channel_id,
                 account_id: local.account_id,

@@ -722,14 +722,89 @@ async fn camera_intent_refuses_relay_parent_and_child_before_stream_info() {
                     action: ChildAction::ADD,
                 }),
             );
-            assert!(
-                hub.with_watch(1, |hub| hub.watch_status())
-                    .unwrap()
-                    .children
-                    .is_empty()
-            );
+            settle().await;
+            let refused = root.received.lock().unwrap().iter().any(|control| {
+                matches!(control, StreamControl::Child(child)
+                    if child.child == relay.peer.peer && child.action == ChildAction::REMOVE)
+            });
+            assert!(refused);
             assert!(!hub.viewer_link_wants().contains(&relay.peer.peer));
         }
         assert!(hub.link_of(relay.peer.peer).unwrap().relay_sender.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn refused_camera_watch_tells_the_sharer_it_stopped() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let mut info = stream_info();
+    info.set_source(hub_core::video_media::StreamSource::CAMERA);
+    hub.handle_control(2, StreamControl::Info(info));
+    let (events, mut received) = mpsc::channel(8);
+    hub.open_watch(1, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+        .unwrap();
+    hub.handle_control(
+        2,
+        StreamControl::Refused(hub_core::video_media::StreamRefusal::FULL),
+    );
+    assert!(hub.cameras.is_empty());
+    assert!(matches!(
+        received.try_recv(),
+        Ok(ViewerEvent::Ended(WatchEnd::Full))
+    ));
+    settle().await;
+    // The Stop takes this device out of a sharer that still queued it.
+    assert!(
+        root.received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|control| matches!(control, StreamControl::Stop))
+    );
+}
+
+#[tokio::test]
+async fn a_camera_watch_drops_frames_past_the_camera_cap() {
+    let mut hub = hub();
+    let root = ControlsOnly::new(2);
+    hub.link_up(2, root.clone(), false);
+    let mut info = stream_info();
+    info.set_source(hub_core::video_media::StreamSource::CAMERA);
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    let (events, _events) = mpsc::channel(32);
+    hub.open_watch(0, true, root.peer.peer, VideoDecoders::H264_ANNEXB, events)
+        .unwrap();
+    hub.handle_control(2, StreamControl::Info(info.clone()));
+    hub.handle_control(
+        2,
+        StreamControl::Parent(StreamParent {
+            generation: 7,
+            parent: None,
+            depth: 1,
+        }),
+    );
+    let cap = super::super::viewer::CAMERA_FRAME_MAX_BYTES;
+    for (payload, received) in [(cap, 0), (cap / 2, 1)] {
+        let frame = ShareFrame::sign(
+            &root.device,
+            (hub.scope.room_id, hub.scope.channel_id),
+            7,
+            0,
+            EncodedVideoFrame {
+                keyframe: true,
+                capture_timestamp_us: 0,
+                codec: info.codec,
+                payload: vec![0; payload],
+            },
+        )
+        .unwrap();
+        hub.receive_frame(InboundFrame {
+            serial: 2,
+            frame: frame.into(),
+        });
+        let totals = hub.with_watch(0, |hub| hub.watch_status()).unwrap().totals;
+        assert_eq!(totals.received_frames, received);
     }
 }

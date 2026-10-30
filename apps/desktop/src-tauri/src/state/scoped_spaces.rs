@@ -931,7 +931,7 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         E::NotGroup { .. } => ScopedErrorKind::NotGroup,
         E::AlreadyInCall => ScopedErrorKind::AlreadyInCall,
         E::ClockUnavailable => ScopedErrorKind::ClockUnavailable,
-        E::NoVoiceStanding { .. } => ScopedErrorKind::NoChannelAccess,
+        E::NoVoiceStanding { .. } | E::NoStreamStanding { .. } => ScopedErrorKind::NoChannelAccess,
         E::SpaceLimitReached { .. } => ScopedErrorKind::SpaceLimitReached,
         E::ActionAdmissionUnavailable => ScopedErrorKind::ActionChanged,
         // A rotated channel key this device has not received yet (after a kick or ban) or a

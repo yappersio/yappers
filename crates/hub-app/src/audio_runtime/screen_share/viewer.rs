@@ -33,6 +33,9 @@ use super::{
 };
 
 const CAMERA_REORDER_BYTES: usize = 2 * 1024 * 1024;
+/// A camera frame, at most: wide headroom over a 720p keyframe, and it bounds the
+/// memory one camera tile's queues can pin.
+pub(super) const CAMERA_FRAME_MAX_BYTES: usize = 512 * 1024;
 /// A frame goes to the application only while this many places of its
 /// event queue stay free for the events that are not frames.
 const EVENT_HEADROOM: usize = 4;
@@ -346,6 +349,9 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
+        if viewer.is_camera() && frame.len() > CAMERA_FRAME_MAX_BYTES {
+            return;
+        }
         let Some(generation) = viewer.generation() else {
             return;
         };
@@ -691,14 +697,8 @@ impl ShareHub {
             StreamRefusal::UNSUPPORTED_CODEC => WatchEnd::UnsupportedCodec,
             _ => WatchEnd::Unavailable,
         };
-        if let Some(viewer) = self.viewer.take() {
-            for child in &viewer.children {
-                if let Some(link) = self.link_of_mut(*child) {
-                    link.relay_sender = None;
-                }
-            }
-            viewer.emit(ViewerEvent::Ended(end));
-        }
+        // The Stop drops this device from a sharer that still queues or holds it.
+        let _ = self.stop_watch(end);
     }
 
     /// The sharer placed this device: under itself, or under a relaying
@@ -764,7 +764,12 @@ impl ShareHub {
             return;
         }
         if viewer.is_camera() {
-            self.refuse_child(child.child);
+            // A camera never relays; the refusal names the sharer's share even before Info.
+            let refusal = StreamChild {
+                action: ChildAction::REMOVE,
+                ..child
+            };
+            self.send_to(from, StreamControl::Child(refusal));
             return;
         }
         if viewer.generation() != Some(child.generation) {

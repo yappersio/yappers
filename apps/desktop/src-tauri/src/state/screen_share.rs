@@ -310,10 +310,10 @@ struct ShareSlot {
     native: Option<native::NativeSlot>,
 }
 
-/// The stream this device watches: the webview's channel, the count of
-/// frames it confirmed, and the way to stop the forwarder.
+/// A stream this device watches, keyed by the webview's channel: the count
+/// of frames it confirmed, and the way to stop the forwarder.
 struct WatchSlot {
-    /// The number of the webview's channel, which names the watch.
+    /// hub-app's id of the watch.
     id: u64,
     sink: ViewerSink,
     acks: FrameAcks,

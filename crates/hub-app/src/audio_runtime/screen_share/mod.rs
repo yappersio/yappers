@@ -39,6 +39,10 @@
 //! then seals it again for each child: it can drop frames, never change
 //! them. A DM call has one viewer and no tree.
 //!
+//! A camera never relays: its sharer feeds at most `CAMERA_VIEWERS` viewers from the root. A
+//! viewer watches up to [`cameras::CAMERA_LIMIT`] cameras at once, each its own watch id, and
+//! the camera page and the one screen watch replace each other.
+//!
 //! ## Who may take part
 //!
 //! Only the call's own links carry a share, so a viewer is always a current
@@ -116,7 +120,7 @@ pub struct StreamSettings {
     /// The stream carries sound: the share sends what
     /// [`ScreenShareUseCases::push_audio`] is handed.
     pub audio: bool,
-    /// A screen, or (a DM call's) camera: what viewers show it as.
+    /// A screen or a camera: what viewers show it as.
     pub source: StreamSource,
 }
 
@@ -125,7 +129,8 @@ impl StreamSettings {
         let valid = self.codec.is_video()
             && (1..=VIDEO_MAX_DIMENSION).contains(&self.width)
             && (1..=VIDEO_MAX_DIMENSION).contains(&self.height)
-            && (1..=VIDEO_MAX_FPS).contains(&self.fps);
+            && (1..=VIDEO_MAX_FPS).contains(&self.fps)
+            && !(self.source.is_camera() && self.audio);
         if valid {
             Ok(())
         } else {

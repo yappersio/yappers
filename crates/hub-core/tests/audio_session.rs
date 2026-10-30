@@ -72,6 +72,11 @@ fn video_hello_tolerates_unknown_optional_fields() {
         vec![(4, [0xaa].as_slice())]
     );
     assert_eq!(encode_canonical_body(&hello).unwrap(), bytes);
+
+    // The unit flag refuses a value: the bool form `[2, 1, 1]` is not a video hint.
+    let mut bool_form = encode_canonical_body(&initiator_hello()).unwrap();
+    bool_form.extend([3, 2, 1, 1]);
+    assert!(decode_canonical_body::<AudioSessionHello>(&bool_form).is_err());
 }
 
 #[test]

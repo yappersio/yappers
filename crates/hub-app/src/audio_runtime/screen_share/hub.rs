@@ -469,22 +469,8 @@ impl ShareHub {
                 for peer in removed {
                     self.announced.remove(&peer);
                 }
-                if self
-                    .viewer
-                    .as_ref()
-                    .is_some_and(|viewer| !self.stream_allowed(viewer.sharer))
-                {
-                    let _ = self.stop_watch(WatchEnd::Unavailable);
-                }
-                self.each_camera(|hub| {
-                    if hub
-                        .viewer
-                        .as_ref()
-                        .is_some_and(|v| !hub.stream_allowed(v.sharer))
-                    {
-                        let _ = hub.stop_watch(WatchEnd::Unavailable);
-                    }
-                });
+                self.stop_disallowed_watch();
+                self.each_camera(Self::stop_disallowed_watch);
             }
             HubInput::Relay(relay, token) => {
                 self.relay = relay;
@@ -912,8 +898,7 @@ impl ShareHub {
                     return;
                 }
                 self.announced.insert(from, info.clone());
-                self.viewer_info(from, info.clone());
-                self.camera_from(from, |hub| hub.viewer_info(from, info));
+                self.to_viewers(from, |hub| hub.viewer_info(from, info.clone()));
             }
             StreamControl::Ended { generation } => {
                 if self
@@ -923,8 +908,7 @@ impl ShareHub {
                 {
                     self.announced.remove(&from);
                 }
-                self.viewer_ended(from, generation);
-                self.camera_from(from, |hub| hub.viewer_ended(from, generation));
+                self.to_viewers(from, |hub| hub.viewer_ended(from, generation));
             }
             StreamControl::Watch(watch) => self.sharer_watch(from, watch),
             StreamControl::Stop => self.sharer_stop(from),
@@ -948,25 +932,37 @@ impl ShareHub {
                 {
                     self.sharer_child_refused(from, child);
                 } else {
-                    self.viewer_child(from, child);
+                    self.to_viewers(from, |hub| hub.viewer_child(from, child));
                 }
             }
             StreamControl::Refused(reason) => {
-                self.viewer_refused(from, reason);
-                self.camera_from(from, |hub| hub.viewer_refused(from, reason));
+                self.to_viewers(from, |hub| hub.viewer_refused(from, reason));
             }
             StreamControl::Parent(parent) => {
-                self.viewer_parent(from, parent);
-                self.camera_from(from, |hub| hub.viewer_parent(from, parent));
+                self.to_viewers(from, |hub| hub.viewer_parent(from, parent));
             }
             StreamControl::CatchingUp { generation } => {
-                self.viewer_catching_up(generation);
-                self.camera_from(from, |hub| hub.viewer_catching_up(generation));
+                self.to_viewers(from, |hub| hub.viewer_catching_up(generation));
             }
             StreamControl::Progress(progress) => {
-                self.viewer_progress(from, progress);
-                self.camera_from(from, |hub| hub.viewer_progress(from, progress));
+                self.to_viewers(from, |hub| hub.viewer_progress(from, progress));
             }
+        }
+    }
+
+    /// Hands a control from `from` to the screen watch, then to its camera watch.
+    fn to_viewers(&mut self, from: StreamPeer, action: impl Fn(&mut Self)) {
+        action(self);
+        self.camera_from(from, &action);
+    }
+
+    fn stop_disallowed_watch(&mut self) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|viewer| !self.stream_allowed(viewer.sharer))
+        {
+            let _ = self.stop_watch(WatchEnd::Unavailable);
         }
     }
 

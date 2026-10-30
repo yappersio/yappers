@@ -948,6 +948,9 @@ impl DesktopState {
         join_id: String,
         video: bool,
     ) -> Result<ScopedVoiceStateResponse, DesktopStateError> {
+        if video {
+            self.require_app_unlocked()?;
+        }
         let join_id = parse_voice_join_id(&join_id)?;
         let identity = self.voice_identity().await?;
         let media = self.voice.media.lock().await;

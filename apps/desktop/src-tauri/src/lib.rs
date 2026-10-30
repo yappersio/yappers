@@ -658,7 +658,7 @@ pub fn run() {
             screen_share_commands::screen_share_arm_capture,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_disarm_capture,
-            // Phones send a DM call's camera through the same share.
+            // Phones send their camera through the same share.
             screen_share_commands::screen_share_start,
             screen_share_commands::screen_share_push_frame,
             screen_share_commands::screen_share_update,
