@@ -1,8 +1,11 @@
 //! P-MULTI-DEVICE-DM, D4: edits and deletes of archived DMs, in order and out of order.
 
-use hub_core::direct_message::{
-    DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DirectMessageDelete,
-    DirectMessageEdit,
+use hub_core::{
+    direct_message::{
+        DIRECT_MESSAGE_DELETE_CONTENT_TYPE, DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DirectMessageDelete,
+        DirectMessageEdit,
+    },
+    limits::ALLOWED_CLOCK_SKEW_MS,
 };
 
 use super::super::{
@@ -346,6 +349,52 @@ fn own_edit_applies_to_an_own_dm() {
     );
     assert_eq!(outcome, ChangeOutcome::Applied);
     assert_eq!(shown(&store, &device, account, peer), ["typo"]);
+}
+
+/// A peer's edit dated past this device's clock skew is refused before it is sealed: it would win
+/// every later edit, and its time would break the page the app decodes.
+#[test]
+fn edit_dated_past_the_clock_skew_is_refused() {
+    const ADMITTED_AT_MS: u64 = 30_000;
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let device = test_device(138);
+    let account = test_account(138);
+    let peer = test_account(139);
+    let (_, target) = receive(&store, &device, account, peer, 6, "original");
+    let prepare = |delivery, edited_at_ms| {
+        let packet = change_envelope(
+            &device,
+            account,
+            peer,
+            LocalMessageDirection::Incoming,
+            DIRECT_MESSAGE_EDIT_CONTENT_TYPE,
+            delivery,
+            edited_at_ms,
+        );
+        prepare_direct_message(
+            &store,
+            &device,
+            account,
+            LocalMessageDirection::Incoming,
+            &packet,
+            &edit_body(target, "edited"),
+            ADMITTED_AT_MS,
+            &mut TestEntropy(92),
+        )
+    };
+    for edited_at_ms in [ADMITTED_AT_MS + ALLOWED_CLOCK_SKEW_MS + 1, u64::MAX] {
+        assert!(matches!(
+            prepare([71; 16], edited_at_ms),
+            Err(MessageArchiveStoreError::InvalidPlaintext)
+        ));
+    }
+    let at_bound = prepare([72; 16], ADMITTED_AT_MS + ALLOWED_CLOCK_SKEW_MS).unwrap();
+    let write = store.database().begin_write().unwrap();
+    let outcome = apply_prepared_direct_message_in_write(&write, &at_bound).unwrap();
+    write.commit().unwrap();
+    assert_eq!(outcome, ChangeOutcome::Applied);
+    assert_eq!(shown(&store, &device, account, peer), ["edited"]);
 }
 
 #[test]
