@@ -2,7 +2,7 @@ import { createCallCameraCapture } from "./callCameraCapture";
 import type { StreamPeer } from "../../bridge/screenShareBridge";
 import { isCameraShare, startCamera, stopCamera } from "../screenShare/cameraActions";
 import { shareController } from "../screenShare/shareController";
-import { createCameraWatchController, watchController,
+import { createCameraWatchController, REWATCH_JITTER_MS, watchController,
   type WatchController, type WatchEndedReason } from "../screenShare/watchController";
 import { callMessages } from "../../i18n/callMessages";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -48,8 +48,11 @@ export function createCallMediaRuntime(deps: Dependencies = {
   let preparedPage: string | null = null;
   let screen: StreamPeer | null = null;
   let screenOpened = false;
-  // A share that starts again within a minute keeps its viewers.
-  let restart: { peer: StreamPeer; old: string[]; until: number } | null = null;
+  /** The generation the screen watch showed, so a stream announced before its end is new. */
+  let watched: string | null = null;
+  // A share that starts again within a minute keeps its viewers; `at` spreads their asks.
+  let restart: { peer: StreamPeer; old: string[]; until: number; at?: number } | null = null;
+  let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let retryPrepare: ReturnType<typeof setTimeout> | null = null;
   let releaseScreen: (() => void) | null = null;
   let revision = 0;
@@ -72,6 +75,11 @@ export function createCallMediaRuntime(deps: Dependencies = {
   const stopScreen = () => {
     screenOpened = false;
     return stopWatch(deps.screen);
+  };
+  const clearTimers = () => {
+    clearTimeout(restartTimer ?? undefined);
+    clearTimeout(retryPrepare ?? undefined);
+    restartTimer = retryPrepare = null;
   };
 
   const authorized = (peer: StreamPeer) => session?.participants.some(
@@ -148,7 +156,10 @@ export function createCallMediaRuntime(deps: Dependencies = {
   function observeScreen() {
     const state = deps.screen.getState();
     if (!screen) return;
-    if (state.phase === "watching") screenOpened = true;
+    if (state.phase === "watching") {
+      screenOpened = true;
+      watched = state.info?.generation ?? watched;
+    }
     // A terminal screen returns to the selected camera page; only a new Watch may retry.
     if (state.ended || (screenOpened && state.phase === "idle")) {
       const reason = state.ended?.reason;
@@ -156,9 +167,11 @@ export function createCallMediaRuntime(deps: Dependencies = {
         deps.notify(watchEndedNotice(deps.text(), reason));
       }
       restart = reason === "stream_ended" || reason === "not_live" ? { peer: screen,
-        old: screenGenerations(screen), until: Date.now() + RESTART_WAIT_MS } : null;
+        old: watched !== null ? [watched] : screenGenerations(screen),
+        until: Date.now() + RESTART_WAIT_MS } : null;
       screen = null;
       screenOpened = false;
+      watched = null;
       sync();
     }
   }
@@ -170,11 +183,18 @@ export function createCallMediaRuntime(deps: Dependencies = {
 
   function sync() {
     const mine = ++revision;
-    const back = screen === null && restart !== null && Date.now() <= restart.until ? restart : null;
+    const now = Date.now();
+    const back = screen === null && restart !== null && now <= restart.until ? restart : null;
     restart = back;
     if (back !== null && screenGenerations(back.peer).some(g => !back.old.includes(g))) {
-      screen = back.peer;
-      restart = null;
+      // The viewers that lost the stream together do not all ask its sharer at once.
+      back.at ??= now + Math.floor(Math.random() * REWATCH_JITTER_MS);
+      if (now >= back.at) {
+        screen = back.peer;
+        restart = null;
+      } else {
+        restartTimer ??= setTimeout(() => { restartTimer = null; sync(); }, back.at - now);
+      }
     }
     const shown = [...stageHolds.values()].includes(session?.requestKey ?? "");
     const selectedScreen = screen;
@@ -293,6 +313,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
     enter(next: CallMediaSession) {
       releaseScreen?.();
       releaseScreen = deps.screen.subscribe(observeScreen);
+      clearTimers();
       if (session?.prepareReception) {
         retiring.push(session.prepareReception([]).catch(() => undefined));
       }
@@ -316,6 +337,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
           if (lease !== token) return;
           releaseScreen?.();
           releaseScreen = null;
+          clearTimers();
           if (session?.prepareReception) {
             retiring.push(session.prepareReception([]).catch(() => undefined));
           }
@@ -353,6 +375,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
       if (!authorized(peer)) return false;
       screenOpened = false;
       screen = peer;
+      watched = null;
       restart = null;
       sync();
       let pending: Promise<void>;

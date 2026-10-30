@@ -411,13 +411,18 @@ async function waitForShellRoute(page, route) {
   );
 }
 
-/** Waits for P5's voice stage root (`ScopedVoiceStage.tsx`) to report `data-state="joined"` or `"not-joined"`. */
-async function waitForVoiceStageState(page, expected) {
+/** Waits for this device to be in the Lounge's call (its call strip shows) or out of it. */
+async function waitForVoiceJoined(page, joined) {
   await page.waitForFunction(
-    (state) => document.querySelector('[data-scope="voice-stage"][data-part="root"]')?.getAttribute("data-state") === state,
-    expected,
+    (expected) => (document.querySelector("[data-call-strip]") !== null) === expected,
+    joined,
     { timeout: ACTION_TIMEOUT_MS },
   );
+}
+
+/** Leaves through the voice panel's own Leave key. */
+async function leaveVoice(page) {
+  await page.locator('[data-voice-part="panel-leave"]').click();
 }
 
 // The same idle-wait rule as the fidelity fix (fidelity.mjs's own
@@ -774,8 +779,7 @@ const TRANSITIONS = {
       }
     },
   },
-  // Both round-trip (P5's probe script, scratchpad/p5interact.mjs: "Join
-  // voice" on the stage, the call toolbar's "Leave"), like route-change and
+  // Both round-trip ("Join voice" on the stage, the voice panel's Leave), like route-change and
   // channel-switch do, so each can repeat across warmup and sample runs; the
   // pair only differs in which half starts and ends the round trip, so the
   // named transition is always the first click inside `run`.
@@ -786,9 +790,9 @@ const TRANSITIONS = {
     },
     async run(page) {
       await page.getByRole("button", { name: "Join voice", exact: true }).click();
-      await waitForVoiceStageState(page, "joined");
-      await page.getByRole("toolbar", { name: "Call controls" }).getByRole("button", { name: "Leave" }).click();
-      await waitForVoiceStageState(page, "not-joined");
+      await waitForVoiceJoined(page, true);
+      await leaveVoice(page);
+      await waitForVoiceJoined(page, false);
     },
   },
   "voice-leave": {
@@ -796,13 +800,13 @@ const TRANSITIONS = {
     async setup(page) {
       await gotoRoute(page, ROUTES.tokyoLounge);
       await page.getByRole("button", { name: "Join voice", exact: true }).click();
-      await waitForVoiceStageState(page, "joined");
+      await waitForVoiceJoined(page, true);
     },
     async run(page) {
-      await page.getByRole("toolbar", { name: "Call controls" }).getByRole("button", { name: "Leave" }).click();
-      await waitForVoiceStageState(page, "not-joined");
+      await leaveVoice(page);
+      await waitForVoiceJoined(page, false);
       await page.getByRole("button", { name: "Join voice", exact: true }).click();
-      await waitForVoiceStageState(page, "joined");
+      await waitForVoiceJoined(page, true);
     },
   },
   "ambient-idle": {

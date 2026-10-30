@@ -75,7 +75,8 @@ export function probeQuality({ state, look }) {
   };
   const required = {
     chat: '[data-scope="space-channel"][data-part="root"]',
-    voice: '[data-scope="voice-stage"][data-part="root"]',
+    // Joined, the voice channel shows its call: the surface, then the call's chat.
+    voice: '.call-surface',
     messages: '[data-scope="messages-conversation"][data-part="root"]',
     home: '[data-scope="home-hero"][data-part="root"]',
     settings: '[data-scope="settings-page"][data-part="root"]',

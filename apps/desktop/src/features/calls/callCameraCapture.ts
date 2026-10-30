@@ -1,6 +1,7 @@
 import type { CallMediaSession } from "./callMediaModel";
 import type { ScreenShareNotice } from "../screenShare/screenShareNotices";
 import type { MessageCatalog } from "../../i18n/types";
+import { commandErrorCode } from "../../bridge/commandErrors";
 
 interface CaptureDependencies {
   start(current: () => boolean): Promise<boolean>;
@@ -45,9 +46,10 @@ export function createCallCameraCapture(deps: CaptureDependencies,
         await cleanup;
         if (current() && owner.synchronizeCamera) {
           try { await owner.synchronizeCamera(true); }
-          catch {
-            if (current()) deps.notify({ tone: "warning",
-              title: deps.text().cameraFailed, key: "camera-start-failed" });
+          catch (error) {
+            const denied = commandErrorCode(error) === "scoped_no_stream_access";
+            if (current()) deps.notify({ tone: "warning", key: "camera-start-failed",
+              title: denied ? deps.text().cameraNotAllowed : deps.text().cameraFailed });
             if (stopCapture === stop) {
               stopCapture = null;
               await owner.synchronizeCamera(false).catch(() => undefined);

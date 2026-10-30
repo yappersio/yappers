@@ -11,14 +11,25 @@ import { CallCameraPicture, CallCameraPager } from "./CallMediaViews";
 import { CallParticipant } from "./CallParticipant";
 import { useDmCallSpeakers } from "../messages/calls/useDmCallSpeakers";
 
+/**
+ * How long a collapsing stage stays mounted: no time without motion (the app's setting or the
+ * system's), else just past the 180 ms collapse, for a collapse whose `transitionend` never
+ * comes (one before the opening frame ran). `transitionend` unmounts it sooner.
+ */
+export function stageUnmountDelay(appMotion: string | undefined, systemReduced: boolean) {
+  return appMotion === "reduced" || systemReduced ? 0 : 250;
+}
+
 export function CallSurface() {
   const model = useCallStrip(), expanded = model?.expanded === true;
   const [open, setOpen] = useState(false), [mounted, setMounted] = useState(expanded);
   useEffect(() => {
     if (expanded) setMounted(true);
-    else if (matchMedia("(prefers-reduced-motion: reduce)").matches) setMounted(false);
+    const wait = expanded ? null : stageUnmountDelay(document.documentElement.dataset.hubMotion,
+      matchMedia("(prefers-reduced-motion: reduce)").matches);
+    const timer = wait === null ? null : setTimeout(() => setMounted(false), wait);
     const frame = requestAnimationFrame(() => setOpen(expanded));
-    return () => cancelAnimationFrame(frame);
+    return () => { cancelAnimationFrame(frame); if (timer !== null) clearTimeout(timer); };
   }, [expanded]);
   useCallMediaStage(model?.key ?? null, expanded);
   return model && <div className="call-expansion" data-call-expansion="" data-expanded={open}

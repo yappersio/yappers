@@ -44,7 +44,8 @@ export function callStripAdapter(
   return {
     key: callRequestKey(account, call), target: buildConversationRoute(call.peerAccountId),
     scope: { kind: "dm", callId: call.callId, ready } as const,
-    ready, canShare: ready, busy: state.pending !== null,
+    // Either side of a DM may send video: the Camera key shows while ringing, disabled until ready.
+    ready, canShare: true, busy: state.pending !== null,
     muted: state.state.muted, deafened: state.state.deafened, mediaError: state.state.mediaError,
     status: { calling: text.calls.calling, ringing: text.calls.ringing,
       connecting: text.calls.connecting, connected: text.calls.inCall,

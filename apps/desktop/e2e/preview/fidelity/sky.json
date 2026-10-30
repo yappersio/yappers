@@ -425,22 +425,6 @@
       ]
     },
     {
-      "label": "dock mute",
-      "mockup": ".dock__btn",
-      "app": "[data-voice-part=\"bar-mute\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
-      "label": "dock leave",
-      "mockup": ".dock__btn--leave",
-      "app": "[data-voice-part=\"bar-leave\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "voice panel signal",
       "mockup": ".vpanel__signal",
       "app": "[data-scope=\"voice-panel\"][data-part=\"signal\"]",

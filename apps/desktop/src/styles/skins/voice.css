@@ -174,10 +174,6 @@
   display: none;
 }
 
-.hub-exp-sky [data-voice-part="media-error"] {
-  margin-block-start: 72px;
-}
-
 .hub-exp-sky .hub-scope-voice-stage.hub-part-scroll {
   padding: 20px 16px 36px;
 }
@@ -747,10 +743,6 @@
   display: inline;
 }
 
-.hub-exp-night [data-voice-part="media-error"] {
-  margin-block-start: 14px;
-}
-
 /* Four stations lie on the line with their avatars' tops 284 px down the stage, as drawn. */
 .hub-exp-night .hub-scope-voice-stage.hub-part-scroll {
   padding: 60px 0 24px;
@@ -1305,10 +1297,6 @@
   font: 500 11px/1 var(--hub-font-mono);
 }
 
-.hub-exp-lens [data-voice-part="media-error"] {
-  margin-block-start: 8px;
-}
-
 .hub-exp-lens .hub-scope-voice-stage.hub-part-scroll {
   padding: 24px;
 }
@@ -1828,14 +1816,6 @@
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-path-dot,
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-level {
   display: none;
-}
-
-.hub-exp-horizon .hub-scope-voice-stage.hub-part-root[data-crowd="few"] .hub-part-relay-note {
-  position: absolute;
-  inset-block-start: 478px;
-  inset-inline: 0;
-  inline-size: fit-content;
-  margin: 0 auto;
 }
 
 /* No dock: two hint chips at the foot (`.vhint`). */
@@ -2621,12 +2601,6 @@
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-live {
   display: none;
-}
-
-.hub-exp-relay [data-voice-part="media-error"] {
-  grid-area: foot;
-  align-self: center;
-  margin: 0;
 }
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-scroll {

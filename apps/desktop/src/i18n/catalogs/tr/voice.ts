@@ -92,8 +92,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   relayNoticeTitle: "Sunucu üzerinden",
 
   // Şifreleme ifadeleri (sahip kararı 2026-09-26): kavramların çizdiği yerde, yalnızca doğruysa.
-  // Protokol sabiti (hub-audio src/live_codec.rs): Opus, mono, 48 kHz; bit hızı gösterilmez.
-  codec: "Opus 48 kHz",
   relayNodeHint: "Sunucu · sesini duyamaz",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"

@@ -87,10 +87,17 @@ function ShareBody({ accountId, source, contacts, spaceId, channelId }: Workspac
     request !== null || (matches && watchStageShown(watch)));
   useEffect(() => {
     if (request === null) return;
+    // A later Watch replaces this one; only the latest answer speaks.
+    let latest = true;
     void callMediaRuntime.watchScreen(request).then(ok => {
+      if (!latest) return;
       setRequest(null);
-      if (!ok) setError(tr ? "Paylaşım açılamadı. Görüşmeye katılıp yeniden dene." : "Could not open the share. Join the call and try again.");
+      if (!ok) {
+        setError(tr ? "Paylaşım açılamadı. Görüşmeye katılıp yeniden dene."
+          : "Could not open the share. Join the call and try again.");
+      }
     });
+    return () => { latest = false; };
   }, [request]);
   if (matches && watchStageShown(watch)) return <StreamStage name={contacts.find(contact => contact.accountId === watched.accountId)?.profile?.displayName ?? shortId(watched.accountId)} />;
   if (entry === undefined || entry.status === "loading") return <SourceUnavailable loading />;

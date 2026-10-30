@@ -113,9 +113,6 @@ export const voiceMessages = {
   joinedAt: (time: string) => `Joined ${time}`,
   relayNoticeTitle: "Through a relay",
 
-  // A protocol constant: every live session encodes Opus, mono, 48 kHz (hub-audio
-  // src/live_codec.rs). The bitrate adapts and is not reported, so it is never shown.
-  codec: "Opus 48 kHz",
   relayNodeHint: "Relay \u00b7 can't hear your audio",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"

@@ -515,8 +515,7 @@
 }
 
 /* The voice controls draw their own fills; the primitives' hover layer stays off. */
-[data-voice-part^="panel-"]::before,
-[data-voice-part^="bar-"]::before {
+[data-voice-part^="panel-"]::before {
   display: none;
 }
 
@@ -749,36 +748,6 @@
 .hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
   font-family: var(--hub-font-mono);
   font-weight: 500;
-}
-
-/*
- * A media error: one line over the top band, in room no tile uses, never
- * reserving a band or moving anything; the voice panel carries the alert and
- * the full sentence.
- */
-[data-voice-part="media-error"] {
-  z-index: var(--hub-layer-local-tooltip);
-  grid-area: top;
-  align-self: start;
-  justify-self: center;
-  grid-template-columns: auto auto minmax(0, 1fr) auto;
-  align-items: center;
-  max-inline-size: min(640px, calc(100% - 48px));
-  margin-block-start: 12px;
-  padding: 6px 6px 6px 14px;
-  background: linear-gradient(var(--hub-danger-soft), var(--hub-danger-soft)), var(--hub-surface-overlay-solid);
-  box-shadow: var(--hub-shadow-float);
-}
-
-[data-voice-part="media-error"] > .hub-scope-callout {
-  grid-row: 1;
-  grid-column: auto;
-  white-space: nowrap;
-}
-
-[data-voice-part="media-error"] > .hub-part-body {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /*
@@ -1446,7 +1415,7 @@
     forced-color-adjust: none;
   }
 
-  :is([data-voice-part^="panel-"], [data-voice-part^="bar-"])[data-pressed] {
+  [data-voice-part^="panel-"][data-pressed] {
     outline: 2px solid Highlight;
     outline-offset: -2px;
   }

@@ -16,7 +16,6 @@ function setup(answers: { share?: ShareResult } = {}) {
     [];
   const openCaptureSettings = vi.fn();
   const share = {
-    getState: vi.fn(() => ({ phase: "idle", surface: "monitor" })),
     changeSource: vi.fn(async () => answers.share ?? { ok: true }),
     setQuality: vi.fn(async () => answers.share ?? { ok: true }),
     setSound: vi.fn(async () => answers.share ?? { ok: true }),
@@ -134,7 +133,7 @@ describe("changing the quality of a share", () => {
 });
 
 describe("stopping", () => {
-  it("stops the share and the watch without a word", async () => {
+  it("stops the share without a word", async () => {
     const { dependencies, notices, share } = setup();
     await stopShare(dependencies);
     expect(share.stop).toHaveBeenCalledOnce();

@@ -18,10 +18,11 @@ export const CallParticipant = memo(function CallParticipant({ person, scope, dm
   compact: boolean;
 }) {
   const speaking = useCallSpeaking(person, scope, dm);
-  // Only the DM friend's tile is one button; a Space tile keeps its menu on right-click and keys.
+  // Only the DM friend's tile is one button, and not while it holds a Watch button; every other
+  // tile keeps its menu on right-click and keys.
   const props = { tile: person, speaking,
     spaceId: scope.kind === "scoped" ? scope.spaceId : undefined,
-    pressable: scope.kind === "dm",
+    pressable: scope.kind === "dm" && !person.live,
     onWatch: () => void callMediaRuntime.watchScreen(callPeer(person)) };
   return compact ? <ScopedVoiceListRow {...props} /> :
     <ScopedVoiceTile {...props} picture={picture} />;

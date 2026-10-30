@@ -8,7 +8,7 @@ import type { WatchController, WatchState, WatchResult } from "../screenShare/wa
 import type { AnnouncedStream } from "../../bridge/screenShareBridge";
 import { settle } from "../../test/settle";
 
-function fixture(locale: "en" | "tr" = "en") {
+function fixture(locale: "en" | "tr" = "en", shared?: () => boolean) {
   let opening: Promise<WatchResult> | null = null;
   type Fake = WatchController & { emit(change: Partial<WatchState>): void; observers(): number };
   const controllers: Fake[] = [];
@@ -47,7 +47,8 @@ function fixture(locale: "en" | "tr" = "en") {
   const text = (locale === "en" ? enCatalog : trCatalog).screenShare;
   const start = vi.fn(async (_current: () => boolean) => true), stop = vi.fn(async () => {});
   const runtime = createCallMediaRuntime({ camera: controller, screen, start, stop,
-    cameraShared: () => start.mock.calls.length > stop.mock.calls.length, text: () => text, notify });
+    cameraShared: shared ?? (() => start.mock.calls.length > stop.mock.calls.length),
+    text: () => text, notify });
   // The call stage shows, as `useCallMediaStage` holds it.
   let releaseStage = runtime.holdStage("account:request");
   const streams = Array.from({ length: 5 }, (_, i) => ({
@@ -382,7 +383,7 @@ it("prepares only the selected pending page, then opens once after its real info
   expect(prepareReception).toHaveBeenLastCalledWith([]);
 });
 
-it.each(["full", "dismissed"] as const)(
+it.each(["full", "dismissed", "stream_ended"] as const)(
   "returns from an asynchronously %s screen without retrying it on updates", async end => {
     const f = fixture(), peer = f.session.participants[0]!;
     const session = { ...f.session, streams: f.session.streams.map((stream, i) =>
@@ -406,6 +407,7 @@ it.each([[30_000, 2], [61_000, 1]] as const)(
   "watches a screen restarted %s ms after it ended again on its own while within a minute",
   async (after, watches) => {
     vi.useFakeTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
     try {
       const f = fixture(), peer = f.session.participants[0]!;
       const screenOf = (generation: string) => ({ ...f.session, streams: f.session.streams.map(
@@ -420,11 +422,76 @@ it.each([[30_000, 2], [61_000, 1]] as const)(
       lease.update(screenOf("1"));
       await vi.advanceTimersByTimeAsync(after);
       lease.update(screenOf("2"));
-      await settle();
+      // Each viewer waits its own random moment before it asks the sharer again.
+      await vi.advanceTimersByTimeAsync(749);
+      expect(f.screen.watch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(f.screen.watch).toHaveBeenCalledTimes(watches);
       expect(f.runtime.getSnapshot().mode).toBe(watches === 2 ? "screen" : "cameras");
       lease.release(); await settle();
-    } finally { vi.useRealTimers(); }
+    } finally { vi.useRealTimers(); vi.restoreAllMocks(); }
+  },
+);
+
+it("takes a new stream that was announced before the watched one ended", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture(), peer = f.session.participants[0]!;
+    const screens = (...generations: string[]) => ({ ...f.session, streams: [
+      ...generations.map(generation => ({ sharer: peer,
+        info: { source: "screen", generation } }) as AnnouncedStream),
+      ...f.session.streams.slice(1)] }) as CallMediaSession;
+    const lease = await enter(f, screens("1"));
+    expect(await f.runtime.watchScreen(peer)).toBe(true);
+    f.screen.emit({ info: { generation: "1" } as never });
+    lease.update(screens("1", "2"));
+    await settle();
+    const asked = vi.mocked(f.screen.watch).mock.calls.length;
+    f.screen.emit({ phase: "idle", sharer: null,
+      ended: { reason: "stream_ended", sharer: peer, seq: 1 } });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(f.screen.watch).toHaveBeenCalledTimes(asked + 1);
+    expect(f.runtime.getSnapshot().mode).toBe("screen");
+    lease.release(); await settle();
+  } finally { vi.useRealTimers(); }
+});
+
+it("shows a refused camera page as unavailable and asks for it again after 15 s", async () => {
+  vi.useFakeTimers();
+  try {
+    const f = fixture();
+    let refuse = true;
+    const prepareReception = vi.fn(async (peers: readonly unknown[]) => {
+      if (peers.length > 0 && refuse) { refuse = false; throw new Error("refused"); }
+    });
+    const lease = await enter(f, { ...f.session, prepareReception });
+    const reasons = () => f.runtime.getSnapshot().cameras.map(camera => camera.reason);
+    const opened = () => f.controllers.slice(1).map(c => vi.mocked(c.watch).mock.calls.length);
+    expect(reasons()).toEqual(["unavailable", "unavailable"]);
+    expect(opened()).toEqual([0, 0]);
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(opened()).toEqual([0, 0]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reasons()).toEqual([null, null]);
+    expect(opened()).toEqual([1, 1]);
+    lease.release(); await settle();
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([true, false])(
+  "says the camera stopped in the background only when it was still shared (%s)", async shared => {
+    const f = fixture("en", () => shared);
+    f.runtime.setVisible(true);
+    const lease = f.runtime.enter({ ...f.session, ready: false, granted: true });
+    lease.update({ ...f.session, granted: true });
+    await settle();
+    expect(f.start).toHaveBeenCalledTimes(1);
+    // A camera that ended by itself (unplugged, revoked) leaves the capture's bookkeeping set.
+    f.runtime.setVisible(false);
+    f.runtime.setVisible(true);
+    const told = f.notify.mock.calls.some(([notice]) => notice.key === "camera-background");
+    expect(told).toBe(shared);
+    lease.release(); await settle();
   },
 );
 
@@ -446,3 +513,19 @@ it("keeps a screen watched from another window's stage hold across call updates"
   expect(f.screen.stop).toHaveBeenCalledTimes(stops + 1);
   lease.release(); await settle();
 });
+
+it.each([
+  ["scoped_no_stream_access", "cameraNotAllowed"], ["scoped_internal", "cameraFailed"],
+] as const)(
+  "names a camera hint refused with %s", async (code, title) => {
+    const f = fixture();
+    const synchronizeCamera = vi.fn(async (on: boolean) => { if (on) throw { code }; });
+    f.runtime.setVisible(true);
+    const lease = f.runtime.enter({ ...f.session, ready: false, granted: true, synchronizeCamera });
+    lease.update({ ...f.session, granted: true, synchronizeCamera });
+    await settle();
+    expect(f.start).not.toHaveBeenCalled();
+    expect(f.notify).toHaveBeenCalledWith(expect.objectContaining({ title: f.text[title] }));
+    lease.release(); await settle();
+  },
+);

@@ -542,14 +542,6 @@
       ]
     },
     {
-      "label": "relay note",
-      "mockup": ".vnote .chip",
-      "app": "[data-scope=\"voice-stage\"][data-part=\"relay-note\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "voice dock",
       "mockup": ".vdock",
       "app": "[data-scope=\"voice-panel\"][data-part=\"root\"]",
