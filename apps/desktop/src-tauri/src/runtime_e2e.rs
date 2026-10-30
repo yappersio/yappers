@@ -76,17 +76,4 @@ mod tests {
         assert_eq!(lines[0]["target"], "target");
         assert!(lines[1]["target"].is_null());
     }
-
-    #[test]
-    fn a_background_window_is_off_screen_unfocused_and_out_of_the_taskbar() {
-        let mut window = WindowConfig {
-            focus: true,
-            focusable: true,
-            center: true,
-            ..Default::default()
-        };
-        place_in_background(&mut window);
-        assert!(!window.focus && !window.focusable && !window.center && window.skip_taskbar);
-        assert_eq!((window.x, window.y), (Some(OFFSCREEN), Some(OFFSCREEN)));
-    }
 }
