@@ -14,19 +14,11 @@ pub(super) async fn scope<F: Future>(future: F) -> F::Output {
 
 pub(super) async fn bind(mut config: EndpointConfig) -> Result<Endpoint, BindError> {
     let trusted = trusted_relay_map(config.mode, &config.relay_mode());
-    let choice = config.relays.clone();
+    let policy = crate::relays::trusted::install(config.endpoint_id(), trusted, &config.relays);
     config.mode = EndpointMode::LocalOnly;
     let endpoint = config
         .bind_with_discovery(DiscoveryMode::Unpublished)
         .await?;
-    if let Some(map) = trusted {
-        let id = endpoint.id();
-        let generation = crate::relays::trusted::install(id, map, &choice);
-        let closed = endpoint.closed();
-        tokio::spawn(async move {
-            closed.await;
-            crate::relays::trusted::forget_bind(id, generation);
-        });
-    }
+    policy.hold_until_closed(&endpoint);
     Ok(endpoint)
 }
