@@ -33,7 +33,6 @@ mod reporting_tests {
             report_id: report_id(statement.as_bytes()),
             statement,
             signature: Ed25519Signature::from_bytes([1; 64]),
-            ext: Default::default(),
         };
         ReportBytes::from_value(&report).unwrap()
     }
@@ -167,7 +166,7 @@ mod reporting_exchange_gate_tests {
         assert!(!queue.reports().request(id(0), Some(id(5000))));
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reporting_worker_is_one_serial_fifo_without_parking_blocking_threads() {
+    async fn reporting_worker_runs_jobs_in_one_serial_fifo() {
         let queue = WriterQueue::new();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (finish, done) = tokio::sync::oneshot::channel();
@@ -372,8 +371,10 @@ fn reporting_rates_refill_on_tick_and_refusals_back_off_without_reconnect() {
     let report = reporting_tests::report(local);
     assert!(!queue.send_report(reporting_tests::TOPIC, report.clone(), at));
     queue.reports().tick(at + 1);
+    assert!(!queue.send_report(reporting_tests::TOPIC, report.clone(), at + 1));
+    queue.reports().tick(at + 30_000);
     assert!(
-        queue.send_report(reporting_tests::TOPIC, report, at + 1),
-        "outbound rate refills too"
+        queue.send_report(reporting_tests::TOPIC, report, at + 30_000),
+        "outbound rate refills once per sync interval"
     );
 }

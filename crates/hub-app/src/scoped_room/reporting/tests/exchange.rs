@@ -135,7 +135,7 @@ fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
     owner
         .app
         .scoped_rooms()
-        .resolve_report(owner.device(), room, id, ReportState::Resolved, at)
+        .resolve_report(owner.device(), room, id, ReportDecision::RESOLVED, at)
         .unwrap();
     let (queue, mut frames) = WriterQueue::new_for_test();
     access(&queue, &owner, &member, room);
@@ -161,7 +161,7 @@ fn reporting_accused_peer_gets_no_metadata_body_or_status_from_a_known_id() {
     .unwrap();
     offer_changes(&owner.app, room, member.id, &queue, Some(vec![id]), at).unwrap();
     for report_id in [id, ReportId::from_bytes([88; 32])] {
-        let status = signed_status(&owner, room, report_id, ReportState::Resolved, at);
+        let status = signed_status(&owner, room, report_id, ReportDecision::RESOLVED, at);
         receive_stored(
             &owner.app,
             room,
@@ -190,7 +190,7 @@ fn reporting_terminal_holder_repairs_a_later_stale_body_on_the_same_session() {
     owner
         .app
         .scoped_rooms()
-        .resolve_report(owner.device(), room, id, ReportState::Resolved, at + 1)
+        .resolve_report(owner.device(), room, id, ReportDecision::RESOLVED, at + 1)
         .unwrap();
     let (a, mut af) = WriterQueue::new_for_test();
     let (b, mut bf) = WriterQueue::new_for_test();
@@ -246,7 +246,7 @@ fn reporting_matching_terminal_offer_receipts_stop_tick_retries() {
     owner
         .app
         .scoped_rooms()
-        .resolve_report(owner.device(), room, id, ReportState::Resolved, at)
+        .resolve_report(owner.device(), room, id, ReportDecision::RESOLVED, at)
         .unwrap();
     let status = owner
         .app

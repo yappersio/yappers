@@ -10,8 +10,9 @@ const SESSION_FRAME_BUDGET: usize = 6144;
 const SESSION_BYTE_BUDGET: usize = 48 * 1024 * 1024;
 // Four-entry offers can each produce a want, status, report receipt and status receipt.
 pub(super) const SESSION_FRAMES: usize = 5 * BOOK_PAGES + 2 * MAX_REPORTS_PER_ROOM;
-pub(super) const REPORTER_FRAMES: usize = 2 * (BOOK_PAGES + MAX_OPEN_REPORTS_PER_REPORTER);
-// An ordinary reporter sends only offers and its own open bodies.
+// An ordinary reporter sends only its open reports: their offer pages and bodies.
+pub(super) const REPORTER_FRAMES: usize =
+    2 * (MAX_OPEN_REPORTS_PER_REPORTER.div_ceil(REPORT_OFFERS) + MAX_OPEN_REPORTS_PER_REPORTER);
 pub(super) const REPORTER_BYTES: usize =
     MAX_OPEN_REPORTS_PER_REPORTER * REPORT_RELAY_BYTES + REPORTER_FRAMES * REPORT_EXCHANGE_BYTES;
 pub(super) const SESSION_BYTES: usize = SESSION_FRAMES * (2 + 32 + 1 + 1024)
@@ -98,17 +99,15 @@ mod tests {
             previous = Some(key);
         }
     }
-}
-
-#[cfg(test)]
-#[test]
-fn reporting_cache_tombstones_do_not_evict_live_retries() {
-    let mut set = BoundedSet::<u64, (), 4>::default();
-    set.insert(1, ());
-    set.insert(2, ());
-    set.insert(3, ());
-    set.remove(&2);
-    set.insert(4, ());
-    set.insert(5, ());
-    assert!([1, 3, 4, 5].iter().all(|id| set.contains(id)));
+    #[test]
+    fn reporting_cache_tombstones_do_not_evict_live_retries() {
+        let mut set = BoundedSet::<u64, (), 4>::default();
+        for n in 1..=3 {
+            set.insert(n, ());
+        }
+        set.remove(&2);
+        set.insert(4, ());
+        set.insert(5, ());
+        assert!([1, 3, 4, 5].iter().all(|id| set.contains(id)));
+    }
 }

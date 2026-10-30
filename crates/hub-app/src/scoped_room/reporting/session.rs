@@ -34,7 +34,11 @@ pub(in crate::scoped_room) fn session_changed(
     let scheduled = queue.reports().try_work(move || {
         if let Some(queue) = weak.upgrade() {
             let ids = queue.reports().take_changes();
-            let _ = now().and_then(|at| offer_changes(&app, room, peer, &queue, ids, at));
+            if let Err(error) =
+                now().and_then(|at| offer_changes(&app, room, peer, &queue, ids, at))
+            {
+                tracing::debug!(%error, "report offers skipped");
+            }
             queue.reports().finish_refresh(true);
         }
     });
@@ -85,16 +89,27 @@ pub(super) fn offer_changes(
         // A compacted outbox row has no body left to serve a want.
         if m.state == ReportState::Delivered
             || !transport::sharing(local, local_mod, peer, m.reporter, m.target_account)
-            || (!local_mod
-                && (m
-                    .receipts
-                    .as_slice()
-                    .iter()
-                    .filter(|id| recipient(&state, **id, m.target_account))
-                    .count()
-                    >= required(&state, moderators, local, m.target_account)))
         {
             continue;
+        }
+        if !local_mod {
+            let needed = required(&state, moderators, local, m.target_account);
+            let counted = m.receipts.as_slice().iter();
+            if counted
+                .filter(|id| recipient(&state, **id, m.target_account))
+                .count()
+                >= needed
+            {
+                // The threshold can fall after the last receipt: such an outbox row is delivered.
+                if needed > 0
+                    && app
+                        .store()
+                        .receipt_private_report_by(room, id, local, None, true)?
+                {
+                    invalidate_reports(app, room, None);
+                }
+                continue;
+            }
         }
         let status = app
             .store()
@@ -136,9 +151,11 @@ pub(in crate::scoped_room) async fn received(
     queue
         .reports()
         .work(move || {
-            if let Some(queue) = weak.upgrade() {
-                let _ =
-                    now().and_then(|at| receive_stored(&app, room, peer, &queue, frame.kind, at));
+            if let Some(queue) = weak.upgrade()
+                && let Err(error) =
+                    now().and_then(|at| receive_stored(&app, room, peer, &queue, frame.kind, at))
+            {
+                tracing::debug!(%error, "report frame refused");
             }
         })
         .await;

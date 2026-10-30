@@ -1,6 +1,9 @@
 use super::*;
 
+pub const REPORT_PAGE_SIZE: usize = 50;
+
 impl ScopedRoomUseCases {
+    /// Open reports first, newest first; the id breaks ties, so a cursor keeps its place.
     fn read_report_page<T>(
         &self,
         room: RoomId,
@@ -12,29 +15,29 @@ impl ScopedRoomUseCases {
         if !is_report_moderator(&state, local) {
             return Err(ReportError::Denied);
         }
+        let mut book = self.app.store().private_report_metadata_page(
+            room,
+            None,
+            now,
+            hub_store::reporting::MAX_ROOM_ENTRIES,
+        )?;
+        book.retain(|(_, m)| m.target_account != Some(local));
+        book.sort_unstable_by_key(|(id, m)| {
+            (
+                m.state != ReportState::Open,
+                std::cmp::Reverse(m.created_at_ms),
+                *id,
+            )
+        });
+        let start = after
+            .and_then(|cursor| book.iter().position(|(id, _)| *id == cursor))
+            .map_or(0, |at| at + 1);
         let mut rows = Vec::new();
-        let mut cursor = after;
-        'pages: loop {
-            let page = self.app.store().private_report_metadata_page(
-                room,
-                cursor,
-                now,
-                REPORT_SCAN_SIZE,
-            )?;
-            let complete = page.len() < REPORT_SCAN_SIZE;
-            cursor = page.last().map(|(id, _)| *id);
-            for (id, meta) in page {
-                if meta.target_account == Some(local) {
-                    continue;
-                }
-                if let Some(row) = project(id, meta, local)? {
-                    rows.push((id, row));
-                }
-                if rows.len() == REPORT_PAGE_SIZE + 1 {
-                    break 'pages;
-                }
+        for (id, meta) in book.into_iter().skip(start) {
+            if let Some(row) = project(id, meta, local)? {
+                rows.push((id, row));
             }
-            if complete {
+            if rows.len() > REPORT_PAGE_SIZE {
                 break;
             }
         }

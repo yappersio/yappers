@@ -74,7 +74,7 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
             .unwrap()
             .0
     );
-    uc.resolve_report(owner.device(), room, id, ReportState::Dismissed, 1101)
+    uc.resolve_report(owner.device(), room, id, ReportDecision::DISMISSED, 1101)
         .unwrap();
     uc.receive_report(room, member.id, topic(room).unwrap(), bytes, 1102)
         .unwrap();
@@ -82,7 +82,7 @@ fn reporting_member_submission_private_receipt_and_moderator_terminal_catchup() 
         uc.reports(room, None, 1102).unwrap().rows[0].meta.state,
         ReportState::Dismissed
     );
-    uc.resolve_report(owner.device(), room, id, ReportState::Resolved, 1103)
+    uc.resolve_report(owner.device(), room, id, ReportDecision::RESOLVED, 1103)
         .unwrap();
     assert_eq!(
         uc.reports(room, None, 1103).unwrap().rows[0].meta.state,

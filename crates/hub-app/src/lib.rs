@@ -148,7 +148,7 @@ mod scoped_join_link;
 mod scoped_link_display_hint;
 mod scoped_room;
 pub use scoped_room::reporting::{
-    ReportError, ScopedReport, ScopedReportsPage, is_report_moderator,
+    REPORT_PAGE_SIZE, ReportError, ScopedReport, ScopedReportsPage, is_report_moderator,
 };
 mod scoped_session_priorities;
 mod search;

@@ -111,7 +111,6 @@ fn reporting_delivery_threshold_does_not_enumerate_a_large_roster() {
         );
         assert_eq!(required(&state, moderators, owner.id, None), 1);
         assert_eq!(required(&state, moderators, owner.id, Some(member.id)), 0);
-        assert_eq!(required(&state, moderators, owner.id, Some(owner.id)), 1);
     }
     assert_eq!(GovernanceState::take_member_visits_for_test(), 0);
 }

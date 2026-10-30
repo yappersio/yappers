@@ -36,7 +36,8 @@ pub(in crate::scoped_room) fn permissions_changed(
     {
         return;
     }
-    let banned_changed = before.is_some_and(|b| !b.same_banned_accounts(state));
+    // Only a moderator's book holds other reporters' rows for a ban to compact.
+    let banned_changed = is && before.is_some_and(|b| !b.same_banned_accounts(state));
     let cleanup = ((access_changed && !is)
         || banned_changed
         || (cold && (!is || state.banned_account_count() != 0)))

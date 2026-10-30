@@ -10,8 +10,8 @@ fn descending_statuses(
     (at..at + 1000)
         .find_map(|time| {
             let pair = vec![
-                signed_status(author, room, ids[0], ReportState::Resolved, time),
-                signed_status(author, room, ids[1], ReportState::Resolved, time),
+                signed_status(author, room, ids[0], ReportDecision::RESOLVED, time),
+                signed_status(author, room, ids[1], ReportDecision::RESOLVED, time),
             ];
             (hash(&pair[0]) > hash(&pair[1])).then_some(pair)
         })
@@ -193,7 +193,7 @@ fn reporting_moderator_reporter_keeps_the_row_it_shares() {
 }
 
 #[test]
-fn reporting_compacted_outbox_is_not_offered_when_more_moderators_are_required() {
+fn reporting_outbox_compacts_when_required_falls_and_stays_unoffered_when_it_rises() {
     let owner = Account::new();
     let member = Account::new();
     let third = Account::new();
@@ -204,20 +204,53 @@ fn reporting_compacted_outbox_is_not_offered_when_more_moderators_are_required()
         );
     }
     join(&owner, &third, room, 1040);
+    let admin = |appoint: bool, at| {
+        let rooms = owner.app.scoped_rooms();
+        if appoint {
+            rooms
+                .appoint_admin(owner.device(), room, third.id, at)
+                .unwrap();
+        } else {
+            rooms
+                .remove_admin(owner.device(), room, third.id, at)
+                .unwrap();
+        }
+        exchange(&owner, &member, room);
+    };
+    admin(true, 1080);
     let at = now().unwrap();
     let id = submit(&member, room, 1, at);
-    member
-        .app
-        .scoped_rooms()
-        .receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
+    let uc = member.app.scoped_rooms();
+    uc.receive_report_receipt(room, owner.id, topic(room).unwrap(), id)
         .unwrap();
-    owner
-        .app
-        .scoped_rooms()
-        .appoint_admin(owner.device(), room, third.id, 1080)
-        .unwrap();
-    exchange(&owner, &member, room);
+    let state = || {
+        member
+            .app
+            .store()
+            .private_report_meta(room, id)
+            .unwrap()
+            .unwrap()
+            .state
+    };
+    assert_eq!(state(), ReportState::Open);
+    admin(false, 1090);
     let (queue, mut frames) = WriterQueue::new_for_test();
+    access(&queue, &member, &owner, room);
+    offer_changes(&member.app, room, owner.id, &queue, None, at).unwrap();
+    assert_eq!(
+        state(),
+        ReportState::Delivered,
+        "one moderator now suffices"
+    );
+    assert!(
+        member
+            .app
+            .store()
+            .private_report(room, id)
+            .unwrap()
+            .is_none()
+    );
+    admin(true, 1100);
     access(&queue, &member, &third, room);
     offer_changes(&member.app, room, third.id, &queue, None, at).unwrap();
     assert!(

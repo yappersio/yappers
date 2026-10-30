@@ -858,6 +858,9 @@ fn announcement_of(push: &RoomScopedFrame) -> Option<RoomScopedFrame> {
     })
 }
 
+/// A queue's state, its writer task's wake-up, and -- in a test's stand-in
+/// queue ([`WriterQueue::new_for_test`]) -- where its frames go instead of a
+/// stream.
 struct QueueShared {
     reports: super::reporting::transport::Session,
     #[cfg(feature = "swarm-hooks")]

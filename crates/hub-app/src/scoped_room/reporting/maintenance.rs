@@ -8,8 +8,10 @@ pub(super) struct Request {
     pub purge: bool,
     pub invalidate: bool,
 }
+/// Each room's coalesced request; `None` once the owner is gone.
+type Pending = Arc<Mutex<Option<VecDeque<(RoomId, Request)>>>>;
 pub(in crate::scoped_room) struct Maintenance {
-    pub(super) pending: Arc<Mutex<Option<VecDeque<(RoomId, Request)>>>>,
+    pub(super) pending: Pending,
     changed: Arc<Condvar>,
     #[cfg(test)]
     pub(super) gate: Arc<Mutex<()>>,
@@ -67,7 +69,9 @@ impl Maintenance {
     /// Never waits: requests coalesce per room, and only rooms with an evaluator ask.
     pub(super) fn request(&self, room: RoomId, request: Request) {
         let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let rooms = pending.as_mut().expect("dispatcher lives during admission");
+        let rooms = pending
+            .as_mut()
+            .expect("the dispatcher outlives its owner's requests");
         if let Some((_, held)) = rooms.iter_mut().find(|(id, _)| *id == room) {
             held.local = request.local;
             held.purge |= request.purge;
@@ -108,6 +112,10 @@ fn clean(
         &banned,
         (request.purge || !moderator).then_some(request.local),
     );
+    // A failed purge runs again when the room's evaluator next loads.
+    if let Err(error) = &result {
+        tracing::warn!(%error, "report maintenance failed");
+    }
     if result.is_ok_and(|change| change == ReportMaintenance::ReportsChanged || request.invalidate)
     {
         let _ = publisher.publish(

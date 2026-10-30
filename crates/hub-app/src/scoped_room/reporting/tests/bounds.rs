@@ -81,7 +81,6 @@ fn reporting_cold_cleanup_recovers_an_interrupted_purge_after_reopen() {
     drop(held);
     let mut events = reopened.subscribe_state_invalidations();
     governance::state(&reopened, room).unwrap();
-    governance::committed(&reopened, room, &[]);
     eventually(|| {
         reopened
             .store()

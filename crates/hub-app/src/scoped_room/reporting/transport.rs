@@ -1,15 +1,15 @@
 //! One session's private report policy, bounded peer view, rates and worker.
 use super::*;
+use budget::{BoundedSet, REPORTER_BYTES, REPORTER_FRAMES, SESSION_BYTES, SESSION_FRAMES};
 use hub_store::reporting::MAX_ROOM_ENTRIES;
-use privileged_relay::{
-    BoundedSet, REPORTER_BYTES, REPORTER_FRAMES, SESSION_BYTES, SESSION_FRAMES,
-};
 use std::{collections::BTreeSet, sync::OnceLock};
 use tokio::sync::{Notify, Semaphore, mpsc};
 use tokio_util::sync::CancellationToken;
 
 pub(super) const REPORT_WORK_BACKLOG: usize = 7;
-static REPORT_BLOCKING_JOBS: Semaphore = Semaphore::const_new(REPORT_WORK_BACKLOG + 1);
+// Report store work of every session together takes at most eight blocking threads.
+static REPORT_BLOCKING_JOBS: Semaphore = Semaphore::const_new(8);
+const REFILL_MS: u64 = super::super::sync::SCOPED_SYNC_ANTI_ENTROPY_INTERVAL.as_millis() as u64;
 pub(super) const RETRY_MIN_MS: u32 = 60_000;
 pub(super) const RETRY_MAX_MS: u32 = 3_600_000;
 type Job = Box<dyn FnOnce() + Send>;
@@ -30,7 +30,7 @@ struct PeerView {
     status: Option<ReportId>,
     pending_status: Option<ReportId>,
     in_flight: bool,
-    /// Zero until an unanswered send arms the row; only `tick` moves an armed row on.
+    /// Zero until an unanswered or refused send arms the row.
     retry_at: u64,
     retry_ms: u32,
 }
@@ -70,6 +70,7 @@ struct PeerState {
     inbound: usize,
     inbound_frames: usize,
     outbound: usize,
+    refilled_at: u64,
     access: Option<Access>,
     unsupported: bool,
 }
@@ -116,15 +117,15 @@ pub(in crate::scoped_room) fn is_report(frame: &RoomScopedFrameKind) -> bool {
             | RoomScopedFrameKind::ReportReceipt { .. }
     )
 }
-fn permits(frame: &RoomScopedFrameKind, local_mod: bool, peer_mod: bool) -> bool {
+fn permits(frame: &RoomScopedFrameKind, sender_mod: bool, receiver_mod: bool) -> bool {
     match frame {
-        RoomScopedFrameKind::ReportRelay { .. } => peer_mod,
-        RoomScopedFrameKind::ReportStatusRelay { .. } => local_mod && peer_mod,
+        RoomScopedFrameKind::ReportRelay { .. } => receiver_mod,
+        RoomScopedFrameKind::ReportStatusRelay { .. } => sender_mod && receiver_mod,
         RoomScopedFrameKind::ReportReceipt { ext, .. } => {
-            local_mod && (!ext.status_receipt.unwrap_or(false) || peer_mod)
+            sender_mod && (!ext.status_receipt.unwrap_or(false) || receiver_mod)
         }
         RoomScopedFrameKind::ReportExchange { offers, want, .. } => {
-            (offers.is_empty() || peer_mod) && (want.is_empty() || local_mod)
+            (offers.is_empty() || receiver_mod) && (want.is_empty() || sender_mod)
         }
         _ => false,
     }
@@ -282,10 +283,13 @@ impl Session {
         v.retry_at = at.saturating_add(v.retry_ms.into());
         v.retry_ms
     }
-    /// Refills rates and retries each due row, doubling its backoff up to the maximum.
+    /// Refills rates once per sync interval, however often the session wakes, and retries each
+    /// due row, doubling its backoff up to the maximum.
     pub(crate) fn tick(&self, at: u64) {
         let mut s = self.state();
-        (s.inbound, s.inbound_frames, s.outbound) = (0, 0, 0);
+        if at >= s.refilled_at.saturating_add(REFILL_MS) {
+            (s.inbound, s.inbound_frames, s.outbound, s.refilled_at) = (0, 0, 0, at);
+        }
         let mut due = Vec::new();
         for (id, v) in s.view.iter_mut() {
             if v.retry_at == 0 || v.retry_at > at {

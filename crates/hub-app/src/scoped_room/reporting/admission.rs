@@ -40,19 +40,20 @@ impl ScopedRoomUseCases {
             {
                 return Err(ReportError::Denied);
             }
-            if peer == unverified.reporter
-                && !store.private_report_rate_available(room, unverified.reporter, now)?
-            {
+            // A moderator relaying its own account's report is catch-up, not new ingress.
+            let direct = peer == unverified.reporter && !is_report_moderator(&state, peer);
+            if direct && !store.private_report_rate_available(room, unverified.reporter, now)? {
                 return Err(hub_store::reporting::ReportStoreError::RateLimited.into());
             }
-            let s = verified(
+            verified(
                 self.resolve_authority(room, unverified.reporter)?.as_ref(),
                 &state,
                 room,
                 &report,
+                &unverified,
                 now,
             )?;
-            store.admit_private_report_from(&report, now, peer == s.reporter)?;
+            store.admit_private_report_from(&report, now, direct)?;
             invalidate_reports(&self.app, room, Some(report.report_id));
             Ok(report.report_id)
         })
@@ -149,7 +150,7 @@ impl ScopedRoomUseCases {
             let delivered = needed > 0 && received >= needed && !is_report_moderator(&state, local);
             if m.reporter == local
                 && peer != local
-                && store.receipt_private_report_by(room, id, local, peer, delivered)?
+                && store.receipt_private_report_by(room, id, local, Some(peer), delivered)?
             {
                 invalidate_reports(&self.app, room, None);
             }

@@ -35,7 +35,7 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
     owner
         .app
         .scoped_rooms()
-        .resolve_report(owner.device(), room, id, ReportState::Resolved, at)
+        .resolve_report(owner.device(), room, id, ReportDecision::RESOLVED, at)
         .unwrap();
     let status = owner
         .app
@@ -83,8 +83,10 @@ fn reporting_repair_requires_durable_session_specific_report_and_status_receipts
         .scoped_rooms()
         .receive_report_status(room, owner.id, topic(room).unwrap(), status, at)
         .unwrap();
-    let mut ext = ReportReceiptExt::default();
-    ext.status_receipt = Some(true);
+    let ext = ReportReceiptExt {
+        status_receipt: Some(true),
+        ..Default::default()
+    };
     receive_stored(
         &owner.app,
         room,
@@ -148,7 +150,7 @@ fn reporting_wrong_author_manifests_are_refused_for_report_and_status() {
                 .unwrap()
                 .current_manifest()
                 .manifest_id,
-            state: ReportState::Resolved,
+            decision: ReportDecision::RESOLVED,
             created_at_ms: 1100,
             ext: Default::default(),
         })
@@ -195,7 +197,7 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
                 .unwrap()
                 .current_manifest()
                 .manifest_id,
-            state: ReportState::Resolved,
+            decision: ReportDecision::RESOLVED,
             created_at_ms: 1100,
             ext: Default::default(),
         })
@@ -228,7 +230,7 @@ fn reporting_current_moderator_relay_preserves_a_decision_from_before_demotion()
     member
         .app
         .scoped_rooms()
-        .resolve_report(member.device(), room, id, ReportState::Resolved, 1100)
+        .resolve_report(member.device(), room, id, ReportDecision::RESOLVED, 1100)
         .unwrap();
     let decision = member
         .app

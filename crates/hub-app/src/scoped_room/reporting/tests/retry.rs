@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 fn turn(
     a: &Account,
     b: &Account,
@@ -61,7 +62,7 @@ fn reporting_body_and_status_refusals_retry_without_reconnect() {
         assert!(store.private_report_meta(room, id).unwrap().is_none());
         if let Some(held) = held {
             owner_uc
-                .resolve_report(owner.device(), room, held, ReportState::Resolved, at + 1)
+                .resolve_report(owner.device(), room, held, ReportDecision::RESOLVED, at + 1)
                 .unwrap();
         }
         assert!(due(&a, at + 59_999).is_empty());
@@ -76,7 +77,7 @@ fn reporting_body_and_status_refusals_retry_without_reconnect() {
         }
 
         let future = at + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 120_000;
-        uc.resolve_report(member.device(), room, id, ReportState::Resolved, future)
+        uc.resolve_report(member.device(), room, id, ReportDecision::RESOLVED, future)
             .unwrap();
         let status = member
             .app
@@ -111,7 +112,7 @@ fn reporting_unanswered_offers_back_off_to_a_few_an_hour() {
             owner
                 .app
                 .scoped_rooms()
-                .resolve_report(owner.device(), room, id, ReportState::Resolved, at)
+                .resolve_report(owner.device(), room, id, ReportDecision::RESOLVED, at)
                 .unwrap();
         }
         let (a, mut af) = WriterQueue::new_for_test();
@@ -142,4 +143,53 @@ fn reporting_unanswered_offers_back_off_to_a_few_an_hour() {
         }
         assert!(sent <= 7, "{sent} offers in an hour");
     }
+}
+
+/// Fills `queue`'s reply classes; what it took stays charged until the caller writes it.
+fn saturate(
+    queue: &WriterQueue,
+    frames: &mut Frames,
+    room: RoomId,
+) -> Vec<crate::scoped_room::writer::QueuedFrame> {
+    let filler = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::HeadsDigest {
+            topic: topic(room).unwrap(),
+            digest: hub_core::room_scoped_session::RoomScopedHeadsDigest::from_bytes([1; 32]),
+            request: false,
+        },
+    };
+    while queue.enqueue_bulk(filler.clone()).unwrap() {}
+    std::iter::from_fn(|| frames.try_recv().ok()).collect()
+}
+fn exchanged(frames: &mut Frames, id: ReportId) -> bool {
+    std::iter::from_fn(|| frames.try_recv().ok()).any(|f| {
+        matches!(&f.frame.kind, RoomScopedFrameKind::ReportExchange { offers, want, .. }
+            if offers.as_slice().iter().any(|o| o.id == id) || want.as_slice().contains(&id))
+    })
+}
+
+#[test]
+fn reporting_offer_and_want_pages_the_writer_refused_retry_on_tick() {
+    let (owner, member, room) = moderators();
+    let at = now().unwrap();
+    let id = submit(&member, room, 1, at);
+    let (a, mut af) = WriterQueue::new_for_test();
+    let (b, mut bf) = WriterQueue::new_for_test();
+    access(&a, &member, &owner, room);
+    access(&b, &owner, &member, room);
+    let held = saturate(&a, &mut af, room);
+    offer_changes(&member.app, room, owner.id, &a, Some(vec![id]), at).unwrap();
+    assert!(!exchanged(&mut af, id));
+    held.into_iter().for_each(|f| drop(a.written_for_test(f)));
+    let later = at + 60_000;
+    offer_changes(&member.app, room, owner.id, &a, Some(due(&a, later)), later).unwrap();
+    let held = saturate(&b, &mut bf, room);
+    forward(&mut af, &owner, &member, room, &b, later);
+    offer_changes(&owner.app, room, member.id, &b, Some(vec![]), later).unwrap();
+    assert!(!exchanged(&mut bf, id));
+    held.into_iter().for_each(|f| drop(b.written_for_test(f)));
+    let last = later + 60_000;
+    offer_changes(&owner.app, room, member.id, &b, Some(due(&b, last)), last).unwrap();
+    assert!(exchanged(&mut bf, id), "the refused want is asked again");
 }

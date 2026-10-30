@@ -140,7 +140,7 @@ fn signed_status(
     author: &Account,
     room: RoomId,
     id: ReportId,
-    state: ReportState,
+    decision: ReportDecision,
     at: u64,
 ) -> ReportStatusBytes {
     ReportStatusBytes::from_value(
@@ -160,7 +160,7 @@ fn signed_status(
                     .unwrap()
                     .current_manifest()
                     .manifest_id,
-                state,
+                decision,
                 created_at_ms: at,
                 ext: Default::default(),
             })

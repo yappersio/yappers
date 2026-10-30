@@ -12,7 +12,7 @@ pub(super) fn required(
     reporter: AccountId,
     target: Option<AccountId>,
 ) -> usize {
-    let excluded = [Some(reporter), target.filter(|target| *target != reporter)]
+    let excluded = [Some(reporter), target]
         .into_iter()
         .flatten()
         .filter(|id| is_report_moderator(state, *id))
@@ -26,7 +26,7 @@ pub(super) fn recipient(
 ) -> bool {
     is_report_moderator(state, account) && target != Some(account)
 }
-/// Current moderators may relay retained decisions; ordinary peers cannot introduce decisions.
+/// Whether `account` held report moderation at `at`, now or through a since-lost grant.
 pub(super) fn moderator_at(state: &GovernanceState, account: AccountId, at: u64) -> bool {
     if is_report_moderator(state, account) {
         return true;
@@ -106,14 +106,15 @@ pub(super) fn key_at(
         .map(|entry| entry.signing_public_key)
         .ok_or(ReportError::Denied)
 }
+/// `s` is `report`'s own statement, decoded once by the caller.
 pub(super) fn verified(
     authority: &AcceptedRoomAccountAuthority,
     state: &GovernanceState,
     room: RoomId,
     report: &SignedReport,
+    s: &ReportStatement,
     now: u64,
-) -> Result<ReportStatement, ReportError> {
-    let s = report.statement.decode()?;
+) -> Result<(), ReportError> {
     if s.room_id != room || !report_fresh(s.created_at_ms, now) {
         return Err(ReportError::Denied);
     }
@@ -129,5 +130,5 @@ pub(super) fn verified(
         )?,
         report,
     )?;
-    Ok(s)
+    Ok(())
 }

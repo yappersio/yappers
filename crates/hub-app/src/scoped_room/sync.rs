@@ -3160,7 +3160,7 @@ async fn handle_inbound_frame(
         // fewer kinds, so an answer here names a notice it sent, or a request
         // a later build adds and marks unavailable for the peer: dropped.
         RoomScopedFrameKind::Unsupported { kind } => {
-            if (62..=65).contains(&kind) {
+            if hub_core::reporting::REPORT_FRAME_TAGS.contains(&kind) {
                 queue.mark_report_unsupported();
             }
             if kind == 54

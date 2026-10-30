@@ -37,13 +37,14 @@ impl ScopedRoomUseCases {
             if state.space_kind() == Some(hub_core::room_scoped_control::SpaceKind::GROUP)
                 || !state.is_member(local)
                 || statement.reporter != local
+                || statement.target_account == Some(local)
             {
                 return Err(ReportError::Denied);
             }
             let authority = self.resolve_authority(room, local)?;
-            let report = device.sign_space_report(statement)?;
-            verified(&authority, &state, room, &report, now)?;
-            let admitted = store.admit_private_report_from(&report, now, true)?;
+            let report = device.sign_space_report(statement.clone())?;
+            verified(&authority, &state, room, &report, &statement, now)?;
+            let admitted = store.admit_own_private_report(&report, now)?;
             let id = report.report_id;
             invalidate_reports(&self.app, room, admitted.then_some(id));
             Ok(id)
@@ -54,7 +55,7 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room: RoomId,
         report_id: ReportId,
-        terminal: ReportState,
+        decision: ReportDecision,
         now: u64,
     ) -> Result<(), ReportError> {
         self.with_report_room(room, |local, state| {
@@ -86,7 +87,7 @@ impl ScopedRoomUseCases {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
                 author_manifest_id: authority.current_manifest().manifest_id,
-                state: terminal,
+                decision,
                 created_at_ms: now,
                 ext: Default::default(),
             })?;

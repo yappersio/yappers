@@ -111,13 +111,14 @@ impl WriterQueue {
                 entries: BoundedVec::new(entries).expect("status page"),
                 ext: Default::default(),
             });
-            if self.admit_report(&mut s, status, &[]) {
-                for (id, hash, _) in page {
+            let admitted = self.admit_report(&mut s, status, &[]);
+            for (id, hash, _) in page {
+                if admitted {
                     s.statuses.insert(*hash, *id);
-                    let v = s.peer(*id);
-                    v.pending_status = Some(*hash);
-                    v.arm(at);
+                    s.peer(*id).pending_status = Some(*hash);
                 }
+                // A refused page waits for its row's retry like an unanswered one.
+                s.peer(*id).arm(at);
             }
         }
     }
@@ -140,23 +141,27 @@ impl WriterQueue {
         for page in offers.chunks(REPORT_OFFERS) {
             let authors: Vec<_> = page.iter().map(|o| (o.reporter, o.target)).collect();
             let mut s = self.reports().state();
-            if self.admit_report(&mut s, exchange_frame(topic, page, &[]), &authors) {
-                for o in page {
-                    let v = s.peer(o.id);
+            let admitted = self.admit_report(&mut s, exchange_frame(topic, page, &[]), &authors);
+            for o in page {
+                let v = s.peer(o.id);
+                if admitted {
                     v.offered = Some(o.status);
-                    if o.status.is_none() {
-                        v.arm(at);
-                    }
+                }
+                if admitted && o.status.is_some() {
+                    v.settle();
+                } else {
+                    v.arm(at);
                 }
             }
         }
         for page in wants.chunks(REPORT_WANTS) {
             let mut s = self.reports().state();
-            if self.admit_report(&mut s, exchange_frame(topic, &[], page), &[]) {
-                for id in page {
+            let admitted = self.admit_report(&mut s, exchange_frame(topic, &[], page), &[]);
+            for id in page {
+                if admitted {
                     s.wants.remove(id);
-                    s.peer(*id).arm(at);
                 }
+                s.peer(*id).arm(at);
             }
         }
     }
@@ -169,9 +174,11 @@ impl WriterQueue {
     ) {
         ids.sort_unstable();
         ids.dedup();
-        let mut ext = ReportReceiptExt::default();
-        ext.status_receipt = status.then_some(true);
-        ext.retry_after_ms = retry;
+        let ext = ReportReceiptExt {
+            status_receipt: status.then_some(true),
+            retry_after_ms: retry,
+            ..Default::default()
+        };
         for part in ids.chunks(REPORT_WANTS) {
             let receipt = frame(RoomScopedFrameKind::ReportReceipt {
                 topic,

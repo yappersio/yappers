@@ -4687,7 +4687,7 @@ async fn reporting_second_devices_are_admitted_more_than_five_minutes_after_fili
             &moderator.device,
             room,
             id,
-            hub_core::reporting::ReportState::Resolved,
+            hub_core::reporting::ReportDecision::RESOLVED,
             filed + 1,
         )
         .unwrap();

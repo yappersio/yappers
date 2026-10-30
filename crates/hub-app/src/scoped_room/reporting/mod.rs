@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 mod admission;
 mod authority;
+mod budget;
 mod incoming;
 mod lifecycle;
 mod maintenance;
@@ -25,19 +26,19 @@ mod session;
 pub(in crate::scoped_room) mod transport;
 mod use_cases;
 
-use super::privileged_relay;
 pub use authority::is_report_moderator;
 use authority::{key_at, moderator_at, recipient, required, verified};
 use incoming::Incoming;
 use lifecycle::invalidate_reports;
 pub(super) use lifecycle::permissions_changed;
 pub(super) use maintenance::Maintenance;
+pub use queries::REPORT_PAGE_SIZE;
 pub(super) use session::{received, session_changed};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ReportError {
     #[error(transparent)]
-    Room(#[from] ScopedRoomError),
+    Room(Box<ScopedRoomError>),
     #[error(transparent)]
     Store(#[from] hub_store::reporting::ReportStoreError),
     #[error(transparent)]
@@ -46,6 +47,13 @@ pub enum ReportError {
     Crypto(#[from] hub_crypto::CryptoError),
     #[error("report access denied")]
     Denied,
+    #[error("no wall clock")]
+    Clock,
+}
+impl From<ScopedRoomError> for ReportError {
+    fn from(error: ScopedRoomError) -> Self {
+        Self::Room(Box::new(error))
+    }
 }
 pub struct ScopedReport {
     pub report_id: ReportId,
@@ -67,7 +75,7 @@ fn topic(room: RoomId) -> Result<RoomScopeId, ReportError> {
     Ok(derive_room_scope_id(&authoring::space_scope(room))?)
 }
 fn now() -> Result<u64, ReportError> {
-    super::voice_presence::presence_now_ms().ok_or(ReportError::Denied)
+    super::voice_presence::presence_now_ms().ok_or(ReportError::Clock)
 }
 #[cfg(test)]
 mod tests;

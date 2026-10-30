@@ -5,12 +5,12 @@ fn reporting_two_full_books_converge_with_four_entry_flushes() {
     let (owner, member, room) = moderators();
     let at = now().unwrap();
     let mut ids = Vec::new();
-    for nonce in 0..hub_store::reporting::MAX_ROOM_ENTRIES as u64 {
+    for nonce in 0..hub_store::reporting::MAX_RELAYED_ROOM_ENTRIES as u64 {
         let report = signed_report(&member, room, nonce, at);
         ids.push(report.report_id);
         for (account, state) in [
-            (&owner, ReportState::Dismissed),
-            (&member, ReportState::Resolved),
+            (&owner, ReportDecision::DISMISSED),
+            (&member, ReportDecision::RESOLVED),
         ] {
             account
                 .app
