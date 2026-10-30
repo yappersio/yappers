@@ -4,6 +4,9 @@ import {
   FIT_TOLERANCE, fitNav, type NavDestination, type NavMeasurement,
 } from "./horizontalNavFitModel";
 
+import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
+import { getThemePack } from "../../shared/theme/packRegistry";
+
 type Fit = { icons: boolean; hidden: readonly NavDestination[] };
 const FULL: Fit = { icons: false, hidden: [] };
 const MORE = '[data-destination="overflow"] button';
@@ -67,18 +70,20 @@ export function readNavWidths(nav: HTMLElement, scale: number) {
 
 /** The dock's narrowest whole resting state: its actions and one Space, at icon density, or
  * its own content when it is a single menu button. */
-function readDockFloor(dock: HTMLElement, scale: number): number {
+function readDockFloor(dock: HTMLElement, scale: number, names = false): number {
   const copy = probe(dock);
-  copy.dataset.density = "icons";
+  copy.dataset.density = names ? "names" : "icons";
   copy.removeAttribute("data-actions-open");
   const scroller = copy.querySelector("[data-scroller]");
   const [entry = null, ...rest] = scroller?.querySelectorAll(':scope > [data-part="entry"]') ?? [];
-  rest.forEach(node => node.remove());
+  if (!names) rest.forEach(node => node.remove());
   const actions = copy.querySelector('[data-part="actions"]');
   const css = getComputedStyle(copy);
   // A positioned street of places has no gap between its rows; a flex row does.
   const gap = entry && actions && /flex|grid/.test(css.display) ? px(css.columnGap) : 0;
-  const parts = chrome(copy) + (entry && scroller ? chrome(scroller) + outer(entry, scale) : 0) +
+  const content = entry && scroller
+    ? chrome(scroller) + outer(names ? scroller : entry, scale) : 0;
+  const parts = chrome(copy) + content +
     outer(actions, scale) + gap;
   // A positioned street has no content width of its own; a flex row's equals its parts.
   const floor = Math.max(copy.getBoundingClientRect().width / scale, parts);
@@ -141,7 +146,7 @@ export function useHorizontalNavFit(
     const dock = header.querySelector<HTMLElement>('[data-region="switcher"]');
     let widths: ReturnType<typeof readNavWidths> | null = null;
     let widthsKey = "";
-    let floor = 0;
+    let floor = 0, preferred = 0;
     let floorKey = "";
     let observed: Element | null = null;
     const measure = () => {
@@ -149,6 +154,8 @@ export function useHorizontalNavFit(
       const scale = header.getBoundingClientRect().width / header.offsetWidth || 1;
       const key = styleKey(nav);
       if (!widths || key !== widthsKey) [widths, widthsKey] = [readNavWidths(nav, scale), key];
+      const namesFirst = getThemePack(appliedAppearanceStore.getState().effective.experience)
+        .headerDockPriority === "names";
       const docked = dock !== null && inFlow(dock);
       if (docked) {
         // The floor follows the Space it keeps and the closed actions: a hover that opens them
@@ -160,13 +167,22 @@ export function useHorizontalNavFit(
           observed = first;
         }
         const key = [dock.dataset.density, dock.dataset.presentation,
+          namesFirst ? [...dock.querySelectorAll('[data-scope="switcher"][data-part="label"]')]
+            .map(node => node.textContent).join() : "",
           first?.getBoundingClientRect().width,
           dock.querySelector('[data-part="actions"]')?.childElementCount].join();
-        if (key !== floorKey) [floor, floorKey] = [readDockFloor(dock, scale), key];
+        if (key !== floorKey) {
+          [floor, floorKey] = [readDockFloor(dock, scale), key];
+          preferred = namesFirst ? readDockFloor(dock, scale, true) : floor;
+        }
       }
       if (dock) dock.style.minInlineSize = docked ? `${floor}px` : "";
-      const budget = readBudget(nav, middle, docked ? dock : null, floor, scale);
+      let budget = readBudget(nav, middle, docked ? dock : null, floor, scale);
       const gap = px(getComputedStyle(nav.querySelector('[data-part="list"]')!).columnGap);
+      if (namesFirst && docked) {
+        const iconWidth = widths.icons.reduce((sum, item) => sum + item.width + gap, -gap);
+        budget -= Math.max(0, Math.min(preferred - floor, budget - iconWidth));
+      }
       const named = widths.labels.reduce((sum, item) => sum + item.width + gap, -gap);
       const icons = !labels || named > budget + FIT_TOLERANCE;
       const next: Fit = {

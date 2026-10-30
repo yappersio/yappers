@@ -2,12 +2,14 @@
 // Run against the mocked preview: node e2e/preview/threshold-look.mjs [port=1421].
 import { chromium } from "playwright-core";
 import { mkdir, writeFile } from "node:fs/promises";
+import { thresholdGeometry as geometry, injectGeometryFaults } from "./threshold-geometry.mjs";
+import { collectHeaderBadges } from "./header-badge-audit.mjs";
 import { BASE_TIME_MS } from "./index.mjs";
 import { installFidelityClock } from "./fidelity-page.mjs";
 
 const port = Number(process.argv[2] ?? 1421);
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid preview port");
-const root = "e2e/preview/out/threshold/slice2";
+const root = "e2e/preview/out/threshold/slice2-fixes";
 const desktop = [[900, 640], [1024, 768], [1060, 720], [1280, 800],
   [1325, 900], [1366, 768], [1440, 900], [1920, 1080]];
 const phones = [[320, 760], [360, 800], [375, 812], [390, 844], [430, 932]];
@@ -16,32 +18,6 @@ const mobileAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36
 const browser = await chromium.launch({ channel: "msedge", headless: true });
 const results = [], errors = [];
 await mkdir(root, { recursive: true });
-
-function geometry() {
-  const issues = [];
-  const visible = node => !node.closest("[inert]") && node.checkVisibility({
-    opacityProperty: true, visibilityProperty: true,
-  });
-  for (const row of document.querySelectorAll(
-    ".hub-scope-channel-row.hub-part-link,.hub-scope-voice-channel.hub-part-row")) {
-    if (!visible(row)) continue;
-    const box = row.getBoundingClientRect();
-    for (const part of row.children) {
-      if (!visible(part)) continue;
-      const b = part.getBoundingClientRect();
-      if (b.left < box.left - 1 || b.right > box.right + 1 ||
-        b.top < box.top - 1 || b.bottom > box.bottom + 1) issues.push("escaped channel part");
-      if (b.height > 0 && Math.abs((b.top + b.bottom - box.top - box.bottom) / 2) > 1)
-        issues.push("channel centre line");
-    }
-  }
-  const stage = document.querySelector('[data-scope="shell"][data-region="stage"]')?.getBoundingClientRect();
-  const shell = document.querySelector('.hub-scope-shell.hub-part-root');
-  if (shell?.dataset.context === "docked" && stage.width < 639) issues.push("stage below dock floor");
-  if (document.documentElement.scrollWidth > innerWidth) issues.push("page overflow");
-  return { issues, context: shell?.dataset.context, stage: stage?.toJSON(),
-    language: document.documentElement.lang };
-}
 
 async function settle(page) {
   await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
@@ -74,17 +50,16 @@ async function capture(locale, width, height, state, phone) {
     await page.waitForTimeout(350);
   }
   if (state === "chat" && width === 1440 && locale === "en") {
-    await page.evaluate(() => {
-      const name = document.querySelector('.hub-scope-channel-row.hub-part-name');
-      name.style.transform = "translateX(500px)";
-    });
-    const detected = (await page.evaluate(geometry)).issues.includes("escaped channel part");
-    await page.evaluate(() => {
-      document.querySelector('.hub-scope-channel-row.hub-part-name').style.removeProperty("transform");
-    });
-    if (!detected) errors.push("geometry missed injected escaped control");
-  }
-  if (state === "chat" && width === 1440 && locale === "en") {
+    results.push({ faults: await injectGeometryFaults(page, geometry) });
+    const badge = page.locator('header [data-scope="badge"][data-part="root"]').first();
+    const old = await badge.getAttribute("style");
+    await badge.evaluate(node => Object.assign(node.style, {
+      position: "fixed", left: "600px", top: "20px", width: "32px", height: "32px",
+    }));
+    if (!(await page.evaluate(collectHeaderBadges)).issues.some(issue =>
+      issue.kind === "badge-outside-frame")) errors.push("missed injected badge escape");
+    await badge.evaluate((node, style) => style === null ? node.removeAttribute("style") :
+      node.setAttribute("style", style), old);
     const input = page.locator('.hub-scope-composer textarea');
     const before = await input.boundingBox();
     await input.focus();
@@ -99,6 +74,10 @@ async function capture(locale, width, height, state, phone) {
       path: `${root}/composer-focus@2x.png`, animations: "allow",
     });
     await input.evaluate(node => node.blur());
+  }
+  if (locale === "en" && ((state === "voice" && width === 900) ||
+    (state === "phone-list" && width === 320))) {
+    results.push({ faults: await injectGeometryFaults(page, geometry) });
   }
   const name = `${state}-${locale}-${width}x${height}@2x.png`;
   results.push({ name, ...await page.evaluate(geometry) });
@@ -118,6 +97,8 @@ async function capture(locale, width, height, state, phone) {
       await page.waitForTimeout(350);
       const overlay = await page.locator('[data-scope="shell"][data-region="stage"]').boundingBox();
       if (JSON.stringify(before) !== JSON.stringify(overlay)) errors.push("overlay reflowed stage");
+      results.push({ name: `context-${locale}`, ...await page.evaluate(geometry) });
+      if (locale === "en") results.push({ faults: await injectGeometryFaults(page, geometry) });
       await page.screenshot({ path: `${root}/context-${locale}-1024@2x.png`, animations: "allow", caret: "hide" });
     }
   }
@@ -158,7 +139,9 @@ try {
   await page.screenshot({ path: `${root}/48-marks@2x.png` });
   await page.close();
   await writeFile(`${root}/geometry.json`, JSON.stringify({ results, errors }, null, 2));
-  const issues = results.reduce((count, result) => count + result.issues.length, errors.length);
-  console.log(JSON.stringify({ captures: results.length, issues }));
+  const issues = results.reduce((count, result) => count + (result.issues?.length ?? 0), errors.length);
+  console.log(JSON.stringify({ states: results.filter(result => result.name?.endsWith(".png")).length,
+    checks: results.filter(result => result.issues).length,
+    injectedFaultTypes: new Set(results.flatMap(result => result.faults ?? [])).size + 1, issues }));
   if (issues) process.exitCode = 1;
 } finally { await browser.close(); }

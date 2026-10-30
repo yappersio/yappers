@@ -8,7 +8,8 @@ export function Wordmark({ size }: { size: "sm" | "md" | "lg" }) {
   return <span data-scope="wordmark" data-part="root" data-size={size}
     className="hub-scope-wordmark hub-part-root" role="img" aria-label={messages.common.appName}>
     <BrandBird size={height} />
-    <svg width={height * 8 / 3} height={height * 2 / 3} viewBox="-6 -6 424 82"
+    <svg width={Math.round(height * 8 / 3)} height={Math.round(height * 2 / 3)}
+      viewBox="-6 -6 424 82"
       aria-hidden="true" dangerouslySetInnerHTML={{ __html: logoSymbols.word }} />
   </span>;
 }

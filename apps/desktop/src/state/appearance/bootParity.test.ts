@@ -26,10 +26,6 @@ const BOOT_SOURCE = readFileSync(
   "utf8",
 );
 
-const COLOR_SOURCE = readFileSync(
-  new URL("../../../public/boot-terminal-colors.js", import.meta.url), "utf8",
-);
-
 /** A Storage whose stored items are its own enumerable properties, like the real one. */
 class FakeStorage implements Storage {
   [name: string]: unknown;
@@ -111,7 +107,7 @@ function runBoot(storage: FakeStorage, env: AppearanceEnv): FakeRoot {
     matchMedia: (query: string) => ({ matches: active.has(query) }),
     devicePixelRatio: env.dpr,
   };
-  new Function("window", "document", COLOR_SOURCE + BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
+  new Function("window", "document", BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
   return root;
 }
 
@@ -130,7 +126,7 @@ function snapshot(root: FakeRoot) {
     colorScheme: root.colorScheme,
     background: root.element.style.backgroundColor,
     dpr: root.props.get("--hub-dpr"),
-    colors: ["ink", "paper", "muted", "line"].map(name => root.props.get(`--hub-terminal-${name}`)),
+    colors: ["ink", "paper"].map(name => root.props.get(`--hub-terminal-${name}`)),
   };
 }
 
@@ -178,6 +174,7 @@ const STORED: Array<[string, string | null]> = [
   ["selection with an extra key", doc({ selection: { kind: "fixed", look: "sky-dark", day: "sky-light" } as never })],
   ["auto tuned with an extra key", doc({ autoTuned: { material: true, ambient: true, motion: true } as never })],
   ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
+  ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
   ["version 1", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 1 })],
   ["unknown relay labels", doc({ relayLabels: "icons" as "on" })],
   ["array", "[]"],
@@ -202,10 +199,13 @@ for (let mask = 0; mask < 16; mask += 1) {
 }
 
 describe("boot-appearance.js parity with the app", () => {
-  it("keeps the pre-paint bootstrap under 2 KiB", () => {
-    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_048);
-    expect(new TextEncoder().encode(COLOR_SOURCE + BOOT_SOURCE).byteLength)
-      .toBeLessThanOrEqual(6_144);
+  it("keeps the single pre-paint script under 2.5 KiB", () => {
+    const html = readFileSync(new URL("../../../index.html", import.meta.url), "utf8");
+    const classic = [...html.matchAll(/<script\b([^>]*)>/g)]
+      .filter(([, attributes]) => !attributes.includes('type="module"'));
+    expect(classic.map(([, attributes]) => attributes.trim()))
+      .toEqual(['src="/boot-appearance.js"']);
+    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_560);
   });
 
   for (const [name, stored] of STORED) {
@@ -247,6 +247,14 @@ describe("boot-appearance.js parity with the app", () => {
     expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaults);
   });
 
+  it("does not read the frozen v2 document or overwrite its key", () => {
+    const stored = JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 });
+    const storage = new FakeStorage({ "hub.appearance.v2": stored });
+    expect(snapshot(runBoot(storage, ENVS[0])))
+      .toEqual(snapshot(runBoot(new FakeStorage({}), ENVS[0])));
+    expect(storage.getItem("hub.appearance.v2")).toBe(stored);
+  });
+
   it("never writes the document itself", () => {
     const storage = new FakeStorage({});
     runBoot(storage, ENVS[0]);
@@ -257,7 +265,7 @@ describe("boot-appearance.js parity with the app", () => {
 describe("boot-appearance.js against a hostile platform", () => {
   function bootWith(fakeWindow: object): FakeRoot {
     const root = fakeRoot();
-    new Function("window", "document", COLOR_SOURCE + BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
+    new Function("window", "document", BOOT_SOURCE)(fakeWindow, { documentElement: root.element });
     return root;
   }
   const defaults = () => snapshot(runApp(new FakeStorage({}), ENVS[0]));

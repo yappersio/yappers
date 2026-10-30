@@ -13,6 +13,7 @@
 import {
   useEffect,
   type DragEvent,
+  type RefObject,
   useMemo,
   useRef,
   type KeyboardEvent,
@@ -82,45 +83,38 @@ export interface SwitcherProps {
 }
 
 /** Bindings for item `index`; call it once per item from the item's own component. */
-export function useSwitcherItem(props: SwitcherProps, index: number): SwitcherItemBindings {
-  const item = props.items[index];
-  const base = props.itemProps(index);
+export function useSwitcherItem(
+  input: SwitcherProps | RefObject<SwitcherProps>, index: number,
+): SwitcherItemBindings {
+  const latest = useRef({ input, index });
+  latest.current = { input, index };
+  const read = () => {
+    const source = latest.current.input;
+    return "current" in source ? source.current : source;
+  };
+  const props = read(), item = props.items[index], base = props.itemProps(index);
+  const current = () => read().itemProps(latest.current.index);
   const element = useRef<HTMLElement | null>(null);
-  const latest = useRef({ props, item });
-  latest.current = { props, item };
-  // The prepared portal starts from the item's own rectangle, the one the
-  // travel will name, so the preparation is reused (not rebuilt) on click.
-  const intent = useMemo(
-    () =>
-      createPrepareIntent(() => {
-        const current = latest.current;
-        if (current.item?.kind === "space") {
-          current.props.onPrepare(current.item, element.current?.getBoundingClientRect());
-        }
-      }),
-    [],
-  );
+  const intent = useMemo(() => createPrepareIntent(() => {
+    const props = read(), item = props.items[latest.current.index];
+    if (item?.kind === "space") props.onPrepare(item, element.current?.getBoundingClientRect());
+  }), []);
   useEffect(() => () => intent.dispose(), [intent]);
-
-  if (item === undefined) return base;
-  const isSpace = item.kind === "space";
+  const isSpace = item?.kind === "space";
   return {
     ...base,
-    ref(node) {
-      element.current = node;
-      base.ref(node);
-    },
-    onFocus() {
-      base.onFocus();
-      if (isSpace) intent.focus();
-    },
-    onPointerEnter() {
-      base.onPointerEnter();
-      if (isSpace) intent.pointerEnter();
-    },
-    onPointerLeave() {
-      base.onPointerLeave();
-      intent.pointerLeave();
-    },
+    ref(node) { element.current = node; (node === null ? base : current()).ref(node); },
+    onClick(event) { current().onClick(event); },
+    onKeyDown(event) { current().onKeyDown(event); },
+    onContextMenu(event) { current().onContextMenu(event); },
+    onFocus() { current().onFocus(); if (isSpace) intent.focus(); },
+    onPointerEnter() { current().onPointerEnter(); if (isSpace) intent.pointerEnter(); },
+    onPointerLeave() { current().onPointerLeave(); intent.pointerLeave(); },
+    onPointerDown(event) { current().onPointerDown(event); },
+    onPointerMove(event) { current().onPointerMove(event); },
+    onPointerUp(event) { current().onPointerUp(event); },
+    onPointerCancel(event) { current().onPointerCancel(event); },
+    onLostPointerCapture(event) { current().onLostPointerCapture(event); },
+    onDragStart(event) { current().onDragStart(event); },
   };
 }

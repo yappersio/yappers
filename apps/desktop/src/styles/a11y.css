@@ -26,7 +26,7 @@
 
 /* material solid (also forced by reduced transparency and forced colours) */
 :root[data-hub-material="solid"],
-:root[data-hub-material="solid"] :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark) {
+:root[data-hub-material="solid"] :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark, .hub-look-terminal-dark) {
   --hub-surface-chrome: var(--hub-surface-chrome-solid);
   --hub-surface-nav: var(--hub-surface-nav-solid);
   --hub-surface-reading: var(--hub-surface-reading-solid);
@@ -36,7 +36,7 @@
 
 @media (forced-colors: active) {
   :root,
-  :root :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark) {
+  :root :is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark, .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark, .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark, .hub-look-terminal-dark) {
     --hub-bg-window: Canvas;
     --hub-surface-chrome: Canvas;
     --hub-surface-chrome-solid: Canvas;

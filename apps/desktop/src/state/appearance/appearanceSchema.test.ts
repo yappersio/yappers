@@ -6,7 +6,7 @@ describe("parseAppearance", () => {
   it("accepts the defaults and a fully changed document", () => {
     expect(parseAppearance(structuredClone(DEFAULT_APPEARANCE))).toEqual(DEFAULT_APPEARANCE);
     const changed = {
-      version: 2,
+      version: 3,
       selection: { kind: "fixed", look: "pixel-dark" },
       schemePreference: "dark",
       material: "solid",

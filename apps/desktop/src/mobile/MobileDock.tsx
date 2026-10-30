@@ -1,16 +1,21 @@
 import { Folder, Plus, LogIn, RefreshCw } from "lucide-react";
-import { useEffect, useRef, type PointerEvent } from "react";
+import { memo, useEffect, useMemo, useRef, type PointerEvent, type RefObject } from "react";
 import type { SwitcherProps } from "../app/shell/useSwitcherItem";
 import { FolderArtGlyph } from "../features/dock/FolderArt";
+import { useDecor } from "../shared/theme/decorSlots";
+import { switcherSpaceOrder } from "../app/shell/switcherModel";
+import { useSwitcherItem } from "../app/shell/useSwitcherItem";
 import { useI18n } from "../i18n/I18nProvider";
 import { MobileSpaceArt } from "./MobileSpaceArt";
 import "./mobileDock.css";
 
 
 /** The host retains folder expansion, layout mutations and menus; touch keeps native scrolling. */
-function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
-  const item = props.items[index];
-  const bindings = props.itemProps(index);
+const DockItem = memo(function DockItem({ host, index }: {
+  host: RefObject<SwitcherProps>; index: number; version: string;
+}) {
+  const props = host.current, item = props.items[index];
+  const bindings = useSwitcherItem(host, index);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const start = useRef<{ x: number; y: number } | null>(null);
   const suppress = useRef(false);
@@ -46,13 +51,19 @@ function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
       {item.kind === "group" && <span className="mobile-dock-folder-count" aria-hidden="true"><Folder size={10} />{item.children.length}</span>}
     </button>
   </li>;
-}
+});
 
 export function MobileDock(props: SwitcherProps) {
   const { messages } = useI18n();
-  return <>
+  const host = useRef(props); host.current = props;
+  const Marks = useDecor("SpaceMarks");
+  const ids = useMemo(() => switcherSpaceOrder(props.items).map(item => item.spaceId),
+    [props.items]);
+  return <Marks accountId={props.accountId} ids={ids}>
     {props.status === "loading" && <div className="mobile-dock-loading" role="status" aria-label={messages.shell.switcher.refreshing}>{[0, 1, 2].map(key => <span key={key} />)}</div>}
     {props.status === "error" && <button type="button" className="mobile-dock-space" aria-label={messages.common.retry} onClick={props.onRetry}><RefreshCw size={22} /></button>}
-    <ul className="mobile-dock-items" data-scroller="">{props.items.map((item, index) => <DockItem key={item.id} props={props} index={index} />)}</ul>
-  </>;
+    <ul className="mobile-dock-items" data-scroller="">{props.items.map((item, index) =>
+      <DockItem key={item.id} host={host} index={index}
+      version={JSON.stringify([item, props.itemProps(index), props.accountId])} />)}</ul>
+  </Marks>;
 }

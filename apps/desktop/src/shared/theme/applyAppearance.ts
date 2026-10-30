@@ -136,7 +136,6 @@ export function writeEffective(effective: EffectiveAppearance, root: HTMLElement
   root.style.colorScheme = effective.scheme;
   root.style.setProperty("--hub-dpr", String(effective.dpr));
   writeTerminalColors(effective.terminalColors, root.style);
-  root.style.backgroundColor = effective.look === "terminal-dark" ? effective.terminalColors.ink : "";
 }
 
 export interface AppliedAppearanceState {

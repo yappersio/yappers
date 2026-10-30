@@ -1,5 +1,5 @@
 import type { LookId } from "../../theme/experiences";
-import logo from "./art/logo-1bit.svg?url&no-inline";
+import { logoSymbols } from "./BrandMark";
 
 /** Eager shell miniatures; static geometry keeps the real art/effects out of the entry graph. */
 export function PreviewArt({ look }: { look: LookId }) {
@@ -11,7 +11,8 @@ export function PreviewArt({ look }: { look: LookId }) {
         <path d="M0 19H240M43 19V150M195 19V150" />
         <rect x="50" y="133" width="138" height="10" rx="1" />
       </g>
-      <use href={`${logo}#bird16`} x="5" y="5" width="8" height="8" />
+      <svg x="5" y="5" width="8" height="8" viewBox="0 0 16 16"
+        dangerouslySetInnerHTML={{ __html: logoSymbols.bird16 }} />
       {[35, 57, 79, 101, 123, 145].map((x, i) => (
         <g key={x} stroke="var(--hub-text-primary)" fill="none">
           <ellipse cx={x} cy="9" rx={i % 2 ? 3 : 4} ry="4" />
@@ -46,7 +47,8 @@ export function PhonePreviewArt({ look }: { look: LookId }) {
     <svg data-scope="preview-art" data-part="root" data-look={look} data-form="phone"
       className="hub-scope-preview-art hub-part-root" viewBox="0 0 100 120" aria-hidden="true">
       <rect width="100" height="120" fill="var(--hub-bg-window)" />
-      <use href={`${logo}#bird16`} x="6" y="5" width="8" height="8" />
+      <svg x="6" y="5" width="8" height="8" viewBox="0 0 16 16"
+        dangerouslySetInnerHTML={{ __html: logoSymbols.bird16 }} />
       <path d="M0 19H100M21 7h8m8 0h8m8 0h8m8 0h8m10 0h5M8 28h38"
         stroke="var(--hub-text-secondary)" />
       <rect x="6" y="55" width="88" height="17" rx="1" fill="var(--hub-action-primary-bg)" />

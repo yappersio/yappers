@@ -14,8 +14,8 @@ export function collectHeaderBadges() {
     '[data-scope="horizon-beacon"][data-part="badge"]',
     '[data-scope="relay-door"][data-part="badge"]',
   ].join(','))].filter(visible)
-    // A positioning wrapper and its nested primitive paint one badge, not two.
-    .filter(node => !node.querySelector('[data-scope="badge"][data-part="root"]'))
+    .filter(node => !document.documentElement.classList.contains('hub-exp-terminal') ||
+      !node.querySelector('[data-scope="badge"][data-part="root"]'))
     .map(node => ({ node, pseudo: false }));
   for (const node of header.querySelectorAll('[data-switcher-item][data-join-requests]')) {
     const css = getComputedStyle(node, '::before');
@@ -57,10 +57,7 @@ export function collectHeaderBadges() {
     const name = control.getAttribute('aria-label') || control.textContent.trim();
     const scroller = badge.closest('[data-scroller]');
     if (scroller && !overlap(b, rect(scroller))) continue;
-    const clip = scroller ? rect(scroller) : b;
-    const paint = { left: Math.max(b.left, clip.left), right: Math.min(b.right, clip.right),
-      top: Math.max(b.top, clip.top), bottom: Math.min(b.bottom, clip.bottom) };
-    const record = { paint, control: name, scope: pseudo ? 'join-requests' : badge.dataset.scope,
+    const record = { control: name, scope: pseudo ? 'join-requests' : badge.dataset.scope,
       text: pseudo ? '' : badge.textContent.trim(), badge: b, frame: c };
     badges.push(record);
     const glyph = control.querySelector('[data-part="icon"] svg') || control.querySelector(
@@ -76,7 +73,8 @@ export function collectHeaderBadges() {
         issues.push({ kind: 'icon-badge-not-capped', ...record });
       }
     }
-    const label = pseudo ? null : badge.querySelector('[data-scope="badge"][data-part="label"]');
+    const label = pseudo && document.documentElement.classList.contains('hub-exp-terminal')
+      ? null : badge.querySelector('[data-scope="badge"][data-part="label"]');
     if (label) {
       const l = rect(label), css = getComputedStyle(label);
       if (label.scrollWidth > label.clientWidth + .5) {
@@ -102,7 +100,7 @@ export function collectHeaderBadges() {
       const n = rect(neighbour), clip = neighbour.closest('[data-scroller]');
       const shown = clip ? { left: Math.max(n.left, rect(clip).left),
         right: Math.min(n.right, rect(clip).right), top: n.top, bottom: n.bottom } : n;
-      if (overlap(paint, shown) > .25) {
+      if (overlap(b, shown) > .25) {
         issues.push({ kind: 'badge-overlaps-neighbour', control: name,
           neighbour: neighbour.getAttribute('aria-label'), text: record.text });
       }
@@ -123,7 +121,7 @@ export function collectHeaderBadges() {
   for (let i = 0; i < badges.length; i++) for (const b of badges.slice(i + 1)) {
     const a = badges[i];
     if (a.control === b.control && a.frame.left === b.frame.left && a.frame.top === b.frame.top &&
-      overlap(a.paint, b.paint) > .25) {
+      overlap(a.badge, b.badge) > .25) {
       issues.push({ kind: 'badge-overlaps-badge', control: a.control, a: a.scope, b: b.scope });
     }
   }

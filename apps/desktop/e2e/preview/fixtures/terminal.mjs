@@ -19,7 +19,7 @@ Object.assign(spaces[0], {
   presence: { rest: { online: false, seenMinutes: 45 }, people: Object.fromEntries(
     ["aiko", "kenji", "lena", "maya"].map(key => [person(key), { online: true, link: null }]),
   ) },
-  roles: [{ key: "designer", name: "Designer", permissions: ["view_channel", "send_message"],
+  roles: [{ key: "designer", name: "Designer", color: 0x3498db, permissions: ["view_channel", "send_message"],
     members: [person("maya")] }],
   categories: [["general", "General"], ["weekend", "Weekend"], ["voice", "Voice"]],
   channels: [

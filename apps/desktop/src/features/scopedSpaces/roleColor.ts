@@ -174,8 +174,8 @@ function worstContrast(rgb: Rgb, surfaces: readonly Rgba[]): number {
   return Math.min(...surfaces.map((surface) => contrastRatio(text, surface)));
 }
 
-function surfacesOf(look: LookId): Rgba[] {
-  return ROLE_TEXT_SURFACES[look].map((value) => {
+function surfacesOf(look: LookId, surfaces = ROLE_TEXT_SURFACES[look]): Rgba[] {
+  return surfaces.map((value) => {
     const surface = parseColor(value);
     if (surface === null) throw new Error(`role text surface ${value} is not a colour`);
     return surface;
@@ -218,12 +218,14 @@ const READABLE_CACHE_MAX = 512;
  * `look`: the colour itself where it reads on that look's surfaces, else its
  * lightness moved until it does (`ROLE_TEXT_CONTRAST`).
  */
-export function readableRoleColor(color: number, look: LookId): string {
-  const key = `${look}:${color}`;
+export function readableRoleColor(
+  color: number, look: LookId, backgrounds?: readonly string[],
+): string {
+  const key = `${look}:${color}:${backgrounds?.join() ?? ""}`;
   const cached = readable.get(key);
   if (cached !== undefined) return cached;
   const bounded = Math.min(Math.max(Math.trunc(color), 0), SCOPED_ROLE_COLOR_MAX);
-  const css = roleColorCss(colorOf(nudge(rgbOf(bounded), surfacesOf(look))));
+  const css = roleColorCss(colorOf(nudge(rgbOf(bounded), surfacesOf(look, backgrounds))));
   if (readable.size >= READABLE_CACHE_MAX) readable.clear();
   readable.set(key, css);
   return css;

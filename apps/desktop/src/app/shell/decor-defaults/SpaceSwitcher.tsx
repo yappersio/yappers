@@ -15,7 +15,7 @@ import { anatomyProps } from "../../../shared/ui/anatomy";
 // `create` and `join` sit after it, pinned, so they never scroll away.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { memo, useMemo, useRef, type RefObject } from "react";
 
 import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAvatar";
 import { FolderArtGlyph, folderTintStyle } from "../../../features/dock/FolderArt";
@@ -29,14 +29,21 @@ import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { useSwitcherItem } from "../useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../useSwitcherScroller";
 
+import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
+import { getThemePack } from "../../../shared/theme/packRegistry";
+import { switcherSpaceOrder } from "../switcherModel";
+
 const SKELETON_ITEMS = 4;
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
-function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
-  const bindings = useSwitcherItem(props, index);
+const SwitcherEntry = memo(function SwitcherEntry({ host, index }: {
+  host: RefObject<SpaceSwitcherProps>; index: number; version: string;
+}) {
+  const props = host.current;
+  const bindings = useSwitcherItem(host, index);
   const Peek = useDecor("SpacePeek");
   const Mark = useDecor("SpaceMark");
   const item = props.items[index];
@@ -135,18 +142,34 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
         </HubTooltip>
       );
   }
-}
+});
 
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
+  const host = useRef(props); host.current = props;
+  const Marks = useDecor("SpaceMarks");
+  const ids = useMemo(() => switcherSpaceOrder(props.items).map(item => item.spaceId),
+    [props.items]);
+  const entry = (index: number) => <SwitcherEntry host={host} index={index}
+    version={JSON.stringify([props.items[index], props.itemProps(index), props.accountId])} />;
   const list = useRef<HTMLUListElement>(null);
   const { items, currentId, orientation, status } = props;
   const { places, actions } = switcherSections(items);
   const contentKey = useMemo(() => ({ items, status }), [items, status]);
-  useSwitcherScroller(list, { orientation, currentId, contentKey });
+  const wholeItems = getThemePack(appliedAppearanceStore.getState().effective.experience)
+    .headerDockPriority === "names";
+  useSwitcherScroller(list, { orientation, currentId, contentKey,
+    onScroll: wholeItems ? scroller => {
+      const bounds = scroller.getBoundingClientRect();
+      const entries = [...scroller.children].map(node => ({ node,
+        box: node.getBoundingClientRect() }));
+      entries.forEach(({ node, box }) => node.toggleAttribute("data-partial",
+        box.left < bounds.left - .5 || box.right > bounds.right + .5));
+    } : undefined,
+  });
 
   return (
-    <>
+    <Marks accountId={props.accountId} ids={ids}>
       <ul
         ref={list}
         data-scope="switcher"
@@ -173,7 +196,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         )}
         {places.map((index) => (
           <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-            <SwitcherEntry props={props} index={index} />
+            {entry(index)}
           </li>
         ))}
       </ul>
@@ -181,11 +204,11 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
         <ul data-scope="switcher" data-part="actions" data-orientation={orientation} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-actions">
           {actions.map((index) => (
             <li key={items[index].id} data-scope="switcher" data-part="entry" data-kind={items[index].kind} data-index={index} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-entry">
-              <SwitcherEntry props={props} index={index} />
+              {entry(index)}
             </li>
           ))}
         </ul>
       )}
-    </>
+    </Marks>
   );
 }

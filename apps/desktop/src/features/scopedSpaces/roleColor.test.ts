@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { TERMINAL_PRESETS, terminalPaints } from "../../state/appearance/terminalColors";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { contrastRatio, parseColor, parseLookTokens } from "../../shared/theme/contrastPairs";
@@ -147,6 +148,19 @@ describe("the surfaces a name is drawn on", () => {
 });
 
 describe("readableRoleColor", () => {
+  it("reads custom and inverted pairs without changing an already readable role colour", () => {
+    for (const pair of Object.values(TERMINAL_PRESETS)) {
+      const { ink, line } = terminalPaints(pair);
+      for (const color of [0x3498db, 0x000000, 0xffffff, ...colors(30)]) {
+        const css = readableRoleColor(color, "terminal-dark", [ink, line]);
+        for (const background of [ink, line]) {
+          expect(contrastRatio(rgba(css), rgba(background))).toBeGreaterThanOrEqual(4.5);
+        }
+      }
+    }
+    expect(readableRoleColor(0x3498db, "terminal-dark", ["#000000"]))
+      .toBe("#3498db");
+  });
   it("makes every palette colour readable in every look", () => {
     for (const look of LOOK_IDS) {
       for (const { id, color } of ROLE_COLOR_PALETTE) {

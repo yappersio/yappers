@@ -1,14 +1,18 @@
-import { useStore } from "zustand";
+import { useEffect, useState } from "react";
 import { HomeHero as SharedHomeHero } from "../../../../app/shell/decor-defaults/HomeHero";
-import { HOME_PLACE_KEY, spaceArtStore } from "../../../../state/appearance/spaceArtStore";
 import type { HomeHeroProps } from "../../../theme/decorSlots";
-import { catalogThumbnail } from "../../../ui/art/catalogImages";
+import { catalogSource } from "../../../ui/art/catalogImages";
 import { LOOK_DEFAULT_IMAGE } from "../../../ui/art/catalogModel";
 
 export function HomeHero(props: HomeHeroProps) {
-  const chosen = useStore(spaceArtStore, state => state.entries[HOME_PLACE_KEY]);
-  const image = chosen && chosen.id !== LOOK_DEFAULT_IMAGE["terminal-dark"]
-    ? catalogThumbnail(chosen.id) : null;
-  return <SharedHomeHero {...props} art={image &&
-    <img className="terminal-home-picture" src={image} alt="" draggable={false} />} />;
+  const [image, setImage] = useState<{ id: string; url: string } | null>(null);
+  const id = props.place.id;
+  useEffect(() => {
+    let active = true;
+    if (id !== LOOK_DEFAULT_IMAGE["terminal-dark"])
+      void catalogSource(id).then(url => { if (active) setImage({ id, url }); });
+    return () => { active = false; };
+  }, [id]);
+  return <SharedHomeHero {...props} art={image?.id === id &&
+    <img className="terminal-home-picture" src={image.url} alt="" draggable={false} />} />;
 }

@@ -139,6 +139,7 @@ export interface DecorSlotProps {
   SpaceSwitcher: SpaceSwitcherProps;
   SpacePeek: SpacePeekProps;
   SpaceHeader: SpaceHeaderProps;
+  SpaceMarks: { accountId: string; ids: readonly string[]; children: ReactNode };
   SpaceMark: { spaceId: string; children?: ReactNode };
   ChannelListDecor: { accent: string };
   /** `layout`: the self node at the centre (Home, Devices; the default) or on the ring (voice). */
@@ -210,3 +211,5 @@ registerDefaultDecor("Wordmark", Wordmark);
 registerDefaultDecor("EmptyArt", EmptyArt);
 
 registerDefaultDecor("SpaceMark", ({ children }) => <>{children}</>);
+
+registerDefaultDecor("SpaceMarks", ({ children }) => <>{children}</>);

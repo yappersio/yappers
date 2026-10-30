@@ -7,6 +7,7 @@ import { PreviewArt, PhonePreviewArt } from "./PreviewArt";
 
 export const terminalPack = definePack({
   id: "terminal",
+  headerDockPriority: "names",
   voiceSharePlacement: "controls",
   looks: ["terminal-dark"] as const,
   palettes: { "terminal-dark": TERMINAL_PALETTE },

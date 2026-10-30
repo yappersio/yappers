@@ -2,6 +2,7 @@
 export async function collectHeaderIntegrity() {
   // The product's own probe, checked below against what the page really renders.
   const { readNavWidths } = await import('/src/app/shell/useHorizontalNavFit.ts');
+  const { getThemePack } = await import('/src/shared/theme/packRegistry.ts');
   const { appliedAppearanceStore } = await import('/src/shared/theme/applyAppearance.ts');
   const header = document.querySelector('header[data-region="banner"]');
   const issues = [], clusters = [], glyphs = [], alignment = [], fit = [], context = [];
@@ -187,11 +188,27 @@ export async function collectHeaderIntegrity() {
     // Room the row could take: its own, the free middle, and what the dock holds over its real
     // compact content (not over the floor the product wrote).
     const group = nav.closest('[data-header-nav]');
-    const budget = rect(nav).width / scale - chrome(nav) - chrome(list) +
+    let budget = rect(nav).width / scale - chrome(nav) - chrome(list) +
       num(getComputedStyle(group).marginInlineStart) +
       (docked ? Math.max(0, rect(dock).width / scale - compact) : 0);
     const total = items => items.reduce((sum, item) => sum + item.width, 0) +
       Math.max(0, items.length - 1) * gap;
+    // A names-first pack reserves the named dock before nav labels, while keeping every
+    // nav icon. Measure that content in place, independently of the product's floor probe.
+    if (docked && dock.querySelector('[data-scroller]') && getThemePack(appliedAppearanceStore.getState().effective.experience)
+      .headerDockPriority === 'names') {
+      const density = dock.dataset.density;
+      dock.dataset.density = 'names';
+      const scroller = dock.querySelector('[data-scroller]');
+      const entries = [...scroller.children];
+      const actions = dock.querySelector('[data-part="actions"]');
+      const preferred = chrome(dock) + chrome(scroller) +
+        entries.reduce((sum, node) => sum + rect(node).width / scale, 0) +
+        Math.max(0, entries.length - 1) * num(getComputedStyle(scroller).columnGap) +
+        (actions ? rect(actions).width / scale + num(getComputedStyle(dock).columnGap) : 0);
+      if (density === undefined) delete dock.dataset.density; else dock.dataset.density = density;
+      budget -= Math.max(0, Math.min(preferred - compact, budget - total(probe.icons)));
+    }
     const hiddenIds = [...nav.querySelectorAll('[data-fit-hidden]')]
       .map(n => n.dataset.destination).filter(id => id !== 'overflow');
     const hidden = probe.icons.filter(n => hiddenIds.includes(n.id));

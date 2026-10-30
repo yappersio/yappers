@@ -8,5 +8,5 @@ function DockItem({ item }: MobileSlotProps["MobileDockItem"]) {
 
 export const terminalMobileKit: MobileKit = {
   slots: { MobileDockItem: DockItem },
-  fonts: { "--hub-font-ui": '\"Inter\",system-ui,sans-serif' },
+  fonts: { "--hub-font-ui": '"Inter",system-ui,sans-serif' },
 };

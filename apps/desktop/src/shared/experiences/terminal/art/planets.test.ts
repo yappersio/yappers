@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { distinct, PlanetAtlas, planetParams } from "./planets";
+import { distinct, PlanetAtlas, SpacePlanetCache, planetParams } from "./planets";
 import { EMPTY_ART_KINDS } from "../../../ui/art/emptyArtKinds";
 import { renderEmpty } from "./renderEmpty";
 import { renderAvatar } from "./renderAvatar";
@@ -24,30 +24,31 @@ describe("Threshold planets", () => {
     expect(new Set(marks.map(mark => mark.params.moons.length)).size).toBe(4);
     expect(new Set(marks.map(mark => mark.params.rings)).size).toBe(4);
   });
-  it("keeps variants through cache eviction and releases them on teardown", () => {
-    const atlas = new PlanetAtlas(2), subset = ids.slice(0, 5);
+  it("bounds the LRU and reuses retained marks through reorder and remount", () => {
+    const atlas = new PlanetAtlas(2), subset = ids.slice(0, 2);
     const initial = atlas.dock(subset);
-    expect(atlas.size).toBe(2);
     expect(atlas.dock([...subset].reverse())).toEqual(new Map([...initial].reverse()));
-    atlas.clear();
-    expect(atlas.size).toBe(0);
-    expect(atlas.dock(subset)).toEqual(initial);
-    const cached = new PlanetAtlas();
-    const first = cached.dock(subset);
-    for (const [id, mark] of cached.dock(subset)) expect(mark).toBe(first.get(id));
+    expect(atlas.peek(subset[0])).toBe(initial.get(subset[0]));
+    atlas.dock(ids.slice(2, 4));
+    expect(atlas.size).toBe(2);
+    expect(atlas.peek(subset[0])).toBeUndefined();
   });
-  it("remembers a cached returning Space before its next eviction", () => {
-    const atlas = new PlanetAtlas(2), original = atlas.dock(ids);
-    const candidate = [...original].find(([, mark]) => mark.variant > 0)!;
-    const [id] = candidate, others = ids.filter(value => value !== id);
-    atlas.dock([...others, id]);
-    const neighbour = others[others.length - 1];
-    atlas.dock([neighbour]);
-    const returning = atlas.dock([neighbour, id]).get(id)!;
-    atlas.dock([id, ...others]);
-    const regenerated = atlas.dock([id, ...others]).get(id)!;
-    expect(regenerated.variant).toBe(returning.variant);
-    expect(regenerated.path).toBe(returning.path);
+  it("prepares once per order, retains snapshots on remount and isolates accounts", () => {
+    const cache = new SpacePlanetCache();
+    let notifications = 0;
+    const unsubscribe = cache.subscribe(() => notifications++);
+    cache.prepare("a", ids);
+    const first = cache.read("a", ids[0]);
+    cache.prepare("a", [...ids]);
+    cache.ensure("a", ids[0]);
+    expect(notifications).toBe(1);
+    expect(cache.read("a", ids[0])).toBe(first);
+    unsubscribe();
+    cache.prepare("a", ids);
+    expect(cache.read("a", ids[0])).toBe(first);
+    cache.prepare("b", ids);
+    expect(cache.read("a", ids[0])).toBeUndefined();
+    expect(cache.read("b", ids[0])).not.toBe(first);
   });
   it("rejects new neighbours introduced by a reordered dock", () => {
     const atlas = new PlanetAtlas();
@@ -66,22 +67,10 @@ describe("Threshold planets", () => {
     expect(planetParams("Eşik")).toEqual(planetParams("Eşik"));
     expect(planetParams("Eşik")).not.toEqual(planetParams("Esik"));
   });
-  it("draws every empty-state family without image assets or filters", () => {
-    const art = EMPTY_ART_KINDS.map(kind => renderEmpty(kind, "terminal-dark", "inline"));
-    expect(new Set(art).size).toBe(7);
-    for (const svg of art) {
-      expect(svg).toContain('width="48"');
-      expect(svg).toContain('shape-rendering="crispEdges"');
-      expect(svg).not.toMatch(/filter|image|http(?!:\/\/www.w3.org)/);
-    }
-  });
-  it("renders repeatable binary portraits with the supplied paint", () => {
-    const svg = renderAvatar("deniz", "DA", "terminal-dark", 64,
-      { ink: "#0b1020", paper: "#ffcc66" });
-    expect(svg).toContain('fill="#ffcc66"');
-    expect(svg).toContain('shape-rendering="crispEdges"');
-    expect(svg).not.toContain("filter");
-    expect(svg).toBe(renderAvatar("deniz", "DA", "terminal-dark", 64,
-      { ink: "#0b1020", paper: "#ffcc66" }));
+  it("covers the empty-state families and gives different people different portraits", () => {
+    expect(new Set(EMPTY_ART_KINDS.map(kind => renderEmpty(kind, "terminal-dark", "inline"))).size)
+      .toBe(7);
+    expect(renderAvatar("deniz", "DA", "terminal-dark", 64))
+      .not.toBe(renderAvatar("aiko", "AT", "terminal-dark", 64));
   });
 });

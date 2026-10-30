@@ -6,6 +6,7 @@
 @import url("../reset.css") layer(hub.reset);
 
 @import url("../tokens/foundation.css") layer(hub.tokens);
+@import url("../tokens/boot.css") layer(hub.tokens);
 @import url("../tokens/previews.css") layer(hub.tokens);
 
 @import url("../../shared/fonts/fonts.css") layer(hub.base);

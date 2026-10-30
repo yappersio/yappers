@@ -107,36 +107,59 @@ export function distinct(a: PlanetMark, b: PlanetMark): boolean {
     a.pixels.reduce((n, value, i) => n + (value !== b.pixels[i] ? 1 : 0), 0) >= 80;
 }
 
-/** The caller owns one atlas per account/look lifetime; eviction keeps assigned variants. */
+/** The caller owns one atlas per account/look lifetime; a bounded cache reuses recent marks. */
 export class PlanetAtlas {
-  private variants = new Map<string, number>();
   private cache = new Map<string, PlanetMark>();
   constructor(private limit = 512) {}
 
   dock(ids: readonly string[]): ReadonlyMap<string, PlanetMark> {
     const marks = new Map<string, PlanetMark>();
     for (const id of new Set(ids)) {
-      let variant = this.variants.get(id) ?? 0;
       let mark = this.cache.get(id);
+      let variant = mark?.variant ?? 0;
       const previous = [...marks.values()].slice(-8);
       if (mark && previous.some(other => !distinct(mark!, other))) { mark = undefined; variant++; }
       if (!mark) {
-        do {
+        for (let attempt = 0; attempt < 32; attempt++) {
           const params = planetParams(id, variant), pixels = planetPixels(params);
           mark = { variant, params, pixels, path: pixelPath(pixels) };
           if (previous.every(other => distinct(mark!, other))) break;
           variant++;
-        } while (true);
+        }
       }
-      this.variants.set(id, mark.variant);
-      this.cache.delete(id); this.cache.set(id, mark);
+      this.cache.delete(id); this.cache.set(id, mark!);
       if (this.cache.size > this.limit) this.cache.delete(this.cache.keys().next().value!);
-      marks.set(id, mark);
+      marks.set(id, mark!);
     }
-    for (const id of this.variants.keys()) if (!marks.has(id)) this.variants.delete(id);
     return marks;
   }
 
-  clear(): void { this.variants.clear(); this.cache.clear(); }
+  peek(id: string): PlanetMark | undefined { return this.cache.get(id); }
+  clear(): void { this.cache.clear(); }
   get size(): number { return this.cache.size; }
+}
+
+/** Effects prepare pixels; render reads stable snapshots without touching the LRU. */
+export class SpacePlanetCache {
+  private atlas = new PlanetAtlas();
+  private account: string | null = null;
+  private order = "";
+  private listeners = new Set<() => void>();
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  };
+  read(account: string | null, id: string): PlanetMark | undefined {
+    return account === this.account ? this.atlas.peek(id) : undefined;
+  }
+  prepare(account: string | null, ids: readonly string[]): void {
+    const order = ids.join(",");
+    if (account === this.account && order === this.order) return;
+    if (account !== this.account) { this.atlas.clear(); this.account = account; }
+    this.atlas.dock(ids); this.order = order;
+    this.listeners.forEach(listener => listener());
+  }
+  ensure(account: string | null, id: string): void {
+    if (!this.read(account, id)) this.prepare(account, [id]);
+  }
 }

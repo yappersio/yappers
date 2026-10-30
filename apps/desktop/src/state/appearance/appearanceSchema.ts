@@ -1,14 +1,11 @@
-// The device-scoped appearance document (design-system 2.3). Version 2 added
-// `relayLabels` with a clean reset: a version 1 document is not read, the
-// device starts from the defaults. A later field needs version 3 the same
-// way. `public/boot-appearance.js` carries an inline copy of this parser;
-// `bootParity.test.ts` keeps the two identical.
+// Device appearance v3 adds Threshold colours with a clean reset; no older key is read.
+// `bootParity.test.ts` keeps the pre-paint parser in step with this boundary.
 
 import { isLookId, type LookId } from "../../shared/theme/experiences";
 import { DEFAULT_TERMINAL_COLORS, parseTerminalColors, type TerminalColors } from "./terminalColors";
 
-export const APPEARANCE_VERSION = 2;
-export const APPEARANCE_STORAGE_KEY = "hub.appearance.v2";
+export const APPEARANCE_VERSION = 3;
+export const APPEARANCE_STORAGE_KEY = "hub.appearance.v3";
 export const APPEARANCE_MAX_BYTES = 2_048;
 
 export type LookSelection =
@@ -23,7 +20,7 @@ export type AppearanceDensity = "comfortable" | "compact";
 export type AppearanceRelayLabels = "on" | "off";
 
 export interface AppearanceDocument {
-  version: 2;
+  version: 3;
   selection: LookSelection;
   /** The last Light / Dark / Match Windows choice (design-system 10.12.3.1). */
   schemePreference: SchemePreference;
@@ -48,7 +45,7 @@ export interface PickerChoice {
 }
 
 export const DEFAULT_APPEARANCE: AppearanceDocument = {
-  version: 2,
+  version: 3,
   selection: { kind: "auto", day: "sky-light", night: "sky-dark" },
   schemePreference: "system",
   material: "glass",

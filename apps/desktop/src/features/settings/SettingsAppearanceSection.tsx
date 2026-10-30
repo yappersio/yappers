@@ -139,8 +139,10 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
 
+      {LookSettings && (
+        <SettingsGroup><Suspense fallback={null}><LookSettings /></Suspense></SettingsGroup>
+      )}
       {/* The picker legend names this group. */}
-      {LookSettings && <SettingsGroup><Suspense fallback={null}><LookSettings /></Suspense></SettingsGroup>}
       <SettingsGroup>
         <BackdropPicker key={`${accountId}:${look}`} look={look} legend={text.homePlace} value={displayedHome}
           onValueIntent={(key)=>{if(homeScope.current!==scope)return;const intent={accountId,look,key};homeIntentRef.current=intent;setHomeIntent(intent);}}
