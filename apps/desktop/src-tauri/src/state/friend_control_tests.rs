@@ -68,7 +68,19 @@ impl FriendPair {
             .unwrap();
         state_a.start_network().await.unwrap();
         state_b.start_network().await.unwrap();
-        let published_b = state_b.prepare_friend_invite().await.unwrap();
+        let published_b = tokio::time::timeout(COMMAND_WAIT, async {
+            loop {
+                match state_b.prepare_friend_invite().await {
+                    Ok(published) => break published,
+                    Err(DesktopStateError::FriendInvitePreparation) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(error) => panic!("initial friend invite failed: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("initial current mailbox publication must finish");
         let AccountSnapshot::Ready(account_b) = published_b.account else {
             panic!("account B should be ready");
         };

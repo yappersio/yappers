@@ -217,6 +217,21 @@ impl Device {
         }
     }
 
+    fn authority_ready(&self) -> bool {
+        let Some(owner) = self
+            .app
+            .store()
+            .mailbox()
+            .current_control_image(self.account())
+            .unwrap()
+        else {
+            return false;
+        };
+        let locator = owner.row().own_authority.decode().unwrap();
+        let authority = self.app.current_manifest_authority(self.account()).unwrap();
+        !locator.is_latest() && locator.manifest_id == authority.manifest().manifest_id.into_bytes()
+    }
+
     fn active_devices(&self) -> usize {
         self.app
             .current_manifest_authority(self.account())
@@ -531,7 +546,19 @@ fn now_ms() -> u64 {
     .unwrap()
 }
 
-/// Every retained own source must reach its current hard-placement completion before shutdown.
+// Publication can need the next bounded owner-sync or grant turn after device activation.
+async fn wait_sibling_authority(devices: &mut [&mut Device], peer: AccountId) {
+    until(
+        devices,
+        peer,
+        "current authority on every sibling",
+        Duration::from_secs(60),
+        |devices| devices[..3].iter().all(|device| device.authority_ready()),
+    )
+    .await;
+}
+
+/// Retained own sources and soft custody work must settle before the author goes offline.
 fn own_work_pending(device: &Device, account: AccountId) -> bool {
     let page = device
         .app
@@ -542,7 +569,8 @@ fn own_work_pending(device: &Device, account: AccountId) -> bool {
     assert!(!page.more, "the bounded fixture must fit one send page");
     device.carrier_intents() > 0
         || page.rows.iter().any(|row| {
-            row.kind == hub_core::mailbox::copy::InnerKind::OWN_HISTORY && !row.hard_complete
+            row.kind == hub_core::mailbox::copy::InnerKind::OWN_HISTORY
+                && (!row.hard_complete || row.soft_pending != 0)
         })
 }
 
@@ -614,6 +642,11 @@ async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
     )
     .await;
 
+    wait_sibling_authority(
+        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
+        friend_account,
+    )
+    .await;
     let invite = d1
         .network()
         .prepare_friend_invite(now_ms())
@@ -969,6 +1002,14 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
             |devices| devices[1].holds(alone),
         )
         .await;
+        until(
+            &mut [&mut d2, &mut friend],
+            friend_account,
+            "d2's ordinary own custody settled",
+            Duration::from_secs(30),
+            |devices| !own_work_pending(devices[0], account),
+        )
+        .await;
         d2.stop().await;
         d1.start(&mailbox).await;
         d3.start(&mailbox).await;
@@ -1031,6 +1072,7 @@ async fn a_returning_sibling_lists_a_space_its_account_joined_while_it_was_away(
 }
 
 async fn accept_on_a_different_sibling(mailbox_down: bool) {
+    init_tracing();
     let mut mailbox = Mailbox::start().await;
     let mut service = mailbox.service.take();
     let mut d1 = Device::open("pending-d1");
@@ -1060,6 +1102,7 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
         },
     )
     .await;
+    wait_sibling_authority(&mut [&mut d1, &mut d2, &mut d3, &mut friend], peer).await;
     d1.stop().await;
     d3.stop().await;
     let invite = d2
@@ -1068,6 +1111,7 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
         .await
         .unwrap()
         .friend_invite;
+    d2.stop().await;
     let requested = friend
         .network()
         .request_friend_invite(
@@ -1079,6 +1123,16 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
         .await
         .unwrap();
     until(
+        &mut [&mut friend], account, "request custody before the recipient returns",
+        Duration::from_secs(60),
+        |devices| devices[0].app.store().mailbox()
+            .request_intent(peer, *requested.delivery.request_id.as_bytes()).unwrap()
+            .is_some_and(|row| row.destinations.as_slice().iter().any(|exact|
+                exact.decode().unwrap().state == hub_core::mailbox::storage_types::client_request::RequestDeliveryState::COMMITTED)),
+    ).await;
+    // Startup is the explicit foreground fetch; there is no short unsolicited-request timer.
+    d2.start(&mailbox).await;
+    until(
         &mut [&mut d2, &mut friend],
         peer,
         "request reaches d2 only",
@@ -1089,31 +1143,44 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
     assert_eq!(d1.contact(peer), None);
     assert_eq!(d3.contact(peer), None);
     assert!(d1.app.store().hub_cards().current(peer).unwrap().is_none());
-    assert!(d2.app.store().hub_cards().current(peer).unwrap().is_some());
     if mailbox_down {
         service.take().unwrap().shutdown().await.unwrap();
     }
-    // With the mailbox already down, only direct sibling routes can supply this card.
+    // Pending consent travels as R; accepting it needs no cached peer profile card.
     d1.start(&mailbox).await;
     d3.start(&mailbox).await;
     until(
         &mut [&mut d1, &mut d2, &mut d3, &mut friend],
         peer,
-        "pending card reaches d1",
+        "pending request reaches d1",
         SIBLING_BOUND,
-        |devices| {
-            devices[0].contact(peer) == Some(ContactState::PENDING)
-                && devices[0]
-                    .app
-                    .store()
-                    .hub_cards()
-                    .current(peer)
-                    .unwrap()
-                    .is_some()
-        },
+        |devices| devices[0].contact(peer) == Some(ContactState::PENDING),
     )
     .await;
     d2.stop().await;
+    if mailbox_down {
+        let unavailable = d1
+            .network()
+            .accept_friend(requested.delivery.request_id, now_ms())
+            .await;
+        assert!(
+            matches!(unavailable, Err(hub_app::AccountFriendControlError::Outbound(error))
+            if matches!(error.as_ref(), hub_app::FriendControlOutboundError::Discovery(_)))
+        );
+        assert_eq!(d1.contact(peer), Some(ContactState::PENDING));
+        assert!(
+            d1.app
+                .store()
+                .mailbox()
+                .load_ticket(account, peer)
+                .unwrap()
+                .is_none()
+        );
+        service = Some(current_mailbox::start(mailbox._directory.path()).await);
+        // Isolated loopback hints are captured when an endpoint binds.
+        d1.stop().await;
+        d1.start(&mailbox).await;
+    }
     let accepted = d1
         .network()
         .accept_friend(requested.delivery.request_id, now_ms())
@@ -1157,7 +1224,7 @@ async fn d2_receives_and_d1_accepts_the_pending_friend_request() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn d2_receives_and_d1_accepts_with_the_mailbox_down() {
+async fn pending_request_syncs_with_mailbox_down_and_acceptance_waits_for_latest_authority() {
     let _serial = SERIAL.lock().await;
     tokio::time::timeout(
         Duration::from_secs(300),
