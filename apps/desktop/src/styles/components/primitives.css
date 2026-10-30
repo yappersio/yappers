@@ -903,7 +903,13 @@
 }
 :is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
 :is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
-:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1; align-self: center; }
+/* With a description the switch centres on both lines; without one, on its label. */
+:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"],
+  [role="alertdialog"]) .hub-scope-switch.hub-part-root:has(> .hub-part-description)
+  > .hub-part-track {
+  grid-row: 1 / span 2;
+}
 .hub-scope-switch.hub-part-root[data-busy] { cursor: progress; }
 .hub-scope-switch.hub-part-busy-indicator { display: grid; place-items: center; }
 
