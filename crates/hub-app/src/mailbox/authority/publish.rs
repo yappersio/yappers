@@ -34,7 +34,7 @@ pub struct AuthorityPublication<'a> {
     pub allocation: AllocationId,
     /// Fresh immutable record identity, selected before sealing.
     pub record_id: [u8; 32],
-    /// Snapshot revision; unchanged snapshots reuse their already frozen candidate.
+    /// Per-store CAS counter, independent of the logical snapshot revision.
     pub revision: u64,
     /// Exact current record identity required for activation.
     pub expected_current: Option<[u8; 32]>,
@@ -48,15 +48,15 @@ pub struct PreparedAuthorityPublication {
     ownership: hub_store::mailbox::restore::PublicationAuthority,
     head: RecordHead,
     pages: Vec<Vec<u8>>,
+    snapshot_revision: u64,
+    seal_key: [u8; 32],
 }
 impl PreparedAuthorityPublication {
     /// Signed per-store publication commitment.
-    #[cfg(test)]
     pub(crate) fn head(&self) -> &RecordHead {
         &self.head
     }
     /// Exact encrypted pages; retries never reseal them with fresh entropy.
-    #[cfg(test)]
     pub(crate) fn pages(&self) -> &[Vec<u8>] {
         &self.pages
     }
@@ -84,9 +84,12 @@ impl PreparedAuthorityPublication {
         if account != self.ownership.account() || service != self.ownership.store() {
             return Err(AuthorityError::Binding);
         }
-        Ok(store
+        let authority = store
             .mailbox()
-            .persist_publication(hub_store::mailbox::restore::PublicationInput {
+            .load_control_authority(account, account)?
+            .ok_or(AuthorityError::Binding)?;
+        Ok(store.mailbox().persist_authority_candidate(
+            hub_store::mailbox::restore::PublicationInput {
                 ownership: &self.ownership,
                 account,
                 store: service,
@@ -96,7 +99,13 @@ impl PreparedAuthorityPublication {
                 pages: &self.pages,
                 retire_previous_day,
                 now_ms,
-            })?)
+            },
+            &authority,
+            self.snapshot_revision,
+            false,
+            None,
+            self.seal_key,
+        )?)
     }
 }
 /// Signs, frames and seals one candidate. Persist its result before sending any page.
@@ -106,16 +115,35 @@ pub fn prepare_authority_publication(
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedAuthorityPublication, AuthorityError> {
     validate_input(&input, device)?;
-    let summary = governance_summary(input.governance)
+    let snapshot = signed_snapshot(
+        input.account,
+        input.manifest,
+        input.card,
+        input.certificate.clone(),
+        input.governance,
+        device,
+    )?;
+    seal(input, snapshot.start().clone(), entropy)
+}
+
+pub(super) fn signed_snapshot(
+    account: AccountId,
+    manifest: &DeviceManifest,
+    card: &HubCard,
+    certificate: CanonicalBytes<DeviceCertificate, 262>,
+    governance: &[GovernancePageBytes],
+    device: &DeviceKeyBundle,
+) -> Result<super::frozen::FrozenAuthoritySnapshot, AuthorityError> {
+    let summary = governance_summary(governance)
         .map_err(|error| AuthorityError::Stream(RecordStreamError::Framing(error)))?;
     let start = AccountAuthorityStart {
-        account: input.account,
-        manifest: BoundedBytes::new(encode_canonical_body(input.manifest)?)
+        account,
+        manifest: BoundedBytes::new(encode_canonical_body(manifest)?)
             .map_err(|_| AuthorityError::Capacity)?,
-        card: BoundedBytes::new(encode_canonical_body(input.card)?)
+        card: BoundedBytes::new(encode_canonical_body(card)?)
             .map_err(|_| AuthorityError::Capacity)?,
-        publisher: input.certificate.clone(),
-        revision: input.revision,
+        publisher: certificate,
+        revision: u64::from(manifest.id_body.generation),
         governance_pages: summary.pages,
         governance_bytes: summary.bytes,
         governance_digest: summary.digest,
@@ -124,13 +152,17 @@ pub fn prepare_authority_publication(
     };
     let start = device.sign_mailbox_account_authority_start(start)?;
     let mut operations = Vec::new();
-    for page in input.governance {
+    for page in governance {
         for operation in page.decode()?.operations.as_slice() {
             operations.push(operation.decode()?);
         }
     }
-    let (start, _) = validate_snapshot(input.account, start, operations)?;
-    seal(input, start, entropy)
+    let (start, authority) = validate_snapshot(account, start, operations)?;
+    Ok(super::frozen::FrozenAuthoritySnapshot::new(
+        start,
+        governance.to_vec(),
+        authority,
+    ))
 }
 
 fn validate_input(
@@ -180,7 +212,6 @@ pub(crate) fn prepare_retained_authority_publication(
     validate_owner(&input, device)?;
     let start = snapshot.start();
     if input.account != start.account
-        || input.revision != start.revision
         || input.certificate != start.publisher
         || encode_canonical_body(input.manifest)?.as_slice() != start.manifest.as_slice()
         || encode_canonical_body(input.card)?.as_slice() != start.card.as_slice()
@@ -255,5 +286,7 @@ fn seal(
         ownership: input.ownership.clone(),
         head,
         pages,
+        snapshot_revision: start.revision,
+        seal_key: *input.seal_key,
     })
 }

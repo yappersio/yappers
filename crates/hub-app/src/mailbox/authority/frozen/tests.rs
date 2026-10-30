@@ -49,8 +49,26 @@ fn a_frozen_authority_snapshot_reopens_and_reseals_the_same_plaintext_for_anothe
         .durable_publication(account, [41; 16])
         .unwrap()
         .unwrap();
-    assert!(read(&f.store, &reopened, &[99; 32]).is_err());
-    let snapshot = read(&f.store, &reopened, &locator.seal_key).unwrap();
+    assert!(
+        open_source(
+            account,
+            service,
+            &source.head.decode().unwrap(),
+            &[99; 32],
+            |index| Ok(source.pages[index as usize].clone())
+        )
+        .is_err()
+    );
+    let reopened = f
+        .store
+        .mailbox()
+        .record_authority_snapshot(
+            &reopened,
+            u64::from(f.local.manifest().id_body.generation),
+            locator.seal_key,
+        )
+        .unwrap();
+    let snapshot = read(&f.store, &reopened).unwrap();
     let target = Fixture::stores()[1];
     let signer = MailboxSigningKey::from_seed([61; 32].into());
     let ownership = f
@@ -81,7 +99,7 @@ fn a_frozen_authority_snapshot_reopens_and_reseals_the_same_plaintext_for_anothe
                 .unwrap()
                 .allocation(),
             record_id: [42; 32],
-            revision: snapshot.start().revision,
+            revision: 100,
             expected_current: None,
             slot: &signer,
             seal_key: &locator.seal_key,
@@ -96,10 +114,15 @@ fn a_frozen_authority_snapshot_reopens_and_reseals_the_same_plaintext_for_anothe
         source.head.decode().unwrap().plaintext_hash
     );
     assert_ne!(prepared.pages(), source.pages.as_slice());
+    assert_eq!(prepared.head().revision, 100);
+    assert_ne!(
+        prepared.head().record_id,
+        source.head.decode().unwrap().record_id
+    );
     let durable = prepared
         .persist(&f.store, account, target, [42; 16], 1001)
         .unwrap();
-    let second = read(&f.store, &durable, &locator.seal_key).unwrap();
+    let second = read(&f.store, &durable).unwrap();
     assert_eq!(
         encode_canonical_body(second.start()).unwrap(),
         encode_canonical_body(snapshot.start()).unwrap()
@@ -150,6 +173,19 @@ fn a_frozen_authority_snapshot_reopens_and_reseals_the_same_plaintext_for_anothe
         governance: snapshot.governance().to_vec(),
         authority,
     };
+    let receiving = Fixture::new();
+    let _ = publication(&receiving);
+    let ownership = receiving
+        .store
+        .mailbox()
+        .publication_authority(
+            account,
+            target,
+            &receiving.local.device,
+            slot_id(signer.public_key(), target).unwrap(),
+            RecordKind::ACCOUNT_AUTHORITY,
+        )
+        .unwrap();
     let prepared = prepare_retained_authority_publication(
         AuthorityPublication {
             ownership: &ownership,
@@ -177,9 +213,9 @@ fn a_frozen_authority_snapshot_reopens_and_reseals_the_same_plaintext_for_anothe
     )
     .unwrap();
     let durable = prepared
-        .persist(&f.store, account, target, [43; 16], 1002)
+        .persist(&receiving.store, account, target, [43; 16], 1002)
         .unwrap();
-    let copied = read(&f.store, &durable, &locator.seal_key).unwrap();
+    let copied = read(&receiving.store, &durable).unwrap();
     assert_eq!(
         encode_canonical_body(copied.start()).unwrap(),
         encode_canonical_body(future.start()).unwrap()

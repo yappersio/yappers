@@ -221,6 +221,9 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+hub-mailbox = { path = "../../hub-mailbox" }
+# Local service fixtures route only through explicit loopback hints.
+hub-net = { workspace = true, features = ["swarm-hooks"] }
 redb.workspace = true
 # Tests stand for another writer's route commit during the network start
 # (`hub_store::local_route_install_hooks`), which only this feature compiles.

@@ -5,10 +5,13 @@ use hub_core::mailbox::{
     storage_types::client_restore::{ClientPublicationRow, ClientPublicationState},
 };
 mod owner;
+mod progress;
+mod resolution;
 mod selection;
 #[cfg(test)]
 mod tests;
 pub use owner::PublicationAuthority;
+pub use resolution::publication_job;
 /// Frozen already sealed candidate; all pages are bounded individually and by the signed record ceiling.
 pub struct PublicationInput<'a> {
     /// Closed current local ownership captured before sealing this candidate.
@@ -58,20 +61,50 @@ impl DurablePublication {
     }
     /// A bound service reply confirmed activation of the complete exact record.
     pub fn published(&self) -> bool {
-        self.row.state == ClientPublicationState::PUBLISHED
+        matches!(
+            self.row.state,
+            ClientPublicationState::PUBLISHED | ClientPublicationState::ADOPTED
+        )
     }
 }
 impl MailboxRepository<'_> {
-    /// Commits identity/seed before staging pages, then marks readiness only after every byte and digest verifies.
-    /// A crash at any earlier point leaves PREPARING and cannot produce a network page.
+    /// Stages and checks every byte before atomically committing the candidate, seed and active index.
+    /// Incomplete staging grants no publication capability.
     pub fn persist_publication(
         &self,
         input: PublicationInput<'_>,
     ) -> MailboxResult<DurablePublication> {
+        self.persist_publication_inner(input, false, None, None, None)
+    }
+    /// Atomically replaces a resolved candidate while retaining its immutable bytes and horizon.
+    pub fn persist_publication_replacement(
+        &self,
+        input: PublicationInput<'_>,
+        previous: &DurablePublication,
+    ) -> MailboxResult<DurablePublication> {
+        self.persist_publication_inner(input, false, None, Some(previous), None)
+    }
+    fn persist_publication_inner(
+        &self,
+        input: PublicationInput<'_>,
+        adopted: bool,
+        snapshot_revision: Option<u64>,
+        predecessor: Option<&DurablePublication>,
+        seal_key: Option<[u8; 32]>,
+    ) -> MailboxResult<DurablePublication> {
         let head = input.head.decode()?;
+        if let Some(previous) = predecessor
+            && (previous.account() != input.account
+                || previous.store() != input.store
+                || previous.job() == input.job
+                || previous.generation != input.ownership.generation
+                || previous.head().decode()?.kind != head.kind)
+        {
+            return Err(MailboxError::StateChanged);
+        }
         if input.ownership.row.account != input.account
             || input.ownership.row.store != input.store
-            || input.ownership.row.slot != head.publisher_slot
+            || (!adopted && input.ownership.row.slot != head.publisher_slot)
             || input.ownership.kind != head.kind
         {
             return Err(MailboxError::StateChanged);
@@ -91,6 +124,7 @@ impl MailboxRepository<'_> {
                 &read,
                 &input.ownership.row,
                 input.ownership.kind,
+                false,
             )?;
         }
         if usize::try_from(head.page_count).ok() != Some(input.pages.len()) {
@@ -105,42 +139,26 @@ impl MailboxRepository<'_> {
             false,
             input.now_ms,
         )?;
-        let mut row = ClientPublicationRow {
+        let row = ClientPublicationRow {
             account: input.account,
             store: input.store,
             job: input.job,
             head: input.head,
             recovery_seed: input.recovery_seed,
-            state: ClientPublicationState::PREPARING,
+            state: if adopted {
+                ClientPublicationState::ADOPTED
+            } else {
+                ClientPublicationState::READY
+            },
             next_page: 0,
             retire_previous_day: input.retire_previous_day,
             owner: CanonicalBytes::from_value(&input.ownership.row)?,
-            ext: Default::default(),
+            ext: hub_core::mailbox::storage_types::client_restore::PublicationExtensions {
+                snapshot_revision,
+                seal_key,
+                ..Default::default()
+            },
         };
-        let _guard = self
-            .store
-            .account_backup_guard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let database = self.store.database();
-        if database.generation() != input.ownership.generation {
-            return Err(MailboxError::StateChanged);
-        }
-        let tx = crate::durable_write(&database)?;
-        owner::check_write(self.store, &tx, &input.ownership.row, input.ownership.kind)?;
-        if let Some(old) = load_write(&tx, row.account, row.job)? {
-            same(&old, &row)?;
-            row = old;
-        } else {
-            storage::put(
-                &tx,
-                schema::MAILBOX_RESTORE_JOBS,
-                &key(row.account, row.job),
-                &encode_canonical_body(&row)?,
-            )?;
-        }
-        tx.commit()?;
-        drop(_guard);
         for (index, page) in input.pages.iter().enumerate() {
             self.stage_record_page(
                 row.account,
@@ -161,22 +179,52 @@ impl MailboxRepository<'_> {
             return Err(MailboxError::StateChanged);
         }
         let tx = crate::durable_write(&database)?;
-        owner::check_write(self.store, &tx, &input.ownership.row, input.ownership.kind)?;
-        let mut current =
-            load_write(&tx, row.account, row.job)?.ok_or(MailboxError::StateChanged)?;
-        same(&current, &row)?;
-        let staged =
-            super::load_job_write(&tx, row.account, row.job)?.ok_or(MailboxError::StateChanged)?;
+        owner::check_write(
+            self.store,
+            &tx,
+            &input.ownership.row,
+            input.ownership.kind,
+            false,
+        )?;
+        let current = if let Some(old) = load_write(&tx, row.account, row.job)? {
+            same(&old, &row)?;
+            old
+        } else {
+            row
+        };
+        let staged = super::load_job_write(&tx, current.account, current.job)?
+            .ok_or(MailboxError::StateChanged)?;
         require_complete(&current, &staged)?;
-        if current.state == ClientPublicationState::PREPARING {
-            current.state = ClientPublicationState::READY;
-        }
         storage::put(
             &tx,
             schema::MAILBOX_RESTORE_JOBS,
             &key(current.account, current.job),
             &encode_canonical_body(&current)?,
         )?;
+        if let Some(previous) = predecessor {
+            let mut row = load_write(&tx, previous.account(), previous.job())?
+                .ok_or(MailboxError::StateChanged)?;
+            same(&row, &previous.row)?;
+            if row.ext.replaced_by.is_some_and(|job| job != current.job) {
+                return Err(MailboxError::ImmutableConflict);
+            }
+            if !matches!(
+                row.state,
+                ClientPublicationState::DEAD
+                    | ClientPublicationState::PUBLISHED
+                    | ClientPublicationState::ADOPTED
+            ) {
+                return Err(MailboxError::StateChanged);
+            }
+            row.ext.replaced_by = Some(current.job);
+            storage::put(
+                &tx,
+                schema::MAILBOX_RESTORE_JOBS,
+                &key(row.account, row.job),
+                &encode_canonical_body(&row)?,
+            )?;
+        }
+        resolution::index(&tx, &current, predecessor)?;
         tx.commit()?;
         drop(_guard);
         self.durable_publication(current.account, current.job)?
@@ -217,6 +265,7 @@ impl MailboxRepository<'_> {
             &read,
             &row.owner.decode()?,
             row.head.decode()?.kind,
+            true,
         )?;
         let staged = read
             .open_table(schema::MAILBOX_RESTORE_JOBS)?
@@ -230,117 +279,8 @@ impl MailboxRepository<'_> {
             generation: database.generation(),
         }))
     }
-    /// Reads one exact bounded committed page, checking its immutable publication identity again.
-    pub fn publication_page(
-        &self,
-        publication: &DurablePublication,
-        index: u32,
-    ) -> MailboxResult<RecordPut> {
-        let current = self
-            .durable_publication(publication.row.account, publication.row.job)?
-            .ok_or(MailboxError::StateChanged)?;
-        same(&current.row, &publication.row)?;
-        if current.generation != publication.generation
-            || index >= current.row.head.decode()?.page_count
-        {
-            return Err(MailboxError::StateChanged);
-        }
-        let page = self.staged_record_page(current.row.account, current.row.job, index)?;
-        let _guard = self
-            .store
-            .account_backup_guard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let read = self.store.database().begin_read()?;
-        owner::check_read(
-            self.store,
-            &read,
-            &current.row.owner.decode()?,
-            current.row.head.decode()?.kind,
-        )?;
-        let live = read
-            .open_table(schema::MAILBOX_RESTORE_JOBS)?
-            .get(key(current.row.account, current.row.job).as_slice())?
-            .map(|v| decode_canonical_body::<ClientPublicationRow>(v.value()))
-            .transpose()?
-            .ok_or(MailboxError::StateChanged)?;
-        same(&live, &current.row)?;
-        if !matches!(
-            live.state,
-            ClientPublicationState::READY | ClientPublicationState::PUBLISHED
-        ) {
-            return Err(MailboxError::StateChanged);
-        }
-        if self.store.database_generation() != publication.generation {
-            return Err(MailboxError::StateChanged);
-        }
-        Ok(RecordPut {
-            head: current.row.head,
-            page_index: index,
-            page: BoundedBytes::new(page)
-                .map_err(|_| MailboxError::Capacity(MailboxPool::Control))?,
-            retire_previous_day: current.row.retire_previous_day,
-            ext: Default::default(),
-        })
-    }
-    /// Persists only a bound response for an exact submitted page; lost responses leave identical retries available.
-    pub fn record_publication_result(
-        &self,
-        publication: &DurablePublication,
-        index: u32,
-        complete: bool,
-    ) -> MailboxResult<()> {
-        let _guard = self
-            .store
-            .account_backup_guard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let database = self.store.database();
-        if database.generation() != publication.generation {
-            return Err(MailboxError::StateChanged);
-        }
-        let tx = crate::durable_write(&database)?;
-        owner::check_write(
-            self.store,
-            &tx,
-            &publication.row.owner.decode()?,
-            publication.row.head.decode()?.kind,
-        )?;
-        let mut row = load_write(&tx, publication.row.account, publication.row.job)?
-            .ok_or(MailboxError::StateChanged)?;
-        same(&row, &publication.row)?;
-        if row.state == ClientPublicationState::PUBLISHED {
-            return Ok(());
-        }
-        if !matches!(
-            row.state,
-            ClientPublicationState::READY | ClientPublicationState::PUBLISHED
-        ) || index >= row.head.decode()?.page_count
-        {
-            return Err(MailboxError::StateChanged);
-        }
-        if index > row.next_page {
-            return Err(MailboxError::StateChanged);
-        }
-        if index == row.next_page {
-            row.next_page = index.saturating_add(1);
-        }
-        if !complete && row.next_page == row.head.decode()?.page_count {
-            row.next_page = 0;
-        }
-        if complete {
-            row.state = ClientPublicationState::PUBLISHED;
-        }
-        storage::put(
-            &tx,
-            schema::MAILBOX_RESTORE_JOBS,
-            &key(row.account, row.job),
-            &encode_canonical_body(&row)?,
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
 }
+
 fn key(account: AccountId, job: [u8; 16]) -> Vec<u8> {
     [b"publish/".as_slice(), account.as_bytes(), &job].concat()
 }
@@ -349,7 +289,10 @@ pub(super) fn remove(
     account: AccountId,
     job: [u8; 16],
 ) -> MailboxResult<()> {
-    storage::remove(tx, schema::MAILBOX_RESTORE_JOBS, &key(account, job))
+    if load_write(tx, account, job)?.is_some() {
+        return Err(MailboxError::PendingAuthority);
+    }
+    Ok(())
 }
 fn load_write(
     tx: &redb::WriteTransaction,

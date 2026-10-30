@@ -11,7 +11,7 @@ use hub_net::{
 use std::{num::NonZeroU16, sync::Arc};
 
 // Loopback route hints are process-wide, so service fixtures own them exclusively.
-static SERVICE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(crate) static SERVICE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) const ACCOUNT_PASSWORD: &str = "current-service-account";
 
@@ -23,35 +23,12 @@ pub(crate) struct CurrentService {
     gateway: Option<String>,
     catalog: MailboxCatalog,
     address: IrohEndpointAddr,
+    second: Option<(tempfile::TempDir, HostedService)>,
 }
 impl CurrentService {
     /// Creates a real fresh account and admits/publishes it through this actual service.
     pub(crate) async fn account(&self) -> (tempfile::TempDir, Arc<HubApp>, LocalDeviceNode) {
-        let directory = tempfile::tempdir().unwrap();
-        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-        let password = VaultPassword::new(ACCOUNT_PASSWORD);
-        let AccountInitializationOutcome::Ready(_) = app
-            .create_account(InitialVaultProtector::Password(&password))
-            .unwrap()
-        else {
-            panic!("fresh account must initialize");
-        };
-        let now = hub_core::time::unix_now_ms_saturating();
-        let node = app
-            .unlock_local_device_password(&password, now)
-            .unwrap()
-            .bind(EndpointMode::LocalOnly)
-            .await
-            .unwrap();
-        let root = app
-            .store()
-            .vault()
-            .unlock_root_password(
-                hub_store::VaultKey::new(node.identity().account_id(), VaultRecordKind::Root),
-                &password,
-                now,
-            )
-            .unwrap();
+        let (directory, app, node, root) = fresh_account().await;
         self.bootstrap(&app, &node, &root).await;
         (directory, app, node)
     }
@@ -76,15 +53,49 @@ impl CurrentService {
             gateway,
             catalog: load.catalog,
             address,
+            second: None,
         }
+    }
+    #[allow(
+        dead_code,
+        reason = "two-source fixture is used by authority reconciliation tests"
+    )]
+    pub(crate) async fn pair() -> Self {
+        let mut service = Self::new(None).await;
+        let directory = tempfile::tempdir().unwrap();
+        let identity =
+            Arc::new(HostIdentity::open(directory.path(), StoreId::from_bytes([72; 16])).unwrap());
+        let second = HostedService::start(identity, options(None, None))
+            .await
+            .unwrap();
+        let entries = [service.host.as_ref().unwrap(), &second]
+            .into_iter()
+            .map(|host| {
+                let entry = host.service().catalog_entry().unwrap();
+                (
+                    StorePin::configured(entry.store_id, host.service().service_key()),
+                    CanonicalBytes::from_value(&entry).unwrap(),
+                )
+            })
+            .collect();
+        service.catalog = MailboxCatalog::from_configuration(entries).unwrap().catalog;
+        service.second = Some((directory, second));
+        service
     }
     pub(crate) fn configure(&self, app: &HubApp) {
         app.configure_mailbox_catalog(self.catalog.clone()).unwrap();
-        hub_net::swarm_hooks::set_endpoint_hints(vec![self.address.clone()]).unwrap();
+        let mut addresses = vec![self.address.clone()];
+        if let Some((_, second)) = &self.second {
+            addresses.push(second.endpoint_addr());
+        }
+        hub_net::swarm_hooks::set_endpoint_hints(addresses).unwrap();
     }
     pub(crate) fn lookup(&self, endpoint: &IrohEndpoint) {
         let lookup = iroh::address_lookup::memory::MemoryLookup::new();
         lookup.add_endpoint_info(self.address.clone());
+        if let Some((_, second)) = &self.second {
+            lookup.add_endpoint_info(second.endpoint_addr());
+        }
         endpoint.address_lookup().unwrap().add(lookup);
     }
     pub(crate) async fn bootstrap(
@@ -99,8 +110,18 @@ impl CurrentService {
         hub_app::mailbox::initial_setup::initialize(app, root, node, now)
             .await
             .unwrap();
-        let card = node.prepare_local_hub_card(app, now).unwrap();
-        node.publish_local_hub_card(app, &card, now).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let now = hub_core::time::unix_now_ms_saturating();
+                let card = node.prepare_local_hub_card(app, now).unwrap();
+                if node.publish_local_hub_card(app, &card, now).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("actual current publications converge within bounded setup");
     }
     #[allow(
         dead_code,
@@ -126,6 +147,9 @@ impl CurrentService {
         assert_eq!(self.host.as_ref().unwrap().endpoint_addr(), self.address);
     }
     pub(crate) async fn shutdown(mut self) {
+        if let Some((_, second)) = self.second.take() {
+            second.shutdown().await.unwrap();
+        }
         self.host.take().unwrap().shutdown().await.unwrap();
     }
 }
@@ -160,4 +184,39 @@ pub(crate) fn serve_requests(app: &Arc<HubApp>, node: &LocalDeviceNode) -> hub_n
         .unwrap()
         .spawn()
         .unwrap()
+}
+
+/// Creates the same real account/device vault for normal and adversarial service fixtures.
+pub(crate) async fn fresh_account() -> (
+    tempfile::TempDir,
+    Arc<HubApp>,
+    LocalDeviceNode,
+    RootVaultSession,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let password = VaultPassword::new(ACCOUNT_PASSWORD);
+    let AccountInitializationOutcome::Ready(_) = app
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap()
+    else {
+        panic!("fresh account must initialize");
+    };
+    let now = hub_core::time::unix_now_ms_saturating();
+    let node = app
+        .unlock_local_device_password(&password, now)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let root = app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(node.identity().account_id(), VaultRecordKind::Root),
+            &password,
+            now,
+        )
+        .unwrap();
+    (directory, app, node, root)
 }

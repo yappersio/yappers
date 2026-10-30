@@ -86,30 +86,58 @@ fn acknowledgment_gaps_are_rejected_and_final_incomplete_replays_original_pages(
     assert_eq!(complete.next_page(), 3);
 }
 #[test]
-fn first_discard_commit_disables_even_later_pages_not_yet_physically_removed() {
+fn acquisition_cleanup_cannot_discard_an_attempted_publication() {
     let (f, ownership) = setup();
+    let account = f.local.account();
     let pages = vec![vec![7; 100]; 65];
     let ready = f
         .store
         .mailbox()
         .persist_publication(input(&ownership, &pages, 11))
         .unwrap();
+    assert!(matches!(
+        f.store.mailbox().discard_record_turn(account, [11; 16]),
+        Err(MailboxError::PendingAuthority)
+    ));
+    assert!(f.store.mailbox().publication_page(&ready, 64).is_ok());
+    f.store
+        .mailbox()
+        .begin_record_download(
+            account,
+            account,
+            ownership.store(),
+            [22; 16],
+            ready.head().clone(),
+            false,
+            1000,
+        )
+        .unwrap();
+    for (index, page) in pages.iter().enumerate() {
+        f.store
+            .mailbox()
+            .stage_record_page(account, [22; 16], index as u32, page, 1000)
+            .unwrap();
+    }
+    f.store
+        .mailbox()
+        .complete_record_download(account, [22; 16])
+        .unwrap();
     assert!(
         !f.store
             .mailbox()
-            .discard_record_turn(f.local.account(), [11; 16])
+            .discard_record_turn(account, [22; 16])
             .unwrap()
     );
     assert!(
         f.store
             .mailbox()
-            .staged_record_page(f.local.account(), [11; 16], 64)
+            .staged_record_page(account, [22; 16], 64)
             .is_ok()
     );
     assert!(
         !f.store
             .mailbox()
-            .record_progress(f.local.account(), [11; 16])
+            .record_progress(account, [22; 16])
             .unwrap()
             .unwrap()
             .complete()
@@ -117,14 +145,14 @@ fn first_discard_commit_disables_even_later_pages_not_yet_physically_removed() {
     assert!(
         f.store
             .mailbox()
-            .durable_publication(f.local.account(), [11; 16])
+            .discard_record_turn(account, [22; 16])
             .unwrap()
-            .is_none()
     );
-    assert!(f.store.mailbox().publication_page(&ready, 64).is_err());
+    assert!(f.store.mailbox().publication_page(&ready, 64).is_ok());
 }
+
 #[test]
-fn current_control_mutation_fences_captured_sealing_and_already_ready_publication() {
+fn current_control_mutation_fences_new_sealing_but_preserves_exact_candidate_retries() {
     let (f, ownership) = setup_kind(RecordKind::RECOVERY);
     let pages = vec![vec![7; 100]];
     let ready = f
@@ -212,10 +240,13 @@ fn current_control_mutation_fences_captured_sealing_and_already_ready_publicatio
             .unwrap()
             .fingerprint()
     );
-    assert!(matches!(
-        f.store.mailbox().publication_page(&ready, 0),
-        Err(MailboxError::StateChanged)
-    ));
+    assert!(f.store.mailbox().publication_page(&ready, 0).is_ok());
+    assert!(
+        !f.store
+            .mailbox()
+            .publication_source_current(&ready)
+            .unwrap()
+    );
     assert!(
         f.store
             .mailbox()
@@ -242,9 +273,16 @@ fn current_control_mutation_fences_captured_sealing_and_already_ready_publicatio
             RecordKind::RECOVERY,
         )
         .unwrap();
+    assert!(
+        f.store
+            .mailbox()
+            .persist_publication(input(&fresh, &pages, 14))
+            .is_err()
+    );
+    f.store.mailbox().mark_candidate_dead(&ready).unwrap();
     f.store
         .mailbox()
-        .persist_publication(input(&fresh, &pages, 14))
+        .persist_publication_replacement(input(&fresh, &pages, 14), &ready)
         .unwrap();
 }
 #[test]
@@ -282,7 +320,13 @@ fn changed_own_authority_cannot_be_relabelled_as_a_fresh_source() {
         .mailbox()
         .install_control_authority(prepared)
         .unwrap();
-    assert!(f.store.mailbox().publication_page(&ready, 0).is_err());
+    assert!(f.store.mailbox().publication_page(&ready, 0).is_ok());
+    assert!(
+        !f.store
+            .mailbox()
+            .publication_source_current(&ready)
+            .unwrap()
+    );
     let fresh = f
         .store
         .mailbox()
@@ -303,8 +347,15 @@ fn changed_own_authority_cannot_be_relabelled_as_a_fresh_source() {
         slot(),
         ownership.manifest_id()
     ));
+    assert!(
+        f.store
+            .mailbox()
+            .persist_publication(input(&fresh, &pages, 17))
+            .is_err()
+    );
+    f.store.mailbox().mark_candidate_dead(&ready).unwrap();
     f.store
         .mailbox()
-        .persist_publication(input(&fresh, &pages, 17))
+        .persist_publication_replacement(input(&fresh, &pages, 17), &ready)
         .unwrap();
 }

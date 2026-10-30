@@ -15,6 +15,46 @@ use hub_crypto::{OsEntropy, VaultPassword};
 use std::time::Duration;
 
 #[tokio::test]
+async fn explicit_invite_waits_for_existing_account_work() {
+    use crate::mailbox::fetch::FetchError;
+    let service = CurrentService::new(None).await;
+    let (_directory, app, node) = service.account().await;
+    let account = node.identity().account_id();
+    app.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    let mut network = start(&app, &service).await;
+    let resources = app.mailbox_resources.get(account).unwrap();
+    let held = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            match resources.fetch.begin() {
+                Ok(opportunity) => break opportunity,
+                Err(FetchError::Busy) => tokio::time::sleep(Duration::from_millis(25)).await,
+                Err(error) => panic!("fixture admission failed: {error:?}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let preparing = tokio::spawn(async move {
+        let result = network.prepare_friend_invite(now()).await;
+        (result, network)
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !preparing.is_finished(),
+        "sharing waits for the occupied account lane"
+    );
+    drop(held);
+    let (result, network) = tokio::time::timeout(Duration::from_secs(15), preparing)
+        .await
+        .unwrap()
+        .unwrap();
+    result.unwrap();
+    network.shutdown().await.unwrap();
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn actual_supervisors_accept_offline_with_the_root_absent_and_deliver_both_directions() {
     tokio::time::timeout(Duration::from_secs(90), run())
         .await
@@ -43,7 +83,6 @@ async fn run() {
     let alice_id = a.identity().unwrap().account_id();
     let bob_id = b.identity().unwrap().account_id();
     publish(&alice, &a).await;
-    publish(&bob, &b).await;
     let invite = b.prepare_friend_invite(now()).await.unwrap().friend_invite;
     let requested = a
         .request_friend_invite(

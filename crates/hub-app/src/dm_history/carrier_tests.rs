@@ -328,6 +328,9 @@ fn install_own_route(app: &HubApp, endpoint: &IrohEndpoint, device: &DeviceKeyBu
     )
     .unwrap();
     for publication in &publications {
+        if publication.published() {
+            continue;
+        }
         let count = publication.head().decode().unwrap().page_count;
         for index in 0..count {
             app.store()
@@ -336,6 +339,13 @@ fn install_own_route(app: &HubApp, endpoint: &IrohEndpoint, device: &DeviceKeyBu
                 .unwrap();
         }
     }
+    app.store()
+        .mailbox()
+        .select_authority_publications(
+            card.card().unsigned.account_id,
+            &publications.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
 }
 
 fn intents(app: &HubApp, account: AccountId) -> Vec<DmSiblingCarrierIntent> {

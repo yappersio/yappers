@@ -36,6 +36,10 @@ impl ServiceRequest {
             },
         }
     }
+    /// Borrows the received known envelope without releasing its byte reservations.
+    pub fn frame(&self) -> &MailboxFrame {
+        &self.frame
+    }
     /// Transfers the known envelope, complete received wire bytes and byte guards.
     /// Keep the receive guard until all raw/decoded request allocations are dropped.
     pub fn into_parts(self) -> (MailboxFrame, usize, RequestResources) {

@@ -60,7 +60,7 @@ pub(super) fn compose(
     let artifact = encode_canonical_body(&packet).unwrap();
     let head = source.head.decode().unwrap();
     pinned.manifest_id = own.manifest_id.into_bytes();
-    pinned.revision = head.revision;
+    pinned.revision = u64::from(own.id_body.generation);
     pinned.plaintext_hash = head.plaintext_hash;
     pinned.routes = BoundedVec::new(
         pinned

@@ -50,6 +50,7 @@ tempfile = "=3.20.0"
 zeroize.workspace = true
 
 [dev-dependencies]
+hub-mailbox-store.workspace = true
 hub-mailbox = { path = "../../apps/hub-mailbox" }
 # Test fixtures revoke a device without relationship lanes through
 # `RootSigningKey::revoke_device`, which only this feature compiles.

@@ -2166,6 +2166,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn a_native_answer_leaves_the_voice_channel_and_its_share_then_accepts() {
+        let mailbox = crate::state::mailbox_test_support::Mailbox::new().await;
         use crate::state::AccountSnapshot;
         use hub_net::EndpointMode;
 
@@ -2202,7 +2203,9 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            mailbox.configure(&caller).await;
             caller.start_network().await.unwrap();
+            mailbox.configure(&callee).await;
             callee.start_network().await.unwrap();
             let published = callee.prepare_friend_invite().await.unwrap();
             let AccountSnapshot::Ready(ready) = published.account else {
@@ -2212,6 +2215,7 @@ mod tests {
                 .request_friend(ready.friend_invite.unwrap(), "Caller".to_owned())
                 .await
                 .unwrap();
+            assert_eq!(crate::state::mailbox_test_support::wait_pending_request(&callee).await, requested.request_id);
             callee.accept_contact(requested.request_id).await.unwrap();
 
             let (space_id, lounge, _, _) = voice_space(&callee).await;
@@ -2256,6 +2260,7 @@ mod tests {
         })
         .await
         .expect("the native answer never got there");
+        mailbox.shutdown().await;
     }
 
     #[test]

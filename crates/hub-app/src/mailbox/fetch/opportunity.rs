@@ -105,12 +105,14 @@ impl FetchOpportunity {
             .map_err(|_| FetchError::Deadline)?
             .map_err(Into::into)
     }
-    /// Rechecks a locally published owner head on the current slot session.
-    pub(crate) async fn current_owned_record(
+    /// Reads an exact owner record/page under the same complete-wire opportunity.
+    pub(crate) async fn owned_record(
         &mut self,
         reader: &AuthenticatedReader,
         id: [u8; 16],
         kind: hub_core::mailbox::records::RecordKind,
+        record_id: Option<[u8; 32]>,
+        page_index: u32,
     ) -> Result<hub_core::mailbox::replies::RecordGetReply, FetchError> {
         use hub_core::mailbox::requests::RecordGet;
         if tokio::time::Instant::now() >= self.deadline {
@@ -118,8 +120,8 @@ impl FetchOpportunity {
         }
         let request = RecordGet {
             kind,
-            record_id: None,
-            page_index: 0,
+            record_id,
+            page_index,
             read_proof: None,
             ext: Default::default(),
         };

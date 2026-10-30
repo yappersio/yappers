@@ -3,7 +3,7 @@
 use super::*;
 use hub_app::mailbox::{fetch::FetchCoordinator, initial_setup::signup_on_session};
 use hub_core::mailbox::{ops::FrameKind, replies::ControlState, requests::AuthRole};
-use hub_net::{EndpointMode, mailbox_catalog::MailboxCatalog, protocols::mailbox::MailboxClient};
+use hub_net::{EndpointMode, protocols::mailbox::MailboxClient};
 #[path = "../support/current_mailbox.rs"]
 mod current_mailbox;
 
@@ -13,13 +13,8 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
     let service = current_mailbox::start(directory.path()).await;
     let server = service.service();
     let pin = StorePin::configured(server.store_id(), server.service_key());
-    let loaded = MailboxCatalog::from_configuration(vec![(
-        pin,
-        CanonicalBytes::from_value(&server.catalog_entry().unwrap()).unwrap(),
-    )])
-    .unwrap();
-    assert!(loaded.issues.is_empty());
-    let configured = loaded.catalog.get(pin.store_id()).unwrap();
+    let catalog = current_mailbox::catalog(&service);
+    let configured = catalog.get(pin.store_id()).unwrap();
     let account = Account::new_unconfigured(WORDS, 81);
     let root = root(&account);
     let node = account

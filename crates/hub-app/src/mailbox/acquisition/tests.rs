@@ -175,12 +175,15 @@ async fn changed_latest_keeps_ciphertext_without_returning_membership() {
 }
 
 #[tokio::test]
-async fn same_verified_plaintext_snapshot_across_sources_does_not_restart_revision_throttle() {
+async fn same_verified_plaintext_snapshot_with_different_store_counters_counts_once() {
     let f = Fixture::new();
     let account = f.peer.account();
     let peer = f.local.account();
     let (first, locator) = publication_at(&f, 0);
-    let (second, _) = publication_at(&f, 1);
+    let (mut second, _) = publication_at(&f, 1);
+    let mut head = second.head.decode().unwrap();
+    head.revision = 100;
+    second.head = hub_core::codec::CanonicalBytes::from_value(&head).unwrap();
     assert_eq!(
         first.head.decode().unwrap().plaintext_hash,
         second.head.decode().unwrap().plaintext_hash

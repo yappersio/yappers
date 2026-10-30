@@ -1,0 +1,73 @@
+//! Typed authority publication failures and bounded turn confirmations.
+use super::{AuthorityError, FetchError, MailboxError};
+/// Complete current authority publication remains separate from live-card routing.
+#[derive(Debug, thiserror::Error)]
+pub enum AuthorityPublishError {
+    /// The exact original account opportunity is unavailable or exhausted.
+    #[error(transparent)]
+    Fetch(#[from] Box<FetchError>),
+    /// Current local identity/control or frozen immutable pages changed.
+    #[error(transparent)]
+    Repository(#[from] Box<MailboxError>),
+    /// Signed canonical stream or complete root governance verification failed.
+    #[error(transparent)]
+    Authority(#[from] Box<AuthorityError>),
+    /// Current setup or remaining publication work needs a later opportunity.
+    #[error("account authority publication is pending")]
+    Pending,
+    /// A completely validated current record contains governance operations absent locally.
+    #[error("current account authority requires acquisition and union")]
+    AuthorityChanged,
+    /// The original supersession retention horizon could not be represented.
+    #[error(transparent)]
+    Retirement(#[from] hub_core::mailbox::storage_types::retirement::RetirementError),
+}
+impl From<FetchError> for AuthorityPublishError {
+    fn from(error: FetchError) -> Self {
+        Self::Fetch(Box::new(error))
+    }
+}
+impl From<MailboxError> for AuthorityPublishError {
+    fn from(error: MailboxError) -> Self {
+        Self::Repository(Box::new(error))
+    }
+}
+impl From<AuthorityError> for AuthorityPublishError {
+    fn from(error: AuthorityError) -> Self {
+        Self::Authority(Box::new(error))
+    }
+}
+impl From<hub_core::codec::CanonicalWireError> for AuthorityPublishError {
+    fn from(error: hub_core::codec::CanonicalWireError) -> Self {
+        AuthorityError::from(error).into()
+    }
+}
+impl From<hub_crypto::CryptoError> for AuthorityPublishError {
+    fn from(error: hub_crypto::CryptoError) -> Self {
+        AuthorityError::from(error).into()
+    }
+}
+/// One finite opportunity's actual service confirmations.
+pub(crate) struct AuthorityPublishReport {
+    /// Named current sources; no anonymous fallback is introduced.
+    pub(crate) stores: usize,
+    /// Sources whose current exact snapshot was confirmed during this opportunity.
+    pub(crate) published: usize,
+    /// Sources whose complete current recovery snapshot was confirmed in this opportunity.
+    pub(crate) recovered: usize,
+    /// Frozen pages with bound successful RecordPut replies.
+    pub(crate) pages: usize,
+    /// Actual kind-2 page acknowledgments, independent of policy/recovery, for service tests.
+    #[cfg(test)]
+    pub(crate) authority_pages: usize,
+    /// Acknowledged grant continuation progressed without claiming publication complete.
+    pub(crate) control_progress: bool,
+    /// At least one authenticated current head requires current-authority acquisition.
+    pub(crate) authority_changed: bool,
+}
+impl AuthorityPublishReport {
+    /// Whether every named source supplied an actual current confirmation.
+    pub(crate) fn complete(&self) -> bool {
+        self.stores > 0 && self.stores == self.published && self.stores == self.recovered
+    }
+}

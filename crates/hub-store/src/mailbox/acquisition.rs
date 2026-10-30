@@ -148,11 +148,10 @@ impl MailboxRepository<'_> {
     }
     /// Admits at most one different snapshot per contact per minute. These
     /// unverified heads only throttle work; they never establish an authority floor.
-    pub fn admit_authority_revision(
+    pub fn admit_authority_snapshot(
         &self,
         account: AccountId,
         peer: AccountId,
-        revision: u64,
         plaintext_hash: [u8; 32],
         now_ms: u64,
         mode: AcquisitionMode,
@@ -160,18 +159,17 @@ impl MailboxRepository<'_> {
         let tx = crate::durable_write(&self.store.database())?;
         let mut row = load(&tx, Some(account), Some(peer), None, now_ms / DAY_MS)?;
         advance_day(&mut row, now_ms / DAY_MS)?;
-        if row.last_revision == Some(revision) && row.last_plaintext_hash == Some(plaintext_hash) {
+        if row.last_plaintext_hash == Some(plaintext_hash) {
             return Ok(());
         }
         if mode == AcquisitionMode::Automatic
-            && row.last_revision.is_some()
-            && now_ms < row.last_revision_at_ms.saturating_add(60_000)
+            && row.last_plaintext_hash.is_some()
+            && now_ms < row.last_snapshot_at_ms.saturating_add(60_000)
         {
             return Err(MailboxError::PendingAuthority);
         }
-        row.last_revision = Some(revision);
         row.last_plaintext_hash = Some(plaintext_hash);
-        row.last_revision_at_ms = now_ms;
+        row.last_snapshot_at_ms = now_ms;
         put(&tx, &row)?;
         tx.commit()?;
         Ok(())
@@ -215,9 +213,8 @@ fn load(
         retry,
         day,
         bytes: 0,
-        last_revision: None,
         last_plaintext_hash: None,
-        last_revision_at_ms: 0,
+        last_snapshot_at_ms: 0,
         ext: Default::default(),
     })
 }

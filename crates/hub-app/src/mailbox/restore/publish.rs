@@ -76,23 +76,29 @@ impl PreparedRecoveryPublication {
         service: StoreId,
         job: [u8; 16],
         now_ms: u64,
+        predecessor: Option<&hub_store::mailbox::restore::DurablePublication>,
     ) -> Result<hub_store::mailbox::restore::DurablePublication, AuthorityError> {
         if account != self.ownership.account() || service != self.ownership.store() {
             return Err(AuthorityError::Binding);
         }
-        Ok(store
-            .mailbox()
-            .persist_publication(hub_store::mailbox::restore::PublicationInput {
-                ownership: &self.ownership,
-                account,
-                store: service,
-                job,
-                head: CanonicalBytes::from_value(&self.head)?,
-                recovery_seed: Some(*self.seed),
-                pages: &self.pages,
-                retire_previous_day: 0,
-                now_ms,
-            })?)
+        let input = hub_store::mailbox::restore::PublicationInput {
+            ownership: &self.ownership,
+            account,
+            store: service,
+            job,
+            head: CanonicalBytes::from_value(&self.head)?,
+            recovery_seed: Some(*self.seed),
+            pages: &self.pages,
+            retire_previous_day: 0,
+            now_ms,
+        };
+        Ok(if let Some(previous) = predecessor {
+            store
+                .mailbox()
+                .persist_publication_replacement(input, previous)?
+        } else {
+            store.mailbox().persist_publication(input)?
+        })
     }
 }
 /// Signs, measures and seals a complete recovery candidate without concatenating the plaintext stream.

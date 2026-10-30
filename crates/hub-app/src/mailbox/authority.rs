@@ -240,11 +240,9 @@ fn open_record(
     });
     let result = validate_stream(account, &mut reader);
     let (start, witness) = reader.finish(result)?;
-    if start.revision != head.revision {
-        return Err(AuthorityError::Binding);
-    }
     if !locator.is_latest()
-        && (locator.revision != head.revision
+        && (route.record_id != head.record_id
+            || locator.revision != start.revision
             || locator.plaintext_hash != head.plaintext_hash
             || locator.manifest_id
                 != witness
@@ -278,6 +276,9 @@ fn validate_snapshot(
 ) -> Result<(AccountAuthorityStart, ValidatedMailboxAuthority), AuthorityError> {
     verify_account_authority_start(account, &start)?;
     let manifest: DeviceManifest = decode_canonical_body(start.manifest.as_slice())?;
+    if start.revision != u64::from(manifest.id_body.generation) {
+        return Err(AuthorityError::Binding);
+    }
     let card: HubCard = decode_canonical_body(start.card.as_slice())?;
     let witness =
         ValidatedMailboxAuthority::validate(account, operations)?.with_manifest(manifest)?;
@@ -301,3 +302,6 @@ fn validate_snapshot(
     }
     Ok((start, witness))
 }
+
+#[cfg(test)]
+mod tests;

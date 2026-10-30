@@ -7,6 +7,7 @@ use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublication
 #[cfg(windows)]
 #[tokio::test]
 async fn stalled_friend_invite_publication_does_not_block_text_message_persistence() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     let account_directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
@@ -16,6 +17,7 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
         .unwrap(),
     );
     state.create_account().await.unwrap();
+    mailbox.configure(&state).await;
     state.start_network().await.unwrap();
 
     let created = state
@@ -86,11 +88,13 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
     *state.friend_invite_publication_gates.lock().await =
         FriendInvitePublicationTestGates::default();
     state.shutdown_network().await;
+    mailbox.shutdown().await;
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn stale_friend_invite_result_cannot_commit_after_network_generation_changes() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     let account_directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
@@ -100,6 +104,7 @@ async fn stale_friend_invite_result_cannot_commit_after_network_generation_chang
         .unwrap(),
     );
     state.create_account().await.unwrap();
+    mailbox.configure(&state).await;
     state.start_network().await.unwrap();
 
     let gate = FriendInvitePublicationTestGate::default();
@@ -136,6 +141,7 @@ async fn stale_friend_invite_result_cannot_commit_after_network_generation_chang
     *state.friend_invite_publication_gates.lock().await =
         FriendInvitePublicationTestGates::default();
     state.shutdown_network().await;
+    mailbox.shutdown().await;
 }
 
 #[test]
@@ -727,6 +733,7 @@ async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs
 #[cfg(windows)]
 #[tokio::test]
 async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_down_cleanly() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let account_directory = tempfile::tempdir().unwrap();
@@ -751,6 +758,7 @@ async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_do
         }),
     );
 
+    mailbox.configure(&state).await;
     let startup_revision = state.start_network().await.unwrap();
     *state.friend_invite.lock().unwrap() = Some("stale-invite".to_owned());
     let cleared = state
@@ -806,6 +814,7 @@ async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_do
         NetworkSnapshot::Stopped
     ));
     assert_eq!(state.network.lock().await.owner_kind(), None);
+    mailbox.shutdown().await;
 }
 
 #[cfg(windows)]
@@ -1394,7 +1403,7 @@ fn shutdown_outcome_consumer_preserves_recorded_failure_and_marks_missing_outcom
     let recorded = DesktopState::open(Some(recorded_directory.path())).unwrap();
     recorded.set_network_error(DesktopNetworkFailure::NetworkShutdown);
     assert!(!recorded.consume_shutdown_outcome(Some(DesktopShutdownOutcome::for_test(false))));
-    assert_eq!(recorded.network_failure_code(), Some("mailbox_shutdown"));
+    assert_eq!(recorded.network_failure_code(), Some("network_shutdown"));
     assert!(
         !recorded
             .snapshot()
@@ -1854,6 +1863,7 @@ async fn scoped_invalidation_is_emitted_without_waiting_for_operations() {
 #[cfg(windows)]
 #[tokio::test]
 async fn account_network_starts_after_onboarding_and_stops_explicitly() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
@@ -1866,6 +1876,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
         created.snapshot.backend.network,
         NetworkSnapshot::WaitingForAccount
     ));
+    mailbox.configure(&state).await;
     let started_revision = state.start_network().await.unwrap();
     let started = state.snapshot().unwrap();
     assert_eq!(started.revision, started_revision);
@@ -1935,6 +1946,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     let stopped = state.snapshot().unwrap();
     assert_eq!(stopped.revision, stopped_revision);
     assert!(matches!(stopped.backend.network, NetworkSnapshot::Stopped));
+    mailbox.shutdown().await;
 }
 
 #[test]
@@ -1995,6 +2007,7 @@ async fn reconciling_a_running_network_never_shows_it_as_starting() {
 #[cfg(windows)]
 #[tokio::test]
 async fn prepared_live_card_survives_desktop_restart() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     use hub_net::EndpointMode;
 
     let account_directory = tempfile::tempdir().unwrap();
@@ -2031,6 +2044,7 @@ async fn prepared_live_card_survives_desktop_restart() {
         Some(DesktopNetworkConfig::local()),
     )
     .unwrap();
+    mailbox.configure(&reopened).await;
     reopened.start_network().await.unwrap();
     let preserved = reopened
         .app
@@ -2057,11 +2071,13 @@ async fn prepared_live_card_survives_desktop_restart() {
     assert!(account.friend_invite.is_some());
 
     assert!(reopened.shutdown_network().await.is_clean());
+    mailbox.shutdown().await;
 }
 
 #[cfg(windows)]
 #[tokio::test]
 async fn created_account_can_publish_local_hub_card_after_backup_confirmation() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     let account_directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
         Some(account_directory.path()),
@@ -2078,6 +2094,7 @@ async fn created_account_can_publish_local_hub_card_after_backup_confirmation() 
         .map(|position| phrase[position].clone())
         .to_vec();
     state.confirm_account_backup(verification).await.unwrap();
+    mailbox.configure(&state).await;
     state.start_network().await.unwrap();
 
     let published = state.prepare_friend_invite().await.unwrap();
@@ -2087,6 +2104,7 @@ async fn created_account_can_publish_local_hub_card_after_backup_confirmation() 
     assert!(account.friend_invite.is_some());
 
     assert!(state.shutdown_network().await.is_clean());
+    mailbox.shutdown().await;
 }
 
 #[cfg(windows)]
@@ -2208,6 +2226,7 @@ async fn created_account_can_approve_real_local_pairing() {
 
 #[cfg(windows)]
 struct PairedLifecycleApproverPhase {
+    mailbox: super::mailbox_test_support::Mailbox,
     _approver_directory: tempfile::TempDir,
     approver: Arc<DesktopState>,
 }
@@ -2223,6 +2242,7 @@ struct PairedLifecyclePeerPhase {
 
 #[cfg(windows)]
 struct PairedLifecycleSetupPhase {
+    mailbox: super::mailbox_test_support::Mailbox,
     _approver_directory: tempfile::TempDir,
     approver: Arc<DesktopState>,
     peer_account_id: hub_core::ids::AccountId,
@@ -2820,6 +2840,7 @@ impl PairedLifecycleTaskGroup {
 
 #[cfg(windows)]
 async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApproverPhase> {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     let approver_directory = tempfile::tempdir().unwrap();
     let approver = Arc::new(
         DesktopState::open_with_network(
@@ -2832,9 +2853,11 @@ async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApprove
         .create_seeded_account_fixture(MNEMONIC.to_owned())
         .await
         .unwrap();
+    mailbox.configure(&approver).await;
     approver.start_network().await.unwrap();
 
     Box::new(PairedLifecycleApproverPhase {
+        mailbox,
         _approver_directory: approver_directory,
         approver,
     })
@@ -2857,6 +2880,7 @@ async fn paired_lifecycle_peer_init_phase(
     )
     .await
     .unwrap();
+    approver_phase.mailbox.configure(&peer).await;
     peer.start_network().await.unwrap();
     let published = peer.prepare_friend_invite().await.unwrap();
     let AccountSnapshot::Ready(peer_account) = published.account else {
@@ -2895,6 +2919,10 @@ async fn paired_lifecycle_relationship_phase(
         .request_friend(friend_invite, "Owner account".to_owned())
         .await
         .unwrap();
+    assert_eq!(
+        super::mailbox_test_support::wait_pending_request(&peer).await,
+        requested.request_id
+    );
     peer.accept_contact(requested.request_id).await.unwrap();
     let AccountSnapshot::Ready(owner_account) = approver.approver.snapshot().unwrap().account
     else {
@@ -2908,11 +2936,13 @@ async fn paired_lifecycle_relationship_phase(
     drop(peer);
     drop(_peer_directory);
     let PairedLifecycleApproverPhase {
+        mailbox,
         _approver_directory,
         approver,
     } = *approver;
 
     Box::new(PairedLifecycleSetupPhase {
+        mailbox,
         _approver_directory,
         approver,
         peer_account_id,
@@ -3002,6 +3032,7 @@ async fn paired_lifecycle_pairing_phase(
         )
         .unwrap(),
     );
+    setup.mailbox.configure(&joiner).await;
     let started = joiner.prepare_joiner_pairing().await.unwrap();
     let AccountSnapshot::Uninitialized {
         pairing:
@@ -3317,6 +3348,7 @@ async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairing
     drop(joiner);
 
     let PairedLifecycleSetupPhase {
+        mailbox,
         _approver_directory,
         approver,
         peer_account_id: _,
@@ -3362,6 +3394,7 @@ async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairing
     );
 
     assert!(approver.shutdown_network().await.is_clean());
+    mailbox.shutdown().await;
 }
 
 #[cfg(windows)]
@@ -3943,6 +3976,7 @@ fn desktop_pairing_reuses_account_network_and_returns_real_device() {
 #[cfg(windows)]
 #[tokio::test]
 async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     use hub_net::EndpointMode;
 
     fn assert_message_body_redacted(value: &serde_json::Value, body: &str) {
@@ -3998,7 +4032,9 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             .create_seeded_account_fixture(ACCOUNT_B_MNEMONIC.to_owned())
             .await
             .unwrap();
+        mailbox.configure(&state_a).await;
         state_a.start_network().await.unwrap();
+        mailbox.configure(&state_b).await;
         state_b.start_network().await.unwrap();
 
         let published_b = state_b.prepare_friend_invite().await.unwrap();
@@ -4013,14 +4049,17 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             .unwrap();
         assert!(matches!(
             requested.delivery_path,
-            FriendDeliveryPathSnapshot::DirectReceipt
+            FriendDeliveryPathSnapshot::MailboxSubmitted | FriendDeliveryPathSnapshot::Deferred
         ));
-        assert!(requested.receipt_verified);
-        assert!(!requested.outbox_pending);
-        assert!(requested.local_friend_invite_prepared);
-        assert!(!requested.delivery_state_degraded);
-        assert!(!requested.network_refresh_failed);
+        assert!(!requested.receipt_verified);
+        assert!(requested.outbox_pending);
+        assert!(requested.delivery_id.is_none());
+        assert!(requested.packet_id.is_none());
 
+        assert_eq!(
+            super::mailbox_test_support::wait_pending_request(&state_b).await,
+            requested.request_id
+        );
         let pending_b = state_b.snapshot().unwrap();
         let AccountSnapshot::Ready(pending_b) = pending_b.account else {
             panic!("account B should be ready");
@@ -4192,6 +4231,7 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
     })
     .await
     .expect("desktop friendship flow must not hang");
+    mailbox.shutdown().await;
 }
 
 #[test]

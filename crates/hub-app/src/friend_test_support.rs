@@ -72,15 +72,25 @@ pub fn publish_own_authority(
     let publications =
         crate::mailbox::authority::current::prepare_for_test(app.store(), device, card, now_ms)
             .unwrap();
-    for publication in publications {
+    for publication in &publications {
+        if publication.published() {
+            continue;
+        }
         let count = publication.head().decode().unwrap().page_count;
         for index in 0..count {
             app.store()
                 .mailbox()
-                .record_publication_result(&publication, index, index + 1 == count)
+                .record_publication_result(publication, index, index + 1 == count)
                 .unwrap();
         }
     }
+    app.store()
+        .mailbox()
+        .select_authority_publications(
+            card.unsigned.account_id,
+            &publications.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
 }
 
 /// Stages R, verifies its complete sender authority and publishes its node through real gates.

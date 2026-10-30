@@ -96,17 +96,17 @@ impl MailboxRetryCursor {
                     })
                 }
                 Phase::Incoming => {
-                    let delay = app
+                    let delay = match app
                         .complete_incoming_controls(&endpoint, account, Arc::clone(&device))
                         .await
-                        .err()
-                        .map(|error| {
-                            if matches!(error, crate::mailbox::requests::ControlError::Busy) {
-                                Duration::from_secs(5)
-                            } else {
-                                Duration::from_secs(30)
-                            }
-                        });
+                    {
+                        Ok(completed) if completed.pending => Some(Duration::from_secs(5)),
+                        Ok(_) => None,
+                        Err(crate::mailbox::requests::ControlError::Busy) => {
+                            Some(Duration::from_secs(5))
+                        }
+                        Err(_) => Some(Duration::from_secs(30)),
+                    };
                     let mut delay = delay;
                     if self.root_setup_after.is_none_or(|at| at <= Instant::now()) {
                         match crate::mailbox::enrollment::resume_foreground(

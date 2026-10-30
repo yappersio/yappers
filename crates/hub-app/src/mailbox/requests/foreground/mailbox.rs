@@ -16,21 +16,30 @@ impl HubApp {
         resources: &Arc<AccountResources>,
         opportunity: &FetchOpportunity,
         device: Arc<DeviceKeyBundle>,
-    ) -> Result<usize, ControlError> {
+    ) -> Result<ControlCompletion, ControlError> {
         let now = self
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
         let claimed = self
             .claim_mailbox_control(resources, opportunity, endpoint, device, now)
             .await?;
+        let mut report = ControlCompletion {
+            pending: claimed.more,
+            ..Default::default()
+        };
         for job in claimed.jobs {
             let result = timeout_at(
                 opportunity.deadline(),
                 self.complete_mailbox_job(endpoint, catalog, opportunity, job),
             )
             .await;
-            if result.is_err() {
-                return Ok(0);
+            match result {
+                Ok(Ok(ControlTurn::Installed | ControlTurn::Expired)) => {}
+                Ok(Ok(ControlTurn::Pending)) | Ok(Err(_)) => report.pending = true,
+                Err(_) => {
+                    report.pending = true;
+                    return Ok(report);
+                }
             }
         }
         let after = *resources
@@ -42,28 +51,38 @@ impl HubApp {
             .semantic_after
             .lock()
             .map_err(|_| ControlError::Busy)? = page.after;
-        let mut count = 0;
+        report.pending |= page.after.is_some();
         for event in page
             .events
             .into_iter()
             .filter(|event| !event.handled && event.kind == ClientControlKind::REQUEST)
         {
             if Instant::now() >= opportunity.deadline() {
+                report.pending = true;
                 break;
             }
             let now = self
                 .message_clock()
                 .now_ms(hub_core::time::unix_now_ms_saturating());
-            if let Ok(Ok(RequestAdmission::Published { .. })) = timeout_at(
+            match timeout_at(
                 opportunity.deadline(),
                 admit_verified_request(Arc::clone(self), event, now, opportunity.lease()),
             )
             .await
             {
-                count += 1;
+                Ok(Ok(RequestAdmission::Published { .. })) => report.published += 1,
+                Ok(Ok(RequestAdmission::Blocked)) => {}
+                Ok(Err(error)) => {
+                    report.pending = true;
+                    tracing::debug!(%error, "verified request admission remains pending");
+                }
+                Err(_) => {
+                    report.pending = true;
+                    break;
+                }
             }
         }
-        Ok(count)
+        Ok(report)
     }
     async fn claim_mailbox_control(
         &self,

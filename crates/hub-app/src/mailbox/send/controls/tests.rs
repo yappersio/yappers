@@ -48,7 +48,8 @@ async fn acceptance_follow_up_survives_restart_and_cannot_overtake_its_decision(
     assert_eq!(
         bob.complete_incoming_controls(b_node.endpoint(), account, b_node.shared_signing_device())
             .await
-            .unwrap(),
+            .unwrap()
+            .published,
         1
     );
     let accepted = bob

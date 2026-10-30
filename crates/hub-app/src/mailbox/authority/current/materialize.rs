@@ -1,13 +1,14 @@
-//! Foreground preparation freezes a common signed snapshot before any RecordPut.
-//! Existing candidates supply exact prefix/page bytes after a restart or route renewal.
+//! Capture current local publication inputs; CAS bases always come from the owner session.
 use super::*;
 use crate::mailbox::authority::{
-    AuthorityPublication, frozen, prepare_authority_publication,
-    prepare_retained_authority_publication,
+    AuthorityPublication, frozen, prepare_retained_authority_publication,
 };
 use hub_core::{
     codec::{CanonicalBytes, decode_canonical_body},
-    mailbox::{authority::AuthorityLocator, ids::StoreId, records::RecordKind},
+    mailbox::{
+        ids::StoreId,
+        records::{RecordHead, RecordKind},
+    },
 };
 use hub_crypto::mailbox::{MailboxSigningKey, slot_id};
 
@@ -15,268 +16,262 @@ pub(super) mod pages;
 #[cfg(test)]
 mod tests;
 
-struct Target {
-    service: StoreId,
-    allocation: hub_core::mailbox::ids::AllocationId,
-    slot: MailboxSigningKey,
-    ownership: hub_store::mailbox::restore::PublicationAuthority,
-    job: [u8; 16],
-    previous: Option<[u8; 32]>,
-    retire_previous_day: u32,
-    existing: Option<DurablePublication>,
+pub(super) struct Target {
+    pub service: StoreId,
+    pub allocation: hub_core::mailbox::ids::AllocationId,
+    pub slot: MailboxSigningKey,
+    pub ownership: hub_store::mailbox::restore::PublicationAuthority,
+    pub job: [u8; 16],
+    pub existing: Option<DurablePublication>,
+    pub seal_key: [u8; 32],
+    pub retire_previous_day: u32,
 }
 
-/// Reopens or freezes the exact common current snapshot before selecting its locators.
-pub(super) fn prepare(
+pub(super) fn targets(
     store: &Store,
     device: &DeviceKeyBundle,
     card: &HubCard,
-    now_ms: u64,
-) -> Result<Vec<DurablePublication>, AuthorityPublishError> {
+    now: u64,
+) -> Result<Vec<Target>, AuthorityPublishError> {
     let account = card.unsigned.account_id;
-    let identity = store
-        .local_identity()
-        .map_err(MailboxError::from)?
-        .ok_or(MailboxError::PendingAuthority)?;
     store.mailbox().check_current_device(account, device)?;
-    if identity.account_id() != account {
-        return Err(MailboxError::StateChanged.into());
-    }
     let owner = store
         .mailbox()
         .current_control_image(account)?
         .ok_or(MailboxError::PendingAuthority)?;
     let locator = owner.row().own_authority.decode()?;
-    let access = access_hash(&locator)?;
     let mut targets = Vec::new();
     for exact in locator.routes.as_slice() {
-        let route = exact.decode()?;
-        let service = route.store.decode()?.store_id;
+        let service = exact.decode()?.store.decode()?.store_id;
         let roster = store
             .mailbox()
             .store_control(account, service)?
             .ok_or(MailboxError::PendingAuthority)?
             .roster
             .decode()?;
-        let retire_previous_day = if locator.is_latest() {
-            0
-        } else {
-            let upper = now_ms
-                .checked_add(hub_core::mailbox::provisioning::MAX_RETENTION_MS)
-                .ok_or(
-                    hub_core::mailbox::storage_types::retirement::RetirementError::TimeOverflow,
-                )?;
-            // Every already-frozen legal copy fits this conservative protocol
-            // horizon, including an older operating plan. The value is frozen
-            // once at supersession and cannot be renewed by an ordinary send.
-            hub_core::mailbox::storage_types::retirement::retirement_day(
-                now_ms,
-                roster.plan.decode()?.retention_days,
-                upper,
-            )?
-        };
-        let signer = device.derive_mailbox_slot(service, roster.allocation)?;
+        let slot = device.derive_mailbox_slot(service, roster.allocation)?;
         let ownership = store.mailbox().publication_authority(
             account,
             service,
             device,
-            slot_id(signer.public_key(), service)?,
+            slot_id(slot.public_key(), service)?,
             RecordKind::ACCOUNT_AUTHORITY,
         )?;
         if ownership.manifest_id() != card.unsigned.manifest_id.into_bytes() {
             return Err(MailboxError::StateChanged.into());
         }
-        let job = job_for_access(
+        let job = hub_store::mailbox::restore::publication_job(
             account,
-            device,
-            card.unsigned.manifest_id.as_bytes(),
-            &access,
+            device.device_id(),
+            device.generation(),
             service,
+            hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
         );
-        let existing = store.mailbox().durable_publication(account, job)?;
+        let upper = now
+            .checked_add(hub_core::mailbox::provisioning::MAX_RETENTION_MS)
+            .ok_or(hub_core::mailbox::storage_types::retirement::RetirementError::TimeOverflow)?;
+        let retire_previous_day = hub_core::mailbox::storage_types::retirement::retirement_day(
+            now,
+            roster.plan.decode()?.retention_days,
+            upper,
+        )?;
         targets.push(Target {
             service,
             allocation: roster.allocation,
-            slot: signer,
+            slot,
             ownership,
             job,
-            previous: if locator.is_latest() {
-                None
-            } else {
-                Some(route.record_id)
-            },
+            existing: store.mailbox().current_publication(account, job)?,
+            seal_key: locator.seal_key,
             retire_previous_day,
-            existing,
         });
     }
     if targets.is_empty() {
         return Err(AuthorityPublishError::Pending);
     }
-    let mut snapshot = if targets.iter().any(|target| target.existing.is_none()) {
-        targets
-            .iter()
-            .find_map(|target| target.existing.as_ref())
-            .map(|publication| frozen::read(store, publication, &locator.seal_key))
-            .transpose()?
-    } else {
-        None
-    };
-    let mut result = Vec::new();
-    let mut fresh = None;
-    for target in targets {
-        if let Some(publication) = target.existing {
-            result.push(publication);
-            continue;
-        }
-        let mut record = [0; 32];
-        OsEntropy.fill(&mut record).map_err(FetchError::from)?;
-        let prepared = if let Some(snapshot) = &snapshot {
-            let card = decode_canonical_body(snapshot.start().card.as_slice())?;
-            prepare_retained_authority_publication(
-                AuthorityPublication {
-                    ownership: &target.ownership,
-                    account,
-                    manifest: snapshot
-                        .authority()
-                        .manifest()
-                        .map_err(|_| MailboxError::PendingAuthority)?,
-                    card: &card,
-                    certificate: snapshot.start().publisher.clone(),
-                    governance: snapshot.governance(),
-                    store: target.service,
-                    allocation: target.allocation,
-                    record_id: record,
-                    revision: snapshot.start().revision,
-                    expected_current: target.previous,
-                    slot: &target.slot,
-                    seal_key: &locator.seal_key,
-                },
-                snapshot,
-                device,
-                &mut OsEntropy,
-            )?
-        } else {
-            if fresh.is_none() {
-                let authority = store
-                    .mailbox()
-                    .load_control_authority(account, account)?
-                    .ok_or(MailboxError::PendingAuthority)?;
-                let manifest = authority
-                    .manifest()
-                    .map_err(|_| MailboxError::PendingAuthority)?
-                    .clone();
-                fresh = Some((
-                    manifest,
-                    device.sign_hub_card(hub_core::hub_card::HubCardUnsigned {
-                        inline_manifest_proof: None,
-                        ..card.unsigned.clone()
-                    })?,
-                    store
-                        .mailbox()
-                        .preferred_device_certificate(account, device.device_id())?
-                        .ok_or(MailboxError::PendingAuthority)?,
-                    pages::build(authority.operations())?,
-                ));
-            }
-            let (manifest, card, certificate, governance) =
-                fresh.as_ref().ok_or(AuthorityPublishError::Pending)?;
-            prepare_authority_publication(
-                AuthorityPublication {
-                    ownership: &target.ownership,
-                    account,
-                    manifest,
-                    card,
-                    certificate: certificate.clone(),
-                    governance,
-                    store: target.service,
-                    allocation: target.allocation,
-                    record_id: record,
-                    revision: u64::from(manifest.id_body.generation),
-                    expected_current: target.previous,
-                    slot: &target.slot,
-                    seal_key: &locator.seal_key,
-                },
-                device,
-                &mut OsEntropy,
-            )?
-        };
-        let publication = prepared.persist_with_retirement(
-            store,
-            account,
-            target.service,
-            target.job,
-            now_ms,
-            target.retire_previous_day,
-        )?;
-        if snapshot.is_none() {
-            snapshot = Some(frozen::read(store, &publication, &locator.seal_key)?);
-        }
-        result.push(publication);
-    }
-    let refs = result.iter().collect::<Vec<_>>();
-    store
-        .mailbox()
-        .select_authority_publications(account, &refs)?;
-    Ok(result)
+    Ok(targets)
 }
 
-fn access_hash(locator: &AuthorityLocator) -> Result<[u8; 32], AuthorityPublishError> {
-    let mut tuples = Vec::new();
-    for exact in locator.routes.as_slice() {
-        let route = exact.decode()?;
-        let intro = route.store.decode()?;
-        let key = MailboxSigningKey::from_seed(route.read_seed.into()).public_key();
-        tuples.push(
-            [
-                intro.store_id.as_bytes().as_slice(),
-                &intro.service_key,
-                route.read_grant.as_bytes(),
-                key.as_bytes(),
-            ]
-            .concat()
-            .try_into()
-            .map_err(|_| MailboxError::Integrity("authority access tuple"))?,
-        );
-    }
-    Ok(hub_crypto::mailbox::authority_access_hash(
-        &locator.seal_key,
-        &tuples,
+pub(super) fn fresh(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    card: &HubCard,
+) -> Result<frozen::FrozenAuthoritySnapshot, AuthorityPublishError> {
+    let account = card.unsigned.account_id;
+    let authority = store
+        .mailbox()
+        .load_control_authority(account, account)?
+        .ok_or(MailboxError::PendingAuthority)?;
+    let manifest = authority
+        .manifest()
+        .map_err(|_| MailboxError::PendingAuthority)?;
+    let card = device.sign_hub_card(hub_core::hub_card::HubCardUnsigned {
+        inline_manifest_proof: None,
+        ..card.unsigned.clone()
+    })?;
+    let certificate = store
+        .mailbox()
+        .preferred_device_certificate(account, device.device_id())?
+        .ok_or(MailboxError::PendingAuthority)?;
+    Ok(super::super::publish::signed_snapshot(
+        account,
+        manifest,
+        &card,
+        certificate,
+        &pages::build(authority.operations())?,
+        device,
     )?)
 }
 
-/// Point identity for the same immutable current publication used by ordinary
-/// sends. No candidate, retention horizon or ciphertext is created here.
-pub(crate) fn job_id(
-    account: hub_core::ids::AccountId,
-    device: &DeviceKeyBundle,
-    locator: &AuthorityLocator,
-    service: StoreId,
-) -> Result<[u8; 16], AuthorityPublishError> {
-    Ok(job_for_access(
-        account,
-        device,
-        &locator.manifest_id,
-        &access_hash(locator)?,
-        service,
-    ))
-}
-fn job_for_access(
-    account: hub_core::ids::AccountId,
-    device: &DeviceKeyBundle,
-    manifest: &[u8; 32],
-    access: &[u8; 32],
-    service: StoreId,
-) -> [u8; 16] {
-    let mut hash = blake3::Hasher::new_derive_key("hub.mailbox.local-authority-publication-job.v1");
-    hash.update(account.as_bytes());
-    hash.update(device.device_id().as_bytes());
-    hash.update(&device.generation().to_be_bytes());
-    hash.update(manifest);
-    hash.update(access);
-    hash.update(service.as_bytes());
-    let mut job = [0; 16];
-    for (out, byte) in job.iter_mut().zip(hash.finalize().as_bytes()) {
-        *out = *byte;
+impl Target {
+    pub(super) fn persist(
+        &self,
+        store: &Store,
+        device: &DeviceKeyBundle,
+        snapshot: &frozen::FrozenAuthoritySnapshot,
+        previous: Option<&RecordHead>,
+        now: u64,
+    ) -> Result<DurablePublication, AuthorityPublishError> {
+        let revision = previous
+            .map_or(Some(1), |head| head.revision.checked_add(1))
+            .ok_or(MailboxError::Integrity(
+                "authority publication counter overflow",
+            ))?;
+        let mut record = [0; 32];
+        OsEntropy.fill(&mut record).map_err(FetchError::from)?;
+        let card = decode_canonical_body(snapshot.start().card.as_slice())?;
+        let prepared = prepare_retained_authority_publication(
+            AuthorityPublication {
+                ownership: &self.ownership,
+                account: snapshot.start().account,
+                manifest: snapshot
+                    .authority()
+                    .manifest()
+                    .map_err(|_| MailboxError::PendingAuthority)?,
+                card: &card,
+                certificate: snapshot.start().publisher.clone(),
+                governance: snapshot.governance(),
+                store: self.service,
+                allocation: self.allocation,
+                record_id: record,
+                revision,
+                expected_current: previous.map(|head| head.record_id),
+                slot: &self.slot,
+                seal_key: &self.seal_key,
+            },
+            snapshot,
+            device,
+            &mut OsEntropy,
+        )?;
+        self.persist_pages(
+            store,
+            snapshot,
+            CanonicalBytes::from_value(prepared.head())?,
+            prepared.pages(),
+            false,
+            previous.is_some(),
+            now,
+        )
     }
-    job
+    pub(super) fn adopt(
+        &self,
+        store: &Store,
+        snapshot: &frozen::FrozenAuthoritySnapshot,
+        head: CanonicalBytes<RecordHead, 296>,
+        pages: &[Vec<u8>],
+        now: u64,
+    ) -> Result<DurablePublication, AuthorityPublishError> {
+        self.persist_pages(store, snapshot, head, pages, true, false, now)
+    }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Binds immutable record bytes and their validated plaintext to one local commit."
+    )]
+    fn persist_pages(
+        &self,
+        store: &Store,
+        snapshot: &frozen::FrozenAuthoritySnapshot,
+        head: CanonicalBytes<RecordHead, 296>,
+        pages: &[Vec<u8>],
+        adopted: bool,
+        supersedes: bool,
+        now: u64,
+    ) -> Result<DurablePublication, AuthorityPublishError> {
+        let mut job = [0; 16];
+        OsEntropy.fill(&mut job).map_err(FetchError::from)?;
+        Ok(store.mailbox().persist_authority_candidate(
+            hub_store::mailbox::restore::PublicationInput {
+                ownership: &self.ownership,
+                account: self.ownership.account(),
+                store: self.service,
+                job,
+                head,
+                recovery_seed: None,
+                pages,
+                retire_previous_day: if supersedes {
+                    self.retire_previous_day
+                } else {
+                    0
+                },
+                now_ms: now,
+            },
+            snapshot.authority(),
+            snapshot.start().revision,
+            adopted,
+            self.existing.as_ref(),
+            self.seal_key,
+        )?)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn prepare(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    card: &HubCard,
+    now: u64,
+) -> Result<Vec<DurablePublication>, AuthorityPublishError> {
+    let targets = targets(store, device, card, now)?;
+    let current = fresh(store, device, card)?;
+    let mut retained = None;
+    for target in &targets {
+        if let Some(existing) = &target.existing {
+            let snapshot = frozen::read(store, existing)?;
+            if super::reconcile::equal(&current, &snapshot) {
+                retained = Some(snapshot);
+                break;
+            }
+        }
+    }
+    let snapshot = retained.unwrap_or(current);
+    let hash = snapshot.plaintext_hash()?;
+    targets
+        .into_iter()
+        .map(|target| {
+            let previous = if let Some(existing) = &target.existing {
+                if store.mailbox().publication_source_current(existing)? && !existing.dead() {
+                    return store
+                        .mailbox()
+                        .durable_publication(existing.account(), existing.job())?
+                        .ok_or(MailboxError::StateChanged)
+                        .map_err(Into::into);
+                }
+                if !existing.published() && !existing.dead() {
+                    return Err(AuthorityPublishError::Pending);
+                }
+                let head = existing.head().decode()?;
+                if head.plaintext_hash == hash && existing.seal_key() == Some(target.seal_key) {
+                    let (_, pages) = store
+                        .mailbox()
+                        .staged_record_pages(existing.account(), existing.job())?;
+                    return target.adopt(store, &snapshot, existing.head().clone(), &pages, now);
+                }
+                Some(head)
+            } else {
+                None
+            };
+            // Scripted fixture services expose their last confirmed head as the current CAS selector.
+            target.persist(store, device, &snapshot, previous.as_ref(), now)
+        })
+        .collect()
 }

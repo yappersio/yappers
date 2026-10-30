@@ -1,5 +1,5 @@
 //! Current signed service records complete live R through account reconciliation.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 use super::*;
 use crate::{AccountNetworkRuntime, service_test_support::CurrentService};
 use hub_core::{friend::FriendDisplayName, wire::ContactState};
@@ -20,7 +20,7 @@ fn state(app: &HubApp, account: AccountId, peer: AccountId) -> Option<ContactSta
 
 #[tokio::test]
 async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from_actual_latest() {
-    let service = CurrentService::new(None).await;
+    let mut service = CurrentService::new(None).await;
     let (_alice_directory, alice, alice_node) = service.account().await;
     let (_bob_directory, bob, bob_node) = service.account().await;
     let alice_id = alice_node.identity().account_id();
@@ -90,10 +90,33 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
     assert_eq!(
         bob.complete_incoming_controls(runtime.endpoint(), bob_id, runtime.signing_device())
             .await
-            .unwrap(),
+            .unwrap()
+            .published,
         0
     );
     bob.set_mailbox_foreground(true);
+    service.pause().await;
+    let deferred = timeout_at(Instant::now() + std::time::Duration::from_secs(20), async {
+        loop {
+            match bob
+                .complete_incoming_controls(runtime.endpoint(), bob_id, runtime.signing_device())
+                .await
+            {
+                Ok(report) => break report,
+                Err(ControlError::Busy) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await
+                }
+                Err(error) => panic!("foreground control failed: {error}"),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(deferred.published, 0);
+    assert!(deferred.pending);
+    assert_eq!(state(&bob, bob_id, alice_id), None);
+    service.resume().await;
+
     timeout_at(Instant::now() + std::time::Duration::from_secs(30), async {
         loop {
             runtime.reconcile_routes().await.unwrap();

@@ -1,7 +1,6 @@
 //! Ordinary packets reuse complete locally confirmed authority publications.
 //! This blocking adapter signs and freezes Inner once; it never dials, publishes
 //! records, extends retirement or creates another packet/transport identity.
-use crate::mailbox::authority::current::{AuthorityPublishError, job_id};
 use hub_core::{
     codec::{CanonicalBytes, encode_canonical_body},
     mailbox::{authority::OfflineAuthority, copy::Wake, records::RecordKind},
@@ -22,9 +21,6 @@ pub enum MaterializeError {
     /// Current own/control/ticket source is absent, unsupported or changed.
     #[error(transparent)]
     Repository(#[from] MailboxError),
-    /// Current publication identity could not be verified.
-    #[error(transparent)]
-    Publication(#[from] Box<AuthorityPublishError>),
     /// Original canonical artifact or authority shape is unsupported or malformed.
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
@@ -32,12 +28,6 @@ pub enum MaterializeError {
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
 }
-impl From<AuthorityPublishError> for MaterializeError {
-    fn from(error: AuthorityPublishError) -> Self {
-        Self::Publication(Box::new(error))
-    }
-}
-
 /// Freezes the exact already sealed outbox packet after every own authority
 /// source has a bound complete publication result. Run in the existing bounded
 /// worker lane; missing evidence leaves live delivery usable and mailbox pending.
@@ -145,17 +135,24 @@ pub(crate) fn authority_template(
         if introduction.service_key != pin.into_bytes() {
             return Err(MailboxError::StateChanged.into());
         }
-        let job = job_id(account, device, &locator, service)?;
+        let job = hub_store::mailbox::restore::publication_job(
+            account,
+            device.device_id(),
+            device.generation(),
+            service,
+            hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
+        );
         let publication = store
             .mailbox()
-            .durable_publication(account, job)?
+            .publication_for_record(account, job, route.record_id)?
             .ok_or(MailboxError::PendingAuthority)?;
         let head = publication.head().decode()?;
         if !publication.published()
             || publication.store() != service
             || head.kind != RecordKind::ACCOUNT_AUTHORITY
             || head.record_id != route.record_id
-            || head.revision != locator.revision
+            || publication.snapshot_revision() != Some(locator.revision)
+            || publication.seal_key() != Some(locator.seal_key)
             || head.plaintext_hash != locator.plaintext_hash
         {
             return Err(MailboxError::PendingAuthority.into());

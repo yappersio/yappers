@@ -16,7 +16,7 @@ impl crate::mailbox::limits::WireMaximum for RecordDownloadState {
 }
 crate::wire::open_u16_registry!(
     /// Exact local record publication readiness; no network page is exposed while preparing.
-    ClientPublicationState { PREPARING=0, READY=1, PUBLISHED=2, UNSUPPORTED=3 }
+    ClientPublicationState { PREPARING=0, READY=1, PUBLISHED=2, UNSUPPORTED=3, ADOPTED=4, DEAD=5 }
 );
 impl crate::codec::ValidateField for ClientPublicationState {}
 impl crate::mailbox::limits::WireMaximum for ClientPublicationState {
@@ -49,9 +49,20 @@ mailbox_body! {
         control_revision:u64,
     }
 }
+crate::codec::extensions! {
+    /// Local resolution metadata; immutable heads and ciphertext never change.
+    pub struct PublicationExtensions {
+        /// Logical revision from the completely validated signed authority start.
+        1 => snapshot_revision: u64,
+        /// Replacement candidate, recorded only after conclusive owner-selector evidence.
+        4 => replaced_by: [u8; 16],
+        /// Original authority page key, retained across root-bound access renewal.
+        6 => seal_key: [u8; 32],
+    }
+}
 mailbox_body! {
     /// Durable immutable publication identity and retry progress, separate from raw record acquisition.
-    ClientPublicationRow,max=809,ext=64,{
+    ClientPublicationRow,max=809,ext=64,ext_type=PublicationExtensions,{
         /// Local publishing account.
         account:AccountId,
         /// Originally selected service namespace.
@@ -71,6 +82,13 @@ mailbox_body! {
         /// Closed local lifecycle/current-authority/control binding captured before preparation.
         owner:CanonicalBytes<ClientPublicationOwner,335>,
     };validate=validate_publication_row
+}
+mailbox_body! {
+    /// Local index into immutable publication rows; never sent to a store or peer.
+    ClientPublicationReference,max=80,ext=64,{
+        /// Exact retained publication staging identity.
+        job:[u8;16],
+    }
 }
 mailbox_body! {
     /// Exact immutable candidate head and monotonic acquisition progress.
@@ -153,9 +171,27 @@ fn validate_publication_row(
     if !row.state.is_known() {
         return Err(CanonicalShapeError::unknown(row.state.code()));
     }
+    if row
+        .ext
+        .snapshot_revision
+        .is_some_and(|revision| revision == 0 || revision > u64::from(u32::MAX))
+        || row.ext.snapshot_revision.is_some() != row.ext.seal_key.is_some()
+    {
+        return Err(CanonicalShapeError::new("publication snapshot metadata"));
+    }
     let head = row.head.decode().map_err(crate::codec::child_error)?;
+    if head.kind != crate::mailbox::records::RecordKind::ACCOUNT_AUTHORITY
+        && (row.ext.snapshot_revision.is_some() || row.state == ClientPublicationState::ADOPTED)
+    {
+        return Err(CanonicalShapeError::new(
+            "authority-only publication metadata",
+        ));
+    }
     let owner = row.owner.decode().map_err(crate::codec::child_error)?;
-    if owner.account != row.account || owner.store != row.store || owner.slot != head.publisher_slot
+    if owner.account != row.account
+        || owner.store != row.store
+        || (head.kind != crate::mailbox::records::RecordKind::ACCOUNT_AUTHORITY
+            && owner.slot != head.publisher_slot)
     {
         return Err(CanonicalShapeError::new("publication owner scope"));
     }
@@ -185,10 +221,29 @@ fn validate_restore_job(row: &ClientRestoreJob) -> Result<(), crate::codec::Cano
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
     use crate::codec::CanonicalBody;
     #[test]
+    fn complete_resolution_metadata_and_future_even_field_fit_e64() {
+        let mut ext = PublicationExtensions {
+            snapshot_revision: Some(u64::from(u32::MAX)),
+            replaced_by: Some([2; 16]),
+            seal_key: Some([3; 32]),
+            unknown: Default::default(),
+        };
+        ext.unknown.push(2, vec![9]);
+        let bytes = postcard::to_allocvec(&ext).unwrap();
+        assert!(bytes.len() <= ClientPublicationRow::MAX_EXTENSION_BYTES);
+        let decoded: PublicationExtensions = postcard::from_bytes(&bytes).unwrap();
+        assert!(decoded == ext);
+    }
+    #[test]
     fn structural_maxima_include_complete_e64() {
+        assert_eq!(
+            ClientPublicationReference::STRUCTURAL_MAX_BYTES,
+            ClientPublicationReference::MAX_BODY_BYTES
+        );
         assert_eq!(
             ClientPublicationRow::STRUCTURAL_MAX_BYTES,
             ClientPublicationRow::MAX_BODY_BYTES
@@ -221,123 +276,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod forward_tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use crate::mailbox::storage_types::client_control::forward_tests::forward;
-    #[test]
-    fn future_restore_fields_survive_progress_and_unknown_stays_retained() {
-        let account = AccountId::from_bytes([1; 32]);
-        let owner = ClientPublicationOwner {
-            account,
-            store: StoreId::from_bytes([2; 16]),
-            device: crate::ids::DeviceId::from_bytes([3; 32]),
-            generation: 1,
-            slot: crate::mailbox::operation_tests::head().publisher_slot,
-            identity: [4; 32],
-            authority: [5; 32],
-            manifest_id: [6; 32],
-            control: [7; 32],
-            roster: [8; 32],
-            control_revision: 1,
-            ext: Default::default(),
-        };
-        forward(owner.clone(), |r| r.control_revision += 1);
-        forward(
-            ClientPublicationRow {
-                account,
-                store: StoreId::from_bytes([2; 16]),
-                job: [3; 16],
-                head: CanonicalBytes::from_value(&crate::mailbox::operation_tests::head()).unwrap(),
-                recovery_seed: None,
-                state: ClientPublicationState::READY,
-                next_page: 0,
-                retire_previous_day: 1,
-                owner: CanonicalBytes::from_value(&owner).unwrap(),
-                ext: Default::default(),
-            },
-            |r| r.next_page += 1,
-        );
-        forward(
-            ClientRestoreJob {
-                account,
-                peer: account,
-                store: StoreId::from_bytes([2; 16]),
-                job: [3; 16],
-                head: CanonicalBytes::from_value(&crate::mailbox::operation_tests::head()).unwrap(),
-                next_page: 0,
-                received_bytes: 0,
-                state: RecordDownloadState::DOWNLOADING,
-                updated_at_ms: 1,
-                revision: 1,
-                format_level: 1,
-                latest: true,
-                ext: Default::default(),
-            },
-            |r| r.revision += 1,
-        );
-        forward(
-            ClientRestorePage {
-                account,
-                job: [3; 16],
-                index: 0,
-                bytes: BoundedBytes::new(vec![4; 10]).unwrap(),
-                ext: Default::default(),
-            },
-            |r| r.index += 1,
-        );
-        use crate::mailbox::storage_types::client_control::forward_tests::{locator, ticket};
-        use crate::mailbox::{
-            records::{
-                RecoveryContactState, RecoveryContactSummary, RetiredContact, RetiredContactState,
-            },
-            sync_types::ReceivedTicket,
-        };
-        forward(
-            ClientRecoveryContactRow {
-                account,
-                peer: account,
-                summary: CanonicalBytes::from_value(&RecoveryContactSummary {
-                    peer: account,
-                    name: BoundedBytes::new(Vec::new()).unwrap(),
-                    bootstrap: None,
-                    state: RecoveryContactState::PENDING,
-                    ext: Default::default(),
-                })
-                .unwrap(),
-                ext: Default::default(),
-            },
-            |r| r.peer = AccountId::from_bytes([2; 32]),
-        );
-        forward(
-            ClientRecoveryRetiredRow {
-                account,
-                peer: account,
-                decision: CanonicalBytes::from_value(&RetiredContact {
-                    account,
-                    grant_revision: 1,
-                    state: RetiredContactState::REMOVED,
-                    ext: Default::default(),
-                })
-                .unwrap(),
-                ext: Default::default(),
-            },
-            |r| r.peer = AccountId::from_bytes([2; 32]),
-        );
-        forward(
-            ClientRecoveredTicketRow {
-                account,
-                peer: account,
-                received: CanonicalBytes::from_value(&ReceivedTicket {
-                    peer: account,
-                    ticket: ticket(),
-                    authority: locator(),
-                    ext: Default::default(),
-                })
-                .unwrap(),
-                ext: Default::default(),
-            },
-            |r| r.peer = AccountId::from_bytes([2; 32]),
-        );
-    }
-}
+mod forward_tests;

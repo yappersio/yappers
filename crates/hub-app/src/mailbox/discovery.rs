@@ -289,8 +289,8 @@ fn install(
         peer,
         prepared.authority().operations().iter().cloned(),
     )?;
-    let verified = hub_crypto::verify_hub_card(&card, closure.manifest())?;
     store.mailbox().install_control_authority(prepared)?;
+    let verified = hub_crypto::verify_hub_card(&card, closure.manifest())?;
     let outcome = store
         .hub_cards()
         .put_bootstrap_contact_validated(local, &closure, &verified)?;

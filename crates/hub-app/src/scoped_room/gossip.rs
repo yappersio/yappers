@@ -3315,77 +3315,6 @@ fn lane_absent_from_peer_cache(
         .any(|scopes| scopes.binary_search(&lane).is_err())
 }
 
-#[cfg(test)]
-mod lane_reader_cache_tests {
-    use super::*;
-    #[test]
-    fn a_fresh_peers_lane_does_not_mask_an_older_peers_missing_lane() {
-        let topic = RoomScopeId::from_bytes([91; 32]);
-        let lane = RoomScopeId::from_bytes([92; 32]);
-        let mut old = GossipPeer::default();
-        old.topics.insert(topic, Vec::new());
-        let mut fresh = GossipPeer::default();
-        fresh.topics.insert(topic, vec![lane]);
-        let mut peers = BTreeMap::from([
-            (AccountId::from_bytes([93; 32]), old),
-            (AccountId::from_bytes([94; 32]), fresh),
-        ]);
-        assert!(lane_absent_from_peer_cache(&peers, topic, lane));
-        peers
-            .get_mut(&AccountId::from_bytes([93; 32]))
-            .unwrap()
-            .topics
-            .insert(topic, vec![lane]);
-        assert!(!lane_absent_from_peer_cache(&peers, topic, lane));
-        // A peer with no read access to the topic never demands a lane refresh.
-        peers.insert(AccountId::from_bytes([95; 32]), GossipPeer::default());
-        assert!(!lane_absent_from_peer_cache(&peers, topic, lane));
-    }
-    #[test]
-    fn topic_cache_sorts_and_deduplicates_scrambled_lane_history_for_binary_search() {
-        let room = RoomId::from_bytes([101; 32]);
-        let channel = hub_core::ids::RoomChannelId::from_bytes([102; 32]);
-        let membership = RoomOperationId::from_bytes([103; 32]);
-        let authority = authoring::channel_scope(room, channel);
-        let topic = derive_room_scope_id(&authority).unwrap();
-        for count in [64_u16, 512] {
-            let mut lanes: Vec<_> = (0..count)
-                .map(|index| {
-                    let mut bytes = [0; 32];
-                    bytes[..2].copy_from_slice(&index.to_le_bytes());
-                    bytes[31] = 1;
-                    authoring::writer_scope(room, channel, AccountId::from_bytes(bytes), membership)
-                })
-                .collect();
-            lanes.sort_unstable_by_key(|scope| {
-                std::cmp::Reverse(derive_room_scope_id(scope).unwrap())
-            });
-            let present = derive_room_scope_id(&lanes[0]).unwrap();
-            lanes.extend([lanes[0], lanes[1], authority]);
-            let topics = topic_scopes(&lanes);
-            let scopes = &topics[&topic];
-            assert_eq!(scopes.len(), usize::from(count) + 1);
-            assert!(scopes.windows(2).all(|pair| pair[0] < pair[1]));
-            let peers = BTreeMap::from([(
-                AccountId::from_bytes([104; 32]),
-                GossipPeer {
-                    sessions: Vec::new(),
-                    topics,
-                },
-            )]);
-            assert!(!lane_absent_from_peer_cache(&peers, topic, present));
-            let missing = derive_room_scope_id(&authoring::writer_scope(
-                room,
-                channel,
-                AccountId::from_bytes([250; 32]),
-                membership,
-            ))
-            .unwrap();
-            assert!(lane_absent_from_peer_cache(&peers, topic, missing));
-        }
-    }
-}
-
 /// `visible`'s scope ids grouped by the topic each travels on; a scope on no
 /// topic is left out.
 fn topic_scopes(visible: &[RoomScopeIdBody]) -> BTreeMap<RoomScopeId, Vec<RoomScopeId>> {
@@ -3679,5 +3608,76 @@ impl super::ScopedRoomUseCases {
             .ok()
             .and_then(Result::ok)
             .unwrap_or(false))
+    }
+}
+
+#[cfg(test)]
+mod lane_reader_cache_tests {
+    use super::*;
+    #[test]
+    fn a_fresh_peers_lane_does_not_mask_an_older_peers_missing_lane() {
+        let topic = RoomScopeId::from_bytes([91; 32]);
+        let lane = RoomScopeId::from_bytes([92; 32]);
+        let mut old = GossipPeer::default();
+        old.topics.insert(topic, Vec::new());
+        let mut fresh = GossipPeer::default();
+        fresh.topics.insert(topic, vec![lane]);
+        let mut peers = BTreeMap::from([
+            (AccountId::from_bytes([93; 32]), old),
+            (AccountId::from_bytes([94; 32]), fresh),
+        ]);
+        assert!(lane_absent_from_peer_cache(&peers, topic, lane));
+        peers
+            .get_mut(&AccountId::from_bytes([93; 32]))
+            .unwrap()
+            .topics
+            .insert(topic, vec![lane]);
+        assert!(!lane_absent_from_peer_cache(&peers, topic, lane));
+        // A peer with no read access to the topic never demands a lane refresh.
+        peers.insert(AccountId::from_bytes([95; 32]), GossipPeer::default());
+        assert!(!lane_absent_from_peer_cache(&peers, topic, lane));
+    }
+    #[test]
+    fn topic_cache_sorts_and_deduplicates_scrambled_lane_history_for_binary_search() {
+        let room = RoomId::from_bytes([101; 32]);
+        let channel = hub_core::ids::RoomChannelId::from_bytes([102; 32]);
+        let membership = RoomOperationId::from_bytes([103; 32]);
+        let authority = authoring::channel_scope(room, channel);
+        let topic = derive_room_scope_id(&authority).unwrap();
+        for count in [64_u16, 512] {
+            let mut lanes: Vec<_> = (0..count)
+                .map(|index| {
+                    let mut bytes = [0; 32];
+                    bytes[..2].copy_from_slice(&index.to_le_bytes());
+                    bytes[31] = 1;
+                    authoring::writer_scope(room, channel, AccountId::from_bytes(bytes), membership)
+                })
+                .collect();
+            lanes.sort_unstable_by_key(|scope| {
+                std::cmp::Reverse(derive_room_scope_id(scope).unwrap())
+            });
+            let present = derive_room_scope_id(&lanes[0]).unwrap();
+            lanes.extend([lanes[0], lanes[1], authority]);
+            let topics = topic_scopes(&lanes);
+            let scopes = &topics[&topic];
+            assert_eq!(scopes.len(), usize::from(count) + 1);
+            assert!(scopes.windows(2).all(|pair| pair[0] < pair[1]));
+            let peers = BTreeMap::from([(
+                AccountId::from_bytes([104; 32]),
+                GossipPeer {
+                    sessions: Vec::new(),
+                    topics,
+                },
+            )]);
+            assert!(!lane_absent_from_peer_cache(&peers, topic, present));
+            let missing = derive_room_scope_id(&authoring::writer_scope(
+                room,
+                channel,
+                AccountId::from_bytes([250; 32]),
+                membership,
+            ))
+            .unwrap();
+            assert!(lane_absent_from_peer_cache(&peers, topic, missing));
+        }
     }
 }

@@ -25,7 +25,10 @@ pub(super) fn validate_node(
             .manifests()
             .get_trusted(request.sender, anchor)
             .map_err(|_| MailboxError::PendingAuthority)?
-            .ok_or(MailboxError::PendingAuthority)?;
+            .ok_or_else(|| {
+                tracing::debug!("request author anchor is absent from retained governance");
+                MailboxError::PendingAuthority
+            })?;
         manifests
             .validate_and_insert_from_trusted_anchor(&historical, governance.manifest().manifest_id)
             .map_err(|_| MailboxError::PendingAuthority)?;
@@ -42,7 +45,10 @@ pub(super) fn validate_node(
     });
     match reduction.status() {
         RelationshipRequestStatus::Accepted => Ok(()),
-        RelationshipRequestStatus::Buffered(_) => Err(MailboxError::PendingAuthority),
+        RelationshipRequestStatus::Buffered(reason) => {
+            tracing::debug!(?reason, "request author reduction remains buffered");
+            Err(MailboxError::PendingAuthority)
+        }
         RelationshipRequestStatus::Unknown(part) => Err(MailboxError::Unsupported(*part)),
         RelationshipRequestStatus::Rejected(_) => {
             Err(MailboxError::InvalidInput("request author is denied"))

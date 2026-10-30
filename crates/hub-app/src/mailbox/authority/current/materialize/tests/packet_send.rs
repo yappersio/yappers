@@ -78,6 +78,42 @@ pub(super) fn confirm(f: &Fixture, publication: &DurablePublication) {
             .record_publication_result(publication, index, index + 1 == count)
             .unwrap();
     }
+    let owner = f
+        .store
+        .mailbox()
+        .current_control_image(f.local.account())
+        .unwrap()
+        .unwrap();
+    let locator = owner.row().own_authority.decode().unwrap();
+    let publications = locator
+        .routes
+        .as_slice()
+        .iter()
+        .map(|route| {
+            let service = route.decode().unwrap().store.decode().unwrap().store_id;
+            let job = hub_store::mailbox::restore::publication_job(
+                f.local.account(),
+                f.local.device.device_id(),
+                f.local.device.generation(),
+                service,
+                hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
+            );
+            f.store
+                .mailbox()
+                .current_publication(f.local.account(), job)
+                .unwrap()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    if publications.iter().all(DurablePublication::published) {
+        f.store
+            .mailbox()
+            .select_authority_publications(
+                f.local.account(),
+                &publications.iter().collect::<Vec<_>>(),
+            )
+            .unwrap();
+    }
 }
 
 #[test]

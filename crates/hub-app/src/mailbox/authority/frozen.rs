@@ -12,6 +12,28 @@ pub(crate) struct FrozenAuthoritySnapshot {
     authority: ValidatedMailboxAuthority,
 }
 impl FrozenAuthoritySnapshot {
+    pub(super) fn new(
+        start: AccountAuthorityStart,
+        governance: Vec<GovernancePageBytes>,
+        authority: ValidatedMailboxAuthority,
+    ) -> Self {
+        Self {
+            start,
+            governance,
+            authority,
+        }
+    }
+    pub(super) fn plaintext_hash(&self) -> Result<[u8; 32], AuthorityError> {
+        Ok(super::publish_stream::measure(65 * 1024 * 1024, |sink| {
+            hub_core::mailbox::record_stream::write_authority_stream(
+                &self.start,
+                &self.governance,
+                sink,
+            )
+        })?
+        .hash)
+    }
+
     /// Exact device-signed prefix, including retained extension fields.
     pub(crate) fn start(&self) -> &AccountAuthorityStart {
         &self.start
@@ -32,7 +54,6 @@ impl FrozenAuthoritySnapshot {
 pub(crate) fn read(
     store: &hub_store::Store,
     publication: &DurablePublication,
-    seal_key: &[u8; 32],
 ) -> Result<FrozenAuthoritySnapshot, AuthorityError> {
     let current = store
         .mailbox()
@@ -41,32 +62,57 @@ pub(crate) fn read(
     if current.store() != publication.store() || current.head() != publication.head() {
         return Err(AuthorityError::Binding);
     }
-    let head = current.head().decode()?;
-    if head.kind != RecordKind::ACCOUNT_AUTHORITY || head.total_bytes > 65 * 1024 * 1024 {
-        return Err(AuthorityError::Binding);
-    }
-    let service = current.store();
-    let mut reader = reader::RecordReader::new(
-        head.clone(),
+    let seal_key = current.seal_key().ok_or(AuthorityError::Binding)?;
+    let snapshot = open_source(
+        current.account(),
+        current.store(),
+        &current.head().decode()?,
+        &seal_key,
         |index| {
             Ok(store
                 .mailbox()
                 .staged_record_page(current.account(), current.job(), index)?)
         },
-        |index, page| {
-            Ok(open_authority_page(
-                seal_key,
-                &RecordPageContext {
-                    store: service,
-                    record_id: &head.record_id,
-                    index,
-                    count: head.page_count,
-                    plaintext_hash: &head.plaintext_hash,
-                },
-                page,
-            )?)
-        },
-    );
+    )?;
+    if current.snapshot_revision() != Some(snapshot.start.revision) {
+        return Err(AuthorityError::Binding);
+    }
+    let reopened = store
+        .mailbox()
+        .durable_publication(current.account(), current.job())?
+        .ok_or(AuthorityError::Binding)?;
+    if reopened.head() != current.head() {
+        return Err(AuthorityError::Binding);
+    }
+    Ok(snapshot)
+}
+
+pub(super) fn open_source(
+    account: AccountId,
+    service: StoreId,
+    head: &RecordHead,
+    seal_key: &[u8; 32],
+    source: impl FnMut(u32) -> Result<Vec<u8>, AuthorityError>,
+) -> Result<FrozenAuthoritySnapshot, AuthorityError> {
+    if head.kind != RecordKind::ACCOUNT_AUTHORITY
+        || head.total_bytes > 65 * 1024 * 1024
+        || head.page_count > 1024
+    {
+        return Err(AuthorityError::Capacity);
+    }
+    let mut reader = reader::RecordReader::new(head.clone(), source, |index, page| {
+        Ok(open_authority_page(
+            seal_key,
+            &RecordPageContext {
+                store: service,
+                record_id: &head.record_id,
+                index,
+                count: head.page_count,
+                plaintext_hash: &head.plaintext_hash,
+            },
+            page,
+        )?)
+    });
     let mut governance = Vec::new();
     let result = read_authority_stream(&mut reader, |page| {
         governance.push(page.clone());
@@ -74,18 +120,13 @@ pub(crate) fn read(
     })
     .map_err(AuthorityError::from);
     let start = reader.finish(result)?;
-    if start.revision != head.revision {
-        return Err(AuthorityError::Binding);
-    }
     let mut operations = Vec::new();
     for page in &governance {
         for operation in page.decode()?.operations.as_slice() {
             operations.push(operation.decode()?);
         }
     }
-    let (start, authority) = validate_snapshot(current.account(), start, operations)?;
-    // This also fences an intervening database replacement or ownership change.
-    let _ = store.mailbox().publication_page(&current, 0)?;
+    let (start, authority) = validate_snapshot(account, start, operations)?;
     Ok(FrozenAuthoritySnapshot {
         start,
         governance,

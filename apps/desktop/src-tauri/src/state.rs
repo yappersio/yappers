@@ -3950,3 +3950,6 @@ mod route_refresh_binding_tests {
         assert_eq!(local.revision(), before);
     }
 }
+
+#[cfg(test)]
+mod mailbox_test_support;

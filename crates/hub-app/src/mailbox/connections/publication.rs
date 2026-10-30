@@ -4,16 +4,19 @@ use super::*;
 use hub_core::mailbox::{replies::RecordPutReply, requests::RecordPut};
 
 impl SlotConnection {
-    /// Checks the current head before relying on an earlier publication commit.
-    pub(crate) async fn current_owned_record(
+    /// Reads an exact candidate or a pinned page on the authenticated owner session.
+    pub(crate) async fn owned_record(
         &self,
         opportunity: &mut FetchOpportunity,
-        id: [u8; 16],
         kind: hub_core::mailbox::records::RecordKind,
+        record: Option<[u8; 32]>,
+        page: u32,
     ) -> Result<hub_core::mailbox::replies::RecordGetReply, FetchError> {
         self.recheck(opportunity).await?;
+        let mut id = [0; 16];
+        hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut id)?;
         opportunity
-            .current_owned_record(&self.reader, id, kind)
+            .owned_record(&self.reader, id, kind, record, page)
             .await
     }
     /// Sends one exact committed publication page with this current slot reader.

@@ -16,7 +16,9 @@ mod evidence;
 mod install;
 mod publication;
 pub use install::PreparedRecoveryInstall;
-pub use publication::{DurablePublication, PublicationAuthority, PublicationInput};
+pub use publication::{
+    DurablePublication, PublicationAuthority, PublicationInput, publication_job,
+};
 mod progress;
 mod storage;
 pub(in crate::mailbox) use evidence::retain_received;

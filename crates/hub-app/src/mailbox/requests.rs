@@ -17,6 +17,7 @@ use tokio::sync::Semaphore;
 mod author;
 pub(crate) mod eligibility;
 mod foreground;
+pub use foreground::ControlCompletion;
 mod live;
 pub(crate) mod network;
 pub use author::{AuthoredMailboxRequest, RequestAuthorError, RequestAuthorInput, author_request};

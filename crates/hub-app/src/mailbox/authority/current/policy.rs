@@ -4,14 +4,12 @@ use hub_core::{
     codec::{CanonicalBytes, encode_canonical_body},
     mailbox::{
         allocation_binding::AllocationBindingExtensions,
-        error::ErrorCode,
         ids::StoreId,
         records::{RecordHead, RecordKind, RecoveryEnabled, RequestPolicy},
     },
     wire::Ed25519Signature,
 };
 use hub_crypto::mailbox::{MailboxSecret, record_digest, slot_id};
-use hub_net::protocols::mailbox::ClientError;
 
 /// Sends at most one frozen policy page within the original account opportunity.
 pub(super) async fn turn(
@@ -29,34 +27,26 @@ pub(super) async fn turn(
         prepare(&db, &key, account, service)
     })
     .await?;
-    let job = source.job;
+    let (previous, current) = match candidate::plan(
+        store,
+        resources,
+        opportunity,
+        connection,
+        device,
+        service,
+        RecordKind::REQUEST_POLICY,
+    )
+    .await?
+    {
+        candidate::Plan::Confirmed(pages) => return Ok((true, pages)),
+        candidate::Plan::Pending(pages) => return Ok((false, pages)),
+        candidate::Plan::Publish(input) => *input,
+    };
     let db = Arc::clone(store);
-    let existing = blocking(resources, opportunity, move || {
-        Ok(db.mailbox().durable_publication(account, job)?)
+    let publication = blocking(resources, opportunity, move || {
+        source.persist(&db, current, previous.as_ref(), now)
     })
     .await?;
-    let publication = if let Some(existing) = existing {
-        existing
-    } else {
-        let mut id = [0; 16];
-        OsEntropy.fill(&mut id).map_err(FetchError::from)?;
-        let previous = match connection
-            .current_owned_record(opportunity, id, RecordKind::REQUEST_POLICY)
-            .await
-        {
-            Ok(reply) => Some(reply.head.decode()?),
-            Err(FetchError::Client(ClientError::Refused {
-                code: ErrorCode::NOT_FOUND,
-                ..
-            })) => None,
-            Err(error) => return Err(error.into()),
-        };
-        let db = Arc::clone(store);
-        blocking(resources, opportunity, move || {
-            source.persist(&db, previous, now)
-        })
-        .await?
-    };
     super::turn(store, resources, opportunity, connection, publication).await
 }
 
@@ -65,7 +55,6 @@ struct PolicySource {
     policy: RequestPolicy,
     allocation: hub_core::mailbox::ids::AllocationId,
     slot: hub_crypto::mailbox::MailboxSigningKey,
-    job: [u8; 16],
 }
 fn prepare(
     db: &Store,
@@ -104,19 +93,11 @@ fn prepare(
         invitation_per_hour: 32,
         ext: AllocationBindingExtensions::new(*tag),
     };
-    let mut job = [0; 16];
-    job.copy_from_slice(
-        ownership
-            .source_id()?
-            .get(..16)
-            .ok_or(MailboxError::Integrity("policy job identity"))?,
-    );
     Ok(PolicySource {
         ownership,
         policy,
         allocation: roster.allocation,
         slot,
-        job,
     })
 }
 impl PolicySource {
@@ -124,6 +105,7 @@ impl PolicySource {
         self,
         db: &Store,
         previous: Option<RecordHead>,
+        predecessor: Option<&DurablePublication>,
         now: u64,
     ) -> Result<DurablePublication, AuthorityPublishError> {
         let Self {
@@ -131,8 +113,9 @@ impl PolicySource {
             policy,
             allocation,
             slot,
-            job,
         } = self;
+        let mut job = [0; 16];
+        OsEntropy.fill(&mut job).map_err(FetchError::from)?;
         let account = ownership.account();
         let service = ownership.store();
         let page = encode_canonical_body(&policy)?;
@@ -160,18 +143,22 @@ impl PolicySource {
                 ext: Default::default(),
             },
         )?;
-        Ok(db
-            .mailbox()
-            .persist_publication(hub_store::mailbox::restore::PublicationInput {
-                ownership: &ownership,
-                account,
-                store: service,
-                job,
-                head: CanonicalBytes::from_value(&head)?,
-                recovery_seed: None,
-                pages: &[page],
-                retire_previous_day: 0,
-                now_ms: now,
-            })?)
+        let input = hub_store::mailbox::restore::PublicationInput {
+            ownership: &ownership,
+            account,
+            store: service,
+            job,
+            head: CanonicalBytes::from_value(&head)?,
+            recovery_seed: None,
+            pages: &[page],
+            retire_previous_day: 0,
+            now_ms: now,
+        };
+        Ok(if let Some(previous) = predecessor {
+            db.mailbox()
+                .persist_publication_replacement(input, previous)?
+        } else {
+            db.mailbox().persist_publication(input)?
+        })
     }
 }

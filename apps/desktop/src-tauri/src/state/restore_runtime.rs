@@ -435,18 +435,21 @@ mod tests {
 
     #[tokio::test]
     async fn real_native_restore_hands_off_once_after_mailbox_publication_and_inbox_fetch() {
+        let mailbox = crate::state::mailbox_test_support::Mailbox::new().await;
         timeout(Duration::from_secs(90), async {
 
 
             let original_dir = tempfile::tempdir().unwrap();
             let original = DesktopState::open_with_network(Some(original_dir.path()), Some(DesktopNetworkConfig::local())).unwrap();
             original.create_seeded_account_fixture(SEED.to_owned()).await.unwrap();
+            mailbox.configure(&original).await;
             original.start_network().await;
             original.prepare_friend_invite().await.unwrap();
             // No sibling remains online; recovery must use retained mailbox history.
             assert!(original.shutdown_network().await.is_clean());
             let restored_dir = tempfile::tempdir().unwrap();
             let restored = Arc::new(DesktopState::open_with_network(Some(restored_dir.path()), Some(DesktopNetworkConfig::local())).unwrap());
+            mailbox.configure(&restored).await;
             restored.import_account(SEED.to_owned()).await.unwrap();
             let running = { let restored = Arc::clone(&restored); tokio::spawn(async move { restored.start_network().await }) };
             running.await.unwrap();
@@ -470,6 +473,7 @@ mod tests {
             assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Ready(active) if active == identity));
 
         }).await.expect("real native restore must not stay silently pending");
+        mailbox.shutdown().await;
     }
 }
 

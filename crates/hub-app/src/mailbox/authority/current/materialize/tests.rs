@@ -127,10 +127,7 @@ fn current_authority_materialization_freezes_both_stores_and_reuses_the_original
         .unwrap()
         .unwrap();
     let locator = owner.row().own_authority.decode().unwrap();
-    assert_eq!(
-        locator.manifest_id,
-        f.local.manifest().manifest_id.into_bytes()
-    );
+    assert!(locator.is_latest());
     let after = prepare(&f.store, &f.local.device, &card(&f, 2), 200).unwrap();
     let latest = f
         .store
@@ -141,7 +138,7 @@ fn current_authority_materialization_freezes_both_stores_and_reuses_the_original
     assert_eq!(owner.fingerprint(), latest.fingerprint());
     for (before, after) in first.iter().zip(&after) {
         assert!(before.head() == after.head());
-        let frozen = frozen::read(&f.store, after, &locator.seal_key).unwrap();
+        let frozen = frozen::read(&f.store, after).unwrap();
         let retained: HubCard = decode_canonical_body(frozen.start().card.as_slice()).unwrap();
         assert_eq!(
             retained.unsigned.route.unwrap().unsigned.route_generation,

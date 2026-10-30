@@ -118,7 +118,10 @@ async fn a_retained_latest_record_cannot_restore_a_locally_known_revoked_signer(
     let local = receiver.local.account();
     let peer = sender.local.account();
     let store = Arc::new(receiver.store);
-    let (source, locator) = publication(&sender);
+    let (mut source, locator) = publication(&sender);
+    let mut head = source.head.decode().unwrap();
+    head.revision = u64::MAX;
+    source.head = CanonicalBytes::from_value(&head).unwrap();
     let empty_lanes = hub_core::relationship_smt::RelationshipLaneMap::from_heads(&[]).unwrap();
     let revoked = sender
         .local

@@ -502,6 +502,7 @@ impl DesktopState {
     }
 
     fn map_friend_network_error(&self, error: DesktopFriendNetworkError) -> DesktopStateError {
+        tracing::debug!(%error, "friend operation failed");
         if let DesktopFriendNetworkError::Friend(ref error) = error
             && friend_card_not_synced(error)
         {
@@ -586,6 +587,7 @@ fn friend_network_failure(
 }
 
 fn friend_invite_preparation_error(error: &DesktopFriendNetworkError) -> DesktopStateError {
+    tracing::debug!(%error, "friend invitation preparation failed");
     match error {
         DesktopFriendNetworkError::Unconfigured => DesktopStateError::FriendNetworkUnavailable,
         DesktopFriendNetworkError::Friend(error) => account_friend_invite_error(error),

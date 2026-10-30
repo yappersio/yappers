@@ -39,7 +39,7 @@ mailbox_body! {
 
 mailbox_body! {
     /// Per-contact automatic, global automatic, or explicit-job acquisition usage.
-    ClientAcquisitionBudget,max=221,ext=64,{
+    ClientAcquisitionBudget,max=210,ext=64,{
         /// Local account; absent only for the shared automatic global allowance.
         account:Option<AccountId>,
         /// Remote account; absent together with account for the global allowance.
@@ -50,12 +50,10 @@ mailbox_body! {
         day:u64,
         /// Reserved or consumed complete response wire bytes, including frame overhead.
         bytes:u64,
-        /// Last requested new authority revision for this contact.
-        last_revision:Option<u64>,
-        /// Exact plaintext snapshot identity paired with the revision for throttling only.
+        /// Exact plaintext snapshot identity for throttling only.
         last_plaintext_hash:Option<[u8;32]>,
-        /// Corrected time when that new revision was admitted.
-        last_revision_at_ms:u64,
+        /// Corrected time when that new snapshot was admitted.
+        last_snapshot_at_ms:u64,
     }; validate=|row:&ClientAcquisitionBudget| {
         if row.account.is_some()!=row.peer.is_some()
             || (row.retry.is_some() && row.account.is_none())
@@ -84,9 +82,8 @@ mod tests {
             retry: Some([3; 16]),
             day: u64::MAX,
             bytes: u64::MAX,
-            last_revision: Some(u64::MAX),
             last_plaintext_hash: Some([4; 32]),
-            last_revision_at_ms: u64::MAX,
+            last_snapshot_at_ms: u64::MAX,
             ext: Default::default(),
         };
         row.ext.unknown.push(2, vec![7; 61]);

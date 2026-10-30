@@ -22,9 +22,10 @@ fn frozen(f: &Fixture, index: usize, snapshot: u8) -> DurablePublication {
     let mut value = head(&pages).decode().unwrap();
     value.record_id = [70 + index as u8; 32];
     value.publisher_slot = slot;
-    value.revision = u64::from(snapshot);
+    value.revision = 100 + index as u64;
     value.plaintext_hash = [snapshot; 32];
-    f.store
+    let publication = f
+        .store
         .mailbox()
         .persist_publication(PublicationInput {
             ownership: &ownership,
@@ -37,6 +38,18 @@ fn frozen(f: &Fixture, index: usize, snapshot: u8) -> DurablePublication {
             retire_previous_day: 0,
             now_ms: 1,
         })
+        .unwrap();
+    f.store
+        .mailbox()
+        .record_authority_snapshot(
+            &publication,
+            u64::from(f.local.manifest().id_body.generation),
+            owner_publication_image(f, 1, 1, 1)
+                .own_authority
+                .decode()
+                .unwrap()
+                .seal_key,
+        )
         .unwrap()
 }
 
@@ -67,6 +80,18 @@ fn select_frozen_authority_preserves_access_and_keeps_original_page_handles_vali
         .unwrap()
         .unwrap();
     let old = before.row().own_authority.decode().unwrap();
+    assert!(matches!(
+        f.store
+            .mailbox()
+            .select_authority_publications(account, &[&first, &second]),
+        Err(MailboxError::PendingAuthority)
+    ));
+    for publication in [&first, &second] {
+        f.store
+            .mailbox()
+            .record_publication_result(publication, 0, true)
+            .unwrap();
+    }
     let selected = f
         .store
         .mailbox()
@@ -122,6 +147,12 @@ fn select_frozen_authority_refuses_partial_duplicate_and_mixed_snapshots_atomica
     let account = f.local.account();
     let first = frozen(&f, 0, 2);
     let other = frozen(&f, 1, 3);
+    for publication in [&first, &other] {
+        f.store
+            .mailbox()
+            .record_publication_result(publication, 0, true)
+            .unwrap();
+    }
     let before = f
         .store
         .mailbox()
@@ -154,6 +185,12 @@ fn select_frozen_authority_rechecks_current_key_ownership_before_changing_a_loca
     let account = f.local.account();
     let first = frozen(&f, 0, 2);
     let second = frozen(&f, 1, 2);
+    for publication in [&first, &second] {
+        f.store
+            .mailbox()
+            .record_publication_result(publication, 0, true)
+            .unwrap();
+    }
     let changed = f
         .store
         .mailbox()

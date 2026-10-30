@@ -184,6 +184,7 @@ async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
 /// Owner + joiner fixture for `approve_pairing`, mirroring
 /// `created_account_can_approve_real_local_pairing` in `state/tests.rs`.
 struct PairingFixture {
+    mailbox: super::mailbox_test_support::Mailbox,
     _owner_directory: tempfile::TempDir,
     owner: Arc<DesktopState>,
     _joiner_directory: tempfile::TempDir,
@@ -199,6 +200,7 @@ impl PairingFixture {
     /// `start_owner_network: false` leaves the owner as an app start leaves it before its
     /// spawned network start ran: no network and no content storage yet.
     async fn open_with(start_owner_network: bool) -> Self {
+        let mailbox = super::mailbox_test_support::Mailbox::new().await;
         let owner_directory = tempfile::tempdir().unwrap();
         let owner = Arc::new(
             DesktopState::open_with_network(
@@ -207,6 +209,7 @@ impl PairingFixture {
             )
             .unwrap(),
         );
+        mailbox.configure(&owner).await;
         let created = owner.create_account().await.unwrap();
         let phrase = created
             .backup_words
@@ -229,6 +232,7 @@ impl PairingFixture {
             )
             .unwrap(),
         );
+        mailbox.configure(&joiner).await;
         let started = joiner.prepare_joiner_pairing().await.unwrap();
         let AccountSnapshot::Uninitialized {
             pairing: Some(super::JoinerPairingSnapshot::Waiting { pairing_code, .. }),
@@ -252,6 +256,7 @@ impl PairingFixture {
         started.task_registration.send(task).unwrap();
 
         Self {
+            mailbox,
             _owner_directory: owner_directory,
             owner,
             _joiner_directory: joiner_directory,
@@ -277,6 +282,7 @@ impl PairingFixture {
     async fn shutdown(self) {
         self.joiner.shutdown_network().await;
         assert!(self.owner.shutdown_network().await.is_clean());
+        self.mailbox.shutdown().await;
     }
 }
 
@@ -510,6 +516,10 @@ async fn contact_ignore_and_block_release_operations_during_network_refresh() {
             .request_friend(pair.friend_invite_b.clone(), "Account A".to_owned())
             .await
             .unwrap();
+        assert_eq!(
+            super::mailbox_test_support::wait_pending_request(&pair.state_b).await,
+            requested.request_id
+        );
         assert_contact_state(&pair.state_b, "pending");
 
         let ignore_gate = NetworkOperationTestGate::default();
@@ -576,6 +586,10 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
             .request_friend(pair.friend_invite_b.clone(), "Account A".to_owned())
             .await
             .unwrap();
+        assert_eq!(
+            super::mailbox_test_support::wait_pending_request(&pair.state_b).await,
+            requested.request_id
+        );
 
         let ignore_gate = NetworkOperationTestGate::default();
         *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates {

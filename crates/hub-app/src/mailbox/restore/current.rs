@@ -26,16 +26,10 @@ use hub_store::mailbox::{
 };
 use std::collections::BTreeMap;
 
-pub(crate) fn existing(
-    store: &hub_store::Store,
-    account: AccountId,
-    device: &DeviceKeyBundle,
-    service: StoreId,
-) -> Result<Option<DurablePublication>, AuthorityPublishError> {
-    let (_, job) = source(store, account, device, service)?;
-    Ok(store.mailbox().durable_publication(account, job)?)
-}
-
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Binds a fresh recovery snapshot to its resolved predecessor and authenticated current CAS base."
+)]
 pub(crate) fn prepare(
     store: &hub_store::Store,
     account: AccountId,
@@ -43,12 +37,14 @@ pub(crate) fn prepare(
     service: StoreId,
     pin: Ed25519PublicKey,
     previous: Option<RecordHead>,
+    predecessor: Option<&DurablePublication>,
     now: u64,
 ) -> Result<DurablePublication, AuthorityPublishError> {
-    let (ownership, job) = source(store, account, device, service)?;
-    if let Some(existing) = store.mailbox().durable_publication(account, job)? {
-        return Ok(existing);
-    }
+    let ownership = source(store, account, device, service)?;
+    let mut job = [0; 16];
+    OsEntropy
+        .fill(&mut job)
+        .map_err(crate::mailbox::fetch::FetchError::from)?;
     let state = store
         .mailbox()
         .current_sync_state(account)?
@@ -100,7 +96,7 @@ pub(crate) fn prepare(
         device,
         &mut OsEntropy,
     )?
-    .persist(store, account, service, job, now)?)
+    .persist(store, account, service, job, now, predecessor)?)
 }
 
 fn source(
@@ -108,7 +104,7 @@ fn source(
     account: AccountId,
     device: &DeviceKeyBundle,
     service: StoreId,
-) -> Result<(PublicationAuthority, [u8; 16]), AuthorityPublishError> {
+) -> Result<PublicationAuthority, AuthorityPublishError> {
     let roster = store
         .mailbox()
         .store_control(account, service)?
@@ -128,14 +124,7 @@ fn source(
         slot,
         RecordKind::RECOVERY,
     )?;
-    let digest = source.source_id()?;
-    let mut job = [0; 16];
-    job.copy_from_slice(
-        digest
-            .get(..16)
-            .ok_or(MailboxError::Integrity("recovery source identity"))?,
-    );
-    Ok((source, job))
+    Ok(source)
 }
 
 fn metadata(

@@ -32,12 +32,15 @@ struct Device {
 }
 
 impl Device {
-    fn open(name: &'static str) -> Self {
+    fn open(name: &'static str, service: &hub_mailbox::hosting::HostedService) -> Self {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().to_path_buf();
+        let app = Arc::new(HubApp::open(Some(&path)).unwrap());
+        app.configure_mailbox_catalog(current_mailbox::catalog(service))
+            .unwrap();
         Self {
             name,
-            app: Arc::new(HubApp::open(Some(&path)).unwrap()),
+            app,
             network: None,
             path,
             _directory: directory,
@@ -61,6 +64,7 @@ impl Device {
     /// Closes and reopens the app on the same store, as an app restart does.
     async fn restart(&mut self) {
         self.stop().await;
+        let catalog = self.app.mailbox_catalog().unwrap().as_ref().clone();
         let closed = Arc::downgrade(&self.app);
         let scratch = tempfile::tempdir().unwrap();
         self.app = Arc::new(HubApp::open(Some(scratch.path())).unwrap());
@@ -74,6 +78,7 @@ impl Device {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         self.app = Arc::new(HubApp::open(Some(&self.path)).unwrap());
+        self.app.configure_mailbox_catalog(catalog).unwrap();
         self.audit();
         self.start().await;
     }
@@ -230,14 +235,14 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         // Account A on d1 and d2, and the friend M. d2 pairs before the friendship exists,
         // then goes offline, so it never hears of it: what a device restored from words
         // without a live sibling holds.
-        let mut d1 = Device::open("d1");
+        let mut d1 = Device::open("d1", &mailbox_service);
         d1.app
             .create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
         d1.start().await;
-        let mut d2 = Device::open("d2");
+        let mut d2 = Device::open("d2", &mailbox_service);
         pair(&mut d1, &mut d2).await;
-        let mut d3 = Device::open("d3");
+        let mut d3 = Device::open("d3", &mailbox_service);
         pair(&mut d1, &mut d3).await;
         until(
             "device list on every sibling",
@@ -251,7 +256,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         .await;
         d2.stop().await;
         d3.stop().await;
-        let mut friend = Device::open("friend");
+        let mut friend = Device::open("friend", &mailbox_service);
         friend
             .app
             .create_account(InitialVaultProtector::WindowsUser)

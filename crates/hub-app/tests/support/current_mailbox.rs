@@ -21,7 +21,7 @@ pub(crate) async fn start(directory: &Path) -> HostedService {
     })
     .await
     .expect("test service identity worker");
-    HostedService::start(
+    let service = HostedService::start(
         Arc::new(identity),
         ServeOptions {
             mode: EndpointMode::LocalOnly,
@@ -30,5 +30,23 @@ pub(crate) async fn start(directory: &Path) -> HostedService {
         },
     )
     .await
-    .expect("current local mailbox")
+    .expect("current local mailbox");
+    hub_net::swarm_hooks::set_endpoint_hints(vec![service.endpoint_addr()]).unwrap();
+    service
+}
+
+/// Returns the actual service-signed catalog with its independently configured local pin.
+pub(crate) fn catalog(service: &HostedService) -> hub_net::mailbox_catalog::MailboxCatalog {
+    let entry = service.service().catalog_entry().unwrap();
+    let pin = hub_net::mailbox_probe::StorePin::configured(
+        entry.store_id,
+        service.service().service_key(),
+    );
+    let loaded = hub_net::mailbox_catalog::MailboxCatalog::from_configuration(vec![(
+        pin,
+        hub_core::codec::CanonicalBytes::from_value(&entry).unwrap(),
+    )])
+    .unwrap();
+    assert!(loaded.issues.is_empty());
+    loaded.catalog
 }

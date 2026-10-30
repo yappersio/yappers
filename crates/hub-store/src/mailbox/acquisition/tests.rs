@@ -115,64 +115,28 @@ fn snapshot_throttle_is_never_an_authority_floor() {
     let (_directory, store) = fixture();
     let (account, peer) = ids();
     let repo = store.mailbox();
-    repo.admit_authority_revision(
-        account,
-        peer,
-        u64::MAX,
-        [1; 32],
-        1000,
-        AcquisitionMode::Automatic,
-    )
-    .unwrap();
-    repo.admit_authority_revision(
-        account,
-        peer,
-        u64::MAX,
-        [1; 32],
-        1001,
-        AcquisitionMode::Automatic,
-    )
-    .unwrap();
+    repo.admit_authority_snapshot(account, peer, [1; 32], 1000, AcquisitionMode::Automatic)
+        .unwrap();
+    repo.admit_authority_snapshot(account, peer, [1; 32], 1001, AcquisitionMode::Automatic)
+        .unwrap();
     assert!(matches!(
-        repo.admit_authority_revision(
-            account,
-            peer,
-            u64::MAX,
-            [2; 32],
-            1002,
-            AcquisitionMode::Automatic
-        ),
+        repo.admit_authority_snapshot(account, peer, [2; 32], 1002, AcquisitionMode::Automatic),
         Err(MailboxError::PendingAuthority)
     ));
     assert!(matches!(
-        repo.admit_authority_revision(account, peer, 1, [3; 32], 1002, AcquisitionMode::Automatic),
+        repo.admit_authority_snapshot(account, peer, [3; 32], 1002, AcquisitionMode::Automatic),
         Err(MailboxError::PendingAuthority)
     ));
-    repo.admit_authority_revision(
+    repo.admit_authority_snapshot(account, peer, [3; 32], 61_000, AcquisitionMode::Automatic)
+        .unwrap();
+    repo.admit_authority_snapshot(
         account,
         peer,
-        1,
-        [3; 32],
-        61_000,
-        AcquisitionMode::Automatic,
-    )
-    .unwrap();
-    repo.admit_authority_revision(
-        account,
-        peer,
-        0,
         [4; 32],
         61_001,
         AcquisitionMode::ExplicitRetry([4; 16]),
     )
     .unwrap();
-    repo.admit_authority_revision(
-        account,
-        peer,
-        5,
-        [5; 32],
-        DAY_MS,
-        AcquisitionMode::Automatic,
-    )
-    .unwrap();
+    repo.admit_authority_snapshot(account, peer, [5; 32], DAY_MS, AcquisitionMode::Automatic)
+        .unwrap();
 }

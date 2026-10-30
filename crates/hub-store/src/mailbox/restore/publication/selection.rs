@@ -1,5 +1,5 @@
 //! Frozen authority heads select immutable locator identities without changing
-//! root-signed read access. Selection proves local durability, never remote custody.
+//! root-signed read access. Only confirmed published or adopted records can be selected.
 use super::*;
 use crate::mailbox::control;
 use hub_core::{
@@ -34,6 +34,7 @@ impl MailboxRepository<'_> {
         let tx = crate::durable_write(&database)?;
         let mut selected = BTreeMap::new();
         let mut binding = None;
+        let mut seal_key = None;
         for publication in publications {
             if publication.generation != database.generation() || publication.row.account != account
             {
@@ -44,7 +45,7 @@ impl MailboxRepository<'_> {
             same(&row, &publication.row)?;
             if !matches!(
                 row.state,
-                ClientPublicationState::READY | ClientPublicationState::PUBLISHED
+                ClientPublicationState::PUBLISHED | ClientPublicationState::ADOPTED
             ) {
                 return Err(MailboxError::PendingAuthority);
             }
@@ -55,10 +56,25 @@ impl MailboxRepository<'_> {
                 ));
             }
             let owner = row.owner.decode()?;
-            owner::check_write(self.store, &tx, &owner, RecordKind::ACCOUNT_AUTHORITY)?;
+            owner::check_write(
+                self.store,
+                &tx,
+                &owner,
+                RecordKind::ACCOUNT_AUTHORITY,
+                false,
+            )?;
             let staged = load_job_write(&tx, account, row.job)?.ok_or(MailboxError::NotFound)?;
             require_complete(&row, &staged)?;
-            let current = (owner.manifest_id, head.revision, head.plaintext_hash);
+            let revision = row
+                .ext
+                .snapshot_revision
+                .ok_or(MailboxError::PendingAuthority)?;
+            let key = row.ext.seal_key.ok_or(MailboxError::PendingAuthority)?;
+            if seal_key.is_some_and(|old| old != key) {
+                return Err(MailboxError::ImmutableConflict);
+            }
+            seal_key = Some(key);
+            let current = (owner.manifest_id, revision, head.plaintext_hash);
             if binding.is_some_and(|old| old != current)
                 || selected.insert(row.store, head.record_id).is_some()
             {
@@ -75,6 +91,9 @@ impl MailboxRepository<'_> {
             .ok_or(MailboxError::PendingAuthority)?;
         let mut locator = previous.own_authority.decode()?;
         if previous.account != account || selected.len() != locator.routes.len() {
+            return Err(MailboxError::StateChanged);
+        }
+        if seal_key != Some(locator.seal_key) {
             return Err(MailboxError::StateChanged);
         }
         let access = control::authority_access_hash(&locator)?;

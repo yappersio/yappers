@@ -94,7 +94,7 @@ fn recovery_publication_is_frozen_before_any_record_put_and_reopens_exactly() {
             .is_none()
     );
     let ready = prepared
-        .persist(&f.store, account, service, [42; 16], 1000)
+        .persist(&f.store, account, service, [42; 16], 1000, None)
         .unwrap();
     let exact =
         encode_canonical_body(&f.store.mailbox().publication_page(&ready, 0).unwrap()).unwrap();
@@ -109,7 +109,7 @@ fn recovery_publication_is_frozen_before_any_record_put_and_reopens_exactly() {
     );
     assert!(
         prepare(43)
-            .persist(&f.store, account, service, [42; 16], 1100)
+            .persist(&f.store, account, service, [42; 16], 1100, None)
             .is_err()
     );
     drop(ready);

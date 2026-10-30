@@ -246,8 +246,7 @@ async fn run_source<S: RecordSource>(
                 return Err(AcquisitionError::Binding);
             }
             if let AcquisitionFamily::PinnedAuthority(locator) = &request.family
-                && (head.revision != locator.revision
-                    || head.plaintext_hash != locator.plaintext_hash)
+                && head.plaintext_hash != locator.plaintext_hash
             {
                 return Err(AcquisitionError::Binding);
             }
@@ -256,10 +255,9 @@ async fn run_source<S: RecordSource>(
                 (request.account, request.peer, request.mode, source.store());
             blocking(Arc::clone(&store), lease.clone(), move |store| {
                 if kind == RecordKind::ACCOUNT_AUTHORITY {
-                    store.mailbox().admit_authority_revision(
+                    store.mailbox().admit_authority_snapshot(
                         account,
                         peer,
-                        head.revision,
                         head.plaintext_hash,
                         now,
                         mode,

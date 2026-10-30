@@ -27,6 +27,15 @@ use tokio::time::{Instant, timeout_at};
 #[cfg(test)]
 mod tests;
 
+/// One bounded control pass; publication is separate from acceptance or delivery.
+#[derive(Default)]
+pub struct ControlCompletion {
+    /// Verified requests committed to their relationship documents in this pass.
+    pub published: usize,
+    /// Deferred known work needs another existing foreground opportunity.
+    pub pending: bool,
+}
+
 impl HubApp {
     /// Native foreground state gates stranger metadata; resuming wakes the existing account owner.
     /// Headless explicit foreground callers start enabled; notification callbacks never enable it.
@@ -47,12 +56,12 @@ impl HubApp {
         endpoint: &IrohEndpoint,
         account: AccountId,
         device: Arc<DeviceKeyBundle>,
-    ) -> Result<usize, ControlError> {
+    ) -> Result<ControlCompletion, ControlError> {
         if !self
             .mailbox_foreground
             .load(std::sync::atomic::Ordering::Acquire)
         {
-            return Ok(0);
+            return Ok(ControlCompletion::default());
         }
         let resources = self
             .mailbox_resources
@@ -64,7 +73,7 @@ impl HubApp {
             .next_control
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             % 2;
-        let mut published = 0;
+        let mut report = ControlCompletion::default();
         for turn in 0..2 {
             if !self
                 .mailbox_foreground
@@ -93,11 +102,17 @@ impl HubApp {
                 .await
             };
             match result {
-                Ok(count) => published += count,
-                Err(_) => tracing::debug!("one foreground control arm remains pending"),
+                Ok(completed) => {
+                    report.published += completed.published;
+                    report.pending |= completed.pending;
+                }
+                Err(error) => {
+                    report.pending = true;
+                    tracing::debug!(%error, "one foreground control arm remains pending");
+                }
             }
         }
-        Ok(published)
+        Ok(report)
     }
 
     async fn complete_live_turn(
@@ -107,8 +122,8 @@ impl HubApp {
         resources: &Arc<AccountResources>,
         opportunity: &FetchOpportunity,
         device: Arc<DeviceKeyBundle>,
-    ) -> Result<usize, ControlError> {
-        let mut published = 0;
+    ) -> Result<ControlCompletion, ControlError> {
+        let mut report = ControlCompletion::default();
         for _ in 0..16 {
             if !self
                 .mailbox_foreground
@@ -121,6 +136,7 @@ impl HubApp {
                 .live_control_page(resources, opportunity, endpoint, Arc::clone(&device))
                 .await?;
             let more = page.after.is_some();
+            report.pending |= more;
             *resources
                 .live_after
                 .lock()
@@ -132,19 +148,23 @@ impl HubApp {
                 )
                 .await
                 {
-                    Ok(Ok(true)) => published += 1,
-                    Ok(Ok(false)) => {}
-                    Ok(Err(_)) => {
-                        tracing::debug!("one live request remains pending foreground completion")
+                    Ok(Ok(true)) => report.published += 1,
+                    Ok(Ok(false)) => report.pending = true,
+                    Ok(Err(error)) => {
+                        report.pending = true;
+                        tracing::debug!(%error, "one live request remains pending foreground completion")
                     }
-                    Err(_) => return Ok(published),
+                    Err(_) => {
+                        report.pending = true;
+                        return Ok(report);
+                    }
                 }
             }
             if !more {
                 break;
             }
         }
-        Ok(published)
+        Ok(report)
     }
 
     async fn live_control_page(

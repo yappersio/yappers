@@ -572,20 +572,9 @@ impl Mailbox {
     async fn start() -> Self {
         let directory = tempfile::tempdir().unwrap();
         let service = current_mailbox::start(directory.path()).await;
-        let entry = service.service().catalog_entry().unwrap();
-        let pin = hub_net::mailbox_probe::StorePin::configured(
-            entry.store_id,
-            service.service().service_key(),
-        );
-        let loaded = hub_net::mailbox_catalog::MailboxCatalog::from_configuration(vec![(
-            pin,
-            hub_core::codec::CanonicalBytes::from_value(&entry).unwrap(),
-        )])
-        .unwrap();
-        assert!(loaded.issues.is_empty());
         Self {
+            catalog: current_mailbox::catalog(&service),
             service: Some(service),
-            catalog: loaded.catalog,
             _directory: directory,
         }
     }

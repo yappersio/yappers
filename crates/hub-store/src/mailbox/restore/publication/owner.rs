@@ -107,6 +107,7 @@ pub(super) fn check_read(
     read: &redb::ReadTransaction,
     expected: &ClientPublicationOwner,
     kind: RecordKind,
+    retry: bool,
 ) -> MailboxResult<()> {
     let current = snapshot(
         store,
@@ -123,13 +124,14 @@ pub(super) fn check_read(
                 .map(|v| v.value().to_vec()))
         },
     )?;
-    compare(expected, &current)
+    compare(expected, &current, retry)
 }
 pub(super) fn check_write(
     store: &crate::Store,
     tx: &redb::WriteTransaction,
     expected: &ClientPublicationOwner,
     kind: RecordKind,
+    retry: bool,
 ) -> MailboxResult<()> {
     let current = snapshot(
         store,
@@ -141,12 +143,25 @@ pub(super) fn check_write(
         crate::account_evidence::revision_in_write(tx, expected.account)?,
         |table, key| Ok(tx.open_table(table)?.get(key)?.map(|v| v.value().to_vec())),
     )?;
-    compare(expected, &current)
+    compare(expected, &current, retry)
 }
 fn compare(
     expected: &ClientPublicationOwner,
     current: &ClientPublicationOwner,
+    retry: bool,
 ) -> MailboxResult<()> {
+    if retry {
+        return if expected.account == current.account
+            && expected.store == current.store
+            && expected.device == current.device
+            && expected.generation == current.generation
+            && expected.slot == current.slot
+        {
+            Ok(())
+        } else {
+            Err(MailboxError::StateChanged)
+        };
+    }
     let mut comparable = current.clone();
     comparable.ext = expected.ext.clone();
     if &comparable != expected {
