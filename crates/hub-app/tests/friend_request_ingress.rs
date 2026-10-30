@@ -329,12 +329,35 @@ fn install_initial_account(
             &InitialIdentity::new(
                 root_vault,
                 device_vault,
-                account.proof.governance_operations.as_slice()[0].clone(),
+                account
+                    .proof
+                    .governance_operations
+                    .as_slice()
+                    .iter()
+                    .find(|operation| operation.unsigned.id_body.parents.is_empty())
+                    .unwrap()
+                    .clone(),
             )
             .unwrap(),
         )
         .unwrap();
+    let mut operations = account.proof.governance_operations.as_slice().to_vec();
+    operations.sort_by_key(|operation| operation.unsigned.id_body.logical_height);
+    for operation in operations
+        .iter()
+        .filter(|operation| !operation.unsigned.id_body.parents.is_empty())
+    {
+        app.store()
+            .governance()
+            .append(operation, operation.unsigned.id_body.parents.as_slice())
+            .unwrap();
+    }
     app.activate_local_account().unwrap();
+    let manifest = account.proof.manifest.decode().unwrap();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations).unwrap();
+    app.persist_validated_manifest(&catalog, manifest.manifest_id)
+        .unwrap();
     current_account::setup::install_local(
         app,
         &mnemonic,
@@ -1103,6 +1126,12 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             .as_slice()
             .contains(&StateInvalidationScope::NetworkRoutes)
     );
+    let activity_change = receiver_relationship_invalidations.try_recv().unwrap();
+    assert_eq!(activity_change.account_id, receiver_account);
+    assert_eq!(
+        activity_change.scopes.as_slice(),
+        [StateInvalidationScope::Activity]
+    );
     assert!(
         current_admission::admit(
             Arc::clone(&receiver_app),
@@ -1444,31 +1473,6 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
     install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 21);
     install_initial_account(&receiver_app, &receiver, RECEIVER_MNEMONIC, 51);
-    receiver_app
-        .store()
-        .governance()
-        .append(&authorize_first, &[])
-        .unwrap();
-    receiver_app
-        .store()
-        .governance()
-        .append(
-            &authorize_second,
-            &[authorize_first.unsigned.governance_op_id],
-        )
-        .unwrap();
-    let mut receiver_catalog = ManifestCatalog::new();
-    receiver_catalog
-        .validate_and_insert(&receiver.proof.manifest.decode().unwrap(), &old_operations)
-        .unwrap();
-    receiver_app
-        .persist_validated_manifest(
-            &receiver_catalog,
-            receiver.proof.manifest.decode().unwrap().manifest_id,
-        )
-        .unwrap();
-    receiver_app.rebuild_account_view(receiver_account).unwrap();
-
     let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
     let receiver_live = support::live_authenticated_peer(receiver.endpoint_secret.clone()).await;
     know_peer(&sender_app, &receiver);
@@ -2817,6 +2821,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
                 && record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
         })
         .collect::<Vec<_>>();
+    // Empty completion is transport-only; the earlier pending outbox still requires a receipt.
     assert_eq!(outbound_diagnostics.len(), 2);
     assert_eq!(
         outbound_diagnostics
@@ -2825,7 +2830,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             .collect::<Vec<_>>(),
         vec![
             LocalDiagnosticOutcome::Accepted,
-            LocalDiagnosticOutcome::TransportError,
+            LocalDiagnosticOutcome::Accepted,
         ]
     );
     assert_eq!(

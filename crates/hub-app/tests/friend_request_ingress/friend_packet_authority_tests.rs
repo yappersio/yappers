@@ -3,6 +3,51 @@ use std::sync::Barrier;
 
 use hub_store::{OutboxState, OutboxStoreError};
 
+async fn accept_receipt_peer(
+    app: &Arc<HubApp>,
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    marker: u8,
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let peer = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_local_account(&peer, receiver);
+    know_peer(app, receiver);
+    know_peer(&peer, sender);
+    let requested = peer
+        .friend_authoring()
+        .request(
+            &receiver.device,
+            receiver.proof_bytes(),
+            &receiver.card(),
+            &sender.card(),
+            FriendDisplayName::new("Historical receipt peer".into()).unwrap(),
+            100,
+            &mut PatternEntropy(marker.wrapping_add(1)),
+        )
+        .unwrap();
+    current_admission::admit(
+        Arc::clone(app),
+        &sender.device,
+        &requested.request,
+        receiver.proof.governance_operations.as_slice(),
+        200,
+    )
+    .await
+    .unwrap();
+    app.friend_authoring()
+        .accept(
+            &sender.device,
+            sender.proof_bytes(),
+            &sender.card(),
+            receiver.root.account_id(),
+            requested.request_id,
+            300,
+            &mut PatternEntropy(marker.wrapping_add(2)),
+        )
+        .unwrap();
+}
+
 fn queued_receipt(
     app: &HubApp,
     sender: &AccountFixture,
@@ -248,6 +293,7 @@ async fn historical_receipt_completes_pending_outbox_delivery_after_receiver_rev
     let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
     install_initial_account(&sender_app, &sender, SENDER_MNEMONIC, 26);
     know_peer(&sender_app, &receiver);
+    accept_receipt_peer(&sender_app, &sender, &receiver, 203).await;
     let (delivery, receipt) = queued_receipt(&sender_app, &sender, &receiver, 203);
     let receiver_directory = tempfile::tempdir().unwrap();
     let receiver_app = HubApp::open(Some(receiver_directory.path())).unwrap();
@@ -322,8 +368,8 @@ async fn historical_receipt_completes_pending_outbox_delivery_after_receiver_rev
     );
 }
 
-#[test]
-fn historical_receipt_settles_after_revoke_committed_between_validation_and_apply() {
+#[tokio::test]
+async fn historical_receipt_settles_after_revoke_committed_between_validation_and_apply() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 27);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 57);
     let sender_account = sender.root.account_id();
@@ -339,6 +385,7 @@ fn historical_receipt_settles_after_revoke_committed_between_validation_and_appl
             receiver.proof.governance_operations.as_slice(),
         )
         .unwrap();
+    accept_receipt_peer(&app, &sender, &receiver, 212).await;
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 212);
     let payload = b"ordinary historical payload".to_vec();
     assert_pending_receipt_state(&app, &delivery, &payload);
@@ -440,8 +487,8 @@ fn historical_receipt_settles_after_revoke_committed_between_validation_and_appl
         .unwrap();
 }
 
-#[test]
-fn historical_receipt_settles_after_benign_frontier_advance() {
+#[tokio::test]
+async fn historical_receipt_settles_after_benign_frontier_advance() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 29);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 59);
     let sender_account = sender.root.account_id();
@@ -457,6 +504,7 @@ fn historical_receipt_settles_after_benign_frontier_advance() {
             receiver.proof.governance_operations.as_slice(),
         )
         .unwrap();
+    accept_receipt_peer(&app, &sender, &receiver, 214).await;
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 214);
     let replay_receipt = receipt.clone();
 
@@ -544,8 +592,8 @@ fn historical_receipt_settles_after_benign_frontier_advance() {
     );
 }
 
-#[test]
-fn historical_receipt_authority_does_not_mask_packet_or_manifest_mismatch() {
+#[tokio::test]
+async fn historical_receipt_authority_does_not_mask_packet_or_manifest_mismatch() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 30);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 60);
     let sender_account = sender.root.account_id();
@@ -561,6 +609,7 @@ fn historical_receipt_authority_does_not_mask_packet_or_manifest_mismatch() {
             receiver.proof.governance_operations.as_slice(),
         )
         .unwrap();
+    accept_receipt_peer(&app, &sender, &receiver, 215).await;
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 215);
     let payload = b"ordinary historical payload".to_vec();
     let (new_governance, new_manifest) = governance_after_additional_device(&receiver);
@@ -612,8 +661,8 @@ fn historical_receipt_authority_does_not_mask_packet_or_manifest_mismatch() {
     assert_pending_receipt_state(&reopened, &delivery, &payload);
 }
 
-#[test]
-fn historical_receipt_settles_after_benign_manifest_advance() {
+#[tokio::test]
+async fn historical_receipt_settles_after_benign_manifest_advance() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 31);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 61);
     let sender_account = sender.root.account_id();
@@ -629,6 +678,7 @@ fn historical_receipt_settles_after_benign_manifest_advance() {
             receiver.proof.governance_operations.as_slice(),
         )
         .unwrap();
+    accept_receipt_peer(&app, &sender, &receiver, 216).await;
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 216);
     let (new_governance, _) = governance_after_additional_device(&receiver);
     app.store()
