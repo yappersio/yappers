@@ -1,0 +1,38 @@
+@layer hub.features {
+  .hub-camera-peer, .hub-camera-self-tile {
+    position:relative;
+    min-inline-size:0;
+    inline-size:100%;
+    block-size:100%;
+    overflow:hidden;
+    border-radius:var(--hub-radius-control);
+    background:var(--hub-surface-overlay);
+  }
+  .hub-camera-peer:not([data-playing]) .hub-scope-stream-stage.hub-part-canvas-host {
+    opacity:0;
+  }
+  .hub-camera-peer-wait {
+    position:absolute;
+    inset:0;
+    display:grid;
+    place-items:center;
+    color:var(--hub-text-body);
+  }
+  .hub-camera-self-tile video {
+    inline-size:100%;
+    block-size:100%;
+    object-fit:contain;
+    display:block;
+  }
+  .hub-camera-self-tile[data-mirrored] video { transform:scaleX(-1); }
+  .hub-camera-self-tile .hub-camera-flip {
+    position:absolute;
+    inset-inline-end:4px;
+    inset-block-start:4px;
+    min-inline-size:48px;
+    min-block-size:48px;
+    border-radius:50%;
+    background:var(--hub-surface-overlay);
+    color:var(--hub-text-body);
+  }
+}

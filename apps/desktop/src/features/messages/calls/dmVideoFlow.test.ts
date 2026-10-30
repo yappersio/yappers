@@ -5,6 +5,8 @@ import { inboxTitleParts } from "../../../app/notifications/inboxRegistry";
 import type { DmCallLogEntry } from "../../../bridge/dmCallsBridge";
 import { enCatalog } from "../../../i18n/catalogs/en";
 import { trCatalog } from "../../../i18n/catalogs/tr";
+import { inboxTitles as enTitles } from "../../../i18n/catalogs/en/inbox";
+import { inboxTitles as trTitles } from "../../../i18n/catalogs/tr/inbox";
 import { incomingCallNotice } from "./dmCallAlerts";
 
 describe("video call flow", () => {
@@ -18,7 +20,7 @@ describe("video call flow", () => {
     }
   });
 
-  it("keeps the missed call kind for the panel title and call back, including catch-up", () => {
+  it("keeps the missed call kind for the panel title, including catch-up", () => {
     const missed: DmCallLogEntry = {
       callId: "c".repeat(32), peerAccountId: "a".repeat(64), video: true,
       direction: "incoming", outcome: "missed", startedAtMs: 1_000,
@@ -26,9 +28,9 @@ describe("video call flow", () => {
     };
     const event = diffCallHistory([missed], new Set(), "Ada", 32_000).events[0]!;
     expect(event.source).toMatchObject({ type: "call", video: true });
-    for (const [locale, catalog] of [["en", enCatalog], ["tr", trCatalog]] as const) {
+    for (const [locale, titles] of [["en", enTitles], ["tr", trTitles]] as const) {
       expect(inboxTitleParts(event.kind, locale, event.actor, 1, true).text)
-        .toBe(catalog.calls.noticeMissedVideo("Ada"));
+        .toBe(titles.missedVideoCall("Ada"));
     }
   });
 });

@@ -38,7 +38,7 @@ import {
   type VoiceSide,
 } from "./callArbiter";
 import { callArbiter, shareSide, voiceChannelNameOf } from "./callArbiterRuntime";
-import { callMessages } from "./callMessages";
+import { callMessages } from "../../i18n/callMessages";
 
 type CallsText = MessageCatalog["calls"];
 

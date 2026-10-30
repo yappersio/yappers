@@ -699,14 +699,6 @@
       ]
     },
     {
-      "label": "stage foot",
-      "mockup": ".stage-foot",
-      "app": "[data-scope=\"voice-stage-bar\"][data-part=\"status\"]",
-      "states": [
-        "voice"
-      ]
-    },
-    {
       "label": "voice panel live",
       "mockup": ".vp-live",
       "app": "[data-scope=\"voice-panel\"][data-part=\"state\"]",

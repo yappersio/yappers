@@ -18,6 +18,7 @@ import type { InboxSourceContext } from "./inboxSourceContext";
 import { createInboxRelationshipSources } from "./inboxRelationshipSources";
 import { createInboxContentSources } from "./inboxContentSources";
 import { createInboxSpaceSources } from "./inboxSpaceSources";
+import { createReportSources } from "./reportSources";
 const quiet = { toast: false, sound: null } as const;
 let requestSourceRefresh = () => {};
 export function refreshInboxSources() {
@@ -50,6 +51,7 @@ export function startInboxSources(
     },
   };
   const joinsFacts: Record<string, string[]> = {};
+  const reports = createReportSources(context);
   const relationships = createInboxRelationshipSources(context, joinsFacts);
   const content = createInboxContentSources(context, relationships.contacts);
   const spaces = createInboxSpaceSources(
@@ -80,7 +82,7 @@ export function startInboxSources(
     const spaceFacts = spaces.read(now);
     relationships.readRelated(now);
     content.read(now);
-    relationships.reconcile({ ...spaceFacts, ...content.facts() });
+    relationships.reconcile({ ...spaceFacts, ...content.facts(), ...reports.read(now) });
   }
   const subscriptions = [
     followChannelLooks(schedule),
@@ -106,6 +108,7 @@ export function startInboxSources(
       void refreshBackupBuddies().catch(() => {});
     }
     relationships.invalidateJoins(event);
+    reports.invalidate(event);
     schedule();
   }).then(
     (stop) => {
@@ -126,6 +129,7 @@ export function startInboxSources(
     alive = false;
     if (scheduled !== null) clearTimeout(scheduled);
     spaces.stop();
+    reports.stop();
     if (requestSourceRefresh === schedule) requestSourceRefresh = () => {};
     unlisten?.();
     subscriptions.forEach((stop) => stop());

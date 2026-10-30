@@ -29,7 +29,7 @@ import "./MobileGeometry.css";
 import "./MobileList.css";
 import "./MobileTitles.css";
 import { MobileThemeChrome } from "./MobileThemeChrome";
-import { MobileVoiceBar, MobileVoiceContext } from "./MobileVoiceBar";
+import { MobileVoiceBar } from "./MobileVoiceBar";
 import { MobileHeaderSearchContext, type MobileHeaderSearchState } from "./MobileHeaderSearch";
 import { MobileNavigation } from "./MobileNavigation";
 import type { MobileDestination } from "../shared/theme/mobileKit";
@@ -96,7 +96,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const switcher = useSwitcherItems({ accountId, spaces, listStatus });
   useSwitcherPrefetch(accountId, listStatus === "ready" ? spaces : null);
   const buildings = useBarBuildings(accountId, spaces);
-  const voiceOwner = useMemo(() => ({ accountId, spaces }), [accountId, spaces]);
   const messagesList = path === "/messages" || path === "/messages/classic";
   const homeOpen = path === productRoutePaths.home;
   const spacesList = path === productRoutePaths.spaces;
@@ -217,11 +216,9 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <MobileHeaderBackContext.Provider value={backControl}>
     <ScenePlacementContext.Provider value={placement}>
     <BarBuildingsContext.Provider value={buildings}>
-    <MobileVoiceContext.Provider value={voiceOwner}>
     <MobileTabContext.Provider value={tab}>
       <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
         data-channel={channelOpen ? "open" : "none"}
-        data-group={path.startsWith("/messages/groups/") ? "" : undefined}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}
         data-drawer={drawer.side ?? "closed"} data-backdrop={backdrop ? "" : undefined} data-scope="shell" data-part="root"
@@ -252,7 +249,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
               data-mobile-action="right" onClick={() => drawer.setSide("right")} />
               : <span className="mobile-header-action-space" aria-hidden="true" />)}
           </header>
-          {headerBack === null && <div className="mobile-global-call-strip"><MobileVoiceBar /></div>}
+          <div className="mobile-global-call-strip"><MobileVoiceBar /></div>
           <div ref={mountHost(hosts.stageNotice)} className="mobile-notice" />
           {/* #34: above every page, the chat list included (the stage notice host follows the route deck). */}
           <UnusedDevicesStrip accountId={accountId} inline />
@@ -295,7 +292,6 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         </div>
       </div>
     </MobileTabContext.Provider>
-    </MobileVoiceContext.Provider>
     </BarBuildingsContext.Provider>
     </ScenePlacementContext.Provider>
     </MobileHeaderBackContext.Provider>

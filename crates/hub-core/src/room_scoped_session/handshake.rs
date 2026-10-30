@@ -34,6 +34,7 @@ pub type RoomScopedCheckpointAttestations =
 /// `AuthorityPage` on [`RoomScopedFrameKind`]).
 pub type RoomScopedAuthorityEnvelopes =
     BoundedVec<GovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
+
 /// ADR 0055 plan slice S25b2, owner decision 23: a join-link requester's
 /// bounded, self-asserted display name -- see [`RoomScopedFrameKind::JoinLinkRequest`].
 /// Bytes alone are bounded here; [`RoomScopedFrameKind::validate_shape`] additionally
@@ -46,6 +47,53 @@ pub type RoomScopedJoinLinkDisplayName = BoundedString<ROOM_SCOPED_JOIN_LINK_DIS
 /// [`ROOM_SCOPED_JOIN_LINK_NOTE_CHARS`] characters and free of control characters other than a
 /// line break.
 pub type RoomScopedJoinLinkNote = BoundedString<ROOM_SCOPED_JOIN_LINK_NOTE_BYTES>;
+
+/// Why [`typed_join_link_text`] refused a join-link display name or note.
+#[derive(Debug, thiserror::Error)]
+pub enum JoinLinkTextError {
+    #[error(transparent)]
+    Limit(#[from] crate::bounded::LimitError),
+    #[error("join link text is malformed")]
+    Malformed,
+}
+
+/// A join-link request's display name and note as typed: each trimmed, a blank one as none, and
+/// both held to the request's shape before any network work.
+pub fn typed_join_link_text(
+    display_name: Option<&str>,
+    note: Option<&str>,
+) -> Result<
+    (
+        Option<RoomScopedJoinLinkDisplayName>,
+        Option<RoomScopedJoinLinkNote>,
+    ),
+    JoinLinkTextError,
+> {
+    let display_name = display_name
+        .map(|name| typed_join_text(name, is_join_link_display_name))
+        .transpose()?
+        .flatten();
+    let note = note
+        .map(|note| typed_join_text(note, is_join_link_note))
+        .transpose()?
+        .flatten();
+    Ok((display_name, note))
+}
+
+fn typed_join_text<const N: usize>(
+    value: &str,
+    valid: fn(&str) -> bool,
+) -> Result<Option<BoundedString<N>>, JoinLinkTextError> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    let text = BoundedString::new(value.to_owned())?;
+    if !valid(text.as_str()) {
+        return Err(JoinLinkTextError::Malformed);
+    }
+    Ok(Some(text))
+}
 
 extensions! {
     /// A [`RoomScopedFrameKind::JoinLinkRequest`]'s extension region (P-FORWARD-COMPAT).
@@ -377,4 +425,35 @@ pub fn derive_room_scoped_session_transcript_digest(
     Ok(RoomScopedSessionTranscriptDigest::from_bytes(
         blake3::derive_key("hub.room-scoped-session-transcript-digest.v1", &canonical),
     ))
+}
+
+#[cfg(test)]
+mod join_text_tests {
+    use super::*;
+
+    #[test]
+    fn typed_join_text_normalizes_bounds_and_checks_shape() {
+        let display_name = |v: &str| {
+            typed_join_text::<ROOM_SCOPED_JOIN_LINK_DISPLAY_NAME_BYTES>(
+                v,
+                is_join_link_display_name,
+            )
+        };
+        let note =
+            |v: &str| typed_join_text::<ROOM_SCOPED_JOIN_LINK_NOTE_BYTES>(v, is_join_link_note);
+        assert!(display_name("  ").unwrap().is_none());
+        assert_eq!(display_name(" Ada ").unwrap().unwrap().as_str(), "Ada");
+        assert!(matches!(
+            display_name(&"x".repeat(65)),
+            Err(JoinLinkTextError::Limit(_))
+        ));
+        assert!(matches!(
+            display_name("bad\nname"),
+            Err(JoinLinkTextError::Malformed)
+        ));
+        assert_eq!(note(" Hi\nthere ").unwrap().unwrap().as_str(), "Hi\nthere");
+        for value in ["bad\tnote".to_owned(), "x".repeat(281)] {
+            assert!(matches!(note(&value), Err(JoinLinkTextError::Malformed)));
+        }
+    }
 }

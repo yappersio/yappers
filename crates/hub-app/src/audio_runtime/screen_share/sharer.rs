@@ -30,6 +30,7 @@ use super::{
     sender::Pushed,
     tree::{Capacity, Placement, RelayTree},
     upload_estimate::UploadBudget,
+    viewer::CAMERA_FRAME_MAX_BYTES,
 };
 
 /// A queue never holds less than this, whatever the bitrate.
@@ -40,6 +41,7 @@ const ADMISSION_QUEUE: usize = 16;
 /// How long a viewer waits for a place before it is refused as full: less
 /// than the viewer's own wait for an answer to its watch.
 const ADMISSION_WAIT: Duration = Duration::from_secs(10);
+const CAMERA_VIEWERS: u8 = 4;
 
 /// A viewer in the admission queue: no node had a place for it yet.
 struct Queued {
@@ -76,6 +78,10 @@ pub(super) struct Sharer {
 }
 
 impl Sharer {
+    fn is_camera(&self) -> bool {
+        self.settings.stream.source.is_camera()
+    }
+
     pub(super) fn info(&self) -> StreamInfo {
         let stream = self.settings.stream;
         let mut info = StreamInfo {
@@ -118,9 +124,19 @@ struct Reserved {
 
 /// The sharer's own capacity at `bitrate_bps`: what its upload feeds, at
 /// least one child.
-fn root_capacity(bitrate_bps: u32, budget: UploadBudget, reserved: Reserved) -> Capacity {
+fn root_capacity(
+    bitrate_bps: u32,
+    budget: UploadBudget,
+    reserved: Reserved,
+    camera: bool,
+) -> Capacity {
     let bitrate = u64::from(bitrate_bps);
-    let children = budget.children(bitrate, reserved.upload_bps, false).max(1);
+    let available = budget.children(bitrate, reserved.upload_bps, false).max(1);
+    let children = if camera {
+        available.min(CAMERA_VIEWERS)
+    } else {
+        available
+    };
     Capacity {
         children,
         relayed: relayed_children_for(bitrate, reserved.voice_relay_bps).min(children),
@@ -166,7 +182,12 @@ impl ShareHub {
             events,
             next_sequence: 0,
             tree: RelayTree::new(
-                root_capacity(bitrate, self.upload.budget(), self.root_reserved()),
+                root_capacity(
+                    bitrate,
+                    self.upload.budget(),
+                    self.root_reserved(),
+                    settings.stream.source.is_camera(),
+                ),
                 bitrate,
             ),
             rate,
@@ -186,7 +207,7 @@ impl ShareHub {
         for link in self.links.values() {
             link.send(StreamControl::Info(info.clone()));
         }
-        (self.scope.on_live)(true);
+        (self.scope.on_live)(Some(info.source()));
         Ok(generation)
     }
 
@@ -195,6 +216,10 @@ impl ShareHub {
     /// that cannot decode a new codec is refused.
     pub(super) fn update_share(&mut self, settings: ShareSettings) -> Result<(), ScreenShareError> {
         let sharer = self.sharer.as_mut().ok_or(ScreenShareError::NotLive)?;
+        // Switching capture kinds starts a new generation and a new placement policy.
+        if sharer.settings.stream.source != settings.stream.source {
+            return Err(ScreenShareError::InvalidSettings);
+        }
         let quality_changed = sharer.settings.quality != settings.quality;
         sharer.settings = settings;
         if quality_changed {
@@ -245,7 +270,7 @@ impl ShareHub {
             link.share_sender = None;
         }
         sharer.emit(SharerEvent::Ended(end));
-        (self.scope.on_live)(false);
+        (self.scope.on_live)(None);
         Ok(())
     }
 
@@ -273,6 +298,11 @@ impl ShareHub {
                 return;
             }
         };
+        // Every camera watch would drop it on arrival, so it is not sent at all.
+        if sharer.is_camera() && signed.len() > CAMERA_FRAME_MAX_BYTES {
+            tracing::debug!("screen share: a camera frame is past the camera cap");
+            return;
+        }
         sharer.next_sequence = sequence.saturating_add(1);
         let frame = Arc::new(signed);
         if frame.is_keyframe() {
@@ -370,9 +400,8 @@ impl ShareHub {
         };
         let bitrate = sharer.rate.bitrate_bps();
         sharer.tree.set_bitrate(bitrate);
-        sharer
-            .tree
-            .set_root(root_capacity(bitrate, budget, reserved));
+        let capacity = root_capacity(bitrate, budget, reserved, sharer.is_camera());
+        sharer.tree.set_root(capacity);
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
     }
 
@@ -409,6 +438,10 @@ impl ShareHub {
         if let Some(queued) = sharer.queue.iter_mut().find(|queued| queued.viewer == from) {
             queued.decoders = watch.decoders;
             queued.paused = paused;
+            return;
+        }
+        if sharer.is_camera() && sharer.tree.viewers().len() >= usize::from(CAMERA_VIEWERS) {
+            self.send_to(from, StreamControl::Refused(StreamRefusal::FULL));
             return;
         }
         if self.admit(from, watch.decoders, paused) {
@@ -712,7 +745,7 @@ impl ShareHub {
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
-        if sharer.generation != capacity.generation {
+        if sharer.is_camera() || sharer.generation != capacity.generation {
             return;
         }
         let bitrate = sharer.rate.bitrate_bps();
@@ -822,7 +855,12 @@ impl ShareHub {
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
-        let capacity = root_capacity(sharer.rate.bitrate_bps(), budget, reserved);
+        let capacity = root_capacity(
+            sharer.rate.bitrate_bps(),
+            budget,
+            reserved,
+            sharer.is_camera(),
+        );
         sharer.tree.set_root(capacity);
         let excess: Vec<_> = sharer
             .tree
@@ -873,7 +911,10 @@ impl ShareHub {
             match self.place_viewer(viewer) {
                 Some(placement) => self.assign(viewer, placement),
                 None => {
-                    if let Some(sharer) = self.sharer.as_mut() {
+                    if self.sharer.as_ref().is_some_and(Sharer::is_camera) {
+                        self.send_to(viewer, StreamControl::Refused(StreamRefusal::FULL));
+                        self.remove_viewer(viewer);
+                    } else if let Some(sharer) = self.sharer.as_mut() {
                         sharer.tree.place_under_sharer(viewer);
                     }
                 }
@@ -912,9 +953,10 @@ impl ShareHub {
         // No climb while viewers wait: it would only take their places.
         let may_climb = sharer.queue.is_empty()
             && sharer.rate.bitrate_after_climb().is_none_or(|next| {
-                sharer
-                    .tree
-                    .fits_at(next, root_capacity(next, budget, reserved))
+                sharer.tree.fits_at(
+                    next,
+                    root_capacity(next, budget, reserved, sharer.is_camera()),
+                )
             });
         match sharer.rate.tick(majority, may_climb, now) {
             Some(RateChange::Down) => {
@@ -942,5 +984,43 @@ impl ShareHub {
             }
         }
         self.viewers_changed();
+    }
+}
+
+#[cfg(test)]
+mod camera_budget_tests {
+    use super::super::{
+        rate::DEFAULT_UPLOAD_ESTIMATE_BPS,
+        upload_estimate::{UploadEstimate, UploadWindow},
+    };
+    use super::*;
+
+    #[test]
+    fn default_camera_target_admits_three_and_loss_keeps_one() {
+        let now = Instant::now();
+        let mut estimate = UploadEstimate::new(DEFAULT_UPLOAD_ESTIMATE_BPS, now);
+        let reserved = Reserved {
+            upload_bps: 0,
+            voice_relay_bps: 0,
+        };
+        let capacity = |budget| root_capacity(900_000, budget, reserved, true).children;
+        assert_eq!(capacity(estimate.budget()), 3);
+        estimate.record(
+            UploadWindow {
+                transport_losses: 1,
+                ..UploadWindow::default()
+            },
+            now + Duration::from_secs(1),
+        );
+        assert_eq!(estimate.admission_bps(), 2_000_000);
+        assert_eq!(capacity(estimate.budget()), 1);
+        estimate.record(
+            UploadWindow {
+                transport_losses: 1,
+                ..UploadWindow::default()
+            },
+            now + Duration::from_secs(2),
+        );
+        assert_eq!(capacity(estimate.budget()), 1);
     }
 }

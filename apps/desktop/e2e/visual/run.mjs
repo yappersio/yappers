@@ -1024,6 +1024,7 @@ function createEmptyConversationState() {
         messages: [],
         nextBeforeSeq: null,
         readThroughSeq: null,
+        readThroughCreatedAtMs: null,
       },
     },
   ];

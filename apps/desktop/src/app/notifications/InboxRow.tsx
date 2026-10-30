@@ -1,9 +1,10 @@
 import {
   ArrowRight, Bell, Boxes, Check, Download, Mail, MailOpen,
-  MessageCircle, Phone, ShieldCheck, Trash2, UserRound, Users, X,
+  MessageCircle, Phone, ShieldCheck, Trash2, UserRound, Users, Video, X,
 } from "lucide-react";
 import { Fragment, useRef, useState } from "react";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useCamera } from "../../features/calls/cameraHooks";
 import { HubContextMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
@@ -15,13 +16,13 @@ import { inboxDefinition, inboxTitleParts, type InboxCategory } from "./inboxReg
 import { inboxCopy } from "./inboxCopy";
 import type { ResolvedInboxActor } from "./inboxActor";
 import {
-  inboxMetaLine, inboxRelativeTime, inboxRemovalNeighbour, inboxRowActions,
+  callBackVideo, inboxMetaLine, inboxRelativeTime, inboxRemovalNeighbour, inboxRowActions,
   type InboxActionIcon, type InboxActionPresentation,
 } from "./inboxRowPresentation";
 import { InboxTitle } from "./InboxTitle";
 
 const actionIcons: Record<InboxActionIcon, typeof Check> = {
-  check: Check, close: X, phone: Phone, shield: ShieldCheck, arrow: ArrowRight,
+  check: Check, close: X, phone: Phone, video: Video, shield: ShieldCheck, arrow: ArrowRight,
 };
 const categoryIcons: Record<InboxCategory, typeof Bell> = {
   security: ShieldCheck, backup: ShieldCheck, files: Download, friends: Users,
@@ -47,15 +48,17 @@ export function InboxRow({
 }) {
   const { locale } = useI18n();
   const text = inboxCopy(locale);
-  const parts = inboxTitleParts(item.kind, locale, actor.name, item.count,
-    item.source.type === "call" && item.source.video === true);
+  const missedVideo = item.source.type === "call" && item.source.video;
+  const parts = inboxTitleParts(item.kind, locale, actor.name, item.count, missedVideo);
   const unread = inboxUnread(item);
   const [negativeBusy, setNegativeBusy] = useState(false);
   const rowRef = useRef<HTMLElement>(null);
   const source = item.source;
   const showAvatar = actor.peer !== undefined && !actor.unknown;
   const Icon = actor.unknown ? UserRound : categoryIcons[inboxDefinition(item.kind).category];
-  const actions = inboxRowActions(item.kind, item.outcome, locale);
+  const cameraAvailable = useCamera().available;
+  const actions = inboxRowActions(item.kind, item.outcome, locale,
+    callBackVideo(missedVideo, cameraAvailable));
   const time = inboxRelativeTime(item.at, now, locale, localeTag);
   const meta = inboxMetaLine(context, item.outcome, time, locale);
   const dateTime = new Date(item.at).toISOString();

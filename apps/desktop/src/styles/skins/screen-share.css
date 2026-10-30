@@ -49,8 +49,6 @@
   .hub-scope-share-live.hub-part-root,
   .hub-scope-share-watching.hub-part-root,
   .hub-scope-stream-stage.hub-part-root,
-  .hub-scope-voice-strip.hub-part-item,
-  .hub-scope-peer-stream.hub-part-root,
   .hub-scope-go-live.hub-part-estimate {
     border-radius: 0;
   }

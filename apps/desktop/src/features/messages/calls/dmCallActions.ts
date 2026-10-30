@@ -19,13 +19,15 @@ import {
   type DmCallOwner,
 } from "../../../bridge/dmCallsBridge";
 import { commandErrorCode } from "../../../bridge/scopedValidation";
+import { callMediaRuntime } from "../../calls/callMediaRuntime";
+import { callRequestKey } from "../../calls/activeCallOwner";
 import { uiSound } from "../../../app/sounds/uiSounds";
 import type { MessageCatalog } from "../../../i18n/types";
 import { toast } from "../../../shared/ui/overlay/toast";
 import { callArbiter } from "../../calls/callArbiterRuntime";
 import type { CallArbiter, VoiceSide } from "../../calls/callArbiter";
 import { callErrorMessage } from "../../calls/callErrors";
-import { callMessages } from "../../calls/callMessages";
+import { callMessages } from "../../../i18n/callMessages";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { voiceSideOf } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedVoiceToggledFlags } from "../../scopedSpaces/scopedVoiceModel";
@@ -147,7 +149,12 @@ export async function acceptDmCall(
     );
     return result.status === "done" ? result.value : null;
   });
-  if (accepted && store.getState().state.call?.callId === callId) uiSound("callJoin");
+  if (accepted && store.getState().state.call?.callId === callId) {
+    uiSound("callJoin");
+    if (video && store.getState().state.cameraOnAccept) {
+      callMediaRuntime.requestCamera(callRequestKey(store.getState().accountId, { callId }));
+    }
+  }
 }
 
 export async function declineDmCall(

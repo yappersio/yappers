@@ -30,6 +30,8 @@ import {
   type ScopedVoiceState,
 } from "../../bridge/scopedVoiceBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
+import { callMediaRuntime } from "../calls/callMediaRuntime";
+import { callRequestKey } from "../calls/activeCallOwner";
 import { uiSound } from "../../app/sounds/uiSounds";
 import type { CallArbiter, VoiceSide } from "../calls/callArbiter";
 import { callArbiter } from "../calls/callArbiterRuntime";
@@ -94,10 +96,14 @@ export async function joinScopedVoiceChannel(
   spaceId: string,
   channelId: string,
   arbiter: CallArbiter = callArbiter,
-  join: () => Promise<ScopedVoiceState> = () => scopedVoiceJoin(spaceId, channelId),
+  join: () => Promise<ScopedVoiceState> = () => scopedVoiceJoin(spaceId, channelId, video),
+  video = false,
 ): Promise<void> {
   const previous = store.getState().voice?.channel ?? null;
-  if (previous?.spaceId === spaceId && previous.channelId === channelId) return;
+  if (previous?.spaceId === spaceId && previous.channelId === channelId) {
+    if (video && !previous.video) callMediaRuntime.cameraOn();
+    return;
+  }
   const joined = await runScopedVoiceCommand(
     store,
     "join",
@@ -113,6 +119,11 @@ export async function joinScopedVoiceChannel(
     channelId,
   );
   if (!joined) return;
+  const channel = store.getState().voice?.channel;
+  if (video && channel?.spaceId === spaceId && channel.channelId === channelId) {
+    store.setState({ cameraJoinId: channel.joinId });
+    callMediaRuntime.requestCamera(callRequestKey(store.getState().accountId, channel));
+  }
   uiSound("callJoin");
   refreshCachedScopedVoiceParticipants(queryStore, spaceId, channelId);
   if (previous !== null) {

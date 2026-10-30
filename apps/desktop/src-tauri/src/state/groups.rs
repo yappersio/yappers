@@ -22,6 +22,7 @@ pub struct GroupInfoDto {
     pub is_admin: bool,
     pub can_invite: bool,
     pub can_edit_info: bool,
+    pub can_stream: bool,
     pub everyone_invites: bool,
     pub everyone_edits: bool,
     pub requires_approval: bool,
@@ -50,6 +51,7 @@ impl From<hub_app::ScopedGroupInfo> for GroupInfoDto {
             is_admin: info.is_admin,
             can_invite: info.can_invite,
             can_edit_info: info.can_edit_info,
+            can_stream: info.can_stream,
             everyone_invites: info
                 .member_permissions
                 .contains(hub_core::room_permissions::RoomPermissions::INVITE),
@@ -90,6 +92,7 @@ pub struct CreatedGroupDto {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupCallDto {
+    pub video: bool,
     pub group_id: String,
     pub voice_channel_id: String,
     pub participants: Vec<String>,
@@ -217,6 +220,7 @@ impl DesktopState {
             .group_call(room)
             .map_err(map_scoped_room_error)?;
         Ok(GroupCallDto {
+            video: call.video,
             group_id,
             voice_channel_id: encode_id(call.voice_channel_id.as_bytes()),
             participants: call
@@ -270,6 +274,7 @@ impl DesktopState {
     pub async fn scoped_join_group_call(
         &self,
         group_id: String,
+        video: bool,
     ) -> Result<super::ScopedVoiceStateResponse, DesktopStateError> {
         let group = self.scoped_group_info(group_id.clone()).await?;
         if group.syncing {
@@ -277,7 +282,7 @@ impl DesktopState {
                 missing: 1,
             }));
         }
-        self.scoped_voice_join(group_id, group.voice_channel_id)
+        self.scoped_voice_join(group_id, group.voice_channel_id, video)
             .await
     }
     pub async fn scoped_group_action(

@@ -1102,3 +1102,165 @@ async fn a_fresh_joiner_sees_who_is_in_voice_within_seconds() {
     let _ = joiner_session.stop().await;
     let _ = owner_session.stop().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn camera_join_without_stream_standing_joins_voice_without_the_camera() {
+    let owner = TestAccount::create("camera-listen-owner").await;
+    let listener = TestAccount::create("camera-listen-member").await;
+    let (room_id, memberships) = space_with_members(&owner, &[&listener], 1_000);
+    let grantee = RoomChannelAccessGrantee::Member {
+        account_id: listener.account_id(),
+        membership_operation_id: memberships[0],
+    };
+    let voice = owner
+        .app
+        .scoped_rooms()
+        .create_voice_channel(
+            &owner.device,
+            room_id,
+            "stage",
+            &[(grantee, RoomChannelAccessMode::READ_ONLY)],
+            1_500,
+        )
+        .expect("create the voice channel");
+    let network = MemoryNetwork::new();
+    let (listener_session, owner_session) =
+        session_with_owner(&network, &listener, &owner, room_id, (24, 25)).await;
+    let sessions = [&listener_session, &owner_session];
+    let knows = || knows_channel(&listener, room_id, voice);
+    assert!(eventually(LIVE_BOUND, &sessions, knows).await);
+    listener
+        .app
+        .scoped_rooms()
+        .join_voice_with_video(&listener.device, room_id, voice, true)
+        .expect("a listener asking for its camera still joins voice");
+    let presence = listener.app.scoped_room_runtime.voice_presence();
+    let (_, state) = presence.own_state(room_id).unwrap();
+    assert!(state.unsigned.ext.video.is_none());
+    let refused = listener
+        .app
+        .scoped_rooms()
+        .set_voice_video(state.unsigned.join_id, true);
+    assert!(matches!(
+        refused,
+        Err(ScopedRoomError::NoStreamStanding { .. })
+    ));
+    let _ = listener_session.stop().await;
+    let _ = owner_session.stop().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn camera_presence_is_atomic_source_aware_and_guarded_by_join_incarnation() {
+    let owner = TestAccount::create("camera-presence-owner").await;
+    let (room, _) = space_with_members(&owner, &[], 1_000);
+    let voice = open_voice_channel(&owner, room, "Cameras", 1_100);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .join_voice_with_video(&owner.device, room, voice, true)
+        .unwrap();
+    let presence = owner.app.scoped_room_runtime.voice_presence();
+    let (_, first) = presence.own_state(room).unwrap();
+    assert_eq!(first.unsigned.sequence, 1);
+    assert!(first.unsigned.ext.video.is_some());
+    assert!(rooms.voice_streamers(room, voice).is_empty());
+    let old = first.unsigned.join_id;
+    rooms.leave_voice().unwrap();
+    rooms
+        .join_voice_with_video(&owner.device, room, voice, true)
+        .unwrap();
+    let (_, next) = presence.own_state(room).unwrap();
+    let current = next.unsigned.join_id;
+    assert_ne!(old, current);
+    let identity = presence.live_participations(room, voice);
+    rooms.set_voice_video(current, false).unwrap();
+    assert_eq!(presence.live_participations(room, voice), identity);
+    rooms.set_voice_video(current, true).unwrap();
+    assert!(rooms.set_voice_video(old, false).is_err());
+    voice_presence::set_streaming(&owner.app, old, None);
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    voice_presence::set_streaming(
+        &owner.app,
+        current,
+        Some(hub_core::video_media::StreamSource::SCREEN),
+    );
+    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
+    assert_eq!(rooms.voice_streamers(room, voice).len(), 1);
+    rooms.set_voice_video(current, true).unwrap();
+    voice_presence::set_streaming(&owner.app, current, None);
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    assert!(rooms.voice_streamers(room, voice).is_empty());
+    voice_presence::set_streaming(
+        &owner.app,
+        current,
+        Some(hub_core::video_media::StreamSource::CAMERA),
+    );
+    rooms.set_voice_flags(true, false).unwrap();
+    rooms.set_voice_video(current, false).unwrap();
+    assert!(rooms.voice_participants(room, voice).unwrap()[0].video);
+    assert!(rooms.voice_streamers(room, voice).is_empty());
+    voice_presence::set_streaming(&owner.app, current, None);
+    assert!(!rooms.voice_participants(room, voice).unwrap()[0].video);
+}
+
+#[tokio::test(start_paused = true)]
+async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_path() {
+    use hub_core::video_media::StreamSource;
+    let owner = TestAccount::create("media-throttle-owner").await;
+    let member = TestAccount::create("media-throttle-member").await;
+    let (room, _) = space_with_members(&owner, &[&member], 1_000);
+    let voice = open_voice_channel(&owner, room, "Media", 1_100);
+    let network = MemoryNetwork::new();
+    let (a, b) = session_with_owner(&network, &member, &owner, room, (20, 21)).await;
+    let sessions = [&a, &b];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, || knows_channel(
+            &member, room, voice
+        ))
+        .await
+    );
+    settle().await;
+    let rooms = owner.app.scoped_rooms();
+    rooms.join_voice(&owner.device, room, voice).unwrap();
+    let presence = owner.app.scoped_room_runtime.voice_presence();
+    let (_, first) = presence.own_state(room).unwrap();
+    let join = first.unsigned.join_id;
+    rooms.set_voice_video(join, true).unwrap();
+    rooms.set_voice_flags(true, true).unwrap();
+    voice_presence::set_streaming(&owner.app, join, Some(StreamSource::SCREEN));
+    assert_eq!(presence.own_state(room).unwrap().1, first);
+    assert!(!presence.local_participation().unwrap().video);
+    assert_eq!(rooms.voice_streamers(room, voice).len(), 1);
+    assert!(
+        eventually(LIVE_BOUND, &sessions, || presence
+            .own_state(room)
+            .unwrap()
+            .1
+            .unsigned
+            .sequence
+            > first.unsigned.sequence)
+        .await
+    );
+    let (_, next) = presence.own_state(room).unwrap();
+    assert_eq!(next.unsigned.sequence, first.unsigned.sequence + 1);
+    assert!(next.unsigned.created_at_ms >= first.unsigned.created_at_ms + 1_000);
+    assert!(next.unsigned.flags.contains(VoiceStateFlags::STREAMING));
+    assert!(next.unsigned.flags.contains(VoiceStateFlags::SELF_MUTED));
+    assert!(next.unsigned.flags.contains(VoiceStateFlags::SELF_DEAFENED));
+    assert!(next.unsigned.ext.video.is_none());
+    voice_presence::set_streaming(&owner.app, join, Some(StreamSource::CAMERA));
+    assert_eq!(presence.own_state(room).unwrap().1, next);
+    assert!(
+        eventually(LIVE_BOUND, &sessions, || presence
+            .own_state(room)
+            .unwrap()
+            .1
+            .unsigned
+            .ext
+            .video
+            .is_some())
+        .await
+    );
+    assert!(rooms.voice_streamers(room, voice).is_empty());
+    let _ = a.stop().await;
+    let _ = b.stop().await;
+}

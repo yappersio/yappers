@@ -28,6 +28,7 @@
 
 import type { StreamInfo, ViewerFrame } from "../../bridge/screenShareBridge";
 
+import { KEYFRAME_REQUEST_INTERVAL_MS } from "./decodeRuntime";
 import type { DecodeFailure, DecodeRequest, DecodeResponse } from "./decodeRuntime";
 
 export interface StreamDecoderHooks {
@@ -39,6 +40,8 @@ export interface StreamDecoderHooks {
   onSize(size: { width: number; height: number }): void;
   /** The stream cannot be played on this device. */
   onFailed(reason: DecodeFailure): void;
+  /** Sustained worker-inbox pressure, independently of the native decoder queue. */
+  onOverload?(): void;
 }
 
 /** What the decoder needs of a worker. */
@@ -66,16 +69,40 @@ export function browserDecodeWorker(): DecodeWorkerLike {
   });
 }
 
+export const MAX_DECODE_MESSAGES = 4;
+export const MAX_DECODE_BYTES = 2 * 1024 * 1024;
+const OVERLOAD_DROPS = 8;
+
 export function createStreamDecoder(
   hooks: StreamDecoderHooks,
   createWorker: () => DecodeWorkerLike = browserDecodeWorker,
 ): StreamDecoder {
   const worker = createWorker();
   let closed = false;
+  let nextId = 0;
+  let bytes = 0;
+  let awaitingKeyframe = false;
+  let lastRequest = -Infinity;
+  let dropped = 0;
+  const pending = new Map<number, number>();
+  const requestKeyframe = () => {
+    if (performance.now() - lastRequest < KEYFRAME_REQUEST_INTERVAL_MS) return;
+    lastRequest = performance.now();
+    hooks.onKeyframeNeeded();
+  };
   worker.onmessage = (event) => {
     if (closed) return;
     const response = event.data;
     switch (response.type) {
+      case "consumed": {
+        const size = pending.get(response.id);
+        if (size === undefined) return;
+        pending.delete(response.id);
+        bytes -= size;
+        if (awaitingKeyframe) requestKeyframe();
+        else dropped = 0;
+        return;
+      }
       case "queue":
         hooks.onQueue(response.frames);
         return;
@@ -112,9 +139,21 @@ export function createStreamDecoder(
     },
     decode(frame) {
       if (closed) return;
+      const full = bytes + frame.message.byteLength > MAX_DECODE_BYTES;
+      if (pending.size >= MAX_DECODE_MESSAGES || full) {
+        awaitingKeyframe = true;
+        if (++dropped === OVERLOAD_DROPS) hooks.onOverload?.();
+        return;
+      }
+      if (awaitingKeyframe && !frame.keyframe) { requestKeyframe(); return; }
+      awaitingKeyframe = false;
+      const id = ++nextId;
+      pending.set(id, frame.message.byteLength);
+      bytes += frame.message.byteLength;
       worker.postMessage(
         {
           type: "frame",
+          id,
           keyframe: frame.keyframe,
           sequence: frame.sequence,
           timestampUs: frame.timestampUs,
@@ -127,6 +166,10 @@ export function createStreamDecoder(
     close() {
       if (closed) return;
       closed = true;
+      pending.clear();
+      bytes = 0;
+      worker.onmessage = null;
+      worker.onerror = null;
       worker.postMessage({ type: "close" });
       worker.terminate();
     },

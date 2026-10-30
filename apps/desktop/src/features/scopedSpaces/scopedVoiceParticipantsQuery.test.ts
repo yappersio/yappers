@@ -20,7 +20,7 @@ const SPACE_ID = "1".repeat(64);
 const CHANNEL_ID = "2".repeat(64);
 const KEY = scopedVoiceParticipantsKey(SPACE_ID, CHANNEL_ID);
 
-const PARTICIPANT: ScopedVoiceParticipant = {
+const PARTICIPANT: ScopedVoiceParticipant = { video: false,
   accountId: "3".repeat(64),
   displayName: null,
   deviceId: "4".repeat(64),

@@ -40,6 +40,7 @@ pub mod pairing_recovery;
 pub mod profile_card;
 pub mod push;
 pub mod recovery;
+pub mod reporting;
 pub mod restore_rendezvous;
 pub mod room_join_link;
 pub mod room_scoped_session;

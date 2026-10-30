@@ -58,12 +58,6 @@
     .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person::before { inset-block:-5px; inset-inline:34.5px auto; inline-size:3px; block-size:auto; }
     .mobile-voice-avatar { border:2px solid var(--hub-accent); padding:4px; background:var(--hub-surface-chrome-solid); }
     .mobile-voice-person strong { font-family:var(--night-font-sign); font-stretch:75%; }
-    .mobile-voice-path { font:400 11px/16px var(--hub-font-mono); }
-    .mobile-voice-person:has(.mobile-voice-path[data-path="relayed"])::before { background:repeating-linear-gradient(90deg,var(--hub-warning) 0 6px,transparent 6px 10px); }
-    .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person:has(.mobile-voice-path[data-path="relayed"])::before { background:repeating-linear-gradient(180deg,var(--hub-warning) 0 6px,transparent 6px 10px); }
-    .mobile-voice-person:has(.mobile-voice-path[data-path="relayed"]) .mobile-voice-avatar { border-color:var(--hub-warning); }
-    .mobile-voice-controls-labelled { border-block-start:2px solid var(--hub-accent); }
-    .mobile-dm-call-view[data-kit-stage] { position:relative; isolation:isolate; background:var(--hub-surface-chrome-solid); }
     .mobile-shell .hub-scope-composer.hub-part-root { margin-inline:8px; margin-block-end:8px; border:1px solid var(--hub-line-strong); border-radius:var(--mobile-radius-control); }
     &[data-hub-material="solid"] {
       .mobile-night-backdrop { display:none; }

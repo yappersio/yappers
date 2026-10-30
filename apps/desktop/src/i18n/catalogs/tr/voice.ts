@@ -8,6 +8,13 @@ import type {
 import type { MessageCatalog } from "../../types";
 
 export const voiceMessages: MessageCatalog["voice"] = {
+  joinWithCamera: "Kamerayla katıl",
+  joinVideo: "Görüntülü aramaya katıl",
+  previousCameras: "Önceki",
+  nextCameras: "Sonraki",
+  cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  callPeople: (count: number) => `Aramada ${count} kişi`,
+
   // Channel list.
   joinChannel: (name: string) => `${name} ses kanalına katıl`,
   connectedChannel: (name: string) => `${name} ses kanalı, bağlı`,
@@ -36,7 +43,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   invite: "Davet et",
   chat: "Sohbet",
   openChat: (channel: string) => `Sohbet: #${channel} kanalını aç`,
-  nowSpeaking: "Şimdi konuşan",
   live: "Canlı",
   liveFor: (minutes: number) =>
     minutes === 0 ? "Bir dakikadan az süredir canlı" : `${minutes} dakikadır canlı`,
@@ -50,12 +56,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   participantsError: "Bu kanalda kimlerin olduğu yüklenemedi.",
   linkCountsList: (direct: number, relayed: number) =>
     relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan, ${relayed} sunucu`,
-  onThisLine: (names: readonly string[], more: number, locale: string) => {
-    const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(
-      more > 0 ? [...names, `${more} kişi daha`] : names,
-    );
-    return `${list} bu hatta`;
-  },
   rttShort: (ms: number) => `${ms} ms`,
   rttAfterDot: (ms: number) => ` · ${ms} ms`,
   pathSelf: "Bu cihaz",
@@ -73,13 +73,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   joinVoice: "Sese katıl",
   callControls: "Ses kontrolleri",
   leaveShort: "Çık",
-  youAreMuted: "Mikrofonun kapalı",
-  mutedHint: "mikrofonun kapalı",
-  holdToSpeak: "konuşmak için basılı tut",
-  modeKey: "Mod",
-  noiseSuppressionKey: "Gürültü engelleme",
-  noiseSuppressionOn: "açık",
-  voiceActivityOn: "Ses etkinliği · bas-konuş kapalı",
   linkCounts: (direct: number, relayed: number) =>
     relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan · ${relayed} sunucu`,
 
@@ -99,9 +92,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   relayNoticeTitle: "Sunucu üzerinden",
 
   // Şifreleme ifadeleri (sahip kararı 2026-09-26): kavramların çizdiği yerde, yalnızca doğruysa.
-  // Protokol sabiti (hub-audio src/live_codec.rs): Opus, mono, 48 kHz; bit hızı gösterilmez.
-  codec: "Opus 48 kHz",
-  codecCode: "opus · 48 kHz",
   relayNodeHint: "Sunucu · sesini duyamaz",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"

@@ -59,6 +59,7 @@ mod projection;
 pub mod push_commands;
 mod received_file_safety;
 mod relay_commands;
+mod reporting_commands;
 #[cfg(feature = "runtime-e2e")]
 mod runtime_e2e;
 mod save_file_commands;
@@ -616,6 +617,11 @@ pub fn run() {
             scoped_moderation_commands::scoped_leave_space,
             scoped_moderation_commands::scoped_space_moderation,
             scoped_moderation_commands::scoped_moderation_log,
+            reporting_commands::submit_private_report,
+            reporting_commands::private_reports,
+            reporting_commands::report_delivery_status,
+            reporting_commands::private_report_facts,
+            reporting_commands::resolve_private_report,
             scoped_word_filter_commands::scoped_word_filter,
             scoped_word_filter_commands::scoped_set_word_filter,
             scoped_word_filter_commands::scoped_held_messages,
@@ -640,6 +646,7 @@ pub fn run() {
             scoped_voice_commands::voice_devices_changed,
             scoped_voice_commands::scoped_voice_select_devices,
             scoped_voice_commands::scoped_voice_join,
+            scoped_voice_commands::scoped_voice_set_video,
             scoped_voice_commands::scoped_voice_leave,
             scoped_voice_commands::scoped_voice_set_flags,
             scoped_voice_commands::scoped_voice_set_push_to_talk,
@@ -670,17 +677,19 @@ pub fn run() {
             screen_share_commands::screen_share_arm_capture,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             screen_share_commands::screen_share_disarm_capture,
-            // Phones send a DM call's camera through the same share.
+            // Phones send their camera through the same share.
             screen_share_commands::screen_share_start,
             screen_share_commands::screen_share_push_frame,
             screen_share_commands::screen_share_update,
             screen_share_commands::screen_share_stop,
             screen_share_commands::screen_share_watch,
             screen_share_commands::screen_share_watch_video,
+            screen_share_commands::screen_share_prepare_cameras,
             screen_share_commands::screen_share_request_keyframe,
             screen_share_commands::screen_share_report_decoder,
             screen_share_commands::screen_share_ack_frames,
             screen_share_commands::screen_share_unwatch,
+            screen_share_commands::screen_share_stop_watches,
             #[cfg(target_os = "macos")]
             screen_share_native_commands::screen_share_start_native,
             #[cfg(target_os = "macos")]

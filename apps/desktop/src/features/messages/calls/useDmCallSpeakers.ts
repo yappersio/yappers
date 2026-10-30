@@ -16,6 +16,7 @@ import { dmCallSpeakingKey } from "./dmCallModel";
 export function useDmCallSpeakers(callId: string): readonly string[] {
   const [key, setKey] = useState("");
   useEffect(() => {
+    if (callId === "") return;
     let live = true;
     let heard = false;
     const take = (speakers: DmCallSpeakers) => setKey(dmCallSpeakingKey(speakers, callId));

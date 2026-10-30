@@ -21,6 +21,7 @@
 use hub_core::{
     direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    limits::ALLOWED_CLOCK_SKEW_MS,
 };
 use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
@@ -216,7 +217,11 @@ pub(super) fn edit_fits(message: &ArchivedMessage, author: AccountId, edit: &Arc
             || edit.text_bytes() <= DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES)
 }
 
-/// Seals `change`'s text with this device's key for `account_id`.
+/// Seals `change`'s text with this device's key for `account_id`. A peer's edit dated more than
+/// `ALLOWED_CLOCK_SKEW_MS` past its admission, the bound a reaction's row keeps, is refused as
+/// [`MessageArchiveStoreError::EditNotDue`]: one from the far future would win every later edit,
+/// and its time could not reach the app intact. This account's own edit applies as its device
+/// dated it, as its own DMs list as written: a sibling's clock may run ahead.
 pub(crate) fn prepare_edit(
     device: &DeviceKeyBundle,
     account_id: AccountId,
@@ -239,6 +244,13 @@ pub(crate) fn prepare_edit(
         || change.text.trim().is_empty()
     {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
+    }
+    if direction == LocalMessageDirection::Incoming
+        && change.edited_at_ms > admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+    {
+        return Err(MessageArchiveStoreError::EditNotDue {
+            due_at_ms: change.edited_at_ms - ALLOWED_CLOCK_SKEW_MS,
+        });
     }
     let binding = LocalMessageBinding::new(
         device,

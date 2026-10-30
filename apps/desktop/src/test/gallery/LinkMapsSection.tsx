@@ -146,7 +146,7 @@ function participant(
   deviceId: string,
   overrides: Partial<ScopedVoiceParticipant> = {},
 ): ScopedVoiceParticipant {
-  return {
+  return { video: false,
     accountId,
     displayName: null,
     deviceId,
@@ -190,7 +190,7 @@ function listedDevice(
     name: null,
     platform: null,
     addedAtMs: null,
-    lastActiveAtMs: null,
+    lastActiveAtMs: null, unused: false, inactive: false,
   };
 }
 

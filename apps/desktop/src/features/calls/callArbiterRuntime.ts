@@ -15,7 +15,7 @@ import { scopedChannelsKey } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 
 import { createCallArbiter, type CallNames, type DmSide, type ShareSide } from "./callArbiter";
-import { callMessages } from "./callMessages";
+import { callMessages } from "../../i18n/callMessages";
 
 /** The DM call as the arbiter reaches it: hanging up bypasses the store's command in flight. */
 const dmSide: DmSide = {

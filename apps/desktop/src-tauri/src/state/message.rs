@@ -304,13 +304,8 @@ impl DesktopState {
                     _ => DesktopStateError::MessageHistory,
                 })?
         };
-        self.send_packet_for_request(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-            request_id,
-        )
-        .await
+        self.send_packet_for_request(peer_account, draft, request_id)
+            .await
     }
 
     /// Build a local authenticated draft, then use the encrypted send/outbox path.
@@ -345,12 +340,7 @@ impl DesktopState {
             device.lock();
             draft.map_err(map_change_error)?
         };
-        self.send_packet(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-        )
-        .await
+        self.send_packet_for_request(peer, draft, None).await
     }
 
     /// P-MULTI-DEVICE-DM, D4: edits the local account's own DM delivered as
@@ -374,12 +364,8 @@ impl DesktopState {
                 .edit_draft(identity.account_id(), peer_account, target, &text)
                 .map_err(map_change_error)?
         };
-        self.send_packet(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-        )
-        .await
+        self.send_packet_for_request(peer_account, draft, None)
+            .await
     }
 
     /// P-MULTI-DEVICE-DM, D4: deletes the local account's own DM delivered as
@@ -417,10 +403,7 @@ impl DesktopState {
         };
         if pending {
             // This path captures the mailbox copy under the retry lock before cancelling it.
-            if let Err(error) = self
-                .cancel_delivery(peer_account_id.clone(), delivery_id)
-                .await
-            {
+            if let Err(error) = self.cancel_delivery_typed(peer_account, target).await {
                 let status = self
                     .app
                     .store()
@@ -448,12 +431,8 @@ impl DesktopState {
                 .await
                 .map_err(map_change_error)?
         };
-        self.send_packet(
-            peer_account_id,
-            draft.content_type.as_str().to_owned(),
-            draft.payload,
-        )
-        .await
+        self.send_packet_for_request(peer_account, draft, None)
+            .await
     }
 
     pub async fn mark_conversation_read(

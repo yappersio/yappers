@@ -65,7 +65,8 @@ pub struct AudioSessionParameters {
 extensions! {
     /// Optional call hints. Even fields are ignored by older callers (P-FORWARD-COMPAT).
     pub struct AudioSessionHelloExtensions {
-        2 => video: bool,
+        /// The caller asks for a video call; a presence flag, as voice presence carries it.
+        2 => video: (),
     }
 }
 

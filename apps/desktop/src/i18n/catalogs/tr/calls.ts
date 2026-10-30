@@ -22,7 +22,6 @@ export const callsMessages: MessageCatalog["calls"] = {
   incomingLabel: "Gelen arama",
   incomingCaption: "Gelen sesli arama",
   accept: "Kabul et",
-  accepting: "Kabul ediliyor…",
   decline: "Reddet",
   acceptCall: (name: string) => `${name} kişisinin aramasını kabul et`,
   declineCall: (name: string) => `${name} kişisinin aramasını reddet`,
@@ -33,6 +32,7 @@ export const callsMessages: MessageCatalog["calls"] = {
   acceptLeavesUnknownStopsStream: "Kabul edersen ses kanalından çıkarsın ve yayının durur",
 
   stageLabel: (name: string) => `${name} ile sesli arama`,
+  resizeStage: "Aramayı boyutlandır",
   calling: "Aranıyor…",
   ringing: "Çalıyor…",
   connecting: "Bağlanıyor…",
@@ -41,7 +41,6 @@ export const callsMessages: MessageCatalog["calls"] = {
   cancelCallLabel: (name: string) => `${name} kişisine aramayı iptal et`,
   hangUp: "Kapat",
   hangUpLabel: (name: string) => `${name} ile aramayı kapat`,
-  peerVolumeLabel: (name: string) => `${name} için ses düzeyi`,
 
   panelLabel: "Sesli arama",
   panelPlace: "Özel mesaj",

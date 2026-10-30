@@ -202,6 +202,7 @@ impl OriginWindow {
 
 /// A viewer's reorder buffer (see the module doc).
 pub(super) struct ReorderBuffer {
+    max_bytes: usize,
     next: Option<u64>,
     waiting_keyframe: bool,
     buffered: BTreeMap<u64, Arc<ShareFrame>>,
@@ -217,10 +218,15 @@ impl ReorderBuffer {
         Self {
             next: None,
             waiting_keyframe: true,
+            max_bytes: REORDER_MAX_BYTES,
             buffered: BTreeMap::new(),
             bytes: 0,
             gap_since: None,
         }
+    }
+
+    pub(super) fn set_limit(&mut self, bytes: usize) {
+        self.max_bytes = bytes;
     }
 
     /// When the current gap is given up, if one is open.
@@ -253,7 +259,7 @@ impl ReorderBuffer {
         } else {
             self.bytes = self.bytes.saturating_add(frame.len());
             self.buffered.insert(sequence, frame);
-            if self.bytes > REORDER_MAX_BYTES {
+            if self.bytes > self.max_bytes {
                 self.skip_to_keyframe(&mut step);
                 return step;
             }
@@ -448,5 +454,18 @@ mod tests {
         }
         assert!(wants_keyframe, "eight mebibytes waiting skip to a keyframe");
         assert_eq!(ready(&buffer.push(small(20, true), now)), [20]);
+    }
+    #[test]
+    fn camera_reorder_overflow_discards_the_gap_until_a_new_keyframe() {
+        let mut buffer = ReorderBuffer::new();
+        buffer.set_limit(2 * 1024 * 1024);
+        let now = Instant::now();
+        assert_eq!(ready(&buffer.push(small(0, true), now)), [0]);
+        buffer.push(frame(2, false, 1_100_000), now);
+        let overflow = buffer.push(frame(3, false, 1_100_000), now);
+        assert!(overflow.wants_keyframe);
+        assert!(buffer.buffered.is_empty());
+        assert!(ready(&buffer.push(small(4, false), now)).is_empty());
+        assert_eq!(ready(&buffer.push(small(5, true), now)), [5]);
     }
 }

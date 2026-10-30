@@ -389,7 +389,7 @@ it("non-message source events still reach OS when the inbox is unreadable", asyn
             platform: null,
             irohEndpointId: null,
             addedAtMs: null,
-            lastActiveAtMs: null,
+            lastActiveAtMs: null, unused: false, inactive: false,
           },
         ],
       },

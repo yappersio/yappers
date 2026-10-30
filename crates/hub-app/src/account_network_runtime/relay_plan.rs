@@ -62,6 +62,15 @@ fn trust_own_devices(app: &HubApp, endpoint: &IrohEndpoint, mode: EndpointMode) 
     }
 }
 
+/// Hands a privacy endpoint the relays of its new `choice` alone. Only a privacy runtime's
+/// choice may: hub-net applies it to every running privacy bind of the id, and another
+/// mode's choice takes every joined Space's pins, trusted or not.
+fn trust_choice(endpoint: &IrohEndpoint, mode: EndpointMode, choice: &RelayChoice) {
+    if mode == EndpointMode::RelayOnly {
+        hub_net::trust_relay_choice(endpoint.id(), choice);
+    }
+}
+
 /// The account's persisted governance frontier: a cheap token that moves with every
 /// change of its signed manifest, never authority by itself.
 fn own_governance_token(app: &HubApp) -> Option<Vec<hub_core::ids::GovernanceOpId>> {
@@ -193,8 +202,7 @@ async fn run(
                             old.shutdown().await?;
                         }
                         config.relays = next;
-                        // R7-4: a privacy endpoint trusts the new choice's relays alone.
-                        hub_net::trust_relay_choice(endpoint.id(), &config.relays);
+                        trust_choice(&endpoint, mode, &config.relays);
                         config.start_on_last_resort = engaged;
                         let primary = match config.relays.configured() {
                             RelayChoice::Custom(custom) => custom.urls().to_vec(),
@@ -265,5 +273,51 @@ async fn run(
     match monitors {
         Some(monitors) => monitors.shutdown().await,
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// R7-4: a normal-mode runtime's relay plan, running while a privacy bind of the same
+    /// endpoint id runs, never widens that bind's trusted relays with the Space pins its
+    /// choice takes (every joined Space's, trusted or not), which would outlive the normal
+    /// endpoint. A privacy runtime's own choice does widen them.
+    #[tokio::test]
+    async fn a_normal_mode_relay_plan_never_widens_a_privacy_bind_of_its_id() {
+        let unserved = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let own = RelayChoice::Custom(
+            hub_net::CustomRelays::parse(&[format!("https://127.0.0.1:{unserved}")]).unwrap(),
+        );
+        let secret = iroh::SecretKey::from_bytes(&[0x3a; 32]);
+        let bind = |mode| {
+            hub_net::EndpointConfig::new(secret.clone(), mode)
+                .relays(own.clone())
+                .test_pkarr_relays(Vec::new())
+                .bind()
+        };
+        let private = bind(EndpointMode::RelayOnly).await.unwrap();
+        let public = bind(EndpointMode::Public).await.unwrap();
+        let pin: iroh::RelayUrl = "https://untrusted-space.example/".parse().unwrap();
+        let pinned = own.with_space_relays([pin.clone()]);
+        let route = IrohEndpointAddr::new(iroh::SecretKey::from_bytes(&[0x3b; 32]).public())
+            .with_relay_url(pin);
+        let untrusted = || hub_net::names_only_untrusted_relays(private.id(), &route);
+
+        trust_choice(&public, EndpointMode::Public, &pinned);
+        assert!(
+            untrusted(),
+            "the normal runtime's pin stays out of the privacy bind"
+        );
+        public.close().await;
+        assert!(untrusted(), "and out once the normal endpoint closed");
+        trust_choice(&private, EndpointMode::RelayOnly, &pinned);
+        assert!(!untrusted(), "the privacy runtime's own choice is trusted");
+        private.close().await;
     }
 }

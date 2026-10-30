@@ -32,6 +32,10 @@ use super::{
     tree::Capacity,
 };
 
+const CAMERA_REORDER_BYTES: usize = 2 * 1024 * 1024;
+/// A camera frame, at most: wide headroom over a 720p keyframe, and it bounds the
+/// memory one camera tile's queues can pin.
+pub(super) const CAMERA_FRAME_MAX_BYTES: usize = 512 * 1024;
 /// A frame goes to the application only while this many places of its
 /// event queue stay free for the events that are not frames.
 const EVENT_HEADROOM: usize = 4;
@@ -56,6 +60,9 @@ const LINK_WAIT: Duration = Duration::from_secs(5);
 
 /// The stream this device watches.
 pub(super) struct Viewer {
+    pub(super) id: u64,
+    pub(super) camera: bool,
+    pub(super) decoder_queue: u16,
     pub(super) sharer: StreamPeer,
     decoders: VideoDecoders,
     video: bool,
@@ -107,6 +114,9 @@ pub(super) struct Viewer {
 impl Viewer {
     fn new(sharer: StreamPeer, decoders: VideoDecoders, events: mpsc::Sender<ViewerEvent>) -> Self {
         Self {
+            id: 0,
+            camera: false,
+            decoder_queue: 0,
             sharer,
             decoders,
             video: true,
@@ -142,6 +152,14 @@ impl Viewer {
         if self.events.try_send(event).is_err() {
             tracing::debug!("screen share: a viewer event was dropped");
         }
+    }
+
+    fn is_camera(&self) -> bool {
+        self.camera
+            || self
+                .info
+                .as_ref()
+                .is_some_and(|info| info.source().is_camera())
     }
 
     fn generation(&self) -> Option<u64> {
@@ -331,6 +349,9 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
+        if viewer.is_camera() && frame.len() > CAMERA_FRAME_MAX_BYTES {
+            return;
+        }
         let Some(generation) = viewer.generation() else {
             return;
         };
@@ -526,6 +547,13 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
+        if viewer
+            .reorder
+            .gap_deadline()
+            .is_none_or(|due| due > Instant::now())
+        {
+            return;
+        }
         let step = viewer.reorder.expire_gap();
         self.deliver(step);
     }
@@ -623,9 +651,16 @@ impl ShareHub {
             }
             return;
         }
+        if viewer.camera && (!info.source().is_camera() || info.audio) {
+            let _ = self.stop_watch(WatchEnd::Unavailable);
+            return;
+        }
         if !viewer.decoders.decodes(info.codec) {
             let _ = self.stop_watch(WatchEnd::UnsupportedCodec);
             return;
+        }
+        if info.source().is_camera() {
+            viewer.reorder.set_limit(CAMERA_REORDER_BYTES);
         }
         viewer.info = Some(info.clone());
         viewer.emit(ViewerEvent::Info(info));
@@ -662,14 +697,8 @@ impl ShareHub {
             StreamRefusal::UNSUPPORTED_CODEC => WatchEnd::UnsupportedCodec,
             _ => WatchEnd::Unavailable,
         };
-        if let Some(viewer) = self.viewer.take() {
-            for child in &viewer.children {
-                if let Some(link) = self.link_of_mut(*child) {
-                    link.relay_sender = None;
-                }
-            }
-            viewer.emit(ViewerEvent::Ended(end));
-        }
+        // The Stop drops this device from a sharer that still queues or holds it.
+        let _ = self.stop_watch(end);
     }
 
     /// The sharer placed this device: under itself, or under a relaying
@@ -683,7 +712,14 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
-        if viewer.sharer != from || viewer.generation() != Some(parent.generation) {
+        if viewer.sharer != from {
+            return;
+        }
+        if viewer.is_camera() && (parent.parent.is_some() || parent.depth != 1) {
+            let _ = self.stop_watch(WatchEnd::Unavailable);
+            return;
+        }
+        if viewer.generation() != Some(parent.generation) {
             return;
         }
         if let Some(relay) = parent.parent {
@@ -724,7 +760,22 @@ impl ShareHub {
         let Some(viewer) = self.viewer.as_ref() else {
             return;
         };
-        if viewer.sharer != from || viewer.generation() != Some(child.generation) {
+        if viewer.sharer != from {
+            return;
+        }
+        if viewer.is_camera() {
+            // A camera never relays: an ADD is refused (naming the sharer's share even before
+            // Info), anything else is ignored, so two cameras never bounce a Child.
+            if child.action == ChildAction::ADD {
+                let refusal = StreamChild {
+                    action: ChildAction::REMOVE,
+                    ..child
+                };
+                self.send_to(from, StreamControl::Child(refusal));
+            }
+            return;
+        }
+        if viewer.generation() != Some(child.generation) {
             return;
         }
         let peer = child.child;
@@ -838,21 +889,30 @@ impl ShareHub {
     /// participant of a large call links to while it shares: its relay
     /// parent and its children, placed or waiting for their link.
     pub(super) fn viewer_link_wants(&self) -> BTreeSet<StreamPeer> {
+        let mut wanted: BTreeSet<_> = self
+            .prepared_cameras
+            .iter()
+            .copied()
+            .chain(self.cameras.keys().copied())
+            .filter(|peer| self.stream_allowed(*peer) && !self.is_blocked(*peer))
+            .collect();
         let Some(viewer) = self.viewer.as_ref() else {
-            return BTreeSet::new();
+            return wanted;
         };
-        viewer
-            .parent
-            .flatten()
-            .into_iter()
-            .chain(
-                viewer
-                    .awaiting_parent
-                    .and_then(|(placement, _)| placement.parent),
-            )
-            .chain(viewer.children.iter().copied())
-            .chain(viewer.awaiting_children.keys().copied())
-            .collect()
+        wanted.extend(
+            viewer
+                .parent
+                .flatten()
+                .into_iter()
+                .chain(
+                    viewer
+                        .awaiting_parent
+                        .and_then(|(placement, _)| placement.parent),
+                )
+                .chain(viewer.children.iter().copied())
+                .chain(viewer.awaiting_children.keys().copied()),
+        );
+        wanted
     }
 
     /// A placement or a child whose link did not stand within [`LINK_WAIT`]
@@ -887,6 +947,14 @@ impl ShareHub {
     /// report and a changed capacity go to the sharer, and a stalled parent
     /// is replaced.
     pub(super) fn viewer_tick(&mut self) {
+        if self
+            .viewer
+            .as_ref()
+            .is_some_and(|v| v.camera && v.events.is_closed())
+        {
+            let _ = self.stop_watch(WatchEnd::Stopped);
+            return;
+        }
         self.expire_link_waits();
         let now = Instant::now();
         let relay = self.relay;
@@ -896,7 +964,6 @@ impl ShareHub {
             .saturating_add(self.voice_upload_bps());
         let voice_relay = self.voice_relay_bps();
         let relay_tree = self.scope.relay_tree;
-        let decoder_queue = self.decoder_queue;
         let Some(viewer) = self.viewer.as_mut() else {
             return;
         };
@@ -926,7 +993,7 @@ impl ShareHub {
             received_frames: viewer.received_frames,
             skipped_frames: viewer.skipped_frames,
             late_frames: viewer.late_frames.min(viewer.received_frames),
-            decoder_queue,
+            decoder_queue: viewer.decoder_queue,
             received_bytes: viewer.received_bytes,
         };
         viewer.received_frames = 0;
@@ -938,7 +1005,11 @@ impl ShareHub {
         // with relaying turned off, or in privacy mode.
         let capacity = match viewer.measured_bps() {
             Some(bitrate)
-                if bitrate > 0 && relay.help_relay && !relay.privacy_mode && relay_tree =>
+                if bitrate > 0
+                    && relay.help_relay
+                    && !relay.privacy_mode
+                    && relay_tree
+                    && !viewer.is_camera() =>
             {
                 let children = budget.children(bitrate.max(1), own_reserved, true);
                 Capacity {

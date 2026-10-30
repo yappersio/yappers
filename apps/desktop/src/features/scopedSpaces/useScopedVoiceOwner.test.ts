@@ -43,7 +43,8 @@ const ACCOUNT_ID = "3".repeat(64);
 const DEVICE_ID = "4".repeat(64);
 
 const joined: ScopedVoiceState = {
-  channel: { spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
+  channel: { joinId: "1".repeat(32), video: false, canShare: true,
+    spaceId: SPACE_ID, channelId: CHANNEL_ID, muted: false, deafened: false },
   mediaActive: true,
   mediaError: null,
   deviceState: "ready",

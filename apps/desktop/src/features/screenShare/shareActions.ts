@@ -1,6 +1,6 @@
-// What the person does to a share that is live, and to a stream they want to watch (T13, SS5 and
-// SS6): the answers of the controllers turned into words, in a toast. Going live has its own
-// dialog, which shows a refusal in its feedback slot (`GoLiveDialog.tsx`).
+// What the person does to a share that is live (T13, SS6): the answers of the share controller
+// turned into words, in a toast. Going live has its own dialog, which shows a refusal in its
+// feedback slot (`GoLiveDialog.tsx`); watching belongs to the call's media (`callMediaRuntime`).
 //
 //   - Stopping, and changing the source or the quality, are one action at a time: the controller
 //     answers `busy` to a second one while the first runs, and that is no news.
@@ -9,22 +9,18 @@
 import {
   openScreenRecordingSettings,
   type ShareQuality,
-  type StreamPeer,
 } from "../../bridge/screenShareBridge";
 import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
-import { callMessages } from "../calls/callMessages";
+import { callMessages } from "../../i18n/callMessages";
 
-import { watchFailureText } from "./screenShareNotices";
 import { shareController, type ShareController, type ShareResult } from "./shareController";
-import { watchController, type WatchController } from "./watchController";
 
 type Text = MessageCatalog["screenShare"];
 
 /** What the actions reach beyond the controllers; the tests pass fakes. */
 export interface ShareActionDependencies {
   share: ShareController;
-  watch: WatchController;
   text(): Text;
   notify(notice: {
     tone: "info" | "warning";
@@ -37,7 +33,6 @@ export interface ShareActionDependencies {
 
 const productionDependencies: ShareActionDependencies = {
   share: shareController,
-  watch: watchController,
   text: () => callMessages().screenShare,
   notify: (notice) => void toast.show(notice),
   openCaptureSettings: () => void openScreenRecordingSettings().catch(() => undefined),
@@ -101,26 +96,4 @@ export function stopShare(
   dependencies: ShareActionDependencies = productionDependencies,
 ): Promise<void> {
   return dependencies.share.stop();
-}
-
-/**
- * Watches `sharer`, telling a refusal. `true` when the watch is going; `false` when it was refused
- * or taken back (a later click on another stream, a stop).
- */
-export async function startWatching(
-  sharer: StreamPeer,
-  dependencies: ShareActionDependencies = productionDependencies,
-): Promise<boolean> {
-  const result = await dependencies.watch.watch(sharer);
-  if (result.ok) return true;
-  const message = watchFailureText(dependencies.text(), result);
-  if (message !== null) dependencies.notify({ tone: "warning", title: message });
-  return false;
-}
-
-/** Stops watching; nothing to tell. */
-export function stopWatching(
-  dependencies: ShareActionDependencies = productionDependencies,
-): Promise<void> {
-  return dependencies.watch.stop();
 }

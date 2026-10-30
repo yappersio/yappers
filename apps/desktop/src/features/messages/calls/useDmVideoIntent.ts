@@ -1,43 +1,53 @@
-import { useEffect } from "react";
+import { activeCallOwner, callRequestKey } from "../../calls/activeCallOwner";
+import { scopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
+import { bindCallMedia, callMediaVisible, useCallMediaBinding } from "../../calls/useCallMedia";
+import { callMediaRuntime, type CallMediaRuntime } from "../../calls/callMediaRuntime";
+import type { CallMediaSession } from "../../calls/callMediaModel";
+import { screenShareStore } from "../../screenShare/screenShareStore";
+import { dmCallStore, type DmCallStore } from "./dmCallStore";
 
-import { startCamera, stopCamera } from "../../screenShare/cameraActions";
-import { useScreenShareCapabilities } from "../../screenShare/useScreenShare";
-import { dmCallStore, useDmCallStore, type DmCallStore } from "./dmCallStore";
-
-/** Permission can remain pending after the call; its observer must not. */
-export function startDmVideoCapture(
-  store: DmCallStore,
-  available: boolean | null,
-  start: (current: () => boolean) => Promise<boolean> = startCamera,
-  stop: () => Promise<void> = stopCamera,
-): (() => void) | undefined {
-  const session = store.getState(), callId = session.state.call?.callId;
-  if (!session.current() || !session.takeVideoIntent(available)) return;
-  let active = true;
-  const current = () => {
-    const now = store.getState();
-    return active && now.current() && now.activation === session.activation &&
-      now.state.call?.callId === callId && now.state.call?.phase === "in_call" &&
-      now.pending !== "hangUp";
-  };
-  function release(cancel = false) {
-    if (!active) return;
-    active = false;
-    unsubscribe();
-    if (cancel) void stop();
-  }
-  const unsubscribe = store.subscribe(() => { if (!current()) release(true); });
-  void start(current).finally(release);
-  return () => release(true);
+/** The call store supplies consent; the shared owner alone consumes it and owns media. */
+export function bindDmCallMedia(
+  store: DmCallStore, runtime: CallMediaRuntime,
+  facts: () => Pick<CallMediaSession, "streams" | "available"> & { visible: boolean },
+) {
+  return bindCallMedia(runtime, () => {
+    const session = store.getState(), call = session.state.call;
+    const owner = activeCallOwner(scopedVoiceStore.getState(), session);
+    if (!call || !session.current() || owner?.kind !== "dm") {
+      return { session: null, visible: false };
+    }
+    const ownerKey =
+      `${session.accountId}:${session.activation}:${session.state.owner?.callSession}`;
+    const key = `${ownerKey}:${call.callId}`;
+    const now = facts();
+    const cancelled = session.pending === "hangUp" || session.pending === "decline" ||
+      session.outgoing?.cancelled === true;
+    const streams = now.streams.filter(stream => stream.sharer.accountId === call.peerAccountId);
+    const descriptor: CallMediaSession = {
+      cancelled, key, requestKey: callRequestKey(session.accountId, call),
+      ready: call.phase === "in_call" && !cancelled, mayShare: !cancelled,
+      requested: call.video,
+      granted: call.video && (call.direction === "outgoing" || session.state.cameraOnAccept),
+      available: now.available, streams, participants: streams.map(stream => stream.sharer), cap: 1,
+      current: () => {
+        const now = store.getState();
+        return now.current() && now.activation === session.activation &&
+          now.state.call?.callId === call.callId && now.state.call.phase === "in_call" &&
+          now.pending !== "hangUp" && now.pending !== "decline" && !now.outgoing?.cancelled;
+      },
+    };
+    return { session: descriptor, visible: now.visible };
+  }, [store.subscribe, update => scopedVoiceStore.subscribe((next, before) => {
+    if (next.voice !== before.voice) update();
+  })]);
 }
 
-/** Shared by phone and desktop; consume before capture can await or an effect can run again. */
-export function useDmVideoIntent(): void {
-  const capabilities = useScreenShareCapabilities();
-  const call = useDmCallStore((session) => session.state.call);
-  const activation = useDmCallStore((session) => session.activation);
-  const cameraOnAccept = useDmCallStore((session) => session.state.cameraOnAccept);
-  const available = capabilities === null ? null : capabilities.cameraPreset !== null;
-  useEffect(() => startDmVideoCapture(dmCallStore, available),
-    [call?.callId, call?.phase, activation, available, cameraOnAccept]);
+function bindDmMedia(available: () => boolean | null) {
+  return bindDmCallMedia(dmCallStore, callMediaRuntime, () => ({
+    streams: screenShareStore.getState().state.streams, available: available(),
+    visible: callMediaVisible(dmCallStore.getState().accountId),
+  }));
 }
+
+export function useDmVideoIntent(): void { useCallMediaBinding(bindDmMedia); }

@@ -1,0 +1,280 @@
+@layer hub.features {
+  .call-media-tile {
+    position: relative;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .call-media-name {
+    position: absolute;
+    inset-inline: var(--hub-space-2);
+    bottom: var(--hub-space-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .call-surface ul[data-call-camera-grid] {
+    margin:0; padding:0; list-style:none;
+    display:grid;
+    max-inline-size:100%;
+    gap:var(--voice-gap);
+    grid-auto-rows:var(--call-picture-h);
+    grid-template-columns:repeat(var(--call-columns,1),minmax(0,1fr));
+  }
+  [data-call-camera-grid]:has(> :nth-child(2)) { --call-columns:2; }
+  [data-call-camera-grid]:has(> :nth-child(3)) { --call-columns:3; }
+  [data-call-camera-grid]:has(> :nth-child(4)) { --call-columns:4; }
+  [data-call-camera-grid]:has(> :nth-child(5)) { --call-columns:5; }
+  .call-surface[data-mobile] ul[data-call-camera-grid]:has(> :nth-child(2)) {
+    --call-columns:2;
+  }
+  .call-media-pager {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--hub-space-3);
+  }
+}
+
+@layer hub.features {
+  .call-strip {
+    display:flex;
+    align-items:center;
+    gap:var(--hub-space-2);
+    min-inline-size:0;
+    padding:var(--hub-space-1) var(--hub-space-2);
+    color:var(--hub-text-body);
+    background:var(--hub-surface-reading-solid);
+    border-block-end:1px solid var(--hub-line-default);
+  }
+  .call-strip-summary {
+    display:flex;
+    align-items:center;
+    gap:var(--hub-space-2);
+    flex:1;
+    min-inline-size:0;
+    min-block-size:48px;
+    padding:0;
+    color:inherit;
+    text-align:start;
+    background:transparent;
+    border:0;
+    cursor:pointer;
+  }
+  .call-strip-label {
+    display:grid;
+    gap:var(--hub-space-0-5);
+    flex:1;
+    min-inline-size:0;
+  }
+  .call-strip-label strong {
+    overflow:hidden;
+    text-overflow:ellipsis;
+    white-space:nowrap;
+    font:var(--hub-type-label);
+  }
+  .call-strip-label small {
+    color:var(--hub-text-secondary);
+    font:var(--hub-type-caption);
+  }
+  .call-strip-people {
+    display:flex;
+    align-items:center;
+    flex:none;
+    gap:var(--hub-space-1);
+  }
+  .call-strip-people > span {
+    display:grid;
+    place-items:center;
+    position:relative;
+    border:2px solid transparent;
+    border-radius:50%;
+  }
+  .call-strip-people > span[data-speaking] {
+    border-color:var(--hub-voice-speaking);
+  }
+  .call-strip-people > span > svg {
+    position:absolute;
+    inset-inline-end:-2px;
+    inset-block-end:-2px;
+    background:var(--hub-surface-reading-solid);
+    color:var(--hub-text-body);
+  }
+  .call-strip-actions {
+    display:flex;
+    align-items:center;
+    flex:none;
+    gap:var(--hub-space-1);
+  }
+  .call-strip[data-mobile] {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    gap:0;
+    padding:0 var(--hub-space-2) var(--hub-space-1);
+  }
+  .call-strip[data-mobile] .call-strip-actions {
+    grid-column:1/-1;
+    justify-content:space-between;
+  }
+  .call-strip[data-mobile] .call-strip-auxiliary button {
+    min-inline-size:48px;
+    min-block-size:48px;
+  }
+  .call-strip[data-mobile] .call-strip-actions button {
+    min-inline-size:48px;
+    min-block-size:48px;
+  }
+  .call-expansion {
+    display:grid;
+    grid-template-rows:0fr;
+    flex:none;
+    min-block-size:0;
+    transition:grid-template-rows var(--hub-motion-fixed-180) ease;
+  }
+  .call-expansion[data-expanded="true"] {
+    grid-template-rows:1fr;
+  }
+  .call-expansion-inner {
+    overflow:hidden;
+    min-block-size:0;
+  }
+  .call-surface {
+    --voice-pitch:200px;
+    --voice-gap:var(--hub-space-3);
+    --call-picture-h:min(26dvh,208px);
+    overflow:auto;
+    padding:var(--hub-space-2);
+  }
+  /* A desktop stage takes the height its handle sets (`CallStageHandle`), and is the frame its
+     rows are measured in. */
+  .call-surface:not([data-mobile]) {
+    position:relative;
+    block-size:var(--call-stage-h,auto);
+  }
+  .call-surface[data-mobile] {
+    --voice-pitch:100%;
+    max-block-size:min(38dvh,320px);
+    border-block-end:1px solid var(--hub-line-default);
+  }
+  /* A watched screen fills the visible stage; the people follow below it. */
+  .call-surface:has(> [data-scope="stream-frame"]) {
+    display:grid;
+    grid-template-rows:100% auto;
+    row-gap:var(--hub-space-2);
+  }
+  .call-surface[data-mobile]:has(> [data-scope="stream-frame"]) {
+    block-size:min(38dvh,320px);
+  }
+  /* The stage's bottom edge: a full-width bar with a grip, never the native corner. */
+  .call-stage-handle {
+    position:relative;
+    block-size:var(--hub-space-2);
+    border-block-start:1px solid var(--hub-line-default);
+    cursor:row-resize;
+    touch-action:none;
+  }
+  .call-stage-handle::after {
+    content:"";
+    position:absolute;
+    inset-block-start:50%;
+    inset-inline-start:50%;
+    inline-size:var(--hub-space-8);
+    block-size:3px;
+    border-radius:var(--hub-radius-pill);
+    background:var(--hub-line-strong);
+    transform:translate(-50%,-50%);
+  }
+  .call-stage-handle:is(:hover,:focus-visible,[data-dragging])::after {
+    background:var(--hub-accent);
+  }
+  /* The house ring, drawn inside the bar (forced colours too): the expansion clips outside it. */
+  .call-stage-handle {
+    --hub-focus-offset:calc(-1 * var(--hub-focus-width));
+  }
+  .call-surface[data-mobile]:has([data-call-camera-grid] > :nth-child(3)) {
+    --call-picture-h:min(12dvh,100px);
+  }
+  .call-surface .call-media-tile {
+    flex:0 1 var(--voice-pitch);
+    inline-size:100%;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    block-size:var(--call-picture-h);
+    border-radius:var(--hub-radius-control);
+    background:var(--hub-surface-overlay);
+  }
+  .call-media-tile[data-speaking] {
+    outline:2px solid var(--hub-voice-speaking);
+    outline-offset:-2px;
+  }
+  .call-media-tile:has(.hub-camera-self-tile) .call-media-name {
+    inset-inline-end:var(--hub-space-14);
+  }
+  .call-media-picture {
+    inline-size:100%;
+    block-size:100%;
+  }
+  .call-starting {
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:var(--hub-space-3);
+    padding:var(--hub-space-2);
+  }
+  .call-strip-ptt { grid-column:1/-1; }
+  .call-media-pending {
+    position:absolute;
+    inset:0;
+    display:grid;
+    place-items:center;
+  }
+  .call-media-flags {
+    position:absolute;
+    inset-inline-end:var(--hub-space-2);
+    inset-block-start:var(--hub-space-2);
+    display:flex;
+    gap:var(--hub-space-1);
+    color:var(--hub-text-body);
+    background:var(--hub-surface-overlay);
+    border-radius:var(--hub-radius-control);
+  }
+  .call-surface .call-media-name {
+    padding:var(--hub-space-0-5) var(--hub-space-1);
+    border-radius:var(--hub-radius-control);
+    color:var(--hub-text-body);
+    background:var(--hub-surface-overlay);
+  }
+  .call-chat-layout {
+    display:flex;
+    flex-direction:column;
+    block-size:100%;
+    min-block-size:0;
+  }
+  .call-chat-layout > :not(.call-expansion) {
+    flex:1;
+    min-block-size:120px;
+  }
+  .call-join-actions {
+    display:flex;
+    flex-wrap:wrap;
+    align-items:center;
+    justify-content:center;
+    gap:var(--hub-space-2);
+  }
+  @media (prefers-reduced-motion:reduce) {
+    .call-expansion {
+      transition:none;
+    }
+  }
+  :root[data-hub-motion="reduced"] .call-expansion {
+    transition:none;
+  }
+}
+
+@layer hub.mobile {
+  .call-surface[data-mobile] .hub-scope-voice-list-row.hub-part-root {
+    grid-template-columns:48px minmax(0,1fr) auto;
+    min-inline-size:0;
+  }
+  .call-surface[data-mobile] .hub-scope-voice-list-row.hub-part-name { min-inline-size:0; }
+}

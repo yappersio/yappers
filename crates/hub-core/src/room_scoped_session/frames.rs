@@ -10,6 +10,27 @@ use super::*;
 // Session carriers stay inline; boxing would allocate for bounded protocol responses.
 #[allow(clippy::large_enum_variant)]
 pub enum RoomScopedFrameKind {
+    ReportExchange {
+        topic: RoomScopeId,
+        offers: BoundedVec<crate::reporting::ReportOffer, { crate::reporting::REPORT_OFFERS }>,
+        want: BoundedVec<RoomOperationId, { crate::reporting::REPORT_WANTS }>,
+        ext: crate::codec::OpaqueExtensions,
+    },
+    ReportRelay {
+        topic: RoomScopeId,
+        entries: BoundedVec<crate::reporting::ReportBytes, 1>,
+        ext: crate::codec::OpaqueExtensions,
+    },
+    ReportStatusRelay {
+        topic: RoomScopeId,
+        entries: BoundedVec<crate::reporting::ReportStatusBytes, 16>,
+        ext: crate::codec::OpaqueExtensions,
+    },
+    ReportReceipt {
+        topic: RoomScopeId,
+        reports: BoundedVec<RoomOperationId, 16>,
+        ext: crate::reporting::ReportReceiptExt,
+    },
     Heads {
         scope: RoomScopeIdBody,
         generation: RoomScopeGenerationIdBody,
@@ -1110,6 +1131,73 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
+            Self::ReportExchange {
+                topic,
+                offers,
+                want,
+                ext,
+            } => {
+                validate_gossip_topic(topic)?;
+                let ids: Vec<_> = offers
+                    .as_slice()
+                    .iter()
+                    .map(|o| o.id)
+                    .chain(want.as_slice().iter().copied())
+                    .collect();
+                if ids
+                    .iter()
+                    .enumerate()
+                    .any(|(i, id)| id.as_bytes() == &[0; 32] || ids[..i].contains(id))
+                    || offers.as_slice().iter().any(|o| {
+                        o.reporter.as_bytes() == &[0; 32]
+                            || o.target.is_some_and(|id| id.as_bytes() == &[0; 32])
+                            || o.status.is_some_and(|id| id.as_bytes() == &[0; 32])
+                    })
+                    || (offers.is_empty() && want.is_empty())
+                    || ext.encoded_len() > 1024
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::ReportRelay {
+                topic,
+                entries,
+                ext,
+            } => {
+                validate_gossip_topic(topic)?;
+                if entries.is_empty() || ext.encoded_len() > 1024 {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::ReportStatusRelay {
+                topic,
+                entries,
+                ext,
+            } => {
+                validate_gossip_topic(topic)?;
+                if entries.is_empty() || ext.encoded_len() > 1024 {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::ReportReceipt {
+                topic,
+                reports,
+                ext,
+            } => {
+                validate_gossip_topic(topic)?;
+                if ext.status_receipt == Some(false)
+                    || reports.is_empty()
+                    || ext.encoded_len() > 1024
+                    || reports.as_slice().iter().any(|id| all_zero(id.as_bytes()))
+                    || reports.as_slice().windows(2).any(|p| p[0] >= p[1])
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
             Self::JoinRequestRelay { topic, entries, .. } => {
                 validate_gossip_topic(topic)?;
                 let entries = entries.as_slice();
@@ -1191,6 +1279,9 @@ impl RoomScopedFrameKind {
             Self::HistoryPull(pull) => Some(&pull.ext),
             Self::HistoryPage(page) => Some(&page.ext),
             Self::JoinRequestRelay { ext, .. } => Some(ext),
+            Self::ReportRelay { ext, .. } | Self::ReportStatusRelay { ext, .. } => Some(ext),
+            Self::ReportReceipt { ext, .. } => Some(ext),
+            Self::ReportExchange { ext, .. } => Some(ext),
             Self::ReactionStatesWant { ext, .. } => Some(ext),
             _ => None,
         }

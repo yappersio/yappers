@@ -11,11 +11,10 @@ fn identity(marker: u8) -> iroh::EndpointId {
 }
 struct Installed {
     local: iroh::EndpointId,
-    generation: u64,
+    _policy: trusted::BindPolicy,
 }
 impl Drop for Installed {
     fn drop(&mut self) {
-        trusted::forget_bind(self.local, self.generation);
         unreachable::forget_endpoint(self.local);
     }
 }
@@ -23,7 +22,7 @@ fn install(marker: u8, map: RelayMap, choice: &RelayChoice) -> Installed {
     let local = identity(marker);
     Installed {
         local,
-        generation: trusted::install(local, map, choice),
+        _policy: trusted::install(local, Some(map), choice),
     }
 }
 

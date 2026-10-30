@@ -428,6 +428,7 @@ impl Recorder {
                 last_sequence: None,
                 last_keyframe_ms: None,
             };
+            let watch_id = session.id;
             let (end, report) = self.watch_one(run, session, attempt, &mut stop).await;
             let delivered = report.frames > 0;
             self.attempts_total += 1;
@@ -436,7 +437,7 @@ impl Recorder {
             }
             let Some(end) = end else {
                 // The run's end: the watch stops here.
-                let _ = screen.unwatch().await;
+                let _ = screen.unwatch(watch_id).await;
                 break;
             };
             println!("g4: the watch ended: {}", end_name(end));
@@ -486,7 +487,7 @@ impl Recorder {
                     }
                     self.second_frames = 0;
                     self.second_bytes = 0;
-                    if let Some(status) = run.screen.watch_status().await {
+                    if let Some(status) = run.screen.watch_status(session.id).await {
                         self.sample(StatusSample::new(ms_since(run.start), &status));
                     }
                 }

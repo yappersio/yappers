@@ -7,8 +7,8 @@
   :root[data-mobile-runtime] .mobile-header-leading-space { display: none; }
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header:has(.mobile-header-leading-space) { padding-inline-start: 16px; }
   :root[data-mobile-runtime] .mobile-main-list[hidden] { display: none; }
-  :root[data-mobile-runtime] .mobile-global-call-strip { flex: none; min-inline-size: 0; }
-  :root[data-mobile-runtime] .mobile-global-call-strip:not(:has(.mobile-native-voice-bar)) { display: none; }
+  :root[data-mobile-runtime] .mobile-global-call-strip { flex: none; min-inline-size: 0; padding-block-start: var(--mobile-header-after-space, 0px); }
+  :root[data-mobile-runtime] .mobile-global-call-strip:not(:has([data-call-strip])) { display: none; }
   :root[data-mobile-runtime] [data-mobile-retained-region] { min-inline-size: 0; inline-size: 100%; }
   /* Section labels keep the look's role; the phone only floors the size. */
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] [data-type="section-label"] { font-size: 12px; line-height: 16px; }

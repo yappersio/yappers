@@ -127,13 +127,14 @@ function contactFor(key) {
           about: person.about,
           status: person.status,
           hasAvatar: Object.hasOwn(pending ? REQUEST_PREVIEW_SPECS : PHOTO_SPECS, key),
+          photoHash: null,
           banner: person.banner ?? null,
           revision: pending ? null : 2,
         };
   return {
     accountId: accountId(key),
     state: person.friend,
-    requestId: pending ? `request-${key}` : null,
+    requestId: pending ? hexId(`request:${key}`).slice(0, 32) : null,
     canAccept: pending,
     canIgnore: pending,
     canBlock: person.friend !== "blocked",
@@ -150,13 +151,14 @@ export function previewContacts() {
 
 export function previewDevices() {
   return {
-    manifestId: "preview-manifest-4",
+    manifestId: hexId("preview-manifest-4"),
     items: [
       {
         deviceId: LOCAL_DEVICE_ID,
         deviceGeneration: 1,
         status: "active",
         isLocal: true,
+        unused: false, inactive: false,
         irohEndpointId: LOCAL_ENDPOINT_ID,
         // This device knows its own machine; the desktop reports "now" as its last activity.
         name: "DENIZ-PC",
@@ -170,6 +172,7 @@ export function previewDevices() {
         deviceGeneration: 2,
         status: "active",
         isLocal: false,
+        unused: false, inactive: false,
         irohEndpointId: hexId("endpoint:deniz:laptop"),
         name: null,
         platform: null,
@@ -182,6 +185,7 @@ export function previewDevices() {
         deviceGeneration: 1,
         status: "revoked",
         isLocal: false,
+        unused: false, inactive: false,
         irohEndpointId: null,
         name: null,
         platform: null,

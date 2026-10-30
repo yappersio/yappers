@@ -130,7 +130,7 @@ impl ShareQualityInput {
     }
 }
 
-/// What a share shows: a screen or window, or (a DM call's) camera.
+/// What a share shows: a screen or window, or a camera.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SourceDto {

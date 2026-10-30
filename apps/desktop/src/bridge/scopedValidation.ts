@@ -12,15 +12,8 @@ import { BridgeValidationError } from "./commandErrors";
 // `crates/hub-app/src/scoped_room`, always handed back to the backend
 // unchanged).
 //
-// `commandErrorCode`/`BackendCommandError` are reused directly from
-// `backend.ts` (re-exported here so every scoped bridge module has one place
-// to import error helpers from) since they are already protocol-agnostic:
-// `CommandError`'s `{code}` shape in `src-tauri/src/commands.rs` is shared
-// by every command family, and `DesktopStateError::Scoped(kind) =>
-// kind.code()` feeds the exact same struct every other command's error
-// already does.
-
-export { commandErrorCode, type BackendCommandError } from "./backend";
+export { commandErrorCode } from "./commandErrors";
+export type { BackendCommandError } from "./backend";
 
 /**
  * Every stable error code a scoped command's own `ScopedErrorKind` can
@@ -35,6 +28,7 @@ export type ScopedErrorCode =
   | "scoped_not_member"
   | "scoped_not_a_group"
   | "scoped_no_channel_access"
+  | "scoped_no_stream_access"
   | "scoped_not_found"
   | "scoped_rejected"
   | "scoped_space_full"
@@ -88,6 +82,13 @@ export function exactKeys(
   }
 }
 
+/** A voice participation's join id: 16 bytes, lowercase hex. */
+export function assertVoiceJoinId(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !/^[a-f0-9]{32}$/u.test(value)) {
+    throw new BridgeValidationError("Invalid voice join id");
+  }
+}
+
 const SCOPED_ID_PATTERN = /^[0-9a-f]{64}$/u;
 
 /**
@@ -100,6 +101,13 @@ const SCOPED_ID_PATTERN = /^[0-9a-f]{64}$/u;
  */
 export function assertScopedId(value: unknown, field: string): asserts value is string {
   if (typeof value !== "string" || !SCOPED_ID_PATTERN.test(value)) {
+    throw new BridgeValidationError(`${field} is invalid`);
+  }
+}
+
+/** A native 16-byte delivery or friend-request id. */
+export function assertShortId(value: unknown, field: string): asserts value is string {
+  if (typeof value !== "string" || !/^[0-9a-f]{32}$/.test(value)) {
     throw new BridgeValidationError(`${field} is invalid`);
   }
 }
@@ -177,6 +185,12 @@ export function assertSafeCount(
   if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > maxValue) {
     throw new BridgeValidationError(`${field} is invalid`);
   }
+}
+
+/** A device generation: a nonzero `u32`. */
+export function assertGeneration(value: unknown, field: string): asserts value is number {
+  assertSafeCount(value, field, U32_MAX);
+  if (value === 0) throw new BridgeValidationError(`${field} is invalid`);
 }
 
 export function assertClosedValue<Value extends string>(

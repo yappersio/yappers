@@ -158,6 +158,7 @@ const ROUTES = {
 const SCENARIO_ROUTES = {
   "content-landmarks": ["home", "spaces", "tokyo"],
   "content-people": ["people"],
+  "link-map-crowd": ["home"],
   "push-privacy": ["settings-notifications"],
   default: Object.keys(ROUTES).filter(
     (key) => key !== "entry" && !key.startsWith("sunday-hikes"),

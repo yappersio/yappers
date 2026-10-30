@@ -474,6 +474,8 @@ pub struct ScopedChannelSummary {
 /// whenever this device heard of it from its first state on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedVoiceParticipant {
+    pub video: bool,
+    pub can_stream: bool,
     pub account_id: AccountId,
     /// The participant's display name, as [`ScopedSpaceMember::display_name`]
     /// has it (plan slice S47b).
@@ -1386,10 +1388,15 @@ impl ScopedRoomUseCases {
         let blocked = blocks::blocked_accounts(&self.app);
         Ok(participants
             .into_iter()
-            .map(|participant| ScopedVoiceParticipant {
-                display_name: names.get(&participant.account_id).cloned(),
-                blocked: blocked.contains(&participant.account_id),
-                ..participant
+            .map(|participant| {
+                let can_stream = state.stream_standing(participant.account_id, channel_id);
+                ScopedVoiceParticipant {
+                    can_stream,
+                    video: participant.video && can_stream,
+                    display_name: names.get(&participant.account_id).cloned(),
+                    blocked: blocked.contains(&participant.account_id),
+                    ..participant
+                }
             })
             .collect())
     }

@@ -4,7 +4,7 @@ import { createStore } from "zustand/vanilla";
 
 import { commandErrorCode } from "../../bridge/backend";
 import { currentFriendShortCode, friendShortCode, type CurrentFriendShortCodeResponse } from "../../bridge/shortCodesBridge";
-import { friendCodeStore } from "./friendCodeStore";
+import { adoptFriendCode, friendCodeStore } from "./friendCodeStore";
 
 export type CurrentFriendCodeEntry =
   | { accountId: string; phase: "loading" | "creating" }
@@ -13,7 +13,7 @@ export type CurrentFriendCodeEntry =
 
 /** Session-only local reads for the identity strip. Each account transition invalidates older work. */
 export function createCurrentFriendCodeCache({ peek = currentFriendShortCode, create = friendShortCode,
-  adopted = (accountId, code) => friendCodeStore.setState({ entry: { accountId, phase: "ready", code } }),
+  adopted = adoptFriendCode,
 }: { peek?(accountId: string): Promise<CurrentFriendShortCodeResponse>;
   create?(): Promise<{ code: string }>; adopted?(accountId: string, code: string): void } = {}) {
   const store = createStore<{ entry: CurrentFriendCodeEntry | null }>(() => ({ entry: null }));

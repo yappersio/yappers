@@ -196,6 +196,8 @@ pub struct ScopedGroupInfo {
     pub is_admin: bool,
     pub can_invite: bool,
     pub can_edit_info: bool,
+    /// Whether this account may send a camera or screen in the group's call.
+    pub can_stream: bool,
     pub member_permissions: RoomPermissions,
     pub requires_approval: bool,
     pub history: RoomHistoryEntitlement,
@@ -296,6 +298,7 @@ impl ScopedRoomUseCases {
             can_edit_info: management_ready
                 && (mask.contains(RoomPermissions::EDIT_INFO)
                     || mask.contains(RoomPermissions::MANAGE_SPACE)),
+            can_stream: state.stream_standing(local, voice),
             member_permissions: state.everyone_permissions().standing,
             requires_approval: state.join_policy() == RoomScopedJoinPolicy::APPROVAL,
             history: state.history_policy(),

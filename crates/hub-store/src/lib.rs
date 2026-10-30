@@ -39,6 +39,7 @@ mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
 mod account_backup_adoption;
+pub mod reporting;
 pub use account_backup_adoption::{
     AccountBackupAdoptionError, AccountBackupAdoptionRepository, AccountBackupOffer,
     PendingAccountBackupAdoption,

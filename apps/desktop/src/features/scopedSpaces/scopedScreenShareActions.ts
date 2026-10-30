@@ -17,8 +17,8 @@
 import type { StreamPeer } from "../../bridge/screenShareBridge";
 import type { MessageCatalog } from "../../i18n/types";
 import { toast } from "../../shared/ui/overlay/toast";
-import { callMessages } from "../calls/callMessages";
-import { startWatching } from "../screenShare/shareActions";
+import { callMessages } from "../../i18n/callMessages";
+import { callMediaRuntime } from "../calls/callMediaRuntime";
 import { peerKey, streamers, streamersKey } from "../screenShare/streamersStore";
 
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -63,7 +63,7 @@ const productionDependencies: ChannelWatchDependencies = {
     if (entry === undefined || entry.status === "error") return true;
     return entry.streamers.some((streamer) => peerKey(streamer) === peerKey(sharer));
   },
-  watch: (sharer) => startWatching(sharer),
+  watch: (sharer) => callMediaRuntime.watchScreen(sharer),
   text: () => callMessages().screenShare,
   notify: (notice) => void toast.show(notice),
 };

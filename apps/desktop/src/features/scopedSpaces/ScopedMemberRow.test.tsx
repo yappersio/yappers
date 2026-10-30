@@ -13,7 +13,7 @@ import { memberViews } from "./memberSections";
 const SPACE_ID = "a".repeat(64);
 const LOCAL = "c".repeat(64);
 const MERT = "d".repeat(64);
-const TEXT = enCatalog.scopedSpaces;
+const TEXT = enCatalog;
 
 const MERT_MEMBER: ScopedSpaceMember = {
   accountId: MERT,
@@ -86,7 +86,7 @@ describe("a member row's menu (More and the context menu)", () => {
       const item = memberMenuItems(view, context(false), TEXT, onViewRoles).find(
         (entry) => entry.id === "viewRoles",
       );
-      expect(item).toMatchObject({ label: TEXT.memberRolesLabel(view.name) });
+      expect(item).toMatchObject({ label: TEXT.scopedSpaces.memberRolesLabel(view.name) });
       if (item !== undefined && "onSelect" in item) await item.onSelect?.();
     }
     expect(onViewRoles).toHaveBeenCalledTimes(3);
@@ -126,7 +126,7 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
   }
 
   it("offers a regular member Add friend and Block for someone who is no contact, and nothing gated", () => {
-    expect(labels(memberMenuItems(view(), context(false), TEXT))).toEqual(["Add friend", "Block\u2026"]);
+    expect(labels(memberMenuItems(view(), context(false), TEXT))).toEqual(["Add friend", "Block\u2026", "Report"]);
   });
 
   it("follows the contact state: Message and Remove friend for a friend, no Add friend while a request is pending, Unblock once blocked", () => {
@@ -134,18 +134,20 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
       "Message",
       "Remove friend\u2026",
       "Block\u2026",
+      "Report",
     ]);
-    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "pending"), TEXT))).toEqual(["Block\u2026"]);
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "pending"), TEXT))).toEqual(["Block\u2026", "Report"]);
     expect(labels(memberMenuItems(view(), context(false, vi.fn(), "ignored"), TEXT))).toEqual([
       "Add friend",
       "Block\u2026",
+      "Report",
     ]);
-    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "blocked"), TEXT))).toEqual(["Unblock\u2026"]);
+    expect(labels(memberMenuItems(view(), context(false, vi.fn(), "blocked"), TEXT))).toEqual(["Unblock\u2026", "Report"]);
   });
 
   it("keeps the owner's gated actions after the person actions, apart", () => {
     const owner = labels(memberMenuItems(view(), context(true), TEXT));
-    expect(owner.slice(0, 3)).toEqual(["Add friend", "Block\u2026", "---"]);
+    expect(owner.slice(0, 4)).toEqual(["Add friend", "Block\u2026", "Report", "---"]);
     expect(owner).toContain("Remove from Space");
     expect(owner).toContain("Transfer ownership\u2026");
   });
@@ -164,7 +166,7 @@ describe("every reader's person actions on another member (owner, 2026-09-28)", 
   it("says a request is on its way on Add friend, which cannot be chosen again meanwhile", () => {
     const items = memberMenuItems(view(), context(false, vi.fn(), null, vi.fn(), new Set([MERT])), TEXT);
     const addFriend = items.find((entry) => entry.id === "addFriend");
-    expect(addFriend).toMatchObject({ label: TEXT.memberAddFriendSending, disabled: true });
+    expect(addFriend).toMatchObject({ label: TEXT.scopedSpaces.memberAddFriendSending, disabled: true });
     const other = memberMenuItems(view(), context(false, vi.fn(), null, vi.fn(), new Set([LOCAL])), TEXT);
     expect(other.find((entry) => entry.id === "addFriend")).toMatchObject({
       label: "Add friend",

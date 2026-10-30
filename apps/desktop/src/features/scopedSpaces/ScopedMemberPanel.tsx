@@ -326,7 +326,7 @@ export function ScopedMemberPanel({
         accountId: ban.accountId, name: author.kind === "id" ? messages.messages.mobileNameUnavailable : author.name,
         known: author.kind !== "id",
       }; }) : []} onUnban={accountId => unbanScopedMemberAction(scopedSpaceQueryStore, spaceId, accountId)}
-      actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, text, viewRoles)}
+      actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
       notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
         {relation.failure && <HubCallout tone="danger" title={messages.shortCodes.memberRequestFailed(relation.failure.name)}

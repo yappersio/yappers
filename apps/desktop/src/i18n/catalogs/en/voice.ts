@@ -16,6 +16,14 @@ import type {
 } from "../../../bridge/scopedVoiceBridge";
 
 export const voiceMessages = {
+  joinWithCamera: "Join with camera",
+  joinVideo: "Join video call",
+  previousCameras: "Previous",
+  nextCameras: "Next",
+  cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  callPeople: (count: number) =>
+    count === 1 ? "1 person in this call" : `${count} people in this call`,
+
   // Channel list.
   joinChannel: (name: string) => `Join voice channel ${name}`,
   connectedChannel: (name: string) => `Voice channel ${name}, connected`,
@@ -47,7 +55,6 @@ export const voiceMessages = {
   invite: "Invite",
   chat: "Chat",
   openChat: (channel: string) => `Chat: open #${channel}`,
-  nowSpeaking: "Now speaking",
   live: "Live",
   liveFor: (minutes: number) =>
     minutes === 0
@@ -69,12 +76,6 @@ export const voiceMessages = {
     relayed === 0
       ? `${direct} direct`
       : `${direct} direct, ${relayed} ${relayed === 1 ? "relay" : "relays"}`,
-  onThisLine: (names: readonly string[], more: number, locale: string) => {
-    const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(
-      more > 0 ? [...names, more === 1 ? "1 more" : `${more} more`] : names,
-    );
-    return `${list} ${names.length + more === 1 ? "is" : "are"} on this line`;
-  },
   rttShort: (ms: number) => `${ms} ms`,
   rttAfterDot: (ms: number) => ` \u00b7 ${ms} ms`,
   pathSelf: "This device",
@@ -92,13 +93,6 @@ export const voiceMessages = {
   joinVoice: "Join voice",
   callControls: "Call controls",
   leaveShort: "Leave",
-  youAreMuted: "You're muted",
-  mutedHint: "you are muted",
-  holdToSpeak: "hold to speak",
-  modeKey: "Mode",
-  noiseSuppressionKey: "Noise suppression",
-  noiseSuppressionOn: "on",
-  voiceActivityOn: "Voice activity \u00b7 push to talk is off",
   linkCounts: (direct: number, relayed: number) =>
     relayed === 0
       ? `${direct} direct`
@@ -119,10 +113,6 @@ export const voiceMessages = {
   joinedAt: (time: string) => `Joined ${time}`,
   relayNoticeTitle: "Through a relay",
 
-  // A protocol constant: every live session encodes Opus, mono, 48 kHz (hub-audio
-  // src/live_codec.rs). The bitrate adapts and is not reported, so it is never shown.
-  codec: "Opus 48 kHz",
-  codecCode: "opus \u00b7 48 kHz",
   relayNodeHint: "Relay \u00b7 can't hear your audio",
   tileRelayHint: (look: "night" | "lens") =>
     look === "night"

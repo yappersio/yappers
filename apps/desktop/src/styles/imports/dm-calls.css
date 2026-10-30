@@ -1,7 +1,2 @@
-/*
- * DM calls import manifest (design-system 2.5): the incoming call card, the call's view in a
- * conversation and the call lines in its timeline (test round 1, wave 3). The package has no
- * pre-existing stylesheets; the call panel in the nav footer and the compact call chip are the
- * voice panel's and the voice chip's own.
- */
+/* Incoming DM call cards and timeline records. */
 @import url("../features/dm-calls.css") layer(hub.features);

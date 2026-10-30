@@ -1,3 +1,4 @@
+import { hexId } from "./preview/ids.mjs";
 import assert from "node:assert/strict";
 
 // `installTauriMock` below is handed to Playwright's `addInitScript`, which
@@ -5,6 +6,7 @@ import assert from "node:assert/strict";
 // before any page script -- it must stay self-contained (only its own
 // parameter, no closure over this module's other imports or exports).
 export function installTauriMock(initial) {
+  const mockId = (n) => n.toString(16).padStart(32, "0").repeat(2);
   window.__HUB_TEST_ONBOARDING_HANDOFF__ =
     initial.handoffMode ?? "skip";
   const nativeSetTimeout = window.setTimeout.bind(window);
@@ -264,13 +266,15 @@ export function installTauriMock(initial) {
     friendInvite: null,
     contacts: [],
     devices: {
-      manifestId: "created-manifest",
+      manifestId: mockId(1),
       items: [
         {
           deviceId: "d".repeat(64),
           deviceGeneration: 1,
           status: "active",
           isLocal: true,
+          name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+          unused: false, inactive: false,
           irohEndpointId: "e".repeat(64),
         },
       ],
@@ -286,6 +290,7 @@ export function installTauriMock(initial) {
       status: null,
       hasAvatar: false,
       photoHash: null,
+      banner: null,
       revision: 4,
     },
     backupPending: false,
@@ -477,6 +482,8 @@ export function installTauriMock(initial) {
                     deviceGeneration: pairedDeviceGeneration,
                     status: "active",
                     isLocal: false,
+                    name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+                    unused: false, inactive: false,
                     irohEndpointId: null,
                   },
                 ],
@@ -515,7 +522,7 @@ export function installTauriMock(initial) {
               ...snapshot.account,
               devices: {
                 ...snapshot.account.devices,
-                manifestId: `manifest-${snapshot.revision + 1}`,
+                manifestId: mockId(0x1000 + snapshot.revision),
                 items: snapshot.account.devices.items.map((device) =>
                   device.deviceId === args.deviceId &&
                   device.deviceGeneration === args.deviceGeneration
@@ -596,6 +603,7 @@ export function installTauriMock(initial) {
             messages: [],
             nextBeforeSeq: null,
             readThroughSeq: null,
+            readThroughCreatedAtMs: null,
           };
         }
         case "mark_conversation_read":
@@ -651,8 +659,8 @@ export function installTauriMock(initial) {
             // command's response is.
             accountId: snapshot.account.accountId,
             peerAccountId: args.peerAccountId,
-            deliveryId: outcome.deliveryId ?? "mock-send-delivery",
-            packetId: outcome.packetId ?? "mock-send-packet",
+            deliveryId: outcome.deliveryId ?? mockId(0x600 + sendPacketCalls.length).slice(0, 32),
+            packetId: outcome.packetId ?? mockId(0x700 + sendPacketCalls.length),
             deliveryPath: outcome.deliveryPath ?? "deferred",
             receiptVerified: outcome.receiptVerified ?? false,
             outboxPending: outcome.outboxPending ?? true,
@@ -801,9 +809,9 @@ export function installTauriMock(initial) {
           };
           return {
             snapshot: structuredClone(snapshot),
-            requestId: `request-${friendRequestCalls}`,
-            deliveryId: `delivery-${friendRequestCalls}`,
-            packetId: `packet-${friendRequestCalls}`,
+            requestId: mockId(0x100 + friendRequestCalls).slice(0, 32),
+            deliveryId: mockId(0x200 + friendRequestCalls).slice(0, 32),
+            packetId: mockId(0x300 + friendRequestCalls),
             ...outcome,
           };
         }
@@ -840,8 +848,8 @@ export function installTauriMock(initial) {
           return {
             snapshot: structuredClone(snapshot),
             requestId: args.requestId,
-            deliveryId: `accept-delivery-${relationshipCalls.length}`,
-            packetId: `accept-packet-${relationshipCalls.length}`,
+            deliveryId: mockId(0x400 + relationshipCalls.length).slice(0, 32),
+            packetId: mockId(0x500 + relationshipCalls.length),
             deliveryPath: "direct_receipt",
             receiptVerified: true,
             outboxPending: false,
@@ -1109,39 +1117,6 @@ export function installTauriMock(initial) {
         },
       };
     },
-    setContacts(contacts, revision) {
-      snapshot = {
-        ...snapshot,
-        revision,
-        account: {
-          ...snapshot.account,
-          contacts: structuredClone(contacts),
-        },
-      };
-    },
-    setDevices(devices, revision, manifestId = `manifest-${revision}`) {
-      snapshot = {
-        ...snapshot,
-        revision,
-        account: {
-          ...snapshot.account,
-          devices: {
-            manifestId,
-            items: structuredClone(devices),
-          },
-        },
-      };
-    },
-    setAdmin(isAdmin, revision) {
-      snapshot = {
-        ...snapshot,
-        revision,
-        account: {
-          ...snapshot.account,
-          isAdmin,
-        },
-      };
-    },
     setFriendInvite(friendInvite, revision) {
       snapshot = {
         ...snapshot,
@@ -1258,6 +1233,7 @@ export function mockState() {
         supportedSchemaVersion: 20,
         contentStorageDegraded: false,
         network: { state: "ready" },
+        mailbox: { state: "ready" },
       },
       account: {
         state: "ready",
@@ -1270,6 +1246,7 @@ export function mockState() {
           status: "Online",
           hasAvatar: false,
           photoHash: null,
+          banner: null,
           revision: 2,
         },
         friendInvite: "hub1-friend-code-demo",
@@ -1287,13 +1264,14 @@ export function mockState() {
               status: "Ready",
               hasAvatar: false,
               photoHash: null,
+              banner: null,
               revision: 3,
             },
           },
           {
             accountId: "c".repeat(64),
             state: "pending",
-            requestId: "request-1",
+            requestId: hexId("request-1").slice(0, 32),
             canAccept: true,
             canIgnore: true,
             canBlock: true,
@@ -1303,6 +1281,7 @@ export function mockState() {
               status: "Pending private status",
               hasAvatar: false,
               photoHash: null,
+              banner: null,
               revision: 1,
             },
           },
@@ -1319,6 +1298,7 @@ export function mockState() {
               status: "Away",
               hasAvatar: true,
               photoHash: null,
+              banner: null,
               revision: 1,
             },
           },
@@ -1333,13 +1313,15 @@ export function mockState() {
           },
         ],
         devices: {
-          manifestId: "manifest-1",
+          manifestId: hexId("manifest-1"),
           items: [
             {
               deviceId: "d".repeat(64),
               deviceGeneration: 1,
               status: "active",
               isLocal: true,
+              name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+              unused: false, inactive: false,
               irohEndpointId: "e".repeat(64),
             },
             {
@@ -1347,6 +1329,8 @@ export function mockState() {
               deviceGeneration: 2,
               status: "active",
               isLocal: false,
+              name: null, platform: null, addedAtMs: null, lastActiveAtMs: null,
+              unused: false, inactive: false,
               irohEndpointId: "1".repeat(64),
             },
           ],
@@ -1358,8 +1342,8 @@ export function mockState() {
     conversationPages: mockConversationPages(accountB),
     activity: [
       {
-        deliveryId: "delivery-1",
-        packetId: "packet-1",
+        deliveryId: hexId("delivery-1").slice(0, 32),
+        packetId: hexId("packet-1"),
         localDeviceId: "d".repeat(64),
         localDeviceGeneration: 1,
         direction: "outgoing",
@@ -1411,6 +1395,7 @@ function mockConversationPages(peerAccountId) {
         ),
         nextBeforeSeq: "6",
         readThroughSeq: "7",
+        readThroughCreatedAtMs: null,
       },
     },
     {
@@ -1422,6 +1407,7 @@ function mockConversationPages(peerAccountId) {
         ),
         nextBeforeSeq: null,
         readThroughSeq: "7",
+        readThroughCreatedAtMs: null,
       },
     },
   ];
@@ -1431,11 +1417,13 @@ function mockConversationMessage(peerAccountId, sequence) {
   return {
     direction: sequence % 3 === 0 ? "outgoing" : "incoming",
     peerAccountId,
-    deliveryId: `message-delivery-${sequence}`,
-    packetId: `message-packet-${sequence}`,
+    deliveryId: hexId(`message-delivery-${sequence}`).slice(0, 32),
+    packetId: hexId(`message-packet-${sequence}`),
     createdAtMs: 1_784_900_000_000 + sequence * 60_000,
     admittedAtMs: 1_784_900_000_500 + sequence * 60_000,
     archiveSeq: String(sequence),
+    pageCursor: String(sequence), editedAtMs: null, unreadable: false, reactions: [],
+    replyTo: null, attachments: [],
     text: `Private message ${sequence} from encrypted local history`,
   };
 }

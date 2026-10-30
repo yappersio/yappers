@@ -1,5 +1,9 @@
+import { canReportSpace, openReport, personReport } from "../reporting/reportStore";
 import { createElement } from "react";
-import { Ban, Crown, Eraser, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2, UserMinus, UserPlus } from "lucide-react";
+import {
+  Ban, Crown, Eraser, Flag, LogOut, MessageCircle, Scissors, ShieldMinus, ShieldPlus, Tags, Undo2,
+  UserMinus, UserPlus,
+} from "lucide-react";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
@@ -45,9 +49,10 @@ type SpacesText = MessageCatalog["scopedSpaces"];
 export function memberMenuItems(
   view: MemberView,
   context: MemberRowContext,
-  text: SpacesText,
+  messages: MessageCatalog,
   onViewRoles?: () => void,
 ): HubMenuEntry[] {
+  const text = messages.scopedSpaces;
   const { moderation, standing, onModerate, onTransfer } = context;
   const member = view.member;
   const items: HubMenuEntry[] = [];
@@ -57,6 +62,13 @@ export function memberMenuItems(
     const sending = context.sendingFriendRequests.has(accountId);
     for (const action of memberRelationActions(context.relationOf(accountId))) {
       items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text, sending));
+    }
+    if (canReportSpace(context.spaceId)) {
+      items.push({
+        id: "report", label: messages.reporting.report, tone: "danger",
+        icon: createElement(Flag, { "aria-hidden": true, size: 15 }),
+        onSelect: () => openReport(personReport(accountId, view.name, context.spaceId)),
+      });
     }
   }
   if (view.roles.length > 0 && onViewRoles !== undefined) {

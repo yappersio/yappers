@@ -1,8 +1,19 @@
-import type { GroupInfo, GroupCall } from "./groupsBridge";
-import { array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalScopedId, assertOptionalString, assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
+import type {
+  GroupInfo, GroupCall, GroupInvitation, CreatedGroup, GroupApproval,
+} from "./groupsBridge";
+import {
+  array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalScopedId,
+  assertOptionalString, assertSafeCount, assertScopedId, exactKeys, record,
+  parseScopedOperationResponse, parseScopedOperationsResponse, U32_MAX,
+} from "./scopedValidation";
 import { BridgeValidationError } from "./commandErrors";
 
-const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount", "avatarOperationId", "lastActivityMs", "previewOperationId", "unreadCount", "unreadPartial", "ongoingCall", "revision", "isOwner", "isAdmin", "canInvite", "canEditInfo", "everyoneInvites", "everyoneEdits", "requiresApproval", "history", "syncing", "archived", "updateRequired"];
+const flags = ["unreadPartial", "ongoingCall", "isOwner", "isAdmin", "canInvite", "canEditInfo",
+  "canStream", "everyoneInvites", "everyoneEdits", "requiresApproval", "syncing", "archived",
+  "updateRequired"];
+const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount",
+  "avatarOperationId", "lastActivityMs", "previewOperationId", "unreadCount", "revision", "history",
+  ...flags];
 export function parseGroupInfo(value: unknown): GroupInfo {
   const row=record(value,"Group"); exactKeys(row,fields,"Group");
   for(const key of ["groupId","textChannelId","voiceChannelId"])assertScopedId(row[key],`Group ${key}`);
@@ -12,7 +23,7 @@ export function parseGroupInfo(value: unknown): GroupInfo {
   assertOptionalScopedId(row.avatarOperationId,"Group avatar"); assertOptionalScopedId(row.previewOperationId,"Group preview");
   assertSafeCount(row.memberCount,"Group members",U32_MAX); assertSafeCount(row.lastActivityMs,"Group activity"); assertSafeCount(row.revision,"Group revision");
   if(row.unreadCount!==null)assertSafeCount(row.unreadCount,"Group unread",U32_MAX);
-  for(const key of ["unreadPartial","ongoingCall","isOwner","isAdmin","canInvite","canEditInfo","everyoneInvites","everyoneEdits","requiresApproval","syncing","archived","updateRequired"])assertBoolean(row[key],`Group ${key}`);
+  for (const key of flags) assertBoolean(row[key], `Group ${key}`);
   assertClosedValue(row.history,["full","from_join"],"Group history");
   return row as unknown as GroupInfo;
 }
@@ -22,10 +33,85 @@ export function parseGroups(value: unknown): GroupInfo[] {
   return groups;
 }
 export function parseGroupCall(value: unknown): GroupCall {
-  const row=record(value,"Group call");exactKeys(row,["groupId","voiceChannelId","participants","ringing","ringUntilMs","localJoined"],"Group call");
+  const row = record(value, "Group call");
+  exactKeys(row, ["groupId", "voiceChannelId", "participants", "ringing", "ringUntilMs",
+    "localJoined", "video"], "Group call");
   assertScopedId(row.groupId,"Group call id");assertScopedId(row.voiceChannelId,"Group call channel");
   const people=array(row.participants,"Group call participants");for(const id of people)assertScopedId(id,"Group call participant");
   if(new Set(people).size!==people.length)throw new BridgeValidationError("Duplicate call participant");
+  assertBoolean(row.video,"Group video");
   assertBoolean(row.ringing,"Group ringing");assertBoolean(row.localJoined,"Group joined");if(row.ringUntilMs!==null)assertSafeCount(row.ringUntilMs,"Group ring deadline");
   return row as unknown as GroupCall;
+}
+
+export function parseGroupInvitation(value: unknown): GroupInvitation {
+  const row = record(value, "Group invitation");
+  exactKeys(row, ["accountId", "operationId", "pendingApproval", "linkText", "failed"],
+    "Group invitation");
+  assertScopedId(row.accountId, "Invitation account");
+  assertOptionalScopedId(row.operationId, "Invitation operation");
+  assertOptionalString(row.linkText, "Invitation link");
+  assertBoolean(row.pendingApproval, "Invitation pending");
+  assertBoolean(row.failed, "Invitation failed");
+  return row as unknown as GroupInvitation;
+}
+
+export function parseCreatedGroup(value: unknown): CreatedGroup {
+  const row = record(value, "Created group");
+  exactKeys(row, ["genesisOperationId", "group", "invitations"], "Created group");
+  assertScopedId(row.genesisOperationId, "Group genesis");
+  return { genesisOperationId: row.genesisOperationId, group: parseGroupInfo(row.group),
+    invitations: array(row.invitations, "Group invitations").map(parseGroupInvitation) };
+}
+
+export function parseGroupsPage(value: unknown): { groups: GroupInfo[]; next: string | null } {
+  const row = record(value, "Groups page");
+  exactKeys(row, ["groups", "next"], "Groups page");
+  assertOptionalScopedId(row.next, "Groups cursor");
+  return { groups: parseGroups(row.groups), next: row.next };
+}
+
+export function parseGroupAction(value: unknown):
+  | { kind: "one"; result: { operationId: string } }
+  | { kind: "many"; result: { operationIds: string[] } } {
+  const row = record(value, "Group action");
+  exactKeys(row, ["kind", "result"], "Group action");
+  assertClosedValue(row.kind, ["one", "many"], "Group action kind");
+  if (row.kind === "one") return { kind: "one", result: parseScopedOperationResponse(row.result) };
+  return { kind: "many", result: parseScopedOperationsResponse(row.result) };
+}
+
+export function parseGroupApprovals(value: unknown): GroupApproval[] {
+  return array(value, "Group approvals").map((value) => {
+    const row = record(value, "Group approval");
+    exactKeys(row, ["operationId", "issuer", "target", "requestedAtMs", "kind"], "Group approval");
+    assertScopedId(row.operationId, "Approval operation");
+    assertScopedId(row.issuer, "Approval issuer");
+    assertOptionalScopedId(row.target, "Approval target");
+    assertSafeCount(row.requestedAtMs, "Approval time");
+    assertClosedValue(row.kind, ["invite", "link", "join"], "Approval kind");
+    return row as unknown as GroupApproval;
+  });
+}
+
+export function parseApprovedGroupRequest(value: unknown): {
+  operationId: string; linkText: string | null;
+} {
+  const row = record(value, "Approved group request");
+  exactKeys(row, ["operationId", "linkText"], "Approved group request");
+  assertScopedId(row.operationId, "Approval operation");
+  assertOptionalString(row.linkText, "Approval link");
+  return { operationId: row.operationId, linkText: row.linkText };
+}
+
+export function parseCreatedGroupLink(value: unknown): {
+  linkOperationId: string; linkText: string | null; pendingApproval: boolean;
+} {
+  const row = record(value, "Created group link");
+  exactKeys(row, ["linkOperationId", "linkText", "pendingApproval"], "Created group link");
+  assertScopedId(row.linkOperationId, "Link operation");
+  assertOptionalString(row.linkText, "Group link");
+  assertBoolean(row.pendingApproval, "Link pending approval");
+  return { linkOperationId: row.linkOperationId, linkText: row.linkText,
+    pendingApproval: row.pendingApproval };
 }

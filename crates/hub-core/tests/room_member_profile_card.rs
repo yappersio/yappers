@@ -4,8 +4,8 @@ use hub_core::{
     domains::{SignatureDomain, signature_preimage},
     ids::{AccountId, CiphertextBlobHash, DeviceId, ManifestId, RoomId},
     limits::{
-        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, ROOM_MEMBER_PROFILE_CARD_BYTES,
-        ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
+        DISPLAY_NAME_BYTES, MAX_JS_SAFE_INTEGER, PROFILE_SMALL_AVATAR_BYTES,
+        ROOM_MEMBER_PROFILE_CARD_BYTES, ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES,
     },
     room_member_profile_card::*,
     room_scope::{RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
@@ -152,7 +152,7 @@ fn room_member_profile_card_topic_is_its_space_governance_scope() {
 
 #[test]
 fn room_member_profile_card_meets_its_exact_bounds() {
-    // Every field at its widest takes 321 bytes. An empty region is left off
+    // Every field at its widest takes 319 bytes. An empty region is left off
     // a bare body, and a region naming the largest photo takes 38: its
     // length prefix, the field's number and length, the hash and a
     // three-byte length. The region's cap leaves room for fields this build
@@ -160,12 +160,12 @@ fn room_member_profile_card_meets_its_exact_bounds() {
     let widest = RoomMemberProfileCardUnsigned {
         manifest_generation: u32::MAX,
         signer_device_generation: u32::MAX,
-        profile_revision: u64::MAX,
+        profile_revision: MAX_JS_SAFE_INTEGER,
         display_name: name(&"a".repeat(DISPLAY_NAME_BYTES)),
         issued_at_ms: u64::MAX,
         ..unsigned()
     };
-    assert_eq!(encode_canonical_body(&widest).unwrap().len(), 321);
+    assert_eq!(encode_canonical_body(&widest).unwrap().len(), 319);
     let largest_photo = MemberPhoto {
         bytes: u32::try_from(PROFILE_SMALL_AVATAR_BYTES).unwrap(),
         ..photo()
@@ -174,13 +174,13 @@ fn room_member_profile_card_meets_its_exact_bounds() {
         ext: photo_ext(largest_photo),
         ..widest
     };
-    assert_eq!(encode_canonical_body(&pictured).unwrap().len(), 359);
+    assert_eq!(encode_canonical_body(&pictured).unwrap().len(), 357);
     assert_eq!(
         encode_canonical_body(&signed(pictured)).unwrap().len(),
-        1 + 359 + 64
+        1 + 357 + 64
     );
-    assert_eq!(ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES, 577);
-    assert_eq!(ROOM_MEMBER_PROFILE_CARD_BYTES, 642);
+    assert_eq!(ROOM_MEMBER_PROFILE_CARD_UNSIGNED_BYTES, 575);
+    assert_eq!(ROOM_MEMBER_PROFILE_CARD_BYTES, 640);
 
     // A display name one byte longer does not exist, and does not decode.
     assert!(ProfileDisplayName::new("a".repeat(DISPLAY_NAME_BYTES + 1)).is_err());
@@ -259,7 +259,15 @@ fn room_member_profile_card_rejects_zero_fields_and_invalid_names() {
                 profile_revision: 0,
                 ..unsigned()
             },
-            RoomMemberProfileCardShapeError::ZeroProfileRevision,
+            RoomMemberProfileCardShapeError::InvalidProfileRevision,
+        ),
+        // A revision past what the webview reads exactly.
+        (
+            RoomMemberProfileCardUnsigned {
+                profile_revision: MAX_JS_SAFE_INTEGER + 1,
+                ..unsigned()
+            },
+            RoomMemberProfileCardShapeError::InvalidProfileRevision,
         ),
         (
             RoomMemberProfileCardUnsigned {

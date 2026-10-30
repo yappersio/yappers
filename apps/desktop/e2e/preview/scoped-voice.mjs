@@ -14,6 +14,7 @@ import {
   VOICE_CHANGED_EVENT,
   VOICE_SPEAKING_EVENT,
 } from "./scoped-context.mjs";
+import { permissionsOf } from "./scoped-state.mjs";
 
 const VOICE_LEVEL_EVENT = "scoped-voice-level";
 const VOICE_MIC_TEST_EVENT = "scoped-voice-mic-test";
@@ -89,6 +90,9 @@ const NOBODY_SPEAKING = { spaceId: null, channelId: null, speakers: [] };
 /** `commands` answers the voice commands; `tick()` moves the speaking set on. */
 export function voiceBackend(context) {
   const { state } = context;
+  if (state.voice.channel) Object.assign(state.voice.channel, {
+    joinId: context.nextId("voice-join").slice(0, 32), video: false, canShare: true,
+  });
   let frame = 0;
   let levelStep = 0;
   let speaking = NOBODY_SPEAKING;
@@ -115,6 +119,20 @@ export function voiceBackend(context) {
     const channel = space?.channels.find((candidate) => candidate.channelId === joined.channelId);
     if (channel === undefined) return null;
     return { space, channel, self: channel.participants.find(isLocalDevice) ?? null };
+  }
+
+  let mobileKey = null, mobileSession = 0, speaker = false;
+  function mobileAudio() {
+    const dm = context.dmCallAudio?.();
+    const key = state.voice.channel?.joinId ?? dm?.key ?? null;
+    if (key !== mobileKey) { mobileKey = key; mobileSession++; }
+    const active = state.voice.channel !== null || dm?.active === true;
+    const muted = state.voice.mobileMuted ?? state.voice.channel?.muted ?? dm?.muted ?? false;
+    return { supported: true, active, sessionKey: active ? mobileSession : null,
+      route: speaker ? "speaker" : "earpiece", speaker, aecAvailable: true, aecEnabled: true,
+      bluetoothPermissionNeeded: false, muted, idleMuted: false, serviceActive: active,
+      notificationVisible: active, captureActive: active && !state.voice.mobileError,
+      speechActivity: active ? 0 : null, error: state.voice.mobileError ?? null };
   }
 
   function stateView() {
@@ -171,6 +189,7 @@ export function voiceBackend(context) {
     // participant to freeze its link mid-retry, since a real drop-and-retry
     // is not otherwise modelled here.
     if (participant.retrying !== undefined) return { state: "retrying", reason: participant.retrying };
+    if (participant.unlinked === true) return null;
     if (state.voice.linking === true) return { state: "dialing" };
     return {
       state: "connected",
@@ -217,11 +236,17 @@ export function voiceBackend(context) {
       };
     },
     scoped_voice_select_devices(args) {
+      state.voice.mobileError = null; state.voice.mobileMuted = null; mobileSession++;
       assertDevice(args.inputDeviceId, INPUT_DEVICES);
       assertDevice(args.outputDeviceId, OUTPUT_DEVICES);
       state.voice.inputDeviceId = args.inputDeviceId;
       state.voice.outputDeviceId = args.outputDeviceId;
       return stateView();
+    },
+    mobile_audio_state: mobileAudio,
+    mobile_audio_set_speaker(args) {
+      if (mobileAudio().sessionKey !== args.expectedSessionKey) refuse("mobile_audio_state_changed");
+      speaker = args.speaker; return mobileAudio();
     },
     scoped_voice_join(args) {
       const { space, channel } = voiceChannel(args.spaceId, args.channelId);
@@ -242,6 +267,10 @@ export function voiceBackend(context) {
         via: null,
       });
       state.voice.channel = {
+        // As native: a camera join without stream standing joins with the camera off.
+        joinId: context.nextId("voice-join").slice(0, 32), canShare: true,
+        video: args.video === true &&
+          permissionsOf(space, context.localAccountId()).includes("stream"),
         spaceId: space.spaceId,
         channelId: channel.channelId,
         muted,
@@ -257,6 +286,16 @@ export function voiceBackend(context) {
         context.invalidate(scope.spacePresence(space.spaceId));
       }, LINK_SETUP_MS);
       announceMicTest();
+      return stateView();
+    },
+    scoped_voice_set_video(args) {
+      if (state.voice.channel?.joinId !== args.joinId) refuse("scoped_rejected");
+      if (args.video) context.requirePermission(current().space, "stream");
+      state.voice.channel.video = args.video;
+      const self = current().self;
+      if (self) self.video = args.video;
+      context.invalidate(scope.channel(current().space.spaceId, current().channel.channelId));
+      context.emit(VOICE_CHANGED_EVENT, { kind: "state" });
       return stateView();
     },
     scoped_voice_leave() {
@@ -327,8 +366,9 @@ export function voiceBackend(context) {
       const self = channel.participants.find(isLocalDevice) ?? null;
       return {
         participants: channel.participants.map((participant) => ({
+          video: participant.video === true,
           accountId: participant.accountId,
-          displayName: null,
+          displayName: participant.displayName ?? null,
           deviceId: participant.deviceId,
           muted: participant.muted,
           deafened: participant.deafened,

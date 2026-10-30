@@ -1,3 +1,5 @@
+import { openReport, profileReport } from "../reporting/reportStore";
+import "../reporting/reporting.css";
 import { MessageCircle } from "lucide-react";
 import { useState } from "react";
 import { useNavigate } from "react-router";
@@ -67,13 +69,41 @@ export function PersonProfileModal({
   // The card grows out of the name or row the reader pressed (a container transform).
   const [origin] = useState(() => recentPress()?.getBoundingClientRect() ?? null);
 
-  if (isMobileRuntime()) return <HubDialog open onClose={onClose} size="sm" title={messages.messages.profileEyebrow}
-    closeLabel={messages.common.close} initialFocus="close" contentProps={{ "data-person-profile": "" }}
-    footer={friend === null ? undefined : <HubButton type="button" variant="primary" icon={<MessageCircle aria-hidden="true" />}
-      onClick={() => { onClose(); void executeMessagesContactIntent(accountId, peerAccountId, navigate); }}>{text.message}</HubButton>}>
-    <MobilePublicProfile key={peerAccountId} accountId={peerAccountId} name={name} presence={friend === null ? null : shown.dot}
-      status={friend === null ? null : shown.label} about={friend?.profile?.about ?? null} banner={friend?.profile?.banner} />
-  </HubDialog>;
+  const target = profileReport(peerAccountId, name);
+  const footer = friend !== null || target !== null ? (
+    <div className="report-profile-actions">
+      {friend !== null && (
+        <HubButton variant="primary" icon={<MessageCircle aria-hidden="true" />}
+          onClick={() => {
+            onClose();
+            void executeMessagesContactIntent(accountId, peerAccountId, navigate);
+          }}>
+          {text.message}
+        </HubButton>
+      )}
+      {target !== null && (
+        <HubButton variant="danger" size="lg" className="report-action"
+          onClick={() => { onClose(); openReport(target); }}>
+          {messages.reporting.report}
+        </HubButton>
+      )}
+    </div>
+  ) : undefined;
+
+  if (isMobileRuntime()) {
+    return (
+      <HubDialog open onClose={onClose} size="sm" title={messages.messages.profileEyebrow}
+        closeLabel={messages.common.close} initialFocus="close"
+        contentProps={{ "data-person-profile": "" }} footer={footer}>
+        <MobilePublicProfile
+          key={peerAccountId} accountId={peerAccountId} name={name}
+          presence={friend === null ? null : shown.dot}
+          status={friend === null ? null : shown.label}
+          about={friend?.profile?.about ?? null} banner={friend?.profile?.banner}
+        />
+      </HubDialog>
+    );
+  }
 
   return (
     <HubDialog
@@ -85,21 +115,7 @@ export function PersonProfileModal({
       closeLabel={messages.common.close}
       initialFocus="close"
       contentProps={{ "data-person-profile": "" }}
-      footer={
-        friend === null ? undefined : (
-          <HubButton
-            type="button"
-            variant="primary"
-            icon={<MessageCircle aria-hidden="true" />}
-            onClick={() => {
-              onClose();
-              void executeMessagesContactIntent(accountId, peerAccountId, navigate);
-            }}
-          >
-            {text.message}
-          </HubButton>
-        )
-      }
+      footer={footer}
     >
       <section data-scope="person-card" data-part="root" data-placement="dialog"
         data-contact-account-id={peerAccountId}

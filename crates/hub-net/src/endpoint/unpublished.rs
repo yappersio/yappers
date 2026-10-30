@@ -50,7 +50,9 @@ impl EndpointConfig {
     }
 }
 
-/// Installs a deny-by-default policy even when a private endpoint has no home relays.
+/// The relay map a bind's policy trusts (`crate::relays::trusted::install`): in privacy mode
+/// the endpoint's own, empty without home relays, so it still restricts; in another mode
+/// none, which trusts every relay.
 pub(super) fn trusted_relay_map(
     mode: EndpointMode,
     relays: &Option<RelayMode>,
