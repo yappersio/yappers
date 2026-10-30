@@ -717,8 +717,8 @@ pub enum MessageArchiveStoreError {
     InvalidEnvelope,
     #[error("message archive plaintext is not a valid bounded DM body")]
     InvalidPlaintext,
-    /// An edit dated past this device's clock skew: admissible from `due_at_ms`, until when a
-    /// carrier holds it, as a message dated ahead waits for its time.
+    /// A peer's edit dated past this device's clock skew: admissible from `due_at_ms`, until when
+    /// a carrier holds it, as a message dated ahead waits for its time.
     #[error("message archive edit is not due before {due_at_ms}")]
     EditNotDue { due_at_ms: u64 },
     #[error("message archive envelope does not select the local device")]

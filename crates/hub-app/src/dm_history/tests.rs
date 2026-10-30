@@ -704,6 +704,65 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
     fixture.router.shutdown().await.unwrap();
 }
 
+/// F3: a peer's edit that reaches this device only on a sibling's history page, dated past this
+/// device's clock skew, is parked below this build's format, so the startup replay admits it
+/// once it is due.
+#[tokio::test]
+async fn a_peers_edit_not_due_yet_is_parked_until_the_startup_replay_admits_it() {
+    let fixture = Fixture::new().await;
+    let received = fixture.message(1, 120, LocalMessageDirection::Incoming);
+    let edited_at_ms =
+        hub_core::time::unix_now_ms().unwrap() + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 3_000;
+    let edit = DmHistoryEdit {
+        target: received,
+        edit_delivery_id: DeliveryId::from_bytes([121; 16]),
+        edit_packet_id: PacketId::from_bytes([121; 32]),
+        edited_at_ms,
+        text: DirectMessageText::new("edited ahead".to_owned()).unwrap(),
+        ext: DmHistoryEditExt {
+            direction: Some(hub_core::wire::ActivityDirection::RECEIVED),
+            ..Default::default()
+        },
+    };
+    // The sibling admitted it by its own clock, three seconds ahead of this device's.
+    fixture.apps[1]
+        .store()
+        .message_archive()
+        .admit_copied_edit(
+            &fixture.devices[1],
+            fixture.account,
+            fixture.peer,
+            &edit,
+            edited_at_ms,
+            &mut Entropy(122),
+        )
+        .unwrap();
+    assert!(fixture.sync().await.converged);
+    let edited = || {
+        fixture.apps[0]
+            .store()
+            .message_archive()
+            .edit(fixture.account, received)
+            .unwrap()
+    };
+    assert!(edited().is_none());
+    let replayable = fixture.apps[0]
+        .store()
+        .parked_history_page(hub_core::FORMAT_LEVEL, None)
+        .unwrap();
+    assert_eq!(replayable.rows.len(), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
+    super::parked::replay_parked_history(
+        &fixture.apps[0],
+        fixture.identities[0],
+        &fixture.devices[0],
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited().unwrap().edited_at_ms(), edited_at_ms);
+    fixture.router.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_row_the_server_cannot_open_is_left_out_of_its_page() {
     let fixture = Fixture::new().await;

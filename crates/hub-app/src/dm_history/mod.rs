@@ -189,8 +189,9 @@ impl DmHistoryError {
 impl DmHistoryError {
     /// An entry the archive refuses as it stands -- a body or conversation that conflicts with
     /// what this device holds, or that no own change could have written: it never admits on a
-    /// retry, so it is parked or settled, never retried. An edit not due yet is parked too, so
-    /// it never stalls the sibling's log: the edit's own delivery to this device waits for it.
+    /// retry, so it is parked or settled, never retried. A peer's edit not due yet is parked too,
+    /// so it never stalls the sibling's log, but below this build's format, so the startup replay
+    /// admits it once it is due (`session::parked_level`).
     pub(crate) const fn refuses_entry(&self) -> bool {
         use hub_store::MessageArchiveStoreError as Archive;
         matches!(

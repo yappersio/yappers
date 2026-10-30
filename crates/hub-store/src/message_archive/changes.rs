@@ -217,10 +217,11 @@ pub(super) fn edit_fits(message: &ArchivedMessage, author: AccountId, edit: &Arc
             || edit.text_bytes() <= DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES)
 }
 
-/// Seals `change`'s text with this device's key for `account_id`. An edit dated more than
+/// Seals `change`'s text with this device's key for `account_id`. A peer's edit dated more than
 /// `ALLOWED_CLOCK_SKEW_MS` past its admission, the bound a reaction's row keeps, is refused as
 /// [`MessageArchiveStoreError::EditNotDue`]: one from the far future would win every later edit,
-/// and its time could not reach the app intact.
+/// and its time could not reach the app intact. This account's own edit applies as its device
+/// dated it, as its own DMs list as written: a sibling's clock may run ahead.
 pub(crate) fn prepare_edit(
     device: &DeviceKeyBundle,
     account_id: AccountId,
@@ -244,7 +245,9 @@ pub(crate) fn prepare_edit(
     {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
     }
-    if change.edited_at_ms > admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) {
+    if direction == LocalMessageDirection::Incoming
+        && change.edited_at_ms > admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
+    {
         return Err(MessageArchiveStoreError::EditNotDue {
             due_at_ms: change.edited_at_ms - ALLOWED_CLOCK_SKEW_MS,
         });
