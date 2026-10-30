@@ -351,10 +351,10 @@ fn own_edit_applies_to_an_own_dm() {
     assert_eq!(shown(&store, &device, account, peer), ["typo"]);
 }
 
-/// A peer's edit dated past this device's clock skew is refused before it is sealed: it would win
-/// every later edit, and its time would break the page the app decodes.
+/// A peer's edit dated past this device's clock skew is refused before it is sealed, with the time
+/// it comes due: it would win every later edit, and its time would break the page the app decodes.
 #[test]
-fn edit_dated_past_the_clock_skew_is_refused() {
+fn edit_dated_past_the_clock_skew_is_refused_until_due() {
     const ADMITTED_AT_MS: u64 = 30_000;
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -386,7 +386,8 @@ fn edit_dated_past_the_clock_skew_is_refused() {
     for edited_at_ms in [ADMITTED_AT_MS + ALLOWED_CLOCK_SKEW_MS + 1, u64::MAX] {
         assert!(matches!(
             prepare([71; 16], edited_at_ms),
-            Err(MessageArchiveStoreError::InvalidPlaintext)
+            Err(MessageArchiveStoreError::EditNotDue { due_at_ms })
+                if due_at_ms == edited_at_ms - ALLOWED_CLOCK_SKEW_MS
         ));
     }
     let at_bound = prepare([72; 16], ADMITTED_AT_MS + ALLOWED_CLOCK_SKEW_MS).unwrap();

@@ -36,6 +36,7 @@ use std::{
 };
 
 use hub_app::{ScopedMemberPresence, ScopedPeerLink, ScopedTypingChange};
+use hub_core::limits::MAX_JS_SAFE_INTEGER;
 use hub_net::HubTransportPath;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
@@ -416,7 +417,7 @@ impl DesktopState {
             network_generation: self.network_generation_value.load(Ordering::Acquire),
             identity,
         };
-        let captured_at_ms = now_ms()?.min(9_007_199_254_740_991);
+        let captured_at_ms = now_ms()?.min(MAX_JS_SAFE_INTEGER);
         let projection = self
             .app
             .project_ready_account(identity.account_id(), captured_at_ms)
@@ -483,7 +484,7 @@ impl DesktopState {
                         account_id: encode_id(row.account_id.as_bytes()),
                         state,
                         hidden: row.hidden,
-                        last_seen_ms: last_seen_ms.map(|seen| seen.min(9_007_199_254_740_991)),
+                        last_seen_ms: last_seen_ms.map(|seen| seen.min(MAX_JS_SAFE_INTEGER)),
                     }
                 })
                 .collect(),

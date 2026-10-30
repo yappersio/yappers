@@ -218,8 +218,9 @@ pub(super) fn edit_fits(message: &ArchivedMessage, author: AccountId, edit: &Arc
 }
 
 /// Seals `change`'s text with this device's key for `account_id`. An edit dated more than
-/// `ALLOWED_CLOCK_SKEW_MS` past its admission is refused, the bound a reaction's row keeps: one
-/// from the far future would win every later edit, and its time could not reach the app intact.
+/// `ALLOWED_CLOCK_SKEW_MS` past its admission, the bound a reaction's row keeps, is refused as
+/// [`MessageArchiveStoreError::EditNotDue`]: one from the far future would win every later edit,
+/// and its time could not reach the app intact.
 pub(crate) fn prepare_edit(
     device: &DeviceKeyBundle,
     account_id: AccountId,
@@ -239,10 +240,14 @@ pub(crate) fn prepare_edit(
         || change.target.as_bytes() == &[0; DELIVERY_BYTES]
         || change.edited_at_ms == 0
         || admitted_at_ms == 0
-        || change.edited_at_ms > admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
         || change.text.trim().is_empty()
     {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
+    }
+    if change.edited_at_ms > admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS) {
+        return Err(MessageArchiveStoreError::EditNotDue {
+            due_at_ms: change.edited_at_ms - ALLOWED_CLOCK_SKEW_MS,
+        });
     }
     let binding = LocalMessageBinding::new(
         device,

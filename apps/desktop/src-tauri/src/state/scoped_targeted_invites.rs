@@ -7,7 +7,7 @@ use super::scoped_spaces::{
 };
 use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 use hub_app::ScopedTargetedInviteRow;
-use hub_core::ids::RoomOperationId;
+use hub_core::{ids::RoomOperationId, limits::MAX_JS_SAFE_INTEGER};
 use serde::{Deserialize, Serialize};
 
 const MAX_CURSOR_BYTES: usize = 1024;
@@ -39,8 +39,8 @@ fn row(value: ScopedTargetedInviteRow) -> Row {
     Row {
         invite_operation_id: encode_id(value.invite_operation_id.as_bytes()),
         target_account_id: encode_id(value.target_account_id.as_bytes()),
-        issued_at_ms: value.issued_at_ms.min(9_007_199_254_740_991),
-        expires_at_ms: value.expires_at_ms.min(9_007_199_254_740_991),
+        issued_at_ms: value.issued_at_ms.min(MAX_JS_SAFE_INTEGER),
+        expires_at_ms: value.expires_at_ms.min(MAX_JS_SAFE_INTEGER),
         lifecycle: value.lifecycle,
         accepted_operation_id: value
             .accepted_operation_id
@@ -93,7 +93,7 @@ impl DesktopState {
             .as_deref()
             .map(|text| Cursor::decode(text, &binding))
             .transpose()?;
-        let captured_at_ms = now_ms()?.min(9_007_199_254_740_991);
+        let captured_at_ms = now_ms()?.min(MAX_JS_SAFE_INTEGER);
         let page = self
             .app
             .scoped_rooms()
