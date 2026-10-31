@@ -45,7 +45,7 @@ pub enum MessageType {
     BackupBuddyRequest = 0x0028,
     BackupBuddyResponse = 0x0029,
     BackupFileChunk = 0x002a,
-    /// Bounded mailbox operation envelope; its service handler remains unwired.
+    /// Bounded mailbox operation envelope.
     MailboxFrame = 0x002b,
     /// Root-authorized friend-assisted history; separate from mailbox custody.
     FriendRecoveryFrame = 0x002c,

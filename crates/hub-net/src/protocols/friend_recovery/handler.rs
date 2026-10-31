@@ -116,6 +116,17 @@ impl<S: FriendRecoveryService> FriendRecoveryHandler<S> {
         let mut budget = AuthorityExchangeFrameBudget::new(MAX_FRIEND_RECOVERY_BYTES);
         if let Some(reply) = decoded.unsupported_reply()? {
             framing::write(send, &reply, deadline, &mut budget).await?;
+        } else if decoded.frame.kind == FriendRecoveryKind::READ
+            && matches!(decoded.payload, PayloadStatus::Malformed(_))
+        {
+            outcome(
+                send,
+                decoded.frame.request_id,
+                Outcome::REJECTED,
+                deadline,
+                &mut budget,
+            )
+            .await?;
         } else {
             if !matches!(decoded.payload, PayloadStatus::Known)
                 || decoded.frame.kind != FriendRecoveryKind::READ

@@ -136,7 +136,7 @@ async fn reply_kinds_reset_without_a_response_and_the_same_connection_still_read
 }
 
 #[tokio::test]
-async fn zero_id_none_kind_and_over_kind_payload_reset_before_lookup() {
+async fn invalid_envelopes_reset_and_a_malformed_read_rejects_before_lookup() {
     let f = Fixture::new();
     let service = f.service(Mode::History);
     let calls = Arc::clone(&service.calls);
@@ -162,11 +162,16 @@ async fn zero_id_none_kind_and_over_kind_payload_reset_before_lookup() {
         send.shutdown().await.unwrap();
         let deadline = framing::deadline().unwrap();
         let mut budget = crate::AuthorityExchangeFrameBudget::new(MAX_FRIEND_RECOVERY_BYTES);
-        assert!(
-            framing::read(&mut recv, deadline, &mut budget, None)
-                .await
-                .is_err()
-        );
+        let reply = framing::read(&mut recv, deadline, &mut budget, None).await;
+        if change == 3 {
+            let reply = reply.unwrap();
+            assert_eq!(
+                outcome(&reply.frame, request.request_id).code,
+                Outcome::REJECTED
+            );
+        } else {
+            assert!(reply.is_err());
+        }
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     FriendRecoveryClient::new()

@@ -16,6 +16,8 @@ const WIRE_VERSION: u16 = 1;
 /// retired for the channel object key grant; then the content-offer metadata and key slot AADs.
 pub const RESERVED_DOMAINS: &[&[u8]] = &[
     b"hub.mailbox-recovery-read-signature.v1",
+    b"hub.mailbox-command.v1",
+    b"hub.mailbox-command-payload-hash.v1",
     b"hub.dm-typing-notice-signature.v1",
     b"hub.room-core.actor.v1",
     b"hub.room-core.anchor-actor.v1",
