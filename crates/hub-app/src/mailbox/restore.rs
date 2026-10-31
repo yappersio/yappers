@@ -217,7 +217,12 @@ pub fn prepare_recovery(
 ) -> Result<PreparedRecovery, RestoreError> {
     let authority =
         selection::gather_authority(store, account, &candidates, gathered, devices_declared_lost)?;
-    let sources = candidates.into_iter().map(|c| (c.job, c.start)).collect();
+    let mut sources = Vec::new();
+    for candidate in candidates {
+        if selection::current_publisher(&candidate, &authority)? {
+            sources.push((candidate.job, candidate.start));
+        }
+    }
     Ok(PreparedRecovery {
         repository: store
             .mailbox()

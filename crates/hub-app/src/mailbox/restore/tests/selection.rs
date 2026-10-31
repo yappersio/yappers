@@ -150,3 +150,84 @@ fn local_binding_and_foreign_account_fail_without_mutating_staging() {
     );
     assert_eq!(f.store.persisted_rows_fingerprint().unwrap(), before);
 }
+
+#[test]
+fn revoked_source_contributes_governance_but_current_sibling_supplies_recovery_control() {
+    let f = Fixture::new();
+    let old = candidate(&f);
+    stage_by(
+        &f,
+        [214; 16],
+        false,
+        false,
+        &f.sibling,
+        &f.sibling_certificate,
+    );
+    let current = read_recovery_staged(
+        &f.store,
+        f.local.account(),
+        [214; 16],
+        &f.local.mnemonic,
+        |_| Some(owner_service().public_key()),
+    )
+    .unwrap();
+    let mut operations = f.local.authority.operations().to_vec();
+    let height = operations
+        .iter()
+        .map(|op| op.unsigned.id_body.logical_height)
+        .max()
+        .unwrap()
+        + 1;
+    operations.push(
+        f.local
+            .root
+            .revoke_device_with_lanes(
+                f.local.device.device_id(),
+                1,
+                0,
+                None,
+                hub_core::wire::SparseMerkleRoot::from_bytes([0; 32]),
+                None,
+                hub_core::governance::GovernanceRefs::new(
+                    f.local.authority.governance_heads().to_vec(),
+                )
+                .unwrap(),
+                height,
+            )
+            .unwrap(),
+    );
+    let authority = ValidatedMailboxAuthority::validate(f.local.account(), operations).unwrap();
+    let prepared = prepare_recovery(
+        &f.store,
+        f.local.account(),
+        vec![old, current],
+        std::slice::from_ref(&authority),
+        false,
+        |_| Some(owner_service().public_key()),
+    )
+    .unwrap();
+    prepared.commit(&f.store).unwrap();
+    let installed = f
+        .store
+        .mailbox()
+        .load_control_authority(f.local.account(), f.local.account())
+        .unwrap()
+        .unwrap();
+    assert!(installed.known_revoked(f.local.device.device_id(), 1));
+    assert_eq!(installed.operations(), authority.operations());
+    let old = f
+        .store
+        .mailbox()
+        .record_progress(f.local.account(), [213; 16])
+        .unwrap()
+        .unwrap();
+    let current = f
+        .store
+        .mailbox()
+        .record_progress(f.local.account(), [214; 16])
+        .unwrap()
+        .unwrap();
+    use hub_core::mailbox::storage_types::client_restore::RecordDownloadState;
+    assert_ne!(old.row().state, RecordDownloadState::INSTALLED);
+    assert_eq!(current.row().state, RecordDownloadState::INSTALLED);
+}

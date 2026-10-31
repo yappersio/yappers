@@ -20,6 +20,23 @@ mod history_sources;
 mod root;
 mod selection;
 fn stage(f: &Fixture, job: [u8; 16], trailing: bool, critical_contact: bool) {
+    stage_by(
+        f,
+        job,
+        trailing,
+        critical_contact,
+        &f.local.device,
+        &f.local.certificate,
+    );
+}
+fn stage_by(
+    f: &Fixture,
+    job: [u8; 16],
+    trailing: bool,
+    critical_contact: bool,
+    device: &hub_crypto::DeviceKeyBundle,
+    certificate: &hub_core::mailbox::ticket::DeviceCertificate,
+) {
     let account = f.local.account();
     let store = Fixture::stores()[0];
     let owner = owner_image(f, 1, 1, 1);
@@ -98,9 +115,7 @@ fn stage(f: &Fixture, job: [u8; 16], trailing: bool, critical_contact: bool) {
         signature: zero,
         ext: Default::default(),
     };
-    let start = f
-        .local
-        .device
+    let start = device
         .sign_mailbox_recovery_start(
             account,
             store,
@@ -110,7 +125,7 @@ fn stage(f: &Fixture, job: [u8; 16], trailing: bool, critical_contact: bool) {
                 governance_pages: summary.pages,
                 governance_bytes: summary.bytes,
                 governance_digest: summary.digest,
-                publisher: CanonicalBytes::from_value(&f.local.certificate).unwrap(),
+                publisher: CanonicalBytes::from_value(certificate).unwrap(),
                 signature: zero,
                 ext: Default::default(),
             },

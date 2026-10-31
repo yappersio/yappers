@@ -1,5 +1,5 @@
-//! Both data-only root activation and control restoration check every recovery
-//! publisher against the gathered governance union before releasing a capability.
+//! Both root activation and control restoration require a current recovery publisher
+//! after every source contributes to the gathered governance union.
 use super::*;
 use hub_core::ids::IrohEndpointId;
 
@@ -61,21 +61,39 @@ pub(super) fn gather_authority(
         });
     }
     let authority = authority.ok_or(RestoreError::Sources)?;
-    let manifest = authority
+    authority
         .manifest()
         .map_err(|_| RestoreError::ResetRequired)?;
     let mut jobs = std::collections::BTreeSet::new();
+    let mut current = false;
     for candidate in candidates {
         if candidate.account != account || !jobs.insert(candidate.job) {
             return Err(RestoreError::Sources);
         }
-        let publisher = candidate
-            .start
-            .publisher
-            .decode()
-            .map_err(AuthorityError::from)?;
-        if authority.known_revoked(publisher.device_id, publisher.device_generation)
-            || !manifest
+        current |= current_publisher(candidate, &authority)?;
+    }
+    if !current {
+        return Err(RestoreError::ResetRequired);
+    }
+    Ok(authority)
+}
+
+/// A rejected publisher contributes governance evidence, but no secret or recovered settings.
+pub(super) fn current_publisher(
+    candidate: &RecoveryCandidate,
+    authority: &ValidatedMailboxAuthority,
+) -> Result<bool, RestoreError> {
+    let publisher = candidate
+        .start
+        .publisher
+        .decode()
+        .map_err(AuthorityError::from)?;
+    let manifest = authority
+        .manifest()
+        .map_err(|_| RestoreError::ResetRequired)?;
+    Ok(
+        !authority.known_revoked(publisher.device_id, publisher.device_generation)
+            && manifest
                 .id_body
                 .active_devices
                 .as_slice()
@@ -85,10 +103,6 @@ pub(super) fn gather_authority(
                         && device.device_generation == publisher.device_generation
                         && device.signing_public_key.as_bytes() == &publisher.signing_key
                         && device.encryption_public_key.as_bytes() == &publisher.encryption_key
-                })
-        {
-            return Err(RestoreError::ResetRequired);
-        }
-    }
-    Ok(authority)
+                }),
+    )
 }
