@@ -223,3 +223,29 @@ impl MailboxRepository<'_> {
             .rows)
     }
 }
+
+/// Advances a retained fixture's local schedule without changing its ciphertext or observation.
+#[cfg(any(test, feature = "test-support"))]
+pub fn make_quarantine_due(
+    store: &crate::Store,
+    account: AccountId,
+    source: StoreId,
+    copy: CopyId,
+    now: u64,
+) -> MailboxResult<()> {
+    let tx = crate::durable_write(&store.database())?;
+    let key = key(account, source, copy);
+    let old = tx
+        .open_table(schema::MAILBOX_QUARANTINE)?
+        .get(key.as_slice())?
+        .map(|value| value.value().to_vec())
+        .ok_or(MailboxError::NotFound)?;
+    let mut row: ClientQuarantineRow = decode_canonical_body(&old)?;
+    row.next_retry_ms = now;
+    let bytes = encode_canonical_body(&row)?;
+    bounds::charge_row(&tx, &row, key.len(), Some(old.len()), Some(bytes.len()))?;
+    tx.open_table(schema::MAILBOX_QUARANTINE)?
+        .insert(key.as_slice(), bytes.as_slice())?;
+    tx.commit()?;
+    Ok(())
+}

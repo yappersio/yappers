@@ -76,7 +76,7 @@ async fn initialize_authorized(
         return Err(InitialSetupError::Binding);
     }
     let resources = app.mailbox_resources.get(account)?;
-    let mut opportunity = resources.fetch.begin()?;
+    let mut opportunity = resources.fetch.begin_wait().await?;
     let began = Instant::now();
     let mut admitted = Vec::new();
     for (index, configured) in selected.iter().enumerate() {

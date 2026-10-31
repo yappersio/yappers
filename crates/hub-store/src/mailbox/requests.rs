@@ -12,6 +12,9 @@ use hub_core::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 mod admission;
+mod admission_inputs;
+mod cleanup;
+pub use cleanup::{RequestCleanupCursor, RequestCleanupPage};
 mod complete;
 mod discovery;
 pub use admission::{IncomingRequestCommit, MAX_PENDING_INBOUND_REQUESTS, PreparedIncomingRequest};
@@ -19,7 +22,7 @@ mod lifecycle;
 mod live;
 pub use live::{LiveRequestPage, LiveRequestStage, PreparedLiveControl, PreparedLiveRequest};
 mod outbox;
-mod semantic;
+pub(in crate::mailbox) mod semantic;
 mod stage;
 pub use complete::PreparedControlJob;
 pub use outbox::{PreparedRequestIntent, RequestOutboxCursor, RequestOutboxPage};
@@ -96,7 +99,7 @@ pub(super) fn control_key(account: AccountId, store: StoreId, id: CopyId) -> Vec
     ]
     .concat()
 }
-fn control_identity(kind: ClientControlKind, body: &[u8]) -> [u8; 32] {
+pub(in crate::mailbox) fn control_identity(kind: ClientControlKind, body: &[u8]) -> [u8; 32] {
     let mut hash = blake3::Hasher::new_derive_key("hub.mailbox.local-control-identity.v1");
     hash.update(&kind.code().to_be_bytes());
     hash.update(body);

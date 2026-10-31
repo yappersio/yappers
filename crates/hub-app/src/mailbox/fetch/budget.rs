@@ -19,6 +19,13 @@ pub(super) struct Budget {
     )>,
 }
 impl Budget {
+    pub(super) fn exhausted() -> Self {
+        Self {
+            bytes: 0,
+            items: 0,
+            seen: Default::default(),
+        }
+    }
     pub(super) fn new() -> Self {
         Self {
             bytes: MAX_FETCH_BYTES,

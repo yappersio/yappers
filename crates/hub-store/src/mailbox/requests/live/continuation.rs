@@ -59,12 +59,15 @@ impl MailboxRepository<'_> {
         {
             return Err(MailboxError::Integrity("live authority continuation scope"));
         }
-        crate::mailbox::control::persistence::put(
+        let hint = hint_key(event)?;
+        let previous = pointer(&tx, &hint)?;
+        crate::mailbox::restore::retention::change_reference(
             &tx,
-            schema::MAILBOX_CONTROL,
-            &hint_key(event)?,
-            &job,
+            event.account,
+            previous,
+            Some(job),
         )?;
+        crate::mailbox::control::persistence::put(&tx, schema::MAILBOX_CONTROL, &hint, &job)?;
         tx.commit()?;
         Ok(())
     }
@@ -79,9 +82,23 @@ impl MailboxRepository<'_> {
         Ok(())
     }
 }
-pub(super) fn remove_in_write(
+pub(in crate::mailbox::requests) fn remove_in_write(
     tx: &redb::WriteTransaction,
     event: &ClientControlSemanticRow,
 ) -> MailboxResult<()> {
-    crate::mailbox::control::persistence::remove(tx, schema::MAILBOX_CONTROL, &hint_key(event)?)
+    let hint = hint_key(event)?;
+    let previous = pointer(tx, &hint)?;
+    crate::mailbox::restore::retention::change_reference(tx, event.account, previous, None)?;
+    crate::mailbox::control::persistence::remove(tx, schema::MAILBOX_CONTROL, &hint)
+}
+fn pointer(tx: &redb::WriteTransaction, hint: &[u8]) -> MailboxResult<Option<[u8; 16]>> {
+    tx.open_table(schema::MAILBOX_CONTROL)?
+        .get(hint)?
+        .map(|value| {
+            value
+                .value()
+                .try_into()
+                .map_err(|_| MailboxError::Integrity("live authority job pointer"))
+        })
+        .transpose()
 }

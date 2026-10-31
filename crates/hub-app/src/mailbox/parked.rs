@@ -2,6 +2,7 @@
 //! No network, transport ACK, receipt, timer or unbounded parked-table scan is created here.
 
 mod process;
+use super::fetch::{FetchLease, FetchOpportunity};
 use hub_core::ids::AccountId;
 use hub_crypto::DeviceKeyBundle;
 use hub_store::mailbox::{
@@ -23,6 +24,7 @@ impl Drop for InFlight {
 #[derive(Clone)]
 struct Lease {
     _active: Arc<InFlight>,
+    _account: FetchLease,
 }
 
 /// Scoped failures leave their exact original evidence available for a later opportunity.
@@ -62,7 +64,7 @@ pub struct ParkedReplayCoordinator {
     cpu: Arc<Semaphore>,
 }
 impl ParkedReplayCoordinator {
-    /// Creates an unwired account runtime component without starting any task.
+    /// Creates an account runtime component without starting any task.
     pub fn new(account: AccountId) -> Self {
         Self {
             account,
@@ -71,12 +73,13 @@ impl ParkedReplayCoordinator {
             cpu: Arc::new(Semaphore::new(1)),
         }
     }
-    fn enter(&self) -> MailboxResult<Lease> {
+    fn enter(&self, account_lease: FetchLease) -> MailboxResult<Lease> {
         self.busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| MailboxError::StateChanged)?;
         Ok(Lease {
             _active: Arc::new(InFlight(Arc::clone(&self.busy))),
+            _account: account_lease,
         })
     }
     async fn blocking<T: Send + 'static>(
@@ -106,6 +109,27 @@ impl ParkedReplayCoordinator {
         device: Arc<DeviceKeyBundle>,
         retained: Vec<Arc<DeviceKeyBundle>>,
         now_ms: u64,
+        opportunity: &mut FetchOpportunity,
+    ) -> MailboxResult<ReplayReport> {
+        let reservation = opportunity.reserve_replay_page(self.account)?;
+        let report = tokio::time::timeout_at(
+            opportunity.deadline(),
+            self.run(app, device, retained, now_ms, opportunity.lease()),
+        )
+        .await
+        .map_err(|_| MailboxError::StateChanged)??;
+        opportunity
+            .settle_local(reservation, report.scanned, report.bytes)
+            .map_err(|_| MailboxError::Integrity("parked replay allowance"))?;
+        Ok(report)
+    }
+    async fn run(
+        &self,
+        app: Arc<crate::HubApp>,
+        device: Arc<DeviceKeyBundle>,
+        retained: Vec<Arc<DeviceKeyBundle>>,
+        now_ms: u64,
+        account_lease: FetchLease,
     ) -> MailboxResult<ReplayReport> {
         if retained.len() > 32
             || retained.iter().any(|key| {
@@ -114,7 +138,7 @@ impl ParkedReplayCoordinator {
         {
             return Err(MailboxError::InvalidInput("retained replay keys"));
         }
-        let lease = self.enter()?;
+        let lease = self.enter(account_lease)?;
         let account = self.account;
         let after = self
             .cursor

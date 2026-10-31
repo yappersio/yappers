@@ -11,7 +11,7 @@ fn live_latest_verification_moves_one_event_without_installing_a_ticket_or_conta
         .mailbox()
         .prepare_live_request(account, &f.local.device, &request, 1100)
         .unwrap();
-    prepared.row.ext = postcard::from_bytes(&[3, 6, 1, 7]).unwrap();
+    prepared.row.ext = postcard::from_bytes(&[3, 8, 1, 7]).unwrap();
     f.store
         .mailbox()
         .stage_live_request(prepared, true)
@@ -57,7 +57,7 @@ fn live_latest_verification_moves_one_event_without_installing_a_ticket_or_conta
     assert_eq!(events[0].body, event.body);
     assert_eq!(
         postcard::to_allocvec(&events[0].ext).unwrap(),
-        vec![3, 6, 1, 7]
+        vec![3, 8, 1, 7]
     );
     assert!(!events[0].handled);
     assert_eq!(f.store.relationships().usage(account).unwrap(), before);

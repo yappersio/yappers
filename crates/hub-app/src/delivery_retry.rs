@@ -1093,6 +1093,18 @@ impl<'app> DeliveryRetry<'app> {
                         exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                     return Ok(DeliveryFlow::Next);
                 };
+                if matches!(&mailbox_result, Err(DeliveryRetryError::MailboxFetch(error))
+                    if matches!(error.as_ref(), crate::mailbox::fetch::FetchError::Busy))
+                {
+                    let retry = self
+                        .app
+                        .message_clock()
+                        .now_ms(hub_core::time::unix_now_ms_saturating())
+                        .saturating_add(1000);
+                    report.next_retry_at_ms =
+                        Some(report.next_retry_at_ms.map_or(retry, |at| at.min(retry)));
+                    return Ok(DeliveryFlow::Next);
+                }
                 let mailbox_refused =
                     matches!(mailbox_result, Ok(MailboxMaintenance::Failed) | Err(_));
                 match mailbox_result {

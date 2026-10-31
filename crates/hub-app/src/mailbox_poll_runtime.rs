@@ -55,6 +55,12 @@ pub enum MailboxPollTrigger {
     Manual,
     /// Explicit catalog/control/network-change notification.
     ConfigurationChanged,
+    /// The application returned to the foreground.
+    Foreground,
+    /// The existing endpoint regained network connectivity.
+    Reconnect,
+    /// Retained local ciphertext reached its retry deadline.
+    Due,
 }
 /// Receive observations contain no user-level Delivered/Read promise.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +93,21 @@ pub struct MailboxPollRuntime {
 #[derive(Clone)]
 pub(crate) struct MailboxPollHandle(mpsc::Sender<Command>);
 impl MailboxPollHandle {
+    pub(crate) fn trigger(
+        &self,
+        trigger: MailboxPollTrigger,
+    ) -> Result<bool, MailboxPollRuntimeError> {
+        match self.0.try_send(Command::Fetch {
+            trigger,
+            reply: None,
+        }) {
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(MailboxPollRuntimeError::RuntimeClosed)
+            }
+        }
+    }
     /// Joins the current opportunity, or starts one when idle; never adds a retry loop.
     pub(crate) async fn poll_now(&self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
         let (reply, response) = oneshot::channel();
@@ -116,6 +137,8 @@ impl MailboxPollRuntime {
         config: MailboxPollRuntimeConfig,
     ) -> Result<Self, MailboxPollRuntimeError> {
         let (commands, rx) = mpsc::channel(COMMAND_CAPACITY);
+        let handle = MailboxPollHandle(commands);
+        work.register(handle.clone())?;
         let (snapshots_tx, snapshots) = watch::channel(None);
         let (completions, _) = broadcast::channel(COMPLETION_CAPACITY);
         let (ready, startup) = oneshot::channel();
@@ -128,7 +151,7 @@ impl MailboxPollRuntime {
             ready,
         ));
         Ok(Self {
-            handle: MailboxPollHandle(commands),
+            handle,
             startup: Some(startup),
             join: Some(join),
             snapshots,
@@ -153,16 +176,8 @@ impl MailboxPollRuntime {
     }
     /// Coalesces explicit source/control changes; the next turn reads the new catalog.
     pub fn configuration_changed(&self) -> Result<bool, MailboxPollRuntimeError> {
-        match self.handle.0.try_send(Command::Fetch {
-            trigger: MailboxPollTrigger::ConfigurationChanged,
-            reply: None,
-        }) {
-            Ok(()) => Ok(true),
-            Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
-            Err(mpsc::error::TrySendError::Closed(_)) => {
-                Err(MailboxPollRuntimeError::RuntimeClosed)
-            }
-        }
+        self.handle
+            .trigger(MailboxPollTrigger::ConfigurationChanged)
     }
     /// Acknowledges actor startup/queue ownership; it makes no remote-readiness claim.
     pub async fn wait_startup(&mut self) -> Result<(), MailboxPollRuntimeError> {
@@ -233,8 +248,15 @@ pub enum MailboxPollRuntimeError {
 }
 
 trait ReceiveWork: Send + Sync + 'static {
+    fn register(&self, _handle: MailboxPollHandle) -> Result<(), MailboxPollRuntimeError> {
+        Ok(())
+    }
+    fn foreground(&self) -> bool {
+        true
+    }
     fn receive(
         &self,
+        trigger: MailboxPollTrigger,
     ) -> impl std::future::Future<Output = Result<MailboxPollReport, MailboxInboxError>> + Send;
 }
 struct AccountWork {
@@ -242,7 +264,20 @@ struct AccountWork {
     endpoint: IrohEndpoint,
 }
 impl ReceiveWork for AccountWork {
-    async fn receive(&self) -> Result<MailboxPollReport, MailboxInboxError> {
-        self.inbox.fetch(&self.endpoint).await
+    fn register(&self, handle: MailboxPollHandle) -> Result<(), MailboxPollRuntimeError> {
+        self.inbox
+            .register_poll_handle(handle)
+            .map_err(|error| MailboxPollRuntimeError::Inbox(Arc::new(error)))
+    }
+    fn foreground(&self) -> bool {
+        self.inbox.foreground()
+    }
+    async fn receive(
+        &self,
+        trigger: MailboxPollTrigger,
+    ) -> Result<MailboxPollReport, MailboxInboxError> {
+        self.inbox
+            .fetch_with(&self.endpoint, trigger != MailboxPollTrigger::Due)
+            .await
     }
 }

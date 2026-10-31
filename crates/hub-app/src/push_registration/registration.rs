@@ -100,7 +100,8 @@ pub(super) async fn register(
         .map_err(|_| PushAttemptError::Retry)?;
     let mut opportunity = resources
         .fetch
-        .begin()
+        .begin_wait()
+        .await
         .map_err(|_| PushAttemptError::Retry)?;
     let stores = selected(network, &resources, &opportunity).await?;
     if stores.is_empty() {

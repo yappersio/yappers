@@ -37,22 +37,12 @@ impl HubApp {
             .mailbox_resources
             .get(account)
             .map_err(|_| ContactAttemptError::Worker)?;
-        let opportunity = resources
-            .fetch
-            .begin()
-            .map_err(|_| ContactAttemptError::Worker)?;
         let catalog = self.mailbox_catalog()?;
-        let runtime = ContactAttemptRuntime {
-            #[cfg(test)]
-            scripted: None,
-            admission: &opportunity,
-            store: self.shared_store(),
-            device,
-            blocking: Arc::clone(&resources.setup),
-            client: &resources.client,
-            endpoint,
-            catalog: &catalog,
-        };
+        let until = tokio::time::Instant::now() + crate::mailbox::fetch::MAX_FETCH_TIME;
+        let permit = tokio::time::timeout_at(until, Arc::clone(&resources.setup).acquire_owned())
+            .await
+            .map_err(|_| ContactAttemptError::Deadline)?
+            .map_err(|_| ContactAttemptError::Worker)?;
         let now = self
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
@@ -63,10 +53,13 @@ impl HubApp {
             .clone();
         let account_endpoint = *endpoint.id().as_bytes();
         let receipt_state = Arc::clone(&resources);
-        let receipt_device = Arc::clone(&runtime.device);
+        let receipt_device = Arc::clone(&device);
         let receipt_catalog = Arc::clone(&catalog);
-        let selected = runtime
-            .disk(opportunity.deadline(), move |store| {
+        let store = self.shared_store();
+        let selected = tokio::time::timeout_at(
+            until,
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 let identity = store.local_identity()?.ok_or(MailboxError::StateChanged)?;
                 if identity.account_id() != account
                     || identity.iroh_endpoint_id().as_bytes() != &account_endpoint
@@ -77,7 +70,7 @@ impl HubApp {
                     .receipts
                     .lock()
                     .map_err(|_| MailboxError::StateChanged)?
-                    .stage(store, &receipt_device, &receipt_catalog, now);
+                    .stage(&store, &receipt_device, &receipt_catalog, now);
                 let receipt_due = match receipt_due {
                     Ok(due) => due,
                     Err(_) => {
@@ -95,16 +88,19 @@ impl HubApp {
                     if (row.kind == InnerKind::RECEIPT && receipts_allowed)
                         || (row.kind == InnerKind::TICKET_EXCHANGE
                             && (now >= hub_store::mailbox::send_intent::send_deadline(row)
-                                || decision_ready(store, row)?))
+                                || decision_ready(&store, row)?))
                     {
                         key = Some(SendKey::of(row));
                         continuation = Some(hub_store::mailbox::send_intent::due_send_cursor(row));
                         break;
                     }
                 }
-                Ok((key, continuation, page.more || key.is_some(), receipt_due))
-            })
-            .await?;
+                Ok::<_, MailboxError>((key, continuation, page.more || key.is_some(), receipt_due))
+            }),
+        )
+        .await
+        .map_err(|_| ContactAttemptError::Deadline)?
+        .map_err(|_| ContactAttemptError::Worker)??;
         *resources
             .control_send_after
             .lock()
@@ -123,6 +119,22 @@ impl HubApp {
                     .3
                     .map(|at| std::time::Duration::from_millis(at.saturating_sub(now)))
             });
+        };
+        let opportunity = resources
+            .fetch
+            .begin_until(until)
+            .await
+            .map_err(|_| ContactAttemptError::Deadline)?;
+        let runtime = ContactAttemptRuntime {
+            #[cfg(test)]
+            scripted: None,
+            admission: &opportunity,
+            store: self.shared_store(),
+            device,
+            blocking: Arc::clone(&resources.setup),
+            client: &resources.client,
+            endpoint,
+            catalog: &catalog,
         };
         let facts = SendOpportunity {
             now_ms: now,

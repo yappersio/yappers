@@ -97,9 +97,16 @@ mailbox_body! {
         job:[u8;16],
     }
 }
+crate::codec::extensions! {
+    /// Local consumer ownership of encrypted acquisition staging; never sent on the wire.
+    pub struct RestoreJobExtensions {
+        /// Durable unresolved controls still naming this exact job.
+        2 => references: u32,
+    }
+}
 mailbox_body! {
     /// Exact immutable candidate head and monotonic acquisition progress.
-    ClientRestoreJob,max=502,ext=64,{
+    ClientRestoreJob,max=502,ext=64,ext_type=RestoreJobExtensions,{
         /// Local account staging the record.
         account:AccountId,
         /// Account whose authority or recovery state is expected.

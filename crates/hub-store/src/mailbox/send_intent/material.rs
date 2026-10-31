@@ -112,15 +112,16 @@ fn charge(
     Ok(())
 }
 
-pub(super) fn release(tx: &WriteTransaction, key: SendKey) -> MailboxResult<bool> {
-    let account = key.account;
-    let key = key.encode();
+pub(super) fn release(tx: &WriteTransaction, send: SendKey) -> MailboxResult<bool> {
+    let account = send.account;
+    let key = send.encode();
     let inner_bytes = tx
         .open_table(schema::MAILBOX_SEND_INNER)?
         .get(key.as_slice())?
         .map(|value| value.value().to_vec());
     if let Some(inner) = &inner_bytes {
         let inner: Inner = decode_canonical_body(inner)?;
+        crate::mailbox::receipt_intent::settle_batch_in_write(tx, send, &inner)?;
         crate::mailbox::restore::publication::retention::pin_inner(tx, account, &inner, false)?;
     }
     let inner = inner_bytes.as_ref().map(Vec::len);

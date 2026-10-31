@@ -35,15 +35,17 @@ pub(super) fn event(row: &ClientControlJob) -> MailboxResult<ClientControlSemant
         ext: Default::default(),
     })
 }
-pub(super) fn key(row: &ClientControlSemanticRow) -> Vec<u8> {
+pub(in crate::mailbox) fn key(row: &ClientControlSemanticRow) -> Vec<u8> {
     [
-        b"control-event/".as_slice(),
-        row.account.as_bytes(),
+        prefix(row.account).as_slice(),
         row.peer.as_bytes(),
         &row.kind.code().to_be_bytes(),
         &row.logical,
     ]
     .concat()
+}
+pub(super) fn prefix(account: AccountId) -> Vec<u8> {
+    [b"control-event/".as_slice(), account.as_bytes()].concat()
 }
 pub(super) fn snapshot(
     repo: &MailboxRepository<'_>,
@@ -198,10 +200,59 @@ impl MailboxRepository<'_> {
         tx.commit()?;
         Ok(())
     }
+    /// Consumes a final rejected request without adding a relationship document node.
+    pub fn reject_control_event(&self, event: &ClientControlSemanticRow) -> MailboxResult<()> {
+        if event.kind != ClientControlKind::REQUEST {
+            return Err(MailboxError::InvalidInput("request rejection kind"));
+        }
+        let tx = crate::durable_write(&self.store.database())?;
+        match finish_in_write(&tx, event, true) {
+            Ok(()) => {}
+            Err(MailboxError::NotFound) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    /// An unchanged local event waits for another input commitment; this marker grants no rights.
+    pub fn defer_control_event(
+        &self,
+        event: &ClientControlSemanticRow,
+        inputs: [u8; 32],
+    ) -> MailboxResult<()> {
+        let tx = crate::durable_write(&self.store.database())?;
+        let key = key(event);
+        let mut row = tx
+            .open_table(schema::MAILBOX_CONTROL)?
+            .get(key.as_slice())?
+            .map(|v| decode_canonical_body::<ClientControlSemanticRow>(v.value()))
+            .transpose()?
+            .ok_or(MailboxError::NotFound)?;
+        same(&row, event)?;
+        if row.handled || row.ext.deferred_inputs == Some(inputs) {
+            return Ok(());
+        }
+        row.ext.deferred_inputs = Some(inputs);
+        super::super::control::persistence::put(
+            &tx,
+            schema::MAILBOX_CONTROL,
+            &key,
+            &encode_canonical_body(&row)?,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 pub(crate) fn mark_handled_in_write(
     tx: &redb::WriteTransaction,
     event: &ClientControlSemanticRow,
+) -> MailboxResult<()> {
+    finish_in_write(tx, event, false)
+}
+fn finish_in_write(
+    tx: &redb::WriteTransaction,
+    event: &ClientControlSemanticRow,
+    rejected: bool,
 ) -> MailboxResult<()> {
     let key = key(event);
     let mut row = tx
@@ -211,7 +262,12 @@ pub(crate) fn mark_handled_in_write(
         .transpose()?
         .ok_or(MailboxError::NotFound)?;
     same(&row, event)?;
+    if row.handled {
+        return Ok(());
+    }
     row.handled = true;
+    row.ext.deferred_inputs = None;
+    row.ext.rejected = rejected.then_some(true);
     super::super::control::persistence::put(
         tx,
         schema::MAILBOX_CONTROL,

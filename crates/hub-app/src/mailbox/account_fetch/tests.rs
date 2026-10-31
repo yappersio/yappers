@@ -1,0 +1,83 @@
+//! Account contention is exercised through the production inbox, not a lease-only fixture.
+#![allow(clippy::unwrap_used)]
+use super::*;
+use hub_store::mailbox::test_support::Fixture;
+
+async fn fixture() -> (Fixture, hub_net::IrohEndpoint) {
+    let f = Fixture::new();
+    let endpoint = hub_net::EndpointConfig::new(
+        iroh::SecretKey::from_bytes(&f.local.endpoint.to_bytes()),
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    (f, endpoint)
+}
+#[tokio::test]
+async fn inbox_waits_for_another_account_worker_then_runs_the_original_trigger() {
+    let (f, endpoint) = fixture().await;
+    let account = f.local.account();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let resources = app.mailbox_resources.get(account).unwrap();
+    let held = resources.fetch.begin().unwrap();
+    let inbox = crate::MailboxInbox::new(Arc::clone(&app), account, Arc::new(f.local.device));
+    let worker_endpoint = endpoint.clone();
+    let worker = tokio::spawn(async move { inbox.fetch(&worker_endpoint).await });
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !worker.is_finished(),
+        "the original trigger waits instead of returning Busy"
+    );
+    drop(held);
+    let report = tokio::time::timeout(std::time::Duration::from_secs(5), worker)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(report.issues, 0);
+    assert!(resources.fetch.begin().is_ok());
+    endpoint.close().await;
+}
+
+#[tokio::test]
+async fn native_foreground_edge_reaches_the_running_receive_actor_without_a_catalog_change() {
+    let (f, endpoint) = fixture().await;
+    let account = f.local.account();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let inbox = Arc::new(crate::MailboxInbox::new(
+        Arc::clone(&app),
+        account,
+        Arc::new(f.local.device),
+    ));
+    let mut runtime = crate::MailboxPollRuntime::spawn(
+        inbox,
+        endpoint.clone(),
+        crate::MailboxPollRuntimeConfig {
+            schedule: crate::MailboxFetchSchedule::Phone,
+        },
+    )
+    .unwrap();
+    let mut completions = runtime.subscribe_completions();
+    runtime.wait_startup().await.unwrap();
+    let startup = tokio::time::timeout(std::time::Duration::from_secs(5), completions.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(startup.trigger, crate::MailboxPollTrigger::Startup);
+    app.set_mailbox_foreground(false);
+    app.set_mailbox_foreground(true);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            if completions.recv().await.unwrap().trigger == crate::MailboxPollTrigger::Foreground {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    runtime.shutdown().await.unwrap();
+    endpoint.close().await;
+}

@@ -54,6 +54,12 @@ impl MailboxRepository<'_> {
         if row.state != ClientControlState::STAGED {
             return Err(MailboxError::StateChanged);
         }
+        super::super::restore::retention::change_reference(
+            &tx,
+            account,
+            row.authority_job,
+            Some(job),
+        )?;
         row.authority_job = Some(job);
         let bytes = encode_canonical_body(&row)?;
         quarantine::charge_control(&tx, &row, key.len(), Some(old.len()), Some(bytes.len()))?;
@@ -145,6 +151,13 @@ impl MailboxRepository<'_> {
         if let Some(ticket) = &prepared.ticket {
             apply_ticket_in_write(&tx, ticket)?;
         }
+        super::super::restore::retention::change_reference(
+            &tx,
+            row.account,
+            row.authority_job,
+            None,
+        )?;
+        row.authority_job = None;
         row.state = ClientControlState::VERIFIED;
         row.authority_fingerprint = prepared.authority.authority().fingerprint();
         let bytes = encode_canonical_body(row)?;

@@ -1,7 +1,7 @@
 //! One resumable owner download per route; decided staging is released in bounded turns.
 use super::*;
 use hub_core::mailbox::storage_types::client_restore::ClientPublicationReference;
-fn index_key(account: AccountId, service: StoreId) -> Vec<u8> {
+pub(super) fn index_key(account: AccountId, service: StoreId) -> Vec<u8> {
     [
         b"publisher-download/".as_slice(),
         account.as_bytes(),

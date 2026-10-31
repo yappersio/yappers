@@ -8,6 +8,7 @@ mod queries;
 mod reduce;
 mod replay;
 mod scan;
+mod settlement;
 pub use batching::PreparedReceiptBatch;
 pub use evidence::{ClaimedReceiptEvidence, ReceiptEvidencePage};
 pub use incoming::{PreparedReceiptReceive, ReceiptReceiveCommit};
@@ -15,6 +16,7 @@ pub use maintenance::ReceiptCleanupPage;
 pub use queries::ReceiptIntentPage;
 pub use replay::PreparedReceiptReplay;
 pub use scan::{MAX_RECEIPT_SCAN_BYTES, MAX_RECEIPT_SCAN_ROWS, ReceiptScanIssue};
+pub(crate) use settlement::settle_batch_in_write;
 
 use super::{MailboxError, MailboxRepository, MailboxResult, inbox_state::storage, schema};
 use hub_core::{
@@ -229,14 +231,27 @@ pub(crate) fn mark_sending_in_write(
     Ok(())
 }
 pub(crate) fn receipt_key(row: &ClientReceiptIntent) -> Vec<u8> {
+    key(
+        row.account,
+        row.peer,
+        (row.logical_id, row.revision, row.receipt_state),
+        (row.device, row.generation),
+    )
+}
+fn key(
+    account: AccountId,
+    peer: AccountId,
+    entry: (DeliveryId, u32, hub_core::mailbox::receipt::ReceiptState),
+    issuer: (hub_core::ids::DeviceId, u32),
+) -> Vec<u8> {
     [
-        row.account.as_bytes().as_slice(),
-        row.peer.as_bytes(),
-        row.logical_id.as_bytes(),
-        &row.revision.to_be_bytes(),
-        &row.receipt_state.code().to_be_bytes(),
-        row.device.as_bytes(),
-        &row.generation.to_be_bytes(),
+        account.as_bytes().as_slice(),
+        peer.as_bytes(),
+        entry.0.as_bytes(),
+        &entry.1.to_be_bytes(),
+        &entry.2.code().to_be_bytes(),
+        issuer.0.as_bytes(),
+        &issuer.1.to_be_bytes(),
     ]
     .concat()
 }

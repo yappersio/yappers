@@ -166,8 +166,9 @@ impl FriendRequestAuthoring<'_> {
             .iter()
             .any(|contact| {
                 contact.peer_account == peer
-                    && contact.state == ContactState::PENDING
-                    && contact.request_id == Some(FriendRequestId::from_bytes(request_id))
+                    && (contact.state == ContactState::ACCEPTED
+                        || (contact.state == ContactState::PENDING
+                            && contact.request_id == Some(FriendRequestId::from_bytes(request_id))))
             })
         {
             return Err(AcceptFriendRequestError::AuthoredRequestViewMissing {

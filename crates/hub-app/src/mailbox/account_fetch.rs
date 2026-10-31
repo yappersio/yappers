@@ -2,7 +2,7 @@
 //! Setup and receive share admission, time and wire bytes; no scheduler starts here.
 use super::{
     connections::AccountMailboxConnections,
-    fetch::{FetchError, FetchIssue, FetchIssueKind, FetchReport},
+    fetch::{FetchError, FetchIssue, FetchIssueKind, FetchReport, FetchStop, MAX_FETCH_ITEMS},
     receive::{ReceiveClock, RepositoryFetchReceiver},
     resources::store_turn_deadline,
 };
@@ -11,6 +11,9 @@ use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::IrohEndpoint;
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
+mod replay;
+#[cfg(test)]
+mod tests;
 
 /// Account opportunity observations; setup never implies recipient persistence.
 pub struct AccountFetchReport {
@@ -24,6 +27,12 @@ pub struct AccountFetchReport {
     pub setup_issues: Vec<FetchIssue>,
     /// Corrupt/extra scalar routing keys observed without suppressing valid sources.
     pub header_issues: usize,
+    /// Local replay still has bounded work for a later account opportunity.
+    pub replay_more: bool,
+    /// Scoped retained-row/replay issues without private data.
+    pub replay_issues: usize,
+    /// Local held-ciphertext retry; absent when no deferred local work remains.
+    pub retry_after_ms: Option<u64>,
 }
 /// Endpoint-independent receive owner; resource admission remains shared across all owners.
 pub struct AccountMailboxFetch {
@@ -31,8 +40,34 @@ pub struct AccountMailboxFetch {
     account: AccountId,
     device: Arc<DeviceKeyBundle>,
     receiver: Option<RepositoryFetchReceiver>,
+    parked: super::parked::ParkedReplayCoordinator,
+    receipts: super::receipts::ReceiptReplayCoordinator,
+    parked_pending: bool,
+    receipts_pending: bool,
+    format_pending: bool,
+    format_first: bool,
+    keys_pending: bool,
+    last_keys: Option<(u64, u64)>,
 }
 impl AccountMailboxFetch {
+    pub(crate) fn register_poll_handle(
+        &self,
+        handle: crate::mailbox_poll_runtime::MailboxPollHandle,
+    ) -> Result<(), FetchError> {
+        *self
+            .app
+            .mailbox_resources
+            .get(self.account)?
+            .fetch_wake
+            .lock()
+            .map_err(|_| FetchError::Poisoned)? = Some(handle);
+        Ok(())
+    }
+    pub(crate) fn foreground(&self) -> bool {
+        self.app
+            .mailbox_foreground
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
     /// Captures existing unlocked credentials without reading storage or doing I/O.
     pub fn new(app: Arc<crate::HubApp>, account: AccountId, device: Arc<DeviceKeyBundle>) -> Self {
         Self {
@@ -40,6 +75,14 @@ impl AccountMailboxFetch {
             account,
             device,
             receiver: None,
+            parked: super::parked::ParkedReplayCoordinator::new(account),
+            receipts: super::receipts::ReceiptReplayCoordinator::new(account),
+            parked_pending: true,
+            receipts_pending: true,
+            format_pending: true,
+            format_first: false,
+            keys_pending: true,
+            last_keys: None,
         }
     }
     /// Runs one explicit wake/foreground/desktop-backstop opportunity. No caller
@@ -47,9 +90,10 @@ impl AccountMailboxFetch {
     pub async fn opportunity(
         &mut self,
         endpoint: &IrohEndpoint,
+        fetch_network: bool,
     ) -> Result<AccountFetchReport, FetchError> {
         let resources = self.app.mailbox_resources.get(self.account)?;
-        let mut opportunity = resources.fetch.begin()?;
+        let mut opportunity = resources.fetch.begin_wait().await?;
         let began = Instant::now();
         let now = self
             .app
@@ -70,6 +114,7 @@ impl AccountMailboxFetch {
             self.receiver.take(),
         );
         let endpoint_id = *endpoint.id().as_bytes();
+        let maintenance = Arc::clone(&resources);
         let lease = opportunity.lease();
         let load = tokio::task::spawn_blocking(move || {
             let (_permit, _lease) = (permit, lease);
@@ -82,6 +127,11 @@ impl AccountMailboxFetch {
             {
                 return Err(hub_store::mailbox::MailboxError::StateChanged);
             }
+            let maintenance_issues = maintenance
+                .maintenance
+                .lock()
+                .map_err(|_| hub_store::mailbox::MailboxError::StateChanged)?
+                .turn(app.store(), account, now)?;
             let receiver = match previous {
                 Some(receiver) => receiver,
                 None => {
@@ -105,21 +155,41 @@ impl AccountMailboxFetch {
                 identity,
                 app.store().mailbox().owned_store_headers(account)?,
                 receiver,
+                (
+                    app.store().mailbox().own_control_revision(account)?,
+                    app.store().account_views().evidence_revision(account)?,
+                ),
+                maintenance_issues,
             ))
         });
-        let (identity, headers, receiver) = timeout_at(opportunity.deadline(), load)
-            .await
-            .map_err(|_| FetchError::Deadline)?
-            .map_err(|_| FetchError::Poisoned)??;
+        let (identity, headers, receiver, keys, (maintenance_issues, maintenance_more)) =
+            timeout_at(opportunity.deadline(), load)
+                .await
+                .map_err(|_| FetchError::Deadline)?
+                .map_err(|_| FetchError::Poisoned)??;
         self.receiver = Some(receiver);
-        let selected = resources.fetch_stores(&headers.stores)?;
+        let selected = if fetch_network {
+            resources.fetch_stores(&headers.stores)?
+        } else {
+            Vec::new()
+        };
         let mut result = AccountFetchReport {
             selected: selected.clone(),
             connected: 0,
             fetch: None,
             setup_issues: Vec::new(),
             header_issues: headers.issues,
+            replay_more: maintenance_more,
+            replay_issues: maintenance_issues,
+            retry_after_ms: None,
         };
+        if self.last_keys != Some(keys) {
+            self.parked_pending = true;
+            self.receipts_pending = true;
+            self.keys_pending = true;
+        }
+        self.last_keys = Some(keys);
+        self.replay_startup(&mut opportunity, &mut result).await?;
         let connections = AccountMailboxConnections::with_account_resources(
             self.account,
             self.app.shared_store(),
@@ -185,9 +255,21 @@ impl AccountMailboxFetch {
             result.fetch = Some(
                 resources
                     .fetch
-                    .opportunity_with(opportunity, &readers, receiver, &mut OsEntropy)
+                    .continue_opportunity(&mut opportunity, &readers, receiver, &mut OsEntropy)
                     .await?,
             );
+        }
+        self.replay_quarantine(&mut opportunity, &mut result)
+            .await?;
+        let report = result.fetch.get_or_insert_with(FetchReport::empty);
+        report.items = MAX_FETCH_ITEMS - opportunity.remaining().0;
+        report.charged_bytes = opportunity.charged_bytes();
+        if Instant::now() >= opportunity.deadline() {
+            report.stop = FetchStop::Deadline;
+        } else if opportunity.remaining().0 == 0 {
+            report.stop = FetchStop::Items;
+        } else if opportunity.remaining().1 == 0 {
+            report.stop = FetchStop::Bytes;
         }
         Ok(result)
     }

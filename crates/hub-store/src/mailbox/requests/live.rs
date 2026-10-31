@@ -8,8 +8,9 @@ use hub_core::{
     relationship_publication::derive_relationship_mailbox_request_id,
 };
 use hub_crypto::DeviceKeyBundle;
-mod continuation;
+pub(super) mod continuation;
 mod page;
+mod retention;
 mod verify;
 pub use page::LiveRequestPage;
 pub use verify::PreparedLiveControl;
@@ -21,21 +22,24 @@ pub struct PreparedLiveRequest {
     local: crate::mailbox::inbox_state::local::LocalReceiveWitness,
     row: ClientControlSemanticRow,
     node: RelationshipEventId,
+    now_ms: u64,
 }
 
-/// Transport-only staging outcome; neither variant is delivery or contact consent.
+/// Transport-only staging outcomes grant no delivery or contact consent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveRequestStage {
     /// Exact R is durably retained locally for foreground authority processing.
     Staged,
     /// The same node/evidence was already retained; no second effect was created.
     Duplicate,
+    /// Private policy, block or finite intake capacity refused storage; EOF remains identical.
+    Refused,
 }
 
-fn prefix(account: AccountId) -> Vec<u8> {
+pub(super) fn prefix(account: AccountId) -> Vec<u8> {
     [b"live-request/".as_slice(), account.as_bytes()].concat()
 }
-fn key(account: AccountId, node: RelationshipEventId) -> Vec<u8> {
+pub(super) fn key(account: AccountId, node: RelationshipEventId) -> Vec<u8> {
     [prefix(account).as_slice(), node.as_bytes()].concat()
 }
 fn same(old: &ClientControlSemanticRow, new: &ClientControlSemanticRow) -> MailboxResult<()> {
@@ -117,15 +121,20 @@ impl MailboxRepository<'_> {
             handled: false,
             ext: Default::default(),
         };
-        Ok(PreparedLiveRequest { local, row, node })
+        Ok(PreparedLiveRequest {
+            local,
+            row,
+            node,
+            now_ms,
+        })
     }
 
-    /// Commits exact R before transport EOF. A private policy refusal remains a
-    /// handled local row and conveys the same empty transport completion.
+    /// Commits admitted exact R before transport EOF. Private policy, block and
+    /// intake-cap refusals retain no new row and convey the same empty completion.
     /// No row here is serialized into DeviceSync or interpreted as ContactView.
     pub fn stage_live_request(
         &self,
-        mut prepared: PreparedLiveRequest,
+        prepared: PreparedLiveRequest,
         admit: bool,
     ) -> MailboxResult<LiveRequestStage> {
         let database = self.store.database();
@@ -148,23 +157,8 @@ impl MailboxRepository<'_> {
             .get(key.as_slice())?
             .map(|v| v.value().to_vec());
         if let Some(old) = old {
-            let mut old = decode_canonical_body::<ClientControlSemanticRow>(&old)?;
+            let old = decode_canonical_body::<ClientControlSemanticRow>(&old)?;
             same(&old, &prepared.row)?;
-            if admit
-                && old.ext.policy_rejected == Some(true)
-                && !crate::account_blocks::is_blocked_in_write(&tx, old.account, old.peer)?
-            {
-                old.handled = false;
-                old.ext.policy_rejected = None;
-                crate::mailbox::control::persistence::put(
-                    &tx,
-                    schema::MAILBOX_CONTROL,
-                    &key,
-                    &encode_canonical_body(&old)?,
-                )?;
-                tx.commit()?;
-                return Ok(LiveRequestStage::Staged);
-            }
             return Ok(LiveRequestStage::Duplicate);
         }
         // Already verified mailbox evidence also owns this exact logical request.
@@ -183,8 +177,13 @@ impl MailboxRepository<'_> {
             prepared.row.account,
             prepared.row.peer,
         )?;
-        prepared.row.handled = !admit || blocked;
-        prepared.row.ext.policy_rejected = (!admit && !blocked).then_some(true);
+        if !admit || blocked {
+            return Ok(LiveRequestStage::Refused);
+        }
+        if !retention::make_room(&tx, &prepared.row, prepared.now_ms)? {
+            tx.commit()?;
+            return Ok(LiveRequestStage::Refused);
+        }
         crate::mailbox::control::persistence::put(
             &tx,
             schema::MAILBOX_CONTROL,
@@ -220,7 +219,8 @@ pub(in crate::mailbox) fn mark_handled_in_write(
         .ok_or(MailboxError::NotFound)?;
     same(&row, event)?;
     row.handled = true;
-    row.ext.policy_rejected = None;
+    row.ext.rejected = None;
+    row.ext.deferred_inputs = None;
     continuation::remove_in_write(tx, event)?;
     crate::mailbox::control::persistence::put(
         tx,

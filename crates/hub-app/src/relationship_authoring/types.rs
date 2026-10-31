@@ -39,7 +39,6 @@ pub struct AuthoredFriendRequest {
     pub node: RelationshipEventId,
     /// Exact frozen request/copies/seed/deadline for delivery retries.
     pub intent: hub_core::mailbox::storage_types::client_request::ClientRequestIntent,
-    /// Rebuilt current local account projection after the document commit.
     /// Current published projection after the authoring transaction.
     pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
 }
@@ -56,7 +55,7 @@ pub enum AcceptFriendRequestError {
     /// The pending node belongs to another creating device; it creates no resend intent here.
     #[error("this friend request is already pending")]
     RequestOwnedBySibling,
-    /// Exact R committed, but the current projection could not select its pending node.
+    /// Exact R committed, but neither its pending request nor the existing friendship projects.
     #[error("the committed friend request view is unavailable")]
     AuthoredRequestViewMissing {
         /// Exact committed requested-node identity.

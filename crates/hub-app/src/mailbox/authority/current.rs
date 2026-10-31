@@ -57,7 +57,7 @@ pub(crate) async fn publish(
     let store = app.shared_store();
     let account = card.unsigned.account_id;
     let began = tokio::time::Instant::now();
-    let mut opportunity = resources.fetch.begin()?;
+    let mut opportunity = resources.fetch.begin_wait().await?;
     let authority = app
         .current_manifest_authority(account)
         .map_err(|_| AuthorityPublishError::Pending)?;

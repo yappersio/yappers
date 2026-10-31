@@ -81,3 +81,13 @@ pub fn publication_census(
         .count();
     Ok((confirmed, live, downloads))
 }
+
+/// Encrypted peer acquisitions still present after production consumer and cleanup turns.
+pub fn peer_record_jobs(store: &crate::Store, account: AccountId) -> MailboxResult<Vec<[u8; 16]>> {
+    let read = store.database().begin_read()?;
+    Ok(rows::<ClientRestoreJob>(&read, account, b"job/")?
+        .into_iter()
+        .filter(|row| row.peer != account)
+        .map(|row| row.job)
+        .collect())
+}

@@ -11,6 +11,10 @@ use fixture::{Entropy, Receiver, Store};
 use hub_core::mailbox::ids::CopyId;
 use std::sync::atomic::Ordering;
 
+pub(crate) fn admitted(account: hub_core::ids::AccountId) -> FetchOpportunity {
+    FetchCoordinator::new(account).begin().unwrap()
+}
+
 fn coordinator() -> FetchCoordinator {
     FetchCoordinator::new(hub_core::ids::AccountId::from_bytes([1; 32]))
 }

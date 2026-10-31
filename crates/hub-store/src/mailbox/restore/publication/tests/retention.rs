@@ -193,3 +193,71 @@ fn a_referenced_record_is_released_only_after_its_last_pin_and_own_selection_are
             .is_none()
     );
 }
+
+#[test]
+fn referenced_peer_records_survive_expiry_and_consumed_pages_release_in_64_page_turns() {
+    let (f, _) = setup();
+    let account = f.local.account();
+    let repo = f.store.mailbox();
+    let pages = vec![vec![41; 100]; 65];
+    let job = [191; 16];
+    repo.begin_record_download(
+        account,
+        f.peer.account(),
+        Fixture::stores()[0],
+        job,
+        head(&pages),
+        true,
+        1000,
+    )
+    .unwrap();
+    for (index, page) in pages.iter().enumerate() {
+        repo.stage_record_page(account, job, index as u32, page, 1000)
+            .unwrap();
+    }
+    repo.complete_record_download(account, job).unwrap();
+    let change = |previous, next| {
+        let tx = crate::durable_write(&f.store.database()).unwrap();
+        crate::mailbox::restore::retention::change_reference(&tx, account, previous, next).unwrap();
+        tx.commit().unwrap();
+    };
+    change(None, Some(job));
+    change(None, Some(job));
+    assert!(
+        repo.cleanup_record_downloads(account, 1000 + 2 * 86_400_000, Default::default())
+            .unwrap()
+            .next
+            .is_none()
+    );
+    assert!(matches!(
+        repo.discard_record_turn(account, job),
+        Err(MailboxError::PendingAuthority)
+    ));
+    change(Some(job), None);
+    assert_eq!(
+        repo.record_progress(account, job)
+            .unwrap()
+            .unwrap()
+            .row()
+            .ext
+            .references,
+        Some(1)
+    );
+    change(Some(job), None);
+    let first = repo
+        .cleanup_record_downloads(account, 1001, Default::default())
+        .unwrap();
+    assert_eq!((first.scanned, first.issues), (1, 0));
+    assert!(repo.staged_record_page(account, job, 0).is_err());
+    assert_eq!(
+        repo.staged_record_page(account, job, 64).unwrap(),
+        pages[64]
+    );
+    assert!(matches!(
+        repo.retain_record_unknown(account, job),
+        Err(MailboxError::StateChanged)
+    ));
+    repo.cleanup_record_downloads(account, 1001, first.next.unwrap())
+        .unwrap();
+    assert!(repo.record_progress(account, job).unwrap().is_none());
+}

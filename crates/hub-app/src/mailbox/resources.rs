@@ -37,6 +37,10 @@ pub(crate) fn store_turn_deadline(
 }
 /// Shared account-wide setup/fetch lanes and existing pooled client.
 pub(crate) struct AccountResources {
+    /// Lifecycle edges reach the same coalescing account receive actor.
+    pub(crate) fetch_wake: Mutex<Option<crate::mailbox_poll_runtime::MailboxPollHandle>>,
+    /// Receive and send workers advance the same finite retention cursors.
+    pub(crate) maintenance: Mutex<super::maintenance::Maintenance>,
     /// Every account trigger admits through this same single-flight owner.
     pub(crate) fetch: FetchCoordinator,
     /// Existing protocol client; no endpoint or listener is constructed.
@@ -112,6 +116,8 @@ impl AccountResourceRegistry {
             return Err(FetchError::Busy);
         }
         let resources = Arc::new(AccountResources {
+            fetch_wake: Mutex::new(None),
+            maintenance: Mutex::default(),
             fetch: FetchCoordinator::new(account),
             client: MailboxClient::new(),
             recovery_client: MailboxClient::new(),

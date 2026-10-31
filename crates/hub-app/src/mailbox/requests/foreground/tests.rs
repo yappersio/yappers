@@ -5,6 +5,7 @@ use crate::{AccountNetworkRuntime, service_test_support::CurrentService};
 use hub_core::{friend::FriendDisplayName, wire::ContactState};
 use hub_crypto::VaultPassword;
 use hub_net::{EndpointMode, FriendRequestClient};
+mod intake;
 
 fn state(app: &HubApp, account: AccountId, peer: AccountId) -> Option<ContactState> {
     app.rebuild_account_view(account)
@@ -170,6 +171,7 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
             .unwrap()
             .is_none()
     );
+    intake::pending_sender(&alice_node, &bob, &mut runtime, &request.request).await;
     runtime.reconcile_routes().await.unwrap();
     assert_eq!(state(&bob, bob_id, alice_id), Some(ContactState::PENDING));
     runtime.shutdown().await.unwrap();
@@ -227,5 +229,11 @@ async fn live_eof_then_foreground_reconciliation_publishes_one_pending_node_from
             "the sibling reduces the document without running request admission"
         );
     }
+    Box::pin(intake::decide(&service, &alice, &bob, request.request_id)).await;
+    assert_eq!(
+        state(&bob, bob_id, alice_id),
+        Some(ContactState::ACCEPTED),
+        "stranger intake left the receiver's decision budget available"
+    );
     service.shutdown().await;
 }

@@ -12,6 +12,33 @@ use hub_net::protocols::mailbox::{MailboxSession, ReceiveBudget};
 use hub_net::{IrohEndpointAddr, MemoryNetwork, ScopedDialer, ScopedListener};
 
 #[tokio::test(start_paused = true)]
+async fn queued_admission_is_fair_cancellable_and_keeps_the_attempt_deadline() {
+    let coordinator = coordinator();
+    let held = coordinator.begin().unwrap();
+    let first_owner = coordinator.clone();
+    let first = tokio::spawn(async move { first_owner.begin_wait().await });
+    tokio::task::yield_now().await;
+    let second_owner = coordinator.clone();
+    let second = tokio::spawn(async move { second_owner.begin_wait().await });
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(7)).await;
+    drop(held);
+    let admitted = first.await.unwrap().unwrap();
+    assert_eq!(
+        admitted
+            .deadline()
+            .saturating_duration_since(tokio::time::Instant::now()),
+        std::time::Duration::from_secs(3)
+    );
+    assert!(!second.is_finished());
+    second.abort();
+    assert!(matches!(second.await, Err(error) if error.is_cancelled()));
+    assert!(matches!(coordinator.begin(), Err(FetchError::Busy)));
+    drop(admitted);
+    assert!(coordinator.begin().is_ok());
+}
+
+#[tokio::test(start_paused = true)]
 async fn setup_deadline_is_not_restarted_when_ready_readers_enter_fetch() {
     let coordinator = coordinator();
     let opportunity = coordinator.begin().unwrap();

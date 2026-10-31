@@ -105,6 +105,15 @@ pub(super) async fn round_trip(
         .await
         .unwrap();
     receiver.fetch(a.endpoint()).await.unwrap();
+    assert!(
+        bob.store()
+            .mailbox()
+            .receipt_intent_page(peer, None, 64)
+            .unwrap()
+            .entries
+            .is_empty(),
+        "the production receipt send settles its exact obligations atomically"
+    );
     assert_eq!(
         alice
             .store()

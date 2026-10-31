@@ -23,7 +23,13 @@ async fn blocked_replay_reports_settled_preserves_old_held_evidence_and_emits_no
     let before = receipt_bytes(&f.store, account);
     let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
     let report = ParkedReplayCoordinator::new(account)
-        .opportunity(Arc::clone(&app), Arc::new(f.local.device), vec![], 900_000)
+        .opportunity(
+            Arc::clone(&app),
+            Arc::new(f.local.device),
+            vec![],
+            900_000,
+            &mut crate::mailbox::fetch::tests::admitted(account),
+        )
         .await
         .unwrap();
     assert_eq!(report.settled, 1);

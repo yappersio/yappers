@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use crate::mailbox::test_support::Fixture;
+mod intake;
 mod verify;
 
 #[test]
@@ -106,10 +107,19 @@ fn a_private_live_refusal_stages_no_consent_and_remains_a_transport_only_no_op()
             .prepare_live_request(account, &f.local.device, &request, 1100)
             .unwrap()
     };
-    f.store
-        .mailbox()
-        .stage_live_request(prepare(), false)
-        .unwrap();
+    let before = f.store.persisted_rows_fingerprint().unwrap();
+    assert_eq!(
+        f.store
+            .mailbox()
+            .stage_live_request(prepare(), false)
+            .unwrap(),
+        LiveRequestStage::Refused
+    );
+    assert_eq!(
+        f.store.persisted_rows_fingerprint().unwrap(),
+        before,
+        "a private refusal retains no sender-controlled row"
+    );
     assert!(
         f.store
             .mailbox()

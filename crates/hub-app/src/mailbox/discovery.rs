@@ -162,11 +162,13 @@ pub(crate) async fn import(
         deadline,
         tokio::task::spawn_blocking(move || {
             let (_permit, _lease) = (permit, lease);
-            install_discovery(&store, local, *latest, &request_discovery, |id| {
+            let result = install_discovery(&store, local, *latest, &request_discovery, |id| {
                 pins.iter()
                     .find(|(store, _)| *store == id)
                     .map(|(_, key)| *key)
-            })
+            });
+            store.mailbox().discard_record_turn(local, turn.job)?;
+            result
         }),
     )
     .await

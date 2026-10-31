@@ -43,7 +43,7 @@ pub struct RepositoryFetchReceiver {
     retained: Arc<Vec<Arc<DeviceKeyBundle>>>,
     clock: ReceiveClock,
     cpu: Arc<Semaphore>,
-    quarantine_after: Option<hub_store::mailbox::quarantine::QuarantineCursor>,
+    quarantine: quarantine::RetryCursors,
     #[cfg(test)]
     blocking_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
@@ -81,7 +81,7 @@ impl RepositoryFetchReceiver {
             retained: Arc::new(retained),
             clock,
             cpu: Arc::new(Semaphore::new(1)),
-            quarantine_after: None,
+            quarantine: Default::default(),
             #[cfg(test)]
             blocking_hook: None,
         })

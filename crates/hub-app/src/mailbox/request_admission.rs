@@ -4,6 +4,9 @@ use crate::{HubApp, SettleWait};
 use hub_core::mailbox::storage_types::client_ticket::ClientControlSemanticRow;
 use hub_store::mailbox::{MailboxError, requests::IncomingRequestCommit};
 use std::sync::Arc;
+mod state;
+#[cfg(test)]
+mod tests;
 
 /// Local publication observation; neither case means the recipient accepted R.
 pub enum RequestAdmission {
@@ -14,6 +17,10 @@ pub enum RequestAdmission {
     },
     /// Current local policy consumed R without publishing it to siblings.
     Blocked,
+    /// The exact local event was consumed without adding a document node.
+    Rejected,
+    /// Unchanged authority/frontier/window inputs grant no new admission work.
+    Deferred,
 }
 
 /// A deferred request keeps its exact local evidence for a later foreground turn.
@@ -55,6 +62,21 @@ pub async fn admit_verified_request(
     let began = std::time::Instant::now();
     tokio::task::spawn_blocking(move || {
         let (_permit, _lease) = (permit, lease);
+        let now = now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
+        if now >= event.not_after {
+            app.store().mailbox().reject_control_event(&event).map_err(Box::new)?;
+            return Ok(RequestAdmission::Rejected);
+        }
+        let catalog = app.mailbox_catalog().map_err(Box::new)?;
+        let inputs = match app.store().mailbox().request_admission_inputs(&event, catalog.fingerprint()) {
+            Ok(inputs) => inputs,
+            Err(error) => return state::failed(&app, &event, None, error),
+        };
+        match state::early(&app, &event, inputs, &catalog) {
+            Ok(Some(result)) => return Ok(result),
+            Ok(None) => {},
+            Err(error) => return state::failed(&app, &event, Some(inputs), error),
+        }
         let _slot = app
             .reserve_friend_action(event.account, event.peer)
             .map_err(Box::new)?;
@@ -64,9 +86,10 @@ pub async fn admit_verified_request(
             let (view, receipt) = app
                 .friend_view(event.account, SettleWait::Skip)
                 .map_err(Box::new)?;
-            let catalog = app.mailbox_catalog().map_err(Box::new)?;
             let now =
                 now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
+            #[cfg(test)]
+            app.request_admission_preparations.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let result = app
                 .store()
                 .mailbox()
@@ -81,7 +104,10 @@ pub async fn admit_verified_request(
                 refresh = false;
                 continue;
             }
-            break result.map_err(Box::new)?;
+            break match result {
+                Ok(result) => result,
+                Err(error) => return state::failed(&app, &event, Some(inputs), error),
+            };
         };
         match result {
             IncomingRequestCommit::Blocked => Ok(RequestAdmission::Blocked),

@@ -282,7 +282,7 @@ impl MailboxRepository<'_> {
     }
 }
 
-fn key(account: AccountId, job: [u8; 16]) -> Vec<u8> {
+pub(super) fn key(account: AccountId, job: [u8; 16]) -> Vec<u8> {
     [b"publish/".as_slice(), account.as_bytes(), &job].concat()
 }
 pub(super) fn remove(

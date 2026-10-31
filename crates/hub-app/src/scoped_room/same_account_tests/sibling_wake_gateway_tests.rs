@@ -179,24 +179,33 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
         key_id: hub_crypto::push::push_gateway_key_id(key.public_key()),
         public_key: key.public_key(),
     };
-    let registration = phone_net
-        .push_network()
-        .unwrap()
-        .register_with_gateways(
-            Some(hub_core::push::PushRegistrationPlain {
-                version: WireVersion::new(),
-                platform: hub_core::push::PushPlatform::FCM,
-                environment: hub_core::push::PushEnvironment::PRODUCTION,
-                token: hub_core::bounded::BoundedBytes::new(b"phone-only".to_vec()).unwrap(),
-                voip_token: None,
-                created_at_ms: test_now_ms(),
-                ext: Default::default(),
-            }),
-            test_now_ms(),
-            &[descriptor],
-        )
-        .await
-        .unwrap();
+    let resources = phone.app.mailbox_resources.get(phone.account_id()).unwrap();
+    let held = resources.fetch.begin_wait().await.unwrap();
+    let push_network = phone_net.push_network().unwrap();
+    let gateways = [descriptor];
+    let mut registering = Box::pin(push_network.register_with_gateways(
+        Some(hub_core::push::PushRegistrationPlain {
+            version: WireVersion::new(),
+            platform: hub_core::push::PushPlatform::FCM,
+            environment: hub_core::push::PushEnvironment::PRODUCTION,
+            token: hub_core::bounded::BoundedBytes::new(b"phone-only".to_vec()).unwrap(),
+            voip_token: None,
+            created_at_ms: test_now_ms(),
+            ext: Default::default(),
+        }),
+        test_now_ms(),
+        &gateways,
+    ));
+    let early = tokio::select! {
+        _ = registering.as_mut() => true,
+        _ = tokio::time::sleep(Duration::from_millis(50)) => false,
+    };
+    assert!(
+        !early,
+        "registration must wait for the occupied account lane"
+    );
+    drop(held);
+    let registration = registering.await.unwrap();
     assert!(
         registration.is_some(),
         "the actual service must retain the phone registration"

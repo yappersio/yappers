@@ -30,7 +30,7 @@ async fn run(
 ) -> Result<(), super::super::fetch::FetchError> {
     use super::super::{connections::AccountMailboxConnections, fetch::FetchError};
     let resources = app.mailbox_resources.get(account)?;
-    let mut opportunity = resources.fetch.begin()?;
+    let mut opportunity = resources.fetch.begin_wait().await?;
     let store = app.shared_store();
     let local = Arc::clone(&device);
     let lease = opportunity.lease();

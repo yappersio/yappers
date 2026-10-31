@@ -53,7 +53,7 @@ pub async fn begin_store_enrollment(
         .find(|source| source.pin().store_id() == store)
         .ok_or(InitialSetupError::Binding)?;
     let resources = app.mailbox_resources.get(account)?;
-    let mut opportunity = resources.fetch.begin()?;
+    let mut opportunity = resources.fetch.begin_wait().await?;
     let deadline = store_turn_deadline(opportunity.deadline(), 1)?;
     let admitted = admit(
         root,

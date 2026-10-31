@@ -10,12 +10,16 @@ mod governance_loss;
 mod owner;
 mod parked;
 mod publication;
-pub use publication::publication_census;
+pub use publication::{peer_record_jobs, publication_census};
 mod staged;
 pub use staged::inject_staged_page_failure;
 pub(crate) use staged::staged_page_failure;
+mod pressure;
+mod requests;
+pub use pressure::fill_expired_pools;
 mod writer;
 use super::inbox_state::CopyIdentityKey;
+pub use super::quarantine::make_quarantine_due;
 pub use authority::{authorize, certificate, evidence};
 pub use blocks::record_block_interval;
 pub use governance_loss::lose_peer_governance;
@@ -36,7 +40,8 @@ pub use owner::{
     owner_description, owner_image, owner_image_for, owner_publication_image,
     owner_publication_image_for, owner_service,
 };
-pub use parked::{corrupt_parked_body, lower_parked_format};
+pub use parked::{corrupt_parked_body, lower_parked_format, lower_receipt_format};
+pub use requests::retain_unknown_request_body;
 pub use writer::{TestWriterHold, hold_test_writer};
 use zeroize::Zeroizing;
 

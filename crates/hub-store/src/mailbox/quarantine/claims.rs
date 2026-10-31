@@ -40,6 +40,8 @@ pub struct QuarantineRetryPage {
     pub next: Option<QuarantineCursor>,
     /// Another explicit opportunity can continue the bounded sweep.
     pub more: bool,
+    /// Earliest retained retry found in this bounded page, in corrected milliseconds.
+    pub next_retry_ms: Option<u64>,
 }
 impl MailboxRepository<'_> {
     /// Claims one finite local retry page. Claiming changes only retry time: the
@@ -72,6 +74,7 @@ impl MailboxRepository<'_> {
         let mut last = None;
         let mut more = false;
         let mut issues = Vec::new();
+        let mut next_retry_ms: Option<u64> = None;
         for item in table.range(start..end.as_slice())? {
             let (raw_key, raw) = item?;
             if after.is_some_and(|cursor| !cursor.0.includes(raw_key.value())) {
@@ -143,7 +146,15 @@ impl MailboxRepository<'_> {
                     && (due || trigger == QuarantineTrigger::FormatChanged))
             {
                 bounds::retry(&mut row, now_ms)?;
+                next_retry_ms =
+                    Some(next_retry_ms.map_or(row.next_retry_ms, |at| at.min(row.next_retry_ms)));
                 selected.push((raw_key.value().to_vec(), raw.value().len(), row));
+            } else if row.state == QuarantineState::PENDING_KEYS
+                || row.state == QuarantineState::NOT_DUE
+                || row.format_level < hub_core::FORMAT_LEVEL
+            {
+                next_retry_ms =
+                    Some(next_retry_ms.map_or(row.next_retry_ms, |at| at.min(row.next_retry_ms)));
             }
         }
         let mut rows = Vec::with_capacity(selected.len());
@@ -172,6 +183,7 @@ impl MailboxRepository<'_> {
             issues,
             next: if more { last } else { None },
             more,
+            next_retry_ms,
         })
     }
 }

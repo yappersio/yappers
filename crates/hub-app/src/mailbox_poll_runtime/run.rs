@@ -1,8 +1,9 @@
 //! Fixed-mode receive scheduling coalesces waiters onto one active opportunity.
-//! It never continues a full batch automatically or creates a phone timer.
+//! Full pages continue finitely; one account deadline retries retained local ciphertext.
 use super::*;
 use std::future::pending;
 use tokio::time::{Instant, Interval, MissedTickBehavior};
+const MAX_TURNS: usize = 8;
 
 pub(super) async fn run<W: ReceiveWork>(
     work: Arc<W>,
@@ -22,8 +23,12 @@ pub(super) async fn run<W: ReceiveWork>(
     };
     let _ = ready.send(());
     let mut trigger = MailboxPollTrigger::Startup;
-    let mut active = Some(start(Arc::clone(&work)));
+    let mut active = Some(start(Arc::clone(&work), trigger));
     let mut waiters: Vec<Reply> = Vec::new();
+    let mut turns = 1;
+    let mut rerun = None;
+    let mut continuation = None;
+    let mut local_due: Option<Instant> = None;
     snapshots.send_replace(Some(MailboxPollRuntimeSnapshot {
         trigger,
         outcome: MailboxPollRuntimeOutcome::Running,
@@ -40,15 +45,19 @@ pub(super) async fn run<W: ReceiveWork>(
                 }
                 Some(Command::Fetch { trigger: requested, reply }) => {
                     if reply.as_ref().is_some_and(oneshot::Sender::is_closed) { continue; }
+                    let notification = reply.is_none();
                     if let Some(reply) = reply {
                         if waiters.len() == COMMAND_CAPACITY { let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy)); continue; }
                         waiters.push(reply);
                     }
                     if active.is_none() {
+                        turns = 1;
+                        continuation = None;
+                        local_due = None;
                         trigger = requested;
-                        active = Some(start(Arc::clone(&work)));
+                        active = Some(start(Arc::clone(&work), trigger));
                         snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
-                    }
+                    } else if notification { rerun = Some(requested); }
                 }
                 None => { drop(active.take()); break; }
             },
@@ -59,6 +68,22 @@ pub(super) async fn run<W: ReceiveWork>(
                     Ok(Err(error)) => Err(MailboxPollRuntimeError::Inbox(Arc::new(error))),
                     Err(_) => Err(MailboxPollRuntimeError::RuntimeJoin),
                 };
+                let busy = matches!(&outcome, Err(MailboxPollRuntimeError::Inbox(error))
+                    if matches!(error.as_ref(), MailboxInboxError::Busy)
+                        || matches!(error.as_ref(), MailboxInboxError::Fetch(fetch)
+                            if matches!(fetch.as_ref(), crate::mailbox::fetch::FetchError::Busy)));
+                if let Ok(report) = &outcome {
+                    if let Some(delay) = report.retry_after_ms {
+                        let due = Instant::now() + Duration::from_millis(delay.max(1000));
+                        local_due = Some(local_due.map_or(due, |old| old.min(due)));
+                    }
+                }
+                let full = outcome.as_ref().is_ok_and(|report| report.bounded_stop)
+                    && (config.schedule == MailboxFetchSchedule::Desktop || work.foreground());
+                if turns < MAX_TURNS && (busy || full || rerun.is_some()) {
+                    if let Some(requested) = rerun.take() { trigger = requested; }
+                    continuation = Some(Instant::now() + if busy { Duration::from_secs(1) } else { Duration::ZERO });
+                } else { rerun = None; }
                 let snapshot = MailboxPollRuntimeSnapshot { trigger, outcome: match &outcome {
                     Ok(report) if report.stores_connected > 0 => MailboxPollRuntimeOutcome::Completed(*report),
                     Ok(report) => MailboxPollRuntimeOutcome::Failed(*report),
@@ -70,12 +95,34 @@ pub(super) async fn run<W: ReceiveWork>(
                     let _ = waiter.send(outcome.clone());
                 }
             },
+            _ = deadline(continuation), if active.is_none() && continuation.is_some() => {
+                continuation = None;
+                turns += 1;
+                active = Some(start(Arc::clone(&work), trigger));
+                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
+            },
+            _ = deadline(local_due), if active.is_none() && local_due.is_some() => {
+                local_due = None;
+                turns = 1;
+                trigger = MailboxPollTrigger::Due;
+                active = Some(start(Arc::clone(&work), trigger));
+                snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
+            },
             _ = backstop(&mut timer) => if active.is_none() {
+                turns = 1;
+                continuation = None;
+                local_due = None;
                 trigger = MailboxPollTrigger::Interval;
-                active = Some(start(Arc::clone(&work)));
+                active = Some(start(Arc::clone(&work), trigger));
                 snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
             },
         }
+    }
+}
+async fn deadline(at: Option<Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => pending().await,
     }
 }
 struct Active(JoinHandle<Result<MailboxPollReport, MailboxInboxError>>);
@@ -84,8 +131,8 @@ impl Drop for Active {
         self.0.abort();
     }
 }
-fn start<W: ReceiveWork>(work: Arc<W>) -> Active {
-    Active(tokio::spawn(async move { work.receive().await }))
+fn start<W: ReceiveWork>(work: Arc<W>, trigger: MailboxPollTrigger) -> Active {
+    Active(tokio::spawn(async move { work.receive(trigger).await }))
 }
 async fn completed(
     active: &mut Option<Active>,

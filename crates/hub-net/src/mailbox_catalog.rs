@@ -119,10 +119,30 @@ pub struct CatalogIssue {
 }
 
 /// A bounded configured catalog; active account placement remains a separate owner.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct MailboxCatalog {
     sources: Vec<(StorePin, CatalogBytes)>,
     stores: BTreeMap<StoreId, ConfiguredMailbox>,
+    fingerprint: [u8; 32],
+}
+impl Default for MailboxCatalog {
+    fn default() -> Self {
+        Self {
+            sources: Vec::new(),
+            stores: BTreeMap::new(),
+            fingerprint: fingerprint(&[]),
+        }
+    }
+}
+fn fingerprint(sources: &[(StorePin, CatalogBytes)]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    for (pin, exact) in sources {
+        hash.update(pin.store_id().as_bytes());
+        hash.update(pin.service_key().as_bytes());
+        hash.update(&(exact.as_bytes().len() as u64).to_be_bytes());
+        hash.update(exact.as_bytes());
+    }
+    *hash.finalize().as_bytes()
 }
 
 /// Complete load result with usable services and retained per-source issues.
@@ -177,7 +197,11 @@ impl MailboxCatalog {
             }
         }
         Ok(CatalogLoad {
-            catalog: Self { sources, stores },
+            catalog: Self {
+                fingerprint: fingerprint(&sources),
+                sources,
+                stores,
+            },
             issues,
         })
     }
@@ -185,6 +209,10 @@ impl MailboxCatalog {
     /// Looks up one usable explicit service authority without interpreting a carried hint.
     pub fn get(&self, store: StoreId) -> Option<&ConfiguredMailbox> {
         self.stores.get(&store)
+    }
+    /// Local change token over exact configuration, never service or device authority.
+    pub const fn fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
     }
     /// Returns a pin only for a complete understood, verified configuration entry.
     pub fn pin(&self, store: StoreId) -> Option<StorePin> {

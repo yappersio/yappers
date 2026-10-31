@@ -140,6 +140,9 @@ impl MailboxRepository<'_> {
     pub fn retain_record_unknown(&self, account: AccountId, job: [u8; 16]) -> MailboxResult<()> {
         let tx = crate::durable_write(&self.store.database())?;
         let mut row = load_job_write(&tx, account, job)?.ok_or(MailboxError::NotFound)?;
+        if row.state == RecordDownloadState::DISCARDING {
+            return Err(MailboxError::StateChanged);
+        }
         row.state = RecordDownloadState::UNSUPPORTED;
         row.format_level = hub_core::FORMAT_LEVEL;
         storage::put(
@@ -157,6 +160,9 @@ impl MailboxRepository<'_> {
         let Some(mut row) = load_job_write(&tx, account, job)? else {
             return Ok(true);
         };
+        if row.ext.references.unwrap_or(0) > 0 {
+            return Err(MailboxError::PendingAuthority);
+        }
         // Invalidate outgoing capability in the first cleanup commit, before any physical page deletion.
         publication::remove(&tx, account, job)?;
         if row.state != RecordDownloadState::DISCARDING {

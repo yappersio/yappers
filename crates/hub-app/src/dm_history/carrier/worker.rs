@@ -118,6 +118,9 @@ impl Worker {
                 self.failures = 0;
                 next
             }
+            Err(CarrierError::Fetch(FetchError::Busy)) => {
+                Some(Instant::now() + Duration::from_secs(1))
+            }
             Err(error) => {
                 tracing::debug!(?error, "own history placement remains pending");
                 self.failures = self.failures.saturating_add(1);
@@ -134,18 +137,17 @@ impl Worker {
     async fn turn(&mut self) -> Result<Option<Instant>, CarrierError> {
         let now = self.clock.now_ms().ok_or(CarrierError::Clock)?;
         let resources = self.app.mailbox_resources.get(self.identity.account_id())?;
-        let opportunity = resources.fetch.begin()?;
-        let until = opportunity.deadline();
-        let permit = Arc::clone(&resources.setup)
-            .try_acquire_owned()
-            .map_err(|_| FetchError::Busy)?;
+        let until = Instant::now() + crate::mailbox::fetch::MAX_FETCH_TIME;
+        let permit = timeout_at(until, Arc::clone(&resources.setup).acquire_owned())
+            .await
+            .map_err(|_| FetchError::Busy)?
+            .map_err(|_| FetchError::Poisoned)?;
         let app = Arc::downgrade(&self.app);
         let device = Arc::clone(&self.device);
         let identity = self.identity;
         let scan = self.scan.clone();
-        let lease = opportunity.lease();
         let select = move || {
-            let (_permit, _lease) = (permit, lease);
+            let _permit = permit;
             let app = app.upgrade().ok_or(MailboxError::StateChanged)?;
             super::turn::select(&app, &device, identity, scan, now)
         };
@@ -158,7 +160,7 @@ impl Worker {
             select()?
         } else {
             let selection = self.selection.insert(tokio::task::spawn_blocking(select));
-            let completed = timeout_at(opportunity.deadline(), selection)
+            let completed = timeout_at(until, selection)
                 .await
                 .map_err(|_| FetchError::Deadline)?;
             self.selection = None;
@@ -177,6 +179,7 @@ impl Worker {
             if self.puts.len() >= PACE_SUBMITS {
                 return Ok(self.puts.front().map(|at| *at + PACE_WINDOW));
             }
+            let opportunity = resources.fetch.begin_until(until).await?;
             let current = self.clock.now_ms().ok_or(CarrierError::Clock)?;
             let result = timeout_at(
                 until,

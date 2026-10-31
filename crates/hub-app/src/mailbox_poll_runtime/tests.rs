@@ -1,13 +1,16 @@
 //! Observable scheduling, startup and cancellation bounds with no sockets or storage.
 #![allow(clippy::unwrap_used)]
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::Notify;
 
 struct Work {
     calls: AtomicUsize,
     active: Arc<AtomicUsize>,
     gate: Option<Arc<Notify>>,
+    full: AtomicBool,
+    foreground: AtomicBool,
+    retry_after_ms: AtomicU64,
 }
 impl Work {
     fn new(blocked: bool) -> Arc<Self> {
@@ -15,6 +18,9 @@ impl Work {
             calls: AtomicUsize::new(0),
             active: Arc::new(AtomicUsize::new(0)),
             gate: blocked.then(|| Arc::new(Notify::new())),
+            full: AtomicBool::new(false),
+            foreground: AtomicBool::new(true),
+            retry_after_ms: AtomicU64::new(0),
         })
     }
 }
@@ -25,7 +31,13 @@ impl Drop for Active {
     }
 }
 impl ReceiveWork for Work {
-    async fn receive(&self) -> Result<MailboxPollReport, MailboxInboxError> {
+    fn foreground(&self) -> bool {
+        self.foreground.load(Ordering::SeqCst)
+    }
+    async fn receive(
+        &self,
+        _trigger: MailboxPollTrigger,
+    ) -> Result<MailboxPollReport, MailboxInboxError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.active.fetch_add(1, Ordering::SeqCst);
         let _active = Active(Arc::clone(&self.active));
@@ -38,20 +50,25 @@ impl ReceiveWork for Work {
             items: 64,
             bodies: 1,
             acknowledged: 1,
-            bounded_stop: true,
+            bounded_stop: self.full.load(Ordering::SeqCst),
+            retry_after_ms: match self.retry_after_ms.swap(0, Ordering::SeqCst) {
+                0 => None,
+                delay => Some(delay),
+            },
             ..Default::default()
         })
     }
 }
 async fn settle() {
-    for _ in 0..16 {
+    for _ in 0..128 {
         tokio::task::yield_now().await;
     }
 }
 
 #[tokio::test(start_paused = true)]
-async fn desktop_backstop_is_five_minutes_and_a_full_opportunity_has_no_continuation() {
+async fn desktop_drains_at_most_eight_turns_then_waits_for_its_five_minute_backstop() {
     let work = Work::new(false);
+    work.full.store(true, Ordering::SeqCst);
     let mut runtime = MailboxPollRuntime::spawn_work(
         Arc::clone(&work),
         MailboxPollRuntimeConfig {
@@ -61,13 +78,71 @@ async fn desktop_backstop_is_five_minutes_and_a_full_opportunity_has_no_continua
     .unwrap();
     runtime.wait_startup().await.unwrap();
     settle().await;
-    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(work.calls.load(Ordering::SeqCst), 8);
     tokio::time::advance(Duration::from_secs(284)).await;
     settle().await;
-    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(work.calls.load(Ordering::SeqCst), 8);
     tokio::time::advance(Duration::from_secs(16)).await;
     settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 16);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_retries_a_held_ciphertext_deadline_once_without_periodic_polling() {
+    let work = Work::new(false);
+    work.retry_after_ms.store(3000, Ordering::SeqCst);
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Phone,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    tokio::time::advance(Duration::from_millis(2999)).await;
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    tokio::time::advance(Duration::from_millis(1)).await;
+    settle().await;
     assert_eq!(work.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        runtime.subscribe().borrow().unwrap().trigger,
+        MailboxPollTrigger::Due
+    );
+    tokio::time::advance(Duration::from_secs(86400)).await;
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 2);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn phone_foreground_trigger_drains_finitely_and_background_full_batches_do_not_spin() {
+    let work = Work::new(false);
+    work.full.store(true, Ordering::SeqCst);
+    work.foreground.store(false, Ordering::SeqCst);
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Phone,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    work.foreground.store(true, Ordering::SeqCst);
+    runtime
+        .push_handle()
+        .trigger(MailboxPollTrigger::Foreground)
+        .unwrap();
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 9);
+    tokio::time::advance(Duration::from_secs(86400)).await;
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 9);
     runtime.shutdown().await.unwrap();
 }
 

@@ -35,10 +35,11 @@ impl MailboxRepository<'_> {
                 return Err(MailboxError::StateChanged);
             }
             row.state = ClientControlState::REJECTED;
+            row.authority_job = None;
             Ok(())
         })
     }
-    /// Drops only a stale latest-head continuation; encrypted old candidates remain retained.
+    /// Releases a stale latest-head continuation and its encrypted staging reference.
     pub fn clear_control_authority_job(
         &self,
         account: AccountId,
@@ -72,7 +73,9 @@ fn update(
     if row.state == ClientControlState::VERIFIED {
         return Ok(());
     }
+    let previous = row.authority_job;
     change(&mut row)?;
+    super::super::restore::retention::change_reference(&tx, account, previous, row.authority_job)?;
     let bytes = encode_canonical_body(&row)?;
     quarantine::charge_control(&tx, &row, key.len(), Some(old.len()), Some(bytes.len()))?;
     tx.open_table(schema::MAILBOX_CONTROL_JOBS)?

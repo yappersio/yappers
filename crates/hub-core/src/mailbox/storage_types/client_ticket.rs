@@ -97,10 +97,12 @@ mailbox_body! {
 }
 
 crate::codec::extensions! {
-    /// Local live-policy classification, independent of the exact signed control body.
+    /// Local admission results, independent of the exact signed control body.
     pub struct ClientControlSemanticExtensions {
-        /// Only a live admission-policy refusal may be rechecked with fresh outer work.
-        4 => policy_rejected: bool,
+        /// A final no-effect request rejection, always accompanied by handled.
+        4 => rejected: bool,
+        /// Deferred admission waits until local authority/frontier/window inputs change.
+        6 => deferred_inputs: [u8;32],
     }
 }
 mailbox_body! {
@@ -124,8 +126,11 @@ mailbox_body! {
         handled:bool,
     };validate=|row:&ClientControlSemanticRow| {
         if !row.kind.is_known() {return Err(crate::codec::CanonicalShapeError::unknown(row.kind.code()));}
-        if row.ext.policy_rejected == Some(true) && (!row.handled || row.kind != ClientControlKind::REQUEST) {
-            return Err(crate::codec::CanonicalShapeError::new("live policy refusal requires a handled request"));
+        if row.ext.rejected == Some(true) && (!row.handled || row.kind != ClientControlKind::REQUEST) {
+            return Err(crate::codec::CanonicalShapeError::new("rejection requires a handled request"));
+        }
+        if row.ext.deferred_inputs.is_some() && (row.handled || row.kind != ClientControlKind::REQUEST) {
+            return Err(crate::codec::CanonicalShapeError::new("deferred inputs require an unhandled request"));
         }
         Ok(())
     }

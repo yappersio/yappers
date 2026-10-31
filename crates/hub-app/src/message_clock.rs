@@ -227,7 +227,11 @@ async fn keep(
             .iter()
             .find(|status| status.is_connected())
             .map(|status| status.url().clone());
-        due |= relay.is_some() && relay != seen;
+        let reconnected = relay.is_some() && relay != seen;
+        due |= reconnected;
+        if reconnected && let Some(app) = app.upgrade() {
+            app.wake_mailbox_receive(account, crate::MailboxPollTrigger::Reconnect);
+        }
         seen.clone_from(&relay);
         if let (true, Some(relay)) = (due, relay) {
             due = false;

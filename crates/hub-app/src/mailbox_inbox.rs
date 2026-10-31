@@ -34,6 +34,8 @@ pub struct MailboxPollReport {
     pub bounded_stop: bool,
     /// Source-local or malformed-header observations, without packet details.
     pub issues: u16,
+    /// Earliest local held-ciphertext retry; this is not periodic phone polling.
+    pub retry_after_ms: Option<u64>,
 }
 impl MailboxPollReport {
     /// Projects counts without inventing message/receipt delivery from a body count.
@@ -51,10 +53,13 @@ impl MailboxPollReport {
             acknowledged: fetch.map_or(0, |report| {
                 u16::try_from(report.acknowledged).unwrap_or(u16::MAX)
             }),
-            bounded_stop: fetch.is_some_and(|report| report.stop != FetchStop::Idle),
+            bounded_stop: result.replay_more
+                || fetch.is_some_and(|report| report.stop != FetchStop::Idle),
+            retry_after_ms: result.retry_after_ms,
             issues: u16::try_from(
                 result
                     .header_issues
+                    .saturating_add(result.replay_issues)
                     .saturating_add(result.setup_issues.len())
                     .saturating_add(fetch.map_or(0, |report| report.issues.len())),
             )
@@ -84,6 +89,22 @@ pub struct MailboxInbox {
     receiver: Mutex<AccountMailboxFetch>,
 }
 impl MailboxInbox {
+    pub(crate) fn foreground(&self) -> bool {
+        self.receiver
+            .try_lock()
+            .is_ok_and(|receiver| receiver.foreground())
+    }
+    pub(crate) fn register_poll_handle(
+        &self,
+        handle: crate::mailbox_poll_runtime::MailboxPollHandle,
+    ) -> Result<(), MailboxInboxError> {
+        let receiver = self
+            .receiver
+            .try_lock()
+            .map_err(|_| MailboxInboxError::Busy)?;
+        receiver.register_poll_handle(handle)?;
+        Ok(())
+    }
     /// Captures the existing account/device without a full governance load or network I/O.
     pub fn new(app: Arc<HubApp>, account: AccountId, device: Arc<DeviceKeyBundle>) -> Self {
         Self {
@@ -97,11 +118,19 @@ impl MailboxInbox {
         &self,
         endpoint: &IrohEndpoint,
     ) -> Result<MailboxPollReport, MailboxInboxError> {
+        self.fetch_with(endpoint, true).await
+    }
+    /// Due held ciphertext uses the same receiver without periodic phone network traffic.
+    pub(crate) async fn fetch_with(
+        &self,
+        endpoint: &IrohEndpoint,
+        fetch_network: bool,
+    ) -> Result<MailboxPollReport, MailboxInboxError> {
         let mut receiver = self
             .receiver
             .try_lock()
             .map_err(|_| MailboxInboxError::Busy)?;
-        let observed = receiver.opportunity(endpoint).await?;
+        let observed = receiver.opportunity(endpoint, fetch_network).await?;
         Ok(MailboxPollReport::observed(&observed))
     }
 }

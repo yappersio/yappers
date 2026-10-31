@@ -71,7 +71,11 @@ impl HubApp {
             .await
             {
                 Ok(Ok(RequestAdmission::Published { .. })) => report.published += 1,
-                Ok(Ok(RequestAdmission::Blocked)) => {}
+                Ok(Ok(
+                    RequestAdmission::Blocked
+                    | RequestAdmission::Rejected
+                    | RequestAdmission::Deferred,
+                )) => {}
                 Ok(Err(error)) => {
                     report.pending = true;
                     tracing::debug!(%error, "verified request admission remains pending");

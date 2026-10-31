@@ -30,7 +30,7 @@ pub struct BuiltAccountView {
     retirements: BTreeMap<AccountId, OperationId>,
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
-    pending_inbound_slots: usize,
+    pending_inbound_peers: BTreeSet<AccountId>,
     retired_blocks: BTreeMap<AccountId, OperationId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
 }
@@ -40,7 +40,7 @@ impl BuiltAccountView {
         self.live_friend_slots
     }
     pub fn pending_inbound_slots(&self) -> usize {
-        self.pending_inbound_slots
+        self.pending_inbound_peers.len()
     }
     #[must_use]
     pub fn snapshot(&self) -> &AccountViewSnapshot {
@@ -63,7 +63,7 @@ pub struct ValidatedAccountViewCheckpoint {
     retirements: BTreeMap<AccountId, OperationId>,
     retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
-    pending_inbound_slots: usize,
+    pending_inbound_peers: BTreeSet<AccountId>,
 }
 
 impl ValidatedAccountViewCheckpoint {
@@ -72,7 +72,11 @@ impl ValidatedAccountViewCheckpoint {
         self.retirement_frontiers.get(&peer).map(Vec::as_slice)
     }
     pub fn pending_inbound_slots(&self) -> usize {
-        self.pending_inbound_slots
+        self.pending_inbound_peers.len()
+    }
+    /// Includes inbound pending requests hidden by another pending request's display ordering.
+    pub fn has_pending_inbound(&self, peer: AccountId) -> bool {
+        self.pending_inbound_peers.contains(&peer)
     }
     pub fn live_friend_slots(&self) -> usize {
         self.live_friend_slots
@@ -116,6 +120,7 @@ pub struct AccountRelationshipView {
     relationship_heads: Vec<TrustedRelationshipLaneHead>,
     retirement_frontier: Vec<RelationshipEventId>,
     contact: Option<ContactView>,
+    pending_inbound: bool,
     retired: Option<OperationId>,
     block_intervals: Vec<BlockInterval>,
 }
@@ -155,6 +160,7 @@ pub fn project_account_relationship(
         relationship_heads: public_pair.relationship_heads().to_vec(),
         retirement_frontier: public_pair.retirement_frontier(),
         contact: projection.contact().cloned(),
+        pending_inbound: projection.pending_inbound(),
         retired: retirement.retired(),
         block_intervals: private_policies.block_intervals(),
     })
@@ -174,7 +180,7 @@ pub fn build_account_view(
     let mut contacts = Vec::new();
     let mut retirements = BTreeMap::new();
     let mut live_friend_slots = 0;
-    let mut pending_inbound_slots = 0;
+    let mut pending_inbound_peers = BTreeSet::new();
     let mut retired_blocks = BTreeMap::new();
     let mut retirement_frontiers = BTreeMap::new();
     let mut block_intervals = BTreeMap::new();
@@ -237,15 +243,10 @@ pub fn build_account_view(
             });
         }
         relationship_heads.extend_from_slice(&relationship.relationship_heads);
+        if relationship.pending_inbound {
+            pending_inbound_peers.insert(relationship.peer_account);
+        }
         if let Some(contact) = &relationship.contact {
-            if contact.state == ContactState::PENDING
-                && contact
-                    .requested
-                    .as_ref()
-                    .is_some_and(|requested| requested.event_account != account_id)
-            {
-                pending_inbound_slots += 1;
-            }
             if contact.state == ContactState::ACCEPTED
                 || (contact.state == ContactState::PENDING
                     && contact
@@ -319,7 +320,7 @@ pub fn build_account_view(
         retirements,
         retirement_frontiers,
         live_friend_slots,
-        pending_inbound_slots,
+        pending_inbound_peers,
         retired_blocks,
         block_intervals,
     })
@@ -401,7 +402,7 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         retirements: built.retirements.clone(),
         retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
-        pending_inbound_slots: built.pending_inbound_slots,
+        pending_inbound_peers: built.pending_inbound_peers.clone(),
     })
 }
 
@@ -547,6 +548,7 @@ mod tests {
                     local_account: account_id,
                     peer_account: peer,
                     relationship_heads: heads,
+                    pending_inbound: false,
                     contact: Some(ContactView {
                         version: WireVersion::new(),
                         peer_account: peer,

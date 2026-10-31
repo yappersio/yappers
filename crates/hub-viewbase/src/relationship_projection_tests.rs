@@ -658,3 +658,37 @@ fn pair(
 use crate::relationship_test_support::{
     accepted, account, direction, event_id, request_id, requested,
 };
+
+#[test]
+fn an_outgoing_display_winner_cannot_hide_an_inbound_pending_slot() {
+    let local = account(1);
+    let peer = account(2);
+    let inbound = requested(peer, local, 1);
+    let outbound = requested(local, peer, 2);
+    let pair = pair(local, peer, vec![outbound], vec![inbound]);
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert_eq!(
+        projection
+            .contact()
+            .unwrap()
+            .requested
+            .as_ref()
+            .unwrap()
+            .event_account,
+        local
+    );
+    assert!(projection.pending_inbound());
+}
+
+#[test]
+fn accepting_a_crossed_request_releases_its_pending_inbound_slot() {
+    let local = account(1);
+    let peer = account(2);
+    let inbound = requested(peer, local, 1);
+    let outbound = requested(local, peer, 2);
+    let acceptance = accepted(local, peer, &inbound, 3);
+    let pair = pair(local, peer, vec![outbound, acceptance], vec![inbound]);
+    let projection = project(&pair, policies(local, peer, &[], &pair));
+    assert_eq!(projection.contact().unwrap().state, ContactState::ACCEPTED);
+    assert!(!projection.pending_inbound());
+}

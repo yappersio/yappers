@@ -24,7 +24,8 @@ pub(super) async fn wake(
         .map_err(|_| PushAttemptError::Retry)?;
     let mut opportunity = resources
         .fetch
-        .begin()
+        .begin_wait()
+        .await
         .map_err(|_| PushAttemptError::Retry)?;
     let stores = registration::selected(network, &resources, &opportunity).await?;
     let catalog = network

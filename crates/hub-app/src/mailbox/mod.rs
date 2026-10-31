@@ -31,6 +31,7 @@ pub mod enrollment;
 pub mod fetch;
 /// Fresh control composition from explicitly verified signup admissions.
 pub mod initial_setup;
+pub(crate) mod maintenance;
 /// One-use author-excluded own-history composition in the existing history writer.
 pub mod own_carrier;
 /// Bounded grant-zero transmission on the existing account slot transport.

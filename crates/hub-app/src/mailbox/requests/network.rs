@@ -90,7 +90,7 @@ impl RequestNetwork<'_> {
         request: [u8; 16],
         now_ms: u64,
     ) -> Result<RequestNetworkReport, RequestNetworkError> {
-        let opportunity = self.resources.fetch.begin()?;
+        let opportunity = self.resources.fetch.begin_wait().await?;
         self.opportunity_admitted(request, now_ms, opportunity)
             .await
     }

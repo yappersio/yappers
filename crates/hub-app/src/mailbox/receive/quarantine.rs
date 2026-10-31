@@ -1,6 +1,8 @@
 //! Explicit finite quarantine re-evaluation shares the existing account fetch lease and receive path.
 use super::*;
-use crate::mailbox::fetch::{FetchCoordinator, FetchError, MAX_FETCH_BYTES, MAX_FETCH_ITEMS};
+#[cfg(test)]
+use crate::mailbox::fetch::MAX_FETCH_BYTES;
+use crate::mailbox::fetch::{FetchCoordinator, FetchError, FetchOpportunity};
 use hub_store::mailbox::quarantine::QuarantineScanIssue;
 
 /// A finite local retry stop; no outcome starts a timer or contacts a store.
@@ -43,6 +45,27 @@ pub struct QuarantineRetryReport {
     pub more: bool,
     /// Finite reason this opportunity ended.
     pub stop: QuarantineRetryStop,
+    /// Earliest retained local retry found by this bounded sweep.
+    pub next_retry_ms: Option<u64>,
+}
+
+#[derive(Default)]
+pub(super) struct RetryCursors {
+    due: Option<hub_store::mailbox::quarantine::QuarantineCursor>,
+    keys: Option<hub_store::mailbox::quarantine::QuarantineCursor>,
+    format: Option<hub_store::mailbox::quarantine::QuarantineCursor>,
+}
+impl RetryCursors {
+    fn cursor(
+        &mut self,
+        trigger: QuarantineTrigger,
+    ) -> &mut Option<hub_store::mailbox::quarantine::QuarantineCursor> {
+        match trigger {
+            QuarantineTrigger::Due => &mut self.due,
+            QuarantineTrigger::KeysChanged => &mut self.keys,
+            QuarantineTrigger::FormatChanged => &mut self.format,
+        }
+    }
 }
 impl RepositoryFetchReceiver {
     /// Re-evaluates one finite local page after foreground, committed key/control
@@ -56,12 +79,24 @@ impl RepositoryFetchReceiver {
         if coordinator.account() != self.account {
             return Err(FetchError::Identity);
         }
-        let opportunity = coordinator.begin()?;
+        let mut opportunity = coordinator.begin()?;
+        self.retry_quarantine_admitted(&mut opportunity, trigger)
+            .await
+    }
+    /// Uses the original receive allowance; no second lease or budget is minted.
+    pub(crate) async fn retry_quarantine_admitted(
+        &mut self,
+        opportunity: &mut FetchOpportunity,
+        trigger: QuarantineTrigger,
+    ) -> Result<QuarantineRetryReport, FetchError> {
+        if opportunity.account() != self.account {
+            return Err(FetchError::Identity);
+        }
         let deadline = opportunity.deadline();
         let lease = opportunity.lease();
         let now =
             (self.clock)().ok_or(MailboxError::InvalidInput("quarantine clock unavailable"))?;
-        let after = self.quarantine_after.clone();
+        let after = self.quarantine.cursor(trigger).clone();
         let mut report = QuarantineRetryReport {
             scanned: 0,
             bytes: 0,
@@ -69,7 +104,23 @@ impl RepositoryFetchReceiver {
             issues: Vec::new(),
             more: false,
             stop: QuarantineRetryStop::Idle,
+            next_retry_ms: None,
         };
+        let reservation = match opportunity.reserve_local() {
+            Ok(reservation) => reservation,
+            Err(FetchError::Budget) => {
+                report.stop = QuarantineRetryStop::Items;
+                report.more = true;
+                return Ok(report);
+            }
+            Err(FetchError::Deadline) => {
+                report.stop = QuarantineRetryStop::Deadline;
+                report.more = true;
+                return Ok(report);
+            }
+            Err(error) => return Err(error),
+        };
+        let (item_limit, byte_limit) = reservation.limits();
         let page = match tokio::time::timeout_at(
             deadline,
             self.blocking(lease.clone(), move |store, account| {
@@ -78,8 +129,8 @@ impl RepositoryFetchReceiver {
                     now,
                     after.as_ref(),
                     trigger,
-                    MAX_FETCH_ITEMS,
-                    MAX_FETCH_BYTES,
+                    item_limit,
+                    byte_limit,
                 )
             }),
         )
@@ -92,6 +143,7 @@ impl RepositoryFetchReceiver {
             }
             Ok(result) => result?,
         };
+        opportunity.settle_local(reservation, page.scanned, page.bytes)?;
         report.scanned = page.scanned;
         report.bytes = page.bytes;
         report.more = page.more;
@@ -104,9 +156,10 @@ impl RepositoryFetchReceiver {
                 QuarantineScanIssue::TooLarge => QuarantineRetryIssue::TooLarge,
             })
             .collect();
-        self.quarantine_after = page.next;
+        report.next_retry_ms = page.next_retry_ms;
+        *self.quarantine.cursor(trigger) = page.next;
         if page.more {
-            report.stop = if page.scanned >= MAX_FETCH_ITEMS {
+            report.stop = if page.scanned >= item_limit {
                 QuarantineRetryStop::Items
             } else {
                 QuarantineRetryStop::Bytes

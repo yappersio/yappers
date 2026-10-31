@@ -96,6 +96,8 @@ impl MailboxRetryCursor {
                     })
                 }
                 Phase::Incoming => {
+                    let maintenance_more =
+                        crate::mailbox::maintenance::run(&app, account, deadline).await?;
                     let delay = match app
                         .complete_incoming_controls(&endpoint, account, Arc::clone(&device))
                         .await
@@ -131,7 +133,7 @@ impl MailboxRetryCursor {
                         self.after = None;
                     }
                     Ok(MailboxResumeReport {
-                        more: self.more_requests,
+                        more: self.more_requests || maintenance_more,
                         retry_in: delay,
                         issue: None,
                     })
@@ -166,11 +168,11 @@ impl MailboxRetryCursor {
             self.more_requests = false;
         }
         let resources = app.mailbox_resources.get(account)?;
-        let opportunity = resources.fetch.begin()?;
-        let permit = Arc::clone(&resources.setup)
-            .try_acquire_owned()
-            .map_err(|_| FetchError::Busy)?;
-        let lease = opportunity.lease();
+        let until = tokio::time::Instant::now() + crate::mailbox::fetch::MAX_FETCH_TIME;
+        let permit = timeout_at(until, Arc::clone(&resources.setup).acquire_owned())
+            .await
+            .map_err(|_| FetchError::Busy)?
+            .map_err(|_| FetchError::Poisoned)?;
         let store = app.shared_store();
         let (id, generation, remote, after) = (
             device.device_id(),
@@ -182,9 +184,9 @@ impl MailboxRetryCursor {
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());
         let selected = timeout_at(
-            opportunity.deadline(),
+            until,
             tokio::task::spawn_blocking(move || {
-                let (_lease, _permit) = (lease, permit);
+                let _permit = permit;
                 selection::select(&store, account, id, generation, remote, after, now_ms)
             }),
         )
@@ -196,6 +198,7 @@ impl MailboxRetryCursor {
         self.more_requests = selected.more && selected.after.is_some();
         let mut next = selected.retry_at_ms;
         if let Some(request) = selected.request {
+            let opportunity = resources.fetch.begin_until(until).await?;
             let now_ms = app
                 .message_clock()
                 .now_ms(hub_core::time::unix_now_ms_saturating());

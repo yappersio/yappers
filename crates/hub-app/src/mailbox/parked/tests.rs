@@ -9,6 +9,8 @@ mod cancellation;
 mod fixture;
 use fixture::*;
 
+mod startup;
+
 #[tokio::test]
 async fn higher_format_replay_after_transport_expiry_settles_exact_proof_without_new_signals() {
     let f = Fixture::new();
@@ -31,7 +33,13 @@ async fn higher_format_replay_after_transport_expiry_settles_exact_proof_without
     let coordinator = ParkedReplayCoordinator::new(account);
     let device = Arc::new(f.local.device);
     let report = coordinator
-        .opportunity(Arc::clone(&app), Arc::clone(&device), vec![], 900_000)
+        .opportunity(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            vec![],
+            900_000,
+            &mut crate::mailbox::fetch::tests::admitted(account),
+        )
         .await
         .unwrap();
     assert_eq!(report.scanned, 1);
@@ -56,7 +64,13 @@ async fn higher_format_replay_after_transport_expiry_settles_exact_proof_without
     no_ack(&app, account);
     assert_eq!(receipt_bytes(app.store(), account), before);
     let again = coordinator
-        .opportunity(Arc::clone(&app), device, vec![], 900_001)
+        .opportunity(
+            Arc::clone(&app),
+            device,
+            vec![],
+            900_001,
+            &mut crate::mailbox::fetch::tests::admitted(account),
+        )
         .await
         .unwrap();
     assert_eq!(again.scanned, 0);
@@ -74,7 +88,13 @@ async fn a_bad_row_is_reported_while_a_later_real_signed_row_still_settles() {
     let before = receipt_bytes(&f.store, account);
     let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
     let report = ParkedReplayCoordinator::new(account)
-        .opportunity(Arc::clone(&app), Arc::new(f.local.device), vec![], 900_000)
+        .opportunity(
+            Arc::clone(&app),
+            Arc::new(f.local.device),
+            vec![],
+            900_000,
+            &mut crate::mailbox::fetch::tests::admitted(account),
+        )
         .await
         .unwrap();
     assert_eq!(report.scanned, 2);
@@ -109,7 +129,13 @@ async fn still_unknown_content_gets_one_scoped_issue_and_no_same_format_retry() 
     let device = Arc::new(f.local.device);
     let coordinator = ParkedReplayCoordinator::new(account);
     let report = coordinator
-        .opportunity(Arc::clone(&app), Arc::clone(&device), vec![], 900_000)
+        .opportunity(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            vec![],
+            900_000,
+            &mut crate::mailbox::fetch::tests::admitted(account),
+        )
         .await
         .unwrap();
     assert_eq!(report.scanned, 1);
@@ -123,7 +149,13 @@ async fn still_unknown_content_gets_one_scoped_issue_and_no_same_format_retry() 
     assert_eq!(kept[0].bytes, original.body);
     assert_eq!(kept[0].format_level, hub_core::FORMAT_LEVEL);
     let again = coordinator
-        .opportunity(Arc::clone(&app), device, vec![], 900_001)
+        .opportunity(
+            Arc::clone(&app),
+            device,
+            vec![],
+            900_001,
+            &mut crate::mailbox::fetch::tests::admitted(account),
+        )
         .await
         .unwrap();
     assert_eq!(again.retained, 0);
@@ -142,13 +174,25 @@ async fn wrong_account_or_retained_device_defers_before_changing_a_format_marker
     let device = Arc::new(f.local.device);
     assert!(matches!(
         ParkedReplayCoordinator::new(peer)
-            .opportunity(Arc::clone(&app), Arc::clone(&device), vec![], 900_000)
+            .opportunity(
+                Arc::clone(&app),
+                Arc::clone(&device),
+                vec![],
+                900_000,
+                &mut crate::mailbox::fetch::tests::admitted(account)
+            )
             .await,
         Err(MailboxError::StateChanged)
     ));
     assert!(matches!(
         ParkedReplayCoordinator::new(account)
-            .opportunity(Arc::clone(&app), device, vec![foreign], 900_000)
+            .opportunity(
+                Arc::clone(&app),
+                device,
+                vec![foreign],
+                900_000,
+                &mut crate::mailbox::fetch::tests::admitted(account)
+            )
             .await,
         Err(MailboxError::InvalidInput(_))
     ));

@@ -28,14 +28,7 @@ impl Turn {
     pub(super) fn new<T: FetchTransport>(stores: &[T], old: &[(StoreId, u64)]) -> Self {
         Self {
             budget: Budget::new(),
-            report: FetchReport {
-                items: 0,
-                charged_bytes: 0,
-                bodies: 0,
-                acknowledged: 0,
-                issues: Vec::new(),
-                stop: FetchStop::Idle,
-            },
+            report: FetchReport::empty(),
             pause_get: false,
             cursors: stores
                 .iter()

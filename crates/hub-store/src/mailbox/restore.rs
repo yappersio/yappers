@@ -20,6 +20,8 @@ pub use publication::{
     DurablePublication, PublicationAuthority, PublicationInput, publication_job,
 };
 mod progress;
+pub(in crate::mailbox) mod retention;
+pub use retention::{RecordCleanupCursor, RecordCleanupPage};
 mod publisher_download;
 mod storage;
 pub(in crate::mailbox) use evidence::retain_received;

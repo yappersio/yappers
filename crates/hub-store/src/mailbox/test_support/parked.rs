@@ -11,6 +11,37 @@ use hub_core::{
 };
 use redb::ReadableTable;
 
+/// Marks already admitted signed receipt evidence as awaiting a newer interpreter.
+pub fn lower_receipt_format(
+    store: &crate::Store,
+    account: hub_core::ids::AccountId,
+    logical: hub_core::ids::DeliveryId,
+) -> MailboxResult<()> {
+    use hub_core::codec::encode_canonical_body;
+    use hub_core::mailbox::storage_types::client_receive::ClientReceiptEvidence;
+    let tx = crate::durable_write(&store.database())?;
+    let key = [account.as_bytes().as_slice(), logical.as_bytes()].concat();
+    let old = tx
+        .open_table(schema::MAILBOX_RECEIPT_EVIDENCE)?
+        .get(key.as_slice())?
+        .map(|v| v.value().to_vec())
+        .ok_or(MailboxError::NotFound)?;
+    let mut row: ClientReceiptEvidence = decode_canonical_body(&old)?;
+    row.format_level = hub_core::FORMAT_LEVEL - 1;
+    let bytes = encode_canonical_body(&row)?;
+    inbox_state::storage::charge(
+        &tx,
+        inbox_state::storage::RECEIVE,
+        key.len(),
+        Some(old.len()),
+        Some(bytes.len()),
+    )?;
+    tx.open_table(schema::MAILBOX_RECEIPT_EVIDENCE)?
+        .insert(key.as_slice(), bytes.as_slice())?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Models a build upgrade without changing a byte of the accepted proof-bearing body.
 pub fn lower_parked_format(
     store: &crate::Store,

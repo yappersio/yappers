@@ -1,5 +1,6 @@
 //! One explicit higher-format receipt replay turn owns its lease through blocking completion.
 
+use super::super::fetch::{FetchLease, FetchOpportunity};
 use hub_core::{codec::CanonicalWireError, ids::AccountId};
 use hub_crypto::DeviceKeyBundle;
 use hub_store::mailbox::{
@@ -11,10 +12,13 @@ use std::sync::{
 };
 use tokio::sync::Semaphore;
 
-struct Lease(Arc<AtomicBool>);
+struct Lease {
+    active: Arc<AtomicBool>,
+    _account: FetchLease,
+}
 impl Drop for Lease {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.active.store(false, Ordering::Release);
     }
 }
 
@@ -57,7 +61,7 @@ pub struct ReceiptReplayCoordinator {
     cpu: Arc<Semaphore>,
 }
 impl ReceiptReplayCoordinator {
-    /// Creates an unwired finite replay lane shared by its clones.
+    /// Creates a finite replay lane shared by its clones.
     pub fn new(account: AccountId) -> Self {
         Self {
             account,
@@ -73,10 +77,29 @@ impl ReceiptReplayCoordinator {
         &self,
         app: Arc<crate::HubApp>,
         device: Arc<DeviceKeyBundle>,
+        opportunity: &mut FetchOpportunity,
+    ) -> MailboxResult<ReceiptReplayReport> {
+        let reservation = opportunity.reserve_replay_page(self.account)?;
+        let report = tokio::time::timeout_at(
+            opportunity.deadline(),
+            self.run(app, device, opportunity.lease()),
+        )
+        .await
+        .map_err(|_| MailboxError::StateChanged)??;
+        opportunity
+            .settle_local(reservation, report.scanned, report.bytes)
+            .map_err(|_| MailboxError::Integrity("receipt replay allowance"))?;
+        Ok(report)
+    }
+    async fn run(
+        &self,
+        app: Arc<crate::HubApp>,
+        device: Arc<DeviceKeyBundle>,
+        account_lease: FetchLease,
     ) -> MailboxResult<ReceiptReplayReport> {
         let cursor = Arc::clone(&self.cursor);
         let account = self.account;
-        self.blocking(app, move |app| {
+        self.blocking(app, account_lease, move |app| {
             let identity = app
                 .store()
                 .local_identity()?
@@ -145,12 +168,16 @@ impl ReceiptReplayCoordinator {
     async fn blocking<T: Send + 'static>(
         &self,
         app: Arc<crate::HubApp>,
+        account_lease: FetchLease,
         work: impl FnOnce(&crate::HubApp) -> MailboxResult<T> + Send + 'static,
     ) -> MailboxResult<T> {
         self.active
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| MailboxError::StateChanged)?;
-        let lease = Lease(Arc::clone(&self.active));
+        let lease = Lease {
+            active: Arc::clone(&self.active),
+            _account: account_lease,
+        };
         let permit = Arc::clone(&self.cpu)
             .acquire_owned()
             .await

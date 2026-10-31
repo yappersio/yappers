@@ -37,17 +37,26 @@ pub struct ControlCompletion {
 }
 
 impl HubApp {
+    pub(crate) fn wake_mailbox_receive(
+        &self,
+        account: AccountId,
+        trigger: crate::MailboxPollTrigger,
+    ) {
+        if let Ok(resources) = self.mailbox_resources.get(account)
+            && let Ok(wake) = resources.fetch_wake.lock()
+            && let Some(wake) = wake.as_ref()
+        {
+            let _ = wake.trigger(trigger);
+        }
+    }
     /// Native foreground state gates stranger metadata; resuming wakes the existing account owner.
     /// Headless explicit foreground callers start enabled; notification callbacks never enable it.
     pub fn set_mailbox_foreground(&self, foreground: bool) {
-        let previous = self
-            .mailbox_foreground
-            .swap(foreground, std::sync::atomic::Ordering::AcqRel);
-        if foreground
-            && !previous
-            && let Ok(Some(identity)) = self.store().local_identity()
-        {
+        self.mailbox_foreground
+            .store(foreground, std::sync::atomic::Ordering::Release);
+        if foreground && let Ok(Some(identity)) = self.store().local_identity() {
             self.signal_mailbox_work(identity.account_id());
+            self.wake_mailbox_receive(identity.account_id(), crate::MailboxPollTrigger::Foreground);
         }
     }
     /// Completes finite live/mailbox control work and publishes only fully verified requests.
@@ -67,7 +76,11 @@ impl HubApp {
             .mailbox_resources
             .get(account)
             .map_err(|_| ControlError::Busy)?;
-        let opportunity = resources.fetch.begin().map_err(|_| ControlError::Busy)?;
+        let opportunity = resources
+            .fetch
+            .begin_wait()
+            .await
+            .map_err(|_| ControlError::Busy)?;
         let catalog = self.mailbox_catalog()?;
         let first = resources
             .next_control

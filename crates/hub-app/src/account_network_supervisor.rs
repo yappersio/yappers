@@ -181,6 +181,10 @@ impl AccountNetworkSupervisor {
             return false;
         };
         runtime.endpoint().network_change().await;
+        self.app.wake_mailbox_receive(
+            runtime.identity().account_id(),
+            crate::MailboxPollTrigger::Reconnect,
+        );
         if let Err(error) = runtime.reprobe_siblings().await {
             tracing::warn!(
                 ?error,

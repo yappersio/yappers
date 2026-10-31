@@ -1,12 +1,16 @@
 //! Actual service signup, atomic acceptance restart and decision-before-ticket transport.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 use super::*;
+mod due;
+mod first_contact;
+mod pressure;
 mod receipts;
 use crate::{
     MailboxInbox,
     service_test_support::{ACCOUNT_PASSWORD, CurrentService},
 };
 use hub_core::{
+    codec::CanonicalBytes,
     friend::{FriendDisplayName, FriendRequestBody},
     wire::ContactState,
 };
@@ -61,7 +65,7 @@ async fn acceptance_follow_up_survives_restart_and_cannot_overtake_its_decision(
             peer,
             requested.request_id,
             now + 1,
-            &mut OsEntropy,
+            &mut first_contact::decision_entropy(&requested.request),
         )
         .unwrap();
     let page = bob
@@ -157,7 +161,51 @@ async fn acceptance_follow_up_survives_restart_and_cannot_overtake_its_decision(
             .header
             .is_some())
     );
+    first_contact::send_both_orders(&bob, &node, &accepted.delivery, &a_node.endpoint().addr())
+        .await;
     let inbox = MailboxInbox::new(Arc::clone(&alice), peer, a_node.shared_signing_device());
+    let first = inbox.fetch(a_node.endpoint()).await.unwrap();
+    assert!(
+        first.bodies >= 3,
+        "decision and both DMs share one real fetch"
+    );
+    assert_eq!(
+        alice
+            .store()
+            .message_archive()
+            .page_at(peer, account, None, 64, now + 10_000)
+            .unwrap()
+            .messages
+            .len(),
+        2,
+        "DMs sorted before and after acceptance both become visible in that fetch"
+    );
+    let request = alice
+        .store()
+        .mailbox()
+        .request_intent(peer, requested.request_id.into_bytes())
+        .unwrap()
+        .unwrap();
+    let template = CanonicalBytes::from_bytes(
+        request.destinations.as_slice()[0]
+            .decode()
+            .unwrap()
+            .copy
+            .as_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    let pools = hub_store::mailbox::test_support::fill_expired_pools(
+        alice.store(),
+        peer,
+        a_node.signing_device().device_id(),
+        &template,
+    )
+    .unwrap();
+    assert!(
+        pools.into_iter().all(|count| count >= 1024),
+        "all five actual pools reached their refusal: {pools:?}"
+    );
     for _ in 0..3 {
         let _ = inbox.fetch(a_node.endpoint()).await.unwrap();
         alice
@@ -197,7 +245,9 @@ async fn acceptance_follow_up_survives_restart_and_cannot_overtake_its_decision(
             .destinations
             == exact
     );
+    pressure::request(&alice, &a_node, &bob, &node, pools[2]).await;
     receipts::round_trip(&alice, &a_node, &bob, &node).await;
+    due::retry(&alice, &a_node, &bob, &node).await;
     node.shutdown().await;
     source_router.shutdown().await.unwrap();
     a_node.shutdown().await;

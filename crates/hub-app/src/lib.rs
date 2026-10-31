@@ -632,6 +632,8 @@ pub struct HubApp {
     mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
     mailbox_control: mailbox::requests::ControlCoordinator,
     mailbox_foreground: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    request_admission_preparations: std::sync::atomic::AtomicUsize,
     mailbox_request_sender: mailbox::requests::RequestSendCoordinator,
     account_authority: Arc<Mutex<BTreeMap<hub_core::ids::AccountId, AccountAuthorityState>>>,
     document_recovery_validations: Mutex<BTreeMap<hub_store::DocumentRecoveryCursor, u64>>,
@@ -919,6 +921,8 @@ impl HubApp {
             )),
             mailbox_resources: mailbox::resources::AccountResourceRegistry::default(),
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
+            #[cfg(test)]
+            request_admission_preparations: std::sync::atomic::AtomicUsize::new(0),
             mailbox_control: mailbox::requests::ControlCoordinator::new(
                 mailbox_acquisition.clone(),
             ),

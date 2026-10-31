@@ -167,6 +167,12 @@ fn prune(
             if now <= row.not_after.saturating_add(skew) {
                 return Ok(false);
             }
+            super::super::restore::retention::change_reference(
+                tx,
+                account,
+                row.authority_job,
+                None,
+            )?;
             if row.state == ClientControlState::VERIFIED {
                 super::super::control::persistence::remove(tx, schema::MAILBOX_CONTROL_JOBS, key)?;
             } else {

@@ -81,7 +81,7 @@ pub async fn download_recovery(
     }
     let account = input.root.root().account_id();
     let resources = app.mailbox_resources.get(account).map_err(Box::new)?;
-    let opportunity = resources.fetch.begin().map_err(Box::new)?;
+    let opportunity = resources.fetch.begin_wait().await.map_err(Box::new)?;
     let lease = app
         .mailbox_acquisition
         .enter_fetch(&opportunity, account)

@@ -211,7 +211,8 @@ impl DeliveryRetry<'_> {
             .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?;
         let opportunity = resources
             .fetch
-            .begin()
+            .begin_wait()
+            .await
             .map_err(|error| DeliveryRetryError::MailboxFetch(Box::new(error)))?;
         let until = opportunity.deadline();
         let db = self.app.shared_store();
