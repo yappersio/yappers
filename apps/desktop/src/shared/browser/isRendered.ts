@@ -1,5 +1,5 @@
 /** The `checkVisibility` options the fallback below can answer. */
-export type RenderedOptions = Pick<
+type RenderedOptions = Pick<
   CheckVisibilityOptions,
   "visibilityProperty" | "contentVisibilityAuto"
 >;
@@ -9,7 +9,8 @@ export type RenderedOptions = Pick<
  * supported) and Chrome before 105 lack it, and an unguarded call throws. There the element
  * counts as rendered when it has a box and, with `visibilityProperty`, a computed visibility of
  * `visible`. `contentVisibilityAuto` adds nothing there: WebKit before 17.4 has no
- * `content-visibility` to skip an element.
+ * `content-visibility` to skip an element. Chrome 85-104 does, so there a skipped element counts
+ * as rendered; the app's CSS already needs Chrome 105 (`:has`, `@container`).
  */
 export function isRendered(element: Element, options?: RenderedOptions): boolean {
   if (typeof element.checkVisibility === "function") return element.checkVisibility(options);
