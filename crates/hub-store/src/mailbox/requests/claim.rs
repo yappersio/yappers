@@ -21,6 +21,8 @@ pub struct ControlClaimPage {
     pub issues: Vec<ControlClaimIssue>,
     /// More key space remains; the next call resumes the persisted cursor.
     pub more: bool,
+    /// Earliest stored retry or expiry among future staged rows in this bounded scan.
+    pub retry_at_ms: Option<u64>,
 }
 impl MailboxRepository<'_> {
     /// Claims a bounded fair offline authority turn; no network work occurs under the writer.
@@ -66,6 +68,7 @@ impl MailboxRepository<'_> {
         let mut seen = 0;
         let mut scanned_bytes = 0_usize;
         let mut more = false;
+        let mut retry_at_ms: Option<u64> = None;
         let mut next = None;
         for entry in table.range(start..end.as_slice())? {
             let (key, bytes) = entry?;
@@ -114,6 +117,13 @@ impl MailboxRepository<'_> {
                 issues.push(ControlClaimIssue::Invalid);
                 continue;
             }
+            if row.state == ClientControlState::STAGED
+                && row.retry_at_ms > now_ms
+                && row.not_after > now_ms
+            {
+                let at = row.retry_at_ms.min(row.not_after);
+                retry_at_ms = Some(retry_at_ms.map_or(at, |old| old.min(at)));
+            }
             let expired = row.not_after <= now_ms
                 && matches!(
                     row.state,
@@ -124,7 +134,19 @@ impl MailboxRepository<'_> {
                 || (row.state == ClientControlState::UNSUPPORTED
                     && row.format_level < hub_core::FORMAT_LEVEL)
             {
-                row.retry_at_ms = now_ms.saturating_add(RETRY_MS);
+                let retry = match super::super::acquisition::snapshot_retry_at(
+                    &tx, account, row.peer, now_ms,
+                ) {
+                    Ok(retry) => retry,
+                    // An opaque peer budget must not hide other peers' due controls.
+                    Err(
+                        MailboxError::Canonical(_)
+                        | MailboxError::Unsupported(_)
+                        | MailboxError::Integrity(_),
+                    ) => None,
+                    Err(error) => return Err(error),
+                };
+                row.retry_at_ms = retry.unwrap_or_else(|| now_ms.saturating_add(RETRY_MS));
                 row.format_level = hub_core::FORMAT_LEVEL;
                 if expired {
                     row.state = ClientControlState::REJECTED;
@@ -164,7 +186,12 @@ impl MailboxRepository<'_> {
             }
         }
         tx.commit()?;
-        Ok(ControlClaimPage { jobs, issues, more })
+        Ok(ControlClaimPage {
+            jobs,
+            issues,
+            more,
+            retry_at_ms,
+        })
     }
 }
 fn next_cursor(key: &[u8], account: AccountId) -> MailboxResult<Option<(BoundedBytes<80>, bool)>> {

@@ -34,6 +34,8 @@ pub struct ControlCompletion {
     pub published: usize,
     /// Deferred known work needs another existing foreground opportunity.
     pub pending: bool,
+    /// Earliest corrected local retry for retained staged controls.
+    pub retry_at_ms: Option<u64>,
 }
 
 impl HubApp {
@@ -118,6 +120,11 @@ impl HubApp {
                 Ok(completed) => {
                     report.published += completed.published;
                     report.pending |= completed.pending;
+                    report.retry_at_ms = report
+                        .retry_at_ms
+                        .into_iter()
+                        .chain(completed.retry_at_ms)
+                        .min();
                 }
                 Err(error) => {
                     report.pending = true;

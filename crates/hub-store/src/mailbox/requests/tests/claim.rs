@@ -108,3 +108,35 @@ fn expired_control_never_claims_authority_work_or_earns_an_ack() {
             == ClientControlState::REJECTED
     );
 }
+
+#[test]
+fn a_future_staged_control_reports_the_exact_snapshot_retry_instead_of_going_idle() {
+    let (f, recipient, request) = fixture();
+    let copy = sealed(&recipient, &request);
+    let account = f.local.account();
+    let repo = f.store.mailbox();
+    repo.admit_authority_snapshot(
+        account,
+        request.sender,
+        [1; 32],
+        1000,
+        crate::mailbox::acquisition::AcquisitionMode::Automatic,
+    )
+    .unwrap();
+    repo.try_stage_control(account, Fixture::stores()[0], &copy, 1100)
+        .unwrap();
+    let first = repo.claim_control_due(account, 1100, 64).unwrap();
+    assert_eq!(first.jobs.len(), 1);
+    assert_eq!(first.jobs[0].retry_at_ms, 61_000);
+    let future = repo.claim_control_due(account, 31_100, 64).unwrap();
+    assert!(future.jobs.is_empty());
+    assert!(!future.more);
+    assert_eq!(future.retry_at_ms, Some(61_000));
+    assert_eq!(
+        repo.claim_control_due(account, 61_000, 64)
+            .unwrap()
+            .jobs
+            .len(),
+        1
+    );
+}

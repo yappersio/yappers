@@ -25,6 +25,7 @@ pub const EXPLICIT_AUTHORITY_BYTES: u64 = CONTACT_AUTHORITY_BYTES + EXPLICIT_WIR
 /// Explicit recovery job limit, including complete framing and a latest-head recheck.
 pub const EXPLICIT_RECOVERY_BYTES: u64 = 128 * 1024 * 1024 + EXPLICIT_WIRE_HEADROOM;
 const DAY_MS: u64 = 86_400_000;
+const SNAPSHOT_INTERVAL_MS: u64 = 60_000;
 pub(in crate::mailbox) const MAX_BUDGET_ROWS: u64 = 8193;
 
 /// Stable local recovery allowance identity; reconnects retain the original nonce's budget.
@@ -193,7 +194,7 @@ impl MailboxRepository<'_> {
         }
         if mode == AcquisitionMode::Automatic
             && row.last_plaintext_hash.is_some()
-            && now_ms < row.last_snapshot_at_ms.saturating_add(60_000)
+            && now_ms < row.last_snapshot_at_ms.saturating_add(SNAPSHOT_INTERVAL_MS)
         {
             return Err(MailboxError::PendingAuthority);
         }
@@ -204,6 +205,19 @@ impl MailboxRepository<'_> {
         Ok(())
     }
 }
+/// A pending automatic control retries when the existing different-snapshot allowance opens.
+/// This is scheduling only; the next acquisition still checks the exact head and all budgets.
+pub(in crate::mailbox) fn snapshot_retry_at(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    now: u64,
+) -> MailboxResult<Option<u64>> {
+    let row = load(tx, Some(account), Some(peer), None, now / DAY_MS)?;
+    let at = row.last_snapshot_at_ms.saturating_add(SNAPSHOT_INTERVAL_MS);
+    Ok((row.last_plaintext_hash.is_some() && at > now).then_some(at))
+}
+
 fn key(account: Option<AccountId>, peer: Option<AccountId>, retry: Option<[u8; 16]>) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(u8::from(account.is_some()) + u8::from(retry.is_some()));
@@ -288,7 +302,7 @@ fn prune_automatic(tx: &redb::WriteTransaction, now_ms: u64) -> MailboxResult<()
         if row.account.is_some()
             && row.retry.is_none()
             && row.day < now_ms / DAY_MS
-            && now_ms >= row.last_snapshot_at_ms.saturating_add(60_000)
+            && now_ms >= row.last_snapshot_at_ms.saturating_add(SNAPSHOT_INTERVAL_MS)
             && stored_key.value() == key(row.account, row.peer, row.retry)
         {
             expired.push(stored_key.value().to_vec());

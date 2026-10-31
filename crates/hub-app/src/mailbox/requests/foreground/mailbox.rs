@@ -25,6 +25,7 @@ impl HubApp {
             .await?;
         let mut report = ControlCompletion {
             pending: claimed.more,
+            retry_at_ms: claimed.retry_at_ms,
             ..Default::default()
         };
         for job in claimed.jobs {
@@ -35,7 +36,11 @@ impl HubApp {
             .await;
             match result {
                 Ok(Ok(ControlTurn::Installed | ControlTurn::Expired)) => {}
-                Ok(Ok(ControlTurn::Pending)) | Ok(Err(_)) => report.pending = true,
+                Ok(Ok(ControlTurn::Pending)) => report.pending = true,
+                Ok(Err(error)) => {
+                    report.pending = true;
+                    tracing::debug!(%error, "one staged mailbox control remains pending");
+                }
                 Err(_) => {
                     report.pending = true;
                     return Ok(report);

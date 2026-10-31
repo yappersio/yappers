@@ -104,7 +104,12 @@ impl MailboxRetryCursor {
                         .await
                     {
                         Ok(completed) if completed.pending => Some(Duration::from_secs(5)),
-                        Ok(_) => None,
+                        Ok(completed) => completed.retry_at_ms.map(|at| {
+                            let now = app
+                                .message_clock()
+                                .now_ms(hub_core::time::unix_now_ms_saturating());
+                            Duration::from_millis(at.saturating_sub(now))
+                        }),
                         Err(crate::mailbox::requests::ControlError::Busy) => {
                             Some(Duration::from_secs(5))
                         }
