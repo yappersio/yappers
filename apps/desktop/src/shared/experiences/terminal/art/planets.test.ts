@@ -9,7 +9,9 @@ const ids = Array.from({ length: 48 }, (_, i) => `threshold-space-${i}`);
 
 describe("Threshold planets", () => {
   it("publishes collision replacements to a header that mounted before the dock", () => {
+    const singles = ids.map(id => planetAtlas.single("header-first", id));
     const marks = planetAtlas.prepare("header-first", ids);
+    expect(singles.some((mark, i) => mark !== marks.get(ids[i]))).toBe(true);
     dockLayout.setState({ account: "header-first", marks });
     for (const id of ids) expect(planetAtlas.single("header-first", id)).toBe(marks.get(id));
   });

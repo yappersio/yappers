@@ -8,10 +8,10 @@ function* painted(root: HTMLElement) {
       if (cut.has(node.parentNode!)) return NodeFilter.FILTER_REJECT;
       if (!(node instanceof Element) || node instanceof SVGElement) return NodeFilter.FILTER_ACCEPT;
       const box = node.getBoundingClientRect(); boxes.set(node, box);
-      const display = getComputedStyle(node).display;
+      const empty = !box.width || !box.height;
+      if (empty && getComputedStyle(node).display === "none") return NodeFilter.FILTER_REJECT;
       if (node.matches(MEDIA)) cut.add(node);
-      else if (!box.width || !box.height) return display === "none"
-        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      else if (empty) return NodeFilter.FILTER_ACCEPT;
       else if (box.bottom < bounds.top || box.top > bounds.bottom ||
           box.right < bounds.left || box.left > bounds.right) cut.add(node);
       if (node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false)

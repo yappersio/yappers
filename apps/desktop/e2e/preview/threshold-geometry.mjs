@@ -115,7 +115,7 @@ export async function injectGeometryFaults(page, geometry) {
         element.style.setProperty('grid-auto-flow', 'row', 'important'));
       if (issue === 'tile under controls') await node.evaluate(element => {
         const foot = document.querySelector(
-    '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
+          '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
         const delta = foot.getBoundingClientRect().top - element.getBoundingClientRect().bottom + 30;
         element.style.setProperty('transform', `translateY(${delta}px)`, 'important');
       });
