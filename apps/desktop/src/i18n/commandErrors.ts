@@ -75,7 +75,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["deadhand_wiping", "A device wipe is running. Wait for Yappers to restart.", "Cihaz siliniyor. Yappers yeniden açılana kadar bekle."],
   ["code_malformed", "That code is invalid. Enter its 10 letters and digits, such as 4XH2K-9MQ7R.", "Bu kod geçersiz. 4XH2K-9MQ7R gibi 10 harf ve rakamı gir."],
   ["code_not_found", "No one shares this code. Check it and try again.", "Bu kodu paylaşan kimse yok. Kontrol edip tekrar dene."],
-  ["code_unsupported", "This code needs a newer version of Yappers. Update the app and try again.", "Bu kod i?in Yappers'?n daha yeni bir s?r?m? gerekiyor. Uygulamay? g?ncelleyip tekrar dene."],
+  ["code_unsupported", "This code needs a newer version of Yappers. Update the app and try again.", "Bu kod için Yappers'ın daha yeni bir sürümü gerekiyor. Uygulamayı güncelleyip tekrar dene."],
   ["code_expired", "This code has expired. Ask for a new one.", "Bu kodun süresi doldu. Yeni bir kod iste."],
   ["code_unreachable", "The code service cannot be reached. Check your connection and try again.", "Kod hizmetine ulaşılamıyor. Bağlantını kontrol edip tekrar dene."],
   ["code_wrong_kind", "This code is for something else. Use friend codes in Add person, Space codes in Join.", "Bu kod başka bir şey için. Arkadaş kodu “Arkadaş ekle”de, Space kodu “Kodla katıl”da."],
