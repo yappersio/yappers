@@ -609,11 +609,12 @@ impl<'store> OutboxRepository<'store> {
                 return Err(crate::MessageArchiveStoreError::ChangeRefused.into());
             }
             if let Some(mark) = carrier {
+                // The carrier's due time is on this device's clock too, not the DM's stamp.
                 crate::message_archive::note_carrier_in_write(
                     &write,
                     mark,
                     prepared,
-                    hook.admitted_at_ms,
+                    first_retry_at_ms(hook.admitted_at_ms),
                 )?;
             }
         }

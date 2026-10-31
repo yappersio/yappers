@@ -433,6 +433,34 @@ fn send_with_carry_writes_the_intent_in_the_same_commit() {
     );
 }
 
+/// Gate 72: a DM stamped ahead of this device's clock (the message clock) noted its intent at
+/// the stamp, and the carrier, which runs on this device's clock, held the siblings' copy that
+/// much longer. The intent is noted at this device's time; the DM keeps its stamp.
+#[test]
+fn a_dm_stamped_ahead_of_this_clock_notes_its_intent_on_this_clock() {
+    let directory = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = fixture.open(directory.path());
+    let stamp = hub_core::time::unix_now_ms_saturating() + 60_000;
+
+    let sent = fixture
+        .send(
+            &store,
+            MESSAGE_ARCHIVE_CONTENT_TYPE,
+            b"stamped ahead",
+            stamp,
+            None,
+            true,
+            100,
+        )
+        .unwrap();
+    let now = hub_core::time::unix_now_ms_saturating();
+    assert_eq!(sent.envelope.created_at_ms, stamp);
+    let carried = intents(&store, &fixture);
+    assert_eq!(carried.len(), 1);
+    assert!(carried[0].created_at_ms <= now);
+}
+
 /// The intent commits with the change or not at all: an own edit the archive refuses writes no
 /// delivery and no intent, and a send refused after its archive row and intent were written in
 /// the write (its send request committed already) leaves neither, nor the revision it took.

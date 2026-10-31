@@ -3117,9 +3117,9 @@ mod tests {
 
     /// Gate 72: DMs stamped 2.7 s ahead of this device's clock (the message clock) were not due
     /// for the flush their new-work wake runs, which takes due deliveries only, and waited for
-    /// an idle sweep: 4 s on a smoke, up to 5 min on a long run. New work goes on its wake.
+    /// an idle sweep: 4 s on a smoke, up to 5 min on a long run. The new-work flush takes it.
     #[tokio::test]
-    async fn new_work_stamped_ahead_of_this_clock_goes_on_its_wake() {
+    async fn new_work_stamped_ahead_of_this_clock_is_taken_by_the_new_work_flush() {
         let fixture = Arc::new(DeliveryFixture::new());
         let stamp = hub_core::time::unix_now_ms_saturating() + 60_000;
         let delivery = fixture.enqueue_stamped(
