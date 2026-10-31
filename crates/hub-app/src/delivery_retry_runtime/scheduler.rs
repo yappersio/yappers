@@ -636,6 +636,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         peer_backoff.remove(&key);
                         owners.queue([key], DeliveryRetryTrigger::RecoveryCoalesced);
                     } else {
+                        if owners.active.contains(&key) {
+                            tracing::debug!("delivery retry: new work waits for its route's flush");
+                        }
                         owners.queue([key], DeliveryRetryTrigger::NewWork);
                     }
                 }
