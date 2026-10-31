@@ -10,6 +10,7 @@ function* painted(root: HTMLElement) {
       const box = node.getBoundingClientRect(); boxes.set(node, box);
       const empty = !box.width || !box.height;
       if (empty && getComputedStyle(node).display === "none") return NodeFilter.FILTER_REJECT;
+      if (!empty && node.checkVisibility?.() === false) return NodeFilter.FILTER_REJECT;
       if (node.matches(MEDIA)) cut.add(node);
       else if (empty) return NodeFilter.FILTER_ACCEPT;
       else if (box.bottom < bounds.top || box.top > bounds.bottom ||
@@ -28,14 +29,14 @@ export function pageSnapshot(root: HTMLElement) {
   const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1;
   const copies = new Map<Node, Node>();
   for (const { node, box, stub } of painted(root)) {
-    const media = node instanceof Element && node.matches(MEDIA);
-    const copy = stub && media ? document.createElement("div") : node.cloneNode(false);
+    const media = stub && (node as Element).matches(MEDIA);
+    const copy = media ? document.createElement("div") : node.cloneNode(false);
     if (node instanceof Element && copy instanceof HTMLElement) {
       if (stub) {
         copy.className = node.getAttribute("class") ?? "";
         copy.style.cssText = node.getAttribute("style") ?? "";
         if (getComputedStyle(node).display === "inline") copy.style.display = "inline-block";
-        if (node.matches(MEDIA)) copy.classList.add("hub-snapshot-media");
+        if (media) copy.classList.add("hub-snapshot-media");
         Object.assign(copy.style, { width: `${box!.width / zoom}px`,
           height: `${box!.height / zoom}px`, boxSizing: "border-box", flexShrink: "0" });
       }
@@ -88,8 +89,6 @@ export function restoreSnapshot(clone: HTMLElement) {
   for (const node of [clone, ...clone.querySelectorAll<HTMLElement>("[data-snapshot-scroll]")]) {
     if (!node.dataset.snapshotScroll) continue;
     const [left, top] = node.dataset.snapshotScroll.split(",").map(Number);
-    // Inert scrollers still need their original compositor text rendering.
-    node.style.willChange = "transform";
-    node.scrollLeft = left; node.scrollTop = top; delete node.dataset.snapshotScroll;
+    node.scrollLeft = left; node.scrollTop = top;
   }
 }
