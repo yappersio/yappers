@@ -28,7 +28,8 @@ export function pageSnapshot(root: HTMLElement) {
   const zoom = Number(getComputedStyle(document.documentElement).zoom) || 1;
   const copies = new Map<Node, Node>();
   for (const { node, box, stub } of painted(root)) {
-    const copy = stub ? document.createElement("div") : node.cloneNode(false);
+    const media = node instanceof Element && node.matches(MEDIA);
+    const copy = stub && media ? document.createElement("div") : node.cloneNode(false);
     if (node instanceof Element && copy instanceof HTMLElement) {
       if (stub) {
         copy.className = node.getAttribute("class") ?? "";
@@ -41,7 +42,9 @@ export function pageSnapshot(root: HTMLElement) {
       if (node instanceof HTMLInputElement)
         (copy as HTMLInputElement).value = node.type === "password" ? "" : node.value;
       if (node instanceof HTMLTextAreaElement) (copy as HTMLTextAreaElement).value = node.value;
-      if (node.scrollTop || node.scrollLeft)
+      const overflow = node.scrollHeight > node.clientHeight || node.scrollWidth > node.clientWidth;
+      if (node.scrollTop || node.scrollLeft ||
+        (overflow && /auto|scroll/.test(getComputedStyle(node).overflow)))
         copy.dataset.snapshotScroll = `${node.scrollLeft},${node.scrollTop}`;
     }
     copies.set(node, copy); copies.get(node.parentNode!)?.appendChild(copy);
@@ -85,6 +88,8 @@ export function restoreSnapshot(clone: HTMLElement) {
   for (const node of [clone, ...clone.querySelectorAll<HTMLElement>("[data-snapshot-scroll]")]) {
     if (!node.dataset.snapshotScroll) continue;
     const [left, top] = node.dataset.snapshotScroll.split(",").map(Number);
+    // Inert scrollers still need their original compositor text rendering.
+    node.style.willChange = "transform";
     node.scrollLeft = left; node.scrollTop = top; delete node.dataset.snapshotScroll;
   }
 }
