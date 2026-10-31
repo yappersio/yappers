@@ -104,9 +104,8 @@ impl AccountNetworkSupervisor {
             let peer =
                 import_friend_invite_on_endpoint(&app, &endpoint, identity.account_id(), &invite)
                     .await?;
-            let published = publish_bounded(&app, identity, &endpoint, &device, now_ms)?;
-            // The card goes first, within its bound: a peer that answers at once fetches it.
-            let local_authority_published = published.await;
+            let local_authority_published =
+                publish_bounded(&app, identity, &endpoint, &device, now_ms).await?;
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -161,9 +160,8 @@ impl AccountNetworkSupervisor {
             let peer =
                 resolve_friend_code_on_endpoint(&app, &endpoint, identity.account_id(), code)
                     .await?;
-            let published = publish_bounded(&app, identity, &endpoint, &device, now_ms)?;
-            // The card goes first, within its bound: a peer that answers at once fetches it.
-            let local_authority_published = published.await;
+            let local_authority_published =
+                publish_bounded(&app, identity, &endpoint, &device, now_ms).await?;
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -200,9 +198,8 @@ impl AccountNetworkSupervisor {
             request_id,
         )?;
         let operation = async {
-            let published = publish_bounded(&app, identity, &endpoint, &device, now_ms)?;
-            // The card goes first, within its bound: the requester fetches it on the accept.
-            let local_authority_published = published.await;
+            let local_authority_published =
+                publish_bounded(&app, identity, &endpoint, &device, now_ms).await?;
             let delivery = send_friend_accept_on_endpoint(
                 &app,
                 identity,

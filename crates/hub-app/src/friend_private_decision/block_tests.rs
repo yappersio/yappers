@@ -2005,3 +2005,57 @@ async fn the_accepted_request_is_found_during_another_publication() {
     assert_waited(&finisher);
     assert_eq!(peer, carol.account_id);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acceptance_reloads_after_an_unrelated_private_write_changes_its_cas() {
+    let alice = local_account(ALICE_WORDS, "accept-cas-alice", 23).await;
+    let bob = local_account(BOB_WORDS, "accept-cas-bob", 53).await;
+    let requested = request(&bob, &alice, 1_100, 63);
+    crate::friend_test_support::admit_request(
+        &alice.app,
+        &alice.device,
+        &requested.request,
+        bob.authority.operations(),
+        1_101,
+    )
+    .unwrap();
+    trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
+    let device = Arc::clone(&alice.device);
+    let unrelated = AccountId::from_bytes([211; 32]);
+    crate::friend_test_hooks::arm(
+        crate::friend_test_hooks::Keyed::BeforeDecisionEnqueue,
+        crate::friend_test_hooks::app(&alice.app),
+        Box::new(move |app| {
+            app.friend_private_decisions()
+                .block(&device, unrelated, 1_150)
+                .unwrap();
+        }),
+    );
+    let accepted = alice
+        .app
+        .friend_authoring()
+        .accept(
+            &*alice.device,
+            alice.authority.clone(),
+            &alice.card,
+            bob.account_id,
+            requested.request_id,
+            1_200,
+            &mut PatternEntropy(93),
+        )
+        .unwrap();
+    assert_eq!(accepted.event.unsigned.id_body.lane_seq, 1);
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .account_block_intervals(alice.account_id, unrelated)
+            .unwrap()
+            .len()
+            == 1
+    );
+}

@@ -196,14 +196,14 @@ impl MailboxPollRuntime {
                 .send(Command::Stop(reply))
                 .await
                 .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
-            response
+            let settled = response
                 .await
                 .map_err(|_| MailboxPollRuntimeError::RuntimeClosed)?;
             if let Some(join) = self.join.take() {
                 join.await
                     .map_err(|_| MailboxPollRuntimeError::RuntimeJoin)?;
             }
-            Ok(())
+            settled.map_err(|error| MailboxPollRuntimeError::Inbox(Arc::new(error)))
         })
         .await
         .map_err(|_| MailboxPollRuntimeError::ShutdownTimeout)?
@@ -222,7 +222,7 @@ enum Command {
         trigger: MailboxPollTrigger,
         reply: Option<Reply>,
     },
-    Stop(oneshot::Sender<()>),
+    Stop(oneshot::Sender<Result<(), MailboxInboxError>>),
 }
 /// Current owner/control failures remain typed; none implies storage or delivery.
 #[derive(Clone, Debug, thiserror::Error)]
@@ -254,6 +254,11 @@ trait ReceiveWork: Send + Sync + 'static {
     fn foreground(&self) -> bool {
         true
     }
+    fn settle_blocking(
+        &self,
+    ) -> impl std::future::Future<Output = Result<(), MailboxInboxError>> + Send {
+        async { Ok(()) }
+    }
     fn receive(
         &self,
         trigger: MailboxPollTrigger,
@@ -271,6 +276,9 @@ impl ReceiveWork for AccountWork {
     }
     fn foreground(&self) -> bool {
         self.inbox.foreground()
+    }
+    async fn settle_blocking(&self) -> Result<(), MailboxInboxError> {
+        self.inbox.settle_blocking().await
     }
     async fn receive(
         &self,

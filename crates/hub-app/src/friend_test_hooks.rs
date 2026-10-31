@@ -43,6 +43,8 @@ pub(crate) enum Keyed {
     StoreRecoveryPageFails,
     /// A generic friend packet is about to be enqueued (keyed by app).
     BeforeGenericEnqueue,
+    /// A signed relationship decision is prepared, before its atomic writer.
+    BeforeDecisionEnqueue,
     /// A friend packet ingress is about to hand the packet to the store (keyed by app).
     BeforeStoreReceive,
 }

@@ -21,8 +21,8 @@ pub use admitted::InitialStore;
 mod signup;
 pub use signup::signup_on_session;
 mod initialize;
-pub(in crate::mailbox) use initialize::admit;
 pub use initialize::initialize;
+pub(in crate::mailbox) use initialize::{admit, initialize_current};
 
 /// Fresh setup failures preserve all existing local and remote control state.
 #[derive(Debug, thiserror::Error)]

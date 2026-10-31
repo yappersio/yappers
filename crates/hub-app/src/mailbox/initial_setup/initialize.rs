@@ -19,18 +19,45 @@ pub async fn initialize(
     node: &LocalDeviceNode,
     now_ms: u64,
 ) -> Result<(), InitialSetupError> {
+    initialize_current(
+        app,
+        root,
+        node.identity(),
+        node.endpoint(),
+        node.signing_device(),
+        now_ms,
+    )
+    .await
+}
+pub(in crate::mailbox) async fn initialize_current(
+    app: &HubApp,
+    root: &RootVaultSession,
+    identity: hub_store::LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+) -> Result<(), InitialSetupError> {
+    if app
+        .store()
+        .local_identity()
+        .map_err(hub_store::mailbox::MailboxError::from)?
+        != Some(identity)
+        || endpoint.id().as_bytes() != identity.iroh_endpoint_id().as_bytes()
+    {
+        return Err(InitialSetupError::Binding);
+    }
     let pending = app
         .store()
         .mailbox()
-        .initial_setup(node.identity().account_id())?
+        .initial_setup(identity.account_id())?
         .filter(|intent| {
             !intent.completed
-                && intent.device == node.identity().device_id()
-                && intent.generation == node.identity().device_generation()
+                && intent.device == identity.device_id()
+                && intent.generation == identity.device_generation()
         })
         .ok_or(InitialSetupError::Binding)?;
     let current = app
-        .current_manifest_authority(node.identity().account_id())
+        .current_manifest_authority(identity.account_id())
         .map_err(|_| InitialSetupError::Binding)?;
     if current.operations().len() != 1
         || current
@@ -40,16 +67,18 @@ pub async fn initialize(
     {
         return Err(InitialSetupError::Binding);
     }
-    initialize_authorized(app, root, node, now_ms).await
+    initialize_authorized(app, root, identity, endpoint, device, now_ms).await
 }
 
 async fn initialize_authorized(
     app: &HubApp,
     root: &RootVaultSession,
-    node: &LocalDeviceNode,
+    identity: hub_store::LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: &DeviceKeyBundle,
     now_ms: u64,
 ) -> Result<(), InitialSetupError> {
-    let account = node.identity().account_id();
+    let account = identity.account_id();
     if root.root().account_id() != account
         || app
             .store()
@@ -83,7 +112,7 @@ async fn initialize_authorized(
         let deadline = store_turn_deadline(opportunity.deadline(), selected.len() - index)?;
         if let Ok(store) = admit(
             root,
-            node.endpoint(),
+            endpoint,
             configured,
             &resources.client,
             &mut opportunity,
@@ -104,7 +133,7 @@ async fn initialize_authorized(
     }
     let state = compose_initial_state(
         root,
-        node.signing_device(),
+        device,
         &authority,
         &admitted,
         &mut hub_crypto::OsEntropy,

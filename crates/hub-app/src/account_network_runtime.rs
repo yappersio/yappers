@@ -163,6 +163,7 @@ pub enum AccountNetworkChildRuntime {
     ManifestRefresh,
     DeliveryRetry,
     RelationshipPublication,
+    FriendResync,
     RelayFallback,
 }
 
@@ -187,6 +188,7 @@ impl AccountNetworkChildRuntime {
             Self::ManifestRefresh => "manifest_refresh",
             Self::DeliveryRetry => "delivery_retry",
             Self::RelationshipPublication => "relationship_publication",
+            Self::FriendResync => "friend_resync",
             Self::RelayFallback => "relay_fallback",
         }
     }
@@ -714,7 +716,8 @@ impl AccountNetworkRuntime {
         };
         backgrounds.account_sync = Some(account_sync);
         // Test round #32: answer accepted friends' new requests (`crate::friend_resync`).
-        app.start_friend_resync(Arc::clone(&device), identity.account_id());
+        app.start_friend_resync(Arc::clone(&device), identity.account_id())
+            .await;
         // ADR 0055 plan slice S11c: the scoped room session scheduler.
         // `AccountProtocolServer::start_inner` already registered the
         // scoped ALPN on the shared production router and is the only
@@ -1407,6 +1410,7 @@ impl AccountNetworkRuntime {
         // Fence new typing actions before joining any other child runtime.
         self.server.cancel_dm_typing();
         let Self {
+            app,
             sibling_wake,
             route_reconcile,
             delivery_retry,
@@ -1434,6 +1438,12 @@ impl AccountNetworkRuntime {
         drop(sibling_wake);
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::FriendResync,
+                Some(app.stop_friend_resync()),
+            )
+            .await;
         first_failed
             .stop(
                 AccountNetworkChildRuntime::CachedMirrors,
@@ -1485,12 +1495,6 @@ impl AccountNetworkRuntime {
             .await;
         first_failed
             .stop(
-                AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.map(|child| child.shutdown()),
-            )
-            .await;
-        first_failed
-            .stop(
                 AccountNetworkChildRuntime::AccountRecoveryDiscovery,
                 recovery_discovery.map(|child| child.shutdown()),
             )
@@ -1529,6 +1533,12 @@ impl AccountNetworkRuntime {
             .stop(
                 AccountNetworkChildRuntime::RelationshipPublication,
                 Some(relationship_publication.shutdown()),
+            )
+            .await;
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::MailboxPoll,
+                mailbox_poll.map(|child| child.shutdown()),
             )
             .await;
         if let Some(content) = content {

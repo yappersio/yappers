@@ -81,3 +81,59 @@ async fn native_foreground_edge_reaches_the_running_receive_actor_without_a_cata
     runtime.shutdown().await.unwrap();
     endpoint.close().await;
 }
+
+#[tokio::test]
+async fn receive_shutdown_joins_admitted_blocking_maintenance_before_reopening_the_store() {
+    let (f, endpoint) = fixture().await;
+    let path = f.directory.path().to_path_buf();
+    let account = f.local.account();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let resources = app.mailbox_resources.get(account).unwrap();
+    let writer = hub_store::mailbox::test_support::hold_test_writer(app.store()).unwrap();
+    let inbox = Arc::new(crate::MailboxInbox::new(
+        Arc::clone(&app),
+        account,
+        Arc::new(f.local.device),
+    ));
+    let mut runtime = crate::MailboxPollRuntime::spawn(
+        Arc::clone(&inbox),
+        endpoint.clone(),
+        crate::MailboxPollRuntimeConfig {
+            schedule: crate::MailboxFetchSchedule::Phone,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while resources.fetch.begin().is_ok() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let mut stopped = Box::pin(runtime.shutdown());
+    assert!(
+        !tokio::select! {
+            _ = stopped.as_mut() => true,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(50)) => false,
+        },
+        "shutdown cannot claim that an admitted writer has joined while it is blocked"
+    );
+    drop(writer);
+    stopped.await.unwrap();
+    drop(inbox);
+    endpoint.close().await;
+    let weak = Arc::downgrade(&app);
+    drop(app);
+    assert_eq!(weak.strong_count(), 0);
+    let reopened = crate::HubApp::open(Some(&path)).unwrap();
+    assert_eq!(
+        reopened
+            .store()
+            .local_identity()
+            .unwrap()
+            .unwrap()
+            .account_id(),
+        account
+    );
+}

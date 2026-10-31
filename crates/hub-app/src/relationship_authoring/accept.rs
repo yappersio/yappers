@@ -70,6 +70,60 @@ impl FriendRequestAuthoring<'_> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
+        let mut result = self.accept_requested_once(
+            device,
+            local_manifest_authority.clone(),
+            local_hub_card,
+            peer_account,
+            request_id,
+            resync.clone(),
+            created_at_ms,
+            entropy,
+        );
+        let changed = match &result {
+            Err(AcceptFriendRequestError::Mailbox(error)) => matches!(
+                error.as_ref(),
+                hub_store::mailbox::MailboxError::StateChanged
+            ),
+            Err(AcceptFriendRequestError::Outbox(error)) => {
+                matches!(error.as_ref(), OutboxStoreError::Mailbox(error)
+                    if matches!(error.as_ref(), hub_store::mailbox::MailboxError::StateChanged))
+            }
+            _ => false,
+        };
+        // A refused writer committed nothing. Reload consent and authority once.
+        if changed {
+            result = self.accept_requested_once(
+                device,
+                local_manifest_authority,
+                local_hub_card,
+                peer_account,
+                request_id,
+                resync,
+                created_at_ms,
+                entropy,
+            );
+        }
+        result
+    }
+
+    /// `resync` names the request when the contact is already accepted; else the pending
+    /// request `request_id` is read from the view.
+    #[allow(clippy::too_many_arguments)]
+    fn accept_requested_once<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: LocalManifestAuthority,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        resync: Option<(
+            hub_core::mailbox::request::RequestPlain,
+            Option<hub_core::relationship::RelationshipLaneEvents>,
+        )>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
         let local = validate_local_manifest_authority(local_manifest_authority)?;
         validate_local_device(&local, device)?;
         let local_account = local.manifest.id_body.account_id;

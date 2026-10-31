@@ -72,7 +72,10 @@ pub fn author_request(
     entropy: &mut impl EntropySource,
 ) -> Result<AuthoredMailboxRequest, RequestAuthorError> {
     let account = input.account;
-    store.mailbox().check_current_device(account, device)?;
+    store
+        .mailbox()
+        .check_current_device(account, device)
+        .map_err(|error| repository("current creator", error))?;
     let intent = if let Some(intent) = store
         .mailbox()
         .request_intent(account, input.draft.request_id)?
@@ -111,12 +114,22 @@ pub fn author_request(
         let recipient = store
             .mailbox()
             .request_discovery(account, input.draft.recipient)?
-            .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+            .ok_or_else(|| {
+                repository(
+                    "recipient discovery",
+                    hub_store::mailbox::MailboxError::PendingAuthority,
+                )
+            })?;
         let recipient: FriendDiscovery = recipient.decode()?;
         let certificate = store
             .mailbox()
             .preferred_device_certificate(account, device.device_id())?
-            .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
+            .ok_or_else(|| {
+                repository(
+                    "creator certificate",
+                    hub_store::mailbox::MailboxError::PendingAuthority,
+                )
+            })?
             .decode()?;
         if input.draft.created_at
             > input
@@ -132,18 +145,18 @@ pub fn author_request(
         }
         prepare_reply_grants(store, account, input.draft.recipient, device, &pins)?;
         let request = compose_request(store, account, device, &certificate, input.draft, &pins)?;
-        let prepared = store.mailbox().prepare_request_intent(
-            request,
-            &recipient,
-            input.now_ms,
-            pins,
-            entropy,
-        )?;
+        let prepared = store
+            .mailbox()
+            .prepare_request_intent(request, &recipient, input.now_ms, pins, entropy)
+            .map_err(|error| repository("intent preparation", error))?;
         let prepared = match input.growth {
             Some(growth) => prepared.with_growth_admission(growth),
             None => prepared,
         };
-        store.mailbox().persist_request_intent(prepared)?
+        store
+            .mailbox()
+            .persist_request_intent(prepared)
+            .map_err(|error| repository("intent commit", error))?
     };
     let request = intent.request.decode()?;
     let node = derive_relationship_mailbox_request_id(&request)?;
@@ -174,3 +187,8 @@ pub fn author_request(
 
 #[cfg(test)]
 pub(super) mod tests;
+
+fn repository(stage: &'static str, error: hub_store::mailbox::MailboxError) -> RequestAuthorError {
+    tracing::debug!(stage, %error, "friend request authoring did not complete");
+    RequestAuthorError::Repository(error)
+}

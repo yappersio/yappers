@@ -40,7 +40,8 @@ pub(super) async fn run<W: ReceiveWork>(
                 Some(Command::Stop(reply)) => {
                     if let Some(mut task) = active.take() { task.0.abort(); let _ = (&mut task.0).await; }
                     for waiter in waiters.drain(..) { let _ = waiter.send(Err(MailboxPollRuntimeError::RuntimeClosed)); }
-                    let _ = reply.send(());
+                    let settled = work.settle_blocking().await;
+                    let _ = reply.send(settled);
                     break;
                 }
                 Some(Command::Fetch { trigger: requested, reply }) => {

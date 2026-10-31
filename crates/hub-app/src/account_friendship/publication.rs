@@ -14,13 +14,14 @@ use hub_store::LocalIdentity;
 use std::{sync::Arc, time::Duration};
 
 /// Prepares the current route and starts its finite publication; the caller waits at most three seconds.
-pub(super) fn publish_bounded(
+pub(super) async fn publish_bounded(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,
     device: &Arc<DeviceKeyBundle>,
     now_ms: u64,
-) -> Result<impl Future<Output = bool> + use<>, LocalHubCardError> {
+) -> Result<bool, LocalHubCardError> {
+    Box::pin(prepare_initial(app, identity, endpoint, device)).await?;
     let card = app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
     let (app, endpoint, device) = (Arc::clone(app), endpoint.clone(), Arc::clone(device));
     let publish = tokio::spawn(async move {
@@ -32,12 +33,68 @@ pub(super) fn publish_bounded(
         }
         published.is_ok()
     });
-    Ok(async move {
-        matches!(
-            tokio::time::timeout(Duration::from_secs(3), publish).await,
-            Ok(Ok(true))
-        )
+    Ok(matches!(
+        tokio::time::timeout(Duration::from_secs(3), publish).await,
+        Ok(Ok(true))
+    ))
+}
+
+/// A failed startup signup retains its creation intent; an attended action can resume it.
+async fn prepare_initial(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: &DeviceKeyBundle,
+) -> Result<(), LocalHubCardError> {
+    use crate::mailbox::{authority::current::AuthorityPublishError, fetch::MAX_FETCH_TIME};
+    let account = identity.account_id();
+    if app
+        .store()
+        .mailbox()
+        .current_control_image(account)
+        .map_err(mailbox_error)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    if app
+        .mailbox_catalog()
+        .map_err(mailbox_error)?
+        .stores()
+        .next()
+        .is_none()
+        || app
+            .store()
+            .mailbox()
+            .initial_setup(account)
+            .map_err(mailbox_error)?
+            .is_none_or(|intent| intent.completed)
+    {
+        return Err(LocalHubCardError::Publication(Box::new(
+            AuthorityPublishError::Pending,
+        )));
+    }
+    tokio::time::timeout(MAX_FETCH_TIME, async {
+        loop {
+            if let Err(error) =
+                crate::mailbox::enrollment::resume_foreground(app, endpoint, account, device).await
+            {
+                tracing::debug!(%error, "friend operation: initial mailbox setup remains pending");
+            }
+            if app
+                .store()
+                .mailbox()
+                .current_control_image(account)
+                .map_err(mailbox_error)?
+                .is_some()
+            {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
     })
+    .await
+    .map_err(|_| LocalHubCardError::Publication(Box::new(AuthorityPublishError::Pending)))?
 }
 
 /// Confirms shareable authority within one deadline, waiting only for an occupied account lane.
@@ -53,6 +110,7 @@ pub(super) async fn confirm_current(
         fetch::{FetchError, MAX_FETCH_TIME},
     };
     tokio::time::timeout(MAX_FETCH_TIME, async {
+        Box::pin(prepare_initial(app, identity, endpoint, device)).await?;
         loop {
             let card =
                 app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
@@ -84,3 +142,9 @@ pub(super) async fn confirm_current(
     .await
     .map_err(|_| LocalHubCardError::Publication(Box::new(FetchError::Deadline.into())))?
 }
+
+fn mailbox_error(error: hub_store::mailbox::MailboxError) -> LocalHubCardError {
+    LocalHubCardError::Publication(Box::new(error.into()))
+}
+#[cfg(all(test, windows))]
+mod tests;

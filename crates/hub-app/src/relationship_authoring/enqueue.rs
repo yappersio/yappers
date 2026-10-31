@@ -114,6 +114,12 @@ impl FriendRequestAuthoring<'_> {
         } else {
             None
         };
+        #[cfg(test)]
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeDecisionEnqueue,
+            crate::friend_test_hooks::app(self.app),
+            self.app,
+        );
         let delivery = self.app.store().mailbox().author_and_enqueue_relationship(
             hub_store::mailbox::send_intent::AuthoredRelationshipPacket {
                 sender,

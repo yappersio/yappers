@@ -13,6 +13,7 @@ use std::{
 use tokio::sync::Semaphore;
 
 const MAX_ACCOUNT_RESOURCES: usize = 4;
+pub(crate) const SETUP_JOBS: usize = 2;
 /// An authenticated source and its complete local ledger select one ephemeral continuation.
 pub(crate) struct GrantReplay {
     pub(crate) scope: ([u8; 32], [u8; 16], u64),
@@ -121,7 +122,7 @@ impl AccountResourceRegistry {
             fetch: FetchCoordinator::new(account),
             client: MailboxClient::new(),
             recovery_client: MailboxClient::new(),
-            setup: Arc::new(Semaphore::new(2)),
+            setup: Arc::new(Semaphore::new(SETUP_JOBS)),
             grant_replays: Mutex::new(BTreeMap::new()),
             live_after: Mutex::new(None),
             next_control: AtomicUsize::new(0),

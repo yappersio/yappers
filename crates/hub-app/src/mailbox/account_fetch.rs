@@ -63,6 +63,15 @@ impl AccountMailboxFetch {
             .map_err(|_| FetchError::Poisoned)? = Some(handle);
         Ok(())
     }
+    pub(crate) async fn settle_blocking(&self) -> Result<(), FetchError> {
+        let resources = self.app.mailbox_resources.get(self.account)?;
+        let _flight = resources.fetch.begin_wait().await?;
+        let _setup = Arc::clone(&resources.setup)
+            .acquire_many_owned(super::resources::SETUP_JOBS as u32)
+            .await
+            .map_err(|_| FetchError::Poisoned)?;
+        Ok(())
+    }
     pub(crate) fn foreground(&self) -> bool {
         self.app
             .mailbox_foreground
@@ -107,67 +116,61 @@ impl AccountMailboxFetch {
         .await
         .map_err(|_| FetchError::Deadline)?
         .map_err(|_| FetchError::Poisoned)?;
-        let (app, device, account, previous) = (
-            Arc::clone(&self.app),
-            Arc::clone(&self.device),
-            self.account,
-            self.receiver.take(),
-        );
+        let store = self.app.shared_store();
+        let account = self.account;
         let endpoint_id = *endpoint.id().as_bytes();
         let maintenance = Arc::clone(&resources);
         let lease = opportunity.lease();
         let load = tokio::task::spawn_blocking(move || {
             let (_permit, _lease) = (permit, lease);
-            let identity = app
-                .store()
-                .local_identity()?
-                .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
-            if identity.account_id() != account
-                || identity.iroh_endpoint_id().as_bytes() != &endpoint_id
-            {
-                return Err(hub_store::mailbox::MailboxError::StateChanged);
-            }
-            let maintenance_issues = maintenance
-                .maintenance
-                .lock()
-                .map_err(|_| hub_store::mailbox::MailboxError::StateChanged)?
-                .turn(app.store(), account, now)?;
-            let receiver = match previous {
-                Some(receiver) => receiver,
-                None => {
-                    let weak = Arc::downgrade(&app);
-                    let clock: ReceiveClock = Arc::new(move || {
-                        weak.upgrade().map(|app| {
-                            app.message_clock()
-                                .now_ms(hub_core::time::unix_now_ms_saturating())
-                        })
-                    });
-                    RepositoryFetchReceiver::new(
-                        Arc::clone(&app),
-                        account,
-                        device,
-                        Vec::new(),
-                        clock,
-                    )?
+            let result = (|| {
+                let identity = store
+                    .local_identity()?
+                    .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+                if identity.account_id() != account
+                    || identity.iroh_endpoint_id().as_bytes() != &endpoint_id
+                {
+                    return Err(hub_store::mailbox::MailboxError::StateChanged);
                 }
-            };
-            Ok::<_, hub_store::mailbox::MailboxError>((
-                identity,
-                app.store().mailbox().owned_store_headers(account)?,
-                receiver,
-                (
-                    app.store().mailbox().own_control_revision(account)?,
-                    app.store().account_views().evidence_revision(account)?,
-                ),
-                maintenance_issues,
-            ))
+                let maintenance_issues = maintenance
+                    .maintenance
+                    .lock()
+                    .map_err(|_| hub_store::mailbox::MailboxError::StateChanged)?
+                    .turn(&store, account, now)?;
+                Ok::<_, hub_store::mailbox::MailboxError>((
+                    identity,
+                    store.mailbox().owned_store_headers(account)?,
+                    (
+                        store.mailbox().own_control_revision(account)?,
+                        store.account_views().evidence_revision(account)?,
+                    ),
+                    maintenance_issues,
+                ))
+            })();
+            drop(store);
+            result
         });
-        let (identity, headers, receiver, keys, (maintenance_issues, maintenance_more)) =
+        let (identity, headers, keys, (maintenance_issues, maintenance_more)) =
             timeout_at(opportunity.deadline(), load)
                 .await
                 .map_err(|_| FetchError::Deadline)?
                 .map_err(|_| FetchError::Poisoned)??;
-        self.receiver = Some(receiver);
+        if self.receiver.is_none() {
+            let weak = Arc::downgrade(&self.app);
+            let clock: ReceiveClock = Arc::new(move || {
+                weak.upgrade().map(|app| {
+                    app.message_clock()
+                        .now_ms(hub_core::time::unix_now_ms_saturating())
+                })
+            });
+            self.receiver = Some(RepositoryFetchReceiver::new(
+                Arc::clone(&self.app),
+                account,
+                Arc::clone(&self.device),
+                Vec::new(),
+                clock,
+            )?);
+        }
         let selected = if fetch_network {
             resources.fetch_stores(&headers.stores)?
         } else {

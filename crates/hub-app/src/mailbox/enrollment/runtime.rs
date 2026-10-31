@@ -24,30 +24,38 @@ pub(crate) async fn resume_foreground(
     if identity.account_id() != account || identity.kind() != LocalIdentityKind::Root {
         return Ok(());
     }
-    if app
+    let initial = app
         .store()
         .mailbox()
         .current_control_image(account)?
-        .is_none()
-    {
-        return Ok(());
-    }
-    let pending = app.store().mailbox().pending_store_enrollments(account)?;
-    if !pending.is_empty() {
-        let mut ready = false;
-        for row in &pending {
-            ready |= app
-                .store()
-                .mailbox()
-                .store_enrollment_readiness(account, row.store)?
-                .missing
-                .is_empty();
-        }
-        if !ready {
+        .is_none();
+    if initial {
+        if app
+            .store()
+            .mailbox()
+            .initial_setup(account)?
+            .is_none_or(|intent| intent.completed)
+        {
             return Ok(());
         }
-    } else if next_target(app, account)?.is_none() {
-        return Ok(());
+    } else {
+        let pending = app.store().mailbox().pending_store_enrollments(account)?;
+        if !pending.is_empty() {
+            let mut ready = false;
+            for row in &pending {
+                ready |= app
+                    .store()
+                    .mailbox()
+                    .store_enrollment_readiness(account, row.store)?
+                    .missing
+                    .is_empty();
+            }
+            if !ready {
+                return Ok(());
+            }
+        } else if next_target(app, account)?.is_none() {
+            return Ok(());
+        }
     }
     let root = match app.app_password_open_root(account) {
         Ok(Some(root)) => root,
@@ -62,6 +70,17 @@ pub(crate) async fn resume_foreground(
         },
         Err(_) => return Ok(()),
     };
+    if initial {
+        return crate::mailbox::initial_setup::initialize_current(
+            app,
+            &root,
+            identity,
+            endpoint,
+            device,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .await;
+    }
     reconcile_with_root(
         app,
         &root,

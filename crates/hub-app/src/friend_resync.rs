@@ -29,7 +29,8 @@ use hub_core::{
     wire::{ContactState, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
-use tokio::{sync::mpsc, time::Instant};
+use tokio::{sync::mpsc, task::JoinHandle, time::Instant};
+use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
@@ -67,6 +68,7 @@ enum Check {
 #[derive(Default)]
 pub(crate) struct FriendResyncState {
     queue: Mutex<Option<mpsc::Sender<Check>>>,
+    worker: Mutex<Option<(CancellationToken, JoinHandle<()>)>>,
     seen_documents: Mutex<BTreeMap<(AccountId, AccountId), u64>>,
     awaiting_manifest: Mutex<BTreeSet<(AccountId, AccountId)>>,
     /// Checks that found the account view unreadable; the next settled publication of the
@@ -80,11 +82,12 @@ pub(crate) struct FriendResyncState {
 impl HubApp {
     /// Starts this device's re-sync worker for `local` and checks every accepted friend once
     /// (requests stored before a crash or before an update). Replaces any previous worker.
-    pub(crate) fn start_friend_resync(
+    pub(crate) async fn start_friend_resync(
         self: &Arc<Self>,
         device: Arc<DeviceKeyBundle>,
         local: AccountId,
     ) {
+        let _ = self.stop_friend_resync().await;
         let (sender, mut receiver) = mpsc::channel(QUEUE);
         let _ = sender.try_send(Check::All(local, None));
         *self
@@ -93,9 +96,15 @@ impl HubApp {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(sender);
         let app = Arc::downgrade(self);
-        tokio::spawn(async move {
-            // Ends when a newer worker replaced the sender or the app is gone.
-            while let Some(check) = receiver.recv().await {
+        let cancel = CancellationToken::new();
+        let stopped = cancel.clone();
+        let worker = tokio::spawn(async move {
+            loop {
+                let check = tokio::select! {
+                    biased;
+                    () = stopped.cancelled() => break,
+                    check = receiver.recv() => match check { Some(check) => check, None => break },
+                };
                 let Some(strong) = Weak::upgrade(&app) else {
                     return;
                 };
@@ -104,6 +113,31 @@ impl HubApp {
                     tokio::task::spawn_blocking(move || run_check(&strong, &device, check)).await;
             }
         });
+        *self
+            .friend_resync
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((cancel, worker));
+    }
+
+    pub(crate) async fn stop_friend_resync(&self) -> Result<(), tokio::task::JoinError> {
+        self.friend_resync
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let worker = self
+            .friend_resync
+            .worker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some((cancel, worker)) = worker {
+            cancel.cancel();
+            // An admitted blocking check must release its store before shutdown returns.
+            worker.await?;
+        }
+        Ok(())
     }
 
     /// Queues a check of `peer`'s requests; called after a friend request was admitted.

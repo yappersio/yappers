@@ -89,6 +89,10 @@ pub struct MailboxInbox {
     receiver: Mutex<AccountMailboxFetch>,
 }
 impl MailboxInbox {
+    pub(crate) async fn settle_blocking(&self) -> Result<(), MailboxInboxError> {
+        self.receiver.lock().await.settle_blocking().await?;
+        Ok(())
+    }
     pub(crate) fn foreground(&self) -> bool {
         self.receiver
             .try_lock()
