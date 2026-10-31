@@ -49,6 +49,14 @@ impl Fixture {
         store: &Store,
         receipts_allowed: bool,
     ) -> crate::mailbox::MailboxResult<OutboxDelivery> {
+        self.author_at(store, receipts_allowed, 1000)
+    }
+    fn author_at(
+        &self,
+        store: &Store,
+        receipts_allowed: bool,
+        created_at_ms: u64,
+    ) -> crate::mailbox::MailboxResult<OutboxDelivery> {
         store.mailbox().author_and_enqueue(
             AuthoredPacket {
                 sender: SenderSelector {
@@ -78,7 +86,7 @@ impl Fixture {
                         delivery_id: allocation.delivery_id,
                         delivery_revision: allocation.delivery_revision,
                         packet_seq: allocation.packet_seq,
-                        created_at_ms: 1000,
+                        created_at_ms,
                         expires_at_ms: None,
                         kind: PacketKind::GENERIC,
                         content_type: ContentType::new(
@@ -96,6 +104,30 @@ impl Fixture {
             },
         )
     }
+}
+
+#[test]
+fn future_stamped_packet_is_due_on_its_first_local_wake_on_both_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new(&store);
+    let future = hub_core::time::unix_now_ms_saturating() + 150_000;
+    let delivery = fixture.author_at(&store, true, future).unwrap();
+    let now = hub_core::time::unix_now_ms_saturating();
+    assert_eq!(delivery.envelope.created_at_ms, future);
+    let direct = store.outbox().pending_due(now, 64).unwrap();
+    assert_eq!(direct.len(), 1);
+    assert_eq!(
+        direct[0].envelope.delivery_id,
+        delivery.envelope.delivery_id
+    );
+    let mailbox = store
+        .mailbox()
+        .due_sends(fixture.local, now, None, 64)
+        .unwrap();
+    assert!(mailbox.rows.iter().any(|row| {
+        row.logical_id == delivery.envelope.delivery_id && row.created_at_ms == future
+    }));
 }
 
 fn set_usage(store: &Store, metadata: u64, frozen: u64) {

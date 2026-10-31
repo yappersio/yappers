@@ -561,7 +561,9 @@ impl<'store> OutboxRepository<'store> {
                 active_revision: 0,
                 created_at_ms: envelope.created_at_ms,
                 attempt_count: 0,
-                next_retry_at_ms: envelope.created_at_ms,
+                next_retry_at_ms: envelope
+                    .created_at_ms
+                    .min(hub_core::time::unix_now_ms_saturating()),
                 envelope_bytes,
                 last_attempt_at_ms: None,
                 terminal_at_ms: None,
@@ -981,7 +983,9 @@ impl<'store> OutboxRepository<'store> {
             });
             usage_table.insert(USAGE_KEY, usage_value.as_slice())?;
             meta.active_revision = next_revision;
-            meta.next_retry_at_ms = envelope.created_at_ms;
+            meta.next_retry_at_ms = envelope
+                .created_at_ms
+                .min(hub_core::time::unix_now_ms_saturating());
             meta.envelope_bytes = meta
                 .envelope_bytes
                 .checked_sub(old_source_bytes)

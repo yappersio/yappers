@@ -97,7 +97,7 @@ impl CompactSend {
                 inner_hash: None,
                 metadata_reservation: 0,
                 generation: 1,
-                due_at_ms: created_at_ms,
+                due_at_ms: created_at_ms.min(hub_core::time::unix_now_ms_saturating()),
                 ext: Default::default(),
             },
         })
