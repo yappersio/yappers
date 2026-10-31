@@ -2664,6 +2664,17 @@ mod tests {
             expires_at_ms: Option<u64>,
             entropy: u8,
         ) -> hub_store::OutboxDelivery {
+            self.enqueue_stamped(kind, payload_class, expires_at_ms, entropy, 1)
+        }
+
+        fn enqueue_stamped(
+            &self,
+            kind: PacketKind,
+            payload_class: PayloadClass,
+            expires_at_ms: Option<u64>,
+            entropy: u8,
+            created_at_ms: u64,
+        ) -> hub_store::OutboxDelivery {
             self.app
                 .store()
                 .outbox()
@@ -2684,7 +2695,7 @@ mod tests {
                                 delivery_id: allocation.delivery_id,
                                 delivery_revision: allocation.delivery_revision,
                                 packet_seq: allocation.packet_seq,
-                                created_at_ms: 1,
+                                created_at_ms,
                                 expires_at_ms,
                                 kind,
                                 content_type: ContentType::new(
@@ -3101,6 +3112,48 @@ mod tests {
         assert_eq!(current.state, OutboxState::Pending);
         assert_eq!(current.envelope.delivery_revision, 1);
         assert_eq!(current.envelope.packet_id, refreshed.envelope.packet_id);
+        endpoint.close().await;
+    }
+
+    /// Gate 72: DMs stamped 2.7 s ahead of this device's clock (the message clock) were not due
+    /// for the flush their new-work wake runs, which takes due deliveries only, and waited for
+    /// an idle sweep: 4 s on a smoke, up to 5 min on a long run. The new-work flush takes it.
+    #[tokio::test]
+    async fn new_work_stamped_ahead_of_this_clock_is_taken_by_the_new_work_flush() {
+        let fixture = Arc::new(DeliveryFixture::new());
+        let stamp = hub_core::time::unix_now_ms_saturating() + 60_000;
+        let delivery = fixture.enqueue_stamped(
+            PacketKind::FRIEND_REQUEST,
+            PayloadClass::INLINE,
+            None,
+            120,
+            stamp,
+        );
+        assert_eq!(delivery.envelope.created_at_ms, stamp);
+        let endpoint = test_endpoint(76).await;
+        let destination = endpoint.addr();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let report = fixture
+            .app
+            .delivery_retry()
+            .with_direct_send_hook(counting_send_hook(Arc::clone(&sends)))
+            .flush_route_configured(
+                &endpoint,
+                DeliveryRetryTarget {
+                    destination: &destination,
+                    mailbox: None,
+                    local_device: &fixture.sender,
+                    local_account: fixture.sender_account,
+                    peer_account: fixture.recipient_account,
+                },
+                None,
+                // The runtime's new-work flush: one due delivery, backoffs kept.
+                DeliveryRetryBatch::route(hub_core::time::unix_now_ms_saturating(), 1, false),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sends.load(Ordering::Relaxed), 1);
+        assert_eq!(report.attempted, 1);
         endpoint.close().await;
     }
 
