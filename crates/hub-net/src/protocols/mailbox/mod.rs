@@ -2546,8 +2546,9 @@ mod resolver_governance_tests {
             .unwrap()
             .spawn()
             .unwrap();
+        // Not 88: a relay-only lookup test binds that id, and any bind resets its relay policy.
         let client = EndpointConfig::new(
-            IrohSecretKey::from_bytes(&[88; 32]),
+            IrohSecretKey::from_bytes(&[232; 32]),
             EndpointMode::LocalOnly,
         )
         .bind()

@@ -1196,6 +1196,18 @@ impl ScopedVoicePresence {
             .collect()
     }
 
+    /// Test-only: takes `states` on `topic` in `room_id`, as a session hands
+    /// over states that passed validation.
+    #[cfg(test)]
+    pub(super) fn admit_validated(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        states: Vec<SignedVoiceState>,
+    ) {
+        let _ = self.admit(room_id, 0, topic, states);
+    }
+
     /// Test-only: whether `room_id`'s book holds a state of `account_id`, a
     /// leaving or expired one included -- what tells a sweep or a drop from
     /// a participant list merely leaving an expired state out.

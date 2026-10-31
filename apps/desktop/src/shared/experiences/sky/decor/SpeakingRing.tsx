@@ -12,6 +12,7 @@
 import { useLayoutEffect, useRef, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
+import { isRendered } from "../../../browser/isRendered";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpeakingRingProps } from "../../../theme/decorSlots";
 import { breatheAnimation } from "../portal/layers";
@@ -22,7 +23,7 @@ export function SpeakingRing({ size, speaking, stage }: SpeakingRingProps) {
   useLayoutEffect(() => {
     const element = glow.current;
     if (!speaking || reduced || element === null) return undefined;
-    if (!element.checkVisibility({ visibilityProperty: true })) return undefined;
+    if (!isRendered(element, { visibilityProperty: true })) return undefined;
     const breathe = breatheAnimation(element);
     return () => breathe.cancel();
   }, [reduced, speaking]);

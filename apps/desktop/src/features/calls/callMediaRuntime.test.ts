@@ -5,7 +5,7 @@ import type { CallMediaSession } from "./callMediaModel";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import type { WatchController, WatchState, WatchResult } from "../screenShare/watchController";
-import type { AnnouncedStream } from "../../bridge/screenShareBridge";
+import type { AnnouncedStream, StreamPeer } from "../../bridge/screenShareBridge";
 import { settle } from "../../test/settle";
 
 function fixture(locale: "en" | "tr" = "en", shared?: () => boolean) {
@@ -451,6 +451,61 @@ it("re-watches a stream first seen at the end of the minute when its wait runs l
     vi.setSystemTime(Date.now() + 5);
     await vi.advanceTimersByTimeAsync(1_485);
     expect(f.screen.watch).toHaveBeenCalledTimes(2);
+    expect(f.runtime.getSnapshot().mode).toBe("screen");
+    lease.release(); await settle();
+  } finally { vi.useRealTimers(); vi.restoreAllMocks(); }
+});
+
+it("re-watches when the restart's own timer runs a moment early", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  try {
+    const f = fixture(), peer = f.session.participants[0]!;
+    const screenOf = (generation: string) => ({ ...f.session, streams: f.session.streams.map(
+      (stream, i) => i === 0 ? { ...stream, info: { source: "screen" as const, generation } }
+        : stream) }) as CallMediaSession;
+    const lease = await enter(f, screenOf("1"));
+    expect(await f.runtime.watchScreen(peer)).toBe(true);
+    f.screen.emit({ phase: "idle", sharer: null,
+      ended: { reason: "stream_ended", sharer: peer, seq: 1 } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    lease.update(screenOf("2"));
+    // The wall clock steps back, so the 750 ms wait ends 1 ms before its moment.
+    vi.setSystemTime(Date.now() - 1);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(f.screen.watch).toHaveBeenCalledTimes(2);
+    expect(f.runtime.getSnapshot().mode).toBe("screen");
+    lease.release(); await settle();
+  } finally { vi.useRealTimers(); vi.restoreAllMocks(); }
+});
+
+it("arms a timer for a second restart while the first one's timer is pending", async () => {
+  vi.useFakeTimers();
+  vi.spyOn(Math, "random").mockReturnValue(0.5);
+  try {
+    const f = fixture(), [first, second] = f.session.participants as [StreamPeer, StreamPeer];
+    const screens = (a: string, b: string) => ({ ...f.session, streams: f.session.streams.map(
+      (stream, i) => i < 2 ? { ...stream, info: { source: "screen" as const,
+        generation: i === 0 ? a : b } } : stream) }) as CallMediaSession;
+    const end = async (sharer: StreamPeer, seq: number) => {
+      f.screen.emit({ phase: "idle", sharer: null,
+        ended: { reason: "stream_ended", sharer, seq } });
+      await settle();
+    };
+    const lease = await enter(f, screens("1", "1"));
+    expect(await f.runtime.watchScreen(first)).toBe(true);
+    await end(first, 1);
+    lease.update(screens("2", "1"));
+    // Before the first restart's 750 ms wait ends, the reader watches someone else.
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await f.runtime.watchScreen(second)).toBe(true);
+    await end(second, 2);
+    lease.update(screens("2", "2"));
+    await vi.advanceTimersByTimeAsync(749);
+    expect(f.screen.watch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.screen.watch).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(f.screen.watch).mock.calls[2]![0]).toEqual(second);
     expect(f.runtime.getSnapshot().mode).toBe("screen");
     lease.release(); await settle();
   } finally { vi.useRealTimers(); vi.restoreAllMocks(); }

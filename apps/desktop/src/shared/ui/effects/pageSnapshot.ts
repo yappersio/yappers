@@ -1,3 +1,5 @@
+import { isRendered } from "../../browser/isRendered";
+const rasterVisibility = { opacityProperty: true, visibilityProperty: true };
 const MEDIA = "iframe,video,audio,object,embed";
 /** Prune hidden tabs and offscreen branches, keeping one flow box per omitted branch. */
 function* painted(root: HTMLElement) {
@@ -10,13 +12,12 @@ function* painted(root: HTMLElement) {
       const box = node.getBoundingClientRect(); boxes.set(node, box);
       const empty = !box.width || !box.height;
       if (empty && getComputedStyle(node).display === "none") return NodeFilter.FILTER_REJECT;
-      if (!empty && node.checkVisibility?.() === false) return NodeFilter.FILTER_REJECT;
+      if (!empty && !isRendered(node)) return NodeFilter.FILTER_REJECT;
       if (node.matches(MEDIA)) cut.add(node);
       else if (empty) return NodeFilter.FILTER_ACCEPT;
       else if (box.bottom < bounds.top || box.top > bounds.bottom ||
           box.right < bounds.left || box.left > bounds.right) cut.add(node);
-      if (node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false)
-        hidden.add(node);
+      if (!isRendered(node, rasterVisibility)) hidden.add(node);
       return NodeFilter.FILTER_ACCEPT;
     },
   });

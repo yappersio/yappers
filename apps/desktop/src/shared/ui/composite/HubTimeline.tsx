@@ -31,6 +31,7 @@ import { measureElement as measureWithEngine, useVirtualizer } from "@tanstack/r
 import { ArrowDown } from "lucide-react";
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+import { isRendered } from "../../browser/isRendered";
 import { useDecor } from "../../theme/decorSlots";
 import { useAppearance } from "../../theme/useAppearance";
 import { announceMessage } from "../primitive/liveAnnouncer";
@@ -951,7 +952,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
         const size = entry.borderBoxSize[0]?.blockSize;
         if (key === undefined || size === undefined) continue;
         // content-visibility skips an item's contents, so its first child tells whether it rendered.
-        if (element.firstElementChild?.checkVisibility({ contentVisibilityAuto: true }) !== true) continue;
+        const first = element.firstElementChild;
+        if (first === null || !isRendered(first, { contentVisibilityAuto: true })) continue;
         drawn.current.add(element);
         heightCache.set(scope, key, Math.round(size));
       }

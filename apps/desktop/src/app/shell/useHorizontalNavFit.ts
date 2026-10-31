@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { isRendered } from "../../shared/browser/isRendered";
 import {
   FIT_TOLERANCE, fitNav, type NavDestination, type NavMeasurement,
 } from "./horizontalNavFitModel";
@@ -130,8 +131,7 @@ export function useHorizontalNavFit(
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
     const candidates = [...root.current?.querySelectorAll<HTMLElement>(restoreFocus.current) ?? []]
-      // WebKit before 17.4 has no checkVisibility.
-      .filter(node => node.checkVisibility?.() ?? node.offsetParent !== null);
+      .filter(node => isRendered(node));
     (candidates.find(node => node.getAttribute("aria-current") === "page") ?? candidates[0])
       ?.focus();
     restoreFocus.current = null;

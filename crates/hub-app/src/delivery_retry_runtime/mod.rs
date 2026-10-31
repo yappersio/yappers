@@ -60,6 +60,11 @@ impl WakeInbox {
     fn signal(&self, key: WakeKey, peer_seen: bool) {
         let mut state = self.state();
         if !state.routes.contains(&key) {
+            drop(state);
+            // Presence wakes stay silent; new work is one per send. The route's install wakes it.
+            if !peer_seen {
+                tracing::debug!("delivery retry: new work found no route; it waits for one");
+            }
             return;
         }
         *state.pending.entry(key).or_default() |= peer_seen;

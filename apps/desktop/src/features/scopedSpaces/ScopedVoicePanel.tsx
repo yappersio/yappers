@@ -208,7 +208,12 @@ function ConnectedVoicePanel({
     participantsEntry?.kind === "voiceParticipants"
       ? participantsEntry.participants
       : NO_PARTICIPANTS;
-  const presence = useVoicePresence(channel.spaceId, true, voiceLinkSignature(participants));
+  const presence = useVoicePresence(
+    channel.spaceId,
+    channel.channelId,
+    true,
+    voiceLinkSignature(participants),
+  );
   const naming = useScopedNaming(channel.spaceId, participants);
   const links = useMemo(
     () => panelLinks(participants, presence.links, (member) => scopedAuthor(member, naming).name),

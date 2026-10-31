@@ -1066,6 +1066,20 @@ describe("preview scoped backend presence and typing", () => {
     }
   });
 
+  it("answers only a voice channel's people when asked for that channel", async () => {
+    const { backend } = installScenario("voice-connected");
+    type Presence = { members: Array<{ accountId: string }> };
+    const ask = async (args: Record<string, string>) =>
+      (await backend.invoke("scoped_space_presence", args)) as Presence;
+    const all = await ask({ spaceId: TOKYO });
+    const call = await ask({ spaceId: TOKYO, channelId: TOKYO_LOUNGE });
+    const { participants } = await scopedVoiceParticipants(TOKYO, TOKYO_LOUNGE);
+    const people = [...new Set(participants.map((participant) => participant.accountId))];
+    expect(call.members.map((member) => member.accountId).sort()).toEqual(people.sort());
+    expect(call.members.length).toBeGreaterThan(1);
+    expect(call.members.length).toBeLessThan(all.members.length);
+  });
+
   it("shows no live session before this device's own voice join, then one once it links up", async () => {
     const { backend, runScheduled } = installScenario("default");
     type Presence = { members: Array<{ accountId: string; link: { path: string } | null }> };

@@ -145,7 +145,7 @@ export function useVoiceChannelView(
   const joined = voice?.channel?.spaceId === spaceId && voice.channel.channelId === channelId;
   const speakingKnown = joined && voice.mediaActive;
   const joining = pending === "join" && joiningChannelId === channelId;
-  const presence = useVoicePresence(spaceId, joined, voiceLinkSignature(participants));
+  const presence = useVoicePresence(spaceId, channelId, joined, voiceLinkSignature(participants));
   const naming = useScopedNaming(spaceId, participants);
   const status: VoiceChannelStatus =
     loaded === null || loaded.status === "loading"

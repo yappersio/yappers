@@ -14,6 +14,10 @@
 //!
 //! Text and JSON stream through a 64 KiB buffer; a JPEG is built in memory
 //! (at most a 24-megapixel picture).
+//!
+//! A send strips a photo's metadata first (`strip_photo_metadata`), comments
+//! among it, so a JPEG's padding never leaves the sender: its expected hash
+//! and size are those of the stripped bytes.
 
 use std::{
     fs::File,
@@ -21,6 +25,7 @@ use std::{
     path::Path,
 };
 
+use hub_desktop_lib::swarm_hooks::{PhotoStrip, strip_photo_metadata};
 use image::{ExtendedColorType, codecs::jpeg::JpegEncoder};
 use sha2::{Digest, Sha256};
 
@@ -40,10 +45,26 @@ const SYLLABLES: [&str; 40] = [
     "ve", "di", "ga", "fu", "he", "ni", "jo", "ce",
 ];
 
-/// Writes `size` bytes of `kind` from `seed` to `path`; answers their SHA-256
-/// (lowercase hex) and length, which is `size` (a JPEG smaller than its own
-/// smallest picture is the one exception).
-pub fn write_kind(path: &Path, kind: &str, seed: u64, size: u64) -> std::io::Result<(String, u64)> {
+/// What [`write_kind`] wrote, as a receiver gets it.
+#[derive(Debug)]
+pub struct Written {
+    /// The SHA-256 (lowercase hex) and length of the bytes the app sends.
+    pub sha256: String,
+    pub size: u64,
+    /// The written file's own SHA-256 when the send changes it (a JPEG's
+    /// stripped comments), for diagnostics.
+    pub source_sha256: Option<String>,
+}
+
+/// Writes `size` bytes of `kind` from `seed` to `path`. Their length is
+/// `size` (a JPEG smaller than its own smallest picture is the one
+/// exception); a JPEG's send then strips its padding (see the module doc).
+pub fn write_kind(path: &Path, kind: &str, seed: u64, size: u64) -> std::io::Result<Written> {
+    let written = |sha256, size| Written {
+        sha256,
+        size,
+        source_sha256: None,
+    };
     match kind {
         "txt" | "json" => {
             let file = File::create(path)?;
@@ -63,21 +84,25 @@ pub fn write_kind(path: &Path, kind: &str, seed: u64, size: u64) -> std::io::Res
                 .into_inner()
                 .map_err(std::io::IntoInnerError::into_error)?;
             file.sync_all()?;
-            Ok((digest_hex(hasher), size))
+            Ok(written(digest_hex(hasher), size))
         }
         "jpg" => {
             let bytes = jpeg(seed, size)?;
             let mut file = File::create(path)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            Ok((digest_hex(hasher), bytes.len() as u64))
+            Ok(match strip_photo_metadata(&bytes) {
+                PhotoStrip::Stripped(clean) => Written {
+                    sha256: sha256_hex(&clean),
+                    size: clean.len() as u64,
+                    source_sha256: Some(sha256_hex(&bytes)),
+                },
+                PhotoStrip::AlreadyClean | PhotoStrip::CannotStrip => {
+                    written(sha256_hex(&bytes), bytes.len() as u64)
+                }
+            })
         }
-        _ => {
-            let digest = super::write_random(path, seed, size)?;
-            Ok((digest, size))
-        }
+        _ => Ok(written(super::write_random(path, seed, size)?, size)),
     }
 }
 
@@ -95,6 +120,10 @@ pub fn extension(kind: &str) -> &'static str {
 fn digest_hex(hasher: Sha256) -> String {
     let bytes: Vec<u8> = hasher.finalize().into_iter().collect();
     crate::hex(&bytes)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    digest_hex(Sha256::new_with_prefix(bytes))
 }
 
 fn word(rng: &mut Rng, out: &mut String) {
@@ -357,17 +386,17 @@ mod tests {
         for size in [1_u64, 2, 3, 100, 1_024, 65_535, 65_536, 200_003] {
             for kind in ["txt", "json"] {
                 let path = directory.join(format!("{size}.{kind}"));
-                let (digest, length) = write_kind(&path, kind, 7, size).unwrap();
+                let written = write_kind(&path, kind, 7, size).unwrap();
                 let bytes = std::fs::read(&path).unwrap();
                 assert_eq!(bytes.len() as u64, size, "{kind} {size}");
-                assert_eq!(length, size);
+                assert_eq!(written.size, size);
                 assert!(std::str::from_utf8(&bytes).is_ok(), "{kind} {size}");
                 if kind == "json" {
                     serde_json::from_slice::<serde_json::Value>(&bytes)
                         .unwrap_or_else(|error| panic!("json {size}: {error}"));
                 }
-                let (again, _) = write_kind(&path, kind, 7, size).unwrap();
-                assert_eq!(again, digest);
+                let again = write_kind(&path, kind, 7, size).unwrap();
+                assert_eq!(again.sha256, written.sha256);
             }
         }
         std::fs::remove_dir_all(&directory).unwrap();
@@ -384,14 +413,46 @@ mod tests {
             (5, 1_500_000),
         ] {
             let path = directory.join(format!("{seed}.jpg"));
-            let (digest, length) = write_kind(&path, "jpg", seed, size).unwrap();
+            let written = write_kind(&path, "jpg", seed, size).unwrap();
             let bytes = std::fs::read(&path).unwrap();
-            assert_eq!(length, size, "seed {seed}");
-            assert_eq!(bytes.len() as u64, size);
+            assert_eq!(bytes.len() as u64, size, "seed {seed}");
             let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
                 .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
             assert!(decoded.width() >= 8 && decoded.height() >= 8);
-            assert_eq!(write_kind(&path, "jpg", seed, size).unwrap().0, digest);
+            let again = write_kind(&path, "jpg", seed, size).unwrap();
+            assert_eq!(again.sha256, written.sha256);
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn expected_hashes_are_of_the_bytes_a_send_carries() {
+        let directory = scratch("sent");
+        for (kind, seed, size) in [
+            ("txt", 1_u64, 70_000_u64),
+            ("json", 2, 70_000),
+            ("jpg", 3, 5_000),
+            ("jpg", 4, 300_000),
+        ] {
+            let path = directory.join(format!("{seed}.{kind}"));
+            let written = write_kind(&path, kind, seed, size).unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            let sent = match strip_photo_metadata(&bytes) {
+                PhotoStrip::Stripped(clean) => clean,
+                PhotoStrip::AlreadyClean => bytes.clone(),
+                PhotoStrip::CannotStrip => panic!("{kind} {seed}: a send refuses it"),
+            };
+            assert_eq!(written.sha256, sha256_hex(&sent), "{kind} {seed}");
+            assert_eq!(written.size, sent.len() as u64, "{kind} {seed}");
+            if kind == "jpg" {
+                assert!(sent.len() < bytes.len(), "seed {seed}: the padding goes");
+                assert_eq!(written.source_sha256, Some(sha256_hex(&bytes)));
+                image::load_from_memory_with_format(&sent, image::ImageFormat::Jpeg)
+                    .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+            } else {
+                assert_eq!(sent, bytes, "{kind}: sent as written");
+                assert_eq!(written.source_sha256, None);
+            }
         }
         std::fs::remove_dir_all(&directory).unwrap();
     }
