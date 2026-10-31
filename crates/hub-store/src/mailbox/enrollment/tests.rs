@@ -236,3 +236,5 @@ fn a_full_pair_refuses_an_outside_target_before_creating_pending_work() {
             .is_empty()
     );
 }
+
+mod retention;

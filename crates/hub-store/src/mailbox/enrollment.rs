@@ -15,6 +15,7 @@ use redb::{ReadableDatabase, ReadableTable};
 
 mod complete;
 mod limit;
+mod retention;
 pub(in crate::mailbox) use complete::complete_in_write;
 use limit::check_pair;
 
@@ -83,16 +84,19 @@ impl MailboxRepository<'_> {
         if !frontier.matches_in_write(&tx, pending.account)? {
             return Err(MailboxError::StateChanged);
         }
-        let key = key(b"enrollment/", pending.account, pending.store);
-        if let Some(old) = get::<ClientPendingEnrollment>(&tx, &key)? {
-            if old.certificate != pending.certificate {
-                return Err(MailboxError::Conflict);
-            }
+        let target_key = key(b"enrollment/", pending.account, pending.store);
+        if let Some(old) = get::<ClientPendingEnrollment>(&tx, &target_key)? {
             pending.ext = old.ext;
+        }
+        let proposals_key = key(b"slot-proposals/", pending.account, pending.store);
+        if get::<ClientEnrollmentProposals>(&tx, &proposals_key)?
+            .is_some_and(|proposals| proposals.context != own.context)
+        {
+            control::persistence::remove(&tx, schema::MAILBOX_CONTROL, &proposals_key)?;
         }
         put(
             &tx,
-            &key,
+            &target_key,
             &pending,
             &prefix(b"enrollment/", pending.account),
         )?;

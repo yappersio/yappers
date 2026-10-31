@@ -5,29 +5,8 @@ use super::*;
 async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishes_the_new_route_once()
  {
     let host = Host::pair().await;
-    let (_directory, app, node, root) = crate::service_test_support::fresh_account().await;
-    host.configure(&app);
-    host.lookup(node.endpoint());
-    let entry = host.service.catalog_entry().unwrap();
-    let single = hub_net::mailbox_catalog::MailboxCatalog::from_configuration(vec![(
-        hub_net::mailbox_probe::StorePin::configured(entry.store_id, host.service.service_key()),
-        CanonicalBytes::from_value(&entry).unwrap(),
-    )])
-    .unwrap()
-    .catalog;
-    app.configure_mailbox_catalog(single).unwrap();
+    let (_directory, app, node, root) = single_source_account(&host).await;
     let now = hub_core::time::unix_now_ms_saturating();
-    crate::mailbox::initial_setup::initialize(&app, &root, &node, now)
-        .await
-        .unwrap();
-    let mut complete = false;
-    for _ in 0..8 {
-        if turn(&app, &node).await.complete() {
-            complete = true;
-            break;
-        }
-    }
-    assert!(complete);
     let before = locator(&app).decode().unwrap();
     assert_eq!(before.routes.len(), 1);
     let (packet, old_key, old_tickets) = super::packets::freeze_packet(&app, &node, 231);
@@ -233,6 +212,107 @@ async fn full_pair_refuses_an_outside_configured_store_before_signup_or_roster_s
     assert_eq!(turn(&app, &node).await.published, 2);
     assert_eq!(turn(&app, &node).await.authority_pages, 0);
     assert!(host.script.lock().unwrap().puts.is_empty());
+    app.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    host.shutdown().await;
+}
+
+async fn single_source_account(
+    host: &Host,
+) -> (
+    tempfile::TempDir,
+    Arc<HubApp>,
+    LocalDeviceNode,
+    hub_crypto::RootVaultSession,
+) {
+    let (directory, app, node, root) = crate::service_test_support::fresh_account().await;
+    host.configure(&app);
+    host.lookup(node.endpoint());
+    let entry = host.service.catalog_entry().unwrap();
+    let single = hub_net::mailbox_catalog::MailboxCatalog::from_configuration(vec![(
+        hub_net::mailbox_probe::StorePin::configured(entry.store_id, host.service.service_key()),
+        CanonicalBytes::from_value(&entry).unwrap(),
+    )])
+    .unwrap()
+    .catalog;
+    app.configure_mailbox_catalog(single).unwrap();
+    let now = hub_core::time::unix_now_ms_saturating();
+    crate::mailbox::initial_setup::initialize(&app, &root, &node, now)
+        .await
+        .unwrap();
+    let mut complete = false;
+    for _ in 0..8 {
+        if turn(&app, &node).await.complete() {
+            complete = true;
+            break;
+        }
+    }
+    assert!(complete);
+    (directory, app, node, root)
+}
+#[tokio::test]
+async fn removing_an_unready_source_from_configuration_abandons_only_its_advisory_context() {
+    let host = Host::pair().await;
+    let (_directory, app, node, root) = single_source_account(&host).await;
+    let single = app.mailbox_catalog().unwrap().as_ref().clone();
+    let selected = locator(&app);
+    let account = node.identity().account_id();
+    host.configure(&app);
+    let other = app
+        .mailbox_catalog()
+        .unwrap()
+        .stores()
+        .map(|source| source.pin().store_id())
+        .find(|store| *store != host.service.store_id())
+        .unwrap();
+    let now = hub_core::time::unix_now_ms_saturating();
+    crate::mailbox::enrollment::begin_store_enrollment(
+        &app,
+        &root,
+        node.endpoint(),
+        node.signing_device(),
+        other,
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        app.store()
+            .mailbox()
+            .pending_store_enrollments(account)
+            .unwrap()
+            .len(),
+        1
+    );
+    app.check_mailbox_catalog_change(&single).unwrap();
+    app.configure_mailbox_catalog(single).unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .pending_store_enrollments(account)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        app.store()
+            .mailbox()
+            .enrollment_proposals(account)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        crate::mailbox::enrollment::complete_store_enrollment(&app, &root, other, now).is_err()
+    );
+    assert!(locator(&app) == selected);
+    assert_eq!(
+        app.store()
+            .mailbox()
+            .owned_store_headers(account)
+            .unwrap()
+            .stores
+            .len(),
+        1
+    );
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     host.shutdown().await;

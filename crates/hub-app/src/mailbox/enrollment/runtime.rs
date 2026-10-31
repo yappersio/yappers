@@ -105,6 +105,10 @@ pub(crate) async fn reconcile_with_root(
     {
         return Ok(());
     }
+    let catalog = app.mailbox_catalog()?;
+    app.store()
+        .mailbox()
+        .cleanup_store_enrollments(account, |store| catalog.pin(store).is_some())?;
     let mut pending = app.store().mailbox().pending_store_enrollments(account)?;
     if pending.is_empty()
         && let Some(store) = next_target(app, account)?

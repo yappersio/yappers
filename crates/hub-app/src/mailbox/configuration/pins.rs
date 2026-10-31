@@ -6,23 +6,27 @@ impl HubApp {
     /// Refuses removing a configured pin that current local account control still uses.
     /// Reading this policy grants no service or device authority and changes no placement.
     pub fn check_mailbox_catalog_change(&self, catalog: &MailboxCatalog) -> MailboxResult<()> {
-        let accounts = self
-            .store()
-            .local_identity()?
-            .map(|identity| identity.account_id())
-            .into_iter()
-            .chain(
-                self.store()
-                    .pending_account_restore()?
-                    .map(|journal| journal.account_id),
-            )
-            .collect::<std::collections::BTreeSet<_>>();
-        for account in accounts {
+        for account in accounts(self)? {
             check(self, account, catalog)?;
         }
         Ok(())
     }
 }
+pub(super) fn accounts(app: &HubApp) -> MailboxResult<std::collections::BTreeSet<AccountId>> {
+    let accounts = app
+        .store()
+        .local_identity()?
+        .map(|identity| identity.account_id())
+        .into_iter()
+        .chain(
+            app.store()
+                .pending_account_restore()?
+                .map(|journal| journal.account_id),
+        )
+        .collect::<std::collections::BTreeSet<_>>();
+    Ok(accounts)
+}
+
 fn check(app: &HubApp, account: AccountId, catalog: &MailboxCatalog) -> MailboxResult<()> {
     let repo = app.store().mailbox();
     if let Some(image) = repo.current_control_image(account)? {

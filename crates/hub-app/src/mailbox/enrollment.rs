@@ -48,6 +48,9 @@ pub async fn begin_store_enrollment(
         .mailbox()
         .check_store_enrollment_limit(account, store)?;
     let catalog = app.mailbox_catalog()?;
+    app.store()
+        .mailbox()
+        .cleanup_store_enrollments(account, |store| catalog.pin(store).is_some())?;
     let configured = catalog
         .stores()
         .find(|source| source.pin().store_id() == store)
