@@ -195,21 +195,35 @@ pub(super) async fn sync_relationship(
         generation: 1,
     })
     .unwrap();
-    DeviceSyncClient::new(DeviceSyncRuntimeConfig::production())
-        .sync_relationship_document(
-            &owner.app,
-            root_node.endpoint(),
-            DeviceSyncTarget::new(
-                device.device_id(),
-                device.generation(),
-                router.endpoint().addr(),
+    for attempt in 0..4 {
+        let result = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production())
+            .sync_relationship_document(
+                &owner.app,
+                root_node.endpoint(),
+                DeviceSyncTarget::new(
+                    device.device_id(),
+                    device.generation(),
+                    router.endpoint().addr(),
+                )
+                .unwrap(),
+                &owner.device,
+                document.clone(),
             )
-            .unwrap(),
-            &owner.device,
-            document,
-        )
-        .await
-        .unwrap();
+            .await;
+        let raced = matches!(&result,
+            Err(hub_app::sync::DeviceSyncNetworkError::RelationshipSession(error))
+                if matches!(error.as_ref(), hub_app::sync::RelationshipSyncSessionError::Registry(error)
+                    if matches!(error.as_ref(),
+                        hub_app::sync::RelationshipDocumentRegistryError::RelationshipStore(
+                            hub_store::RelationshipStoreError::RetirementCasConflict))));
+        if !raced || attempt == 3 {
+            result.unwrap();
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        owner.app.rebuild_account_view(owner.id).unwrap();
+        sibling.rebuild_account_view(owner.id).unwrap();
+    }
     router.shutdown().await.unwrap();
     root_node.shutdown().await;
 }

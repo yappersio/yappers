@@ -174,6 +174,24 @@ async fn independent_paired_requests_and_reverse_delivery_converge_without_reque
                 );
             }
         }
+        let pending_node = bob_sibling
+            .unlock_local_device_platform_user()
+            .await
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        // Each recipient admits one pending request; exchange those admitted nodes before comparing.
+        siblings::sync_relationship(
+            &bob,
+            &bob_sibling,
+            &bob_device,
+            &pending_node,
+            alice.id,
+            &password,
+        )
+        .await;
+        pending_node.shutdown().await;
         let selected = contact(&bob.app, bob.id, alice.id);
         assert_eq!(selected.state, ContactState::PENDING);
         assert_eq!(selected, contact(&bob_sibling, bob.id, alice.id));

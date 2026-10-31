@@ -89,14 +89,13 @@ async fn stage(
         before,
         "staging never changes consent or visible pending state"
     );
-    !receiver
+    receiver
         .app
         .store()
         .mailbox()
         .live_request_event(receiver.id, node)
         .unwrap()
-        .unwrap()
-        .handled
+        .is_some_and(|event| !event.handled)
 }
 fn work(sender: AccountId, recipient: AccountId, marker: u8) -> RequestWork {
     solve_work(
