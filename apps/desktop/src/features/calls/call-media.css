@@ -203,9 +203,33 @@
     border-radius:var(--hub-radius-control);
     background:var(--hub-surface-overlay);
   }
-  .call-media-tile[data-speaking] {
+  /* The rings ride a layer over the picture, which covers an inset outline on the tile itself.
+     Keyboard focus shows over a speaker's ring, inside the tile so the stage's scroll keeps it. */
+  .call-media-tile::after {
+    content:"";
+    position:absolute;
+    inset:0;
+    border-radius:inherit;
+    pointer-events:none;
+  }
+  .call-media-tile[data-speaking]::after {
     outline:2px solid var(--hub-voice-speaking);
     outline-offset:-2px;
+  }
+  .call-media-tile:focus-visible::after {
+    outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset:calc(-1 * var(--hub-focus-width));
+  }
+  /* A focused speaker keeps the speaking ring and takes focus just inside it, so focus still
+     shows where both are the same colour (forced colours). */
+  .call-media-tile[data-speaking]:focus-visible::after {
+    border:2px solid var(--hub-voice-speaking);
+    outline-offset:calc(-2px - var(--hub-focus-width));
+  }
+  /* The tile's own ring (forced colours draw it in hub.a11y) sits where the layer's does. */
+  .call-media-tile:focus-visible {
+    --hub-focus-offset:calc(-1 * var(--hub-focus-width));
+    outline:none;
   }
   .call-media-tile:has(.hub-camera-self-tile) .call-media-name {
     inset-inline-end:var(--hub-space-14);

@@ -35,6 +35,12 @@
 .hub-exp-relay .hub-scope-voice-tile.hub-part-root[data-speaking] {
   --_line: var(--hub-voice-live);
 }
+/* The cut card clips an outline at its corners: keyboard focus (a speaker's too) is the frame. */
+.hub-exp-relay .hub-scope-voice-tile.hub-part-root:focus-visible {
+  --_line: var(--hub-focus-ring);
+  --_line-w: var(--hub-focus-width);
+  outline: none;
+}
 .hub-exp-relay
   :is(
     .workspace-material,

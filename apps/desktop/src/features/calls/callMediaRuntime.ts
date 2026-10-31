@@ -19,6 +19,8 @@ interface OwnedWatch extends CameraWatch {
   fullDelay: number | null;
   retry?: ReturnType<typeof setTimeout>;
 }
+/** A watched screen that ended: its sharer's next screen within the minute is watched again. */
+interface Restart { peer: StreamPeer; old: string[]; until: number; at?: number }
 interface Dependencies {
   camera(): WatchController;
   screen: WatchController;
@@ -51,7 +53,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
   /** The generation the screen watch showed, so a stream announced before its end is new. */
   let watched: string | null = null;
   // A share that starts again within a minute keeps its viewers; `at` spreads their asks.
-  let restart: { peer: StreamPeer; old: string[]; until: number; at?: number } | null = null;
+  let restart: Restart | null = null;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let retryPrepare: ReturnType<typeof setTimeout> | null = null;
   let releaseScreen: (() => void) | null = null;
@@ -181,22 +183,24 @@ export function createCallMediaRuntime(deps: Dependencies = {
       mediaPeerKey(stream.sharer) === mediaPeerKey(peer)).map(stream => stream.info.generation);
   }
 
-  function sync() {
+  /** `due` is the restart whose own timer runs this sync: it is due, however late or early. */
+  function sync(due: Restart | null = null) {
     const mine = ++revision;
     const now = Date.now();
     // A new stream first seen late in the minute still gets its spread wait: the restart lives
-    // while its own timer is pending, however late that timer runs.
+    // while a timer is pending and through the sync its own timer runs.
     const back = screen === null && restart !== null &&
-      (now <= restart.until || restartTimer !== null) ? restart : null;
+      (now <= restart.until || restartTimer !== null || restart === due) ? restart : null;
     restart = back;
     if (back !== null && screenGenerations(back.peer).some(g => !back.old.includes(g))) {
       // The viewers that lost the stream together do not all ask its sharer at once.
       back.at ??= now + Math.floor(Math.random() * REWATCH_JITTER_MS);
-      if (now >= back.at) {
+      if (now >= back.at || back === due) {
         screen = back.peer;
         restart = null;
       } else {
-        restartTimer ??= setTimeout(() => { sync(); restartTimer = null; }, back.at - now);
+        // Cleared before its sync, so a stale timer's sync can arm the current restart's own.
+        restartTimer ??= setTimeout(() => { restartTimer = null; sync(back); }, back.at - now);
       }
     }
     const shown = [...stageHolds.values()].includes(session?.requestKey ?? "");
