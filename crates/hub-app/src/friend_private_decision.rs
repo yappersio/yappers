@@ -165,6 +165,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             created_at_ms,
             SettleWait::Wait,
         )?;
+        self.retire_peer_ticket(device, peer_account)?;
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(outcome)
     }
@@ -207,11 +208,34 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         created_at_ms: u64,
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
         let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        self.retire_peer_ticket(device, peer_account)?;
         if ended.is_empty() {
             return Err(FriendPrivateDecisionError::NotFriends);
         }
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(ended)
+    }
+
+    fn retire_peer_ticket(
+        &self,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+    ) -> Result<(), FriendPrivateDecisionError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        if identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+        {
+            return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
+        }
+        self.app
+            .store()
+            .mailbox()
+            .retire_ticket(identity.account_id(), peer)
+            .map_err(|error| FriendPrivateDecisionError::Mailbox(Box::new(error)))
     }
 
     /// CF2-lite keeps every event, source chain and document. A standing
@@ -1100,6 +1124,8 @@ pub enum FriendPrivateDecisionError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error(transparent)]
     Source(#[from] SourceStoreError),
     #[error(transparent)]

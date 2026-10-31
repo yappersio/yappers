@@ -189,11 +189,27 @@ fn contact_state(local: &LocalAccount, peer: AccountId) -> Option<AccountContact
 #[tokio::test]
 async fn blocking_a_friend_ends_the_friendship_on_both_sides() {
     let Friends { alice, bob } = friends().await;
+    assert!(
+        bob.app
+            .store()
+            .mailbox()
+            .load_ticket(bob.account_id, alice.account_id)
+            .unwrap()
+            .is_some()
+    );
     let decisions = bob.app.friend_private_decisions();
 
     let mut blocked = decisions
         .block_ending_friendship(&bob.device, alice.account_id, 3_000)
         .unwrap();
+    assert!(
+        bob.app
+            .store()
+            .mailbox()
+            .load_ticket(bob.account_id, alice.account_id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(blocked.decision.write, FriendPrivateDecisionWrite::Inserted);
     assert_eq!(blocked.ended.len(), 1, "one friendship stood");
     let ended = blocked.ended.remove(0);
@@ -237,11 +253,27 @@ async fn blocking_a_friend_ends_the_friendship_on_both_sides() {
 #[tokio::test]
 async fn removing_a_friend_ends_the_friendship_on_both_sides_without_a_block() {
     let Friends { alice, bob } = friends().await;
+    assert!(
+        bob.app
+            .store()
+            .mailbox()
+            .load_ticket(bob.account_id, alice.account_id)
+            .unwrap()
+            .is_some()
+    );
     let decisions = bob.app.friend_private_decisions();
 
     let mut ended = decisions
         .remove_friend(&bob.device, alice.account_id, 3_000)
         .unwrap();
+    assert!(
+        bob.app
+            .store()
+            .mailbox()
+            .load_ticket(bob.account_id, alice.account_id)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(ended.len(), 1, "one friendship stood");
     let removal = ended.remove(0);
     assert_eq!(
