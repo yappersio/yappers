@@ -181,7 +181,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         ALLOWED_CLOCK_SKEW_MS, LAST_SEEN_RETENTION_MS, PRESENCE_RENEWAL_MAX_MS,
         PRESENCE_RENEWAL_MIN_MS, PRESENCE_REQUEST_MIN_INTERVAL_MS, PRESENCE_SNAPSHOT_PAGE_STATES,
@@ -3287,14 +3287,97 @@ impl ScopedRoomUseCases {
         // What this device last saw before it started, even with no session.
         load_last_seen(&self.app, room_id);
         let members: Vec<AccountId> = state.members().map(|(account_id, _)| account_id).collect();
+        let presence = self.app.scoped_room_runtime.space_presence();
+        let mirrors = presence.mirrored_accounts(room_id, now_ms);
+        Ok(self.presence_rows(
+            room_id,
+            &state,
+            &members,
+            &mirrors,
+            local_account_id,
+            now_ms,
+        ))
+    }
+
+    /// The presence of `channel_id`'s current voice participants alone, as
+    /// [`Self::space_presence`] gives each, in ascending account order: what
+    /// a call's screens show of the people in it -- chiefly the path and
+    /// round trip of this device's session with each -- for work and an
+    /// answer that grow with the call, never with the Space. Only for a
+    /// reader of a live channel, as [`Self::voice_participants`] is.
+    pub fn voice_channel_presence(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Vec<ScopedMemberPresence>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if state.channel_access(local_account_id, channel_id).is_none() {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        super::channel_settings::require_live_channel(&state, channel_id)?;
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        // Once per Space, as for the whole list, so a row means what it does there.
+        load_last_seen(&self.app, room_id);
+        Ok(self.participant_presence(room_id, channel_id, &state, local_account_id, now_ms))
+    }
+
+    /// [`Self::voice_channel_presence`] under `state`: one lookup per
+    /// participant who is a member, nothing per other member.
+    pub(super) fn participant_presence(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &GovernanceState,
+        local_account_id: AccountId,
+        now_ms: u64,
+    ) -> Vec<ScopedMemberPresence> {
+        let runtime = &self.app.scoped_room_runtime;
+        let participants: BTreeSet<AccountId> = runtime
+            .voice_presence()
+            .participants(room_id, channel_id)
+            .into_iter()
+            .map(|participant| participant.account_id)
+            .filter(|account_id| state.is_member(*account_id))
+            .collect();
+        let mirrors = runtime
+            .space_presence()
+            .mirrored_among(room_id, &participants, now_ms);
+        let participants: Vec<AccountId> = participants.into_iter().collect();
+        self.presence_rows(
+            room_id,
+            state,
+            &participants,
+            &mirrors,
+            local_account_id,
+            now_ms,
+        )
+    }
+
+    /// The presence of each of `accounts`, members of `room_id`, in their
+    /// order (see [`Self::space_presence`]); `mirrors` holds at least those
+    /// of them whose fresh state names them a mirror.
+    fn presence_rows(
+        &self,
+        room_id: RoomId,
+        state: &GovernanceState,
+        accounts: &[AccountId],
+        mirrors: &BTreeSet<AccountId>,
+        local_account_id: AccountId,
+        now_ms: u64,
+    ) -> Vec<ScopedMemberPresence> {
         let runtime = &self.app.scoped_room_runtime;
         let shown =
             runtime
                 .space_presence()
-                .members_shown(room_id, &members, local_account_id, now_ms);
-        let mirrors = runtime.space_presence().mirrored_accounts(room_id, now_ms);
+                .members_shown(room_id, accounts, local_account_id, now_ms);
         let blocked = super::blocks::blocked_accounts(&self.app);
-        Ok(shown
+        shown
             .into_iter()
             .map(|(account_id, online, last_seen_ms)| {
                 // Plan slice S40: a member the local account blocked reads
@@ -3327,7 +3410,7 @@ impl ScopedRoomUseCases {
                     link,
                 }
             })
-            .collect())
+            .collect()
     }
 
     /// Whether this device shares its status (plan slice S44e, ADR 0055

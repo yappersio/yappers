@@ -44,7 +44,7 @@ export function useCallStrip() {
   const participants = entry?.kind === "voiceParticipants" ? entry.participants : NO_PARTICIPANTS;
   const naming = useScopedNaming(channel?.spaceId ?? null, participants);
   // The round trips the call's path marks and relay chips show, read from the voice panel's hold.
-  const presence = useHeldVoicePresence(channel?.spaceId ?? "");
+  const presence = useHeldVoicePresence(channel?.spaceId ?? "", channel?.channelId ?? "");
   const liveScreens = useLiveKeys(channel?.spaceId ?? "", channel?.channelId ?? "");
   const streams = useAnnouncedStreams(), share = useShareState();
   const adapter = useMemo(() => callStripAdapter(owner, accountId, messages),

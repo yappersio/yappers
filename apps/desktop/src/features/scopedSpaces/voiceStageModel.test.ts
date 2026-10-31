@@ -9,7 +9,6 @@ import {
   VOICE_SELF_NODE,
   formatVoiceClock,
   formatVoiceDuration,
-  parseVoicePresence,
   voiceChannelLiveSince,
   voiceChannelNumber,
   voiceDeviceCode,
@@ -17,6 +16,7 @@ import {
   voiceJoinOrder,
   voiceLinkMap,
   voiceParticipantName,
+  voicePresenceFrom,
   voiceStageCounts,
   voiceStageCrowd,
   voiceTileBaseState,
@@ -396,14 +396,12 @@ describe("voiceLinkMap", () => {
 });
 
 describe("presence", () => {
-  it("keeps the links of live sessions and who is online", () => {
-    const presence = parseVoicePresence({
+  it("keeps the link of each person in the call this device holds a session with", () => {
+    const presence = voicePresenceFrom({
       members: [
-        { accountId: MERT, online: true, lastSeenMs: null, link: { path: "direct", rttMs: 24.4 } },
+        { accountId: MERT, online: true, lastSeenMs: null, link: { path: "direct", rttMs: 24 } },
         { accountId: LENA, online: true, lastSeenMs: null, link: { path: "relayed", rttMs: null } },
         { accountId: AIKO, online: false, lastSeenMs: 5, link: null },
-        { accountId: LOCAL, online: true, link: { path: "sideways", rttMs: 3 } },
-        { online: true, link: { path: "direct", rttMs: 1 } },
       ],
       sharing: true,
     });
@@ -411,15 +409,5 @@ describe("presence", () => {
       [MERT, { path: "direct", rttMs: 24 }],
       [LENA, { path: "relayed", rttMs: null }],
     ]);
-    expect([...presence.online]).toEqual([MERT, LENA, LOCAL]);
-  });
-
-  it("yields nothing for a malformed answer", () => {
-    expect(parseVoicePresence(null).links.size).toBe(0);
-    expect(parseVoicePresence({ members: "none" }).online.size).toBe(0);
-    expect(
-      parseVoicePresence({ members: [{ accountId: MERT, link: { path: "direct", rttMs: -3 } }] })
-        .links.get(MERT),
-    ).toEqual({ path: "direct", rttMs: null });
   });
 });

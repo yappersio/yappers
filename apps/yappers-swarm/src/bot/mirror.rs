@@ -72,7 +72,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             async {
                 to_json(
                     &bot.state
-                        .scoped_space_presence(string(args, "spaceId")?)
+                        .scoped_space_presence(string(args, "spaceId")?, None)
                         .await?,
                 )
             }

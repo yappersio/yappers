@@ -78,6 +78,23 @@ describe("scopedSpacePresence", () => {
     await expect(scopedSpacePresence("space")).rejects.toThrow();
     expect(invoke).not.toHaveBeenCalled();
   });
+
+  it("asks for a voice channel's people alone, validated as the whole list is", async () => {
+    const response = { members: [member()], sharing: true };
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedSpacePresence(SPACE, CHANNEL)).resolves.toEqual(response);
+    expect(invoke).toHaveBeenCalledWith("scoped_space_presence", {
+      spaceId: SPACE,
+      channelId: CHANNEL,
+    });
+    vi.mocked(invoke).mockResolvedValue({ members: [member({ online: false })], sharing: true });
+    await expect(scopedSpacePresence(SPACE, CHANNEL)).rejects.toThrow();
+  });
+
+  it("refuses a malformed channel id before invoking", async () => {
+    await expect(scopedSpacePresence(SPACE, "channel")).rejects.toThrow();
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe("scopedSetTyping", () => {

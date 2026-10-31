@@ -336,15 +336,17 @@ pub async fn scoped_redeem_invite_link(
         .map_err(Into::into)
 }
 
-/// Plan slice S44f: every member of the Space with its online presence; see
+/// Plan slice S44f: every member of the Space with its online presence, or
+/// with `channel_id` only the people in that voice channel; see
 /// `state/presence_settings.rs`.
 #[tauri::command]
 pub async fn scoped_space_presence(
     space_id: String,
+    channel_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<ScopedSpacePresenceResponse, CommandError> {
     state
-        .scoped_space_presence(space_id)
+        .scoped_space_presence(space_id, channel_id)
         .await
         .map_err(Into::into)
 }

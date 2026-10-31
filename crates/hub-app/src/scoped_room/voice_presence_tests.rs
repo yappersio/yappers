@@ -36,7 +36,7 @@ use hub_net::{
     EndpointMode, MemoryNetwork, ScopedDialer, ScopedLink, ScopedListener, ScopedSendStream,
     read_frame_generic, write_frame_generic,
 };
-use hub_room::{ScopedRejectReason, ScopedVoiceStanding};
+use hub_room::{GovernanceState, ScopedRejectReason, ScopedVoiceStanding};
 use hub_store::LocalIdentity;
 use tokio::sync::mpsc;
 
@@ -1263,4 +1263,69 @@ async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_
     assert!(rooms.voice_streamers(room, voice).is_empty());
     let _ = a.stop().await;
     let _ = b.stop().await;
+}
+
+/// The presence a call's screens read (`voice_channel_presence`) grows with
+/// the call, never with the Space: in a 5,000-member Space, three people in
+/// the call are three rows and not one walk of the members, where the whole
+/// list (`space_presence`) is a row per member.
+#[tokio::test]
+async fn a_calls_presence_reads_its_participants_never_the_members() {
+    let owner = TestAccount::create("voice-scope-owner").await;
+    let (room_id, _) = space_with_members(&owner, &[], 1_000);
+    let voice = open_voice_channel(&owner, room_id, "lounge", 1_500);
+    let other = open_voice_channel(&owner, room_id, "stage", 1_600);
+    let member = |n: u32| {
+        let mut bytes = [0x5c; AccountId::BYTE_LEN];
+        bytes[..4].copy_from_slice(&n.to_le_bytes());
+        AccountId::from_bytes(bytes)
+    };
+    let state = governance::state(&owner.app, room_id)
+        .expect("the owner's Space")
+        .with_member_roster_for_test((0..4_999).map(member));
+    assert_eq!(state.member_count(), 5_000);
+    let now_ms = presence_now_ms();
+    let held = |account_id: AccountId, channel_id: RoomChannelId, marker: u8| SignedVoiceState {
+        version: WireVersion::new(),
+        unsigned: VoiceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            channel_id,
+            account_id,
+            device_id: hub_core::ids::DeviceId::from_bytes([marker; 32]),
+            device_generation: 1,
+            join_id: VoiceJoinId::from_bytes([marker; 16]),
+            sequence: 1,
+            flags: VoiceStateFlags::NONE,
+            created_at_ms: now_ms,
+            ext: VoiceStateExt::default(),
+        },
+        device_signature: Ed25519Signature::from_bytes([0; 64]),
+    };
+    let in_call = [member(4_998), member(7), member(2_500)];
+    let book = owner.app.scoped_room_runtime.voice_presence();
+    let states = in_call
+        .iter()
+        .zip(1..)
+        .map(|(id, marker)| held(*id, voice, marker));
+    book.admit_validated(room_id, channel_topic(room_id, voice), states.collect());
+    let elsewhere = vec![held(member(9), other, 9)];
+    book.admit_validated(room_id, channel_topic(room_id, other), elsewhere);
+
+    GovernanceState::take_member_visits_for_test();
+    let rows = owner.app.scoped_rooms().participant_presence(
+        room_id,
+        voice,
+        &state,
+        owner.account_id(),
+        now_ms,
+    );
+    assert_eq!(GovernanceState::take_member_visits_for_test(), 0);
+    let mut expected = in_call.to_vec();
+    expected.sort();
+    let listed: Vec<AccountId> = rows.iter().map(|row| row.account_id).collect();
+    assert_eq!(
+        listed, expected,
+        "the call's participants, in account order"
+    );
 }
