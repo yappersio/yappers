@@ -66,18 +66,26 @@ fn cancel(f: &Fixture, key: SendKey) {
         .unwrap();
 }
 #[test]
-fn ten_confirmations_with_real_frozen_pins_keep_eight_caches_and_exact_inners() {
+fn pinned_confirmations_use_local_age_and_keep_exact_inners_through_counter_rollback() {
     let (f, owner) = setup();
     let pages = vec![vec![7; 100]];
     let revision = u64::from(f.local.manifest().id_body.generation);
     let mut previous = None;
     let mut frozen = Vec::new();
     for marker in 120..130 {
+        let mut input = candidate(&owner, &pages, marker);
+        let mut head = input.head.decode().unwrap();
+        head.revision = if marker < 125 {
+            1_000_000 + u64::from(marker)
+        } else {
+            u64::from(marker) - 124
+        };
+        input.head = CanonicalBytes::from_value(&head).unwrap();
         let published = f
             .store
             .mailbox()
             .persist_authority_candidate(
-                candidate(&owner, &pages, marker),
+                input,
                 &f.local.authority,
                 revision,
                 true,
