@@ -227,7 +227,7 @@ pub fn owner_image_for(
             copy_key: *secret.request_copy_key(request).unwrap(),
             entries: BoundedVec::new(entries).unwrap(),
             invitation_token: *secret.invitation(request).unwrap(),
-            authority_access_hash: access_hash(&locator),
+            authority_access_hash: owner_access_hash(&locator),
             root_signature: zero,
             ext: Default::default(),
         })
@@ -263,7 +263,8 @@ pub fn owner_image_for(
         ext: Default::default(),
     }
 }
-fn access_hash(locator: &AuthorityLocator) -> [u8; 32] {
+/// Computes the existing root discovery commitment for a test owner locator.
+pub fn owner_access_hash(locator: &AuthorityLocator) -> [u8; 32] {
     let tuples = locator
         .routes
         .as_slice()

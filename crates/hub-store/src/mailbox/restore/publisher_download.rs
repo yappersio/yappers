@@ -21,6 +21,9 @@ impl MailboxRepository<'_> {
             return Ok(false);
         }
         let tx = crate::durable_write(&self.store.database())?;
+        if indexed(&tx, account, service)?.is_some_and(|current| current != job) {
+            return Ok(false);
+        }
         storage::put(
             &tx,
             schema::MAILBOX_RESTORE_JOBS,
@@ -54,13 +57,9 @@ impl MailboxRepository<'_> {
             return Ok(false);
         }
         let tx = crate::durable_write(&self.store.database())?;
-        storage::remove(
-            &tx,
-            schema::MAILBOX_RESTORE_JOBS,
-            &index_key(account, service),
-        )?;
+        let removed = clear(&tx, account, service, previous)?;
         tx.commit()?;
-        Ok(true)
+        Ok(removed)
     }
     /// Adoption copies pages before this call; Unknown and incomplete downloads remain resumable.
     pub fn release_publisher_download(
@@ -83,13 +82,9 @@ impl MailboxRepository<'_> {
             }
         }
         let tx = crate::durable_write(&self.store.database())?;
-        storage::remove(
-            &tx,
-            schema::MAILBOX_RESTORE_JOBS,
-            &index_key(account, service),
-        )?;
+        let removed = clear(&tx, account, service, job)?;
         tx.commit()?;
-        Ok(true)
+        Ok(removed)
     }
     fn publisher_download(
         &self,
@@ -106,5 +101,57 @@ impl MailboxRepository<'_> {
             })
             .transpose()
             .map_err(Into::into)
+    }
+}
+
+fn indexed(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    service: StoreId,
+) -> MailboxResult<Option<[u8; 16]>> {
+    tx.open_table(schema::MAILBOX_RESTORE_JOBS)?
+        .get(index_key(account, service).as_slice())?
+        .map(|value| {
+            decode_canonical_body::<ClientPublicationReference>(value.value())
+                .map(|reference| reference.job)
+        })
+        .transpose()
+        .map_err(Into::into)
+}
+fn clear(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    service: StoreId,
+    expected: [u8; 16],
+) -> MailboxResult<bool> {
+    if indexed(tx, account, service)? != Some(expected) {
+        return Ok(false);
+    }
+    storage::remove(
+        tx,
+        schema::MAILBOX_RESTORE_JOBS,
+        &index_key(account, service),
+    )?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::indexing_slicing)]
+    use super::*;
+    #[test]
+    fn a_stale_cleanup_cannot_remove_a_replacement_download_index() -> MailboxResult<()> {
+        let f = crate::mailbox::test_support::Fixture::new();
+        let account = f.local.account();
+        let service = crate::mailbox::test_support::Fixture::stores()[0];
+        let repo = f.store.mailbox();
+        assert!(repo.prepare_publisher_download(account, service, [1; 16])?);
+        assert!(repo.prepare_publisher_download(account, service, [2; 16])?);
+        let tx = crate::durable_write(&f.store.database())?;
+        assert!(!clear(&tx, account, service, [1; 16])?);
+        assert_eq!(indexed(&tx, account, service)?, Some([2; 16]));
+        tx.commit()?;
+        assert!(repo.retire_publisher_download(account, service, None)?);
+        Ok(())
     }
 }

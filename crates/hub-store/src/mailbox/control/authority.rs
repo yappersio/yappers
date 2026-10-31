@@ -140,6 +140,13 @@ pub(crate) fn authority_is_current_in_write(
 }
 
 fn install(tx: &redb::WriteTransaction, prepared: &PreparedAuthority) -> MailboxResult<()> {
+    if prepared.account == prepared.peer {
+        super::super::sync_state::source::release_revoked_in_write(
+            tx,
+            prepared.account,
+            &prepared.witness,
+        )?;
+    }
     for operation in prepared.witness.operations() {
         let key = [
             prefix(1, prepared.account, prepared.peer).as_slice(),

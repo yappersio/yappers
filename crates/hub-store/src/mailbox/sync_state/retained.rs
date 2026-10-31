@@ -45,7 +45,7 @@ impl MailboxRepository<'_> {
     }
 }
 
-/// Rechunking the same authenticated bytes supersedes its incomplete layout, never its policy.
+/// A new authenticated transfer replaces the same peer's old staging, never installed policy.
 pub(super) fn discard_superseded_layout(
     tx: &redb::WriteTransaction,
     account: AccountId,
@@ -68,7 +68,7 @@ pub(super) fn discard_superseded_layout(
             Err(hub_core::codec::CanonicalWireError::Unknown(_)) => continue,
             Err(error) => return Err(error.into()),
         };
-        if old.digest == page.digest && old.state_id != page.state_id {
+        if old.state_id != page.state_id {
             released.push(key.value().to_vec());
         }
     }

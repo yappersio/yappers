@@ -219,23 +219,17 @@ impl MailboxRepository<'_> {
                 &encode_canonical_body(&row)?,
             )?;
         }
-        let mut removed = 0;
-        let mut more = false;
-        for index in 0..row.next_page {
-            let key = page_key(account, job, index);
-            if tx
-                .open_table(schema::MAILBOX_RESTORE_PAGES)?
-                .get(key.as_slice())?
-                .is_none()
-            {
-                continue;
-            }
-            if removed == 64 {
-                more = true;
-                break;
-            }
+        let start = page_key(account, job, 0);
+        let end = page_key(account, job, row.next_page);
+        let keys = tx
+            .open_table(schema::MAILBOX_RESTORE_PAGES)?
+            .range(start.as_slice()..end.as_slice())?
+            .take(65)
+            .map(|entry| entry.map(|(key, _)| key.value().to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let more = keys.len() > 64;
+        for key in keys.into_iter().take(64) {
             storage::remove(&tx, schema::MAILBOX_RESTORE_PAGES, &key)?;
-            removed += 1;
         }
         if !more {
             publication::remove(&tx, account, job)?;

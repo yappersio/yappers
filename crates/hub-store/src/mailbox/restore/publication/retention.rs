@@ -243,10 +243,20 @@ impl MailboxRepository<'_> {
     ) -> MailboxResult<bool> {
         let anchor = resolution::publication_job(account, device, generation, service, kind);
         let tx = crate::durable_write(&self.store.database())?;
-        let (selected, mut done) = pending(&tx, account, anchor)?;
         let own = own_routes(&tx, account)?;
-        let current = load_reference(&tx, &resolution::reference_key(account, anchor, None))?
-            .map(|reference| reference.job);
+        let index = resolution::reference_key(account, anchor, None);
+        let mut current = load_reference(&tx, &index)?.map(|reference| reference.job);
+        if !own.iter().any(|route| {
+            route
+                .store
+                .decode()
+                .is_ok_and(|intro| intro.store_id == service)
+        }) && let Some(job) = current.take()
+        {
+            queue(&tx, account, anchor, job)?;
+            storage::remove(&tx, schema::MAILBOX_RESTORE_JOBS, &index)?;
+        }
+        let (selected, mut done) = pending(&tx, account, anchor)?;
         let mut released = Vec::new();
         for (key, reference) in selected {
             let Some(reference) = reference else {

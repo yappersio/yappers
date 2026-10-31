@@ -4,6 +4,7 @@ use super::*;
 use crate::mailbox::test_support::{Fixture, owner_image, owner_publication_image, owner_service};
 mod audit;
 mod families;
+mod obsolete;
 mod pins;
 mod publisher_download;
 mod release_queue;

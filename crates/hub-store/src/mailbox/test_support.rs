@@ -39,7 +39,7 @@ use hub_crypto::{
 };
 use hub_viewbase::ValidatedMailboxAuthority;
 pub use owner::{
-    owner_description, owner_image, owner_image_for, owner_publication_image,
+    owner_access_hash, owner_description, owner_image, owner_image_for, owner_publication_image,
     owner_publication_image_for, owner_service,
 };
 pub use parked::{corrupt_parked_body, lower_parked_format, lower_receipt_format};

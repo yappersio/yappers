@@ -16,7 +16,7 @@ mod proposals;
 mod retained;
 pub(in crate::mailbox) mod storage;
 use storage::{put, remove};
-mod source;
+pub(in crate::mailbox) mod source;
 #[cfg(test)]
 mod tests;
 

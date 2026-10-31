@@ -70,7 +70,7 @@ fn replace(
     if bytes.is_some_and(|bytes| old.is_none_or(|old| bytes.len() > old))
         && (next.rows as usize > MAX_ROWS
             || next.bytes > MAX_BYTES as u64
-            || old.is_none() && tx.open_table(schema::MAILBOX_SYNC)?.len()? >= MAX_ROWS as u64 + 1)
+            || old.is_none() && tx.open_table(schema::MAILBOX_SYNC)?.len()? > MAX_ROWS as u64)
     {
         return Err(MailboxError::Capacity(MailboxPool::Control));
     }

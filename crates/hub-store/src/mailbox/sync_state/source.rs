@@ -155,3 +155,51 @@ fn check_identity(
     }
     Ok(row)
 }
+
+pub(in crate::mailbox) fn release_revoked_in_write(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    authority: &hub_viewbase::ValidatedMailboxAuthority,
+) -> MailboxResult<()> {
+    let mut revoked = authority
+        .revocation_floors()
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if revoked.is_empty() {
+        return Ok(());
+    }
+    // New authorizations, including pending ones, still need the existing sync transfer.
+    for operation in authority.operations() {
+        if operation.unsigned.id_body.action_kind != hub_core::wire::GovernanceActionKind::AUTHORIZE
+        {
+            continue;
+        }
+        let payload: hub_core::governance::DeviceAuthorizedPayload =
+            decode_canonical_body(operation.unsigned.id_body.action_payload.as_slice())?;
+        if revoked
+            .get(&payload.device_id)
+            .is_some_and(|floor| payload.device_generation > *floor)
+        {
+            revoked.remove(&payload.device_id);
+        }
+    }
+    let prefix = [b"sync-source/".as_slice(), account.as_bytes()].concat();
+    let table = tx.open_table(schema::MAILBOX_CONTROL)?;
+    let mut released = Vec::new();
+    for entry in table.range(prefix.as_slice()..)?.take(32) {
+        let (key, _) = entry?;
+        let Some(suffix) = key.value().strip_prefix(prefix.as_slice()) else {
+            break;
+        };
+        let Ok(peer) = <[u8; 32]>::try_from(suffix) else {
+            continue;
+        };
+        if revoked.contains_key(&DeviceId::from_bytes(peer)) {
+            released.push(key.value().to_vec());
+        }
+    }
+    drop(table);
+    for key in released {
+        persistence::remove(tx, schema::MAILBOX_CONTROL, &key)?;
+    }
+    Ok(())
+}
