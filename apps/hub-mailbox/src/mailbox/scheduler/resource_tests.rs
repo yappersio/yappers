@@ -148,7 +148,7 @@ async fn unpolled_completed_outcomes_are_charged_before_leases_are_released() {
         drop(frame);
         let (receive, context) = resources.into_parts();
         let lease = admission
-            .acquire(Source::Relayed, admission::Class::Ordinary)
+            .acquire(Source::Relayed, admission::Class::Ordinary, false)
             .unwrap();
         let reply = completion::complete(
             FrameKind::GET,
@@ -175,7 +175,7 @@ async fn unpolled_completed_outcomes_are_charged_before_leases_are_released() {
         for _ in 0..4 {
             executing.push(
                 admission
-                    .acquire(Source::Relayed, admission::Class::Ordinary)
+                    .acquire(Source::Relayed, admission::Class::Ordinary, false)
                     .unwrap(),
             );
         }

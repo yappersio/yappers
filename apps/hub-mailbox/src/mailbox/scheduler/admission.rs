@@ -71,25 +71,38 @@ impl Counts {
 #[derive(Clone, Default)]
 pub(super) struct Admission(Arc<Mutex<Counts>>);
 impl Admission {
-    pub(super) fn acquire(&self, source: Source, class: Class) -> Result<Lease, StoreError> {
+    /// An authenticated session is bound by its allocation and grant caps, not by its source: every
+    /// relayed session shares one source, so a per-source count there would let one stranger
+    /// starve all relayed accounts.
+    pub(super) fn acquire(
+        &self,
+        source: Source,
+        class: Class,
+        authenticated: bool,
+    ) -> Result<Lease, StoreError> {
         let mut counts = self.0.lock().map_err(|_| StoreError::Poisoned)?;
         let cap = class.cap();
         if counts.total >= policy::MAX_OPERATIONS
             || *counts.count(class) >= cap
-            || counts.sources.get(&source).copied().unwrap_or(0) >= policy::MAX_SOURCE_OPERATIONS
+            || (!authenticated
+                && counts.sources.get(&source).copied().unwrap_or(0)
+                    >= policy::MAX_SOURCE_OPERATIONS)
             || (class.stranger() && counts.stranger_classes.contains(&(source, class)))
         {
             return Err(StoreError::RetryLater);
         }
         counts.total += 1;
         *counts.count(class) += 1;
-        *counts.sources.entry(source).or_default() += 1;
+        if !authenticated {
+            *counts.sources.entry(source).or_default() += 1;
+        }
         if class.stranger() {
             counts.stranger_classes.insert((source, class));
         }
         Ok(Lease {
             admission: self.clone(),
             source,
+            counted: !authenticated,
             class,
             allocation: None,
             grant: None,
@@ -100,6 +113,7 @@ impl Admission {
 pub(crate) struct Lease {
     admission: Admission,
     source: hub_net::SourceAddress,
+    counted: bool,
     pub(super) class: Class,
     pub(super) allocation: Option<AllocationId>,
     grant: Option<(GrantKind, GrantId)>,
@@ -148,7 +162,9 @@ impl Drop for Lease {
             if self.class.stranger() {
                 counts.stranger_classes.remove(&(self.source, self.class));
             }
-            if let Some(count) = counts.sources.get_mut(&self.source) {
+            if self.counted
+                && let Some(count) = counts.sources.get_mut(&self.source)
+            {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
                     counts.sources.remove(&self.source);

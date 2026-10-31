@@ -9,11 +9,19 @@ fn reserved_lanes_and_execution_leases_enforce_exact_limits() {
     let admission = Admission::default();
     let mut leases = Vec::new();
     for i in 0..24 {
-        leases.push(admission.acquire(direct(i), Class::Ordinary).unwrap());
+        leases.push(
+            admission
+                .acquire(direct(i), Class::Ordinary, false)
+                .unwrap(),
+        );
     }
-    assert!(admission.acquire(direct(90), Class::Ordinary).is_err());
+    assert!(
+        admission
+            .acquire(direct(90), Class::Ordinary, false)
+            .is_err()
+    );
     for i in 24..28 {
-        leases.push(admission.acquire(direct(i), Class::Control).unwrap());
+        leases.push(admission.acquire(direct(i), Class::Control, false).unwrap());
     }
     for (i, class) in [
         (28, Class::Public),
@@ -21,24 +29,28 @@ fn reserved_lanes_and_execution_leases_enforce_exact_limits() {
         (30, Class::Invitation),
         (31, Class::Signup),
     ] {
-        leases.push(admission.acquire(direct(i), class).unwrap());
+        leases.push(admission.acquire(direct(i), class, false).unwrap());
     }
-    assert!(admission.acquire(direct(90), Class::Control).is_err());
+    assert!(
+        admission
+            .acquire(direct(90), Class::Control, false)
+            .is_err()
+    );
     drop(leases);
     let id = AllocationId::from_bytes([1; 32]);
     let first = admission
-        .acquire(direct(1), Class::Ordinary)
+        .acquire(direct(1), Class::Ordinary, false)
         .unwrap()
         .bind(Some(id))
         .unwrap();
     let second = admission
-        .acquire(direct(2), Class::Ordinary)
+        .acquire(direct(2), Class::Ordinary, false)
         .unwrap()
         .bind(Some(id))
         .unwrap();
     assert!(
         admission
-            .acquire(direct(3), Class::Ordinary)
+            .acquire(direct(3), Class::Ordinary, false)
             .unwrap()
             .bind(Some(id))
             .is_err()
@@ -47,7 +59,7 @@ fn reserved_lanes_and_execution_leases_enforce_exact_limits() {
     drop(second);
     assert!(
         admission
-            .acquire(direct(3), Class::Ordinary)
+            .acquire(direct(3), Class::Ordinary, false)
             .unwrap()
             .bind(Some(id))
             .is_ok()
@@ -58,27 +70,29 @@ fn public_saturation_preserves_invitation_signup_control_and_allocation_progress
     let admission = Admission::default();
     let id = AllocationId::from_bytes([9; 32]);
     let public = admission
-        .acquire(direct(1), Class::Public)
+        .acquire(direct(1), Class::Public, false)
         .unwrap()
         .bind(Some(id))
         .unwrap();
     assert!(
         admission
-            .acquire(direct(2), Class::Public)
+            .acquire(direct(2), Class::Public, false)
             .unwrap()
             .bind(Some(id))
             .is_err()
     );
-    let other = admission.acquire(direct(2), Class::Public).unwrap();
-    assert!(admission.acquire(direct(3), Class::Public).is_err());
-    let invitation = admission.acquire(direct(4), Class::Invitation).unwrap();
-    let signup = admission.acquire(direct(5), Class::Signup).unwrap();
+    let other = admission.acquire(direct(2), Class::Public, false).unwrap();
+    assert!(admission.acquire(direct(3), Class::Public, false).is_err());
+    let invitation = admission
+        .acquire(direct(4), Class::Invitation, false)
+        .unwrap();
+    let signup = admission.acquire(direct(5), Class::Signup, false).unwrap();
     let established = admission
-        .acquire(direct(6), Class::Ordinary)
+        .acquire(direct(6), Class::Ordinary, false)
         .unwrap()
         .bind(Some(id))
         .unwrap();
-    let control = admission.acquire(direct(7), Class::Control).unwrap();
+    let control = admission.acquire(direct(7), Class::Control, false).unwrap();
     drop((public, other, invitation, signup, established, control));
     assert_eq!(admission.0.lock().unwrap().total, 0);
 }
@@ -86,14 +100,51 @@ fn public_saturation_preserves_invitation_signup_control_and_allocation_progress
 fn a_shared_source_retains_one_established_permit_under_stranger_load() {
     let admission = Admission::default();
     let source = Source::of(Some(std::net::Ipv4Addr::LOCALHOST.into()));
-    let public = admission.acquire(source, Class::Public).unwrap();
-    assert!(admission.acquire(source, Class::Public).is_err());
-    let invite = admission.acquire(source, Class::Invitation).unwrap();
-    let signup = admission.acquire(source, Class::Signup).unwrap();
-    let established = admission.acquire(source, Class::Control).unwrap();
-    assert!(admission.acquire(source, Class::Control).is_err());
+    let public = admission.acquire(source, Class::Public, false).unwrap();
+    assert!(admission.acquire(source, Class::Public, false).is_err());
+    let invite = admission.acquire(source, Class::Invitation, false).unwrap();
+    let signup = admission.acquire(source, Class::Signup, false).unwrap();
+    let established = admission.acquire(source, Class::Control, false).unwrap();
+    assert!(admission.acquire(source, Class::Control, false).is_err());
     drop((public, signup, invite, established));
-    assert!(admission.acquire(source, Class::Signup).is_ok());
+    assert!(admission.acquire(source, Class::Signup, false).is_ok());
+}
+
+#[test]
+fn strangers_on_the_shared_relayed_source_never_starve_authenticated_accounts() {
+    let admission = Admission::default();
+    let strangers = [
+        Class::Public,
+        Class::Invitation,
+        Class::Signup,
+        Class::Control,
+    ]
+    .map(|class| admission.acquire(Source::Relayed, class, false).unwrap());
+    assert!(
+        admission
+            .acquire(Source::Relayed, Class::Control, false)
+            .is_err()
+    );
+    let accounts: Vec<_> = (0..8)
+        .map(|_| {
+            admission
+                .acquire(Source::Relayed, Class::Ordinary, true)
+                .unwrap()
+        })
+        .collect();
+    drop(accounts);
+    // Authenticated leases never took the source's count, so releasing them frees nothing there.
+    assert!(
+        admission
+            .acquire(Source::Relayed, Class::Control, false)
+            .is_err()
+    );
+    drop(strangers);
+    assert!(
+        admission
+            .acquire(Source::Relayed, Class::Control, false)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -103,7 +154,7 @@ fn completing_work_releases_every_counter_before_response_transport() {
     let grant = (GrantKind::WRITE, GrantId::from_bytes([8; 16]));
     let source = Source::Relayed;
     let executing = admission
-        .acquire(source, Class::Ordinary)
+        .acquire(source, Class::Ordinary, false)
         .unwrap()
         .bind(Some(allocation))
         .unwrap()
@@ -125,7 +176,7 @@ fn one_grant_cannot_use_both_allocation_permits_before_another_grant_progresses(
     let first = (GrantKind::WRITE, GrantId::from_bytes([8; 16]));
     let second = (GrantKind::WRITE, GrantId::from_bytes([9; 16]));
     let held = admission
-        .acquire(Source::Relayed, Class::Ordinary)
+        .acquire(Source::Relayed, Class::Ordinary, false)
         .unwrap()
         .bind(Some(allocation))
         .unwrap()
@@ -133,7 +184,7 @@ fn one_grant_cannot_use_both_allocation_permits_before_another_grant_progresses(
         .unwrap();
     assert!(
         admission
-            .acquire(Source::Relayed, Class::Ordinary)
+            .acquire(Source::Relayed, Class::Ordinary, false)
             .unwrap()
             .bind(Some(allocation))
             .unwrap()
@@ -141,7 +192,7 @@ fn one_grant_cannot_use_both_allocation_permits_before_another_grant_progresses(
             .is_err()
     );
     let other = admission
-        .acquire(Source::Relayed, Class::Ordinary)
+        .acquire(Source::Relayed, Class::Ordinary, false)
         .unwrap()
         .bind(Some(allocation))
         .unwrap()

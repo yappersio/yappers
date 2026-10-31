@@ -77,7 +77,7 @@ async fn cancelled_blocking_preparation_keeps_its_source_lease_until_completion(
         executing.push(
             scheduler
                 .admission
-                .acquire(Source::Relayed, admission::Class::Ordinary)
+                .acquire(Source::Relayed, admission::Class::Ordinary, false)
                 .unwrap(),
         );
     }

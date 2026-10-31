@@ -104,7 +104,9 @@ impl Scheduler {
         if self.stopping.load(Ordering::Acquire) {
             return Err(StoreError::RetryLater.into());
         }
-        let lease = self.admission.acquire(source, input.operation.class())?;
+        let lease =
+            self.admission
+                .acquire(source, input.operation.class(), input.actor.is_some())?;
         let guard = self.shared.pools.enter(&input.operation).await?;
         let shared = Arc::clone(&self.shared);
         let (mut input, lease, guard) = tokio::task::spawn_blocking(move || {
