@@ -946,7 +946,7 @@ try {
       );
       const note = profile.locator("[data-backup-buddy-note]");
       await note.waitFor({ timeout });
-      assert.ok((await note.textContent()).toLocaleLowerCase("tr").includes("siz de ekleyin"));
+      assert.ok((await note.textContent()).toLocaleLowerCase("tr").includes("sen de ekle"));
       assert.equal(
         await note
           .locator("em")
