@@ -199,7 +199,7 @@ export function createCallMediaRuntime(deps: Dependencies = {
         screen = back.peer;
         restart = null;
       } else {
-        // Cleared before its sync, so a stale or early timer leaves the restart a new one.
+        // Cleared before its sync, so a stale timer's sync can arm the current restart's own.
         restartTimer ??= setTimeout(() => { restartTimer = null; sync(back); }, back.at - now);
       }
     }
