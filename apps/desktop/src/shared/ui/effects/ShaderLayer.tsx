@@ -24,7 +24,8 @@ export class ShaderLayer extends Component<DecorSlotProps["ShaderLayer"]> {
       return null;
     if (this.owner?.busy) { this.owner.cancel(); return null; }
     // React retains the snapshot value; keep only a flag there.
-    return !!(this.pending = this.owner?.begin() ?? null);
+    this.pending = this.owner?.begin() ?? null;
+    return !!this.pending;
   }
   componentDidUpdate(_: unknown, __: unknown, snapshot: boolean | null) {
     const pending = this.pending; this.pending = null;

@@ -2,23 +2,25 @@ const MEDIA = "iframe,video,audio,object,embed";
 /** Prune hidden tabs and offscreen branches, keeping one flow box per omitted branch. */
 function* painted(root: HTMLElement) {
   const bounds = root.getBoundingClientRect(), cut = new WeakSet<Node>();
-  const boxes = new WeakMap<Node, DOMRect>(); boxes.set(root, bounds);
+  const boxes = new WeakMap<Node, DOMRect>(), hidden = new WeakSet<Node>(); boxes.set(root, bounds);
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (cut.has(node.parentNode!)) return NodeFilter.FILTER_REJECT;
       if (!(node instanceof Element) || node instanceof SVGElement) return NodeFilter.FILTER_ACCEPT;
       const box = node.getBoundingClientRect(); boxes.set(node, box);
-      if (!box.width || !box.height) return getComputedStyle(node).display === "contents"
-        ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
-      if (node.matches(MEDIA) || box.bottom < bounds.top || box.top > bounds.bottom ||
+      const display = getComputedStyle(node).display;
+      if (node.matches(MEDIA)) cut.add(node);
+      else if (!box.width || !box.height) return display === "none"
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      else if (box.bottom < bounds.top || box.top > bounds.bottom ||
           box.right < bounds.left || box.left > bounds.right) cut.add(node);
-      else if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
-        return NodeFilter.FILTER_REJECT;
+      if (node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true }) === false)
+        hidden.add(node);
       return NodeFilter.FILTER_ACCEPT;
     },
   });
   let node: Node | null = root;
-  do { yield { node, box: boxes.get(node), stub: cut.has(node) }; }
+  do { yield { node, box: boxes.get(node), stub: cut.has(node), hidden: hidden.has(node) }; }
   while ((node = walker.nextNode()) !== null);
 }
 
@@ -31,6 +33,7 @@ export function pageSnapshot(root: HTMLElement) {
       if (stub) {
         copy.className = node.getAttribute("class") ?? "";
         copy.style.cssText = node.getAttribute("style") ?? "";
+        if (getComputedStyle(node).display === "inline") copy.style.display = "inline-block";
         if (node.matches(MEDIA)) copy.classList.add("hub-snapshot-media");
         Object.assign(copy.style, { width: `${box!.width / zoom}px`,
           height: `${box!.height / zoom}px`, boxSizing: "border-box", flexShrink: "0" });
@@ -59,8 +62,8 @@ export function pageRaster(root: HTMLElement) {
   paint.scale(128 / box.width, 128 / box.height);
   paint.fillStyle = getComputedStyle(root).getPropertyValue("--hub-bg-window");
   paint.fillRect(0, 0, box.width, box.height);
-  for (const { node, box: rect, stub } of painted(root)) {
-    if (!(node instanceof HTMLElement) || !rect || stub) continue;
+  for (const { node, box: rect, stub, hidden } of painted(root)) {
+    if (!(node instanceof HTMLElement) || !rect || stub || hidden) continue;
     const style = getComputedStyle(node), x = rect.x - box.x, y = rect.y - box.y;
     paint.fillStyle = style.backgroundColor; paint.fillRect(x, y, rect.width, rect.height);
     if (node instanceof HTMLImageElement && node.complete && node.naturalWidth)

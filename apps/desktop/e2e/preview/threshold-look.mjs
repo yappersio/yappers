@@ -2,7 +2,8 @@
 // Run against the mocked preview: node e2e/preview/threshold-look.mjs [port=1421] [out].
 import { chromium } from "playwright-core";
 import { mkdir, writeFile } from "node:fs/promises";
-import { thresholdGeometry as geometry, injectGeometryFaults } from "./threshold-geometry.mjs";
+import { thresholdGeometry as geometry, injectGeometryFaults, settle }
+  from "./threshold-geometry.mjs";
 import { collectHeaderBadges } from "./header-badge-audit.mjs";
 import { BASE_TIME_MS, previewIds } from "./index.mjs";
 import { installFidelityClock } from "./fidelity-page.mjs";
@@ -18,19 +19,6 @@ const mobileAgent = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36
 const browser = await chromium.launch({ channel: "msedge", headless: true });
 const results = [], errors = [];
 await mkdir(root, { recursive: true });
-
-async function settle(page) {
-  await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
-  await page.evaluate(() => window.__HUB_PREVIEW__.ready);
-  await page.waitForFunction(async () => {
-    const { packKitsStore } = await import("/src/shared/theme/packRegistry.ts");
-    return !!packKitsStore.getState().decor.terminal;
-  });
-  await page.evaluate(() => document.fonts.ready);
-  await page.evaluate(() => window.__HUB_PREVIEW__.backend.tick());
-  await page.waitForTimeout(700);
-  await page.evaluate(() => window.__FID__.settleMedia());
-}
 
 async function capture(locale, width, height, state, phone) {
   const context = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 2,

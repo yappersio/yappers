@@ -4,8 +4,8 @@ import { ShaderCanvas } from "./shaderCanvas";
 import "./pageEffect.css";
 
 export type PageEffect = { reveal(): Promise<void>; dispose(): void; cancelled: Promise<void> };
-const ENDED: PageEffect = { reveal: async () => {}, dispose: () => {},
-  cancelled: new Promise(() => {}) };
+const endedEffect = (): PageEffect => ({ reveal: async () => {}, dispose: () => {},
+  cancelled: new Promise(() => {}) });
 export class PageEffects {
   private lifetime = new AbortController();
   private shader: ShaderCanvas | null = null;
@@ -25,7 +25,7 @@ export class PageEffects {
     this.cancel();
     if (this.lifetime.signal.aborted || document.hidden || !document.hasFocus() ||
         matchMedia("(prefers-reduced-transparency: reduce), (forced-colors: active)").matches)
-      return ENDED;
+      return endedEffect();
     let ended = false, frame = 0, timer = 0, cancel = () => {};
     const cancelled = new Promise<void>(resolve => { cancel = resolve; });
     const cover = document.createElement("div"), edge = document.createElement("div");
@@ -69,6 +69,7 @@ export class PageEffects {
       if (shader) {
         this.host.append(this.shader!.canvas);
         const { width: w, height: h } = after!.box;
+        // Match shaderPrograms: edge = -.15 + 2.3 * smoothstep(progress).
         Object.assign(edge.style, { width: `${2.15 * w}px`, height: `${2.15 * h}px`,
           clipPath: "polygon(0 100%,100% 0,100% 100%)" });
         const shift = (n: number) => `translate(${n * w}px,${n * h}px)`;

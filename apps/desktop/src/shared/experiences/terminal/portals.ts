@@ -6,8 +6,11 @@ import { activePageEffects } from "../../ui/effects/ShaderLayer";
 import { PageEffects, type PageEffect } from "../../ui/effects/pageEffect";
 
 function director(plain = false): PortalDirector {
-  return { get duration() { return tokenTime(document.documentElement,
-    plain ? "--hub-motion-crossfade" : "--hub-motion-route"); },
+  return {
+    get duration() {
+      return tokenTime(document.documentElement,
+        plain ? "--hub-motion-crossfade" : "--hub-motion-route");
+    },
     coverAt: 0, revealAt: 0, prepare: async (_req, ctx) => {
     let effect: PageEffect | undefined, cancel = () => {};
     let transient: PageEffects | undefined;

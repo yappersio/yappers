@@ -1,8 +1,5 @@
-.hub-dither-cover, .hub-dither-canvas {
-  position: fixed; overflow: hidden;
-}
+.hub-dither-cover, .hub-dither-canvas { position: fixed; overflow: hidden; }
 .hub-dither-cover { inset: 0; pointer-events: auto !important; }
-.hub-dither-canvas { pointer-events: none !important; }
+.hub-dither-canvas { pointer-events: none !important; image-rendering: pixelated; }
 .hub-dither-cover > div { position: absolute; inset: 0; }
-.hub-dither-canvas { image-rendering: pixelated; }
 .hub-dither-cover * { animation: none !important; transition: none !important; }

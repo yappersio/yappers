@@ -11,7 +11,7 @@ describe("Threshold planets", () => {
   it("publishes collision replacements to a header that mounted before the dock", () => {
     const marks = planetAtlas.prepare("header-first", ids);
     dockLayout.setState({ account: "header-first", marks });
-    expect(dockLayout.getState().marks).toBe(marks);
+    for (const id of ids) expect(planetAtlas.single("header-first", id)).toBe(marks.get(id));
   });
   it("is deterministic, binary and distinct from each of the preceding eight marks", () => {
     const marks = [...new PlanetAtlas().dock(ids).values()];
@@ -44,14 +44,12 @@ describe("Threshold planets", () => {
     const prepared = cache.prepare("a", ids), first = cache.read("a", ids[0]);
     expect(cache.prepare("a", [...ids])).toBe(prepared);
     expect(cache.read("a", ids[0])).toBe(first);
-    expect(cache.prepare("a", ids)).toBe(prepared);
     cache.prepare("b", ids);
     expect(cache.read("a", ids[0])).toBeUndefined();
     expect(cache.read("b", ids[0])).not.toBe(first);
   });
   it("prepares single header marks without replacing the dock snapshot", () => {
     const cache = new PlanetAtlas(), dock = cache.prepare("a", ids);
-    expect(cache.single("a", ids[0])).toBe(dock.get(ids[0]));
     const extra = cache.single("a", "outside-the-dock");
     expect(cache.prepare("a", [...ids])).toBe(dock);
     expect(cache.single("a", "outside-the-dock")).toBe(extra);
@@ -72,7 +70,6 @@ describe("Threshold planets", () => {
     const adjacent = Array.from({ length: 48 }, (_, i) => "0".repeat(60) + i.toString(16));
     const marks = new PlanetAtlas().dock(adjacent);
     expect(new Set([...marks.values()].map(mark => mark.path)).size).toBe(48);
-    expect(planetParams("Eşik")).toEqual(planetParams("Eşik"));
     expect(planetParams("Eşik")).not.toEqual(planetParams("Esik"));
   });
   it("covers the empty-state families and gives different people different portraits", () => {

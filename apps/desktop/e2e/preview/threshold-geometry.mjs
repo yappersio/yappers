@@ -38,7 +38,7 @@ export function thresholdGeometry() {
     }
   }
   const foot = document.querySelector(
-          '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
+    '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
   const scroll = document.querySelector('.hub-scope-voice-stage.hub-part-scroll,.call-surface');
   if (foot && scroll?.matches('.call-surface') && box(scroll).bottom > box(foot).top + 1)
     issues.push('tile under controls');
@@ -115,7 +115,7 @@ export async function injectGeometryFaults(page, geometry) {
         element.style.setProperty('grid-auto-flow', 'row', 'important'));
       if (issue === 'tile under controls') await node.evaluate(element => {
         const foot = document.querySelector(
-          '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
+    '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
         const delta = foot.getBoundingClientRect().top - element.getBoundingClientRect().bottom + 30;
         element.style.setProperty('transform', `translateY(${delta}px)`, 'important');
       });
@@ -129,4 +129,17 @@ export async function injectGeometryFaults(page, geometry) {
     }
   }
   return detected;
+}
+
+export async function settle(page) {
+  await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
+  await page.evaluate(() => window.__HUB_PREVIEW__.ready);
+  await page.waitForFunction(async () => {
+    const { packKitsStore } = await import("/src/shared/theme/packRegistry.ts");
+    return !!packKitsStore.getState().decor.terminal;
+  });
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => window.__HUB_PREVIEW__.backend.tick());
+  await page.waitForTimeout(700);
+  await page.evaluate(() => window.__FID__?.settleMedia());
 }
