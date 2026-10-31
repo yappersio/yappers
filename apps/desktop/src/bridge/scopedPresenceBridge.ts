@@ -10,7 +10,9 @@ import { BridgeValidationError } from "./commandErrors";
 // A member is online while one of its devices announced itself less than 150
 // seconds ago; `lastSeenMs` is its newest signed announcement, `null` when
 // it hid it or was never seen. `link` is non-null only for an online member
-// this device holds a live session with. Presence changes arrive as the
+// this device holds a live session with. Asked for a voice channel, the
+// answer holds only the people in it now (a call's screens read their links
+// so, never the whole Space). Presence changes arrive as the
 // `spacePresence` invalidation of `app-state-changed` (`stateEvents.ts`), at
 // most once a second per Space. Both settings apply to this device only. A
 // malformed event payload is dropped, never handed on.
@@ -154,10 +156,18 @@ function parseScopedChannelTypers(value: unknown, context: string): ScopedTyping
   return { spaceId: event.spaceId, channelId: event.channelId, accountIds };
 }
 
-/** Every member of the Space with its online presence. */
-export async function scopedSpacePresence(spaceId: string): Promise<ScopedSpacePresence> {
+/**
+ * Every member of the Space with its online presence, or with `channelId` only the people in
+ * that voice channel now: a call's answer grows with the call, not the Space.
+ */
+export async function scopedSpacePresence(
+  spaceId: string,
+  channelId?: string,
+): Promise<ScopedSpacePresence> {
   assertScopedId(spaceId, "spaceId");
-  return invoke<unknown>("scoped_space_presence", { spaceId }).then(parseScopedSpacePresence);
+  if (channelId !== undefined) assertScopedId(channelId, "channelId");
+  const args = channelId === undefined ? { spaceId } : { spaceId, channelId };
+  return invoke<unknown>("scoped_space_presence", args).then(parseScopedSpacePresence);
 }
 
 /** Who types in the channel now, for a view shown after the channel's last typing event. */

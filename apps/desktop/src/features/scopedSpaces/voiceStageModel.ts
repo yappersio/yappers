@@ -1,10 +1,10 @@
 // Pure view model of the voice stage (design-system 10.3, plan 7.11): the
 // tiles of a voice channel's participants in join order, their state chip
 // and path mark, how crowded the stage is, the counts, the voice session's
-// link map, the channel's "live since", the members presence says are online
-// but not in the call, and the per-member facts `scoped_space_presence`
-// answers. No React, store or bridge calls: plain functions over what the
-// voice and presence commands already returned.
+// link map, the channel's "live since", and the links a call's
+// `scoped_space_presence` answer gives for the people in it. No React, store
+// or bridge calls: plain functions over what the voice and presence commands
+// already returned.
 //
 // Honesty (design-system Appendix B): a tile says only what a real voice
 // event or command proved. Speaking comes from the speaking set, and only
@@ -13,6 +13,7 @@
 // time only when presence measured this device's own live session with that
 // account, never one person's latency to another.
 
+import type { ScopedPeerLink, ScopedSpacePresence } from "../../bridge/scopedPresenceBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { LinkEdge, LinkNode, LinkPath } from "../../shared/theme/decorSlots";
@@ -41,19 +42,14 @@ export type VoiceTileState = VoiceTileBaseState | "speaking";
 export type VoiceTilePath = "self" | "direct" | "relayed" | "connecting" | "reconnecting" | "none";
 
 /** This device's measured link to one account, as `scoped_space_presence` reports it. */
-export interface VoicePeerLink {
-  path: "direct" | "relayed" | "unknown";
-  rttMs: number | null;
-}
+export type VoicePeerLink = ScopedPeerLink;
 
-/** What one `scoped_space_presence` answer says that the voice screens use. */
+/** What a call's `scoped_space_presence` answer says that the voice screens use. */
 export interface VoicePresence {
   links: ReadonlyMap<string, VoicePeerLink>;
-  /** The accounts presence reports online. */
-  online: ReadonlySet<string>;
 }
 
-export const NO_VOICE_PRESENCE: VoicePresence = { links: new Map(), online: new Set() };
+export const NO_VOICE_PRESENCE: VoicePresence = { links: new Map() };
 
 const NOBODY_LIVE: ReadonlySet<string> = new Set();
 
@@ -357,36 +353,14 @@ export function voiceLinkMap(
   return { nodes, edges };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function parsePeerLink(value: unknown): VoicePeerLink | null {
-  if (!isRecord(value)) return null;
-  const path = value.path;
-  if (path !== "direct" && path !== "relayed" && path !== "unknown") return null;
-  const rtt = value.rttMs;
-  const rttMs =
-    typeof rtt === "number" && Number.isFinite(rtt) && rtt >= 0 ? Math.round(rtt) : null;
-  return { path, rttMs };
-}
-
 /**
- * The facts of a `scoped_space_presence` answer the voice screens use: the
- * link of each member this device has a live session with, and who is
- * online. A malformed answer or row yields nothing for it, never a guess.
+ * What the voice screens use of a call's `scoped_space_presence` answer: the
+ * link of each person in it this device holds a live session with.
  */
-export function parseVoicePresence(value: unknown): VoicePresence {
+export function voicePresenceFrom(presence: ScopedSpacePresence): VoicePresence {
   const links = new Map<string, VoicePeerLink>();
-  const online = new Set<string>();
-  if (!isRecord(value) || !Array.isArray(value.members)) return { links, online };
-  for (const member of value.members) {
-    if (!isRecord(member) || typeof member.accountId !== "string" || member.accountId === "") {
-      continue;
-    }
-    if (member.online === true) online.add(member.accountId);
-    const link = parsePeerLink(member.link);
-    if (link !== null) links.set(member.accountId, link);
+  for (const member of presence.members) {
+    if (member.link !== null) links.set(member.accountId, member.link);
   }
-  return { links, online };
+  return { links };
 }
