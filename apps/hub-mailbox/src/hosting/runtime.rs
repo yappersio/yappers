@@ -16,7 +16,7 @@ use std::{num::NonZeroU16, sync::Arc, time::Duration};
 use tokio::{sync::watch, task::JoinHandle};
 
 const START_TIMEOUT: Duration = Duration::from_secs(30);
-const STOP_TIMEOUT: Duration = Duration::from_secs(15);
+const STOP_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[cfg(test)]
 mod tests;
@@ -113,10 +113,12 @@ impl HostedService {
         let relays = if options.mode == EndpointMode::LocalOnly {
             Vec::new()
         } else {
-            options
-                .relays
-                .preferred_urls()
-                .into_iter()
+            let urls = if options.relays == RelayChoice::Default {
+                hub_net::default_relay_map().urls::<Vec<_>>()
+            } else {
+                options.relays.preferred_urls()
+            };
+            urls.into_iter()
                 .map(|url| url.to_string().into_bytes())
                 .collect::<Vec<_>>()
         };
@@ -203,10 +205,11 @@ impl HostedService {
     /// Live store-only work retains its directory lock even if a deadline expires.
     pub async fn shutdown(mut self) -> Result<(), ServeError> {
         let _ = self.stop.send(true);
-        let drain = tokio::time::timeout(STOP_TIMEOUT, self.service.shutdown()).await;
-        let router = tokio::time::timeout(STOP_TIMEOUT, self.router.shutdown()).await;
+        let deadline = tokio::time::Instant::now() + STOP_TIMEOUT;
+        let drain = tokio::time::timeout_at(deadline, self.service.shutdown()).await;
+        let router = tokio::time::timeout_at(deadline, self.router.shutdown()).await;
         let push = if let Some(task) = self.push.take() {
-            Some(tokio::time::timeout(STOP_TIMEOUT, task).await)
+            Some(tokio::time::timeout_at(deadline, task).await)
         } else {
             None
         };

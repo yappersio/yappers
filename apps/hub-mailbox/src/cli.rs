@@ -7,7 +7,11 @@ use hub_net::{CustomRelays, CustomRelaysError, EndpointMode, RelayChoice};
 use std::{ffi::OsStr, num::NonZeroU16, path::PathBuf};
 
 #[derive(Parser)]
-#[command(name = "hub-mailbox", about = "Durable mailbox service")]
+#[command(
+    name = "hub-mailbox",
+    about = "Durable mailbox service",
+    after_help = "Record and control writes require the fixed 8 GiB protected disk reserve."
+)]
 pub(crate) struct Cli {
     /// Dedicated data directory; otherwise HUB_MAILBOX_DATA_DIR is required.
     #[arg(long)]
@@ -18,7 +22,7 @@ pub(crate) struct Cli {
     /// Bind only loopback, with no relay or discovery services.
     #[arg(long)]
     local_only: bool,
-    /// Stable UDP socket port; otherwise HUB_MAILBOX_BIND_PORT or a random port.
+    /// UDP port; defaults to 7843 in public mode, random in local-only mode.
     #[arg(long)]
     bind_port: Option<NonZeroU16>,
     /// Shared trusted relay configuration, up to the house bound.
@@ -79,6 +83,7 @@ impl Cli {
         let port = resolve_port(
             self.bind_port,
             std::env::var_os("HUB_MAILBOX_BIND_PORT").as_deref(),
+            self.local_only,
         )?;
         let relays = if self.relay_urls.is_empty() {
             RelayChoice::Default
@@ -108,12 +113,17 @@ impl Cli {
 fn resolve_port(
     flag: Option<NonZeroU16>,
     environment: Option<&OsStr>,
+    local_only: bool,
 ) -> Result<Option<NonZeroU16>, CliError> {
     if flag.is_some() {
         return Ok(flag);
     }
     let Some(value) = environment.filter(|value| !value.is_empty()) else {
-        return Ok(None);
+        return Ok(if local_only {
+            None
+        } else {
+            NonZeroU16::new(7843)
+        });
     };
     value
         .to_str()
@@ -129,13 +139,18 @@ mod tests {
     #[test]
     fn explicit_port_wins_and_empty_environment_is_unset() {
         let flag = NonZeroU16::new(7843);
+        assert_eq!(resolve_port(None, None, false).ok(), Some(flag));
+        assert_eq!(resolve_port(None, None, true).ok(), Some(None));
         assert_eq!(
-            resolve_port(flag, Some(OsStr::new("invalid"))).ok(),
+            resolve_port(flag, Some(OsStr::new("invalid")), false).ok(),
             Some(flag)
         );
-        assert_eq!(resolve_port(None, Some(OsStr::new(""))).ok(), Some(None));
         assert_eq!(
-            resolve_port(None, Some(OsStr::new("7843"))).ok(),
+            resolve_port(None, Some(OsStr::new("")), true).ok(),
+            Some(None)
+        );
+        assert_eq!(
+            resolve_port(None, Some(OsStr::new("7843")), false).ok(),
             Some(flag)
         );
     }
@@ -143,7 +158,7 @@ mod tests {
     fn port_refuses_zero_overflow_and_noninteger_values() {
         for value in ["0", "65536", "-1", "invalid", " 7843"] {
             assert!(matches!(
-                resolve_port(None, Some(OsStr::new(value))),
+                resolve_port(None, Some(OsStr::new(value)), false),
                 Err(CliError::Port)
             ));
         }

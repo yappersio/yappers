@@ -25,6 +25,7 @@ use std::{
 const FORMAT: u32 = 132;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
+const SERVICE_KEY: &[u8] = b"service_key";
 const IMAGE: &[u8] = b"incarnation";
 const FLOOR: &[u8] = b"clock_floor";
 
@@ -296,6 +297,12 @@ fn initialize(
     let tx = WriteTransaction::new(tx)?;
     tables::raw_put(&tx, schema::META, MARKER, &FORMAT.to_be_bytes())?;
     tables::raw_put(&tx, schema::META, STORE_ID, config.store_id.as_bytes())?;
+    tables::raw_put(
+        &tx,
+        schema::META,
+        SERVICE_KEY,
+        config.service_key.as_bytes(),
+    )?;
     tables::raw_put(&tx, schema::META, FLOOR, &now.to_be_bytes())?;
     if let Some(incarnation) = incarnation {
         tables::raw_put(&tx, schema::META, IMAGE, &incarnation)?;
@@ -324,6 +331,8 @@ pub(crate) fn validate_image(
     }
     if tables::raw_get(&read, schema::META, STORE_ID)?.as_deref()
         != Some(config.store_id.as_bytes().as_slice())
+        || tables::raw_get(&read, schema::META, SERVICE_KEY)?.as_deref()
+            != Some(config.service_key.as_bytes().as_slice())
     {
         return Err(StoreError::Identity);
     }
@@ -332,3 +341,6 @@ pub(crate) fn validate_image(
 
 #[cfg(test)]
 mod durability_tests;
+
+#[cfg(test)]
+mod identity_tests;

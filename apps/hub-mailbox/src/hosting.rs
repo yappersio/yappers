@@ -88,7 +88,14 @@ impl HostIdentity {
         if store.is_zero() {
             return Err(HostError::StoreId);
         }
-        fs::create_dir_all(directory).map_err(|e| io(directory, e))?;
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(directory).map_err(|e| io(directory, e))?;
         let directory = fs::canonicalize(directory).map_err(|e| io(directory, e))?;
         let lock_path = directory.join(".hub-mailbox.lock");
         let lock = OpenOptions::new()
@@ -125,8 +132,8 @@ impl HostIdentity {
                 }
             }
         }
-        let service = identity::load(&directory, "service.key")?;
-        let endpoint = identity::load(&directory, "endpoint.key")?;
+        let service = identity::load(&directory, "service.key", !existing)?;
+        let endpoint = identity::load(&directory, "endpoint.key", !existing)?;
         Ok(Self {
             directory,
             store,

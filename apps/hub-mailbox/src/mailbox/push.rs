@@ -22,8 +22,8 @@ impl fmt::Debug for PushGateway {
 #[derive(Debug, thiserror::Error)]
 pub enum PushAdapterError {
     /// Gateway configuration or endpoint identity does not match this service.
-    #[error("push gateway configuration is invalid")]
-    Configuration,
+    #[error("push gateway configuration is invalid: {0}")]
+    Configuration(String),
     /// Another bounded gateway dispatch turn is already running.
     #[error("push gateway worker is busy")]
     Busy,
@@ -42,7 +42,7 @@ impl PushGateway {
     /// Adapts the existing endpoint-signed POST /v1/wake protocol without starting network work.
     pub fn new(url: &str, key: iroh::SecretKey) -> Result<Self, PushAdapterError> {
         let endpoint = *key.public().as_bytes();
-        let client = GatewayClient::new(url, key).map_err(|_| PushAdapterError::Configuration)?;
+        let client = GatewayClient::new(url, key).map_err(PushAdapterError::Configuration)?;
         Ok(Self {
             client,
             endpoint,
@@ -55,7 +55,9 @@ impl PushGateway {
         if !service.shared.config.push_enabled
             || self.endpoint != service.shared.store.config().endpoint_key.into_bytes()
         {
-            return Err(PushAdapterError::Configuration);
+            return Err(PushAdapterError::Configuration(
+                "gateway signer does not match this service".into(),
+            ));
         }
         flush_with(&self.client, service).await
     }

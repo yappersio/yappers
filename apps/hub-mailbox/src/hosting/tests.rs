@@ -135,3 +135,63 @@ fn new_private_files_are_owner_only() {
         );
     }
 }
+
+#[test]
+fn a_short_unpublished_key_retries_only_before_any_custody_image_exists() {
+    for bytes in [vec![], vec![4; 31]] {
+        let dir = tempfile::tempdir().unwrap();
+        let pending = dir.path().join(".service.key.pending");
+        fs::write(&pending, &bytes).unwrap();
+        drop(HostIdentity::open(dir.path(), store()).unwrap());
+        assert_eq!(
+            fs::metadata(dir.path().join("service.key")).unwrap().len(),
+            32
+        );
+        assert!(!pending.exists());
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(MESSAGE_FILE), b"custody").unwrap();
+        let pending = dir.path().join(".service.key.pending");
+        fs::write(&pending, &bytes).unwrap();
+        assert!(matches!(
+            HostIdentity::open(dir.path(), store()),
+            Err(HostError::MissingIdentity(_))
+        ));
+        assert_eq!(fs::read(pending).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_published_key_reopen_removes_the_pending_hard_link_without_changing_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Arc::new(HostIdentity::open(dir.path(), store()).unwrap());
+    let before = host
+        .service_config(crate::system_clock())
+        .unwrap()
+        .store_config(store())
+        .service_key;
+    drop(host);
+    let pending = dir.path().join(".service.key.pending");
+    fs::hard_link(dir.path().join("service.key"), &pending).unwrap();
+    let host = Arc::new(HostIdentity::open(dir.path(), store()).unwrap());
+    assert_eq!(
+        host.service_config(crate::system_clock())
+            .unwrap()
+            .store_config(store())
+            .service_key,
+        before
+    );
+    assert!(!pending.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_host_directory_is_private_outside_systemd() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("host");
+    drop(HostIdentity::open(&path, store()).unwrap());
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}

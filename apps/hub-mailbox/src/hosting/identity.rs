@@ -1,6 +1,7 @@
 //! Bounded raw-seed I/O with no-replace publication and durable parent metadata.
 //! Both supported identities have the existing exact 32-byte private seed form;
-//! partial, nonregular or otherwise unreadable files are never replaced.
+//! published keys and nonregular files are never replaced. Unpublished short scratch files
+//! can be retried only before any data image exists.
 
 use super::{HostError, io, platform};
 use hub_crypto::mailbox::{MailboxSigningKey, MailboxSigningSeed};
@@ -33,13 +34,25 @@ fn read(path: &Path) -> Result<Option<MailboxSigningSeed>, HostError> {
     Ok(Some(seed))
 }
 
-pub(super) fn load(directory: &Path, name: &str) -> Result<MailboxSigningKey, HostError> {
+pub(super) fn load(
+    directory: &Path,
+    name: &str,
+    fresh: bool,
+) -> Result<MailboxSigningKey, HostError> {
     let path = directory.join(name);
-    if let Some(seed) = read(&path)? {
-        platform::sync_parent(directory).map_err(|e| io(directory, e))?;
-        return Ok(MailboxSigningKey::from_seed(seed));
-    }
     let pending = directory.join(format!(".{name}.pending"));
+    if let Some(seed) = read(&path)? {
+        return finish_existing(directory, &pending, seed);
+    }
+    if !fresh {
+        return Err(HostError::MissingIdentity(path));
+    }
+    if fs::symlink_metadata(&pending)
+        .is_ok_and(|meta| meta.file_type().is_file() && meta.len() < 32)
+    {
+        fs::remove_file(&pending).map_err(|error| io(&pending, error))?;
+        platform::sync_parent(directory).map_err(|error| io(directory, error))?;
+    }
     let seed = match read(&pending)? {
         Some(seed) => seed,
         None => {
@@ -70,9 +83,27 @@ pub(super) fn load(directory: &Path, name: &str) -> Result<MailboxSigningKey, Ho
             platform::sync_parent(directory).map_err(|e| io(directory, e))?;
             Ok(MailboxSigningKey::from_seed(seed))
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read(&path)?
-            .map(MailboxSigningKey::from_seed)
-            .ok_or(HostError::InvalidIdentity(path)),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let seed = read(&path)?.ok_or(HostError::InvalidIdentity(path))?;
+            finish_existing(directory, &pending, seed)
+        }
         Err(e) => Err(io(&path, e)),
     }
+}
+
+fn finish_existing(
+    directory: &Path,
+    pending: &Path,
+    seed: MailboxSigningSeed,
+) -> Result<MailboxSigningKey, HostError> {
+    match fs::symlink_metadata(pending) {
+        Ok(meta) if meta.file_type().is_file() => {
+            fs::remove_file(pending).map_err(|error| io(pending, error))?;
+        }
+        Ok(_) => return Err(HostError::InvalidIdentity(pending.to_path_buf())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(io(pending, error)),
+    }
+    platform::sync_parent(directory).map_err(|error| io(directory, error))?;
+    Ok(MailboxSigningKey::from_seed(seed))
 }

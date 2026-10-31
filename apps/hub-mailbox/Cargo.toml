@@ -7,8 +7,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-blake3.workspace = true
-axum.workspace = true
 clap.workspace = true
 data-encoding.workspace = true
 getrandom.workspace = true
@@ -16,16 +14,10 @@ hub-core.workspace = true
 hub-crypto.workspace = true
 hub-net.workspace = true
 hub-mailbox-store.workspace = true
-hub-viewbase.workspace = true
 iroh.workspace = true
-postcard.workspace = true
-redb.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
-serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "signal"] }
-toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
@@ -37,6 +29,9 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 libc.workspace = true
 
 [dev-dependencies]
+blake3.workspace = true
+hub-viewbase.workspace = true
+redb.workspace = true
 hub-net = { workspace = true, features = ["swarm-hooks"] }
 hub-app = { path = "../../crates/hub-app", features = ["scale-lab"] }
 hub-crypto = { path = "../../crates/hub-crypto", features = ["internal-test-hooks"] }

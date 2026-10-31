@@ -26,8 +26,7 @@ impl WakeSink for Recorder {
     }
 }
 
-#[tokio::test]
-async fn committed_call_custody_precedes_the_existing_r5_gateway_batch() {
+async fn committed_wake() -> Fixture {
     let f = Fixture::with_push(20, true).await;
     let registration = SealedPushRegistration {
         version: WireVersion::new(),
@@ -64,9 +63,15 @@ async fn committed_call_custody_precedes_the_existing_r5_gateway_batch() {
             &request.unsigned_bytes().unwrap(),
         )
         .unwrap();
-    let sink = Recorder::default();
     let reply: PutReply = call(&f.session, FrameKind::PUT, 71, &request).await;
     assert_eq!(reply.state, PutState::COMMITTED);
+    f
+}
+
+#[tokio::test]
+async fn committed_call_custody_precedes_the_existing_r5_gateway_batch() {
+    let f = committed_wake().await;
+    let sink = Recorder::default();
     assert_eq!(sink.calls.load(Ordering::SeqCst), 0);
     let first = super::super::push::flush_with(&sink, &f.service)
         .await
@@ -87,4 +92,60 @@ async fn committed_call_custody_precedes_the_existing_r5_gateway_batch() {
         0
     );
     f.close().await;
+}
+
+struct Refusing(Result<Vec<PushWakeResult>, BatchError>);
+impl WakeSink for Refusing {
+    async fn send(&self, _: Vec<PushWake>) -> Result<Vec<PushWakeResult>, BatchError> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn gateway_batch_refusals_and_count_mismatches_preserve_the_bounded_durable_retry() {
+    for (result, wait) in [
+        (Err(BatchError::Refused), 60_000),
+        (
+            Err(BatchError::RateLimited(std::time::Duration::from_secs(180))),
+            60_000,
+        ),
+        (
+            Err(BatchError::RateLimited(std::time::Duration::from_secs(2))),
+            2_000,
+        ),
+        (Ok(Vec::new()), 60_000),
+    ] {
+        let f = committed_wake().await;
+        assert_eq!(
+            super::super::push::flush_with(&Refusing(result), &f.service)
+                .await
+                .unwrap(),
+            1
+        );
+        let mut before = f.clock;
+        before.wall_ms += wait - 1;
+        before.monotonic_ms += wait - 1;
+        assert!(
+            f.service
+                .shared
+                .store
+                .take_wakes(before)
+                .unwrap()
+                .into_outcome()
+                .is_empty()
+        );
+        before.wall_ms += 1;
+        before.monotonic_ms += 1;
+        assert_eq!(
+            f.service
+                .shared
+                .store
+                .take_wakes(before)
+                .unwrap()
+                .into_outcome()
+                .len(),
+            1
+        );
+        f.close().await;
+    }
 }

@@ -68,6 +68,26 @@ async fn run(cli: cli::Cli) -> Result<(), RunError> {
         data_encoding::HEXLOWER.encode(service.service().service_key().as_bytes())
     );
     println!("mailbox_endpoint_id={}", service.endpoint_addr().id);
+    let description = service.service().public_description()?;
+    let descriptor = description.descriptor.decode()?;
+    println!(
+        "mailbox_relays={}",
+        descriptor
+            .relays
+            .as_slice()
+            .iter()
+            .map(|relay| String::from_utf8_lossy(relay.as_slice()))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    println!(
+        "mailbox_push={}",
+        if descriptor.optional_flags & hub_core::mailbox::service::OPTIONAL_PUSH != 0 {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
     // Named stdout values select existing canonical body types; no endpoint-only
     // route file, additional envelope, schema discriminator or format is invented.
     println!(
@@ -78,9 +98,7 @@ async fn run(cli: cli::Cli) -> Result<(), RunError> {
     );
     println!(
         "mailbox_describe_reply={}",
-        data_encoding::HEXLOWER.encode(&hub_core::codec::encode_canonical_body(
-            &service.service().public_description()?
-        )?)
+        data_encoding::HEXLOWER.encode(&hub_core::codec::encode_canonical_body(&description)?)
     );
     shutdown.await;
     service.shutdown().await?;

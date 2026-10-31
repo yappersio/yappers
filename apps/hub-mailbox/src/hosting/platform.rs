@@ -13,6 +13,7 @@ pub(super) fn try_lock(file: &File) -> Result<(), std::fs::TryLockError> {
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(super) fn try_lock(file: &File) -> Result<(), std::fs::TryLockError> {
     use std::os::fd::AsRawFd;
+    // SAFETY: the borrowed file owns a live descriptor; flock retains no Rust memory.
     let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
     if result == 0 {
         return Ok(());
@@ -43,6 +44,7 @@ pub(super) fn publish(from: &Path, to: &Path) -> io::Result<()> {
         .encode_wide()
         .chain(Some(0))
         .collect::<Vec<_>>();
+    // SAFETY: both owned, NUL-terminated path buffers remain live for the synchronous call.
     unsafe {
         MoveFileExW(
             PCWSTR(from.as_ptr()),

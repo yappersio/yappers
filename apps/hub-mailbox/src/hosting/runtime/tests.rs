@@ -100,3 +100,33 @@ async fn dropping_the_host_closes_its_listener_and_releases_instance_ownership()
     .unwrap();
     assert_eq!(owner.store_id(), store);
 }
+
+#[tokio::test]
+async fn the_hosted_push_loop_joins_after_its_stop_signal() {
+    let directory = tempfile::tempdir().unwrap();
+    let identity =
+        Arc::new(HostIdentity::open(directory.path(), StoreId::from_bytes([33; 16])).unwrap());
+    let mut input = options();
+    input.push_gateway = Some("http://127.0.0.1:9".into());
+    let mut host = HostedService::start(identity, input).await.unwrap();
+    let task = host.push.take().unwrap();
+    host.stop.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .unwrap()
+        .unwrap();
+    host.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unresponsive_optional_worker_cannot_extend_shutdown_past_the_service_stop_window() {
+    let directory = tempfile::tempdir().unwrap();
+    let identity =
+        Arc::new(HostIdentity::open(directory.path(), StoreId::from_bytes([34; 16])).unwrap());
+    let mut host = HostedService::start(identity, options()).await.unwrap();
+    host.push = Some(tokio::spawn(std::future::pending()));
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    assert!(matches!(host.shutdown().await, Err(ServeError::Timeout)));
+    assert!(began.elapsed() < Duration::from_secs(15));
+}
