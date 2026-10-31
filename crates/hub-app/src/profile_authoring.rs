@@ -12,7 +12,9 @@ use hub_core::{
     wire::{AccountOperationKind, DeviceOperationKind, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle};
-use hub_store::{SourceHead, SourceSelector, SourceStoreError, StoreError};
+use hub_store::{
+    AccountViewCheckpointStoreError, SourceHead, SourceSelector, SourceStoreError, StoreError,
+};
 
 use crate::{
     AccountCoreRecoveryError, HubApp, RebuildAccountViewError,
@@ -154,7 +156,17 @@ impl<'app> ProfileAuthoring<'app> {
         let actor = DocumentActor::new(device.device_id(), device.generation())?;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let prepared = match self.app.rebuild_account_view_preparation(account_id) {
+                Ok(prepared) => prepared,
+                // Another write of the account's evidence landed while the view was rebuilt --
+                // after account creation, the network runtime's start declaring this device
+                // (`declare_device`) -- and the view's publication lost its compare-and-swap.
+                // A write fails one attempt at most: rebuild again, as for a moved head.
+                Err(RebuildAccountViewError::Store(
+                    AccountViewCheckpointStoreError::CandidateChanged,
+                )) => continue,
+                Err(error) => return Err(error.into()),
+            };
             let target = prepared.core_authoring_target()?;
             let descriptor = target.descriptor().clone();
             let reduction = &prepared.base;
