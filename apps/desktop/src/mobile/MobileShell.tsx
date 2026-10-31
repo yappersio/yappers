@@ -220,7 +220,8 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <ScenePlacementContext.Provider value={placement}>
     <BarBuildingsContext.Provider value={buildings}>
     <MobileTabContext.Provider value={tab}>
-      <div ref={root} data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
+      <div ref={root} data-platform="mobile" data-mobile-shell=""
+        data-chat={dmOpen ? "" : undefined}
         data-channel={channelOpen ? "open" : "none"}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}

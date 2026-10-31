@@ -48,7 +48,8 @@ export const TERMINAL_MOCKUP = {
   contacts: people.map(([key, displayName]) => ({
     accountId: accountId(person(key)), state: "accepted", requestId: null,
     canAccept: false, canIgnore: false, canBlock: true,
-    profile: { displayName, about: null, status: null, hasAvatar: false, photoHash: null, banner: null, revision: 1 },
+    profile: { displayName, about: null, status: null, hasAvatar: false,
+      photoHash: null, banner: null, revision: 1 },
   })),
   activeSpaceKey: spaces[0].key, chatChannelKey: "general", voiceChannelKey: "lounge",
   places: Object.fromEntries(spaces.map(space => [space.key, null])),

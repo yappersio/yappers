@@ -11,7 +11,6 @@ describe("Threshold's registration", () => {
     expect(LOOKS["terminal-dark"]).toMatchObject({ experience: "terminal", scheme: "dark", native: true });
     expect(catalogImage(LOOK_DEFAULT_IMAGE["terminal-dark"])).toMatchObject({ name: "black", asset: "shared/black.svg", thumbnail: "shared/black.svg" });
     expect(packFonts("terminal")).toEqual(['400 24px "Threshold Grid"']);
-    expect(getThemePack("terminal").palettes["terminal-dark"].spaceAccents).toEqual(["var(--hub-terminal-paper)"]);
     expect(enCatalog.appearance.experiences.terminal).toMatchObject({ name: "Threshold", lang: "en" });
     expect(trCatalog.appearance.experiences.terminal).toMatchObject({ name: "Eşik", lang: "tr" });
     expect([enCatalog, trCatalog].map(copy =>

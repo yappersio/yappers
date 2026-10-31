@@ -37,7 +37,8 @@ export function thresholdGeometry() {
       if (tools && overlaps(box(chips), box(tools))) issues.push('tools cover roles');
     }
   }
-  const foot = document.querySelector('.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
+  const foot = document.querySelector(
+          '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
   const scroll = document.querySelector('.hub-scope-voice-stage.hub-part-scroll,.call-surface');
   if (foot && scroll?.matches('.call-surface') && box(scroll).bottom > box(foot).top + 1)
     issues.push('tile under controls');
@@ -113,7 +114,8 @@ export async function injectGeometryFaults(page, geometry) {
       if (issue === 'voice footer wrapped') await node.evaluate(element =>
         element.style.setProperty('grid-auto-flow', 'row', 'important'));
       if (issue === 'tile under controls') await node.evaluate(element => {
-        const foot = document.querySelector('.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
+        const foot = document.querySelector(
+          '.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
         const delta = foot.getBoundingClientRect().top - element.getBoundingClientRect().bottom + 30;
         element.style.setProperty('transform', `translateY(${delta}px)`, 'important');
       });

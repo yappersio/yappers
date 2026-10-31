@@ -1,11 +1,14 @@
 import { DEFAULT_PORTAL_KIT, type PortalDirector, type PortalKit } from "../../theme/themePack";
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { CARD_ACCENT_MS } from "../../theme/experiencePickerModel";
+import { tokenTime } from "../../ui/overlay/useHubFloating";
 import { activePageEffects } from "../../ui/effects/ShaderLayer";
 import { PageEffects, type PageEffect } from "../../ui/effects/pageEffect";
 
 function director(plain = false): PortalDirector {
-  return { duration: plain ? 90 : 480, coverAt: 0, revealAt: 0, prepare: async (_req, ctx) => {
+  return { get duration() { return tokenTime(document.documentElement,
+    plain ? "--hub-motion-crossfade" : "--hub-motion-route"); },
+    coverAt: 0, revealAt: 0, prepare: async (_req, ctx) => {
     let effect: PageEffect | undefined, cancel = () => {};
     let transient: PageEffects | undefined;
     const cancelled = new Promise<void>(resolve => { cancel = resolve; });
@@ -18,7 +21,7 @@ function director(plain = false): PortalDirector {
         void effect?.cancelled.then(cancel);
       },
       reveal: () => effect?.reveal() ?? Promise.resolve(),
-      dispose: () => { effect?.dispose(); transient?.dispose(); cancel(); },
+      dispose: () => { effect?.dispose(); transient?.dispose(); },
     };
   } };
 }

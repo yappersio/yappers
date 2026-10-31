@@ -1,7 +1,6 @@
 import { vertex, fragment } from "./shaderPrograms";
 
 let lastDraw = -Infinity;
-/** One lazily constructed renderer, owned until its shell/look leaves. */
 export class ShaderCanvas {
   readonly canvas = document.createElement("canvas");
   private gl: WebGLRenderingContext | null;
@@ -60,7 +59,8 @@ export class ShaderCanvas {
   draw(progress: number) {
     if (performance.now() - lastDraw < 1000 / 24) return false;
     const gl = this.gl!; gl.uniform1f(this.locations[0], progress);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); lastDraw = performance.now(); this.canvas.hidden = false;
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); lastDraw = performance.now();
+    this.canvas.hidden = false;
     return true;
   }
   hide() { this.canvas.hidden = true; }

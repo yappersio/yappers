@@ -7,9 +7,9 @@ import { getLayerRoots } from "../overlay/useLayerRoot";
 import { PageEffects, type PageEffect } from "./pageEffect";
 
 export let activePageEffects: PageEffects | null = null;
-/** The snapshot lifecycle runs before DOM mutation, including the phone's retained route deck. */
 export class ShaderLayer extends Component<DecorSlotProps["ShaderLayer"]> {
   private owner: PageEffects | null = null;
+  private pending: PageEffect | null = null;
   private release = () => {};
   componentDidMount() {
     const root = this.props.shell.current, host = getLayerRoots()?.transition;
@@ -20,11 +20,15 @@ export class ShaderLayer extends Component<DecorSlotProps["ShaderLayer"]> {
     this.release = () => { offPortal(); offSwitch(); owner.dispose(); };
   }
   getSnapshotBeforeUpdate(previous: DecorSlotProps["ShaderLayer"]) {
-    return previous.routeKey !== this.props.routeKey && portalStore.getState().phase === "idle"
-      ? this.owner?.begin() ?? null : null;
+    if (previous.routeKey === this.props.routeKey || portalStore.getState().phase !== "idle")
+      return null;
+    if (this.owner?.busy) { this.owner.cancel(); return null; }
+    // React retains the snapshot value; keep only a flag there.
+    return !!(this.pending = this.owner?.begin() ?? null);
   }
-  componentDidUpdate(_: unknown, __: unknown, snapshot: PageEffect | null) {
-    if (snapshot) void snapshot.reveal().catch(() => snapshot.dispose());
+  componentDidUpdate(_: unknown, __: unknown, snapshot: boolean | null) {
+    const pending = this.pending; this.pending = null;
+    if (snapshot && pending) void pending.reveal().catch(() => pending.dispose());
   }
   componentWillUnmount() {
     this.release();
