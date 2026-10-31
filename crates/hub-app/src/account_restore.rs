@@ -19,6 +19,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+const MAX_AUTOMATIC_RESTORE_ATTEMPTS: u32 = 12;
+
 pub(crate) struct RestoreCredentials {
     pub(crate) root: RootVaultSession,
     pub(crate) device: DeviceVaultSession,
@@ -85,6 +87,9 @@ pub(crate) struct AccountRestoreServiceOwner {
 
 #[derive(Default)]
 pub(crate) struct AccountRestoreState {
+    freshness_uncertain: AtomicBool,
+    #[cfg(test)]
+    pub(crate) fail_slot_admissions: AtomicU64,
     credentials: Mutex<Option<Arc<RestoreCredentials>>>,
     root_reconcile_requested: AtomicBool,
     pub(crate) owner: AtomicU64,
@@ -463,6 +468,13 @@ impl crate::HubApp {
     /// Exact registration epoch, including after its owned task has joined.
     pub fn account_restore_owner_is_current(&self, owner: u64) -> bool {
         self.account_restore.owner.load(Ordering::Acquire) == owner
+    }
+    /// A reached recovery source was incomplete in the latest initialized refresh.
+    /// False is not proof that an unavailable store has no newer history (I26).
+    pub fn account_restore_freshness_uncertain(&self) -> bool {
+        self.account_restore
+            .freshness_uncertain
+            .load(Ordering::Acquire)
     }
     pub fn root_reconcile_restore_requested(&self) -> bool {
         self.account_restore

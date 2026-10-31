@@ -2051,3 +2051,6 @@ async fn app_password_reseal_is_refused_while_an_installed_restore_is_incomplete
     .await
     .expect("an installed incomplete restore must refuse re-seals");
 }
+
+#[cfg(windows)]
+mod mailbox_availability;

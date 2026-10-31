@@ -220,7 +220,8 @@ async fn run(
                 let delay = super::restore_retry_delay(failures);
                 let retry_at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
-                let permanent = super::permanent_reason(reason);
+                let permanent =
+                    super::permanent_reason(reason) || failures >= MAX_AUTOMATIC_RESTORE_ATTEMPTS;
                 match with_current(&app, owner, identity, keys.nonce, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
@@ -337,6 +338,18 @@ async fn attempt(
         )
         .await?;
     }
+    {
+        let _guard = app
+            .account_restore
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !current(app, owner, identity, keys.nonce, cancel) {
+            return Err(Reason::ActivationFailed);
+        }
+        super::root_reconcile::slot::admit(app, &keys.root, keys.device.device())
+            .map_err(|_| Reason::ActivationFailed)?;
+    }
     let prepared = app
         .prepare_local_hub_card_for_active_device(
             identity,
@@ -345,15 +358,15 @@ async fn attempt(
             unix_now_ms_saturating(),
         )
         .map_err(|_| Reason::ActivationFailed)?;
-    if let Err(error) = app
-        .publish_local_hub_card_for_active_device(
-            identity,
-            endpoint,
-            device,
-            &prepared,
-            unix_now_ms_saturating(),
-        )
-        .await
+    if let Err(error) = super::mailbox::publish_ready(
+        app,
+        endpoint,
+        identity,
+        device,
+        &prepared,
+        unix_now_ms_saturating(),
+    )
+    .await
     {
         if error.authority_refresh_required() {
             super::root_reconcile::refresh_initialized_history(

@@ -8,9 +8,6 @@ use std::time::Duration;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
-/// One attended owner never retains root credentials through an unbounded outage.
-const MAX_AUTOMATIC_ROOT_ATTEMPTS: u32 = 12;
-
 pub(super) async fn start(
     app: Arc<crate::HubApp>,
     mode: EndpointMode,
@@ -149,6 +146,7 @@ async fn start_inner(
                 .unwrap_or_else(PoisonError::into_inner)
                 .take();
             if let Some(endpoint) = endpoint {
+                app.mailbox_resources.close_from(endpoint.id());
                 endpoint.close().await;
             }
             if !active(&app, owner, &token) {
@@ -166,7 +164,7 @@ async fn start_inner(
             }
             if let Err(reason) = outcome
                 && (super::permanent_reason(reason)
-                    || failures.saturating_add(1) >= MAX_AUTOMATIC_ROOT_ATTEMPTS)
+                    || failures.saturating_add(1) >= MAX_AUTOMATIC_RESTORE_ATTEMPTS)
             {
                 status.phase = AccountRestorePhase::Incomplete;
                 status.reason = Some(reason);
@@ -190,6 +188,7 @@ async fn start_inner(
             .unwrap_or_else(PoisonError::into_inner)
             .take();
         if let Some(endpoint) = endpoint {
+            app.mailbox_resources.close_from(endpoint.id());
             endpoint.close().await;
         }
         status.retrying = false;
@@ -302,9 +301,15 @@ async fn repair(
         let prepared = node
             .prepare_local_hub_card(app, unix_now_ms_saturating())
             .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-        if let Err(error) = node
-            .publish_local_hub_card(app, &prepared, unix_now_ms_saturating())
-            .await
+        if let Err(error) = crate::account_restore::mailbox::publish_ready(
+            app,
+            node.endpoint(),
+            identity,
+            &node.shared_signing_device(),
+            &prepared,
+            unix_now_ms_saturating(),
+        )
+        .await
         {
             tracing::debug!(?error, "restored current publication remains pending");
             if error.authority_refresh_required() {
@@ -325,6 +330,7 @@ async fn repair(
         Ok(())
     }
     .await;
+    app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     transport
         .lock()

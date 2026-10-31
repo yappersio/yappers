@@ -92,10 +92,21 @@ pub(super) async fn run(input: Input) {
                 router: &router, listened: &mut listened,
             }) => result,
         };
-        close_attempt(&router, &transport).await;
+        close_attempt(&app, &router, &transport).await;
         match attempt {
             Ok(()) => break,
             Err(reason) => {
+                // Finalization can commit a newer journal generation before slot admission fails.
+                let Ok(Some(current)) = with_owned(&app, owner, &cancel, || {
+                    app.store().pending_account_restore()
+                }) else {
+                    break;
+                };
+                status = current;
+                if status.phase == Phase::Ready {
+                    publish(&app, &sender, status.clone(), owner, &cancel);
+                    break;
+                }
                 // An attempt that listened through its whole locator lifetime waited already;
                 // the next one renews the locator at once, so the restore stays findable.
                 let delay = if listened {
@@ -110,7 +121,9 @@ pub(super) async fn run(input: Input) {
                 if !owned(&app, owner, &cancel) {
                     break;
                 }
-                let permanent = super::permanent_reason(reason);
+                let permanent = super::permanent_reason(reason)
+                    || (app.store().local_identity().ok().flatten().is_some()
+                        && failures >= MAX_AUTOMATIC_RESTORE_ATTEMPTS);
                 match with_owned(&app, owner, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
@@ -136,7 +149,7 @@ pub(super) async fn run(input: Input) {
             }
         }
     }
-    close_attempt(&router, &transport).await;
+    close_attempt(&app, &router, &transport).await;
     if status.phase != Phase::Ready {
         let mut stopped: AccountRestoreStatus = status.clone().into();
         stopped.retrying = false;
@@ -194,6 +207,7 @@ pub(super) fn set_phase(
 
 /// Ends an attempt's own listener and endpoint, when it left them open.
 async fn close_attempt(
+    app: &crate::HubApp,
     router: &Mutex<Option<hub_net::HubRouter>>,
     transport: &Mutex<Option<IrohEndpoint>>,
 ) {
@@ -206,6 +220,7 @@ async fn close_attempt(
         .unwrap_or_else(PoisonError::into_inner)
         .take();
     if let Some(endpoint) = endpoint {
+        app.mailbox_resources.close_from(endpoint.id());
         endpoint.close().await;
     }
 }

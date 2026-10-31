@@ -175,3 +175,32 @@ pub(super) async fn fetch_ready(
     }
     Ok(())
 }
+
+/// Readiness needs one confirmed authority source; other named routes and recovery keep retrying.
+pub(super) async fn publish_ready(
+    app: &crate::HubApp,
+    endpoint: &hub_net::IrohEndpoint,
+    identity: hub_store::LocalIdentity,
+    device: &Arc<hub_crypto::DeviceKeyBundle>,
+    prepared: &crate::PreparedLocalHubCard,
+    now: u64,
+) -> Result<(), crate::LocalHubCardError> {
+    use crate::mailbox::authority::current::AuthorityPublishError;
+    let report = app
+        .publish_prepared_authority(identity, endpoint, device, prepared, now)
+        .await?;
+    let pending = if report.authority_changed {
+        app.signal_mailbox_work(identity.account_id());
+        Some(AuthorityPublishError::AuthorityChanged)
+    } else if report.owner_sync_needed {
+        Some(AuthorityPublishError::Unreadable)
+    } else if report.published == 0 {
+        Some(AuthorityPublishError::Pending)
+    } else {
+        None
+    };
+    if let Some(error) = pending {
+        return Err(crate::LocalHubCardError::Publication(Box::new(error)));
+    }
+    Ok(())
+}

@@ -89,12 +89,34 @@ pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
             )
             .await?;
         }
+        {
+            let _guard = app
+                .account_restore
+                .cancel
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !owned(app, owner, cancel) {
+                return Err(Reason::ActivationFailed);
+            }
+            crate::account_restore::root_reconcile::slot::admit(
+                app,
+                &keys.root,
+                keys.device.device(),
+            )
+            .map_err(|_| Reason::ActivationFailed)?;
+        }
         let prepared = node
             .prepare_local_hub_card(app, unix_now_ms_saturating())
             .map_err(|_| Reason::ActivationFailed)?;
-        if let Err(error) = node
-            .publish_local_hub_card(app, &prepared, unix_now_ms_saturating())
-            .await
+        if let Err(error) = crate::account_restore::mailbox::publish_ready(
+            app,
+            node.endpoint(),
+            identity,
+            &node.shared_signing_device(),
+            &prepared,
+            unix_now_ms_saturating(),
+        )
+        .await
         {
             if error.authority_refresh_required() {
                 crate::account_restore::root_reconcile::refresh_initialized_history(
@@ -149,6 +171,7 @@ pub(super) async fn attempt(input: Attempt<'_>) -> Result<(), Reason> {
         Ok(())
     }
     .await;
+    app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     transport
         .lock()

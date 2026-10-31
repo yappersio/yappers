@@ -23,9 +23,13 @@ pub(in crate::account_restore) async fn refresh_initialized_history(
 ) -> Result<(), AccountRestoreReason> {
     let stores = crate::account_restore::mailbox::source_ids(app, identity.account_id()).await?;
     let gathered = crate::account_restore::mailbox::gather(app, keys, endpoint, &stores).await?;
-    if let Some(reason) = gathered.uncertainty() {
-        return Err(reason);
+    let uncertainty = gathered.uncertainty();
+    if gathered.candidates.is_empty() {
+        return Err(uncertainty.unwrap_or(AccountRestoreReason::HistoryNotFound));
     }
+    app.account_restore
+        .freshness_uncertain
+        .store(uncertainty.is_some(), Ordering::Release);
     let resources = app
         .mailbox_resources
         .get(identity.account_id())

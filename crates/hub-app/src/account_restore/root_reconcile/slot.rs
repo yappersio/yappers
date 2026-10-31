@@ -18,6 +18,19 @@ pub(in crate::account_restore) fn admit(
     root: &RootVaultSession,
     device: &DeviceKeyBundle,
 ) -> MailboxResult<()> {
+    #[cfg(test)]
+    if app
+        .account_restore
+        .fail_slot_admissions
+        .fetch_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |remaining| remaining.checked_sub(1),
+        )
+        .is_ok()
+    {
+        return Err(MailboxError::StateChanged);
+    }
     let account = root.root().account_id();
     let current = app
         .current_manifest_authority(account)

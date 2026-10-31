@@ -90,6 +90,14 @@ fn install(
                 })?,
         );
     }
+    app.account_restore.freshness_uncertain.store(
+        input
+            .sources
+            .mailbox
+            .as_ref()
+            .is_none_or(|source| !source.issues.is_empty()),
+        Ordering::Release,
+    );
     let candidates = input
         .sources
         .mailbox

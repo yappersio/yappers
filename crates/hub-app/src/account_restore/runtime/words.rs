@@ -277,6 +277,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
     if let Some(listener) = listener {
         let _ = listener.shutdown().await;
     }
+    app.mailbox_resources.close_from(endpoint.id());
     endpoint.close().await;
     transport
         .lock()
