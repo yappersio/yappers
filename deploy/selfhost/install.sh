@@ -24,7 +24,6 @@ RELEASES_REPO="${YAPPERS_RELEASES_REPO:-yappersio/yappers}"
 CONF_DIR=/etc/yappers
 STATE_FILE="$CONF_DIR/selfhost.conf"
 RELAY_CONF="$CONF_DIR/relay.toml"
-MAILBOX_POLICY="$CONF_DIR/hub-mailbox.toml"
 PKARR_CONF="$CONF_DIR/pkarr.toml"
 FIREWALL_RULES="$CONF_DIR/firewall.nft"
 SERVER_LINK_FILE="$CONF_DIR/server-link.txt"
@@ -51,16 +50,9 @@ QUIC_PORT=7842
 MAILBOX_PORT=7843
 PKARR_PORT=8443
 RELAY_METRICS=127.0.0.1:9090
-MAILBOX_HEALTH=127.0.0.1:9464
 PKARR_METRICS=127.0.0.1:9117
 PKARR_DNS_PORT=5300
 
-# The mailbox's queue budget may not exceed this (`store_budget_bytes` in hub-mailbox).
-MAX_MAILBOX_BUDGET=$((64 * 1024 * 1024 * 1024))
-# The least the resolver and recovery budgets may be (hub-mailbox's policy.rs).
-MIN_RESOLVER_BUDGET=196608
-MIN_RECOVERY_BUDGET=200000
-DEFAULT_MAILBOX_BUDGET=$((40 * 1024 * 1024 * 1024))
 GIB=$((1024 * 1024 * 1024))
 
 # -- Options ----------------------------------------------------------------------------------
@@ -70,8 +62,6 @@ OPT_IP=""
 OPT_DNS_SUFFIX=""
 OPT_EMAIL=""
 OPT_PKARR=""
-OPT_PUSH=""
-OPT_BUDGET=""
 OPT_VERSION=""
 ASSUME_YES=0
 
@@ -82,9 +72,6 @@ PUBLIC_IP=""
 DNS_SUFFIX=""
 EMAIL=""
 WITH_PKARR=0
-# The mailbox wakes phones through the release's default push gateway; 0 turns it off.
-WITH_PUSH=1
-MAILBOX_BUDGET=""
 TLS_MODE=""
 
 ARCH=""
@@ -107,11 +94,6 @@ Installs or upgrades a Yappers relay and mailbox on this server.
   --email ADDRESS        Contact address for Let's Encrypt (optional).
   --with-pkarr           Also run a pkarr server for address lookup on TCP 8443.
   --no-pkarr             Stop running the pkarr server.
-  --no-push              Send no wake-up pushes: the mailbox keeps no push registration
-                         and never calls the Yappers push gateway. Phones then fetch
-                         new mail only while Yappers runs.
-  --with-push            Wake phones through the push gateway again (the default).
-  --mailbox-budget SIZE  The mailbox queue's disk budget, such as 40G or 500M (max 64G).
   --version TAG          Install from this Yappers release instead of the latest.
   --yes                  Do not ask before changing anything.
   -h, --help             Show this help.
@@ -149,29 +131,6 @@ cleanup() {
 }
 
 # -- Pure helpers (no system changes) ---------------------------------------------------------
-
-# Prints SIZE (digits with an optional K, M, G or T suffix, binary units, such as 40G or
-# 512MiB) in bytes; anything past MAX_MAILBOX_BUDGET prints as one byte more than it.
-parse_size() {
-    local text=${1^^} number multiplier=1
-    text=${text%B}
-    text=${text%I}
-    if [[ ! $text =~ ^([0-9]{1,15})([KMGT]?)$ ]]; then
-        return 1
-    fi
-    number=$((10#${BASH_REMATCH[1]}))
-    case ${BASH_REMATCH[2]} in
-        K) multiplier=1024 ;;
-        M) multiplier=$((1024 * 1024)) ;;
-        G) multiplier=$GIB ;;
-        T) multiplier=$((GIB * 1024)) ;;
-    esac
-    if ((number > MAX_MAILBOX_BUDGET / multiplier)); then
-        printf '%s\n' $((MAX_MAILBOX_BUDGET + 1))
-    else
-        printf '%s\n' $((number * multiplier))
-    fi
-}
 
 # Prints BYTES as a short size, such as 40G or 512M.
 format_size() {
@@ -232,12 +191,11 @@ base64url() {
 }
 
 # Prints the server link for DOMAIN, the mailbox route file ROUTE_FILE and, when PKARR is 1,
-# the pkarr relay: `yappers-server:` and the link's JSON as unpadded base64url. The route file
-# is hub-mailbox's own JSON, whose strings (hex, socket addresses, URLs) hold no whitespace, so
-# dropping all whitespace compacts it.
+# the pkarr relay: `yappers-server:` and the link's JSON as unpadded base64url. The source file
+# contains the configured StoreId, service key and exact signed catalog entry.
 server_link() {
     local domain=$1 route_file=$2 pkarr=$3 route json
-    local shape='^\{"endpoint_id":"[0-9a-f]{64}","direct_addresses":\[.*\],"relay_urls":\[.*\]\}$'
+    local shape='^\{"storeId":\[[0-9,]+\],"serviceKey":\[[0-9,]+\],"catalogEntry":\[[0-9,]+\]\}$'
     route=$(tr -d ' \t\r\n' <"$route_file")
     [[ $route =~ $shape ]] || return 1
     json="{\"v\":1,\"relays\":[\"https://$domain\"],\"mailbox\":$route"
@@ -451,10 +409,6 @@ parse_args() {
             --email=*) OPT_EMAIL=${1#*=} ;;
             --with-pkarr) OPT_PKARR=1 ;;
             --no-pkarr) OPT_PKARR=0 ;;
-            --with-push) OPT_PUSH=1 ;;
-            --no-push) OPT_PUSH=0 ;;
-            --mailbox-budget) OPT_BUDGET=${2:?--mailbox-budget needs a size}; shift ;;
-            --mailbox-budget=*) OPT_BUDGET=${1#*=} ;;
             --version) OPT_VERSION=${2:?--version needs a release tag}; shift ;;
             --version=*) OPT_VERSION=${1#*=} ;;
             --yes | -y) ASSUME_YES=1 ;;
@@ -476,8 +430,6 @@ load_state() {
                 DNS_SUFFIX) DNS_SUFFIX=$value ;;
                 EMAIL) EMAIL=$value ;;
                 WITH_PKARR) WITH_PKARR=$value ;;
-                WITH_PUSH) WITH_PUSH=$value ;;
-                MAILBOX_BUDGET) MAILBOX_BUDGET=$value ;;
                 TLS_MODE) TLS_MODE=$value ;;
                 RELEASES_REPO) RELEASES_REPO=$value ;;
             esac
@@ -501,13 +453,6 @@ merge_options() {
     [[ -n $OPT_DNS_SUFFIX ]] && DNS_SUFFIX=${OPT_DNS_SUFFIX,,}
     [[ -n $OPT_EMAIL ]] && EMAIL=$OPT_EMAIL
     [[ -n $OPT_PKARR ]] && WITH_PKARR=$OPT_PKARR
-    [[ -n $OPT_PUSH ]] && WITH_PUSH=$OPT_PUSH
-    if [[ -n $OPT_BUDGET ]]; then
-        MAILBOX_BUDGET=$(parse_size "$OPT_BUDGET") ||
-            die "--mailbox-budget '$OPT_BUDGET' is no size such as 40G or 500M"
-        ((MAILBOX_BUDGET >= 1 && MAILBOX_BUDGET <= MAX_MAILBOX_BUDGET)) ||
-            die "--mailbox-budget must be at most 64G"
-    fi
     if [[ -n $PUBLIC_IP ]]; then
         valid_ipv4 "$PUBLIC_IP" || die "--ip '$PUBLIC_IP' is no IPv4 address"
         ! private_ipv4 "$PUBLIC_IP" ||
@@ -677,42 +622,11 @@ $(printf '       %s\n' "${busy[@]}")"
     fi
 }
 
-# Prints the mailbox's byte budgets for queue budget BUDGET, as `store resolver recovery`: the
-# resolver records and the recovery closures beside them get a quarter of it each, never below
-# hub-mailbox's minimums (MIN_RESOLVER_BUDGET_BYTES, MIN_RECOVERY_BUDGET_BYTES in policy.rs).
-mailbox_budgets() {
-    local store=$1 resolver recovery
-    resolver=$((store / 4))
-    recovery=$((store / 4))
-    ((resolver >= MIN_RESOLVER_BUDGET)) || resolver=$MIN_RESOLVER_BUDGET
-    ((recovery >= MIN_RECOVERY_BUDGET)) || recovery=$MIN_RECOVERY_BUDGET
-    printf '%s %s %s\n' "$store" "$resolver" "$recovery"
-}
-
-# The disk the mailbox wants for queue budget BUDGET: its file holds up to about twice its
-# three byte budgets together.
-mailbox_disk() {
-    local store resolver recovery
-    read -r store resolver recovery < <(mailbox_budgets "$1")
-    printf '%s\n' $((2 * (store + resolver + recovery)))
-}
-
+# Protected record/control growth preserves an 8 GiB free-space reserve.
 check_disk() {
     local available
     available=$(df -B1 --output=avail /var/lib | tail -n 1 | tr -d ' ')
-    if [[ -z $MAILBOX_BUDGET ]]; then
-        # No budget chosen yet: 40G, or as much as a smaller disk holds with its other budgets
-        # (a third of the free space), at least 1G.
-        MAILBOX_BUDGET=$((available / 3 / GIB * GIB))
-        ((MAILBOX_BUDGET > DEFAULT_MAILBOX_BUDGET)) && MAILBOX_BUDGET=$DEFAULT_MAILBOX_BUDGET
-        ((MAILBOX_BUDGET >= GIB)) || MAILBOX_BUDGET=$GIB
-    fi
-    if ((available < $(mailbox_disk "$MAILBOX_BUDGET"))); then
-        warn "the mailbox budget $(format_size "$MAILBOX_BUDGET") wants about"
-        warn "$(format_size $(($(mailbox_disk "$MAILBOX_BUDGET") / GIB * GIB))) on disk with its"
-        warn "other budgets; /var/lib has $(format_size $((available / GIB * GIB))) free. Lower"
-        warn "it with --mailbox-budget."
-    fi
+    ((available >= 8 * GIB)) || die "mailbox record/control writes need at least 8 GiB free for their reserve"
 }
 
 ensure_user() {
@@ -799,7 +713,6 @@ RELEASE_TAG=""
 RELEASE_DIR=""
 MAILBOX_PREVIOUS=""
 MAILBOX_UNIT_FILE=""
-MAILBOX_POLICY_EXAMPLE=""
 
 # Installs the release's binaries this server runs into /opt/yappers/releases/<tag>, each
 # checked against the release's SHA256SUMS, with the mailbox's unit and example policy.
@@ -811,7 +724,6 @@ install_release() {
     fetch "https://github.com/$RELEASES_REPO/releases/download/$RELEASE_TAG/SHA256SUMS" \
         "$WORK_DIR/SHA256SUMS"
     MAILBOX_UNIT_FILE=$(release_file "$RELEASE_TAG" hub-mailbox.service)
-    MAILBOX_POLICY_EXAMPLE=$(release_file "$RELEASE_TAG" hub-mailbox.example.toml)
     for name in "${names[@]}"; do
         if [[ ! -x $RELEASE_DIR/$name ]]; then
             binary=$(release_file "$RELEASE_TAG" "$name-linux-$ARCH")
@@ -878,43 +790,31 @@ EOF
     return 0
 }
 
-# Prints the policy file SOURCE with its three byte budgets set from queue budget BUDGET.
-budget_policy() {
-    local source=$1 store resolver recovery policy key
-    read -r store resolver recovery < <(mailbox_budgets "$2")
-    policy=$(sed -e "s|^store_budget_bytes = .*|store_budget_bytes = $store|" \
-        -e "s|^resolver_budget_bytes = .*|resolver_budget_bytes = $resolver|" \
-        -e "s|^recovery_budget_bytes = .*|recovery_budget_bytes = $recovery|" "$source")
-    for key in "store_budget_bytes = $store" "resolver_budget_bytes = $resolver" \
-        "recovery_budget_bytes = $recovery"; do
-        grep -qx "$key" <<<"$policy" || return 1
-    done
-    printf '%s\n' "$policy"
+# Persist the independently configured StoreId across service restarts and reinstallations.
+mailbox_identity() {
+    local file=$MAILBOX_DATA/store.env id
+    if [[ -f $file ]]; then
+        id=$(sed -n 's/^HUB_MAILBOX_STORE_ID=//p' "$file")
+    else
+        id=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        printf 'HUB_MAILBOX_STORE_ID=%s\n' "$id" | write_file "$file" 0600 root root ||
+            [[ -f $file ]] || die "cannot persist mailbox StoreId in $file"
+        id=$(sed -n 's/^HUB_MAILBOX_STORE_ID=//p' "$file")
+    fi
+    [[ $id =~ ^[0-9a-f]{32}$ && $id != 00000000000000000000000000000000 ]] ||
+        die "invalid mailbox StoreId in $file"
 }
 
 write_mailbox() {
-    local policy="" command changed=0
-    # A new policy file takes the release's example with this server's budgets; an existing
-    # one keeps the operator's edits, and its budgets change only with --mailbox-budget.
-    if [[ ! -f $MAILBOX_POLICY ]]; then
-        policy=$(budget_policy "$MAILBOX_POLICY_EXAMPLE" "$MAILBOX_BUDGET") ||
-            die "the release's mailbox policy example lacks a budget line"
-    elif [[ -n $OPT_BUDGET ]]; then
-        policy=$(budget_policy "$MAILBOX_POLICY" "$MAILBOX_BUDGET") ||
-            die "$MAILBOX_POLICY lacks a budget line; restore it from the example"
-    fi
-    if [[ -n $policy ]] &&
-        printf '%s\n' "$policy" | write_file "$MAILBOX_POLICY" 0640 root "$MAILBOX_USER"; then
-        changed=1
-    fi
+    local command changed=0
+    mailbox_identity
     # The release's own unit, unchanged; the drop-in below gives it this server's flags.
     if write_file "$UNIT_DIR/$MAILBOX_UNIT" 0644 root root <"$MAILBOX_UNIT_FILE"; then
         changed=1
     fi
-    command="$OPT_DIR/current/hub-mailbox --data-dir $MAILBOX_DATA --health-bind $MAILBOX_HEALTH"
-    command+=" --bind-port $MAILBOX_PORT --config $MAILBOX_POLICY --relay-url https://$DOMAIN"
-    command+=" --write-client-config $MAILBOX_DATA/mailbox-client.json --first-contact-work"
-    [[ $WITH_PUSH == 1 ]] || command+=" --no-push"
+    command="$OPT_DIR/current/hub-mailbox --data-dir $MAILBOX_DATA"
+    command+=' --store-id ${HUB_MAILBOX_STORE_ID}'
+    command+=" --bind-port $MAILBOX_PORT --relay-url https://$DOMAIN --no-push"
     if write_file "$UNIT_DIR/$MAILBOX_UNIT.d/selfhost.conf" 0644 root root <<EOF; then
 # Written by deploy/selfhost/install.sh: this server's mailbox flags.
 [Unit]
@@ -922,6 +822,8 @@ After=$RELAY_UNIT
 Wants=$RELAY_UNIT
 
 [Service]
+EnvironmentFile=
+EnvironmentFile=$MAILBOX_DATA/store.env
 ExecStart=
 ExecStart=$command
 EOF
@@ -1130,8 +1032,40 @@ pkarr_healthy() {
         "https://$DOMAIN:$PKARR_PORT/healthcheck"
 }
 
+# Convert existing named startup bodies to the app's configured catalog source.
+hex_bytes() {
+    local hex=$1 escaped
+    [[ $hex =~ ^([0-9a-f]{2})+$ && ${#hex} -le 66606 ]] || return 1
+    escaped=$(sed 's/../\\x&/g' <<<"$hex")
+    printf '%b' "$escaped" | od -An -v -tu1 | awk '
+        BEGIN { printf "[" } { for (i=1; i<=NF; i++) { printf "%s%s", sep, $i; sep="," } }
+        END { printf "]" }'
+}
+
+mailbox_source() {
+    local startup=$1 store key entry
+    ((${#startup} <= 70000)) || return 1
+    store=$(sed -n 's/^mailbox_store_id=//p' <<<"$startup")
+    key=$(sed -n 's/^mailbox_service_key=//p' <<<"$startup")
+    entry=$(sed -n 's/^mailbox_catalog_entry=//p' <<<"$startup")
+    [[ ${#store} == 32 && ${#key} == 64 && -n $entry ]] || return 1
+    local store_bytes key_bytes entry_bytes
+    store_bytes=$(hex_bytes "$store") && key_bytes=$(hex_bytes "$key") &&
+        entry_bytes=$(hex_bytes "$entry") || return 1
+    printf '{"storeId":%s,"serviceKey":%s,"catalogEntry":%s}\n' \
+        "$store_bytes" "$key_bytes" "$entry_bytes"
+}
+
 mailbox_ready() {
-    curl -fsS --max-time 5 "http://$MAILBOX_HEALTH/health/ready"
+    local invocation startup source
+    systemctl is-active --quiet "$MAILBOX_UNIT" || return 1
+    invocation=$(systemctl show "$MAILBOX_UNIT" --property=InvocationID --value)
+    [[ $invocation =~ ^[0-9a-f]{32}$ ]] || return 1
+    startup=$(journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat --grep='^mailbox_' -n 5)
+    grep -q '^mailbox_describe_reply=[0-9a-f]*$' <<<"$startup" || return 1
+    source=$(mailbox_source "$startup") || return 1
+    printf '%s\n' "$source" | write_file "$MAILBOX_DATA/mailbox-client.json" 0644 root root ||
+        [[ -f $MAILBOX_DATA/mailbox-client.json ]]
 }
 
 start_relay() {
@@ -1154,33 +1088,15 @@ start_pkarr() {
     fi
 }
 
-# Starts the mailbox on the new release. A store the new release refuses (no migrations before
-# v1) puts the previous release back, so the mailbox keeps running, and says what to do; the
-# data is never touched.
+# Startup records readiness only after both stores and the serving endpoint are open.
 start_mailbox() {
     local target="releases/$RELEASE_TAG" restart=""
     [[ $MAILBOX_PREVIOUS != "$target" ]] && restart=restart
     switch_mailbox "$target"
     start_unit "$MAILBOX_UNIT" "$restart"
-    if wait_for 120 mailbox_ready; then
-        return 0
-    fi
-    if journalctl -u "$MAILBOX_UNIT" -n 50 --no-pager 2>/dev/null |
-        grep -q 'unsupported mailbox schema'; then
-        if [[ -n $MAILBOX_PREVIOUS && $MAILBOX_PREVIOUS != "$target" ]]; then
-            switch_mailbox "$MAILBOX_PREVIOUS"
-            systemctl restart "$MAILBOX_UNIT" || true
-            note "The mailbox keeps running on ${MAILBOX_PREVIOUS#releases/}."
-        fi
-        die "hub-mailbox $RELEASE_TAG cannot open the mailbox store of the previous release
-       (there are no store migrations before v1). To upgrade, give up the queued messages:
-         systemctl stop $MAILBOX_UNIT
-         mv $MAILBOX_DATA/mailbox.redb $MAILBOX_DATA/mailbox.redb.old
-       keep endpoint.key and service.mode, and run this installer again. Devices register
-       with the same mailbox again by themselves; senders resend what they still hold."
-    fi
+    wait_for 120 mailbox_ready && return 0
     journalctl -u "$MAILBOX_UNIT" -n 30 --no-pager >&2 || true
-    die "the mailbox is not ready (http://$MAILBOX_HEALTH/health/ready)"
+    die "the mailbox did not finish startup; inspect the unit journal"
 }
 
 # Removes the binaries of releases older than the one before this one; the mailbox may go back
@@ -1203,8 +1119,6 @@ PUBLIC_IP=$PUBLIC_IP
 DNS_SUFFIX=$DNS_SUFFIX
 EMAIL=$EMAIL
 WITH_PKARR=$WITH_PKARR
-WITH_PUSH=$WITH_PUSH
-MAILBOX_BUDGET=$MAILBOX_BUDGET
 TLS_MODE=$TLS_MODE
 RELEASES_REPO=$RELEASES_REPO
 EOF
@@ -1216,9 +1130,6 @@ print_result() {
     link=$(server_link "$DOMAIN" "$MAILBOX_DATA/mailbox-client.json" "$WITH_PKARR") ||
         die "the mailbox route file $MAILBOX_DATA/mailbox-client.json is not as expected"
     printf '%s\n' "$link" | write_file "$SERVER_LINK_FILE" 0644 root root || true
-    if [[ $route != *"https://$DOMAIN"* ]]; then
-        warn "the mailbox route names no relay https://$DOMAIN yet; run the installer again"
-    fi
     printf '\n'
     say "Done. Yappers runs on $DOMAIN."
     note "Relay URL:     https://$DOMAIN"
@@ -1228,7 +1139,7 @@ print_result() {
     note "Server link (in Yappers: Settings, Relays, Add your server):"
     printf '\n%s\n\n' "$link"
     note "Show the link again, with a terminal QR code: sudo yappers-server link"
-    note "Back up $MAILBOX_DATA/endpoint.key: it is the mailbox's identity."
+    note "Back up $MAILBOX_DATA: it holds the StoreId, endpoint and service signing keys."
 }
 
 main() {
@@ -1253,7 +1164,7 @@ main() {
 
     say "About to set up Yappers $RELEASE_TAG on $DOMAIN:"
     note "relay (iroh-relay): TCP 80, 443 and UDP $QUIC_PORT"
-    note "mailbox (hub-mailbox): UDP $MAILBOX_PORT, budget $(format_size "$MAILBOX_BUDGET")"
+    note "mailbox (hub-mailbox): UDP $MAILBOX_PORT, fixed 8 GiB reserve"
     [[ $WITH_PKARR == 1 ]] && note "pkarr server (iroh-dns-server): TCP $PKARR_PORT"
     if [[ $TLS_MODE == acme ]]; then
         note "TLS: the relay gets its Let's Encrypt certificate itself"

@@ -9,9 +9,9 @@ messages for you while you are offline. Your friends keep reaching you whatever 
 - A VPS with Debian 12 or 13, or Ubuntu 22.04 or 24.04, on x86_64 or arm64, with a public IPv4
   address. 1 vCPU and 1 GB of RAM should serve a household or a small community; such a server
   costs a few euros a month at Hetzner, netcup and the like.
-- Disk for the mailbox: it keeps queued messages within a budget (`--mailbox-budget`, by default
-  40G or a third of the free disk if that is less), and account records and recovery data within
-  a quarter of it each; give it about three times the budget. The relay stores nothing.
+- At least 8 GiB of free disk for the mailbox's fixed capacity reserve, plus room for its
+  databases and operating system. Protected record/control growth refuses below that reserve, even if startup succeeds.
+  The relay stores nothing.
 - Traffic: text costs little. Calls and files between devices that can't connect directly
   pass through the relay, at up to 1 MiB/s per device.
 - Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
@@ -29,13 +29,13 @@ curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/selfh
 
 Leave out `--domain` to use the sslip.io name, and `--email` if you don't want Let's Encrypt
 to have a contact address. Other options: `--with-pkarr` (an address lookup server, below),
-`--mailbox-budget 20G`, `--ip <public IPv4>` for a server behind NAT, `--dns-suffix nip.io`,
+`--ip <public IPv4>` for a server behind NAT, `--dns-suffix nip.io`,
 `--yes` to skip the question before it changes anything. `install.sh --help` lists them.
 
 The installer checks the system, that the name points at this server and that the ports are
 free; downloads `iroh-relay`, `hub-mailbox` and, with `--with-pkarr`, `iroh-dns-server` from
 this repository's latest release (or `--version`), each checked against its `SHA256SUMS`, and
-keeps the release before for the mailbox to fall back to; gets a Let's Encrypt
+keeps the previous release binaries; gets a Let's Encrypt
 certificate and keeps it renewed; writes the configuration to `/etc/yappers` and hardened
 systemd services (`yappers-relay`, `yappers-mailbox`, `yappers-pkarr`); and checks that they
 answer. At the end it prints the relay URL, the mailbox route and one **server link**:
@@ -48,8 +48,14 @@ In Yappers, open **Settings > Relays > Add your server**, paste the link, press 
 **Use this server**: the device uses your relay and your mailbox from then on. Do it on each
 device. Run `sudo yappers-server link` to show it again with a terminal QR code. This rebuilds
 the link from the saved server settings and the live `/var/lib/yappers-mailbox/mailbox-client.json`
-route every time, and refreshes `/etc/yappers/server-link.txt`. The installer installs
+catalog source every time, and refreshes `/etc/yappers/server-link.txt`. The installer installs
 `qrencode` with the other packages; if it is missing, the command prints the text link alone.
+
+The installers run the mailbox with `--no-push`. An operator can explicitly configure the
+existing R5 `--push-gateway <https URL>` flag in a unit override; delivery custody works
+without push. Startup emits `mailbox_store_id`, `mailbox_service_key`, `mailbox_endpoint_id`,
+`mailbox_catalog_entry` and `mailbox_describe_reply`. The helper copies the existing signed
+catalog entry and its pins into the app's configured source JSON.
 
 ## Manage the server
 
@@ -68,9 +74,9 @@ sudo yappers-server uninstall --purge    # type the server name before data is d
 yappers-server help
 ```
 
-`status` checks the relay's `/healthz`, the mailbox's `/health/ready`, and, when enabled,
-pkarr's `/healthcheck`; shows systemd unit states, the served certificate's expiry date,
-free disk space and queue budget use from the mailbox's metrics. It exits nonzero when a
+`status` checks the relay's `/healthz`, the current mailbox systemd invocation's completed
+startup and catalog output, and, when enabled, pkarr's `/healthcheck`; it shows unit states,
+the served certificate's expiry date, free disk space and the mailbox's fixed reserve. It exits nonzero when a
 health check or diagnostic is unavailable. Server commands require root (including `link`
 and `status`, which read protected service data); help and the menu itself do not.
 Without arguments and without a terminal on stdin, the CLI prints help.
@@ -89,7 +95,7 @@ An nftables table (`inet yappers`, loaded by `yappers-firewall.service`) limits 
 per address on these ports: 30 a second (burst 60) on the web ports, 50 (100) on 7842, 20 (40)
 on 7843. It changes nothing else; SSH and every other port stay as they were. With ufw or
 firewalld active, the installer allows the ports there too. Open them in your provider's
-firewall as well. Metrics and health stay on loopback (relay 9090, mailbox 9464, pkarr 9117).
+firewall as well. Relay and pkarr metrics stay on loopback (9090 and 9117). The mailbox has no HTTP health or metrics listener.
 
 `--with-pkarr` adds `iroh-dns-server` for pkarr address records on TCP 8443, with its own rate
 limit on writes per address. A device that adds your server link publishes its address record
@@ -103,14 +109,10 @@ months; without it, the relay gets and renews its certificate itself when you gi
 Run `sudo yappers-server upgrade`, the same install command again, or `sudo bash install.sh`
 without options: it keeps the options of
 the last run (`/etc/yappers/selfhost.conf`), installs the latest release, and restarts only what
-changed. `endpoint.key`, the stores and your edits to `/etc/yappers/hub-mailbox.toml` stay;
-`--mailbox-budget` changes only its three byte budgets. A mailbox release that can't open the
-previous store (there are no store migrations before v1) is not switched to: the mailbox keeps
-running on the old release, and the installer tells you to move `mailbox.redb` aside (keeping
-`endpoint.key` and `service.mode`) if you want the upgrade; queued messages are lost then,
-devices register again by themselves, and senders resend what they still hold. The installer
-never deletes data itself; of the binaries in `/opt/yappers/releases` it keeps the running
-release and the one before.
+changed. The mailbox StoreId in `store.env`, endpoint key, service signing key and databases
+stay together in `/var/lib/yappers-mailbox`. A startup refusal leaves these files untouched;
+inspect the unit journal before another start. The installer keeps the running and previous
+release binaries and never removes queued data.
 
 `sudo yappers-server reinstall` re-runs the locally saved installer with `--version` set to
 the release selected by `/opt/yappers/current`. Upgrade downloads the current installer and
@@ -120,11 +122,10 @@ keep the installer's confirmation prompt. Local installer and uninstaller copies
 
 ## Back up
 
-`/var/lib/yappers-mailbox/endpoint.key` is the mailbox's identity: every device and friend
-reaches your mailbox by it. Keep a copy somewhere safe. Restoring it, with `mailbox.redb` and
-`service.mode` if you have them, into a new server's `/var/lib/yappers-mailbox` before running
-the installer brings the same mailbox back. Without it, a new mailbox means adding the new
-server link on every device.
+Stop the mailbox before backing up its complete `/var/lib/yappers-mailbox` directory. Keep
+`store.env`, `endpoint.key`, `service.key`, `mailbox.redb` and `admission.redb` together. The service
+key is the pin devices trust; an endpoint key alone cannot restore that service identity. Keep
+the private key files protected, and preserve their owner and modes when restoring the directory.
 
 ## What you can and cannot see
 
@@ -182,12 +183,12 @@ installs the packages (nginx without its default site, which would take port 80)
 `/usr/local/lib/yappers-selfhost` and the `yappers-server` CLI; sets up time sync; writes
 `/etc/iroh-relay/config.toml`, `/etc/iroh-dns-server/config.toml`, the nginx limits and site,
 the certbot hooks (`/etc/letsencrypt/renewal-hooks/{pre,post,deploy}`), the units
-`iroh-relay`, `iroh-dns-server` and `hub-mailbox` (with the drop-in `policy.conf` and a new
-`/etc/hub-mailbox/policy.toml` from the example, budgets sized to the disk); loads the
+`iroh-relay`, `iroh-dns-server` and `hub-mailbox` (with its current command flags and stable
+StoreId in `/var/lib/hub-mailbox/store.env`); loads the
 firewall table (as above); gets the certificate; starts everything; and runs a health check:
 the relay's `/healthz` and `/generate_204`, a pkarr GET through nginx (404 for an unknown key),
 iroh-dns-server's `/healthcheck`, the listening ports, `timedatectl` NTP sync, the certificate's
-expiry, and the mailbox's `/health/ready` and metrics. It ends with the relay URL and pkarr URL
+expiry, and the mailbox's current invocation startup and catalog output. It ends with the relay URL and pkarr URL
 for `BUNDLED_RELAY_URLS` and `BUNDLED_PKARR_RELAY_URLS`, and the mailbox route.
 
 Binaries: `release` downloads them from this repository's release, checked against
@@ -218,7 +219,7 @@ A re-run (or `sudo yappers-server upgrade [relay-node.sh options]`) upgrades in 
 saved options (`/etc/yappers/relay-node.conf`): each changed config is kept as
 `<file>.bak-<stamp>` (not the certbot hooks, which certbot would run), each replaced binary as
 `<binary>.prev-<stamp>`, and only changed services restart. Nothing in `/var/lib` is deleted;
-a mailbox binary that refuses the store is swapped back. `yappers-server status`, `logs` and
+a mailbox startup refusal leaves its identity and store files untouched. `yappers-server status`, `logs` and
 `link` work on a node; `uninstall` does not (stop the units by hand).
 
 ## Maintainers
@@ -229,8 +230,8 @@ built by `.github/workflows/release.yml` on Ubuntu 22.04 (glibc 2.35) runners:
 `iroh-dns-server-linux-<arch>` with `cargo install --locked` at `IROH_SERVERS_VERSION`, the one
 place their version is pinned. The workflow refuses a value other than the app's `iroh-relay`
 in `Cargo.lock`, so a new iroh brings its relay along. Each binary has a `.sha256` file;
-`hub-mailbox.service` (`deploy/systemd/hub-mailbox.service`), `hub-mailbox.example.toml`
-(`deploy/hub-mailbox/config.example.toml`) and `SHA256SUMS` over every file but `latest.json`
+`hub-mailbox.service` (`deploy/systemd/hub-mailbox.service`) and `SHA256SUMS` over every file
+but `latest.json`
 go with them. The installer fetches everything from one release and checks it against that
 `SHA256SUMS`.
 
@@ -246,11 +247,11 @@ Server time is synchronized with time.cloudflare.com, time.google.com, time.wind
 The installer keeps an existing managed chrony service, otherwise installs systemd-timesyncd. A ten-minute
 `yappers-time-sync.timer` forces fresh measurements and records the selected source and offset in the journal;
 no answering source produces a warning. Inspect with `journalctl -u yappers-time-sync.service`.
-The mailbox answers millisecond UTC only when the Linux kernel reports NTP synchronization; otherwise it answers Unknown.
+Mailbox signed timestamps require a synchronized host clock; its startup does not expose a time endpoint.
 
 The coordinator can apply exactly the same setup to an existing server with the standalone script:
 `sudo bash deploy/selfhost/time-sync.sh install`. To request a resync and source/offset diagnostic once,
 run `sudo /usr/local/lib/yappers-selfhost/time-sync.sh resync`. These commands change the server's time service;
 creating this script does not deploy or run them.
 
-Uninstall removes the Yappers resync timer/service and leaves the system NTP service and its public-source configuration enabled. The mailbox unit permits the read-only kernel status probe while keeping an unprivileged user and empty capabilities; install the updated mailbox unit on an existing VPS as part of its normal service deployment.
+Uninstall removes the Yappers resync timer/service and leaves the system NTP service and its public-source configuration enabled. The mailbox unit uses an unprivileged user, protected clock and empty capabilities.

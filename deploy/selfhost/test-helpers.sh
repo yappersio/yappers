@@ -13,13 +13,11 @@ assert_eq() {
 contains() { grep -qF -- "$2" <<<"$1"; }
 
 # Installer pure helpers remain usable without executing main.
-assert_eq "$(parse_size 40G)" 42949672960
-assert_eq "$(parse_size 512MiB)" 536870912
-assert_eq "$(parse_size 65G)" "$((MAX_MAILBOX_BUDGET + 1))"
-if parse_size invalid >/dev/null; then exit 1; fi
-assert_eq "$(mailbox_budgets 4000000)" '4000000 1000000 1000000'
-assert_eq "$(mailbox_budgets 4)" '4 196608 200000'
-assert_eq "$(mailbox_disk 4000000)" 12000000
+assert_eq "$(hex_bytes 0001ff)" '[0,1,255]'
+if hex_bytes 0 >/dev/null; then exit 1; fi
+if hex_bytes zz >/dev/null; then exit 1; fi
+if (parse_args --mailbox-budget 40G) >/dev/null 2>&1; then exit 1; fi
+if (parse_args --with-push) >/dev/null 2>&1; then exit 1; fi
 valid_tag v1.2.3-rc.1
 if valid_tag '../v1.2.3'; then exit 1; fi
 valid_domain relay.example.org
@@ -31,14 +29,30 @@ MAILBOX_DATA="$TEST_DIR/mailbox"
 STATE_FILE="$CONF_DIR/selfhost.conf"
 SERVER_LINK_FILE="$CONF_DIR/server-link.txt"
 mkdir -p "$CONF_DIR" "$MAILBOX_DATA"
-endpoint=$(printf '%064d' 1)
-cat >"$MAILBOX_DATA/mailbox-client.json" <<EOF
-{
-  "endpoint_id": "$endpoint",
-  "direct_addresses": ["192.0.2.1:7843"],
-  "relay_urls": ["https://relay.example.org/"]
-}
-EOF
+store_hex=$(printf '%032d' 1)
+key_hex=$(printf '%064d' 2)
+source_json="{\"storeId\":$(hex_bytes "$store_hex"),\"serviceKey\":$(hex_bytes "$key_hex"),\"catalogEntry\":[1,2]}"
+printf '%s\n' "$source_json" >"$MAILBOX_DATA/mailbox-client.json"
+assert_eq "$(mailbox_source "$(printf 'mailbox_store_id=%s\nmailbox_service_key=%s\nmailbox_catalog_entry=0102\n' "$store_hex" "$key_hex")")" "$source_json"
+if mailbox_source 'mailbox_store_id=bad' >/dev/null; then exit 1; fi
+
+# The actual readiness helper reads only the running unit fixture_invocation's fixture_startup bodies.
+(
+    ready=1 fixture_invocation=11111111111111111111111111111111
+    fixture_startup=$(printf 'mailbox_store_id=%s\nmailbox_service_key=%s\nmailbox_catalog_entry=0102\nmailbox_describe_reply=0102\n' "$store_hex" "$key_hex")
+    systemctl() { [[ $1 == is-active ]] && return "$((1 - ready))"; printf '%s\n' "$fixture_invocation"; }
+    journalctl() { contains "$*" "_SYSTEMD_INVOCATION_ID=$fixture_invocation"; printf '%s\n' "$fixture_startup"; }
+    write_file() { cat >"$1"; }
+    mailbox_ready
+    assert_eq "$(cat "$MAILBOX_DATA/mailbox-client.json")" "$source_json"
+    fixture_startup=mailbox_store_id=bad
+    if mailbox_ready; then exit 1; fi
+    assert_eq "$(cat "$MAILBOX_DATA/mailbox-client.json")" "$source_json"
+    fixture_invocation=''
+    if mailbox_ready; then exit 1; fi
+    ready=0
+    if mailbox_ready; then exit 1; fi
+)
 
 # Exercise actual argument dispatch and live state reads, bypassing only host setup/root.
 server_require_root() { :; }
@@ -63,7 +77,7 @@ for pkarr in 0 1; do
         assert_eq "$(server_main link)" "$expected"
     )
     assert_eq "$(cat "$SERVER_LINK_FILE")" "$expected"
-    json="{\"v\":1,\"relays\":[\"https://relay.example.org\"],\"mailbox\":{\"endpoint_id\":\"$endpoint\",\"direct_addresses\":[\"192.0.2.1:7843\"],\"relay_urls\":[\"https://relay.example.org/\"]}"
+    json="{\"v\":1,\"relays\":[\"https://relay.example.org\"],\"mailbox\":$source_json"
     [[ $pkarr == 0 ]] || json+=',"pkarr":"https://relay.example.org:8443/pkarr"'
     json+='}'
     assert_eq "$expected" "yappers-server:$(printf '%s' "$json" | base64url)"
@@ -71,7 +85,7 @@ done
 
 # A route/name/pkarr change must replace the old cached link and reach the QR encoder.
 printf 'DOMAIN=new.example.org\nWITH_PKARR=0\n' >"$STATE_FILE"
-sed -i 's/192.0.2.1/192.0.2.2/' "$MAILBOX_DATA/mailbox-client.json"
+sed -i 's/\[1,2\]/[1,3]/' "$MAILBOX_DATA/mailbox-client.json"
 qrencode() { printf '%s\n' "$*" >"$TEST_DIR/qr-args"; printf 'ANSI QR\n'; }
 output=$(server_main link)
 load_state
@@ -115,7 +129,7 @@ if server_main logs invalid >/dev/null 2>&1; then exit 1; fi
 if server_main status extra >/dev/null 2>&1; then exit 1; fi
 if server_main uninstall --invalid >/dev/null 2>&1; then exit 1; fi
 
-# Health failures still report all remaining diagnostics, using real metric names.
+# Health failures still report all remaining diagnostics without inventing an HTTP mailbox API.
 (
     relay_healthy() { return 1; }
     mailbox_ready() { :; }
@@ -136,15 +150,15 @@ if server_main uninstall --invalid >/dev/null 2>&1; then exit 1; fi
     contains "$output" 'yappers-firewall.service: active (enabled)'
     contains "$output" 'Certificate expiry: Jan 1 00:00:00 2027 GMT'
     contains "$output" '/var/lib 20G 50%'
-    contains "$output" 'Mailbox queue budget: 256 / 1024 bytes (25.0%)'
+    contains "$output" 'Mailbox reserve: 8 GiB (fixed)'
     relay_healthy() { :; }
     WITH_PKARR=0
     output=$(server_status)
     contains "$output" 'pkarr health: disabled'
     assert_eq "$(cat "$TEST_DIR/health-calls")" 'pkarr checked'
-    curl() { printf '# no budget metrics\n'; }
+    mailbox_ready() { return 1; }
     if server_status >"$TEST_DIR/status"; then exit 1; fi
-    contains "$(cat "$TEST_DIR/status")" 'Mailbox queue budget: unavailable (missing metrics)'
+    contains "$(cat "$TEST_DIR/status")" 'mailbox health: FAILED'
 )
 
 # Logs select only known units and keep bounded, non-paging output.
@@ -359,7 +373,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     contains "$(node_relay_unit)" 'AmbientCapabilities=CAP_NET_BIND_SERVICE'
     contains "$(node_pkarr_unit)" 'ReadWritePaths=/var/lib/iroh-dns-server'
     contains "$(node_mailbox_dropin n.example.org)" \
-        '--bind-port 7843 --config /etc/hub-mailbox/policy.toml --relay-url https://n.example.org'
+        '--bind-port 7843 --no-push --relay-url https://n.example.org'
 
     WITH_MAILBOX=0
     specs=$(node_port_specs)
@@ -374,11 +388,10 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     printf 'DOMAIN=us-1.relay.yappers.io\nWITH_MAILBOX=1\nBINARIES=build:abc\n' >"$NODE_STATE"
     (
         OPT_ALIASES=" B.example.org a.example.org a.example.org"
-        OPT_BUDGET=8G
         node_merge_options
         assert_eq "$DOMAIN $WITH_MAILBOX $BINARIES $WITH_PKARR" 'us-1.relay.yappers.io 1 build:abc 1'
         assert_eq "$ALIASES" 'a.example.org b.example.org'
-        assert_eq "$MAILBOX_BUDGET" 8589934592
+        if (node_parse_args --mailbox-budget 8G) >/dev/null 2>&1; then exit 1; fi
         NODE_STATE="$TEST_DIR/saved.conf"
         node_save_state
         contains "$(cat "$NODE_STATE")" 'ALIASES=a.example.org b.example.org'
@@ -398,7 +411,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         >"$tree/Cargo.lock"
     printf '[toolchain]\nchannel = "1.91.0"\n' >"$tree/rust-toolchain.toml"
     : >"$tree/apps/hub-mailbox/Cargo.toml"
-    cp "$HERE/../hub-mailbox/config.example.toml" "$tree/deploy/hub-mailbox/"
+    [[ ! -f $tree/deploy/hub-mailbox/config.example.toml ]]
     assert_eq "$(lock_version "$tree/Cargo.lock" iroh-relay)" 1.3.0
     assert_eq "$(lock_version "$tree/Cargo.lock" iroh)" 9.9.9
     assert_eq "$(source_toolchain "$tree")" 1.91.0
@@ -440,7 +453,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
             "+1.91.0 install --locked --root $BUILD_ROOT/iroh-servers-1.3.0 --version =1.3.0 iroh-relay --features server"
         contains "$calls" '--version =1.3.0 iroh-dns-server'
         contains "$calls" 'build --release --locked -p hub-mailbox'
-        assert_eq "$POLICY_EXAMPLE" "$BUILD_ROOT/src/deploy/hub-mailbox/config.example.toml"
+        [[ ! -e $STAGE_DIR/hub-mailbox.example.toml ]]
         sed -i 's/^version = "1.3.0"/version = "1.4.0"/' "$tree/Cargo.lock"
         tar -czf "$TEST_DIR/flat.tar.gz" -C "$tree" .
         output=$( (build_binaries) 2>&1) && exit 1
@@ -473,23 +486,24 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         assert_eq "$("$BIN_DIR/iroh-relay")" v2
     )
 
-    # A new policy takes the example with the node's budgets; an existing one is kept.
+    # A stable StoreId and current flags survive a second installation turn.
     (
-        MAILBOX_POLICY="$TEST_DIR/policy.toml" UNIT_DIR="$TEST_DIR/units"
+        MAILBOX_DATA="$TEST_DIR/node-mailbox" UNIT_DIR="$TEST_DIR/units"
         MAILBOX_DROPIN="$UNIT_DIR/hub-mailbox.service.d/policy.conf"
-        POLICY_EXAMPLE="$HERE/../hub-mailbox/config.example.toml"
-        MAILBOX_BUDGET=$((16 * GIB)) DOMAIN=us-1.relay.yappers.io OPT_BUDGET="" CHANGED_UNITS=()
+        DOMAIN=us-1.relay.yappers.io CHANGED_UNITS=()
         write_node_mailbox
-        contains "$(cat "$MAILBOX_POLICY")" 'store_budget_bytes = 17179869184'
-        contains "$(cat "$MAILBOX_POLICY")" 'resolver_budget_bytes = 4294967296'
-        contains "$(cat "$UNIT_DIR/hub-mailbox.service")" 'ReadWritePaths=/var/lib/hub-mailbox'
+        identity=$(cat "$MAILBOX_DATA/store.env")
+        [[ $identity =~ ^HUB_MAILBOX_STORE_ID=[0-9a-f]{32}$ ]]
+        contains "$(cat "$UNIT_DIR/hub-mailbox.service")" "ReadWritePaths=$MAILBOX_DATA"
+        contains "$(cat "$MAILBOX_DROPIN")" '--store-id ${HUB_MAILBOX_STORE_ID}'
         contains "$(cat "$MAILBOX_DROPIN")" '--relay-url https://us-1.relay.yappers.io'
         contains "${CHANGED_UNITS[*]}" hub-mailbox.service
-        printf 'operator edit\n' >"$MAILBOX_POLICY"
         CHANGED_UNITS=()
         write_node_mailbox
-        assert_eq "$(cat "$MAILBOX_POLICY")" 'operator edit'
+        assert_eq "$(cat "$MAILBOX_DATA/store.env")" "$identity"
         assert_eq "${#CHANGED_UNITS[@]}" 0
+        printf 'HUB_MAILBOX_STORE_ID=bad\n' >"$MAILBOX_DATA/store.env"
+        if (write_node_mailbox) >/dev/null 2>&1; then exit 1; fi
     )
 
     # The health check names each failure and counts them.
@@ -509,17 +523,18 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
         }
         output=$(node_health)
         contains "$output" 'ok    pkarr GET through nginx on 8443 (HTTP 404)'
-        contains "$output" 'ok    mailbox metrics'
+        contains "$output" 'ok    mailbox current startup and catalog'
         if contains "$output" FAIL; then exit 1; fi
         curl() { case "$*" in *"%{http_code}"*) printf '502' ;; *healthcheck*) return 7 ;; esac; }
         timedatectl() { printf 'no\n'; }
+        mailbox_ready() { return 1; }
         status=0
         output=$(node_health) || status=$?
         assert_eq "$status" 4
         contains "$output" 'FAIL  pkarr GET through nginx on 8443 (HTTP 502)'
         contains "$output" 'FAIL  iroh-dns-server on 127.0.0.1:8444'
         contains "$output" 'FAIL  clock NTP-synchronized (timedatectl)'
-        contains "$output" 'FAIL  mailbox metrics'
+        contains "$output" 'FAIL  mailbox current startup and catalog'
     )
 
     # Every VPS: binaries for another CPU are refused by name, before they run.
