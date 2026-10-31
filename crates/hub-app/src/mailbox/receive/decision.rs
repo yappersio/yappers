@@ -59,7 +59,7 @@ pub(super) fn receive(
         FriendRequestIngress::new_with_authority(Arc::clone(app), Arc::clone(device), authority)
             .map_err(map_error)?;
     ingress
-        .receive_recorded(
+        .receive_recorded_receipt(
             ReceivedControlSource::Portable(&portable),
             hub_net::FriendControlBody::decision(FriendDecisionBody {
                 version: WireVersion::new(),
@@ -165,6 +165,7 @@ fn authority(
 }
 
 fn map_error(error: FriendIngressError) -> MailboxError {
+    tracing::debug!(?error, "mailbox decision rejected or deferred");
     match error {
         FriendIngressError::Canonical(error) => error.into(),
         FriendIngressError::RemoteCrypto(error)

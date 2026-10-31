@@ -6,7 +6,8 @@
 //! No request shows on either side, and nothing new goes on the wire.
 //!
 //! Driven by events only: an admitted request, a refreshed peer manifest, and the start of
-//! the account network. No timer. Work ends when the request is answered, is more than
+//! the account network. Contention waits share the existing worker's finite deadline.
+//! Work ends when the request is answered, is more than
 //! [`RESYNC_WINDOW_MS`] old, or the friendship ended, was blocked, or this device was revoked.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -86,6 +87,7 @@ impl HubApp {
         self: &Arc<Self>,
         device: Arc<DeviceKeyBundle>,
         local: AccountId,
+        endpoint: hub_net::IrohEndpoint,
     ) {
         let _ = self.stop_friend_resync().await;
         let (sender, mut receiver) = mpsc::channel(QUEUE);
@@ -109,8 +111,12 @@ impl HubApp {
                     return;
                 };
                 let device = Arc::clone(&device);
-                let _ =
-                    tokio::task::spawn_blocking(move || run_check(&strong, &device, check)).await;
+                let endpoint = endpoint.clone();
+                let cancel = stopped.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    run_check(&strong, &device, &endpoint, &cancel, check)
+                })
+                .await;
             }
         });
         *self

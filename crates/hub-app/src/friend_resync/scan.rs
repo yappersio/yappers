@@ -37,6 +37,11 @@ pub(super) fn unanswered_request(
     let Some(snapshot) = app.store().documents().get_relationship(&descriptor)? else {
         return Ok(None);
     };
+    let authorized =
+        crate::account_view_publication::requested_parents(app.store(), local, peer, checkpoint)?
+            .into_iter()
+            .flatten()
+            .collect::<BTreeSet<_>>();
     let mut document = hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)?;
     let mut requests = Vec::new();
     let mut answered = BTreeSet::new();
@@ -44,11 +49,14 @@ pub(super) fn unanswered_request(
     for record in document.records()? {
         if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
             match decode_canonical_body::<RequestPlain>(record.value.as_slice()) {
-                Ok(request) if request.sender == peer && request.recipient == local => {
+                Ok(request)
+                    if request.sender == peer
+                        && request.recipient == local
+                        && record.event_id.is_some_and(|id| authorized.contains(&id)) =>
+                {
                     requests.push((FriendRequestId::from_bytes(request.request_id), request))
                 }
-                Ok(_) | Err(hub_core::codec::CanonicalWireError::Unknown(_)) => {}
-                Err(error) => return Err(error.into()),
+                Ok(_) | Err(_) => {}
             }
             continue;
         }

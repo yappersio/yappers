@@ -273,6 +273,18 @@ impl FriendRequestIngress {
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
+        self.receive_recorded_receipt(authenticated_sender, body, authority, now_ms)
+            .and_then(|(receipt, _)| self.prepare_durable_receipt(receipt))
+    }
+
+    /// Persists the decision and local receipt; mailbox custody needs no live receipt carrier.
+    pub(crate) fn receive_recorded_receipt(
+        &self,
+        authenticated_sender: ReceivedControlSource<'_>,
+        body: FriendControlBody,
+        authority: &FinalizedArtifactAuthorityEvidence,
+        now_ms: u64,
+    ) -> Result<(hub_core::receipt::Receipt, IngressAdmission), FriendIngressError> {
         let byte_count = control_ciphertext_bytes(&body);
         let result = self.receive_inner(authenticated_sender, body, authority, now_ms);
         let outcome = match &result {
@@ -284,7 +296,7 @@ impl FriendRequestIngress {
             Err(_) => LocalDiagnosticOutcome::Rejected,
         };
         self.record_diagnostic(now_ms, byte_count, outcome);
-        result.map(|(receipt, _)| receipt)
+        result
     }
 
     fn warn_refused_at_limit(&self, now_ms: u64) {
@@ -432,7 +444,7 @@ impl FriendRequestIngress {
         body: FriendControlBody,
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
-    ) -> Result<(PreparedFriendReceipt, IngressAdmission), FriendIngressError> {
+    ) -> Result<(hub_core::receipt::Receipt, IngressAdmission), FriendIngressError> {
         let body = match body {
             FriendControlBody::Decision(body) => body,
             FriendControlBody::Request(_) => return Err(FriendIngressError::WrongCarrier),
@@ -483,7 +495,9 @@ impl FriendRequestIngress {
                     return Err(FriendIngressError::PersistedReceiptLookup(Box::new(error)));
                 }
             };
-            if let Some(receipt) = persisted {
+            if let Some(receipt) = persisted
+                && !matches!(authenticated_sender, ReceivedControlSource::Portable(_))
+            {
                 hub_crypto::verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                     .map_err(FriendIngressError::PersistedReceiptCrypto)?;
                 if payload_kind == PayloadKind::Request {
@@ -495,9 +509,7 @@ impl FriendRequestIngress {
                     .reconcile_one(envelope.to_account, envelope.packet_id)
                     .map_err(|error| FriendIngressError::Publication(Box::new(error)))?;
                 }
-                return self
-                    .prepare_durable_receipt(receipt)
-                    .map(|receipt| (receipt, IngressAdmission::Admitted));
+                return Ok((receipt, IngressAdmission::Admitted));
             }
             body.validate_shape()?;
         }
@@ -538,13 +550,26 @@ impl FriendRequestIngress {
             }
         };
 
-        let verified_packet = decrypt_verified_packet(
-            &self.recipient,
-            &self.recipient_manifest,
-            prepared_authority.evaluation().historical().manifest(),
-            envelope,
-            now_ms,
-        )?;
+        let verified_packet = match authenticated_sender {
+            ReceivedControlSource::Portable(artifact) => {
+                if artifact.packet() != envelope {
+                    return Err(hub_crypto::CryptoError::SelectorMismatch.into());
+                }
+                hub_crypto::decrypt_verified_mailbox_packet(
+                    &self.recipient,
+                    self.recipient_manifest.id_body.account_id,
+                    artifact,
+                    now_ms,
+                )?
+            }
+            _ => decrypt_verified_packet(
+                &self.recipient,
+                &self.recipient_manifest,
+                prepared_authority.evaluation().historical().manifest(),
+                envelope,
+                now_ms,
+            )?,
+        };
         let plaintext = verified_packet.plaintext();
         let payload = decode_payload(
             payload_kind,
@@ -620,6 +645,15 @@ impl FriendRequestIngress {
                 &lane,
                 admission == NewRelationshipAdmission::Admit,
                 |context| {
+                    if matches!(authenticated_sender, ReceivedControlSource::Portable(_)) {
+                        return hub_crypto::local_mailbox_receipt(
+                            &self.recipient,
+                            &verified_packet,
+                            context.receipt_seq,
+                            now_ms,
+                        )
+                        .map_err(Into::into);
+                    }
                     let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
                         version: WireVersion::new(),
                         delivery_id: context.envelope.delivery_id,
@@ -652,9 +686,7 @@ impl FriendRequestIngress {
             } else {
                 received.inbox.receipt
             };
-            return self
-                .prepare_durable_receipt(receipt)
-                .map(|receipt| (receipt, IngressAdmission::RefusedAtLimit));
+            return Ok((receipt, IngressAdmission::RefusedAtLimit));
         }
         let _imported_return_hub_card =
             crate::ImportedHubCard::new(verified_return_hub_card, received.hub_card);
@@ -710,8 +742,7 @@ impl FriendRequestIngress {
             self.app
                 .signal_delivery_retry(envelope.to_account, envelope.from_account);
         }
-        self.prepare_durable_receipt(received.inbox.receipt)
-            .map(|receipt| (receipt, IngressAdmission::Admitted))
+        Ok((received.inbox.receipt, IngressAdmission::Admitted))
     }
 
     /// `receipt` restated as `RETRY_LATER` under this device's signature.

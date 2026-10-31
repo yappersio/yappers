@@ -716,7 +716,7 @@ impl AccountNetworkRuntime {
         };
         backgrounds.account_sync = Some(account_sync);
         // Test round #32: answer accepted friends' new requests (`crate::friend_resync`).
-        app.start_friend_resync(Arc::clone(&device), identity.account_id())
+        app.start_friend_resync(Arc::clone(&device), identity.account_id(), endpoint.clone())
             .await;
         // ADR 0055 plan slice S11c: the scoped room session scheduler.
         // `AccountProtocolServer::start_inner` already registered the
@@ -1826,8 +1826,7 @@ async fn start_dm_attachment_maintenance(
     Ok(lifecycle)
 }
 
-/// R-NET-4: starts polling the account's mailboxes with an inbox signing
-/// with `authority`, each completed poll waking the delivery retries.
+/// Starts the coalescing receive owner with current account/device authority.
 async fn start_mailbox_poll(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,

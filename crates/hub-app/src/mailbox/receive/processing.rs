@@ -313,6 +313,7 @@ pub(super) fn quarantine(
         | MailboxError::InvalidInput(_) => QuarantineState::INTEGRITY_BLOCKED,
         _ => return Err(error),
     };
+    tracing::debug!(?state, ?error, "mailbox copy retained without an effect");
     store
         .mailbox()
         .quarantine_copy(account, source, copy, state, now)?;

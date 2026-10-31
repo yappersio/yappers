@@ -150,9 +150,10 @@ pub(crate) async fn import(
         return Err(DiscoveryImportError::Pending);
     };
     let store = context.store;
-    let permit = Arc::clone(&resources.setup)
-        .try_acquire_owned()
-        .map_err(|_| FetchError::Busy)?;
+    let permit = timeout_at(deadline, Arc::clone(&resources.setup).acquire_owned())
+        .await
+        .map_err(|_| FetchError::Deadline)?
+        .map_err(|_| FetchError::Poisoned)?;
     let request_discovery = verified.exact().clone();
     let pins = catalog
         .stores()

@@ -1,6 +1,12 @@
 //! Bounded event-driven re-sync checks and per-peer answer backoff.
 use super::*;
-pub(super) fn run_check(app: &Arc<HubApp>, device: &DeviceKeyBundle, check: Check) {
+pub(super) fn run_check(
+    app: &Arc<HubApp>,
+    device: &DeviceKeyBundle,
+    endpoint: &hub_net::IrohEndpoint,
+    cancel: &CancellationToken,
+    check: Check,
+) {
     let (local, only, after) = match check {
         Check::Peer(local, peer) => (local, Some(peer), None),
         Check::All(local, after) => (local, None, after),
@@ -57,18 +63,21 @@ pub(super) fn run_check(app: &Arc<HubApp>, device: &DeviceKeyBundle, check: Chec
                     )
             })
             .map(|contact| contact.peer_account)
-            .take(65)
+            .take(2)
             .collect::<Vec<_>>(),
     };
     drop(seen);
-    if peers.len() > 64 {
-        peers.truncate(64);
+    if peers.len() > 1 {
+        peers.truncate(1);
         if let Some(last) = peers.last() {
             app.queue_friend_resync(Check::All(local, Some(*last)));
         }
     }
     for peer in peers {
-        match answer_peer(app, device, checkpoint, local, peer) {
+        if cancel.is_cancelled() {
+            break;
+        }
+        match answer_peer(app, device, endpoint, cancel, checkpoint, local, peer) {
             Err(error) => {
                 tracing::warn!(%error, "friend re-sync: an accepted friend's request stays unanswered")
             }
@@ -93,15 +102,26 @@ pub(super) fn run_check(app: &Arc<HubApp>, device: &DeviceKeyBundle, check: Chec
 fn answer_peer(
     app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
+    endpoint: &hub_net::IrohEndpoint,
+    cancel: &CancellationToken,
     checkpoint: &AccountViewCheckpoint,
     local: AccountId,
     peer: AccountId,
 ) -> Result<(), ResyncError> {
-    let Some((request_id, requested, history)) = unanswered_request(app, checkpoint, local, peer)?
-    else {
+    let Some((request_id, requested, _)) = unanswered_request(app, checkpoint, local, peer)? else {
         tracing::debug!("friend re-sync: no unanswered request of an accepted friend");
         return Ok(());
     };
+    refresh_requester(app, endpoint, local, &requested, cancel)?;
+    let (view, _) = app.friend_view(local, crate::SettleWait::Wait)?;
+    let Some((current_id, current, history)) =
+        unanswered_request(app, view.checkpoint(), local, peer)?
+    else {
+        return Ok(());
+    };
+    if current_id != request_id || current != requested || cancel.is_cancelled() {
+        return Ok(());
+    }
     // An accepted friend asking again most likely restored from its words: if this device
     // holds its backup, look its restore locator up now, past the usual wait.
     app.signal_friend_recovery_probe_now(local, peer);
@@ -224,4 +244,46 @@ fn requeue_at(app: &Arc<HubApp>, local: AccountId, peer: AccountId, at: Instant)
             app.schedule_friend_resync(local, peer);
         }
     });
+}
+
+fn refresh_requester(
+    app: &HubApp,
+    endpoint: &hub_net::IrohEndpoint,
+    local: AccountId,
+    request: &RequestPlain,
+    cancel: &CancellationToken,
+) -> Result<(), ResyncError> {
+    let discovery = hub_core::mailbox::request::FriendDiscovery {
+        account_id: request.sender,
+        name: request.name.clone(),
+        bootstrap: request.sender_bootstrap.clone(),
+        authority: request.authority.clone(),
+        ext: Default::default(),
+    };
+    let invite = hub_core::friend_invite::FriendInvite::new(&discovery)?;
+    // This owned blocking job is joined at shutdown; cancellation also ends its bounded I/O.
+    tokio::runtime::Handle::current().block_on(async {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err("friend re-sync stopped".into()),
+            result = tokio::time::timeout(crate::mailbox::fetch::MAX_FETCH_TIME, async {
+                let mut attempt = 0;
+                loop {
+                    let result = Box::pin(crate::friend_code_resolution::import_friend_invite_on_endpoint(
+                        app, endpoint, local, &invite)).await;
+                    let busy = matches!(&result,
+                        Err(crate::FriendCodeResolutionError::Authority(error))
+                            if matches!(error.as_ref(),
+                                crate::mailbox::discovery::DiscoveryImportError::Acquisition(error)
+                                    if matches!(error.as_ref(),
+                                        crate::mailbox::acquisition::AcquisitionError::Busy)));
+                    if !busy || attempt == 7 {
+                        return result.map(|_| ()).map_err(Into::into);
+                    }
+                    tokio::time::sleep(Duration::from_millis(250_u64 << attempt.min(3))).await;
+                    attempt += 1;
+                }
+            }) => result.unwrap_or_else(|_| Err("friend re-sync authority deadline".into())),
+        }
+    })
 }
