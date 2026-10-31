@@ -6,7 +6,7 @@ use hub_net::protocols::mailbox::MailboxClient;
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -91,11 +91,21 @@ impl AccountResources {
 }
 /// Bounded application-owned registry, including a pending pairing's account.
 #[derive(Default)]
-pub(crate) struct AccountResourceRegistry(Mutex<BTreeMap<AccountId, Arc<AccountResources>>>);
+pub(crate) struct AccountResourceRegistry {
+    rows: Mutex<BTreeMap<AccountId, Arc<AccountResources>>>,
+    store: Weak<hub_store::Store>,
+}
 impl AccountResourceRegistry {
+    pub(crate) fn new(store: &Arc<hub_store::Store>) -> Self {
+        Self {
+            rows: Mutex::default(),
+            store: Arc::downgrade(store),
+        }
+    }
+
     /// Releases pooled mailbox links before their existing endpoint is shut down.
     pub(crate) fn close_from(&self, local: hub_net::IrohEndpointId) {
-        let rows = match self.0.lock() {
+        let rows = match self.rows.lock() {
             Ok(rows) => rows,
             Err(error) => error.into_inner(),
         };
@@ -109,12 +119,27 @@ impl AccountResourceRegistry {
         if account.as_bytes() == &[0; 32] {
             return Err(FetchError::Identity);
         }
-        let mut rows = self.0.lock().map_err(|_| FetchError::Poisoned)?;
+        let mut rows = self.rows.lock().map_err(|_| FetchError::Poisoned)?;
         if let Some(resources) = rows.get(&account) {
             return Ok(Arc::clone(resources));
         }
         if rows.len() == MAX_ACCOUNT_RESOURCES {
-            return Err(FetchError::Busy);
+            let current = self
+                .store
+                .upgrade()
+                .map(|store| store.local_identity())
+                .transpose()
+                .map_err(hub_store::mailbox::MailboxError::from)?
+                .flatten()
+                .map(|identity| identity.account_id());
+            rows.retain(|account, resources| {
+                Some(*account) == current
+                    || Arc::strong_count(resources) > 1
+                    || resources.fetch.begin().is_err()
+            });
+            if rows.len() == MAX_ACCOUNT_RESOURCES {
+                return Err(FetchError::Busy);
+            }
         }
         let resources = Arc::new(AccountResources {
             fetch_wake: Mutex::new(None),
@@ -140,6 +165,47 @@ mod tests {
     //! Pairing and finalized owners cannot create overlapping account opportunities.
     #![allow(clippy::unwrap_used)]
     use super::*;
+    #[test]
+    fn the_current_identity_keeps_its_idle_wake_owner_when_other_accounts_are_reclaimed() {
+        let f = hub_store::mailbox::test_support::Fixture::new();
+        let current = f.local.account();
+        let app = crate::HubApp::from_shared_store(Arc::new(f.store));
+        let resources = app.mailbox_resources.get(current).unwrap();
+        let weak = Arc::downgrade(&resources);
+        drop(resources);
+        for marker in 1..12 {
+            drop(
+                app.mailbox_resources
+                    .get(AccountId::from_bytes([marker; 32]))
+                    .unwrap(),
+            );
+        }
+        assert!(Arc::ptr_eq(
+            &weak.upgrade().unwrap(),
+            &app.mailbox_resources.get(current).unwrap()
+        ));
+    }
+    #[test]
+    fn inactive_accounts_are_reclaimed_but_an_admitted_job_keeps_its_resources() {
+        let registry = AccountResourceRegistry::default();
+        let first = AccountId::from_bytes([1; 32]);
+        let resource = registry.get(first).unwrap();
+        let lease = resource.fetch.begin().unwrap();
+        let weak = Arc::downgrade(&resource);
+        drop(resource);
+        for marker in 2..12 {
+            drop(registry.get(AccountId::from_bytes([marker; 32])).unwrap());
+        }
+        assert!(Arc::ptr_eq(
+            &weak.upgrade().unwrap(),
+            &registry.get(first).unwrap()
+        ));
+        drop(lease);
+        for marker in 12..20 {
+            drop(registry.get(AccountId::from_bytes([marker; 32])).unwrap());
+        }
+        assert!(weak.upgrade().is_none());
+    }
     #[test]
     fn retained_source_rotation_is_shared_across_receiver_owners_and_visits_all_pairs() {
         use hub_core::mailbox::ids::StoreId;
@@ -189,15 +255,10 @@ mod tests {
     #[test]
     fn registry_is_bounded_without_eviction_of_an_active_account() {
         let registry = AccountResourceRegistry::default();
-        for id in 1..=MAX_ACCOUNT_RESOURCES as u8 {
-            registry.get(AccountId::from_bytes([id; 32])).unwrap();
-        }
-        let lease = registry
-            .get(AccountId::from_bytes([1; 32]))
-            .unwrap()
-            .fetch
-            .begin()
-            .unwrap();
+        let active = (1..=MAX_ACCOUNT_RESOURCES as u8)
+            .map(|id| registry.get(AccountId::from_bytes([id; 32])).unwrap())
+            .collect::<Vec<_>>();
+        let lease = active.first().unwrap().fetch.begin().unwrap();
         assert!(matches!(
             registry.get(AccountId::from_bytes([99; 32])),
             Err(FetchError::Busy)

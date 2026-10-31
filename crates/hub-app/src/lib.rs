@@ -850,6 +850,7 @@ impl HubApp {
 
     fn from_shared_store(store: Arc<Store>) -> Self {
         let mailbox_acquisition = mailbox::acquisition::AcquisitionCoordinator::new();
+        let mailbox_resources = mailbox::resources::AccountResourceRegistry::new(&store);
         Self {
             store,
             account_authority: Arc::new(Mutex::new(BTreeMap::new())),
@@ -919,7 +920,7 @@ impl HubApp {
             mailbox_catalog: Mutex::new(Arc::new(
                 hub_net::mailbox_catalog::MailboxCatalog::default(),
             )),
-            mailbox_resources: mailbox::resources::AccountResourceRegistry::default(),
+            mailbox_resources,
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
             #[cfg(test)]
             request_admission_preparations: std::sync::atomic::AtomicUsize::new(0),
