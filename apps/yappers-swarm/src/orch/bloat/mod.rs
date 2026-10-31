@@ -1986,12 +1986,16 @@ impl Bloat {
     /// Deletes the generated and exported files every bot left in its work
     /// directory (and the blob stores' data files with `prune_blobs`), after
     /// the data directories were measured.
-    /// How long the window's last actions may run on after it.
+    /// How long the window's last actions may run on after it: a download's
+    /// whole call too, so none is cut before it records.
     fn drain(&self) -> Duration {
         let bloat = &self.config.bloat;
-        DRAIN.max(Duration::from_secs(
-            bloat.ban_linger_s + bloat.catch_up_deadline_s + 120,
-        ))
+        let download = MESSAGE_WAIT + Duration::from_secs(self.config.timeouts.attachment_s + 30);
+        DRAIN
+            .max(Duration::from_secs(
+                bloat.ban_linger_s + bloat.catch_up_deadline_s + 120,
+            ))
+            .max(download)
     }
 
     fn cleanup(&self) {

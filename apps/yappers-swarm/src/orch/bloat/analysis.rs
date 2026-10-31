@@ -32,6 +32,9 @@ const GRANT_ROWS_PER_DEVICE_CHANNEL: u64 = 2;
 /// A record lands a moment after what it records (a command answers after
 /// the app acted).
 const RECORD_SLACK_MS: u64 = 2_000;
+/// A planned quit may take this long after its record before the bot is
+/// gone (the fleet's quit grace).
+const QUIT_GRACE_MS: u64 = 30_000;
 /// A download that waited for a holder failed on the app only when a holder
 /// was reachable at least this long of the wait.
 const HOLDER_REACHABLE_MS: u64 = 30_000;
@@ -422,7 +425,8 @@ fn holder_reachable_ms(records: &Records, download: &DownloadRecord, end: u64) -
         .sum()
 }
 
-/// Why a download that failed was the plan's doing, not the app's, if it was:
+/// Why a download that failed was the plan's doing, not the app's, if it was
+/// (each cause only with the errors it produces):
 /// - `deleted`: its message was deleted before the fetch ended;
 /// - `downloader_banned`: the downloading account was banned before then;
 /// - `downloader_churn`: a planned quit or kill ended the downloading bot;
@@ -431,18 +435,32 @@ fn holder_reachable_ms(records: &Records, download: &DownloadRecord, end: u64) -
 ///   else had fetched the file).
 fn expected_failure(records: &Records, download: &DownloadRecord) -> Option<&'static str> {
     let error = download.error.as_deref()?;
+    let code = error_code(error);
     let end = download.at + download.ms.unwrap_or(0);
     let by = end + RECORD_SLACK_MS;
+    let holder_wait = error.starts_with("fetch_hung") && error.ends_with("waits for a holder");
+    // What a message gone from under the fetch, or from the downloader's view, ends it with.
+    let message_gone = holder_wait
+        || matches!(
+            code,
+            "nonce_not_found"
+                | "message_not_arrived"
+                | "attachment_not_listed"
+                | "scoped_attachment_wait_ended"
+                | "scoped_rejected"
+        );
     let deleted = records.followups.iter().any(|followup| {
         followup.kind == "delete"
             && followup.ok
             && followup.message == download.message
             && followup.done_at.is_some_and(|at| at <= by)
     });
-    if deleted {
+    if deleted && message_gone {
         return Some("deleted");
     }
-    if banned_at(records, BloatPlan::account_of(&download.device)).is_some_and(|at| at <= by) {
+    let banned =
+        banned_at(records, BloatPlan::account_of(&download.device)).is_some_and(|at| at <= by);
+    if banned && (message_gone || matches!(code, "scoped_no_channel_access" | "bot_exited")) {
         return Some("downloader_banned");
     }
     let churned = records.offline.iter().any(|period| {
@@ -450,14 +468,15 @@ fn expected_failure(records: &Records, download: &DownloadRecord) -> Option<&'st
             && period
                 .churn
                 .down_at
-                .is_some_and(|at| at + RECORD_SLACK_MS >= download.at && at <= by)
+                .is_some_and(|at| at + QUIT_GRACE_MS >= download.at && at <= by)
     });
-    if error.contains("bot_exited") && churned {
+    if churned && matches!(code, "bot_exited" | "bot_offline") {
         return Some("downloader_churn");
     }
-    let waited = error.starts_with("scoped_attachment_wait_ended")
-        || (error.starts_with("fetch_hung") && error.ends_with("waits for a holder"));
-    if waited && holder_reachable_ms(records, download, end) < HOLDER_REACHABLE_MS {
+    let settled = error.starts_with("scoped_attachment_wait_ended")
+        && error.ends_with("reads not_downloaded");
+    if (holder_wait || settled) && holder_reachable_ms(records, download, end) < HOLDER_REACHABLE_MS
+    {
         return Some("no_holder");
     }
     None
@@ -1837,7 +1856,8 @@ mod tests {
         });
         assert_eq!(expected_failure(&records, &download), None);
         // Back, but off its link for all of it but 20 s.
-        let (mut records, download) = waited("scoped_attachment_wait_ended m1.jpg reads x");
+        let settled = "scoped_attachment_wait_ended m1.jpg reads not_downloaded";
+        let (mut records, download) = waited(settled);
         records.offline.push(down("a01-d1", 90, Some(400)));
         records.flaky.push(super::super::FlakyRecord {
             device: "a01-d1".to_owned(),
@@ -1847,6 +1867,10 @@ mod tests {
         });
         assert_eq!(expected_failure(&records, &download), Some("no_holder"));
         assert_eq!(holder_reachable_ms(&records, &download, 700_000), 20_000);
+        // A wait that settled anything but "not downloaded" is no holder's doing.
+        let mut invalid = download.clone();
+        invalid.error = Some("scoped_attachment_wait_ended m1.jpg reads invalid".to_owned());
+        assert_eq!(expected_failure(&records, &invalid), None);
     }
 
     #[test]
@@ -1886,6 +1910,13 @@ mod tests {
             expected_failure(&records, &download),
             Some("downloader_churn")
         );
+        // A call that raced a quit begun 20 s before it.
+        let (mut records, download) = waited("fetch_verify: bot_offline");
+        records.offline.push(down("r01-d1", 80, Some(900)));
+        assert_eq!(
+            expected_failure(&records, &download),
+            Some("downloader_churn")
+        );
         // A real failure stays one, whatever else happened to the author.
         let (mut records, download) = waited("message_not_arrived not shown within 120000 ms");
         records.offline.push(down("a01-d1", 90, None));
@@ -1893,6 +1924,17 @@ mod tests {
         let (mut records, download) = waited("fetch_hung no outcome within 600 s, stuck in hash");
         records.offline.push(down("a01-d1", 90, None));
         assert_eq!(expected_failure(&records, &download), None);
+        // ... and whatever happened to its message or its downloader.
+        records.followups.push(super::super::FollowupRecord {
+            kind: "delete".to_owned(),
+            message: "m1".to_owned(),
+            ok: true,
+            done_at: Some(300_000),
+            ..Default::default()
+        });
+        assert_eq!(expected_failure(&records, &download), None, "deleted");
+        records.bans.push(ban("r01", 650));
+        assert_eq!(expected_failure(&records, &download), None, "banned");
         assert_eq!(error_code("fetch_verify: bot_exited"), "bot_exited");
         assert_eq!(error_code(HUNG), "fetch_hung");
     }

@@ -1108,7 +1108,7 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
     // still makes (a waiting file's next view poll) fails as stale.
     let mut stopping = bot.stopping.subscribe();
     // The message wait comes before the deadline; a message it never saw and
-    // the lookup cannot find either is `message_not_arrived`.
+    // the first lookup cannot find either is `message_not_arrived`.
     let waited = AtomicU64::new(0);
     let fetch = async {
         set_stage("message wait");
@@ -1117,11 +1117,14 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
         set_stage("lookup");
         let outcome =
             tokio::time::timeout(deadline, verify_inner(bot, item, &folder, &stage)).await;
+        let in_lookup = stage.lock().is_ok_and(|stage| *stage == "lookup");
         match outcome {
-            Ok(Err(error)) if !shown && error.code == "nonce_not_found" => Err(CmdError::new(
-                "message_not_arrived",
-                format!("not shown within {} ms", item["messageWaitMs"]),
-            )),
+            Ok(Err(error)) if !shown && in_lookup && error.code == "nonce_not_found" => {
+                Err(CmdError::new(
+                    "message_not_arrived",
+                    format!("not shown within {} ms", item["messageWaitMs"]),
+                ))
+            }
             Ok(result) => result,
             Err(_) => Err(CmdError::new(
                 "fetch_hung",
