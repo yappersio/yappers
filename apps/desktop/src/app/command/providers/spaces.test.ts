@@ -35,7 +35,7 @@ const context: CommandProviderContext = {
   voice: null,
   appearance: {
     current: "sky",
-    names: { sky: "Open Sky", night: "Night Transit", lens: "Aperture", horizon: "Horizon", pixel: "Pixel City", relay: "Relay" },
+    names: { sky: "Open Sky", night: "Night Transit", lens: "Aperture", horizon: "Horizon", pixel: "Pixel City", relay: "Relay", terminal: "Threshold" },
   },
 };
 

@@ -32,6 +32,7 @@ import {
   HubIconButton,
   type HubButtonShortcut,
 } from "../../shared/ui/primitive/HubButton";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import {
@@ -239,7 +240,7 @@ function ConnectedVoicePanel({
   // so the channel list keeps its height in a call.
   const experience = useVoiceExperience();
   const shareAvailable = useShareScreenAvailable();
-  const dockedShare = experience === "horizon" && shareAvailable;
+  const dockedShare = getThemePack(experience).voiceSharePlacement === "controls" && shareAvailable;
   return (
     <ScopedVoicePanel
       voice={voice}

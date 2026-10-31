@@ -1,7 +1,9 @@
 import { Folder, Plus, LogIn, RefreshCw } from "lucide-react";
-import { useEffect, useRef, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, type PointerEvent } from "react";
 import type { SwitcherProps } from "../app/shell/useSwitcherItem";
 import { FolderArtGlyph } from "../features/dock/FolderArt";
+import { useDecor } from "../shared/theme/decorSlots";
+import { switcherSpaceOrder } from "../app/shell/switcherModel";
 import { useI18n } from "../i18n/I18nProvider";
 import { MobileSpaceArt } from "./MobileSpaceArt";
 import "./mobileDock.css";
@@ -50,9 +52,13 @@ function DockItem({ props, index }: { props: SwitcherProps; index: number }) {
 
 export function MobileDock(props: SwitcherProps) {
   const { messages } = useI18n();
-  return <>
+  const Marks = useDecor("SpaceMarks");
+  const ids = useMemo(() => switcherSpaceOrder(props.items).map(item => item.spaceId),
+    [props.items]);
+  return <Marks accountId={props.accountId} ids={ids}>
     {props.status === "loading" && <div className="mobile-dock-loading" role="status" aria-label={messages.shell.switcher.refreshing}>{[0, 1, 2].map(key => <span key={key} />)}</div>}
     {props.status === "error" && <button type="button" className="mobile-dock-space" aria-label={messages.common.retry} onClick={props.onRetry}><RefreshCw size={22} /></button>}
-    <ul className="mobile-dock-items" data-scroller="">{props.items.map((item, index) => <DockItem key={item.id} props={props} index={index} />)}</ul>
-  </>;
+    <ul className="mobile-dock-items" data-scroller="">{props.items.map((item, index) =>
+      <DockItem key={item.id} props={props} index={index} />)}</ul>
+  </Marks>;
 }

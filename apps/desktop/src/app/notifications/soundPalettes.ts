@@ -270,4 +270,5 @@ export const SOUND_PALETTES: Readonly<Record<ExperienceId, Palette>> = {
   horizon: HORIZON,
   pixel: PIXEL,
   relay: RELAY,
+  terminal: LENS,
 };

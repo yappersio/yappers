@@ -1,7 +1,7 @@
 import { anatomyClass } from "../ui/anatomy";
 // The experience picker (design-system 10.12.3, 10.13.1 and 11.9), placed by
 // Settings > Appearance (P9) and onboarding's "Pick your experience" step
-// (P10). Six ChoiceCards with a live miniature of each look, the scheme row,
+// (P10). ChoiceCards with a live miniature of each look, the scheme row,
 // and in Settings the day-and-night switch with its two look selects. Every
 // input goes through the picker model (`applyPickerInput`); the frame moves
 // at once, the card plays its pack's accent, and the whole app switches after
@@ -64,6 +64,7 @@ const NO_ACCENTS: Readonly<Record<ExperienceId, number>> = {
   horizon: 0,
   pixel: 0,
   relay: 0,
+  terminal: 0,
 };
 
 const SCHEMES = ["light", "dark", "system"] as const;
@@ -106,14 +107,14 @@ function LookSwatch({ look }: { look: LookId }) {
   );
 }
 
-/** A look's name: the experience name stays English (D4), a derived look's variant is translated (D14). */
+/** Proper names stay English unless their catalog explicitly supplies a localized name. */
 function LookName({ look }: { look: LookId }) {
   const { messages } = useI18n();
   const copy = messages.appearance;
-  const entry: { name: string; variant?: string } = copy.looks[look];
+  const entry: { name: string; variant?: string; lang?: string } = copy.looks[look];
   return (
     <>
-      <span lang="en">{entry.name}</span>
+      <span lang={entry.lang ?? "en"}>{entry.name}</span>
       {entry.variant === undefined ? null : `${copy.lookSeparator}${entry.variant}`}
     </>
   );
@@ -152,6 +153,11 @@ export function ExperiencePickerView({
   const id = useId();
   const rootRef = useRef<HTMLDivElement>(null);
   const warmed = useRef<ExperienceId | null>(null);
+  useLayoutEffect(() => {
+    if (variant !== "onboarding") return;
+    rootRef.current?.querySelector<HTMLInputElement>('input[data-part="item-input"]:checked')
+      ?.closest<HTMLElement>(CARD_ITEM)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [variant, view.framed]);
   const schemeLabelId = `${id}-scheme`;
   const selectIds = { dayLook: `${id}-day`, nightLook: `${id}-night` } as const;
 
@@ -185,13 +191,15 @@ export function ExperiencePickerView({
 
   const cards: HubChoiceCardOption[] = EXPERIENCE_IDS.map((experience) => {
     const look = view.previews[experience];
-    const entry = copy.experiences[experience];
+    const entry: { name: string; description: string; lang?: string } =
+      copy.experiences[experience];
     return {
       value: experience,
       // D7: named by the name and the scheme tag (the label), then the tags (`tagInName`).
       label: (
         <span data-part="heading" className="hub-has-part hub-part-heading">
-          <span data-part="name" data-type="author" data-truncate="" lang="en" className="hub-has-part hub-part-name">
+          <span data-part="name" data-type="author" data-truncate="" lang={entry.lang ?? "en"}
+            className="hub-has-part hub-part-name">
             {entry.name}
           </span>{" "}
           <span data-part="scheme-tag" data-type="micro" className="hub-has-part hub-part-scheme-tag">

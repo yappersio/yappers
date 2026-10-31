@@ -86,10 +86,11 @@ export interface NameLookDraw {
  * colour made readable there (`readableRoleColor`) and the badge with the role it names. One rule
  * for every surface that draws a name.
  */
-export function nameLookFor(look: ResolvedMemberLook | undefined, screen: LookId): NameLookDraw {
+export function nameLookFor(look: ResolvedMemberLook | undefined, screen: LookId,
+  backgrounds?: readonly string[]): NameLookDraw {
   if (look === undefined) return { color: undefined, badge: null };
   return {
-    color: look.color === null ? undefined : readableRoleColor(look.color, screen),
+    color: look.color === null ? undefined : readableRoleColor(look.color, screen, backgrounds),
     badge:
       look.badge !== null && look.badgeRoleName !== null
         ? { icon: look.badge, roleName: look.badgeRoleName }

@@ -37,7 +37,8 @@ import type { MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
-import { ScopedRoleBadge, useRoleColor } from "./ScopedRoleName";
+import { ScopedRoleBadge } from "./ScopedRoleName";
+import { useRoleColor } from "./useRoleColor";
 import { useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   createMemberViewCache,

@@ -53,6 +53,7 @@ export const PREVIEW_SCENARIOS = {
   "startup-optimizing": "Startup storage optimization phase",
   "push-privacy": "Wake-up push follows the mobile privacy-mode default",
   "voice-connected": "Like default, with this device in Tokyo Crew's Lounge voice channel",
+  "dock-200": "Two hundred Spaces for switcher event-cost checks",
   "dock-many": "Fifteen Spaces with the Workspace and connected voice fixtures",
   "content-people": "Twenty people for Lens avatar scene variety",
   "content-landmarks": "Twenty Spaces for skyline art variety at desktop and phone sizes",
@@ -346,9 +347,10 @@ export function buildPreviewWorld(scenario, options = {}) {
     mockup !== null ? mockup.spaces : empty ? [] : scenario === "new-space" ? [SUNDAY_HIKES] : DEFAULT_SPACES;
   const spaceSpecs =
     linkMapSpaces(scenario, baseSpecs) ?? withMessageLab(scenario, baseSpecs) ?? baseSpecs;
-  const crowdSpecs = scenario === "dock-many" || scenario === "content-landmarks"
-    ? Array.from({ length: scenario === "content-landmarks" ? 15 : 10 }, (_, index) => ({
-    ...DEFAULT_SPACES[3], key: `dock-${index}`, name: CROWD_SPACES[index].name,
+  const crowdSpecs = scenario === "dock-200" || scenario === "dock-many" || scenario === "content-landmarks"
+    ? Array.from({ length: scenario === "dock-200" ? 195 : scenario === "content-landmarks" ? 15 : 10 }, (_, index) => ({
+    ...DEFAULT_SPACES[3], key: `dock-${index}`, name: CROWD_SPACES[index % CROWD_SPACES.length].name +
+        (index < CROWD_SPACES.length ? "" : ` ${Math.floor(index / CROWD_SPACES.length) + 1}`),
   })) : options.crowd === true ? CROWD_SPACES : [];
   const spaces = [...spaceSpecs, ...crowdSpecs].map((spec) => buildSpaceState(spec, LOCAL_KEY));
   const voice = {

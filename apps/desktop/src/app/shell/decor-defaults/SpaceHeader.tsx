@@ -7,12 +7,13 @@
 import { ChevronDown } from "lucide-react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
-import type { SpaceHeaderProps } from "../../../shared/theme/decorSlots";
+import { useDecor, type SpaceHeaderProps } from "../../../shared/theme/decorSlots";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../../shared/ui/primitive/HubMenu";
 import { HubSpinner } from "../../../shared/ui/primitive/HubSpinner";
 
 export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeaderProps) {
+  const Mark = useDecor("SpaceMark");
   const { localeTag, messages } = useI18n();
   const text = messages.shell.spaceHeader;
   const format = new Intl.NumberFormat(localeTag);
@@ -27,7 +28,7 @@ export function SpaceHeader({ space, status, facts, onRetry, menu }: SpaceHeader
       <span data-scope="space-header" data-part="code" data-type="badge" aria-hidden="true" data-user-text=""
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-code"
       >
-        {space.code}
+        <Mark spaceId={space.id}>{space.code}</Mark>
       </span>
       <h2 data-scope="space-header" data-part="name" data-type="space-title" data-truncate="" data-user-text=""
         className="hub-has-scope hub-scope-space-header hub-has-part hub-part-name"

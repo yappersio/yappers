@@ -1,7 +1,8 @@
-// The six experiences and their nine looks (design-system 2.2). A look is
-// one experience in one scheme; three experiences are dark-only by design.
+// A look is one experience in one scheme (design-system 2.2).
 
-export const EXPERIENCE_IDS = ["sky", "night", "lens", "horizon", "pixel", "relay"] as const;
+export const EXPERIENCE_IDS = [
+  "sky", "night", "lens", "horizon", "pixel", "relay", "terminal",
+] as const;
 export type ExperienceId = (typeof EXPERIENCE_IDS)[number];
 
 export const LOOK_IDS = [
@@ -14,6 +15,7 @@ export const LOOK_IDS = [
   "pixel-light",
   "pixel-dark",
   "relay-dark",
+  "terminal-dark",
 ] as const;
 export type LookId = (typeof LOOK_IDS)[number];
 
@@ -37,6 +39,7 @@ export const LOOKS: Record<LookId, LookInfo> = {
   "pixel-light": { id: "pixel-light", experience: "pixel", scheme: "light", native: true },
   "pixel-dark": { id: "pixel-dark", experience: "pixel", scheme: "dark", native: false },
   "relay-dark": { id: "relay-dark", experience: "relay", scheme: "dark", native: true },
+  "terminal-dark": { id: "terminal-dark", experience: "terminal", scheme: "dark", native: true },
 };
 
 const SCHEMES: Record<ExperienceId, readonly Scheme[]> = {
@@ -46,6 +49,7 @@ const SCHEMES: Record<ExperienceId, readonly Scheme[]> = {
   horizon: ["dark"],
   pixel: ["light", "dark"],
   relay: ["dark"],
+  terminal: ["dark"],
 };
 
 /** The look of `experience` in `scheme`; a dark-only experience falls back to its dark look. */

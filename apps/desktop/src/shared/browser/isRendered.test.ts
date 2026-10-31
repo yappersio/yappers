@@ -17,8 +17,8 @@ function legacyElement(boxes: number): Element {
   } as unknown as Element;
 }
 
-function computedVisibility(visibility: string) {
-  const read = vi.fn(() => ({ visibility }));
+function computedVisibility(visibility: string, opacity = "1") {
+  const read = vi.fn(() => ({ visibility, opacity }));
   vi.stubGlobal("getComputedStyle", read);
   return read;
 }
@@ -50,6 +50,10 @@ describe("isRendered", () => {
     computedVisibility("collapse");
     expect(isRendered(legacyElement(1), { visibilityProperty: true })).toBe(false);
     expect(isRendered(legacyElement(0), { visibilityProperty: true })).toBe(false);
+    for (const [opacity, expected] of [["0", false], ["1", true]] as const) {
+      computedVisibility("visible", opacity);
+      expect(isRendered(legacyElement(1), { opacityProperty: true })).toBe(expected);
+    }
   });
 
   it("without checkVisibility, never treats contentVisibilityAuto as skipping an element", () => {

@@ -103,6 +103,7 @@ const LOOK_IDS = [
   "pixel-light",
   "pixel-dark",
   "relay-dark",
+  "terminal-dark",
 ];
 
 const { space, channel, account } = previewIds;

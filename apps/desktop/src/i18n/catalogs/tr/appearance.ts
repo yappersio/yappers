@@ -28,6 +28,11 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
       name: "Relay",
       description: "Sinyal kapıları, siyah üstüne limon yeşili.",
     },
+    terminal: {
+      name: "Eşik",
+      lang: "tr",
+      description: "İki renkte gezegenler ve sakin bir çalışma alanı.",
+    },
   },
   // A look is its experience name (untranslated, lang="en") and, for a
   // derived scheme, a translated variant after `lookSeparator`.
@@ -41,6 +46,7 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
     "pixel-light": { name: "Pixel City" },
     "pixel-dark": { name: "Pixel City", variant: "Gece" },
     "relay-dark": { name: "Relay" },
+    "terminal-dark": { name: "Eşik", lang: "tr" },
   },
   lookSeparator: " · ",
 
@@ -96,6 +102,17 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   ambientLow: "Düşük",
   ambientOff: "Kapalı",
 
+  terminalColors: {
+    title: "Eşik renkleri",
+    presets: "Hazır çiftler", names: { classic: "Klasik", amber: "Kehribar", phosphor: "Fosfor",
+      ice: "Buz mavisi", inverted: "Ters" },
+    ink: "Mürekkep", paper: "Kâğıt",
+    custom: (name: string) => `Özel ${name.toLocaleLowerCase("tr")}`,
+    hex: "#FFCC66 gibi bir hex renk gir.",
+    contrast: (ratio: string) => `Uygulanmadı: ${ratio}:1 kontrast. En az 7:1 seç.`,
+    preview: "Renk önizlemesi",
+    sample: "Ana sayfa", sampleBody: "Sohbetlerin için sakin bir yer.",
+  },
   densityComfortable: "Rahat",
   densityCompact: "Sıkı",
 };

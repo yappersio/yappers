@@ -1,0 +1,93 @@
+@layer hub.components {
+  /* The colour field: a swatch for none, the palette, then the hex text. */
+  .hub-scope-role-color.hub-part-root {
+    display: grid;
+    gap: var(--hub-space-2);
+    min-inline-size: 0;
+  }
+  .hub-scope-role-color.hub-part-swatches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--hub-space-1-5);
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .hub-scope-role-color.hub-part-swatch {
+    position: relative;
+    display: grid;
+    place-items: center;
+    inline-size: var(--hub-control-md);
+    block-size: var(--hub-control-md);
+    border-radius: var(--hub-radius-pill);
+    color: var(--hub-text-secondary);
+    cursor: pointer;
+  }
+  .hub-scope-role-color.hub-part-swatch[data-disabled] {
+    opacity: 0.5;
+    cursor: default;
+  }
+  /* The native radio stays the accessibility substrate: focusable, laid over the swatch. */
+  .hub-scope-role-color.hub-part-swatch-input {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
+    block-size: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: inherit;
+  }
+  .hub-scope-role-color.hub-part-swatch-fill {
+    display: grid;
+    place-items: center;
+    inline-size: calc(100% - var(--hub-space-2));
+    block-size: calc(100% - var(--hub-space-2));
+    border-radius: inherit;
+    background: var(--swatch, transparent);
+    box-shadow: var(--hub-shadow-features-scoped-spaces-role-look-2);
+    transition: transform var(--hub-motion-micro) var(--hub-ease-standard);
+    pointer-events: none;
+  }
+  .hub-scope-role-color.hub-part-swatch:hover .hub-part-swatch-fill {
+    transform: scale(1.08);
+  }
+  .hub-scope-role-color.hub-part-swatch[data-state="checked"] {
+    box-shadow: var(--hub-shadow-features-scoped-spaces-role-look-3);
+  }
+  .hub-scope-role-color.hub-part-swatch-input:focus-visible + .hub-part-swatch-fill {
+    outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
+    outline-offset: var(--hub-focus-offset);
+  }
+  /* "No colour" is a plain circle with a slash, not a colour. */
+  .hub-scope-role-color[data-none] .hub-part-swatch-fill {
+    background: var(--hub-surface-sunken);
+    color: var(--hub-text-secondary);
+  }
+  /* The custom field's leading chip previews the colour typed. */
+  .hub-scope-role-color.hub-part-chip {
+    display: block;
+    inline-size: var(--hub-icon-md);
+    block-size: var(--hub-icon-md);
+    border-radius: var(--hub-radius-pill);
+    background: var(--swatch, transparent);
+    box-shadow: var(--hub-shadow-features-scoped-spaces-role-look-2);
+  }
+
+}
+@layer hub.a11y {
+  @media (forced-colors: active) {
+    /* A swatch is a colour the person chose: it keeps it, and the ring is the system's. */
+    .hub-scope-role-color.hub-part-swatch-fill {
+      forced-color-adjust: none;
+    }
+    .hub-scope-role-color.hub-part-swatch[data-state="checked"] {
+      box-shadow: var(--hub-shadow-features-scoped-spaces-role-look-4);
+    }
+  }
+  :root[data-hub-motion="reduced"]
+    .hub-scope-role-color.hub-part-swatch:hover
+    .hub-part-swatch-fill {
+    transform: none;
+  }
+}

@@ -15,7 +15,7 @@ import { anatomyProps } from "../../../shared/ui/anatomy";
 // `create` and `join` sit after it, pinned, so they never scroll away.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
-import { useMemo, useRef } from "react";
+import { memo, useMemo, useRef } from "react";
 
 import { ScopedSpaceAvatar } from "../../../features/scopedSpaces/ScopedSpaceAvatar";
 import { FolderArtGlyph, folderTintStyle } from "../../../features/dock/FolderArt";
@@ -29,17 +29,50 @@ import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
 import { useSwitcherItem } from "../useSwitcherItem";
 import { switcherSections, useSwitcherScroller } from "../useSwitcherScroller";
 
+import { appliedAppearanceStore } from "../../../shared/theme/applyAppearance";
+import { getThemePack } from "../../../shared/theme/packRegistry";
+import { switcherSpaceOrder, type SwitcherSpaceItem } from "../switcherModel";
+
 const SKELETON_ITEMS = 4;
 
 function formatCount(value: number): string {
   return value > 99 ? "99+" : String(value);
 }
 
+// Only visual facts invalidate the tile; the button keeps the host's fresh bindings.
+const SpaceTile = memo(function SpaceTile({ spaceId, name, code, unread, voiceLive, avatar }:
+  Pick<SwitcherSpaceItem, "spaceId" | "name" | "code" | "unread" | "voiceLive" | "avatar">) {
+  const Mark = useDecor("SpaceMark");
+  return <>
+    <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "thumb-frame",
+      "aria-hidden": true })}>
+      <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "thumb" })}>
+        <Mark spaceId={spaceId}>
+          {avatar !== null ? <ScopedSpaceAvatar spaceId={spaceId} name={name}
+            avatar={avatar} size="compact" /> :
+            <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "code",
+              "data-type": "badge", "data-long": code.length > 2 ? "" : undefined,
+              "data-user-text": "" })}>{code}</span>}
+        </Mark>
+      </span>
+      {unread !== null && unread > 0 &&
+        <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "badge",
+          "data-kind": "unread" })}>
+          <HubBadge kind="attention" emphasis="solid" size="xs" value={unread}
+            format={formatCount} />
+        </span>}
+      {voiceLive === true && <span {...anatomyProps("span", {
+        "data-scope": "switcher", "data-part": "voice" })} />}
+    </span>
+    <span {...anatomyProps("span", { "data-scope": "switcher", "data-part": "label",
+      "data-type": "nav-item", "data-truncate": "", "data-user-text": "" })}>{name}</span>
+  </>;
+});
+
 function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];
-
   switch (item.kind) {
     case "space": {
       const button = (
@@ -48,32 +81,9 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
 "data-part": "item",
 ...(bindings)
 })}>
-          <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
-            <span data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
-              {item.avatar !== null ? (
-                <ScopedSpaceAvatar spaceId={item.spaceId} name={item.name} avatar={item.avatar} size="compact" />
-              ) : (
-                <span
-                  data-scope="switcher"
-                  data-part="code"
-                  data-type="badge"
-                  data-long={item.code.length > 2 ? "" : undefined}
-                  data-user-text="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-code"
-                >
-                  {item.code}
-                </span>
-              )}
-            </span>
-            {item.unread !== null && item.unread > 0 && (
-              <span data-scope="switcher" data-part="badge" data-kind="unread" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-badge">
-                <HubBadge kind="attention" emphasis="solid" size="xs" value={item.unread} format={formatCount} />
-              </span>
-            )}
-            {item.voiceLive === true && <span data-scope="switcher" data-part="voice" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-voice" />}
-          </span>
-          <span data-scope="switcher" data-part="label" data-type="nav-item" data-truncate="" data-user-text="" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-label">
-            {item.name}
-          </span>
+          <SpaceTile spaceId={item.spaceId} name={item.name} code={item.code}
+            unread={item.unread} voiceLive={item.voiceLive}
+            avatar={item.avatar} />
         </button>
       );
       return (
@@ -136,14 +146,27 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
 
 export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { messages } = useI18n();
+  const Marks = useDecor("SpaceMarks");
+  const ids = useMemo(() => switcherSpaceOrder(props.items).map(item => item.spaceId),
+    [props.items]);
   const list = useRef<HTMLUListElement>(null);
   const { items, currentId, orientation, status } = props;
   const { places, actions } = switcherSections(items);
   const contentKey = useMemo(() => ({ items, status }), [items, status]);
-  useSwitcherScroller(list, { orientation, currentId, contentKey });
+  const wholeItems = getThemePack(appliedAppearanceStore.getState().effective.experience)
+    .headerDockPriority === "names";
+  useSwitcherScroller(list, { orientation, currentId, contentKey,
+    onScroll: wholeItems ? scroller => {
+      const bounds = scroller.getBoundingClientRect();
+      const entries = [...scroller.children].map(node => ({ node,
+        box: node.getBoundingClientRect() }));
+      entries.forEach(({ node, box }) => node.toggleAttribute("data-partial",
+        box.left < bounds.left - .5 || box.right > bounds.right + .5));
+    } : undefined,
+  });
 
   return (
-    <>
+    <Marks accountId={props.accountId} ids={ids}>
       <ul
         ref={list}
         data-scope="switcher"
@@ -183,6 +206,6 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
           ))}
         </ul>
       )}
-    </>
+    </Marks>
   );
 }

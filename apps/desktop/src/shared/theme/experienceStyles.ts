@@ -11,6 +11,7 @@ const imports = {
   horizon: () => import("../../styles/imports/horizon.css?url"),
   pixel: () => import("../../styles/imports/pixel.css?url"),
   relay: () => import("../../styles/imports/relay.css?url"),
+  terminal: () => import("../../styles/imports/terminal.css?url"),
 } satisfies Record<ExperienceId, () => Promise<{ default: string }>>;
 
 const links = new Map<string, HTMLLinkElement>();

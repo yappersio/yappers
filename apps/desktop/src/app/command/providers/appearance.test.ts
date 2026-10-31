@@ -16,7 +16,7 @@ const context: CommandProviderContext = {
   voice: null,
   appearance: {
     current: "night",
-    names: { sky: "Open Sky", night: "Night Transit", lens: "Aperture", horizon: "Horizon", pixel: "Pixel City", relay: "Relay" },
+    names: { sky: "Open Sky", night: "Night Transit", lens: "Aperture", horizon: "Horizon", pixel: "Pixel City", relay: "Relay", terminal: "Threshold" },
   },
 };
 
@@ -33,6 +33,7 @@ describe("experiences in the palette", () => {
       "Switch to Horizon",
       "Switch to Pixel City",
       "Switch to Relay",
+      "Switch to Threshold",
     ]);
     expect(results.find((result) => result.id === "appearance:relay")?.intent).toEqual({
       kind: "switch-experience",

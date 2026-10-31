@@ -32,6 +32,7 @@ import { EMPTY_ART_KINDS } from "../../shared/ui/art/emptyArtKinds";
 import { idInitials, initials } from "../../shared/ui/art/initials";
 import type { CatalogImageId } from "../../shared/ui/art/catalogModel";
 import { spaceCodes } from "../../shared/ui/art/spaceCode";
+import { AvatarArt } from "../../shared/ui/art/AvatarArt";
 import { useAvatarArt } from "../../shared/ui/art/useAvatarArt";
 import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
 import { choreograph, type Choreography } from "../../shared/ui/motion/choreograph";
@@ -215,7 +216,7 @@ function AvatarTile({ name, seed }: { name: string; seed: string }) {
         }}
         data-type={name === "" ? "micro" : "author"}
       >
-        {url !== null ? <img src={url} alt="" style={{ inlineSize: "100%", blockSize: "100%" }} /> : label}
+        {url !== null ? <AvatarArt picture={url} /> : label}
       </span>
       <figcaption data-type="caption" data-truncate="" style={{ color: "var(--hub-text-secondary)", maxInlineSize: "100%" }}>
         {name === "" ? seed : name}

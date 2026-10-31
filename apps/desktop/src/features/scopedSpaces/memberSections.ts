@@ -247,6 +247,8 @@ export const MEMBER_DIALECTS: Record<ExperienceId, MembersDialect> = {
   pixel: { kind: "members", grouping: "presence", collapsible: false, action: "close", foot: "shelf" },
   night: { kind: "peers", grouping: "path", collapsible: false, action: "close", foot: "service" },
   relay: { kind: "peers", grouping: "presence", collapsible: false, action: "none", foot: "none" },
+  terminal: { kind: "members", grouping: "presence",
+    collapsible: false, action: "close", foot: "none" },
 };
 
 /** Owner first, then Admins, then members holding a role, then the rest. */
@@ -388,6 +390,7 @@ export interface MemberMetrics {
   gap: number;
   /** Avatar size, px. */
   avatar: 24 | 32;
+  chips?: number;
 }
 
 /** Each concept's values: sky `.mem` 44 / `.memgroup__head` 24 + 14; lens `.mem` 46 / `.sect > h3` 30, `.sect` 10; horizon `.pr-row` 44 / `.pr-sec` 28 + 6; pixel `.prow` 44 / `.psec` 28 + 8 (every heading); night `.peer` 40 / `.pgroup` 32; relay `.pp-row` 42 / `.pp-sec` 16 + 9.5 + 6. */
@@ -398,6 +401,7 @@ export const MEMBER_METRICS: Record<ExperienceId, MemberMetrics> = {
   pixel: { row: 44, head: 36, gap: 0, avatar: 24 },
   night: { row: 40, head: 32, gap: 0, avatar: 32 },
   relay: { row: 42, head: 32, gap: 0, avatar: 32 },
+  terminal: { row: 60, head: 40, gap: 0, avatar: 32, chips: 0 },
 };
 
 /** A group's heading in the flat list; a `role` group's names the hoisted role. */
@@ -444,7 +448,7 @@ export const MEMBER_ROLE_CHIP_HEIGHT = 20;
 export function memberItemSize(item: MemberListItem, metrics: MemberMetrics): number {
   if (item.kind === "row") {
     const chips = item.view.isOwner || item.view.isAdmin || item.view.roles.length > 0;
-    return metrics.row + (chips ? MEMBER_ROLE_CHIP_HEIGHT : 0);
+    return metrics.row + (chips ? (metrics.chips ?? MEMBER_ROLE_CHIP_HEIGHT) : 0);
   }
   return metrics.head + (item.first ? 0 : metrics.gap);
 }

@@ -57,7 +57,8 @@ export type PreviewScenarioName =
   | "mockup-lens"
   | "mockup-horizon"
   | "mockup-pixel"
-  | "mockup-relay";
+  | "mockup-relay"
+  | "mockup-terminal";
 
 /** Every scenario with a one-line description. */
 export const PREVIEW_SCENARIOS: Readonly<Record<PreviewScenarioName, string>>;
@@ -221,6 +222,7 @@ export interface MockupExperience {
   readonly localDisplayName?: string;
   /** How long ago (minutes) the local viewer joined the experience's voice channel, in its own plain join order relative to the other participants. */
   readonly localSinceMinutes?: number;
+  readonly voiceIdle?: boolean;
   /** Whether the mockup's own voice panel shows push-to-talk on for the local viewer; absent or `false` otherwise. */
   readonly localPushToTalk?: boolean;
   /** The mockup's own chosen input device id, when it names a specific one. */

@@ -19,6 +19,7 @@ import { impersonatedFriendInLists } from "../people/nameMatch";
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
 import { ScopedMessageRow } from "./ScopedMessageRow";
 import { ScopedRoleBadge } from "./ScopedRoleName";
+import { useRoleSurfaces } from "./useRoleColor";
 import { memberLookIndex, nameLookFor } from "./roleLookModel";
 import {
   groupScopedMessages,
@@ -178,6 +179,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
   // The author's colour in the look's people palette (design-system 11.3), where the look names authors by person.
   const { effective } = useAppearance();
+  const { backgrounds } = useRoleSurfaces();
   const people = packPalette(effective.look).people;
   const personColor = useCallback((accountId: string) => people[fnv1a32(accountId) % people.length]?.ink, [people]);
   // Delivery state stays in the row's trailing column, clear of wrapping message text.
@@ -196,7 +198,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       // Owner and Admin are UI words; any other label is a role the Space named.
       const roleIsUserText = roleLabel !== null && roleLabel !== roleLabels.owner && roleLabel !== roleLabels.admin;
       // A role's colour wins over the look's people palette, moved to read in this look.
-      const { color, badge: mark } = nameLookFor(memberLooks.get(group.author), effective.look);
+      const { color, badge: mark } = nameLookFor(
+        memberLooks.get(group.author), effective.look, backgrounds);
       // A friend's distinctive name on an author who is not that friend: once per author and friends list.
       const copied = author.kind === "member" ? impersonatedFriendInLists(contacts, group.author, author.name) : null;
       const badge =
@@ -247,6 +250,7 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       );
     },
     [
+      backgrounds,
       canDeleteOthers,
       canPin,
       canReact,

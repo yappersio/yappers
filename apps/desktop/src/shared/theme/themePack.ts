@@ -12,6 +12,7 @@
 
 import type { ComponentType } from "react";
 
+import type { TerminalColors } from "../../state/appearance/terminalColors";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import type { DecorKit, EmptyArtKind } from "./decorSlots";
 import type { MobileKit } from "./mobileKit";
@@ -49,6 +50,7 @@ export interface PackPalette {
 
 /** Pure generators returning SVG strings (section 11). */
 export interface ArtKit {
+  avatarMode?: "image" | "mask";
   renderAvatar(seed: string, initials: string, look: LookId, px: number): string;
   renderEmpty(kind: EmptyArtKind, look: LookId, size: "inline" | "panel" | "page"): string;
 }
@@ -75,6 +77,8 @@ export interface PortalRequest {
 }
 
 export interface PreparedPortal {
+  /** Optional interruption signal; the engine settles without replaying a cancelled cover. */
+  cancelled?: Promise<void>;
   /** Phase A with one start time; resolves at `coverAt` and holds its cover. */
   cover(): Promise<void>;
   /** Phase B with one new start time; resolves at its last frame. */
@@ -153,6 +157,8 @@ export interface SwitchAccent {
 }
 
 export interface PortalKit {
+  fallbackPortal?: PortalDirector;
+  peerPortal?: PortalDirector;
   spacePortal: PortalDirector;
   quickPortal: PortalDirector;
   handoff: PortalDirector;
@@ -171,6 +177,8 @@ export interface ThemePack<L extends LookId = LookId> {
   art: () => Promise<ArtKit>;
   decor: () => Promise<DecorKit>;
   portals: () => Promise<PortalKit>;
+  /** Load the kit for its optional reduced-motion/portals-off director. */
+  portalFallback?: boolean;
   /** The picker miniature: eager, inline SVG of at most 150 nodes coloured by tokens (11.9). */
   previewArt: ComponentType<{ look: L }>;
   /**
@@ -178,6 +186,10 @@ export interface ThemePack<L extends LookId = LookId> {
    * one the picker draws the shared phone miniature in the look's colours.
    */
   phonePreviewArt?: ComponentType<{ look: L }>;
+  /** Optional optical mark; the shared brand consumer keeps its behavior in other packs. */
+  brandMark?: ComponentType<{ size?: number }>;
+  /** Optional look-owned controls inside the shared Appearance page. */
+  appearanceSettings?: ComponentType;
   /** The phone's kit (shared/theme/mobileKit.ts): lazy, loaded only in the mobile runtime. */
   mobile?: () => Promise<MobileKit>;
   /**
@@ -187,6 +199,12 @@ export interface ThemePack<L extends LookId = LookId> {
    * column (`"none"`). Read through `useVoiceContextMode`.
    */
   voiceContext?: VoiceContextMode;
+  /** Keep all dock names, then all icons, before nav labels when they fit beside an icon nav. */
+  headerDockPriority?: "names";
+  /** Compact footers keep screen share among the existing call keys. */
+  voiceSharePlacement?: "controls";
+  /** Optional device-colour surfaces used to keep role names readable. */
+  roleSurfaces?(colors: TerminalColors): readonly string[];
 }
 
 /** See `ThemePack.voiceContext`. */

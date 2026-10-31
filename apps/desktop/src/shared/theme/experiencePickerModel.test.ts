@@ -29,6 +29,20 @@ const FIRST_RUN = choice(DEFAULT_APPEARANCE.selection, DEFAULT_APPEARANCE.scheme
 /** Open Sky by day, Night Transit at night, preference system: a day-and-night pairing. */
 const PAIRED = choice(auto("sky-light", "night-dark"), "system");
 
+it.each(["light", "dark", "system"] as const)("Threshold retains the %s preference", preference => {
+  const picked = applyPickerInput(choice(fixed("sky-light"), preference),
+    { kind: "card", experience: "terminal" }, "settings");
+  expect(picked).toEqual(choice(fixed("terminal-dark"), preference));
+  expect(derivePickerView(picked, false, { variant: "settings", dayNightLatched: false }).schemeRow)
+    .toEqual({ kind: "alwaysDark" });
+  const restored = applyPickerInput(picked, { kind: "card", experience: "sky" }, "settings");
+  expect(restored).toEqual(choice(preference === "system" ? auto("sky-light", "sky-dark") :
+    fixed(preference === "light" ? "sky-light" : "sky-dark"), preference));
+  const paired = applyPickerInput(picked, { kind: "dayNight", on: true }, "settings");
+  expect(paired.selection).toEqual(auto("sky-light", "terminal-dark"));
+  expect(resolveLook(paired.selection, true)).toBe("terminal-dark");
+});
+
 interface InputRow {
   row: string;
   from: PickerChoice;
@@ -245,6 +259,7 @@ const NO_TAGS: Record<ExperienceId, string[]> = {
   horizon: [],
   pixel: [],
   relay: [],
+  terminal: [],
 };
 
 interface ViewRow {
@@ -267,6 +282,7 @@ const PREVIEW_SYSTEM_LIGHT: Record<ExperienceId, LookId> = {
   horizon: "horizon-dark",
   pixel: "pixel-light",
   relay: "relay-dark",
+  terminal: "terminal-dark",
 };
 const PREVIEW_DARK: Record<ExperienceId, LookId> = {
   sky: "sky-dark",
@@ -275,6 +291,7 @@ const PREVIEW_DARK: Record<ExperienceId, LookId> = {
   horizon: "horizon-dark",
   pixel: "pixel-dark",
   relay: "relay-dark",
+  terminal: "terminal-dark",
 };
 
 // One case per display rule, each checked in both Windows schemes.

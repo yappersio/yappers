@@ -1,0 +1,8 @@
+.hub-dither-cover, .hub-dither-canvas { position: fixed; overflow: hidden; }
+.hub-dither-cover { inset: 0; pointer-events: auto !important; }
+.hub-dither-canvas { pointer-events: none !important; image-rendering: pixelated; }
+.hub-dither-cover > div { position: absolute; inset: 0; }
+.hub-dither-cover > div > *, .hub-dither-cover [data-snapshot-scroll] { will-change: transform; }
+/* Fresh intrinsic placeholders must not clamp the captured scroll range. */
+.hub-dither-cover * { animation: none !important; transition: none !important;
+  content-visibility: visible !important; overflow-anchor: none !important; }

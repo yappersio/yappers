@@ -14,6 +14,7 @@ import { nightPack } from "../experiences/night";
 import { pixelPack } from "../experiences/pixel";
 import { relayPack } from "../experiences/relay";
 import { skyPack } from "../experiences/sky";
+import { terminalPack } from "../experiences/terminal";
 import { isMobileRuntime } from "../platform/mobileRuntime";
 import type { DecorKit } from "./decorSlots";
 import { LOOKS, type ExperienceId, type LookId } from "./experiences";
@@ -33,6 +34,7 @@ const PACKS: { [E in ExperienceId]: ThemePack<LooksOf<E>> } = {
   horizon: horizonPack,
   pixel: pixelPack,
   relay: relayPack,
+  terminal: terminalPack,
 };
 
 export function getThemePack<E extends ExperienceId>(id: E): ThemePack<LooksOf<E>> {
@@ -55,6 +57,10 @@ export function previewArtFor(look: LookId, form: "window" | "phone" = "window")
   return form === "window" ? pack.previewArt : pack.phonePreviewArt ?? PhonePreviewArt;
 }
 
+export function appearanceSettingsFor(look: LookId): ComponentType | undefined {
+  return packOfLook(look).appearanceSettings;
+}
+
 const BAHNSCHRIFT = '600 16px "Hub Bahnschrift"';
 
 /**
@@ -70,6 +76,7 @@ const PACK_FONTS: Record<ExperienceId, readonly string[]> = {
   horizon: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
   pixel: [BAHNSCHRIFT, '700 16px "Monda"', '400 16px "Fira Code"'],
   relay: [BAHNSCHRIFT, '400 16px "Fira Code"', '500 16px "Fira Code"'],
+  terminal: ['400 24px "Threshold Grid"'],
 };
 
 /** Latin and Latin Extended text, so both subsets of a face load (dotted capital I, s-cedilla). */
@@ -116,11 +123,15 @@ const mobileLoading = createResourceLoader(async (id: ExperienceId) => {
 /** Layout components and styles (and on a phone, the mobile kit) must be ready before a look becomes visible. */
 export function loadPackEssentials(id: ExperienceId): Promise<void> {
   const mobile = isMobileRuntime() ? [mobileLoading.ensure(id)] : [];
-  return Promise.all([loadExperienceStyles(id), decorLoading.ensure(id), ...mobile]).then(() => undefined);
+  const fallback = PACKS[id].portalFallback ? [loadPackKits(id)] : [];
+  return Promise.all([loadExperienceStyles(id), decorLoading.ensure(id), ...mobile, ...fallback])
+    .then(() => undefined);
 }
 
 export function isPackEssentialsReady(id: ExperienceId): boolean {
-  return isExperienceStyleReady(id) && decorLoading.isReady(id) && (!isMobileRuntime() || mobileLoading.isReady(id));
+  return isExperienceStyleReady(id) && decorLoading.isReady(id) &&
+    (!PACKS[id].portalFallback || !!packKitsStore.getState().portals[id]) &&
+    (!isMobileRuntime() || mobileLoading.isReady(id));
 }
 
 /**

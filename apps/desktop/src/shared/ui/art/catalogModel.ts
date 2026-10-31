@@ -38,7 +38,7 @@ export const CATALOG_IDS = [
   "generative-04", "generative-05", "generative-06", "generative-07", "generative-08",
   "generative-09", "generative-10", "generative-11", "generative-12", "generative-13",
   "generative-14", "generative-15", "generative-16", "generative-17", "generative-18",
-  "generative-19", "generative-20",
+  "generative-19", "generative-20", "terminal-abstract-01",
 ] as const;
 export type CatalogImageId = (typeof CATALOG_IDS)[number];
 /** An image set: one look's folder, or `shared` (the look-neutral abstracts). */
@@ -59,7 +59,8 @@ export interface CatalogImage {
  * generation artifacts). Pixel art stays crisp wherever it is shown; thumbnails never soften.
  */
 export const SET_SOFTENED: Readonly<Record<CatalogSet,boolean>> = {
-  sky:true, night:true, lens:true, horizon:true, pixel:false, relay:true, shared:true,
+  sky:true, night:true, lens:true, horizon:true, pixel:false, relay:true,
+  shared:true, terminal:false,
 };
 /** The blur radius of a softened backdrop, in CSS px. */
 export const SOFTEN_CSS_PX = 2;
@@ -69,6 +70,7 @@ export const LOOK_DEFAULT_IMAGE: Readonly<Record<LookId,CatalogImageId>> = {
   "sky-light":"sky-abstract-01", "sky-dark":"sky-abstract-03", "night-dark":"night-new-york",
   "lens-light":"lens-abstract-07", "lens-dark":"lens-abstract-07", "horizon-dark":"horizon-abstract-03",
   "pixel-light":"pixel-istanbul", "pixel-dark":"pixel-abstract-08", "relay-dark":"relay-miami",
+  "terminal-dark":"terminal-abstract-01",
 };
 
 // Focal points, chosen by eye: a phone's portrait crop keeps about a quarter of the width.
@@ -108,6 +110,11 @@ const FOCUS:Partial<Record<CatalogImageId,CatalogFocus>> = {
   "generative-10":{x:.45,y:.5}, "generative-19":{x:.3,y:.5}, "generative-20":{x:.35,y:.5},
 };
 const CENTRE:CatalogFocus = Object.freeze({x:.5,y:.5});
+const NAMED_IMAGES:Partial<Record<CatalogImageId,CatalogImage>> = {
+  "terminal-abstract-01": Object.freeze({
+    id:"terminal-abstract-01", set:"terminal", kind:"abstract", name:"black",
+    asset:"shared/black.svg", thumbnail:"shared/black.svg", focus:CENTRE }),
+};
 
 function entry(id:CatalogImageId):CatalogImage {
   const shared=id.startsWith("generative-");
@@ -125,7 +132,8 @@ function entry(id:CatalogImageId):CatalogImage {
 }
 
 /** Every built-in image, in set order: cities, regions, then abstracts. */
-export const CATALOG:readonly CatalogImage[] = Object.freeze(CATALOG_IDS.map(entry));
+export const CATALOG:readonly CatalogImage[] =
+  Object.freeze(CATALOG_IDS.map(id => NAMED_IMAGES[id] ?? entry(id)));
 const byId=new Map(CATALOG.map((image)=>[image.id,image]));
 
 export function isCatalogImageId(input:unknown):input is CatalogImageId {

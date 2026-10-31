@@ -6,6 +6,7 @@ import { usePersonPhoto } from "../../../state/photos/personPhotos";
 import { useDecor } from "../../theme/decorSlots";
 import { userTextLocale } from "../../theme/userTextLang";
 import { idInitials, initials } from "../art/initials";
+import { AvatarArt } from "../art/AvatarArt";
 import { useAvatarArt } from "../art/useAvatarArt";
 
 /**
@@ -135,13 +136,14 @@ export function HubAvatar({
 "data-part": "root",
 "data-size": normalizedSize,
 "data-legacy-size": isLegacyAvatarSize(size) ? size : undefined,
+"data-source": picture !== null ? "photo" : artUrl !== null ? "generated" : "initials",
 "data-hub-art": true
 })}
     >
       {picture !== null ? (
         <img className="hub-avatar-image hub-has-scope hub-scope-avatar hub-has-part hub-part-image" data-scope="avatar" data-part="image" src={picture} alt="" draggable={false} decoding="async" />
       ) : artUrl !== null ? (
-        <img className="hub-avatar-image hub-has-scope hub-scope-avatar hub-has-part hub-part-image" data-scope="avatar" data-part="image" src={artUrl} alt="" draggable={false} decoding="async" />
+        <AvatarArt picture={artUrl} />
       ) : (
         <span className="hub-avatar-fallback hub-has-scope hub-scope-avatar hub-has-part hub-part-fallback" data-scope="avatar" data-part="fallback">
           {icon ?? fallbackText}
