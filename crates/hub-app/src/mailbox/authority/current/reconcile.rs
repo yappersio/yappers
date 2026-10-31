@@ -167,6 +167,10 @@ pub(super) async fn publish_route(
         blocking(resources, opportunity, move || {
             if adopt {
                 let remote = route.current.ok_or(AuthorityPublishError::Pending)?;
+                db.mailbox().complete_removed_publication(
+                    route.target.ownership.account(),
+                    route.target.service,
+                )?;
                 if let Some(existing) = &route.target.existing
                     && existing.head() == &remote.head
                     && existing.published()

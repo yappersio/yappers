@@ -31,10 +31,12 @@ pub(super) enum Fault {
     AfterPut,
     Current(Option<RecordGetReply>),
     Pinned(RecordGetReply),
+    PerDevice(Vec<([u8; 32], RecordGetReply)>),
 }
 pub(super) struct Script {
     pub fault: Fault,
     pub puts: Vec<RecordPut>,
+    pub reads: usize,
 }
 struct Wrapped {
     service: Arc<Service>,
@@ -45,10 +47,18 @@ impl fmt::Debug for Wrapped {
         out.write_str("ScriptedStore")
     }
 }
+struct BoundSession {
+    inner: hub_mailbox::mailbox::Session,
+    remote: [u8; 32],
+}
 impl MailboxService for Wrapped {
-    type Session = hub_mailbox::mailbox::Session;
+    type Session = BoundSession;
     fn session(&self, binding: SessionBinding) -> Self::Session {
-        self.service.session(binding)
+        let remote = *binding.remote_endpoint();
+        BoundSession {
+            inner: self.service.session(binding),
+            remote,
+        }
     }
     async fn handle(
         &self,
@@ -78,9 +88,14 @@ impl MailboxService for Wrapped {
                 }
             } else if frame.kind == FrameKind::RECORD_GET {
                 let get: RecordGet = decode_canonical_body(frame.payload.as_slice()).unwrap();
+                script.reads += 1;
                 let substitute = match &script.fault {
                     Fault::Current(reply) if get.record_id.is_none() => Some(reply.as_ref()),
                     Fault::Pinned(reply) if get.record_id.is_some() => Some(Some(reply)),
+                    Fault::PerDevice(views) if get.record_id.is_none() => views
+                        .iter()
+                        .find(|(remote, _)| *remote == session.remote)
+                        .map(|(_, reply)| Some(reply)),
                     _ => None,
                 };
                 if get.kind == RecordKind::ACCOUNT_AUTHORITY
@@ -105,7 +120,7 @@ impl MailboxService for Wrapped {
             let (_receive, response) = resources.into_parts();
             return response.prepare(vec![frame]);
         }
-        let response = self.service.handle(session, request).await?;
+        let response = self.service.handle(&session.inner, request).await?;
         if after {
             drop(response);
             return Err(ServiceError::Shutdown);
@@ -175,6 +190,7 @@ impl Host {
         let script = Arc::new(Mutex::new(Script {
             fault: Fault::Pass,
             puts: Vec::new(),
+            reads: 0,
         }));
         let endpoint = EndpointConfig::new(identity.endpoint_key(), EndpointMode::LocalOnly)
             .bind()

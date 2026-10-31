@@ -129,6 +129,9 @@ impl MailboxRepository<'_> {
             .take(32)
             .map(|item| item.map(|(key, _)| key.value().to_vec()))
             .collect::<Result<Vec<_>, _>>()?;
+        if keys.is_empty() {
+            return Ok(());
+        }
         for key in keys {
             tx.open_table(schema::MAILBOX_STORE_CONTROL)?
                 .remove(key.as_slice())?;

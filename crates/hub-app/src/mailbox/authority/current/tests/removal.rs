@@ -1,7 +1,14 @@
 //! The root-removal executor can clear an unreadable stolen-slot record at both real stores.
 use super::scripted::Host;
 use super::*;
-async fn case(unknown: bool) {
+enum Content {
+    Unreadable,
+    Unknown,
+    Stale,
+}
+async fn case(content: Content) {
+    let unknown = matches!(content, Content::Unknown);
+    let stale = matches!(content, Content::Stale);
     let host = Host::pair().await;
     let (_directory, app, node) = host.account().await;
     let password = VaultPassword::new(ACCOUNT_PASSWORD);
@@ -17,8 +24,8 @@ async fn case(unknown: bool) {
         .await
         .unwrap();
     host.lookup(stolen.endpoint());
-    let plaintext = if unknown {
-        super::classification::stream(&sibling, &stolen, true, false)
+    let plaintext = if unknown || stale {
+        super::classification::stream(&sibling, &stolen, unknown, false)
     } else {
         vec![255; 128]
     };
@@ -26,12 +33,15 @@ async fn case(unknown: bool) {
         &host,
         &sibling,
         &stolen,
-        (!unknown).then_some([237; 32]),
+        matches!(content, Content::Unreadable).then_some([237; 32]),
         &plaintext,
     )
     .await;
-    assert_eq!(turn(&app, &node).await.published, 1);
-    assert!(host.script.lock().unwrap().puts.is_empty());
+    if !stale {
+        assert_eq!(turn(&app, &node).await.published, 1);
+        assert!(host.script.lock().unwrap().puts.is_empty());
+    }
+    let mut stale_reply = None;
     let account = node.identity().account_id();
     let root = app
         .store()
@@ -71,6 +81,27 @@ async fn case(unknown: bool) {
         )
         .unwrap();
     super::union::install(&app, account, revoke);
+    if stale {
+        for _ in 0..2 {
+            let before = host.script.lock().unwrap().puts.len();
+            let report = turn(&app, &node).await;
+            assert!(!report.authority_changed);
+            assert!(host.script.lock().unwrap().puts.len() - before <= 1);
+            super::classification::install_stream(&host, &sibling, &stolen, None, &plaintext).await;
+            assert!(
+                app.store()
+                    .mailbox()
+                    .load_control_authority(account, account)
+                    .unwrap()
+                    .unwrap()
+                    .known_revoked(
+                        stolen.identity().device_id(),
+                        stolen.identity().device_generation()
+                    )
+            );
+        }
+        stale_reply = Some(host.current(&sibling, &stolen).await);
+    }
     let mut state = app
         .store()
         .mailbox()
@@ -162,6 +193,25 @@ async fn case(unknown: bool) {
         );
     }
     assert_eq!(turn(&app, &node).await.authority_pages, 0);
+    if let Some(stale_reply) = stale_reply {
+        let (_reader_directory, reader, reader_node) = host.account().await;
+        let current_locator = locator(&app).decode().unwrap();
+        let known =
+            super::readers::acquire(&reader, &reader_node, account, current_locator.clone()).await;
+        host.script.lock().unwrap().fault = super::scripted::Fault::Current(Some(stale_reply));
+        let retained =
+            super::readers::acquire(&reader, &reader_node, account, current_locator).await;
+        assert_eq!(known.operations(), retained.operations());
+        assert!(retained.known_revoked(
+            stolen.identity().device_id(),
+            stolen.identity().device_generation()
+        ));
+        host.script.lock().unwrap().fault = super::scripted::Fault::Pass;
+        reader
+            .mailbox_resources
+            .close_from(reader_node.endpoint().id());
+        reader_node.shutdown().await;
+    }
     app.mailbox_resources.close_from(node.endpoint().id());
     sibling.mailbox_resources.close_from(stolen.endpoint().id());
     node.shutdown().await;
@@ -171,9 +221,14 @@ async fn case(unknown: bool) {
 
 #[tokio::test]
 async fn removed_stolen_slot_cannot_strand_an_unreadable_current_record() {
-    case(false).await;
+    case(Content::Unreadable).await;
 }
 #[tokio::test]
 async fn removed_stolen_slot_cannot_strand_a_parked_unknown_current_record() {
-    case(true).await;
+    case(Content::Unknown).await;
+}
+
+#[tokio::test]
+async fn stale_valid_stolen_publications_cannot_erase_a_racing_revocation_or_a_readers_union() {
+    case(Content::Stale).await;
 }
