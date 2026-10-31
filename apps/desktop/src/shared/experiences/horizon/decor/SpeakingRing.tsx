@@ -9,6 +9,7 @@
 import { useLayoutEffect, useRef, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
+import { isRendered } from "../../../browser/isRendered";
 import type { SpeakingRingProps } from "../../../theme/decorSlots";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import { speakAnimations } from "../portal/curves";
@@ -19,7 +20,7 @@ export function SpeakingRing({ size, speaking, stage }: SpeakingRingProps) {
   useLayoutEffect(() => {
     const element = ring.current;
     if (!speaking || reduced || element === null) return undefined;
-    if (!element.checkVisibility({ visibilityProperty: true })) return undefined;
+    if (!isRendered(element, { visibilityProperty: true })) return undefined;
     const animations = speakAnimations(element, stage);
     return () => {
       for (const animation of animations) animation.cancel();

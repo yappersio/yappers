@@ -1,3 +1,4 @@
+import { isRendered } from "../../shared/browser/isRendered";
 import type { LayerStack } from "../../shared/ui/overlay/layerStack";
 
 export interface ContextInertRestore {
@@ -25,9 +26,7 @@ export function createContextInertRestore(
 
   function visible(owner: HTMLElement): boolean {
     return owner.isConnected && !owner.inert && owner.closest("[inert], [hidden]") === null &&
-      (typeof owner.checkVisibility === "function"
-        ? owner.checkVisibility({ visibilityProperty: true, contentVisibilityAuto: true })
-        : owner.getClientRects().length > 0);
+      isRendered(owner, { visibilityProperty: true, contentVisibilityAuto: true });
   }
 
   function schedule() {

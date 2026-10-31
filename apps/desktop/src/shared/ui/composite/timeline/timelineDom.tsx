@@ -4,6 +4,7 @@
 
 import { Component, type ReactNode, type RefObject } from "react";
 
+import { isRendered } from "../../../browser/isRendered";
 import type { ScrollMetrics, StickState } from "../stickToBottom";
 import { centredTop, firstIndexBelow, jumpPlan, type ReaderAnchor } from "../timelineWindow";
 
@@ -50,8 +51,9 @@ export function placeholdersAbove(
   let count = 0;
   for (const item of list.querySelectorAll<HTMLElement>(ITEM_SELECTOR)) {
     if (item.getBoundingClientRect().top >= bottom) break;
-    const shown = item.firstElementChild?.checkVisibility?.({ contentVisibilityAuto: true });
-    if (shown === false && !drawn(item)) count += 1;
+    const first = item.firstElementChild;
+    const shown = first === null || isRendered(first, { contentVisibilityAuto: true });
+    if (!shown && !drawn(item)) count += 1;
   }
   return count;
 }
