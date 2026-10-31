@@ -11,8 +11,8 @@ const version = androidVersion(config.version, Number(process.env.YAPPERS_PLAY_P
 if (config.identifier !== 'io.yappers.app') throw Error('Play package must be io.yappers.app');
 // This fixed command accepts no overrides for debug, benchmark, config, package or channel.
 if (process.argv.length > 2) throw Error('build:android-play takes no arguments');
-const env = { ...process.env, CARGO_TARGET_DIR: path.resolve(desktop, '../../target'),
-  CARGO_BUILD_JOBS: '4', CARGO_NET_OFFLINE: 'true',
+const env = { ...process.env, CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? path.resolve(desktop, '../../target'),
+  CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '4', CARGO_NET_OFFLINE: 'true',
   ORG_GRADLE_PROJECT_hubDistribution: 'play', ORG_GRADLE_PROJECT_hubReleaseBenchmark: 'false' };
 delete env.ORG_GRADLE_PROJECT_hubUpdaterTestApplicationId;
 delete env.TAURI_CONFIG;
@@ -24,7 +24,7 @@ function run(command, args, cwd) {
 }
 console.log(`Preparing Play AAB: ${version.name} (${version.code}), upload signing, arm64`);
 run(process.platform === 'win32' ? 'cmd.exe' : './gradlew', process.platform === 'win32'
-  ? ['/d', '/c', 'gradlew.bat', '--offline', '--console=plain', ':app:validatePlayRelease']
+  ? ['/d', '/c', '.\\gradlew.bat', '--offline', '--console=plain', ':app:validatePlayRelease']
   : ['--offline', '--console=plain', ':app:validatePlayRelease'], android);
 run(process.execPath, [path.join(desktop, 'node_modules/@tauri-apps/cli/tauri.js'),
   'android', 'build', '--aab', '--target', 'aarch64', '--ci', '--', '--offline', '--locked'], desktop);
