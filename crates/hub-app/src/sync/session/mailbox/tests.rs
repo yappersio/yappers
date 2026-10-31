@@ -136,14 +136,42 @@ async fn complete_hash_valid_state_cannot_install_under_a_different_authenticate
     };
     let [_, mut recipient] = sessions(&f, &replica, SyncBudget::profile_maximum()).await;
     assert!(
-        matches!(recipient.receive_mailbox_record_on_cpu(DeviceSyncRecord::from_mailbox_state_page(&page).unwrap()).await,
-        Err(DocumentSyncSessionError::Mailbox(error)) if matches!(*error, MailboxError::InvalidInput(_)))
+        !recipient
+            .receive_mailbox_record_on_cpu(
+                DeviceSyncRecord::from_mailbox_state_page(&page).unwrap()
+            )
+            .await
+            .unwrap(),
+        "a rejected optional state never grants mailbox policy"
     );
     assert!(
         replica
             .store()
             .mailbox()
             .current_control_image(account)
+            .unwrap()
+            .is_none()
+    );
+    drop(recipient);
+    let [_, mut next] = sessions(&f, &replica, SyncBudget::profile_maximum()).await;
+    assert!(
+        next.next_message_on_cpu().await.unwrap().is_some(),
+        "the second document session still progresses"
+    );
+    assert!(
+        !next
+            .receive_mailbox_record_on_cpu(
+                DeviceSyncRecord::from_mailbox_state_page(&page).unwrap()
+            )
+            .await
+            .unwrap(),
+        "the same rejected digest is a quiet no-op"
+    );
+    assert!(
+        replica
+            .store()
+            .mailbox()
+            .retained_sync_state(account, f.local.device(0).device_id())
             .unwrap()
             .is_none()
     );

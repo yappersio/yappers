@@ -93,6 +93,28 @@ impl MailboxRepository<'_> {
         Ok(())
     }
 
+    /// Remembers a deterministic no-effect rejection at this reader level. The
+    /// existing unusable-digest marker suppresses replay; exact pages remain bounded evidence.
+    pub fn reject_sync_state(
+        &self,
+        account: AccountId,
+        peer: DeviceId,
+        digest: [u8; 32],
+    ) -> MailboxResult<()> {
+        let tx = crate::durable_write(&self.store.database())?;
+        let mut row = progress(&tx, account, peer)?;
+        row.unsupported_state = digest;
+        row.format_level = hub_core::FORMAT_LEVEL;
+        row.ext.completed_transfer = None;
+        put(
+            &tx,
+            &progress_key(account, peer),
+            &encode_canonical_body(&row)?,
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     fn assembled_sync_state(
         &self,
         account: AccountId,

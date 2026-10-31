@@ -214,10 +214,10 @@ impl MailboxExchange {
                     .retain_unsupported_sync(account, peer, page.digest)?;
                 return Ok(false);
             }
-            Err(error) => return Err(MailboxError::from(error).into()),
+            Err(_) => return self.reject_state(core, page.digest),
         };
         if state.publisher_revision != page.publisher_revision {
-            return Err(MailboxError::InvalidInput("mailbox sync revision").into());
+            return self.reject_state(core, page.digest);
         }
         let prepared =
             match core
@@ -230,16 +230,43 @@ impl MailboxExchange {
                 Ok(prepared) => prepared,
                 // Independent local pins may be configured later. Retain exact state
                 // without making optional mailbox setup a prerequisite for document sync.
-                Err(MailboxError::PendingAuthority) => return Ok(false),
-                Err(error) => return Err(error.into()),
+                Err(
+                    MailboxError::PendingAuthority
+                    | MailboxError::StateChanged
+                    | MailboxError::Capacity(_),
+                ) => return Ok(false),
+                Err(error @ MailboxError::Store(_)) => return Err(error.into()),
+                Err(_) => return self.reject_state(core, page.digest),
             };
         core.revalidate_turn()?;
         let authority = core.app.validated_sync_frontier(&core.context)?;
-        core.app
+        match core
+            .app
             .store
             .mailbox()
-            .install_synced_control(prepared, &authority, peer, &page)?;
-        Ok(true)
+            .install_synced_control(prepared, &authority, peer, &page)
+        {
+            Ok(()) => Ok(true),
+            Err(
+                MailboxError::StateChanged
+                | MailboxError::PendingAuthority
+                | MailboxError::Capacity(_),
+            ) => Ok(false),
+            Err(error @ MailboxError::Store(_)) => Err(error.into()),
+            Err(_) => self.reject_state(core, page.digest),
+        }
+    }
+    fn reject_state(
+        &self,
+        core: &OwnedDocumentSyncSession,
+        digest: [u8; 32],
+    ) -> Result<bool, DocumentSyncSessionError> {
+        core.app.store.mailbox().reject_sync_state(
+            core.context.account_id(),
+            core.context.peer_device_id(),
+            digest,
+        )?;
+        Ok(false)
     }
 }
 
