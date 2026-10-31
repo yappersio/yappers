@@ -1,3 +1,4 @@
+import { useDecor } from "../../shared/theme/decorSlots";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import type { MouseEvent, ReactNode } from "react";
 import { Link } from "react-router";
@@ -64,6 +65,7 @@ export function HomeUnreadSpaces({ accountId, rows, headerMeta }: { accountId: s
 }
 
 function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpace }) {
+  const Mark = useDecor("SpaceMark");
   const { localeTag, messages } = useI18n();
   const text = messages.home;
   const spaceTravel = useSpaceTravel();
@@ -106,11 +108,11 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
 })}
       >
         <span data-scope="home-unread" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-icon">
-          {row.avatar !== null ? (
+          <Mark spaceId={row.spaceId}>{row.avatar !== null ? (
             <ScopedSpaceAvatar spaceId={row.spaceId} name={row.name} avatar={row.avatar} size="compact" />
           ) : (
             <HomeSpaceThumb place={placeOfSpace(row.spaceId)} size={32} />
-          )}
+          )}</Mark>
         </span>
         <span data-scope="home-unread" data-part="copy" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-copy">
           <span data-scope="home-unread" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-name">

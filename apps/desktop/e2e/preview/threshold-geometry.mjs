@@ -37,9 +37,13 @@ export function thresholdGeometry() {
       if (tools && overlaps(box(chips), box(tools))) issues.push('tools cover roles');
     }
   }
-  const foot = document.querySelector('.hub-scope-voice-stage.hub-part-foot');
-  const scroll = document.querySelector('.hub-scope-voice-stage.hub-part-scroll');
-  if (foot && scroll) for (const tile of query('.hub-scope-voice-tile.hub-part-root')) {
+  const foot = document.querySelector('.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
+  const scroll = document.querySelector('.hub-scope-voice-stage.hub-part-scroll,.call-surface');
+  if (foot && scroll?.matches('.call-surface') && box(scroll).bottom > box(foot).top + 1)
+    issues.push('tile under controls');
+  if (foot && scroll && !scroll.matches('.call-surface'))
+  for (const tile of query('.hub-scope-voice-tile.hub-part-root')) {
+    if (!visible(tile) || !scroll.contains(tile)) continue;
     if (overlaps(box(tile), box(foot))) issues.push('tile under controls');
     if (!contains(box(scroll), box(tile))) issues.push('tile outside scroll viewport');
   }
@@ -87,7 +91,8 @@ export async function injectGeometryFaults(page, geometry) {
     ['.hub-scope-space-members.hub-part-row[data-has-role-chips]', 'height', '80px', 'member empty band'],
     ['.hub-scope-space-members.hub-part-role-chips', 'transform', 'translateY(-10px)', 'role baseline'],
     ['.hub-scope-space-members.hub-part-tools', 'transform', 'translateX(-50px)', 'tools cover roles'],
-    ['.hub-scope-voice-stage.hub-part-tiles', 'transform', 'translateY(220px)', 'tile under controls'],
+    ['.call-surface,.hub-scope-voice-stage.hub-part-tiles',
+      'transform', 'translateY(220px)', 'tile under controls'],
     ['.hub-scope-voice-panel.hub-part-controls', 'grid-template-columns', '1fr', 'voice footer wrapped'],
     ['.hub-scope-voice-panel.hub-part-state', 'text-overflow', 'clip', 'hard-clipped voice title'],
     ['#hub-shell-context-overlay', 'border-inline-start-width', '0px', 'missing context edge'],
@@ -105,8 +110,10 @@ export async function injectGeometryFaults(page, geometry) {
       if (issue === 'hard-clipped voice title') await node.evaluate(element => {
         element.style.width = '20px'; element.style.maxWidth = '20px';
       });
+      if (issue === 'voice footer wrapped') await node.evaluate(element =>
+        element.style.setProperty('grid-auto-flow', 'row', 'important'));
       if (issue === 'tile under controls') await node.evaluate(element => {
-        const foot = document.querySelector('.hub-scope-voice-stage.hub-part-foot');
+        const foot = document.querySelector('.hub-scope-voice-stage.hub-part-foot,.call-stage-handle');
         const delta = foot.getBoundingClientRect().top - element.getBoundingClientRect().bottom + 30;
         element.style.setProperty('transform', `translateY(${delta}px)`, 'important');
       });

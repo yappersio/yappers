@@ -1,4 +1,10 @@
 /* Threshold keeps the shared shell and row geometry. Patterns are static token paints. */
+.terminal-switch-accent { position: absolute; inset: 0; overflow: hidden; }
+.terminal-switch-accent > span {
+  position: absolute; inset: 0;
+  background: repeating-conic-gradient(currentColor 0 25%, transparent 0 50%)
+    0 0 / var(--hub-space-1) var(--hub-space-1);
+}
 .hub-exp-terminal {
   --terminal-checker: repeating-conic-gradient(var(--hub-terminal-line) 0 25%,
     transparent 0 50%);

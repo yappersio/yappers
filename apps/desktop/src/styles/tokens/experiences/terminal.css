@@ -141,13 +141,14 @@
   --hub-motion-route: 480ms;
   --hub-motion-enter: 220ms;
   --hub-motion-portal: 480ms;
-  --hub-motion-portal-quick: 360ms;
+  --hub-motion-portal-quick: 480ms;
+  --dither-crossfade: 90ms;
   --hub-motion-logo-chomp: 180ms;
   --hub-motion-logo-notify: 220ms;
   --hub-motion-breathe: 0ms;
   --hub-ease-standard: cubic-bezier(0.22, 0.8, 0.24, 1);
   --hub-ease-in: cubic-bezier(0.55, 0, 0.8, 0.2);
-  --hub-ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --hub-ease-in-out: cubic-bezier(0.333333, 0, 0.666667, 1);
   --hub-ease-emphasis: cubic-bezier(0.7, 0, 0.2, 1);
   --hub-ease-spring: linear(0, 0.055, 0.182, 0.337, 0.492, 0.632, 0.749, 0.841, 0.909, 0.958, 0.989, 1.008, 1.018, 1.022, 1.022, 1.02, 1.017, 1.013, 1.01, 1.007, 1.004, 1.003, 1.001, 1.001, 1);
   --hub-motion-spring: 450ms;

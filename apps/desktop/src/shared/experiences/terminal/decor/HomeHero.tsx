@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { HomeHero as SharedHomeHero } from "../../../../app/shell/decor-defaults/HomeHero";
-import type { DecorSlotProps } from "../../../theme/decorSlots";
+import type { HomeHeroProps } from "../../../theme/decorSlots";
 import { catalogSource } from "../../../ui/art/catalogImages";
 import { LOOK_DEFAULT_IMAGE } from "../../../ui/art/catalogModel";
 
 const fullUrls = new Map<string, string>();
 type Picture = { id: string; url: string; arrival?: true };
-export function HomeHero(props: DecorSlotProps["HomeHero"]) {
+export function HomeHero(props: HomeHeroProps) {
   const id = props.place.id;
   const [image, setImage] = useState<Picture | null>(() =>
     fullUrls.has(id) ? { id, url: fullUrls.get(id)! } : null);

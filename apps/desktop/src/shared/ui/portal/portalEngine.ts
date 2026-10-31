@@ -42,7 +42,7 @@ import {
   setSwitchAccentServices,
   switchStatusStore,
 } from "../../theme/experienceSwitch";
-import { loadPackKits } from "../../theme/packRegistry";
+import { getThemePack, loadPackKits } from "../../theme/packRegistry";
 import {
   INSTANT_DIRECTOR,
   type PortalContext,
@@ -88,6 +88,7 @@ export const FREEZE_QUIET_FRAMES = 2;
 
 /** Something that takes part in every portal (P1C closes floating layers). */
 export interface PortalParticipant {
+  supersede?(): void;
   freeze?(): void;
   settle?(): void;
 }
@@ -269,7 +270,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     for (const listener of blockingListeners) listener();
   };
 
-  const eachParticipant = (hook: "freeze" | "settle") => {
+  const eachParticipant = (hook: "freeze" | "settle" | "supersede") => {
     for (const participant of participants) guard(() => participant[hook]?.());
   };
 
@@ -309,9 +310,11 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
     options: TravelOptions,
   ): Promise<PortalDirector> => {
     if (options.director !== undefined) return options.director;
-    if (variant === "crossfade" || variant === "instant") return crossfadeFor(req);
+    if (variant === "instant" || (variant === "crossfade" &&
+      !getThemePack(settings.experience).portalFallback)) return crossfadeFor(req);
     const kit = await host.kit(settings.experience);
-    if (req.kind === "peer") return createPeerDirector(kit.peerAccent);
+    if (variant === "crossfade") return kit.fallbackPortal ?? crossfadeFor(req);
+    if (req.kind === "peer") return kit.peerPortal ?? createPeerDirector(kit.peerAccent);
     const director =
       req.kind === "handoff" ? kit.handoff : variant === "quick" ? kit.quickPortal : kit.spacePortal;
     // The default kits have no layers: until a pack ships its portal, the crossfade plays.
@@ -615,6 +618,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
         const ready = await prepareInTime(job, variant, settings, ctx);
         session.preparation = ready.preparation;
         session.portal = ready.prepared;
+        void ready.prepared.cancelled?.then(hurry);
         variant = ready.variant;
         const { director, prepared: portal } = ready;
 
@@ -750,6 +754,7 @@ export function createPortalEngine(host: PortalEngineHost): PortalEngine {
       } else if (queue.pending === job) {
         job.queued = true;
         portalStore.setState({ queued: true });
+        eachParticipant("supersede");
       }
       return job.finished;
     },

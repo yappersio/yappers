@@ -40,7 +40,7 @@ import { trackMorphPresses } from "../../shared/ui/motion/morphOrigin";
 import { DockMotionContext, type DockMotion } from "./dockMotionContext";
 import { loadContextDockMotion } from "./loadDockMotion";
 import { isShort, widthClass } from "../../shared/theme/breakpoints";
-import { registerDefaultDecor, useDecor, type DeviceState } from "../../shared/theme/decorSlots";
+import { registerDefaultDecor, useDecor, useOptionalDecor, type DeviceState } from "../../shared/theme/decorSlots";
 import type { WorldHandle } from "../../shared/theme/themePack";
 import { portalStore, setPortalRegions } from "../../shared/ui/portal/portalStore";
 import { portalNavTargets } from "./portalNavTargets";
@@ -564,6 +564,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
     typeof document === "undefined" ? null : createContentHosts(),
   );
   const root = useRef<HTMLDivElement>(null);
+  const Shader = useOptionalDecor("ShaderLayer");
 
   // -- regions for portals --------------------------------------------------------
   const nav: NavColumnParts = {
@@ -860,6 +861,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 </>
               )}
             </div>
+            {Shader && <Shader shell={root} routeKey={location.pathname} />}
             </DockMotionContext.Provider>
             <ShortcutsDialog />
             <CommandSurface />

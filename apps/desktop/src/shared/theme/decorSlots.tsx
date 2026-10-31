@@ -134,6 +134,7 @@ export interface HomeHeroProps {}
 export interface ContextCardProps {}
 
 export interface DecorSlotProps {
+  ShaderLayer: { shell: RefObject<HTMLElement | null>; routeKey: string };
   ShellLayout: ShellLayoutProps;
   WorldBackdrop: WorldBackdropProps;
   SpaceSwitcher: SpaceSwitcherProps;
@@ -192,13 +193,17 @@ function PreviewArtSlot({ look, form }: { look: LookId; form?: "window" | "phone
  * The renderer of `slot` in the applied experience: the pack's component once
  * its decor kit has loaded, else the registered default, else nothing.
  */
-export function useDecor<K extends DecorSlotName>(slot: K): ComponentType<DecorSlotProps[K]> {
+export function useOptionalDecor<K extends DecorSlotName>(slot: K) {
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const packComponent = useStore(packKitsStore, (state) => state.decor[experience]?.[slot]);
   if (slot === "PreviewArt") {
     return PreviewArtSlot as ComponentType<DecorSlotProps[K]>;
   }
-  return (packComponent ?? defaults[slot] ?? NullDecor) as ComponentType<DecorSlotProps[K]>;
+  return (packComponent ?? defaults[slot] ?? null) as ComponentType<DecorSlotProps[K]> | null;
+}
+
+export function useDecor<K extends DecorSlotName>(slot: K): ComponentType<DecorSlotProps[K]> {
+  return useOptionalDecor(slot) ?? NullDecor;
 }
 
 registerDefaultDecor("SpeakingRing", SpeakingRing);

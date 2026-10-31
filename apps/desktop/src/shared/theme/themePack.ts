@@ -76,6 +76,8 @@ export interface PortalRequest {
 }
 
 export interface PreparedPortal {
+  /** Optional interruption signal; the engine settles without replaying a cancelled cover. */
+  cancelled?: Promise<void>;
   /** Phase A with one start time; resolves at `coverAt` and holds its cover. */
   cover(): Promise<void>;
   /** Phase B with one new start time; resolves at its last frame. */
@@ -154,6 +156,8 @@ export interface SwitchAccent {
 }
 
 export interface PortalKit {
+  fallbackPortal?: PortalDirector;
+  peerPortal?: PortalDirector;
   spacePortal: PortalDirector;
   quickPortal: PortalDirector;
   handoff: PortalDirector;
@@ -172,6 +176,8 @@ export interface ThemePack<L extends LookId = LookId> {
   art: () => Promise<ArtKit>;
   decor: () => Promise<DecorKit>;
   portals: () => Promise<PortalKit>;
+  /** Load the kit for its optional reduced-motion/portals-off director. */
+  portalFallback?: boolean;
   /** The picker miniature: eager, inline SVG of at most 150 nodes coloured by tokens (11.9). */
   previewArt: ComponentType<{ look: L }>;
   /**

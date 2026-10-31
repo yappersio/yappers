@@ -6,14 +6,16 @@ import { spaceArtStore } from "../../../../state/appearance/spaceArtStore";
 import { catalogThumbnail } from "../../../ui/art/catalogImages";
 import { LOOK_DEFAULT_IMAGE } from "../../../ui/art/catalogModel";
 import type { DecorSlotProps } from "../../../theme/decorSlots";
-import { PlanetAtlas, type PlanetMark } from "../art/planets";
-
-const cache = new PlanetAtlas();
+import type { PlanetMark } from "../art/planets";
+import { dockLayout, planetAtlas as cache } from "./planetLayout";
 const DockMarks = createContext<ReadonlyMap<string, PlanetMark> | null | undefined>(undefined);
 
 export function SpaceMarks({ accountId, ids, children }: DecorSlotProps["SpaceMarks"]) {
   const [marks, setMarks] = useState<ReadonlyMap<string, PlanetMark> | null>(null);
-  useLayoutEffect(() => setMarks(cache.prepare(accountId, ids)), [accountId, ids]);
+  useLayoutEffect(() => {
+    const next = cache.prepare(accountId, ids);
+    dockLayout.setState({ account: accountId, marks: next }); setMarks(next);
+  }, [accountId, ids]);
   return <DockMarks.Provider value={marks}>{children}</DockMarks.Provider>;
 }
 
@@ -26,7 +28,9 @@ export const SpaceMark = memo(function SpaceMark({ spaceId }: DecorSlotProps["Sp
   useLayoutEffect(() => {
     if (batch === undefined) setSingle(cache.single(account, spaceId));
   }, [account, batch, spaceId]);
-  const mark = batch === undefined ? single : batch?.get(spaceId);
+  const docked = useStore(dockLayout, state => batch === undefined && state.account === account
+    ? state.marks.get(spaceId) : undefined);
+  const mark = batch === undefined ? docked ?? single : batch?.get(spaceId);
   const chosen = useStore(spaceArtStore, state => state.entries[spaceId]);
   const picture = useSpaceIconUrl(spaceId) ?? (chosen &&
     chosen.id !== LOOK_DEFAULT_IMAGE["terminal-dark"] ? catalogThumbnail(chosen.id) : null);

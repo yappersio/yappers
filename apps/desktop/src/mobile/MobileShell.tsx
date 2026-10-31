@@ -1,3 +1,4 @@
+import { useOptionalDecor } from "../shared/theme/decorSlots";
 import { MobileInboxBell } from "../app/notifications/InboxCentre";
 
 import { useChatPreferences, setChatMode } from "../features/groups/chatPreferences";
@@ -80,6 +81,8 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   const [featureTitle, setFeatureTitle] = useState<{ text: string; lang?: string; userText: boolean } | null>(null);
   const [primaryVisible, setPrimaryVisible] = useState(false);
   const path = location.pathname;
+  const root = useRef<HTMLDivElement>(null);
+  const Shader = useOptionalDecor("ShaderLayer");
   const dmOpen = /^\/messages\/(classic|groups)\/[^/]+$/u.test(path);
   const channelOpen = path.includes("/channels/") || dmOpen;
   const drawerRoute = /^\/spaces\/[^/]+\/channels\/[^/]+$/u.test(path) || dmOpen;
@@ -217,7 +220,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
     <ScenePlacementContext.Provider value={placement}>
     <BarBuildingsContext.Provider value={buildings}>
     <MobileTabContext.Provider value={tab}>
-      <div data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
+      <div ref={root} data-platform="mobile" data-mobile-shell="" data-chat={dmOpen ? "" : undefined}
         data-channel={channelOpen ? "open" : "none"}
         data-page={page ? "open" : undefined} data-list={messagesList ? "messages" : spacesList ? "spaces" : undefined}
         data-overview={homeOpen || spacesList ? "" : undefined}
@@ -291,6 +294,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
           <div ref={mountHost(hosts.context)} className="mobile-context-body hub-scope-shell hub-part-context-content" />
         </div>
       </div>
+      {Shader && <Shader shell={root} routeKey={path} />}
     </MobileTabContext.Provider>
     </BarBuildingsContext.Provider>
     </ScenePlacementContext.Provider>

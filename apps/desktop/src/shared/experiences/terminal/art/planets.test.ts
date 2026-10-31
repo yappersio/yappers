@@ -4,9 +4,19 @@ import { EMPTY_ART_KINDS } from "../../../ui/art/emptyArtKinds";
 import { renderEmpty } from "./renderEmpty";
 import { renderAvatar } from "./renderAvatar";
 
+import { dockLayout, planetAtlas } from "../decor/planetLayout";
+
 const ids = Array.from({ length: 48 }, (_, i) => `threshold-space-${i}`);
 
 describe("Threshold planets", () => {
+  it("publishes collision replacements to a header that mounted before the dock", () => {
+    const singles = ids.map(id => planetAtlas.single("header-first", id));
+    const marks = planetAtlas.prepare("header-first", ids);
+    expect(singles.some((mark, i) => mark !== marks.get(ids[i]))).toBe(true);
+    dockLayout.setState({ account: "header-first", marks });
+    for (const id of ids) expect(dockLayout.getState().marks.get(id))
+      .toBe(planetAtlas.single("header-first", id));
+  });
   it("is deterministic, binary and distinct from each of the preceding eight marks", () => {
     const marks = [...new PlanetAtlas().dock(ids).values()];
     expect(new PlanetAtlas().dock(ids)).toEqual(new PlanetAtlas().dock(ids));

@@ -156,7 +156,8 @@ async function captureSwitcher() {
   });
   if (!state.before || !state.after || state.mask === "none" || !state.cutHidden)
     errors.push("look switch lost dock edges or whole-item clipping");
-  results.push({ name: "look-switch-200@2x.png", current, ...state, ...await page.evaluate(geometry) });
+  results.push({ name: "look-switch-200@2x.png", current, ...state,
+    ...await page.evaluate(geometry) });
   await page.screenshot({ path: `${root}/look-switch-200@2x.png`, caret: "hide" });
   await context.close();
 }

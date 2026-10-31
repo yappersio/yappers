@@ -123,11 +123,15 @@ const mobileLoading = createResourceLoader(async (id: ExperienceId) => {
 /** Layout components and styles (and on a phone, the mobile kit) must be ready before a look becomes visible. */
 export function loadPackEssentials(id: ExperienceId): Promise<void> {
   const mobile = isMobileRuntime() ? [mobileLoading.ensure(id)] : [];
-  return Promise.all([loadExperienceStyles(id), decorLoading.ensure(id), ...mobile]).then(() => undefined);
+  const fallback = PACKS[id].portalFallback ? [loadPackKits(id)] : [];
+  return Promise.all([loadExperienceStyles(id), decorLoading.ensure(id), ...mobile, ...fallback])
+    .then(() => undefined);
 }
 
 export function isPackEssentialsReady(id: ExperienceId): boolean {
-  return isExperienceStyleReady(id) && decorLoading.isReady(id) && (!isMobileRuntime() || mobileLoading.isReady(id));
+  return isExperienceStyleReady(id) && decorLoading.isReady(id) &&
+    (!PACKS[id].portalFallback || !!packKitsStore.getState().portals[id]) &&
+    (!isMobileRuntime() || mobileLoading.isReady(id));
 }
 
 /**

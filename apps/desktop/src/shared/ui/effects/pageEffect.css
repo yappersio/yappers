@@ -1,0 +1,6 @@
+.hub-dither-cover, .hub-dither-canvas {
+  position: fixed; pointer-events: none !important; overflow: hidden;
+}
+.hub-dither-cover > div { position: absolute; inset: 0; }
+.hub-dither-canvas { image-rendering: pixelated; }
+.hub-dither-cover * { animation: none !important; transition: none !important; }

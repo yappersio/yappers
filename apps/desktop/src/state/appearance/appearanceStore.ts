@@ -58,7 +58,8 @@ function clearTunedFlags(base: AppearanceDocument, patch: AppearancePatch): Appe
   const next: AppearanceDocument = {
     ...base, ...patch, version: APPEARANCE_VERSION,
     terminalColors:
-      parseTerminalColors(patch.terminalColors ?? base.terminalColors) ?? base.terminalColors,
+      patch.terminalColors === undefined ? base.terminalColors :
+        parseTerminalColors(patch.terminalColors) ?? base.terminalColors,
   };
   if (patch.autoTuned !== undefined) return next;
   return {

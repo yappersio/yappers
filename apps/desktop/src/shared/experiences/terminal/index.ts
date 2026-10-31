@@ -1,5 +1,5 @@
 import { lazy } from "react";
-import { defaultPortalKit, definePack } from "../../theme/themePack";
+import { definePack } from "../../theme/themePack";
 import { BrandMark } from "./BrandMark";
 import { TERMINAL_MOTION } from "./motionProfile";
 import { TERMINAL_PALETTE } from "./palettes";
@@ -7,6 +7,7 @@ import { PreviewArt, PhonePreviewArt } from "./PreviewArt";
 
 export const terminalPack = definePack({
   id: "terminal",
+  portalFallback: true,
   headerDockPriority: "names",
   voiceSharePlacement: "controls",
   looks: ["terminal-dark"] as const,
@@ -17,7 +18,7 @@ export const terminalPack = definePack({
   art: () => import("./art"),
   decor: () => import("./decor"),
   mobile: () => import("./mobile").then(module => module.terminalMobileKit),
-  portals: defaultPortalKit,
+  portals: () => import("./portals").then(module => module.portals),
   previewArt: PreviewArt,
   phonePreviewArt: PhonePreviewArt,
   voiceContext: "space",

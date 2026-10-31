@@ -10,6 +10,7 @@
 
 import { useLayoutEffect, useRef, type RefObject } from "react";
 
+import { useOptionalDecor } from "../../shared/theme/decorSlots";
 import { contentLayers } from "../../shared/ui/motion/contentLayers";
 import { tokenTime } from "../../shared/ui/overlay/useHubFloating";
 import { portalStore } from "../../shared/ui/portal/portalStore";
@@ -77,11 +78,12 @@ function enterPage(regions: readonly HTMLElement[]): void {
 
 /** Plays a page switch's entrance when `pageKey` (the section, and the Space) changes; never on first mount. */
 export function useRouteTransition(pageKey: string, regions: readonly RefObject<HTMLElement | null>[]): void {
+  const Shader = useOptionalDecor("ShaderLayer");
   const previous = useRef(pageKey);
   useLayoutEffect(() => {
     if (previous.current === pageKey) return;
     previous.current = pageKey;
-    if (portalRunning()) return;
+    if (Shader || portalRunning()) return;
     enterPage(regions.map((region) => region.current).filter((element): element is HTMLElement => element !== null));
     // The regions are stable refs; only the key plays the entrance.
   }, [pageKey]);
