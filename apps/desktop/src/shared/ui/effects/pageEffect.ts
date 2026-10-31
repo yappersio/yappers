@@ -91,7 +91,8 @@ export class PageEffects {
           }
         };
         frame = requestAnimationFrame(tick);
-      } else animations.push(cover.animate({ opacity: [1, 0] }, timing));
+      } else animations.push((arrival ? target : cover).animate(
+        { opacity: arrival ? [0, 1] : [1, 0] }, timing));
       await animations[0].finished.catch(() => undefined); finish(false);
     } };
     this.current = effect;
