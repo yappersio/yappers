@@ -88,11 +88,15 @@ describe("scopedSpacePresence", () => {
       channelId: CHANNEL,
     });
     vi.mocked(invoke).mockResolvedValue({ members: [member({ online: false })], sharing: true });
-    await expect(scopedSpacePresence(SPACE, CHANNEL)).rejects.toThrow();
+    await expect(scopedSpacePresence(SPACE, CHANNEL)).rejects.toMatchObject({
+      code: "bridge_validation_failed",
+    });
   });
 
   it("refuses a malformed channel id before invoking", async () => {
-    await expect(scopedSpacePresence(SPACE, "channel")).rejects.toThrow();
+    await expect(scopedSpacePresence(SPACE, "channel")).rejects.toMatchObject({
+      code: "bridge_validation_failed",
+    });
     expect(invoke).not.toHaveBeenCalled();
   });
 });

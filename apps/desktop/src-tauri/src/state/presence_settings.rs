@@ -850,14 +850,18 @@ mod tests {
         let space_id = encode_id(&[1; 32]);
         let malformed = Some("channel".to_owned());
         let refused = state.scoped_space_presence(space_id.clone(), malformed);
-        assert!(refused.await.is_err());
+        assert!(matches!(
+            refused.await,
+            Err(DesktopStateError::Scoped(
+                crate::state::ScopedErrorKind::InvalidInput
+            ))
+        ));
         let channel_id = Some(encode_id(&[2; 32]));
-        assert!(
-            state
-                .scoped_space_presence(space_id, channel_id)
-                .await
-                .is_err()
-        );
+        let unready = state.scoped_space_presence(space_id, channel_id).await;
+        assert!(matches!(
+            unready,
+            Err(DesktopStateError::FriendNetworkUnavailable)
+        ));
     }
 }
 

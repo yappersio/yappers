@@ -21,6 +21,10 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     message::MessageType,
+    presence_state::{
+        PresenceFlags, PresenceIncarnation, PresenceStateExt, PresenceStateUnsigned,
+        SignedPresenceState,
+    },
     room_scope::derive_room_scope_id,
     room_scoped_control::{RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelType},
     room_scoped_session::{
@@ -44,7 +48,7 @@ use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     EstablishedScopedSession, ScopedInviteTicket, ScopedRoomError, authoring, governance, join,
-    scoped_session_accept, scoped_session_initiate, sync, voice_presence,
+    scoped_session_accept, scoped_session_initiate, space_presence, sync, voice_presence,
 };
 
 /// Bound on waiting for what the live path delivers: well inside a
@@ -1266,9 +1270,9 @@ async fn camera_and_screen_changes_coalesce_with_flags_in_the_pending_heartbeat_
 }
 
 /// The presence a call's screens read (`voice_channel_presence`) grows with
-/// the call, never with the Space: in a 5,000-member Space, three people in
-/// the call are three rows and not one walk of the members, where the whole
-/// list (`space_presence`) is a row per member.
+/// the call, never with the Space: in a 5,000-member Space whose presence
+/// book holds 1,000 online mirror states, three people in the call are three
+/// rows, read without one walk of the members or of the held states.
 #[tokio::test]
 async fn a_calls_presence_reads_its_participants_never_the_members() {
     let owner = TestAccount::create("voice-scope-owner").await;
@@ -1311,8 +1315,35 @@ async fn a_calls_presence_reads_its_participants_never_the_members() {
     book.admit_validated(room_id, channel_topic(room_id, voice), states.collect());
     let elsewhere = vec![held(member(9), other, 9)];
     book.admit_validated(room_id, channel_topic(room_id, other), elsewhere);
+    // A thousand members online, member 7 of the call among them, each hinting a mirror.
+    let online = |account_id: AccountId| SignedPresenceState {
+        version: WireVersion::new(),
+        unsigned: PresenceStateUnsigned {
+            version: WireVersion::new(),
+            room_id,
+            account_id,
+            device_id: hub_core::ids::DeviceId::from_bytes([1; 32]),
+            device_generation: 1,
+            incarnation: PresenceIncarnation::from_bytes([1; 16]),
+            sequence: 1,
+            flags: PresenceFlags::NONE,
+            created_at_ms: now_ms,
+            ext: PresenceStateExt {
+                mirror: Some(()),
+                ..PresenceStateExt::default()
+            },
+        },
+        device_signature: Ed25519Signature::from_bytes([1; 64]),
+    };
+    let presence = owner.app.scoped_room_runtime.space_presence();
+    presence.admit_validated(
+        room_id,
+        (0..1_000).map(member).map(online).collect(),
+        now_ms,
+    );
 
     GovernanceState::take_member_visits_for_test();
+    space_presence::take_expiry_reads_for_test();
     let rows = owner.app.scoped_rooms().participant_presence(
         room_id,
         voice,
@@ -1321,11 +1352,22 @@ async fn a_calls_presence_reads_its_participants_never_the_members() {
         now_ms,
     );
     assert_eq!(GovernanceState::take_member_visits_for_test(), 0);
+    let reads = space_presence::take_expiry_reads_for_test();
+    assert!(reads <= 2 * in_call.len(), "{reads} held states read");
     let mut expected = in_call.to_vec();
     expected.sort();
     let listed: Vec<AccountId> = rows.iter().map(|row| row.account_id).collect();
     assert_eq!(
         listed, expected,
         "the call's participants, in account order"
+    );
+    let shown = |account_id: AccountId| {
+        rows.iter()
+            .any(|row| row.account_id == account_id && row.online)
+    };
+    assert!(shown(member(7)), "the participant online in the book");
+    assert!(
+        !shown(member(2_500)),
+        "a participant the book holds nothing of"
     );
 }

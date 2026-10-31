@@ -632,10 +632,12 @@ struct RoomChange {
     erase: Vec<AccountId>,
     /// Whether what the book shows changed.
     changed: bool,
-    /// Accounts the book shows online and did not before.
+    /// Accounts the book shows online and did not before, and those one of
+    /// whose devices restarted -- a new incarnation -- while shown online.
     came_online: Vec<AccountId>,
     /// Accounts one of whose devices the book shows online and did not
-    /// before, whatever the account's other devices show.
+    /// before, or under a new incarnation, whatever the account's other
+    /// devices show.
     device_came_online: Vec<AccountId>,
 }
 
@@ -973,6 +975,7 @@ impl RoomBook {
             return None;
         }
         let account_id = unsigned.account_id;
+        let incarnation = unsigned.incarnation;
         let held = HeldPresence {
             state: state.clone(),
             receipt_ms: now_ms,
@@ -983,9 +986,18 @@ impl RoomBook {
         let online = held.is_online(now_ms);
         let replaced = self.held.insert(key, held);
         // The device itself, not only its account: a file it uploaded is fetched from it first,
-        // so its return counts while another device of the account is online already.
-        if online && !replaced.as_ref().is_some_and(|held| held.is_online(now_ms)) {
+        // so its return counts while another device of the account is online already. A new
+        // incarnation is a restart, a return too, though the state it replaces still reads
+        // online: its process ended without an `OFFLINE` state.
+        let was_online = replaced.as_ref().filter(|held| held.is_online(now_ms));
+        let restarted =
+            was_online.is_some_and(|held| held.state.unsigned.incarnation != incarnation);
+        if online && (was_online.is_none() || restarted) {
             change.device_came_online.push(account_id);
+        }
+        // `refresh` names an account turning online; one a restart left online is named here.
+        if online && restarted {
+            change.came_online.push(account_id);
         }
         if let Some(replaced) = replaced {
             self.ids.remove(&replaced.gossip_id);
@@ -4099,6 +4111,13 @@ fn contact_visibility_row(
     }
 }
 
+/// Test-only: how many held states' expiries this thread read since the
+/// last call, for a sibling module's walk counts.
+#[cfg(test)]
+pub(super) fn take_expiry_reads_for_test() -> usize {
+    tests::EXPIRY_READS.with(|reads| reads.replace(0))
+}
+
 #[cfg(test)]
 mod tests {
     //! The book on its own, fed states that passed validation (plan slice
@@ -4497,6 +4516,27 @@ mod tests {
             "device 1 kept the account online"
         );
         assert_eq!(effects.holders, BTreeSet::from([account(1)]));
+    }
+
+    /// A device whose process ended without an `OFFLINE` state -- a crash, a
+    /// kill -- and restarts before its last state expires returns under a
+    /// new incarnation: its account is named a holder and as come online,
+    /// though the replaced state still reads online. A renewal of the same
+    /// incarnation names nobody.
+    #[test]
+    fn a_device_restarting_before_its_state_expires_is_named_as_it_returns() {
+        let presence = ScopedSpacePresence::default();
+        let crashed = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        presence.admit(room(), vec![crashed], Vec::new(), NOW);
+        let renewal = state(1, 1, 1, 2, PresenceFlags::NONE, NOW + 1_000);
+        let effects = presence.admit(room(), vec![renewal], Vec::new(), NOW + 1_000);
+        assert!(effects.holders.is_empty(), "a renewal");
+        assert!(effects.came_online.is_empty(), "a renewal");
+
+        let restarted = state(1, 1, 2, 1, PresenceFlags::NONE, NOW + 2_000);
+        let effects = presence.admit(room(), vec![restarted], Vec::new(), NOW + 2_000);
+        assert_eq!(effects.holders, BTreeSet::from([account(1)]));
+        assert_eq!(effects.came_online, BTreeSet::from([account(1)]));
     }
 
     /// Plan slice S44e: a state from the future counts from its receipt, so
