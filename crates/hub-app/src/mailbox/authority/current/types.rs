@@ -21,6 +21,9 @@ pub enum AuthorityPublishError {
     /// No permitted local key opened page zero; owner sync must supply current access.
     #[error("authority record is unreadable under the retained local keys")]
     Unreadable,
+    /// An authenticated selector cannot advance its store counter.
+    #[error("authority publication counter overflow")]
+    CounterOverflow,
     /// The original supersession retention horizon could not be represented.
     #[error(transparent)]
     Retirement(#[from] hub_core::mailbox::storage_types::retirement::RetirementError),
@@ -50,6 +53,13 @@ impl From<hub_crypto::CryptoError> for AuthorityPublishError {
         AuthorityError::from(error).into()
     }
 }
+/// A store refusal stops this captured source until its local authority or credentials change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PublicationStop {
+    Authentication,
+    Malformed,
+    Integrity,
+}
 /// One finite opportunity's actual service confirmations.
 pub(crate) struct AuthorityPublishReport {
     /// Named current sources; no anonymous fallback is introduced.
@@ -69,6 +79,8 @@ pub(crate) struct AuthorityPublishReport {
     pub(crate) authority_changed: bool,
     /// An unreadable current source needs the existing owner credential sync/recovery path.
     pub(crate) owner_sync_needed: bool,
+    /// Typed parked sources, without making the remaining stores terminal.
+    pub(crate) stopped: Vec<(hub_core::mailbox::ids::StoreId, PublicationStop)>,
 }
 impl AuthorityPublishReport {
     /// Whether every named source supplied an actual current confirmation.

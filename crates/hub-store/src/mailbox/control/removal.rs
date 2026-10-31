@@ -55,18 +55,24 @@ impl MailboxRepository<'_> {
                 .map(|slot| slot.decode().map(|slot| slot.slot))
                 .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
             for slot in prior.slots.as_slice() {
-                let slot = slot.decode()?.slot;
-                if remaining.contains(&slot) {
+                let slot = slot.decode()?;
+                if remaining.contains(&slot.slot) {
                     continue;
                 }
-                let key = [prefix(account, roster.store_id), slot.as_bytes().to_vec()].concat();
+                let key = [
+                    prefix(account, roster.store_id),
+                    slot.slot.as_bytes().to_vec(),
+                ]
+                .concat();
                 persistence::put(
                     &tx,
                     schema::MAILBOX_STORE_CONTROL,
                     &key,
                     &encode_canonical_body(&ClientPublicationReference {
-                        job: slot.into_bytes(),
-                        ext: Default::default(),
+                        job: slot.slot.into_bytes(),
+                        ext: hub_core::mailbox::storage_types::client_restore::PublicationReferenceExtensions {
+                            removed_slot_key: Some(slot.slot_key), ..Default::default()
+                        },
                     })?,
                 )?;
             }
@@ -114,6 +120,40 @@ impl MailboxRepository<'_> {
             .iter()
             .any(|entry| entry.decode().is_ok_and(|entry| entry.slot == slot)))
     }
+    /// Verifies the removed publisher's head with its key retained from the prior root roster.
+    pub fn verify_removed_publisher(
+        &self,
+        account: AccountId,
+        service: StoreId,
+        allocation: hub_core::mailbox::ids::AllocationId,
+        head: &hub_core::mailbox::records::RecordHead,
+    ) -> MailboxResult<bool> {
+        if !self.removed_publisher(account, service, head.publisher_slot)? {
+            return Ok(false);
+        }
+        let read = self.store.database().begin_read()?;
+        let key = [
+            prefix(account, service),
+            head.publisher_slot.as_bytes().to_vec(),
+        ]
+        .concat();
+        let reference = read
+            .open_table(schema::MAILBOX_STORE_CONTROL)?
+            .get(key.as_slice())?
+            .map(|value| decode_canonical_body::<ClientPublicationReference>(value.value()))
+            .transpose()?;
+        let Some(key) = reference.and_then(|reference| reference.ext.removed_slot_key) else {
+            return Ok(false);
+        };
+        Ok(hub_crypto::mailbox::verify_record_head(
+            hub_core::wire::Ed25519PublicKey::from_bytes(key),
+            service,
+            allocation,
+            head,
+        )
+        .is_ok())
+    }
+
     /// A verified current replacement discharges at most 32 local root-removal obligations.
     pub fn complete_removed_publication(
         &self,

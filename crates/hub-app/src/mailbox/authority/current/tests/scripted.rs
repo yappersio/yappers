@@ -29,6 +29,7 @@ pub(super) enum Fault {
     Pass,
     BeforePut,
     AfterPut,
+    RefusePut(ErrorCode),
     Current(Option<RecordGetReply>),
     Pinned(RecordGetReply),
     PerDevice(Vec<([u8; 32], RecordGetReply)>),
@@ -84,6 +85,8 @@ impl MailboxService for Wrapped {
                     } else if matches!(script.fault, Fault::AfterPut) {
                         script.fault = Fault::Pass;
                         after = true;
+                    } else if let Fault::RefusePut(code) = &script.fault {
+                        replacement = Some(error(frame.request_id, *code));
                     }
                 }
             } else if frame.kind == FrameKind::RECORD_GET {

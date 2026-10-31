@@ -2,7 +2,7 @@
 use super::*;
 use crate::mailbox::{authority::frozen, connections::SlotConnection};
 use hub_core::{
-    codec::{CanonicalBytes, encode_canonical_body},
+    codec::{CanonicalBody, CanonicalBytes, encode_canonical_body},
     mailbox::{
         error::ErrorCode,
         records::{RecordHead, RecordKind},
@@ -55,21 +55,28 @@ pub(super) async fn get(
         )?)
     })
     .await?;
-    let reply = match connection
+    let (reply, actual) = match connection
         .owned_record(opportunity, RecordKind::ACCOUNT_AUTHORITY, record, index)
         .await
     {
-        Ok(reply) => reply,
-        Err(error) if not_found(&error) => return Ok(None),
+        Ok(reply) => {
+            if reply.page_index != index
+                || record
+                    .is_some_and(|id| reply.head.decode().is_ok_and(|head| head.record_id != id))
+            {
+                return Err(FetchError::Identity.into());
+            }
+            let actual = encode_canonical_body(&reply)?.len()
+                + hub_core::mailbox::ops::MailboxFrame::MAX_WIRE_OVERHEAD_BYTES;
+            (Some(reply), actual)
+        }
+        Err(error) if not_found(&error) => (
+            None,
+            hub_core::mailbox::error::ErrorReply::MAX_BODY_BYTES
+                + hub_core::mailbox::ops::MailboxFrame::MAX_WIRE_OVERHEAD_BYTES,
+        ),
         Err(error) => return Err(error.into()),
     };
-    if reply.page_index != index
-        || record.is_some_and(|id| reply.head.decode().is_ok_and(|head| head.record_id != id))
-    {
-        return Err(FetchError::Identity.into());
-    }
-    let actual = encode_canonical_body(&reply)?.len()
-        + hub_core::mailbox::ops::MailboxFrame::MAX_WIRE_OVERHEAD_BYTES;
     let db = Arc::clone(store);
     blocking(resources, opportunity, move || {
         db.mailbox()
@@ -77,7 +84,7 @@ pub(super) async fn get(
         Ok(())
     })
     .await?;
-    Ok(Some(reply))
+    Ok(reply)
 }
 
 pub(super) async fn current(
@@ -119,9 +126,16 @@ pub(super) async fn current(
         verify_head(&db, account, service, &exact.decode()?)
     })
     .await?;
-    let (db, service, slot) = (Arc::clone(store), target.service, head.publisher_slot);
+    let (db, service, allocation, removed_head) = (
+        Arc::clone(store),
+        target.service,
+        target.allocation,
+        head.clone(),
+    );
     let removed_publisher = blocking(resources, opportunity, move || {
-        Ok(db.mailbox().removed_publisher(account, service, slot)?)
+        Ok(db
+            .mailbox()
+            .verify_removed_publisher(account, service, allocation, &removed_head)?)
     })
     .await?;
     let selected_key = target

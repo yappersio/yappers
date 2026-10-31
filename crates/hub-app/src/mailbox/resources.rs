@@ -51,6 +51,13 @@ pub(crate) struct AccountResources {
     pub(crate) recovery_client: MailboxClient,
     /// Blocking setup jobs retain one of two account-wide permits.
     pub(crate) setup: Arc<Semaphore>,
+    /// At most the two selected publication sources; a changed owner fingerprint resumes them.
+    pub(crate) publication_stops: Mutex<
+        BTreeMap<
+            hub_core::mailbox::ids::StoreId,
+            ([u8; 32], super::authority::current::PublicationStop),
+        >,
+    >,
     /// At most the three current/retained owned stores; restart safely replays from the start.
     pub(crate) grant_replays: Mutex<BTreeMap<hub_core::mailbox::ids::StoreId, GrantReplay>>,
     /// Disposable fair scan position for explicit foreground live-control work.
@@ -148,6 +155,7 @@ impl AccountResourceRegistry {
             client: MailboxClient::new(),
             recovery_client: MailboxClient::new(),
             setup: Arc::new(Semaphore::new(SETUP_JOBS)),
+            publication_stops: Mutex::new(BTreeMap::new()),
             grant_replays: Mutex::new(BTreeMap::new()),
             live_after: Mutex::new(None),
             next_control: AtomicUsize::new(0),

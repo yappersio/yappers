@@ -169,9 +169,7 @@ impl Target {
     ) -> Result<DurablePublication, AuthorityPublishError> {
         let revision = previous
             .map_or(Some(1), |head| head.revision.checked_add(1))
-            .ok_or(MailboxError::Integrity(
-                "authority publication counter overflow",
-            ))?;
+            .ok_or(AuthorityPublishError::CounterOverflow)?;
         let mut record = [0; 32];
         OsEntropy.fill(&mut record).map_err(FetchError::from)?;
         let card = decode_canonical_body(snapshot.start().card.as_slice())?;

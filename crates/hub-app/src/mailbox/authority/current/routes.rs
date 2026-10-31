@@ -29,6 +29,11 @@ pub(super) async fn gather(
     let mut routes = Vec::new();
     let mut owner_sync = false;
     for (index, target) in targets.into_iter().enumerate() {
+        let service = target.service;
+        let scope = target.ownership.source_id()?;
+        if park::blocked(resources, service, scope)?.is_some() {
+            continue;
+        }
         let until = store_turn_deadline(opportunity.deadline(), stores.saturating_sub(index))?;
         let now =
             now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
@@ -58,16 +63,20 @@ pub(super) async fn gather(
             control_progress |= progressed;
             owner_sync |=
                 reconciled == hub_store::mailbox::control::OwnerReconciliation::RefreshControl;
-            if reconciled != hub_store::mailbox::control::OwnerReconciliation::Ready {
-                return Err(AuthorityPublishError::Pending);
-            }
-            reconcile::resolve(store, resources, opportunity, connection, target, now).await
+            let mut route =
+                reconcile::resolve(store, resources, opportunity, connection, target, now).await?;
+            route.publish_ready =
+                reconciled == hub_store::mailbox::control::OwnerReconciliation::Ready;
+            Ok(route)
         })
         .await;
         match result {
             Ok(Ok(route)) => routes.push(route),
             Ok(Err(AuthorityPublishError::Unreadable)) => owner_sync = true,
-            Ok(Err(error)) => tracing::debug!(?error, "authority source remains pending"),
+            Ok(Err(error)) => {
+                park::record(resources, service, scope, &error)?;
+                tracing::debug!(?error, "authority source remains pending");
+            }
             Err(_) => {}
         }
     }

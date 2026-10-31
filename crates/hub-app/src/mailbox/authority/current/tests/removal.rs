@@ -162,6 +162,18 @@ async fn case(content: Content) {
                 .unwrap()
         );
     }
+    if unknown {
+        let mut forged = host.current(&app, &node).await;
+        let mut head = forged.head.decode().unwrap();
+        head.record_id = [244; 32];
+        head.signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
+        forged.head = CanonicalBytes::from_value(&head).unwrap();
+        host.script.lock().unwrap().fault = super::scripted::Fault::Current(Some(forged));
+        let report = turn(&app, &node).await;
+        assert_eq!(report.published, 1);
+        assert!(host.script.lock().unwrap().puts.is_empty());
+        host.script.lock().unwrap().fault = super::scripted::Fault::Pass;
+    }
     settle(&app, &node).await;
     assert_ne!(
         host.current(&app, &node)

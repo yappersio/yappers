@@ -88,6 +88,8 @@ crate::codec::extensions! {
     pub struct PublicationReferenceExtensions {
         /// Frozen outbox Inners naming this exact record.
         2 => pins: u32,
+        /// Prior root-roster key for a local removed-publisher obligation.
+        4 => removed_slot_key: [u8; 32],
     }
 }
 mailbox_body! {

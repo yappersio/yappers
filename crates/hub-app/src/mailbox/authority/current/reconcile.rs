@@ -8,6 +8,7 @@ pub(super) struct Route {
     pub connection: SlotConnection,
     pub current: Option<Remote>,
     pub retry: bool,
+    pub publish_ready: bool,
 }
 
 pub(super) async fn resolve(
@@ -22,7 +23,7 @@ pub(super) async fn resolve(
     if let Some(candidate) = target
         .existing
         .as_ref()
-        .filter(|candidate| !candidate.dead())
+        .filter(|candidate| !candidate.dead() && !candidate.published())
     {
         let head = candidate.head().decode()?;
         if let Some(exact) = source::get(
@@ -99,6 +100,7 @@ pub(super) async fn resolve(
         connection,
         current,
         retry,
+        publish_ready: true,
     })
 }
 
@@ -134,6 +136,9 @@ pub(super) async fn publish_route(
     snapshot: Arc<FrozenAuthoritySnapshot>,
     now: u64,
 ) -> Result<(Option<DurablePublication>, usize), AuthorityPublishError> {
+    if !route.publish_ready {
+        return Err(AuthorityPublishError::Pending);
+    }
     let publication = if route.retry {
         route
             .target

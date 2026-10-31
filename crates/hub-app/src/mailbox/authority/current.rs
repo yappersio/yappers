@@ -17,6 +17,7 @@ use std::sync::Arc;
 use tokio::time::timeout_at;
 mod candidate;
 mod materialize;
+mod park;
 mod policy;
 mod reconcile;
 mod recovery;
@@ -28,7 +29,7 @@ mod union;
 mod upload;
 pub(crate) use materialize::pages::build as governance_pages;
 pub use types::AuthorityPublishError;
-pub(crate) use types::AuthorityPublishReport;
+pub(crate) use types::{AuthorityPublishReport, PublicationStop};
 use upload::turn;
 
 /// Exposes the real local preparation step to product transport fixtures.
@@ -65,28 +66,26 @@ pub(crate) async fn publish(
     let (targets, local, retained) = blocking(&resources, &opportunity, move || {
         union::synchronize(&db, &authority)?;
         let targets = materialize::targets(&db, &key, &current_card, now_ms)?;
-        for target in &targets {
-            let cleanup = std::iter::once(
+        for service in db.mailbox().owned_store_headers(account)?.stores {
+            if !targets.iter().any(|target| target.service == service) {
                 db.mailbox()
-                    .release_publisher_download(account, target.service),
-            )
-            .chain(
-                [
-                    hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
-                    hub_core::mailbox::records::RecordKind::REQUEST_POLICY,
-                    hub_core::mailbox::records::RecordKind::RECOVERY,
-                ]
-                .into_iter()
-                .map(|kind| {
-                    db.mailbox().release_publications(
-                        account,
-                        key.device_id(),
-                        key.generation(),
-                        target.service,
-                        kind,
-                    )
-                }),
-            );
+                    .retire_publisher_download(account, service, None)?;
+            }
+            let cleanup = [
+                hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
+                hub_core::mailbox::records::RecordKind::REQUEST_POLICY,
+                hub_core::mailbox::records::RecordKind::RECOVERY,
+            ]
+            .into_iter()
+            .map(|kind| {
+                db.mailbox().release_publications(
+                    account,
+                    key.device_id(),
+                    key.generation(),
+                    service,
+                    kind,
+                )
+            });
             for result in cleanup {
                 match result {
                     Ok(_) => {}
@@ -111,6 +110,11 @@ pub(crate) async fn publish(
         Ok((targets, local, retained))
     })
     .await?;
+    resources
+        .publication_stops
+        .lock()
+        .map_err(|_| FetchError::Poisoned)?
+        .retain(|service, _| targets.iter().any(|target| target.service == *service));
     let mut report = AuthorityPublishReport {
         stores: targets.len(),
         published: 0,
@@ -121,6 +125,7 @@ pub(crate) async fn publish(
         control_progress: false,
         authority_changed: false,
         owner_sync_needed: false,
+        stopped: Vec::new(),
     };
     let (connections, routes, progressed, owner_sync) = routes::gather(
         &store,
@@ -133,6 +138,13 @@ pub(crate) async fn publish(
         now_ms,
     )
     .await?;
+    report.stopped = resources
+        .publication_stops
+        .lock()
+        .map_err(|_| FetchError::Poisoned)?
+        .iter()
+        .map(|(service, (_, reason))| (*service, *reason))
+        .collect();
     report.control_progress = progressed;
     report.owner_sync_needed = owner_sync;
     if owner_sync {
@@ -140,6 +152,7 @@ pub(crate) async fn publish(
     }
     let services = routes
         .iter()
+        .filter(|route| route.publish_ready)
         .map(|route| route.target.service)
         .collect::<Vec<_>>();
     for route in &routes {
@@ -163,22 +176,21 @@ pub(crate) async fn publish(
                 app.wake_account_sync_for_unverified_copy(account);
             }
         }
-        cleanup_downloads(&store, &resources, &opportunity, account, services).await;
         app.notify_account_state_changed(account);
         return Ok(report);
     }
     let snapshot = routes
         .iter()
+        .filter(|route| route.publish_ready)
         .filter_map(|route| route.current.as_ref())
         .filter(|current| current.head_verified)
         .filter_map(|current| {
-            current
-                .snapshot
-                .as_ref()
-                .map(|snapshot| (current, snapshot))
+            let snapshot = current.snapshot.as_ref()?;
+            let hash = current.head.decode().ok()?.plaintext_hash;
+            Some((hash, snapshot))
         })
         .filter(|(_, snapshot)| reconcile::equal(&local, snapshot))
-        .min_by_key(|(current, _)| current.head.decode().ok().map(|head| head.plaintext_hash))
+        .min_by_key(|(hash, _)| *hash)
         .map_or_else(
             || retained.unwrap_or_else(|| Arc::clone(&local)),
             |(_, snapshot)| Arc::clone(snapshot),
@@ -188,6 +200,7 @@ pub(crate) async fn publish(
     let remaining = routes.len();
     for (index, route) in routes.into_iter().enumerate() {
         let service = route.target.service;
+        let scope = route.target.ownership.source_id()?;
         let now =
             now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         let until = store_turn_deadline(opportunity.deadline(), remaining.saturating_sub(index))?;
@@ -223,7 +236,12 @@ pub(crate) async fn publish(
                     report.authority_pages += pages;
                 }
             }
-            Err(error) => tracing::debug!(?error, "authority publication remains pending"),
+            Err(error) => {
+                if let Some(reason) = park::record(&resources, service, scope, &error)? {
+                    report.stopped.push((service, reason));
+                }
+                tracing::debug!(?error, "authority publication remains pending");
+            }
         }
     }
     if confirmed.len() == report.stores {

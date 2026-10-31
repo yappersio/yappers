@@ -242,12 +242,11 @@ pub(super) fn index(
         .get(record_key.as_slice())?
         .map(|value| decode_canonical_body::<ClientPublicationReference>(value.value()))
         .transpose()?;
-    if let Some(record) = &record {
-        if let Some(old) = load_write(tx, row.account, record.job)?
-            && old.head != row.head
-        {
-            return Err(MailboxError::ImmutableConflict);
-        }
+    if let Some(record) = &record
+        && let Some(old) = load_write(tx, row.account, record.job)?
+        && old.head != row.head
+    {
+        return Err(MailboxError::ImmutableConflict);
     }
     if predecessor.is_none()
         && existing
