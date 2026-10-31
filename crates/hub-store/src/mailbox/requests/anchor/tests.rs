@@ -16,66 +16,7 @@ fn latest(account: AccountId, ops: &[GovernanceEnvelope]) -> (CompleteGovernance
         .unwrap();
     (current, catalog)
 }
-#[test]
-fn reconstructs_exact_authorization_anchor_after_unrelated_governance_and_persists_it() {
-    let (f, _, request) = super::super::tests::fixture();
-    let anchor = ManifestId::from_bytes(request.ext.author_manifest_id.unwrap());
-    let device = DeviceKeyBundle::generate(1, &mut Entropy(191)).unwrap();
-    let first = &f.peer.authority.operations()[0];
-    let next = authorize(
-        &f.peer.root,
-        &device,
-        hub_core::ids::IrohEndpointId::from_bytes([191; 32]),
-        vec![first.unsigned.governance_op_id],
-        1,
-    );
-    let ops = vec![first.clone(), next];
-    let (current, mut catalog) = latest(request.sender, &ops);
-    assert!(catalog.manifest(anchor).is_none());
-    let id = hub_core::relationship_publication::derive_relationship_mailbox_request_id(&request)
-        .unwrap();
-    assert!(matches!(
-        f.store
-            .mailbox()
-            .resolve_request_anchor(&request, &ops, &current, &mut catalog)
-            .unwrap(),
-        RequestAnchorResolution::Ready
-    ));
-    let node = reduce_relationship_request(RelationshipRequestInput {
-        owner: request.recipient,
-        peer: request.sender,
-        request: &request,
-        governance: Some(&current),
-        manifests: &catalog,
-        quarantine: RelationshipLaneQuarantine::default(),
-        freeze_openings: std::sync::Arc::from([]),
-    });
-    assert_eq!(node.status(), &RelationshipRequestStatus::Accepted);
-    assert_eq!(
-        node.accepted().unwrap().provenance.author_manifest_id,
-        anchor
-    );
-    assert_eq!(node.accepted().unwrap().event_id, id);
-    assert!(
-        f.store
-            .manifests()
-            .get_trusted(request.sender, anchor)
-            .unwrap()
-            .is_some()
-    );
-    let before = DERIVATIONS.with(std::cell::Cell::get);
-    for _ in 0..100 {
-        let (_, mut catalog) = latest(request.sender, &ops);
-        assert!(matches!(
-            f.store
-                .mailbox()
-                .resolve_request_anchor(&request, &ops, &current, &mut catalog)
-                .unwrap(),
-            RequestAnchorResolution::Ready
-        ));
-    }
-    assert_eq!(DERIVATIONS.with(std::cell::Cell::get), before);
-}
+mod advanced;
 #[test]
 fn random_foreign_and_noncanonical_manifests_never_trigger_subset_search_or_insert() {
     let (f, _, mut request) = super::super::tests::fixture();

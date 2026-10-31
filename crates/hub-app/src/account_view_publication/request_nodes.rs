@@ -58,7 +58,7 @@ pub(super) fn reduce(
             Ok(certificate) => certificate,
             // Critical future certificate semantics remain retained, inert in the document.
             Err(hub_core::codec::CanonicalWireError::Unknown(_)) => continue,
-            Err(error) => return Err(error.into()),
+            Err(_) => continue,
         };
         let quarantine = evidence
             .lane_quarantine()

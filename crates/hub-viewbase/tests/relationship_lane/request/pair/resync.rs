@@ -20,6 +20,21 @@ impl Resync {
         let receiver = recipient(&sender);
         sender.peer = receiver.root.account_id();
         let old = request(&sender);
+        let operations = std::slice::from_ref(&sender.authorize);
+        let certificate = old.certificate.decode().unwrap();
+        let anchor = hub_viewbase::request_anchor::RequestAnchorSearch::new(
+            operations,
+            &sender.governance,
+            &certificate,
+        )
+        .unwrap()
+        .canonical(operations)
+        .unwrap();
+        assert_eq!(
+            old.ext.author_manifest_id,
+            Some(anchor.manifest_id.into_bytes())
+        );
+        assert!(sender.catalog.manifest(anchor.manifest_id).is_some());
         let old_id = derive_relationship_mailbox_request_id(&old).unwrap();
         let first = decision(&receiver, &old, old_id, false);
         let mut new = old.clone();

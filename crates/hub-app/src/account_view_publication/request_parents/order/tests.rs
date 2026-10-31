@@ -164,3 +164,32 @@ fn another_pair_cannot_contribute_a_private_policy_parent() {
         Err(RequestParentOrderError::Directions)
     );
 }
+
+#[test]
+fn a_malformed_request_certificate_does_not_hide_other_document_nodes() {
+    use hub_core::relationship_publication::RelationshipDocumentRecord;
+    let f = Fixture::new();
+    let request = request(&f, 213, 1000);
+    let valid = RelationshipDocumentRecord::mailbox_request(&request).unwrap();
+    let mut invalid = valid.clone();
+    let certificate = request.certificate.as_bytes();
+    let mut bytes = invalid.value.as_slice().to_vec();
+    let at = bytes
+        .windows(certificate.len())
+        .position(|part| part == certificate)
+        .unwrap();
+    bytes[at..at + 32].fill(0);
+    invalid.value = hub_core::bounded::BoundedBytes::new(bytes).unwrap();
+    let pair = hub_core::document::RelationshipDocumentIdBody {
+        version: hub_core::wire::WireVersion::new(),
+        owner_account: f.local.account(),
+        peer_account: f.peer.account(),
+        generation: 1,
+    };
+    assert!(invalid.validate_for_descriptor(&pair).is_err());
+    let grouped =
+        crate::account_view_publication::group_relationship_records(&pair, &[invalid, valid])
+            .unwrap();
+    assert_eq!(grouped.requests.len(), 1);
+    assert_eq!(grouped.requests[0].request_id, request.request_id);
+}

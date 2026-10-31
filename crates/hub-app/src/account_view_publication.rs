@@ -1079,9 +1079,12 @@ fn group_relationship_records(
     let mut openings = BTreeMap::new();
     let mut requests = Vec::new();
     for record in records {
-        record
-            .validate_for_descriptor(descriptor)
-            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
+        if record.validate_for_descriptor(descriptor).is_err() {
+            if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+                continue;
+            }
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;

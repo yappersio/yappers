@@ -24,7 +24,7 @@ struct Key {
 #[derive(Clone)]
 enum Search {
     Binding(Result<(), RequestAnchorError>),
-    Frontiers(Result<RequestAnchorSearch, RequestAnchorError>),
+    Frontiers(Result<Box<RequestAnchorSearch>, RequestAnchorError>),
 }
 impl Search {
     fn binding(&self) -> Result<(), RequestAnchorError> {
@@ -92,7 +92,9 @@ fn checkout(
         DERIVATIONS.with(|count| count.set(count.get() + 1));
         (
             key,
-            Search::Frontiers(RequestAnchorSearch::new(operations, current, certificate)),
+            Search::Frontiers(
+                RequestAnchorSearch::new(operations, current, certificate).map(Box::new),
+            ),
         )
     } else {
         (
