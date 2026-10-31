@@ -90,9 +90,18 @@ fn prune_attempts(cache: &Path) {
 
 /// The failure an earlier update left, told once: it is read and removed on the first ask of
 /// this process, and every later ask of the process answers the same.
-fn take_last_failure(cache: &Path) -> Option<String> {
+fn take_last_failure(cache: &Path, restored: bool) -> Option<String> {
     static TOLD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    TOLD.get_or_init(|| read_and_clear_failure(cache)).clone()
+    TOLD.get_or_init(|| started_failure(cache, restored))
+        .clone()
+}
+
+/// What this start tells of an earlier update. The app the helper restored after a failed
+/// attempt takes the helper's record too, so the next update's new version does not report it
+/// as its own, and tells the failure even when the helper could not record it.
+fn started_failure(cache: &Path, restored: bool) -> Option<String> {
+    let failure = read_and_clear_failure(cache);
+    failure.or_else(|| restored.then(|| "update_installer".into()))
 }
 
 fn read_and_clear_failure(cache: &Path) -> Option<String> {
@@ -281,7 +290,7 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
     let cache = app.path().app_cache_dir().ok()?.join("app-updates");
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "--yappers-update-failed") {
-        return Some("update_installer".into());
+        return take_last_failure(&cache, true);
     }
     if args.get(1).is_some_and(|a| a == READY) {
         if let Some(path) = args.get(2).map(PathBuf::from) {
@@ -297,7 +306,7 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
         }
     }
     prune_attempts(&cache);
-    take_last_failure(&cache)
+    take_last_failure(&cache, false)
 }
 
 #[cfg(test)]
@@ -335,6 +344,28 @@ mod tests {
         );
         assert!(!directory.path().join("last-failure").exists());
         assert_eq!(read_and_clear_failure(directory.path()), None);
+    }
+
+    /// Windows updater proof: the app the helper restored takes the failed attempt's record, so
+    /// the next, successful update's new version reports no previous error.
+    #[test]
+    fn a_successful_update_after_a_restore_reports_no_previous_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path();
+        // The failed attempt: the helper records the failure, then starts the restored app.
+        fs::write(cache.join("last-failure"), b"update_installer").unwrap();
+        assert_eq!(
+            started_failure(cache, true).as_deref(),
+            Some("update_installer")
+        );
+        assert!(!cache.join("last-failure").exists());
+        // The successful update: its new version starts with the ready switch.
+        assert_eq!(started_failure(cache, false), None);
+        // A restored app tells the failure even when the helper could not record it.
+        assert_eq!(
+            started_failure(cache, true).as_deref(),
+            Some("update_installer")
+        );
     }
 
     /// The helper is staged beside the backup: restoring the backup over the install folder
