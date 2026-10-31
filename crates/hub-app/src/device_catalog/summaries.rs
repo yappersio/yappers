@@ -49,7 +49,9 @@ pub(super) fn current_checkpoint_or_rebuild(
     {
         return Ok(checkpoint);
     }
-    Ok(app.rebuild_account_view(account_id)?)
+    Ok(crate::account_view_publication::retry_view_publication(
+        || app.rebuild_account_view(account_id),
+    )?)
 }
 
 pub(crate) fn manifest_and_summaries_from_checkpoint(

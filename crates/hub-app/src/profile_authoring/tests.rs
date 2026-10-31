@@ -190,9 +190,10 @@ fn a_device_declaration_during_a_view_rebuild_does_not_fail_the_profile_write() 
         .set(unlocked.signing_device(), update("Ada", None, None), 3)
         .unwrap();
     assert_eq!(written.write, ProfileWrite::Inserted);
+    // The hook runs only in `rebuild_account_view_preparation`: no such rebuild ran in `set`.
     assert!(
         declarations.try_recv().is_err(),
-        "the profile write published a view before it wrote"
+        "the profile write ran rebuild_account_view_preparation, which can lose its publication"
     );
 
     let account_id = unlocked.identity().account_id();

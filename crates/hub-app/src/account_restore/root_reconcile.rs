@@ -406,8 +406,10 @@ pub(super) async fn refresh_initialized_history(
     }
     app.rebuild_current_account_authority(identity.account_id())
         .map_err(|_| AccountRestoreReason::ActivationFailed)?;
-    app.rebuild_account_view(identity.account_id())
-        .map_err(|_| AccountRestoreReason::ActivationFailed)?;
+    crate::account_view_publication::retry_view_publication(|| {
+        app.rebuild_account_view(identity.account_id())
+    })
+    .map_err(|_| AccountRestoreReason::ActivationFailed)?;
     Ok(())
 }
 

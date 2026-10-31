@@ -51,8 +51,9 @@ export async function checkForUpdates(manual = false): Promise<void> {
     const phase = release ? previous.phase === "handoff" && previous.release?.version === release.version ? "handoff" : "available" : "idle";
     updateStore.setState({ release, phase, error: settings.previousError ? updateError(settings.previousError) : null, open: release !== null && (manual || previous.release?.version !== release.version), status: release ? null : "latest" });
   } catch (error) {
-    // The failed install the restored app reported outlives a check that fails after it.
-    const shown = updateError(configuration?.previousError ?? error);
+    // A check the user asked for shows its own error; an automatic one keeps the failed
+    // install the restored app reported.
+    const shown = updateError(manual ? error : configuration?.previousError ?? error);
     updateStore.setState({ release: null, phase: "error", error: shown, open: manual });
   }
 }
