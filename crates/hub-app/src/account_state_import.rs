@@ -318,7 +318,9 @@ impl HubApp {
             Some(evidence) => self.merge_backup_own_lanes(owner, &snapshot, evidence),
             None => (0, snapshot.own_lanes.as_slice().len()),
         };
-        self.rebuild_account_view(owner)?;
+        crate::account_view_publication::retry_view_publication(|| {
+            self.rebuild_account_view(owner)
+        })?;
         let _ = self.publish_state_invalidation(
             owner,
             [

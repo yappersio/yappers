@@ -436,9 +436,13 @@ impl HubApp {
             {
                 return Ok((view, receipt));
             }
-            crate::account_view_publication::retry_view_publication(|| {
-                self.rebuild_account_reduction(account)
-            })?;
+            // A rebuild whose publication lost to another evidence write runs again in this
+            // loop, three tries in all.
+            if let Err(error) = self.rebuild_account_reduction(account)
+                && !crate::account_view_publication::lost_view_publication(&error)
+            {
+                return Err(error);
+            }
         }
         Err(RebuildAccountViewError::Store(
             hub_store::AccountViewCheckpointStoreError::CandidateChanged,

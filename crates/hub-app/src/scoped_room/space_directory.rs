@@ -744,10 +744,14 @@ impl ScopedRoomUseCases {
     /// Signs `records` as `device` and publishes them into the account core,
     /// one after the other on this device's local source, then rebuilds the
     /// account view so the directory reads them. Each record is authored on a
-    /// prepared, unpublished view, as profile authoring does, so another write
-    /// of the account's evidence never fails a batch whose earlier records
-    /// committed; a source head such a write moved is retried. Returns how
-    /// many it published.
+    /// prepared, unpublished view, as profile authoring does, so a view
+    /// publication that loses to another evidence write no longer fails the
+    /// batch, and a source head such a write moved is retried. A batch can
+    /// still fail midway after earlier records committed -- a relationship
+    /// publication in flight, a fifth head conflict, a recovery, signing or
+    /// publication error. That is safe: a rerun skips what committed. A
+    /// partial batch is never `Ok`, since upkeep then marks all its records
+    /// authored. Returns how many it published.
     fn author_directory_records(
         &self,
         device: &DeviceKeyBundle,
@@ -841,8 +845,9 @@ impl ScopedRoomUseCases {
                 Err(error) => return Err(SpaceDirectoryError::Publication(Box::new(error))),
             }
         }
-        // The records are committed, so no failure is reported from here: their writes dropped
-        // the stored view, and a view that still cannot publish is rebuilt by its next reader.
+        // Every record of the batch is committed, so a view rebuild that still fails here is
+        // logged, not reported: the records' writes dropped the stored view, and its next
+        // reader rebuilds it.
         if let Err(error) = crate::account_view_publication::retry_view_publication(|| {
             self.app.rebuild_account_view(account_id)
         }) {

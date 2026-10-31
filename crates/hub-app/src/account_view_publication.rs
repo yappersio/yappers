@@ -292,7 +292,7 @@ impl HubApp {
                     #[cfg(test)]
                     self.account_view_refresh_count
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    return self.rebuild_account_view(account_id);
+                    return retry_view_publication(|| self.rebuild_account_view(account_id));
                 }
                 refresh.wait_idle();
                 if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
@@ -342,7 +342,9 @@ impl HubApp {
                     #[cfg(test)]
                     self.account_view_refresh_count
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    return Ok(self.rebuild_account_view(account_id).ok());
+                    return Ok(
+                        retry_view_publication(|| self.rebuild_account_view(account_id)).ok(),
+                    );
                 }
                 let idle = refresh.wait_idle_until(deadline);
                 if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
@@ -639,13 +641,21 @@ pub(crate) fn retry_view_publication<T>(
 ) -> Result<T, RebuildAccountViewError> {
     for _ in 1..VIEW_PUBLICATION_ATTEMPTS {
         match rebuild() {
-            Err(RebuildAccountViewError::Store(
-                AccountViewCheckpointStoreError::CandidateChanged,
-            )) => {}
+            Err(error) if lost_view_publication(&error) => {}
             result => return result,
         }
     }
     rebuild()
+}
+
+/// Whether `error` is a view publication that lost to another write of the account's evidence
+/// (`CandidateChanged`), which the same rebuild run again may win. A caller that already loops
+/// runs it again itself rather than nesting [`retry_view_publication`].
+pub(crate) fn lost_view_publication(error: &RebuildAccountViewError) -> bool {
+    matches!(
+        error,
+        RebuildAccountViewError::Store(AccountViewCheckpointStoreError::CandidateChanged)
+    )
 }
 
 pub(crate) fn prepare_account_view_publication(

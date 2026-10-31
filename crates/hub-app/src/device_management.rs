@@ -472,7 +472,10 @@ impl<'app> DeviceManagementUseCases<'app> {
             .app
             .rebuild_account(prepared.account_id, &prepared.account_documents)
             .is_err();
-        let view_rebuild_failed = self.app.rebuild_account_view(prepared.account_id).is_err();
+        let view_rebuild_failed = crate::account_view_publication::retry_view_publication(|| {
+            self.app.rebuild_account_view(prepared.account_id)
+        })
+        .is_err();
         let authority_rebuild_failed = self
             .app
             .rebuild_current_account_authority(prepared.account_id)
