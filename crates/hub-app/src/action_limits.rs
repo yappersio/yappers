@@ -436,7 +436,9 @@ impl HubApp {
             {
                 return Ok((view, receipt));
             }
-            self.rebuild_account_reduction(account)?;
+            crate::account_view_publication::retry_view_publication(|| {
+                self.rebuild_account_reduction(account)
+            })?;
         }
         Err(RebuildAccountViewError::Store(
             hub_store::AccountViewCheckpointStoreError::CandidateChanged,
