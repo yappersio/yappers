@@ -5,7 +5,7 @@ mod batching_tests;
 mod fair;
 mod incoming_tests;
 mod replay;
-pub(crate) mod signed;
+pub(crate) use crate::mailbox::test_support::tickets as signed;
 use hub_core::{codec::CanonicalWireError, ids::DeviceId, mailbox::receipt::ReceiptState};
 
 fn row(id: u8) -> ClientReceiptIntent {

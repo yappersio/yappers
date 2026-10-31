@@ -171,8 +171,16 @@ impl HubApp {
                     .saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX)),
                 ..facts
             };
-            if let Err(error) = runtime.run(key, action, current, until).await {
-                last = Some(error);
+            match runtime.run(key, action, current, until).await {
+                Ok(report) if report.reconcile.is_some() => {
+                    self.wake_account_sync_for_unverified_copy(account);
+                    let _ = self.publish_state_invalidation(
+                        account,
+                        [crate::StateInvalidationScope::NetworkRoutes],
+                    );
+                }
+                Ok(_) => {}
+                Err(error) => last = Some(error),
             }
         }
         if let Some(error) = last {
@@ -205,6 +213,7 @@ fn prepare(
         let frozen = materialize_send(&row.row, artifact, None, facts.now_ms, Wake::NONE)?;
         row.row = repo.freeze_send(key, row.row.generation, &frozen)?;
     }
+    row.row = super::epochs::refresh(store, key, facts.now_ms)?;
     next_work(&row.row, facts)
 }
 

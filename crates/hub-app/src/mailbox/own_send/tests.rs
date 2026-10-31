@@ -148,3 +148,64 @@ async fn selection_requires_the_original_coordinator_and_cannot_restart_its_dead
     assert!(resources.fetch.begin().is_ok());
     endpoint.close().await;
 }
+
+#[tokio::test]
+async fn own_worker_installs_verified_epoch_without_changing_frozen_inner() {
+    use hub_store::mailbox::test_support::{owner_image, owner_service};
+    let (f, key) = frozen_own();
+    let before = f.store.mailbox().load_send(key).unwrap().unwrap();
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_control_image(key.account, owner_image(&f, 2, 1, 1), |_| {
+            Some(owner_service().public_key())
+        })
+        .unwrap();
+    f.store.mailbox().install_control_image(prepared).unwrap();
+    let endpoint = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&f.local.endpoint.to_bytes()),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let resources = AccountResourceRegistry::default().get(key.account).unwrap();
+    let store = Arc::new(f.store);
+    let runtime = OwnSendRuntime {
+        store: Arc::clone(&store),
+        device: Arc::new(f.local.device),
+        resources: Arc::clone(&resources),
+        endpoint: &endpoint,
+        catalog: Arc::new(MailboxCatalog::default()),
+    };
+    assert!(
+        runtime
+            .opportunity(key, 8000, resources.fetch.begin().unwrap())
+            .await
+            .is_err()
+    );
+    let after = store.mailbox().load_send(key).unwrap().unwrap();
+    assert_eq!(before.inner, after.inner);
+    assert_eq!(before.row.not_after, after.row.not_after);
+    assert_eq!(before.row.intent_seed, after.row.intent_seed);
+    for destination in after.row.destinations.as_slice() {
+        let destination = destination.decode().unwrap();
+        assert_eq!(destination.ticket.decode().unwrap().epoch, 2);
+        assert_eq!(destination.prior.len(), 1);
+        assert_eq!(
+            destination
+                .prior
+                .as_slice()
+                .first()
+                .unwrap()
+                .decode()
+                .unwrap()
+                .ticket
+                .decode()
+                .unwrap()
+                .epoch,
+            1
+        );
+    }
+    endpoint.close().await;
+}

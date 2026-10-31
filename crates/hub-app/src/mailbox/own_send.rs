@@ -37,6 +37,8 @@ pub(crate) struct OwnSendRuntime<'a> {
 pub(crate) struct OwnSendReport {
     /// Exact authenticated commitment observed during this operation.
     pub(crate) committed: bool,
+    /// Store refusal asks the existing owner to reconcile control state.
+    pub(crate) reconcile: bool,
     /// Current due index after the operation, or no further automatic work.
     pub(crate) due_at_ms: Option<u64>,
     /// Exact copy touched; absent when no network work was due.
@@ -111,6 +113,13 @@ impl OwnSendRuntime<'_> {
             return Err(FetchError::Identity.into());
         }
         let mut row = initial.row;
+        if row.inner_hash.is_some() {
+            row = self
+                .disk(&opportunity, &permit, move |store| {
+                    super::send::epochs::refresh(store, key, now_ms)
+                })
+                .await?;
+        }
         let facts = facts_for(advanced(now_ms, began));
         if super::send::work_state(&row)?.0 == super::send::Hard::Terminal {
             return report(&row, false, None, facts.now_ms);
@@ -231,14 +240,14 @@ impl OwnSendRuntime<'_> {
                     unsupported_kind,
                     ext: Default::default(),
                 };
-                let row = self
+                let refusal = self
                     .disk(&opportunity, &permit, move |store| {
-                        attempt
-                            .refuse(store, &error, now, 30_000)
-                            .map(|refusal| refusal.row)
+                        attempt.refuse(store, &error, now, 30_000)
                     })
                     .await?;
-                report(&row, false, copy, now)
+                let mut result = report(&refusal.row, false, copy, now)?;
+                result.reconcile = refusal.reconcile.is_some();
+                Ok(result)
             }
             Err(FetchError::Client(ClientError::Unsupported)) => {
                 let error = ErrorReply {
@@ -252,14 +261,14 @@ impl OwnSendRuntime<'_> {
                     },
                     ext: Default::default(),
                 };
-                let row = self
+                let refusal = self
                     .disk(&opportunity, &permit, move |store| {
-                        attempt
-                            .refuse(store, &error, now, 30_000)
-                            .map(|refusal| refusal.row)
+                        attempt.refuse(store, &error, now, 30_000)
                     })
                     .await?;
-                report(&row, false, copy, now)
+                let mut result = report(&refusal.row, false, copy, now)?;
+                result.reconcile = refusal.reconcile.is_some();
+                Ok(result)
             }
             Err(error) => Err(error.into()),
         }
@@ -311,6 +320,7 @@ fn report(
         .min();
     Ok(OwnSendReport {
         committed,
+        reconcile: false,
         due_at_ms,
         copy,
     })

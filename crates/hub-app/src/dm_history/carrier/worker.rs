@@ -219,6 +219,13 @@ impl Worker {
         }
         .opportunity(key, now_ms, opportunity)
         .await?;
+        if report.reconcile {
+            self.app.wake_account_sync_for_unverified_copy(key.account);
+            let _ = self.app.publish_state_invalidation(
+                key.account,
+                [crate::StateInvalidationScope::NetworkRoutes],
+            );
+        }
         tracing::debug!(
             committed = report.committed,
             copy_observed = report.copy.is_some(),

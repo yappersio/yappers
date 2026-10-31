@@ -320,7 +320,14 @@ impl DeliveryRetry<'_> {
             let result = self.run_packet_network_attempt(envelope, attempt).await?;
             match result {
                 Ok(report) => {
-                    committed |= report.observation == Some(ContactObservation::Committed)
+                    committed |= report.observation == Some(ContactObservation::Committed);
+                    if report.reconcile.is_some() {
+                        self.app.wake_account_sync_for_unverified_copy(key.account);
+                        let _ = self.app.publish_state_invalidation(
+                            key.account,
+                            [crate::StateInvalidationScope::NetworkRoutes],
+                        );
+                    }
                 }
                 Err(error) => {
                     tracing::debug!(?error, "current contact mailbox attempt remains pending")

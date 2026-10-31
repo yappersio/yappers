@@ -61,6 +61,7 @@ pub fn packet(
         return Err(MailboxError::ImmutableConflict.into());
     }
     if intent.row.inner_hash.is_some() {
+        super::epochs::refresh(store, key, corrected_now_ms)?;
         return Ok(key);
     }
     if intent.row.destinations.is_empty() {

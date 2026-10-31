@@ -17,6 +17,8 @@ pub(crate) use staged::{publication_failure, staged_page_failure};
 mod pressure;
 mod requests;
 pub use pressure::fill_expired_pools;
+/// Verified peer ticket fixtures shared by store and production-path application tests.
+pub mod tickets;
 mod writer;
 use super::inbox_state::CopyIdentityKey;
 pub use super::quarantine::make_quarantine_due;

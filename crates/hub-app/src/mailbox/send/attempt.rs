@@ -137,7 +137,7 @@ impl PreparedContactAttempt {
                 .into_iter()
                 .find(|v| v.header.decode().is_ok_and(|h| h.copy_id == copy))
                 .ok_or(MailboxError::StateChanged)?;
-            (previous.ticket, previous.header)
+            (destination.ticket, previous.header)
         } else {
             (
                 destination.ticket,

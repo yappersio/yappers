@@ -11,6 +11,7 @@ pub mod attempt;
 /// Current configured service connections for exact contact capabilities.
 pub mod connection;
 mod controls;
+pub(crate) mod epochs;
 mod errors;
 mod freshness;
 /// Full immutable packet materialization using current cached publication evidence.

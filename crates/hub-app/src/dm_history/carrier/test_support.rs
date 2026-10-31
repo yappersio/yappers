@@ -108,6 +108,7 @@ pub(super) async fn send(
     });
     let Some(service) = service else {
         return Ok(OwnSendReport {
+            reconcile: false,
             committed: false,
             copy: None,
             due_at_ms: actions
@@ -178,6 +179,7 @@ pub(super) async fn send(
         }
     };
     Ok(OwnSendReport {
+        reconcile: false,
         committed: matches!(outcome, SubmitOutcome::Committed),
         copy: Some(copy_id),
         due_at_ms: (row.due_at_ms != u64::MAX).then_some(row.due_at_ms),
