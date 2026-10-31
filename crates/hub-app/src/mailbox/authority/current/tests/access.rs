@@ -265,6 +265,21 @@ async fn a_newer_roster_does_not_block_local_adoption_of_fully_validated_current
     host.script.lock().unwrap().puts.clear();
     let union = turn(&sibling, &node).await;
     assert!(union.authority_changed);
+    assert!(
+        sibling
+            .cached_current_authority(node.identity().account_id())
+            .unwrap()
+            .is_some()
+    );
+    let root_identity = root.store().local_identity().unwrap().unwrap();
+    sibling
+        .authorize_sync_peer(
+            root_identity.account_id(),
+            root_identity.device_id(),
+            root_identity.device_generation(),
+            root_identity.iroh_endpoint_id(),
+        )
+        .unwrap();
     assert_eq!(union.published, 0);
     assert!(host.script.lock().unwrap().puts.is_empty());
     let adopted = turn(&sibling, &node).await;

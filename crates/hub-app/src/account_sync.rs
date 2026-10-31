@@ -372,6 +372,11 @@ impl AccountSyncUseCases {
         match reserved {
             Ok(()) => {}
             Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
+            Err(error @ hub_store::RelationshipStoreError::RetirementCasConflict) => {
+                return Err(AccountSyncError::DeviceSync(Box::new(
+                    DeviceSyncNetworkError::RelationshipRegistry(Box::new(error.into())),
+                )));
+            }
             Err(error) => tracing::warn!(
                 ?error,
                 "account sync: a sibling's relationships could not all be reserved"

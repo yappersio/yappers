@@ -40,6 +40,9 @@ impl FriendRequestIngress {
             // admission produces the document node; EOF never produces UI state.
             Ok(())
         })
-        .map_err(|_| FriendRequestServiceError::Rejected("invalid live request"))
+        .map_err(|error| {
+            tracing::debug!(?error, "live request staging could not commit");
+            FriendRequestServiceError::Rejected("invalid live request")
+        })
     }
 }

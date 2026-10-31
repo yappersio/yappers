@@ -921,6 +921,10 @@ fn relationship_registry_error(
                 DeviceSyncErrorDetail::PeerAuthorityMissing,
             )
         }
+        Error::RelationshipStore(hub_store::RelationshipStoreError::MissingPeerReservation) => (
+            DeviceSyncErrorCode::PROTOCOL,
+            DeviceSyncErrorDetail::PeerAuthorityMissing,
+        ),
         Error::Authority(_) => (
             DeviceSyncErrorCode::UNAUTHORIZED,
             DeviceSyncErrorDetail::Rejected,
@@ -1695,6 +1699,17 @@ mod tests {
         assert!(!relationship_needs_local_pull(&refused(
             crate::AccountViewPublicationError::EvidenceMismatch.into()
         )));
+
+        let unreserved = refused(hub_store::RelationshipStoreError::MissingPeerReservation.into());
+        assert!(relationship_needs_local_pull(&unreserved));
+        let (code, detail) = session_error_for(&unreserved).unwrap();
+        assert!(
+            DeviceSyncNetworkError::RemoteError {
+                code,
+                detail: DeviceSyncErrorDetail::from_wire(detail.wire_name())
+            }
+            .sibling_pulls_refused_relationship()
+        );
 
         // The opener reads that refusal as the sibling's own pull to come.
         let (code, detail) = session_error_for(&missing_authority).unwrap();

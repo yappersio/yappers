@@ -413,6 +413,28 @@ impl Device {
             self.carrier_intents(),
             self.contact_states(),
         );
+        if let Some(sync) = self
+            .network
+            .as_ref()
+            .and_then(|network| network.account_sync_snapshot())
+        {
+            let _ = write!(
+                line,
+                " sync=({:?},{:?},{:?})",
+                sync.report.last_device_sync_failure,
+                sync.report.last_local_state_failure,
+                sync.report.last_peer_governance_failure
+            );
+        }
+        let peer_state = self
+            .app
+            .store()
+            .peer_governance()
+            .snapshot_with_guard(self.account(), peer)
+            .ok()
+            .and_then(|(state, _)| state)
+            .map(|state| state.frontier.refresh_required);
+        let _ = write!(line, " peer_governance={peer_state:?}");
         if self.unlocked.is_none() {
             return line;
         }

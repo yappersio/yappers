@@ -9,6 +9,12 @@ mod device_authorization;
 
 #[tokio::test]
 async fn running_account_stages_requests_before_and_after_authority_replacement() {
+    if let Ok(filter) = std::env::var("MAILBOX_REQUEST_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .try_init();
+    }
     tokio::time::timeout(Duration::from_secs(60), async {
         let case = Case::at(hub_core::time::unix_now_ms_saturating());
         let bob = &case._bob;

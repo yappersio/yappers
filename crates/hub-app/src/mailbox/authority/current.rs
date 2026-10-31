@@ -62,6 +62,14 @@ pub(crate) async fn publish(
     let authority = app
         .current_manifest_authority(account)
         .map_err(|_| AuthorityPublishError::Pending)?;
+    if app
+        .cached_current_authority(account)
+        .map_err(|_| AuthorityPublishError::Pending)?
+        .is_none()
+    {
+        app.install_current_authority(&authority)
+            .map_err(|_| AuthorityPublishError::AuthorityChanged)?;
+    }
     let (db, key, current_card) = (Arc::clone(&store), Arc::clone(&device), card.clone());
     let (targets, local, retained) = blocking(&resources, &opportunity, move || {
         union::synchronize(&db, &authority)?;
@@ -169,7 +177,11 @@ pub(crate) async fn publish(
         .await
         {
             Ok(false) => continue,
-            Ok(true) => report.authority_changed = true,
+            Ok(true) => {
+                report.authority_changed = true;
+                app.rebuild_current_account_authority(account)
+                    .map_err(|_| AuthorityPublishError::AuthorityChanged)?;
+            }
             Err(error) => {
                 tracing::debug!(?error, "authority union remains pending");
                 app.wake_account_sync_for_unverified_copy(account);
