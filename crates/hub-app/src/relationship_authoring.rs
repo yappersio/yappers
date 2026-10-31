@@ -689,9 +689,11 @@ impl<'app> FriendRequestAuthoring<'app> {
         peer: AccountId,
         events: &[SignedRelationshipEvent],
     ) -> Result<Option<AuthoredFriendRequest>, AcceptFriendRequestError> {
-        let checkpoint = self
-            .app
-            .behind_relationship_publications(local, || self.app.rebuild_account_view(local))?;
+        let checkpoint = self.app.behind_relationship_publications(local, || {
+            crate::account_view_publication::retry_view_publication(|| {
+                self.app.rebuild_account_view(local)
+            })
+        })?;
         let Some(contact) = checkpoint
             .snapshot
             .id_body

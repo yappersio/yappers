@@ -315,6 +315,44 @@ async fn a_space_member_who_is_no_contact_can_be_blocked_and_unblocked() {
     assert!(!blocked_accounts_for_tests(&alice.app).contains(&carol.account_id));
 }
 
+/// A block made as the network runtime starts races this device declaring itself in the
+/// account core (`declare_device`). That write lands while the block's view rebuild is about to
+/// publish, so the publication loses its compare-and-swap; the rebuild runs again and the block
+/// is written.
+#[tokio::test]
+async fn a_block_whose_view_rebuild_meets_a_device_declaration_is_written() {
+    let alice = local_account(ALICE_WORDS, "declaration-alice", 17).await;
+    let carol = local_account(CAROL_WORDS, "declaration-carol", 77).await;
+    trust_peer_authority(&alice.app, alice.account_id, &carol.authority);
+    let device = Arc::clone(&alice.device);
+    let (declared, declarations) = std::sync::mpsc::channel();
+    crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+        &alice.app,
+        Box::new(move |app| {
+            let declaration = app
+                .account_checkpoints()
+                .declare_device(&device, 2_900)
+                .unwrap();
+            declared.send(declaration).unwrap();
+        }),
+    );
+
+    let blocked = alice
+        .app
+        .friend_private_decisions()
+        .block(&alice.device, carol.account_id, 3_000)
+        .unwrap();
+    assert!(
+        declarations.try_recv().unwrap().is_some(),
+        "the declaration was written"
+    );
+    assert_eq!(blocked.write, FriendPrivateDecisionWrite::Inserted);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Blocked)
+    );
+}
+
 /// `from` queues a DM to `to` written at `at_ms`, as its outbox holds it.
 fn queue_dm(from: &LocalAccount, to: &LocalAccount, text: &str, at_ms: u64) -> OutboxDelivery {
     queue_packet(

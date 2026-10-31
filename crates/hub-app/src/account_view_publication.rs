@@ -248,6 +248,7 @@ impl HubApp {
     }
 
     /// Return the same rebuilt/published preparation for snapshot-bound authoring.
+    /// [`retry_view_publication`] runs it again when its publication loses.
     pub(crate) fn rebuild_account_view_preparation(
         &self,
         account_id: AccountId,
@@ -552,7 +553,7 @@ impl HubApp {
         if let Some(banner) = self.remembered_profile_banner(account_id, operation_id) {
             return Ok(Some(banner));
         }
-        let reduction = self.rebuild_account_reduction(account_id)?;
+        let reduction = retry_view_publication(|| self.rebuild_account_reduction(account_id))?;
         let profile = reduction.profile();
         Ok(profile
             .profile
@@ -621,6 +622,31 @@ pub(crate) use test_hooks::*;
 
 #[cfg(not(test))]
 fn run_rebuilt_view_pre_publish_hook(_app: &HubApp, _account_id: AccountId) {}
+
+/// How many times [`retry_view_publication`] runs a rebuild. Any write of the account's
+/// evidence -- a relationship peer's governance, a sibling's sync, this device declaring itself
+/// at runtime start -- that lands between a rebuild's preparation and its publication fails
+/// that publication's compare-and-swap (`CandidateChanged`). Each write fails one attempt at
+/// most, as the next one loads it; the bound keeps a persistent conflict typed.
+pub(crate) const VIEW_PUBLICATION_ATTEMPTS: usize = 4;
+
+/// Runs `rebuild`, which rebuilds and publishes an account view, again while its publication
+/// loses to another write of the account's evidence, at most [`VIEW_PUBLICATION_ATTEMPTS`]
+/// times. The view is derived data, so running it again is always safe; any other error
+/// returns at once.
+pub(crate) fn retry_view_publication<T>(
+    mut rebuild: impl FnMut() -> Result<T, RebuildAccountViewError>,
+) -> Result<T, RebuildAccountViewError> {
+    for _ in 1..VIEW_PUBLICATION_ATTEMPTS {
+        match rebuild() {
+            Err(RebuildAccountViewError::Store(
+                AccountViewCheckpointStoreError::CandidateChanged,
+            )) => {}
+            result => return result,
+        }
+    }
+    rebuild()
+}
 
 pub(crate) fn prepare_account_view_publication(
     store: &Store,

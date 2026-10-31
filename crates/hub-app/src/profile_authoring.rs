@@ -154,7 +154,11 @@ impl<'app> ProfileAuthoring<'app> {
         let actor = DocumentActor::new(device.device_id(), device.generation())?;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            // The view is prepared, not published, as `AccountCheckpoints::publish_own` does: a
+            // write of the account's evidence then costs an attempt only when it moves this
+            // device's own source head, as its declaration at runtime start (`declare_device`)
+            // does once. The write's guard is that head; `finish_committed` publishes the view.
+            let prepared = self.app.prepare_rebuilt_account_view(account_id)?;
             let target = prepared.core_authoring_target()?;
             let descriptor = target.descriptor().clone();
             let reduction = &prepared.base;
