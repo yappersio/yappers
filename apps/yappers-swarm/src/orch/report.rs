@@ -331,6 +331,13 @@ fn fmt_ms(value: Option<u64>) -> String {
     )
 }
 
+/// The header's finding counts; a scenario section that adds findings after
+/// the header was written restates them with it.
+#[must_use]
+pub fn findings_line(hard: u64, soft: u64) -> String {
+    format!("Hard findings: **{hard}**, soft: {soft}.")
+}
+
 fn fmt_bytes(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let mib = bytes as f64 / (1024.0 * 1024.0);
@@ -652,7 +659,7 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     );
     let _ = writeln!(
         md,
-        "Network: `{}`, mailbox: `{}`, pkarr: `{}`. Items sent: {} of {} planned. Convergence: {} after {} rounds. Hard findings: **{hard}**, soft: {}.\n",
+        "Network: `{}`, mailbox: `{}`, pkarr: `{}`. Items sent: {} of {} planned. Convergence: {} after {} rounds. {}\n",
         input.config.network.mode,
         input.config.network.mailbox,
         input.config.network.pkarr,
@@ -666,7 +673,7 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
             .converged_after_ms
             .map_or_else(|| "not reached".to_owned(), |ms| fmt_ms(Some(ms))),
         input.convergence_rounds,
-        findings.len() - hard,
+        findings_line(hard as u64, (findings.len() - hard) as u64),
     );
     let _ = writeln!(md, "## Phases\n\n| phase | duration |\n|---|---|");
     for (name, start, end) in &ledger.phases {
