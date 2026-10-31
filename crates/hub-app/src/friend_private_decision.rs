@@ -24,6 +24,7 @@ use hub_viewbase::RelationshipLaneSelector;
 use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
     RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
+    account_view_publication::retry_view_publication,
     relationship_authoring::standing_friendships,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
@@ -626,7 +627,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     ) -> Result<Option<(OperationId, OperationId)>, FriendPrivateDecisionError> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let prepared = self.app.behind_relationship_publications(account_id, || {
-                self.app.rebuild_account_view_preparation(account_id)
+                retry_view_publication(|| self.app.rebuild_account_view_preparation(account_id))
             })?;
             let target = prepared.core_authoring_target()?;
             let checkpoint = prepared.checkpoint.checkpoint();
@@ -718,7 +719,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
             let prepared = self.app.settled_read(account_id, wait, || {
-                self.app.rebuild_account_view_preparation(account_id)
+                retry_view_publication(|| self.app.rebuild_account_view_preparation(account_id))
             })?;
             let target = prepared.core_authoring_target()?;
             let checkpoint = prepared.checkpoint.checkpoint();

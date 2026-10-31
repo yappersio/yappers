@@ -743,9 +743,11 @@ impl ScopedRoomUseCases {
 
     /// Signs `records` as `device` and publishes them into the account core,
     /// one after the other on this device's local source, then rebuilds the
-    /// account view so the directory reads them. Retries a source head
-    /// another account-core write moved meanwhile, as profile authoring
-    /// does. Returns how many it published.
+    /// account view so the directory reads them. Each record is authored on a
+    /// prepared, unpublished view, as profile authoring does, so another write
+    /// of the account's evidence never fails a batch whose earlier records
+    /// committed; a source head such a write moved is retried. Returns how
+    /// many it published.
     fn author_directory_records(
         &self,
         device: &DeviceKeyBundle,
@@ -770,7 +772,7 @@ impl ScopedRoomUseCases {
         let mut published = 0;
         let mut retries = 0;
         while published < records.len() {
-            let prepared = self.app.rebuild_account_view_preparation(account_id)?;
+            let prepared = self.app.prepare_rebuilt_account_view(account_id)?;
             let target = prepared.core_authoring_target()?;
             let descriptor = target.descriptor().clone();
             let reduction = &prepared.base;
@@ -839,7 +841,17 @@ impl ScopedRoomUseCases {
                 Err(error) => return Err(SpaceDirectoryError::Publication(Box::new(error))),
             }
         }
-        self.app.rebuild_account_view(account_id)?;
+        // The records are committed, so no failure is reported from here: their writes dropped
+        // the stored view, and a view that still cannot publish is rebuilt by its next reader.
+        if let Err(error) = crate::account_view_publication::retry_view_publication(|| {
+            self.app.rebuild_account_view(account_id)
+        }) {
+            tracing::warn!(
+                account = ?account_id,
+                ?error,
+                "scoped rooms: directory records committed; view rebuild deferred"
+            );
+        }
         // Apply local departure cleanup before returning; sibling imports and restart
         // catch-up apply the same proof at their next directory read.
         if let Err(error) = self.space_directory() {

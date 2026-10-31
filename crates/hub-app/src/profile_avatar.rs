@@ -38,7 +38,9 @@ impl HubApp {
         {
             return Ok(Some(reference));
         }
-        let reduction = self.rebuild_account_reduction(account_id)?;
+        let reduction = crate::account_view_publication::retry_view_publication(|| {
+            self.rebuild_account_reduction(account_id)
+        })?;
         let reference = reduction
             .profile()
             .profile
