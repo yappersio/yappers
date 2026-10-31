@@ -757,7 +757,7 @@ async fn unconfirmed_sibling_gets_one_copy_after_the_grace_slotted_to_it_alone()
         hub_core::mailbox::copy::Wake::NONE,
         "own history never wakes a sibling"
     );
-    let now_ms = clock.now_ms().unwrap();
+    let now_ms = clock.now_ms(&author).unwrap();
     assert!(copy.header.not_after > now_ms);
     assert!(
         copy.header.not_after
@@ -1000,7 +1000,13 @@ async fn retry_later_backs_off_and_accept_settles_the_intent() {
     tokio::time::pause();
     let clock = test_clock();
     let seq = incoming(&author, &account.devices[0], account.id(), PEER, 51);
-    read(&author, account.id(), PEER, seq, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        seq,
+        clock.now_ms(&author).unwrap(),
+    );
     let mailbox = Mailbox::answering([
         SubmitOutcome::RetryLater,
         SubmitOutcome::RetryLater,
@@ -1084,7 +1090,13 @@ async fn a_newer_local_event_during_submission_is_not_settled_away() {
     let clock = test_clock();
     let first = incoming(&author, &account.devices[0], account.id(), PEER, 61);
     let second = incoming(&author, &account.devices[0], account.id(), PEER, 62);
-    read(&author, account.id(), PEER, first, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        first,
+        clock.now_ms(&author).unwrap(),
+    );
     let [older] = intents(&author, account.id())[..] else {
         panic!("one read intent");
     };
@@ -1114,7 +1126,13 @@ async fn a_newer_local_event_during_submission_is_not_settled_away() {
         .await
         .expect("the first copy went out after the grace")
         .unwrap();
-    read(&author, account.id(), PEER, second, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        second,
+        clock.now_ms(&author).unwrap(),
+    );
     let [newer] = intents(&author, account.id())[..] else {
         panic!("one read intent");
     };
@@ -1171,7 +1189,13 @@ async fn submissions_are_paced_to_thirty_per_minute() {
             peer,
             100 + index,
         );
-        read(&author, account.id(), peer, seq, clock.now_ms().unwrap());
+        read(
+            &author,
+            account.id(),
+            peer,
+            seq,
+            clock.now_ms(&author).unwrap(),
+        );
     }
     assert_eq!(intents(&author, account.id()).len(), 40);
     let started = Instant::now();
@@ -1463,13 +1487,19 @@ async fn a_refused_copy_is_dropped_and_the_next_intent_goes_out_in_the_same_roun
     let other = AccountId::from_bytes([98; 32]);
     let first = incoming(&author, &account.devices[0], account.id(), PEER, 71);
     let second = incoming(&author, &account.devices[0], account.id(), other, 72);
-    read(&author, account.id(), PEER, first, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        first,
+        clock.now_ms(&author).unwrap(),
+    );
     read(
         &author,
         account.id(),
         other,
         second,
-        clock.now_ms().unwrap(),
+        clock.now_ms(&author).unwrap(),
     );
     assert_eq!(intents(&author, account.id()).len(), 2);
     let mailbox = Mailbox::answering([SubmitOutcome::Refused]);
@@ -1529,3 +1559,91 @@ async fn an_intent_past_the_copy_lifetime_is_dropped_without_a_submit() {
 
 #[path = "carrier_tests/fairness.rs"]
 mod fairness;
+
+#[tokio::test]
+async fn a_future_own_marker_remains_pending_until_the_carrier_clock_catches_up() {
+    let account = Account::new(2);
+    let dir = tempfile::tempdir().unwrap();
+    let author = account.install(0, dir.path());
+    let endpoint = bind(IrohSecretKey::from_bytes(&endpoint_secret(0))).await;
+    install_own_route(&author, &endpoint, &account.devices[0]);
+    let marker_at = 600_000;
+    let archive_seq = match author
+        .store()
+        .message_archive()
+        .admit_copied(
+            &account.devices[0],
+            account.id(),
+            CopiedArchiveMessage {
+                sibling_device_id: account.devices[0].device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: PEER,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: DeliveryId::from_bytes([213; 16]),
+                packet_id: PacketId::from_bytes([213; 32]),
+                created_at_ms: marker_at,
+                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+                body: b"future marker",
+            },
+            marker_at,
+            &mut Entropy(213),
+        )
+        .unwrap()
+    {
+        MessageArchiveInsertOutcome::Inserted { archive_seq } => archive_seq,
+        other => panic!("expected a new message: {other:?}"),
+    };
+    read(&author, account.id(), PEER, archive_seq, marker_at);
+    tokio::time::pause();
+    let clock = CarrierClock::Tokio {
+        wall_ms: 100_000,
+        at: Instant::now(),
+    };
+    let mailbox = Mailbox::default();
+    let worker = Worker::start(
+        &author,
+        &endpoint,
+        &account.devices[0],
+        clock,
+        mailbox.hook(),
+    );
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(mailbox.count(), 0);
+    assert_eq!(intents(&author, account.id()).len(), 1);
+    mailbox.wait_for(1).await;
+    assert!(clock.now_ms(&author).unwrap() >= marker_at - hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    worker.stop().await;
+    endpoint.close().await;
+}
+
+#[tokio::test]
+async fn the_running_carrier_freezes_deadlines_with_the_agreed_message_clock_offset() {
+    let account = Account::new(2);
+    let dir = tempfile::tempdir().unwrap();
+    let author = account.install(0, dir.path());
+    let endpoint = bind(IrohSecretKey::from_bytes(&endpoint_secret(0))).await;
+    install_own_route(&author, &endpoint, &account.devices[0]);
+    let raw = hub_core::time::unix_now_ms_saturating();
+    author.message_clock().set_for_test(-600_000, raw);
+    let stamp = author.message_clock().now_ms(raw);
+    let seq = incoming(&author, &account.devices[0], account.id(), PEER, 214);
+    read(&author, account.id(), PEER, seq, stamp);
+    let mailbox = Mailbox::default();
+    let worker = Worker::start(
+        &author,
+        &endpoint,
+        &account.devices[0],
+        CarrierClock::System,
+        mailbox.hook(),
+    );
+    mailbox.wait_for(1).await;
+    let copy = mailbox.copies().remove(0);
+    let retention =
+        hub_core::mailbox::provisioning::MAX_RETENTION_MS - hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert!(copy.header.not_after <= raw - 590_000 + retention);
+    assert!(copy.header.not_after >= stamp + retention);
+    worker.stop().await;
+    endpoint.close().await;
+}

@@ -145,15 +145,12 @@ pub(super) enum CarrierClock {
 }
 
 impl CarrierClock {
-    pub(super) fn now_ms(self) -> Option<u64> {
+    pub(super) fn now_ms(self, app: &HubApp) -> Option<u64> {
         match self {
-            Self::System => u64::try_from(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .ok()?
-                    .as_millis(),
-            )
-            .ok(),
+            Self::System => Some(
+                app.message_clock()
+                    .now_ms(hub_core::time::unix_now_ms_saturating()),
+            ),
             #[cfg(test)]
             Self::Tokio { wall_ms, at } => wall_ms.checked_add(
                 u64::try_from(Instant::now().saturating_duration_since(at).as_millis()).ok()?,

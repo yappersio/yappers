@@ -113,6 +113,11 @@ impl MessageClock {
             .filter(|offset| offset.unsigned_abs() >= CLOCK_NOTICE_MS.unsigned_abs())
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_for_test(&self, offset_ms: i64, raw_at_ms: u64) {
+        self.set(Some(offset_ms), raw_at_ms);
+    }
+
     fn set(&self, offset_ms: Option<i64>, raw_at_ms: u64) {
         if let Some(offset_ms) = offset_ms
             && offset_ms.unsigned_abs() > IMPLAUSIBLE_OFFSET_MS

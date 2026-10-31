@@ -90,10 +90,10 @@ impl Worker {
                             StateInvalidationScope::DmHistory | StateInvalidationScope::Conversation {..}
                             | StateInvalidationScope::Activity | StateInvalidationScope::AccountProjection
                             | StateInvalidationScope::NetworkRoutes)) {
-                            self.scan.wake_at_ms = Some(self.clock.now_ms().unwrap_or(0)); wake = Some(Instant::now());
+                            self.scan.wake_at_ms = Some(self.clock.now_ms(&self.app).unwrap_or(0)); wake = Some(Instant::now());
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {self.scan.wake_at_ms = Some(self.clock.now_ms().unwrap_or(0)); wake = Some(Instant::now());}
+                    Err(broadcast::error::RecvError::Lagged(_)) => {self.scan.wake_at_ms = Some(self.clock.now_ms(&self.app).unwrap_or(0)); wake = Some(Instant::now());}
                     Err(broadcast::error::RecvError::Closed) => open = false,
                     _ => {},
                 }
@@ -135,7 +135,7 @@ impl Worker {
         }
     }
     async fn turn(&mut self) -> Result<Option<Instant>, CarrierError> {
-        let now = self.clock.now_ms().ok_or(CarrierError::Clock)?;
+        let now = self.clock.now_ms(&self.app).ok_or(CarrierError::Clock)?;
         let resources = self.app.mailbox_resources.get(self.identity.account_id())?;
         let until = Instant::now() + crate::mailbox::fetch::MAX_FETCH_TIME;
         let permit = timeout_at(until, Arc::clone(&resources.setup).acquire_owned())
@@ -180,7 +180,7 @@ impl Worker {
                 return Ok(self.puts.front().map(|at| *at + PACE_WINDOW));
             }
             let opportunity = resources.fetch.begin_until(until).await?;
-            let current = self.clock.now_ms().ok_or(CarrierError::Clock)?;
+            let current = self.clock.now_ms(&self.app).ok_or(CarrierError::Clock)?;
             let result = timeout_at(
                 until,
                 self.send(key, Arc::clone(&resources), current, opportunity),
@@ -196,7 +196,7 @@ impl Worker {
                 next = Some(next.map_or(at, |old| old.min(at)));
             }
         }
-        let current = self.clock.now_ms().ok_or(CarrierError::Clock)?;
+        let current = self.clock.now_ms(&self.app).ok_or(CarrierError::Clock)?;
         Ok(next.map(|at| Instant::now() + Duration::from_millis(at.saturating_sub(current))))
     }
     async fn send(

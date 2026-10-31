@@ -135,6 +135,28 @@ fn stage(
             .store()
             .message_archive()
             .carrier_entry_at(intent, now_ms);
+        if matches!(&entry, Ok(None))
+            && now_ms.saturating_sub(intent.created_at_ms) < MAX_UNFROZEN_AGE_MS
+            && let Some(
+                hub_store::MessageArchiveHistoryEntry::Read {
+                    through_created_at_ms,
+                    ..
+                }
+                | hub_store::MessageArchiveHistoryEntry::Clear {
+                    through_created_at_ms,
+                    ..
+                },
+            ) = app
+                .store()
+                .message_archive()
+                .carrier_entry_at(intent, u64::MAX)?
+        {
+            next = earlier(
+                next,
+                through_created_at_ms.saturating_sub(hub_core::limits::ALLOWED_CLOCK_SKEW_MS),
+            );
+            continue;
+        }
         let obsolete = now_ms.saturating_sub(intent.created_at_ms) >= MAX_UNFROZEN_AGE_MS
             || matches!(&entry, Ok(None));
         let siblings_complete = authority.is_some_and(|authority| {
