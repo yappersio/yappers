@@ -9,12 +9,12 @@ use hub_core::{
 };
 use redb::{ReadableDatabase, ReadableTable};
 
-const MAX_ROWS: usize = 1024;
+pub(in crate::mailbox) const MAX_ROWS: usize = 1024;
 const MAX_BYTES: usize = 64 * 1024 * 1024 + MAX_ROWS * 256;
 
 mod proposals;
 mod retained;
-mod storage;
+pub(in crate::mailbox) mod storage;
 use storage::{put, remove};
 mod source;
 #[cfg(test)]

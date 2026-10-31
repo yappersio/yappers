@@ -68,7 +68,7 @@ fn explicit_wire_headroom_is_finite_and_cannot_be_renewed_by_reopening() {
         let tx = crate::durable_write(&store.database()).unwrap();
         let mut row = load(&tx, Some(account), Some(peer), Some(job), 0).unwrap();
         row.bytes = limit;
-        put(&tx, &row).unwrap();
+        put(&tx, &row, 0).unwrap();
         tx.commit().unwrap();
     }
     drop(store);

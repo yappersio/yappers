@@ -25,7 +25,16 @@ pub const EXPLICIT_AUTHORITY_BYTES: u64 = CONTACT_AUTHORITY_BYTES + EXPLICIT_WIR
 /// Explicit recovery job limit, including complete framing and a latest-head recheck.
 pub const EXPLICIT_RECOVERY_BYTES: u64 = 128 * 1024 * 1024 + EXPLICIT_WIRE_HEADROOM;
 const DAY_MS: u64 = 86_400_000;
-const MAX_BUDGET_ROWS: u64 = 8193;
+pub(in crate::mailbox) const MAX_BUDGET_ROWS: u64 = 8193;
+
+/// Stable local recovery allowance identity; reconnects retain the original nonce's budget.
+pub fn recovery_attempt(nonce: &[u8; 32]) -> [u8; 16] {
+    let mut id = [0; 16];
+    for (target, byte) in id.iter_mut().zip(blake3::hash(nonce).as_bytes()) {
+        *target = *byte;
+    }
+    id
+}
 
 /// Explicit user retries have one separate bounded allowance per durable retry job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +56,18 @@ pub struct AcquisitionReservation {
     generation: u64,
 }
 impl MailboxRepository<'_> {
+    /// Releases a finished explicit scope; active or resumable owners keep their original allowance.
+    pub fn finish_acquisition_retry(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        retry: [u8; 16],
+    ) -> MailboxResult<()> {
+        let tx = crate::durable_write(&self.store.database())?;
+        finish_retry_in_write(&tx, account, peer, retry)?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Reserves a bounded response before issuing any network request.
     pub fn reserve_acquisition_bytes(
         &self,
@@ -95,7 +116,7 @@ impl MailboxRepository<'_> {
                 .checked_add(bytes)
                 .filter(|total| *total <= limit)
                 .ok_or(MailboxError::Capacity(MailboxPool::Control))?;
-            put(&tx, &row)?;
+            put(&tx, &row, now_ms)?;
         }
         tx.commit()?;
         Ok(AcquisitionReservation {
@@ -133,6 +154,14 @@ impl MailboxRepository<'_> {
             }
         };
         for (account, peer, retry) in scopes {
+            if retry.is_none()
+                && tx
+                    .open_table(schema::MAILBOX_ACQUISITION_BUDGETS)?
+                    .get(key(account, peer, retry).as_slice())?
+                    .is_none()
+            {
+                continue;
+            }
             let mut row = load(&tx, account, peer, retry, reserved.day)?;
             if retry.is_none() && row.day != reserved.day {
                 continue;
@@ -141,7 +170,7 @@ impl MailboxRepository<'_> {
                 .bytes
                 .checked_sub(refund)
                 .ok_or(MailboxError::Integrity("acquisition reservation missing"))?;
-            put(&tx, &row)?;
+            put(&tx, &row, reserved.day.saturating_mul(DAY_MS))?;
         }
         tx.commit()?;
         Ok(())
@@ -170,7 +199,7 @@ impl MailboxRepository<'_> {
         }
         row.last_plaintext_hash = Some(plaintext_hash);
         row.last_snapshot_at_ms = now_ms;
-        put(&tx, &row)?;
+        put(&tx, &row, now_ms)?;
         tx.commit()?;
         Ok(())
     }
@@ -228,13 +257,61 @@ fn advance_day(row: &mut ClientAcquisitionBudget, day: u64) -> MailboxResult<()>
     }
     Ok(())
 }
-fn put(tx: &redb::WriteTransaction, row: &ClientAcquisitionBudget) -> MailboxResult<()> {
-    let mut table = tx.open_table(schema::MAILBOX_ACQUISITION_BUDGETS)?;
+fn put(
+    tx: &redb::WriteTransaction,
+    row: &ClientAcquisitionBudget,
+    now_ms: u64,
+) -> MailboxResult<()> {
     let key = key(row.account, row.peer, row.retry);
+    let full = {
+        let table = tx.open_table(schema::MAILBOX_ACQUISITION_BUDGETS)?;
+        table.get(key.as_slice())?.is_none() && table.len()? >= MAX_BUDGET_ROWS
+    };
+    if full {
+        prune_automatic(tx, now_ms)?;
+    }
+    let mut table = tx.open_table(schema::MAILBOX_ACQUISITION_BUDGETS)?;
     if table.get(key.as_slice())?.is_none() && table.len()? >= MAX_BUDGET_ROWS {
         return Err(MailboxError::Capacity(MailboxPool::Control));
     }
     table.insert(key.as_slice(), encode_canonical_body(row)?.as_slice())?;
+    Ok(())
+}
+fn prune_automatic(tx: &redb::WriteTransaction, now_ms: u64) -> MailboxResult<()> {
+    let table = tx.open_table(schema::MAILBOX_ACQUISITION_BUDGETS)?;
+    let mut expired = Vec::new();
+    for item in table.iter()?.take(MAX_BUDGET_ROWS as usize) {
+        let (stored_key, value) = item?;
+        let Ok(row) = decode_canonical_body::<ClientAcquisitionBudget>(value.value()) else {
+            continue;
+        };
+        if row.account.is_some()
+            && row.retry.is_none()
+            && row.day < now_ms / DAY_MS
+            && now_ms >= row.last_snapshot_at_ms.saturating_add(60_000)
+            && stored_key.value() == key(row.account, row.peer, row.retry)
+        {
+            expired.push(stored_key.value().to_vec());
+            if expired.len() == 64 {
+                break;
+            }
+        }
+    }
+    drop(table);
+    for key in expired {
+        tx.open_table(schema::MAILBOX_ACQUISITION_BUDGETS)?
+            .remove(key.as_slice())?;
+    }
+    Ok(())
+}
+pub(crate) fn finish_retry_in_write(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    peer: AccountId,
+    retry: [u8; 16],
+) -> crate::StoreResult<()> {
+    tx.open_table(schema::MAILBOX_ACQUISITION_BUDGETS)?
+        .remove(key(Some(account), Some(peer), Some(retry)).as_slice())?;
     Ok(())
 }
 

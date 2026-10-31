@@ -15,7 +15,10 @@ thread_local! { static FAIL_AFTER_JOURNAL: std::cell::Cell<bool> = const { std::
 #[cfg(test)]
 thread_local! { static FAIL_AFTER_INSTALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[cfg(test)]
-thread_local! { static FAIL_AFTER_ABANDON_VAULTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    static FAIL_AFTER_ABANDON_VAULTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_BEFORE_ABANDON_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountRestoreJournalPhase {
@@ -1114,6 +1117,12 @@ impl Store {
         write
             .open_table(schema::PENDING_ACCOUNT_RESTORE)?
             .insert(KEY, encode_ready(&pending)?.as_slice())?;
+        crate::mailbox::acquisition::finish_retry_in_write(
+            &write,
+            pending.status.account_id,
+            pending.status.account_id,
+            crate::mailbox::acquisition::recovery_attempt(&pending.nonce),
+        )?;
         write.commit()?;
         Ok(pending.status)
     }
@@ -1360,6 +1369,13 @@ impl Store {
         write
             .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
             .remove(account.as_bytes().as_slice())?;
+        crate::mailbox::abandon_in_write(&write, account)?;
+        #[cfg(test)]
+        if FAIL_BEFORE_ABANDON_COMMIT.with(|fail| fail.replace(false)) {
+            return Err(StoreError::IdentityInitCorrupt(
+                "injected abandonment commit failure",
+            ));
+        }
         write.commit()?;
         Ok(pending)
     }
@@ -1455,6 +1471,7 @@ fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<Opti
 
 #[cfg(test)]
 mod tests {
+    mod mailbox_abandon;
     use super::*;
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -2691,7 +2708,21 @@ mod tests {
             .hub_cards()
             .put_current_local_route(&trusted, &verified_card)
             .unwrap();
+        let nonce = store.pending_restore_material().unwrap().unwrap().nonce();
+        let attempt = crate::mailbox::acquisition::recovery_attempt(&nonce);
+        store
+            .mailbox()
+            .reserve_acquisition_bytes(
+                account,
+                account,
+                crate::mailbox::acquisition::AcquisitionMode::ExplicitRecovery(attempt),
+                1000,
+                1,
+            )
+            .unwrap();
+        assert!(mailbox_abandon::has_budget(&store, account, attempt));
         let ready = store.complete_account_restore(2).unwrap();
+        assert!(!mailbox_abandon::has_budget(&store, account, attempt));
         assert_eq!(ready.phase, AccountRestoreJournalPhase::Ready);
         assert_eq!(ready.attempt_generation, 3);
         assert!(store.pending_restore_material().unwrap().is_none());

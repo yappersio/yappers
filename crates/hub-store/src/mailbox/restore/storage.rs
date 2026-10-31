@@ -2,7 +2,7 @@
 use super::*;
 use hub_core::mailbox::storage_types::client_control::ClientControlUsage;
 const MAX_BYTES: u64 = 129 * 1024 * 1024;
-const MAX_ROWS: u32 = 4096;
+pub(in crate::mailbox) const MAX_ROWS: u32 = 4096;
 pub(super) fn put(
     tx: &redb::WriteTransaction,
     table: schema::BytesTable,
@@ -14,7 +14,7 @@ pub(super) fn put(
     tx.open_table(table)?.insert(key, bytes)?;
     Ok(())
 }
-pub(super) fn remove(
+pub(in crate::mailbox) fn remove(
     tx: &redb::WriteTransaction,
     table: schema::BytesTable,
     key: &[u8],

@@ -123,13 +123,7 @@ pub(super) async fn gather(
     {
         return Err(AccountRestoreReason::MailboxUnavailable);
     }
-    let digest = blake3::hash(&keys.nonce);
-    let attempt = digest
-        .as_bytes()
-        .get(..16)
-        .ok_or(AccountRestoreReason::InvalidHistory)?
-        .try_into()
-        .map_err(|_| AccountRestoreReason::InvalidHistory)?;
+    let attempt = hub_store::mailbox::acquisition::recovery_attempt(&keys.nonce);
     let mut result = GatheredMailboxRecovery {
         candidates: Vec::new(),
         issues: Vec::new(),

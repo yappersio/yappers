@@ -191,6 +191,14 @@ async fn start_inner(
             app.mailbox_resources.close_from(endpoint.id());
             endpoint.close().await;
         }
+        let attempt = hub_store::mailbox::acquisition::recovery_attempt(&keys.nonce);
+        if let Err(error) = app.store().mailbox().finish_acquisition_retry(
+            identity.account_id(),
+            identity.account_id(),
+            attempt,
+        ) {
+            tracing::warn!(%error, "finished root repair allowance cleanup remains pending");
+        }
         status.retrying = false;
         let incomplete = status.phase != AccountRestorePhase::Ready;
         sender.send_replace(status);

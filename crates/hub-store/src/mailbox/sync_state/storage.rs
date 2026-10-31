@@ -11,7 +11,7 @@ pub(super) fn put(tx: &redb::WriteTransaction, key: &[u8], bytes: &[u8]) -> Mail
     let old = replace(tx, key, Some(bytes))?;
     transfer(tx, key, old, Some(bytes.len()))
 }
-pub(super) fn remove(tx: &redb::WriteTransaction, key: &[u8]) -> MailboxResult<()> {
+pub(in crate::mailbox) fn remove(tx: &redb::WriteTransaction, key: &[u8]) -> MailboxResult<()> {
     let old = replace(tx, key, None)?;
     transfer(tx, key, old, None)
 }

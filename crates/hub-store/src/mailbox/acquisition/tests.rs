@@ -49,7 +49,7 @@ fn full_contact_or_global_budget_cannot_be_reset_by_resume_or_explicit_retry() {
     let tx = crate::durable_write(&store.database()).unwrap();
     let mut row = load(&tx, Some(account), Some(peer), None, 0).unwrap();
     row.bytes = CONTACT_AUTHORITY_BYTES;
-    put(&tx, &row).unwrap();
+    put(&tx, &row, 0).unwrap();
     tx.commit().unwrap();
     assert!(matches!(
         store.mailbox().reserve_acquisition_bytes(
@@ -82,7 +82,7 @@ fn full_contact_or_global_budget_cannot_be_reset_by_resume_or_explicit_retry() {
     let tx = crate::durable_write(&store.database()).unwrap();
     let mut global = load(&tx, None, None, None, 0).unwrap();
     global.bytes = GLOBAL_AUTHORITY_BYTES;
-    put(&tx, &global).unwrap();
+    put(&tx, &global, 0).unwrap();
     tx.commit().unwrap();
     assert!(matches!(
         store.mailbox().reserve_acquisition_bytes(
@@ -140,3 +140,5 @@ fn snapshot_throttle_is_never_an_authority_floor() {
     repo.admit_authority_snapshot(account, peer, [5; 32], DAY_MS, AcquisitionMode::Automatic)
         .unwrap();
 }
+
+mod retention;

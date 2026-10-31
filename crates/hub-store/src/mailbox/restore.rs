@@ -23,7 +23,7 @@ mod progress;
 pub(in crate::mailbox) mod retention;
 pub use retention::{RecordCleanupCursor, RecordCleanupPage};
 mod publisher_download;
-mod storage;
+pub(in crate::mailbox) mod storage;
 pub(in crate::mailbox) use evidence::retain_received;
 pub use evidence::{RecoveredEvidence, RecoveredEvidencePage};
 

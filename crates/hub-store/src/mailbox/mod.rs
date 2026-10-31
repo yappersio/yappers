@@ -10,6 +10,8 @@
     clippy::indexing_slicing
 )]
 
+mod abandon;
+pub(crate) use abandon::abandon_in_write;
 mod error;
 pub(crate) mod initial_setup;
 mod scan_cursor;
