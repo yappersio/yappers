@@ -105,8 +105,7 @@ fn receive(store: &crate::Store, account: AccountId) -> MailboxResult<usize> {
 }
 fn receipts(store: &crate::Store, account: AccountId, device: DeviceId) -> MailboxResult<usize> {
     let tx = crate::durable_write(&store.database())?;
-    let mut count = 0;
-    for n in 1..=65_537 {
+    for (count, n) in (1..=65_537).enumerate() {
         let row = ClientReceiptIntent {
             account,
             peer: AccountId::from_bytes([255; 32]),
@@ -126,7 +125,6 @@ fn receipts(store: &crate::Store, account: AccountId, device: DeviceId) -> Mailb
             tx.commit()?;
             return Ok(count);
         }
-        count += 1;
     }
     Err(MailboxError::Integrity(
         "receipt fixture did not reach its pool cap",

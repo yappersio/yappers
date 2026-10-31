@@ -73,11 +73,10 @@ pub(super) async fn run<W: ReceiveWork>(
                     if matches!(error.as_ref(), MailboxInboxError::Busy)
                         || matches!(error.as_ref(), MailboxInboxError::Fetch(fetch)
                             if matches!(fetch.as_ref(), crate::mailbox::fetch::FetchError::Busy)));
-                if let Ok(report) = &outcome {
-                    if let Some(delay) = report.retry_after_ms {
+                if let Ok(report) = &outcome
+                    && let Some(delay) = report.retry_after_ms {
                         let due = Instant::now() + Duration::from_millis(delay.max(1000));
                         local_due = Some(local_due.map_or(due, |old| old.min(due)));
-                    }
                 }
                 let full = outcome.as_ref().is_ok_and(|report| report.bounded_stop)
                     && (config.schedule == MailboxFetchSchedule::Desktop || work.foreground());

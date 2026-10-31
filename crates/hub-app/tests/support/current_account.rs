@@ -2,6 +2,7 @@
 //! Setup is local and explicit; no request receipt, delivery or consent is fabricated.
 #![allow(clippy::unwrap_used)]
 use hub_app::HubApp;
+pub(super) use hub_app::friend_test_support as setup;
 use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
@@ -13,8 +14,6 @@ use hub_crypto::{
 };
 use hub_store::{InitialIdentity, mailbox::test_support::Entropy};
 use std::sync::Arc;
-#[path = "../../src/friend_test_support/setup.rs"]
-pub(super) mod setup;
 
 /// A real account with isolated durable storage, certified device and current owner control.
 pub(crate) struct Account {

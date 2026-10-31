@@ -133,7 +133,14 @@ pub(super) async fn confirm_current(
                     if matches!(error.as_ref(), AuthorityPublishError::Fetch(error)
                         if matches!(error.as_ref(), FetchError::Busy)) =>
                 {
-                    tokio::time::sleep(Duration::from_millis(25)).await;
+                    let resources = app
+                        .mailbox_resources
+                        .get(identity.account_id())
+                        .map_err(|error| LocalHubCardError::Publication(Box::new(error.into())))?;
+                    let permit = resources.setup.acquire().await.map_err(|_| {
+                        mailbox_error(hub_store::mailbox::MailboxError::StateChanged)
+                    })?;
+                    drop(permit);
                 }
                 Err(error) => return Err(error),
             }

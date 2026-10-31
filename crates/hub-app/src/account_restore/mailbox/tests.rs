@@ -1,4 +1,5 @@
 //! Real recovery exceeds twelve old download turns and still completes in one progressing gather.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use crate::{
     LocalDeviceNode,

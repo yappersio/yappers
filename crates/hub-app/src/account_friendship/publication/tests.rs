@@ -1,4 +1,5 @@
 //! The real user-facing invite action resumes a fresh account whose startup signup failed.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use crate::{
     AccountNetworkSupervisor, InitialVaultProtector, service_test_support::CurrentService,

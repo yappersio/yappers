@@ -156,7 +156,7 @@ const HEADER_BYTES: usize =
 /// What a sealed ticket is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShortTicketKind {
-    /// A `hubfriend2:` friend invite's binary form.
+    /// A `hubfriend1:` friend invite's binary form.
     FriendInvite,
     /// A `yapinvite1:` Space invite link's binary form.
     SpaceInvite,
