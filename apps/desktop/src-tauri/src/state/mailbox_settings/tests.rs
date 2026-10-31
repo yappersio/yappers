@@ -193,3 +193,32 @@ async fn failed_save_leaves_the_installed_catalog_and_choice_intact() {
     ));
     assert_eq!(state.app.mailbox_catalog().unwrap().stores().count(), 0);
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn configured_sources_report_unfinished_account_setup_until_publication_confirms() {
+    let mailbox = super::super::mailbox_test_support::Mailbox::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(crate::network::DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    mailbox.configure(&state).await;
+    assert_eq!(
+        state.mailbox_settings().await.unwrap().status,
+        MailboxConfigurationStatus::SetupPending
+    );
+    state.start_network().await.unwrap();
+    state
+        .prepare_friend_invite_if_network_running()
+        .await
+        .unwrap();
+    assert_eq!(
+        state.mailbox_settings().await.unwrap().status,
+        MailboxConfigurationStatus::Configured
+    );
+    state.shutdown_network().await;
+    mailbox.shutdown().await;
+}

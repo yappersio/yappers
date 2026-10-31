@@ -47,6 +47,7 @@ export const mailboxMessages = {
   applied: "Mailbox settings applied.",
   inUse: "Configured mailboxes",
   notSetUp: "Not set up yet",
+  setupPending: "Mailbox setup has not completed. Keep the app online to retry.",
   configurationUnavailable: "Some configured mailboxes are unavailable.",
   loadError: "Mailbox settings couldn't be loaded.",
   refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("en", code, "mailbox.refusal", graceEnds),

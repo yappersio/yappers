@@ -25,6 +25,11 @@ describe("current mailbox configuration bridge", () => {
     vi.mocked(invoke).mockResolvedValue({...settings, configuredStores:["a".repeat(64)]});
     await expect(getMailboxSettings()).rejects.toThrow();
   });
+  it("keeps unfinished account setup distinct from configured service pins", async () => {
+    const pending = {...SETTINGS, status:"setup_pending", configuredStores:["a".repeat(32)]};
+    vi.mocked(invoke).mockResolvedValue(pending);
+    await expect(getMailboxSettings()).resolves.toEqual(pending);
+  });
   it("sends current configuration keys and probes an explicit pin", async () => {
     vi.mocked(invoke).mockResolvedValue({...SETTINGS, choice:"custom", customSources:[SOURCE]});
     await setMailboxSettings({choice:"custom", sources:[SOURCE]});

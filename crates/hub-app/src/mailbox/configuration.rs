@@ -27,10 +27,21 @@ impl HubApp {
     /// That owner reconciles its existing account runtime after this replacement.
     /// This method performs no network work and never adds global relay trust.
     pub fn configure_mailbox_catalog(&self, catalog: MailboxCatalog) -> MailboxResult<()> {
-        for account in pins::accounts(self)? {
-            self.store()
-                .mailbox()
-                .cleanup_store_enrollments(account, |store| catalog.pin(store).is_some())?;
+        match pins::accounts(self) {
+            Ok(accounts) => {
+                for account in accounts {
+                    if let Err(error) = self
+                        .store()
+                        .mailbox()
+                        .cleanup_store_enrollments(account, |store| catalog.pin(store).is_some())
+                    {
+                        tracing::warn!(%error, "mailbox enrollment cleanup remains pending");
+                    }
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error, "mailbox enrollment cleanup waits for account inspection")
+            }
         }
         *self
             .mailbox_catalog

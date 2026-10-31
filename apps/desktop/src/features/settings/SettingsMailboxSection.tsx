@@ -303,7 +303,8 @@ export function MailboxSettingsView({
             </div>
           </dl>
           {settings.status === "missing_catalog" && <SettingsResult tone="warning">{text.operatorUnavailable}</SettingsResult>}
-          {settings.unavailableStores.length > 0 && <SettingsResult tone="warning">{text.configurationUnavailable}</SettingsResult>}
+          {settings.status === "setup_pending" && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
+          {(settings.status === "unavailable" || settings.unavailableStores.length > 0) && <SettingsResult tone="warning">{text.configurationUnavailable}</SettingsResult>}
           <SettingsGroup>
             <HubRadioGroup
               legend={text.choicesLabel}

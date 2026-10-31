@@ -148,7 +148,7 @@ impl DesktopState {
         let operator = catalog::compile(self.mailbox_settings.operator.as_slice())
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let status = if load.catalog.stores().next().is_some() {
-            MailboxConfigurationStatus::Configured
+            self.mailbox_account_setup_status()
         } else if load.issues.is_empty() {
             MailboxConfigurationStatus::MissingCatalog
         } else {
@@ -173,6 +173,37 @@ impl DesktopState {
                 .map(|issue| encode_id(issue.store.as_bytes()))
                 .collect(),
         })
+    }
+    fn mailbox_account_setup_status(&self) -> MailboxConfigurationStatus {
+        let identity = match self.app.store().local_identity() {
+            Ok(Some(identity)) => identity,
+            Ok(None) => return MailboxConfigurationStatus::Configured,
+            Err(_) => return MailboxConfigurationStatus::Unavailable,
+        };
+        let owner = match self
+            .app
+            .store()
+            .mailbox()
+            .current_control_image(identity.account_id())
+        {
+            Ok(Some(owner)) => owner,
+            Ok(None) => return MailboxConfigurationStatus::SetupPending,
+            Err(_) => return MailboxConfigurationStatus::Unavailable,
+        };
+        let locator = match owner.row().own_authority.decode() {
+            Ok(locator) => locator,
+            Err(_) => return MailboxConfigurationStatus::Unavailable,
+        };
+        let current = match self.app.current_manifest_authority(identity.account_id()) {
+            Ok(current) => current,
+            Err(_) => return MailboxConfigurationStatus::Unavailable,
+        };
+        if locator.is_latest() || locator.manifest_id != current.manifest().manifest_id.into_bytes()
+        {
+            MailboxConfigurationStatus::SetupPending
+        } else {
+            MailboxConfigurationStatus::Configured
+        }
     }
     /// Saves explicit pins and exact catalog bytes, then reconciles the existing runtime.
     pub async fn set_mailbox_settings(
@@ -310,6 +341,7 @@ pub struct MailboxSettingsResponse {
 #[serde(rename_all = "snake_case")]
 enum MailboxConfigurationStatus {
     MissingCatalog,
+    SetupPending,
     Configured,
     Unavailable,
 }

@@ -45,6 +45,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   applied: "Posta kutusu ayarları uygulandı.",
   inUse: "Şu an kullanılan",
   notSetUp: "Henüz kurulmadı",
+  setupPending: "Posta kutusu kurulumu tamamlanmadı. Yeniden denemek için uygulamayı çevrimiçi tutun.",
   configurationUnavailable: "Yapılandırılmış bazı posta kutuları kullanılamıyor.",
   loadError: "Posta kutusu ayarları yüklenemedi.",
   refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code, "mailbox.refusal", graceEnds),

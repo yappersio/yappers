@@ -26,7 +26,7 @@ export interface MailboxCatalogSource {
   catalogEntry: number[];
 }
 export interface MailboxSettings {
-  status: "missing_catalog" | "configured" | "unavailable";
+  status: "missing_catalog" | "setup_pending" | "configured" | "unavailable";
   choice: MailboxChoice;
   customSources: MailboxCatalogSource[] | null;
   operatorAvailable: boolean;
@@ -84,7 +84,7 @@ export function parseMailboxSettings(value: unknown): MailboxSettings {
     "status", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores",
   ], "Mailbox settings");
   assertClosedValue(settings.choice, MAILBOX_CHOICES, "Mailbox choice");
-  assertClosedValue(settings.status, ["missing_catalog", "configured", "unavailable"] as const, "Mailbox configuration status");
+  assertClosedValue(settings.status, ["missing_catalog", "setup_pending", "configured", "unavailable"] as const, "Mailbox configuration status");
   assertBoolean(settings.operatorAvailable, "Operator configuration availability");
   const customSources = settings.customSources === null
     ? null
