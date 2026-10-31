@@ -8,7 +8,7 @@ pub(super) struct Route {
     pub connection: SlotConnection,
     pub current: Option<Remote>,
     pub retry: bool,
-    pub publish_ready: bool,
+    pub write_ready: bool,
 }
 
 pub(super) async fn resolve(
@@ -100,7 +100,7 @@ pub(super) async fn resolve(
         connection,
         current,
         retry,
-        publish_ready: true,
+        write_ready: true,
     })
 }
 
@@ -136,10 +136,10 @@ pub(super) async fn publish_route(
     snapshot: Arc<FrozenAuthoritySnapshot>,
     now: u64,
 ) -> Result<(Option<DurablePublication>, usize), AuthorityPublishError> {
-    if !route.publish_ready {
-        return Err(AuthorityPublishError::Pending);
-    }
     let publication = if route.retry {
+        if !route.write_ready {
+            return Err(AuthorityPublishError::Pending);
+        }
         route
             .target
             .existing
@@ -158,6 +158,9 @@ pub(super) async fn publish_route(
                         .is_ok_and(|hash| hash == head.plaintext_hash)
                 })
         });
+        if !adopt && !route.write_ready {
+            return Err(AuthorityPublishError::Pending);
+        }
         if route.current.as_ref().is_some_and(|remote| {
             !remote.head_verified
                 && !remote.removed_publisher

@@ -65,8 +65,8 @@ pub(super) async fn gather(
                 reconciled == hub_store::mailbox::control::OwnerReconciliation::RefreshControl;
             let mut route =
                 reconcile::resolve(store, resources, opportunity, connection, target, now).await?;
-            route.publish_ready =
-                reconciled == hub_store::mailbox::control::OwnerReconciliation::Ready;
+            route.write_ready =
+                reconciled != hub_store::mailbox::control::OwnerReconciliation::RefreshControl;
             Ok(route)
         })
         .await;

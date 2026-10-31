@@ -236,3 +236,44 @@ async fn stale_epoch_never_puts_and_learning_access_unions_before_adoption() {
     sibling_node.shutdown().await;
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_newer_roster_does_not_block_local_adoption_of_fully_validated_current_authority() {
+    let host = Host::pair().await;
+    let (_directory, root, root_node) = host.account().await;
+    let password = VaultPassword::new(ACCOUNT_PASSWORD);
+    let (_sibling_directory, sibling, _) =
+        crate::paired_account_test_support::join(&root, &password).await;
+    settle(&root, &root_node).await;
+    host.configure(&sibling);
+    let node = sibling
+        .unlock_local_device_platform_user()
+        .await
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    host.lookup(node.endpoint());
+    settle(&sibling, &node).await;
+    let (_third_directory, third, _) =
+        crate::paired_account_test_support::join(&root, &password).await;
+    drop(third);
+    settle(&root, &root_node).await;
+    let selected = locator(&root);
+    root.mailbox_resources.close_from(root_node.endpoint().id());
+    root_node.shutdown().await;
+    host.script.lock().unwrap().puts.clear();
+    let union = turn(&sibling, &node).await;
+    assert!(union.authority_changed);
+    assert_eq!(union.published, 0);
+    assert!(host.script.lock().unwrap().puts.is_empty());
+    let adopted = turn(&sibling, &node).await;
+    assert!(adopted.owner_sync_needed);
+    assert_eq!(adopted.published, 2);
+    assert_eq!(adopted.authority_pages, 0);
+    assert!(host.script.lock().unwrap().puts.is_empty());
+    assert!(locator(&sibling) == selected);
+    sibling.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    host.shutdown().await;
+}

@@ -152,7 +152,6 @@ pub(crate) async fn publish(
     }
     let services = routes
         .iter()
-        .filter(|route| route.publish_ready)
         .map(|route| route.target.service)
         .collect::<Vec<_>>();
     for route in &routes {
@@ -181,7 +180,6 @@ pub(crate) async fn publish(
     }
     let snapshot = routes
         .iter()
-        .filter(|route| route.publish_ready)
         .filter_map(|route| route.current.as_ref())
         .filter(|current| current.head_verified)
         .filter_map(|current| {
@@ -200,6 +198,7 @@ pub(crate) async fn publish(
     let remaining = routes.len();
     for (index, route) in routes.into_iter().enumerate() {
         let service = route.target.service;
+        let support_ready = route.write_ready;
         let scope = route.target.ownership.source_id()?;
         let now =
             now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
@@ -227,7 +226,9 @@ pub(crate) async fn publish(
                     report.authority_pages += pages;
                 }
                 confirmed.push(publication);
-                supporting.push((service, now));
+                if support_ready {
+                    supporting.push((service, now));
+                }
             }
             Ok((None, pages)) => {
                 report.pages += pages;
