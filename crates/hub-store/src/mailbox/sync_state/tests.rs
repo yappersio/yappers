@@ -5,11 +5,14 @@ use crate::mailbox::test_support::{Fixture, owner_publication_image, owner_servi
 use hub_core::{bounded::BoundedBytes, mailbox::sync_types::MailboxSyncState};
 
 fn pages(state: &MailboxSyncState) -> Vec<MailboxStatePage> {
+    pages_with_size(state, 1000)
+}
+fn pages_with_size(state: &MailboxSyncState, page_bytes: usize) -> Vec<MailboxStatePage> {
     let bytes = encode_canonical_body(state).unwrap();
     let digest = *blake3::hash(&bytes).as_bytes();
-    let count = bytes.len().div_ceil(1000) as u32;
+    let count = bytes.len().div_ceil(page_bytes) as u32;
     bytes
-        .chunks(1000)
+        .chunks(page_bytes)
         .enumerate()
         .map(|(index, payload)| MailboxStatePage {
             state_id: digest,
@@ -371,4 +374,75 @@ fn a_reframed_same_digest_reclaims_only_its_incomplete_old_layout() {
             .unwrap()
             .is_none_or(|entry| !entry.0.value().starts_with(&previous))
     );
+}
+
+#[test]
+fn staging_a_complete_transfer_reads_payloads_linearly_and_releases_its_quota() {
+    let f = Fixture::new();
+    let state = owner_publication_image(&f, 1, 1, 1);
+    let expected = encode_canonical_body(&state).unwrap();
+    let pages = pages_with_size(&state, 128);
+    assert!(pages.len() > 8);
+    let (account, peer) = (f.local.account(), f.sibling.device_id());
+    let before = ASSEMBLED_BYTES.with(std::cell::Cell::get);
+    let mut complete = None;
+    for page in &pages {
+        complete = f
+            .store
+            .mailbox()
+            .stage_sync_page(account, peer, page)
+            .unwrap()
+            .or(complete);
+    }
+    assert_eq!(complete.unwrap(), expected);
+    assert_eq!(
+        ASSEMBLED_BYTES.with(std::cell::Cell::get) - before,
+        expected.len()
+    );
+    let delta = f
+        .store
+        .governance()
+        .prepare_full_closure(
+            f.local.authority.operations(),
+            f.local.authority.governance_heads(),
+        )
+        .unwrap();
+    f.store.governance().apply_prepared(&delta).unwrap();
+    let authority =
+        crate::PeerCommitAuthority::new(f.local.authority.governance_heads().to_vec()).unwrap();
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_control_image(account, state, |_| Some(owner_service().public_key()))
+        .unwrap();
+    f.store
+        .mailbox()
+        .install_synced_control(prepared, &authority, peer, pages.last().unwrap())
+        .unwrap();
+    let tx = crate::durable_write(&f.store.database()).unwrap();
+    let key = [
+        b"transfer-count/".as_slice(),
+        account.as_bytes(),
+        peer.as_bytes(),
+        &pages[0].state_id,
+    ]
+    .concat();
+    assert!(
+        tx.open_table(schema::MAILBOX_SYNC)
+            .unwrap()
+            .get(key.as_slice())
+            .unwrap()
+            .is_none()
+    );
+    let usage: hub_core::mailbox::storage_types::client_control::ClientControlUsage =
+        decode_canonical_body(
+            tx.open_table(schema::MAILBOX_SYNC)
+                .unwrap()
+                .get(b"usage".as_slice())
+                .unwrap()
+                .unwrap()
+                .value(),
+        )
+        .unwrap();
+    assert_eq!(usage.rows, 1);
 }

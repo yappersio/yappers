@@ -57,7 +57,7 @@ pub(super) fn discard_superseded_layout(
     }
     let prefix = [b"page/".as_slice(), account.as_bytes(), peer.as_bytes()].concat();
     let table = tx.open_table(schema::MAILBOX_SYNC)?;
-    let mut remove = Vec::new();
+    let mut released = Vec::new();
     for entry in table.range(prefix.as_slice()..)?.take(MAX_ROWS + 1) {
         let (key, value) = entry?;
         if !key.value().starts_with(&prefix) {
@@ -69,13 +69,12 @@ pub(super) fn discard_superseded_layout(
             Err(error) => return Err(error.into()),
         };
         if old.digest == page.digest && old.state_id != page.state_id {
-            remove.push(key.value().to_vec());
+            released.push(key.value().to_vec());
         }
     }
     drop(table);
-    for key in remove {
-        tx.open_table(schema::MAILBOX_SYNC)?
-            .remove(key.as_slice())?;
+    for key in released {
+        remove(tx, &key)?;
     }
     Ok(())
 }

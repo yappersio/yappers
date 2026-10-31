@@ -14,6 +14,8 @@ const MAX_BYTES: usize = 64 * 1024 * 1024 + MAX_ROWS * 256;
 
 mod proposals;
 mod retained;
+mod storage;
+use storage::{put, remove};
 mod source;
 #[cfg(test)]
 mod tests;
@@ -59,7 +61,11 @@ impl MailboxRepository<'_> {
         }
         drop(table);
         put(&tx, &key, &bytes)?;
-        let complete = assemble(&tx.open_table(schema::MAILBOX_SYNC)?, account, peer, page)?;
+        let complete = if storage::transfer_complete(&tx, account, peer, page)? {
+            assemble(&tx.open_table(schema::MAILBOX_SYNC)?, account, peer, page)?
+        } else {
+            None
+        };
         if complete.is_some() {
             let mut row = progress(&tx, account, peer)?;
             row.ext.completed_transfer = Some(page.state_id);
@@ -171,8 +177,7 @@ impl MailboxRepository<'_> {
             .map(|e| e.map(|(k, _)| k.value().to_vec()))
             .collect::<Result<Vec<_>, _>>()?;
         for key in keys.into_iter().take_while(|key| key.starts_with(&prefix)) {
-            tx.open_table(schema::MAILBOX_SYNC)?
-                .remove(key.as_slice())?;
+            remove(&tx, &key)?;
         }
         tx.commit()?;
         Ok(())
@@ -223,34 +228,9 @@ fn progress(
         format_level: 0,
     }))
 }
-fn put(tx: &redb::WriteTransaction, key: &[u8], bytes: &[u8]) -> MailboxResult<()> {
-    let mut table = tx.open_table(schema::MAILBOX_SYNC)?;
-    let old = table.get(key)?.map(|v| v.value().len());
-    let mut rows = 0;
-    let mut size = 0_usize;
-    // This independent pool includes progress rows and at most 1,024 bounded pages.
-    for entry in table.iter()?.take(MAX_ROWS + 1) {
-        let (key, value) = entry?;
-        rows += 1;
-        size = size
-            .checked_add(key.value().len())
-            .and_then(|n| n.checked_add(value.value().len()))
-            .ok_or(MailboxError::Capacity(MailboxPool::Control))?;
-    }
-    if rows + usize::from(old.is_none()) > MAX_ROWS {
-        return Err(MailboxError::Capacity(MailboxPool::Control));
-    }
-    let next = size
-        .checked_sub(old.map_or(0, |n| n + key.len()))
-        .and_then(|n| n.checked_add(bytes.len()))
-        .and_then(|n| n.checked_add(key.len()))
-        .ok_or(MailboxError::Capacity(MailboxPool::Control))?;
-    if next > MAX_BYTES {
-        return Err(MailboxError::Capacity(MailboxPool::Control));
-    }
-    table.insert(key, bytes)?;
-    Ok(())
-}
+
+#[cfg(test)]
+thread_local! { static ASSEMBLED_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 fn assemble(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
@@ -275,6 +255,8 @@ fn assemble(
         {
             return Err(MailboxError::ImmutableConflict);
         }
+        #[cfg(test)]
+        ASSEMBLED_BYTES.with(|count| count.set(count.get() + page.payload.len()));
         bytes.extend_from_slice(page.payload.as_slice());
         index += 1;
     }
