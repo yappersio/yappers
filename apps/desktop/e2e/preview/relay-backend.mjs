@@ -8,7 +8,7 @@
 // first, as the backend does: offline, or with the server down, its first
 // relay stays silent.
 
-import { OPERATOR_MAILBOX_STORE_ID, validSource, sourceId } from "./mailbox-backend.mjs";
+import { validSource, mailboxConfiguration } from "./mailbox-backend.mjs";
 import { refuse } from "./scoped-context.mjs";
 
 export const RELAY_STATUS_CHANGED_EVENT = "relay-status-changed";
@@ -144,7 +144,7 @@ export function relayHandlers(context) {
       const mailbox = state.mailbox;
       mailbox.choice = "custom";
       mailbox.customSources = [structuredClone(link.mailbox)];
-      mailbox.configuredStores = [sourceId(link.mailbox)];
+      Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable, [link.mailbox]));
       mailbox.unavailableStores = [];
       const relays = state.relays;
       relays.choice = "custom";
@@ -163,7 +163,7 @@ export function relayHandlers(context) {
       const mailbox = state.mailbox;
       mailbox.choice = "operator";
       mailbox.customSources = null;
-      mailbox.configuredStores = mailbox.operatorAvailable ? [OPERATOR_MAILBOX_STORE_ID] : [];
+      Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable));
       mailbox.unavailableStores = [];
       const relays = state.relays;
       relays.choice = "default";

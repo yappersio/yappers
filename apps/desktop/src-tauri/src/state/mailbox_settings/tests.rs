@@ -2,12 +2,65 @@
 use super::*;
 use catalog_tests::source;
 
+#[cfg(windows)]
+#[tokio::test]
+async fn settings_refuse_removing_a_root_bound_store_and_keep_its_saved_pin() {
+    let mailbox = super::super::mailbox_test_support::Mailbox::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(crate::network::DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    mailbox.configure(&state).await;
+    state.start_network().await.unwrap();
+    state
+        .prepare_friend_invite_if_network_running()
+        .await
+        .unwrap();
+    let before = state.mailbox_settings().await.unwrap();
+    assert!(!before.configured_stores.is_empty());
+    let account = state
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    assert!(
+        !state
+            .app
+            .store()
+            .mailbox()
+            .owned_store_headers(account)
+            .unwrap()
+            .stores
+            .is_empty()
+    );
+    assert!(matches!(
+        state.set_mailbox_settings(MailboxSetting::Operator).await,
+        Err(DesktopStateError::MailboxSettingsInUse)
+    ));
+    assert_eq!(
+        state.mailbox_settings().await.unwrap().configured_stores,
+        before.configured_stores
+    );
+    assert!(matches!(
+        read_setting(&directory.path().join(SETTINGS_FILE)).unwrap(),
+        MailboxSetting::Custom { .. }
+    ));
+    state.shutdown_network().await;
+    mailbox.shutdown().await;
+}
+
 #[tokio::test]
 async fn missing_catalog_keeps_configuration_empty_without_an_embedded_service() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
     let settings = state.mailbox_settings().await.unwrap();
     assert_eq!(settings.choice, "operator");
+    assert_eq!(settings.status, MailboxConfigurationStatus::MissingCatalog);
     assert!(!settings.operator_available);
     assert!(settings.configured_stores.is_empty());
     assert_eq!(state.app.mailbox_catalog().unwrap().stores().count(), 0);
@@ -40,7 +93,7 @@ async fn explicit_catalog_persists_and_reopens_with_identical_pins_and_signed_by
 }
 
 #[tokio::test]
-async fn future_source_is_retained_and_isolated_and_operator_selection_replaces_configuration() {
+async fn custom_sources_add_to_operator_pins_and_operator_selection_removes_unused_custom_pins() {
     let directory = tempfile::tempdir().unwrap();
     let mut future = source(45);
     future.catalog_entry = serde_json::from_value(serde_json::json!([0])).unwrap();
@@ -58,7 +111,10 @@ async fn future_source_is_retained_and_isolated_and_operator_selection_replaces_
         .unwrap();
     assert_eq!(
         settings.configured_stores,
-        vec![encode_id(healthy.store_id.as_bytes())]
+        vec![
+            encode_id(healthy.store_id.as_bytes()),
+            encode_id(source(47).store_id.as_bytes())
+        ]
     );
     assert_eq!(
         settings.unavailable_stores,
@@ -69,7 +125,8 @@ async fn future_source_is_retained_and_isolated_and_operator_selection_replaces_
         state
             .mailbox_settings
             .sources(&saved)
-            .first()
+            .iter()
+            .find(|source| source.store_id == future.store_id)
             .unwrap()
             .catalog_entry
             == future.catalog_entry
@@ -91,6 +148,30 @@ async fn future_source_is_retained_and_isolated_and_operator_selection_replaces_
             .pin(healthy.store_id)
             .is_none()
     );
+}
+
+#[test]
+fn bundled_catalog_decodes_and_operator_pins_win_a_custom_duplicate() {
+    let bundled = bundled_catalog();
+    let compiled = catalog::compile(bundled.as_slice()).unwrap();
+    assert!(compiled.issues.is_empty());
+    assert_eq!(
+        BUNDLED_CATALOG,
+        include_bytes!("../../../operator/mailbox-catalog.json")
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let operator = source(51);
+    let settings = DesktopMailboxSettings::open(
+        directory.path(),
+        CatalogSources::new(vec![operator.clone()]).unwrap(),
+    );
+    let mut changed = operator.clone();
+    changed.service_key = source(52).service_key;
+    let sources = settings.sources(&MailboxSetting::Custom {
+        sources: CatalogSources::new(vec![changed]).unwrap(),
+    });
+    assert_eq!(sources, vec![operator]);
+    assert!(catalog::compile(&sources).unwrap().issues.is_empty());
 }
 
 #[tokio::test]

@@ -8,6 +8,12 @@ export function validSource(source) {
   return source && typeof source === "object" && Object.keys(source).sort().join(",")==="catalogEntry,serviceKey,storeId" && bytes(source.storeId,16,true) && bytes(source.serviceKey,32,true) && bytes(source.catalogEntry,2362,false);
 }
 export function sourceId(source) {return source.storeId.map((byte)=>byte.toString(16).padStart(2,"0")).join("");}
+export function mailboxConfiguration(operatorAvailable, sources = []) {
+  const configuredStores = [...new Set([
+    ...(operatorAvailable ? [OPERATOR_MAILBOX_STORE_ID] : []), ...sources.map(sourceId),
+  ])].sort();
+  return { status: configuredStores.length ? "configured" : "missing_catalog", configuredStores, unavailableStores: [] };
+}
 export function mailboxHandlers(context) {
   const {state} = context;
   return {
@@ -16,10 +22,10 @@ export function mailboxHandlers(context) {
       const mailbox = state.mailbox;
       if(settings.choice === "operator") {
         mailbox.choice="operator";mailbox.customSources=null;
-        mailbox.configuredStores=mailbox.operatorAvailable?[OPERATOR_MAILBOX_STORE_ID]:[];
+        Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable));
       } else if(settings.choice === "custom" && Array.isArray(settings.sources) && settings.sources.length<=64 && settings.sources.every(validSource)) {
         mailbox.choice="custom";mailbox.customSources=structuredClone(settings.sources);
-        mailbox.configuredStores=settings.sources.map(sourceId);
+        Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable, settings.sources));
       } else {refuse("mailbox_route_invalid");}
       mailbox.unavailableStores=[];
       return structuredClone(mailbox);

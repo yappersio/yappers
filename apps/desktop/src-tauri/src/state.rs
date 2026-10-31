@@ -807,6 +807,8 @@ pub enum DesktopStateError {
     /// transport (plan slice M07i).
     MailboxRouteInvalid,
     MailboxSettingsUnavailable,
+    /// The requested configuration removes a root-bound service pin.
+    MailboxSettingsInUse,
     /// A custom relay list breaks the relay URL rules (plan slice N1).
     RelayUrlsInvalid(hub_net::CustomRelaysError),
     RelaySettingsUnavailable,

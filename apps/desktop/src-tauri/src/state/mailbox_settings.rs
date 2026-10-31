@@ -22,6 +22,7 @@ pub use catalog::{CatalogSources, MailboxCatalogSource};
 const SETTINGS_FILE: &str = "mailbox-settings.json";
 pub(super) const CATALOG_ENV: &str = "HUB_MAILBOX_CATALOG";
 const CATALOG_RESOURCE: &str = "mailbox-catalog.json";
+const BUNDLED_CATALOG: &[u8] = include_bytes!("../../operator/mailbox-catalog.json");
 
 /// Explicit local configuration; endpoint-only routes confer no service authority.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,15 +67,28 @@ impl DesktopMailboxSettings {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-    fn sources<'a>(&'a self, choice: &'a MailboxSetting) -> &'a [MailboxCatalogSource] {
-        match choice {
-            MailboxSetting::Operator => self.operator.as_slice(),
-            MailboxSetting::Custom { sources } => sources.as_slice(),
+    fn sources(&self, choice: &MailboxSetting) -> Vec<MailboxCatalogSource> {
+        let mut result = self.operator.as_slice().to_vec();
+        if let MailboxSetting::Custom { sources } = choice {
+            result.extend(
+                sources
+                    .as_slice()
+                    .iter()
+                    .filter(|source| {
+                        !self
+                            .operator
+                            .as_slice()
+                            .iter()
+                            .any(|operator| operator.store_id == source.store_id)
+                    })
+                    .cloned(),
+            );
         }
+        result
     }
     pub(super) fn install(&self, app: &hub_app::HubApp) -> Result<(), DesktopStateError> {
         let choice = self.choice();
-        let load = catalog::compile(self.sources(&choice))
+        let load = catalog::compile(&self.sources(&choice))
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         app.configure_mailbox_catalog(load.catalog)
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)
@@ -97,34 +111,51 @@ fn read_setting(path: &Path) -> Result<MailboxSetting, catalog::CatalogFileError
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-/// Loads only explicitly installed configuration. Missing configuration stays empty.
+/// APK assets use the compiled installed catalog; other shells prefer their resource file.
 pub(crate) fn installed_catalog(resource_dir: Option<&Path>) -> CatalogSources {
+    if cfg!(target_os = "android") {
+        return bundled_catalog();
+    }
     let path = std::env::var_os(CATALOG_ENV)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| resource_dir.map(|dir| dir.join(CATALOG_RESOURCE)));
     let Some(path) = path else {
-        return CatalogSources::default();
+        return bundled_catalog();
     };
     match catalog::read(&path) {
         Ok(Some(sources)) => sources,
-        Ok(None) => CatalogSources::default(),
+        Ok(None) => bundled_catalog(),
         Err(error) => {
             tracing::warn!(%error, "installed mailbox catalog could not be read");
-            CatalogSources::default()
+            bundled_catalog()
         }
     }
+}
+fn bundled_catalog() -> CatalogSources {
+    catalog::decode(BUNDLED_CATALOG).unwrap_or_else(|error| {
+        tracing::warn!(%error, "bundled mailbox catalog could not be read");
+        CatalogSources::default()
+    })
 }
 
 impl DesktopState {
     /// Reports configuration, independently of durable signup and active account placement.
     pub async fn mailbox_settings(&self) -> Result<MailboxSettingsResponse, DesktopStateError> {
         let choice = self.mailbox_settings.choice();
-        let load = catalog::compile(self.mailbox_settings.sources(&choice))
+        let load = catalog::compile(&self.mailbox_settings.sources(&choice))
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let operator = catalog::compile(self.mailbox_settings.operator.as_slice())
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
+        let status = if load.catalog.stores().next().is_some() {
+            MailboxConfigurationStatus::Configured
+        } else if load.issues.is_empty() {
+            MailboxConfigurationStatus::MissingCatalog
+        } else {
+            MailboxConfigurationStatus::Unavailable
+        };
         Ok(MailboxSettingsResponse {
+            status,
             choice: choice.code(),
             custom_sources: match choice {
                 MailboxSetting::Custom { sources } => Some(sources),
@@ -156,7 +187,7 @@ impl DesktopState {
         setting: MailboxSetting,
         relays: Option<RelayChoice>,
     ) -> Result<(), DesktopStateError> {
-        let load = catalog::compile(self.mailbox_settings.sources(&setting))
+        let load = catalog::compile(&self.mailbox_settings.sources(&setting))
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let generation = {
             let _operation = self.operations.lock().await;
@@ -170,6 +201,14 @@ impl DesktopState {
             if !self.network_generation_is_current(generation) {
                 return Err(DesktopStateError::MailboxSettingsUnavailable);
             }
+            self.app
+                .check_mailbox_catalog_change(&load.catalog)
+                .map_err(|error| match error {
+                    hub_store::mailbox::MailboxError::ConfigurationInUse => {
+                        DesktopStateError::MailboxSettingsInUse
+                    }
+                    _ => DesktopStateError::MailboxSettingsUnavailable,
+                })?;
             let mut network = self.network.lock().await;
             let previous_relays = self.relay_settings.choice();
             let relays_changed = match relays {
@@ -260,11 +299,19 @@ impl DesktopState {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailboxSettingsResponse {
+    status: MailboxConfigurationStatus,
     choice: &'static str,
     custom_sources: Option<CatalogSources>,
     operator_available: bool,
     configured_stores: Vec<String>,
     unavailable_stores: Vec<String>,
+}
+#[derive(Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum MailboxConfigurationStatus {
+    MissingCatalog,
+    Configured,
+    Unavailable,
 }
 /// The complete authenticated Describe outcome.
 #[derive(Debug, Serialize)]

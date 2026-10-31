@@ -26,6 +26,7 @@ export interface MailboxCatalogSource {
   catalogEntry: number[];
 }
 export interface MailboxSettings {
+  status: "missing_catalog" | "configured" | "unavailable";
   choice: MailboxChoice;
   customSources: MailboxCatalogSource[] | null;
   operatorAvailable: boolean;
@@ -80,9 +81,10 @@ function storeIds(value: unknown, field: string): string[] {
 export function parseMailboxSettings(value: unknown): MailboxSettings {
   const settings = record(value, "Mailbox settings");
   exactKeys(settings, [
-    "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores",
+    "status", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores",
   ], "Mailbox settings");
   assertClosedValue(settings.choice, MAILBOX_CHOICES, "Mailbox choice");
+  assertClosedValue(settings.status, ["missing_catalog", "configured", "unavailable"] as const, "Mailbox configuration status");
   assertBoolean(settings.operatorAvailable, "Operator configuration availability");
   const customSources = settings.customSources === null
     ? null
@@ -91,6 +93,7 @@ export function parseMailboxSettings(value: unknown): MailboxSettings {
     throw new BridgeValidationError("Custom configuration does not match choice");
   }
   return {
+    status: settings.status,
     choice: settings.choice,
     customSources,
     operatorAvailable: settings.operatorAvailable,

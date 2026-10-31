@@ -253,7 +253,8 @@ export function MailboxSettingsView({
       ) : (
         text.operator
       ),
-      description: settings.operatorAvailable ? text.operatorHint : text.operatorUnavailable,
+      description: settings.operatorAvailable ? text.operatorHint
+        : settings.status === "missing_catalog" ? undefined : text.operatorUnavailable,
       disabled: !settings.operatorAvailable,
     },
     { value: "custom", label: text.custom, description: text.customHint },
@@ -301,6 +302,7 @@ export function MailboxSettingsView({
               </dd>
             </div>
           </dl>
+          {settings.status === "missing_catalog" && <SettingsResult tone="warning">{text.operatorUnavailable}</SettingsResult>}
           {settings.unavailableStores.length > 0 && <SettingsResult tone="warning">{text.configurationUnavailable}</SettingsResult>}
           <SettingsGroup>
             <HubRadioGroup

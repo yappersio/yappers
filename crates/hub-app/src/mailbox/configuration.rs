@@ -3,6 +3,7 @@
 
 /// Shared bounded catalog configuration for application shells and headless commands.
 pub mod catalog;
+mod pins;
 
 use super::codes::{CodeError, own_discovery};
 use crate::HubApp;

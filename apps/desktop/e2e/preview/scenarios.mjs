@@ -28,7 +28,7 @@ import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
-import { OPERATOR_MAILBOX_STORE_ID, PREVIEW_MAILBOX_SOURCE, sourceId } from "./mailbox-backend.mjs";
+import { PREVIEW_MAILBOX_SOURCE, mailboxConfiguration } from "./mailbox-backend.mjs";
 import { GALLERY_SCENARIOS } from "./scenarios/gallery.mjs";
 import { MOCKUPS_SCENARIOS } from "./scenarios/mockups.mjs";
 import { SHELL_SCENARIOS } from "./scenarios/shell.mjs";
@@ -248,7 +248,7 @@ const PREVIEW_SERVER = {
 
 function mailboxFor({ onboarding, server }) {
   return {choice:server?"custom":"operator",customSources:server?[structuredClone(PREVIEW_MAILBOX_SOURCE)]:null,
-    operatorAvailable:!onboarding,configuredStores:onboarding?[]:[server?sourceId(PREVIEW_MAILBOX_SOURCE):OPERATOR_MAILBOX_STORE_ID],unavailableStores:[]};
+    operatorAvailable:!onboarding,...mailboxConfiguration(!onboarding, server?[PREVIEW_MAILBOX_SOURCE]:[])};
 }
 
 /** The relay settings: the default relays, in use unless the network is down; a server's, up or down. */

@@ -75,6 +75,9 @@ pub enum MailboxError {
     /// Attended enrollment cannot add a source outside an already full root-bound pair.
     #[error("the account mailbox store pair is full")]
     StoreLimit,
+    /// Local configuration cannot remove a service pin named by owned or restoring control.
+    #[error("mailbox configuration removes an account service pin")]
+    ConfigurationInUse,
     /// A caller supplied an inconsistent local object; the reason contains no secrets.
     #[error("invalid mailbox input: {0}")]
     InvalidInput(&'static str),

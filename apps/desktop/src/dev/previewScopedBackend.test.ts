@@ -712,7 +712,9 @@ describe("preview scoped backend writes", () => {
     installScenario("default");
     const source = {storeId:Array(16).fill(12),serviceKey:Array(32).fill(13),catalogEntry:[0]};
     const custom = await setMailboxSettings({ choice: "custom", sources:[source] });
-    expect(custom).toMatchObject({choice:"custom",customSources:[source],configuredStores:["0c".repeat(16)]});
+    expect(custom).toMatchObject({status:"configured",choice:"custom",customSources:[source]});
+    expect(custom.configuredStores).toContain("0c".repeat(16));
+    expect(custom.configuredStores).toHaveLength(2);
     const operator = await setMailboxSettings({ choice: "operator" });
     expect(operator).toMatchObject({ choice: "operator", customSources:null });
   });

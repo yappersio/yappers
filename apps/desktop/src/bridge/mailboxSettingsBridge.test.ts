@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { getMailboxSettings, parseMailboxSource, parseMailboxSources, setMailboxSettings, testMailbox } from "./mailboxSettingsBridge";
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 const SOURCE = { storeId: Array(16).fill(4), serviceKey: Array(32).fill(5), catalogEntry: [0, 128, 255] };
-const SETTINGS = { choice: "operator", customSources: null, operatorAvailable: false, configuredStores: [], unavailableStores: [] };
+const SETTINGS = { status: "missing_catalog", choice: "operator", customSources: null, operatorAvailable: false, configuredStores: [], unavailableStores: [] };
 beforeEach(() => vi.mocked(invoke).mockReset());
 describe("current mailbox configuration bridge", () => {
   it("retains exact opaque entry bytes and checks explicit pin shapes", () => {

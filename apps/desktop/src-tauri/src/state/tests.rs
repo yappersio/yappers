@@ -2933,6 +2933,8 @@ async fn paired_lifecycle_relationship_phase(
         friend_invite,
         peer_account_id,
     } = *peer_phase;
+    // Tray/focus loss keeps desktop request completion running.
+    peer.foreground_changed(false);
     let requested = approver
         .approver
         .request_friend(friend_invite, "Owner account".to_owned())

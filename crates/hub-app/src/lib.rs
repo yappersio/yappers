@@ -918,10 +918,7 @@ impl HubApp {
                 hub_net::mailbox_catalog::MailboxCatalog::default(),
             )),
             mailbox_resources: mailbox::resources::AccountResourceRegistry::default(),
-            mailbox_foreground: std::sync::atomic::AtomicBool::new(!cfg!(any(
-                target_os = "android",
-                target_os = "ios"
-            ))),
+            mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
             mailbox_control: mailbox::requests::ControlCoordinator::new(
                 mailbox_acquisition.clone(),
             ),

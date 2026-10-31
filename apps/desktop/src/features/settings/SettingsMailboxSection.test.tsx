@@ -34,6 +34,7 @@ vi.mock("./SettingsPage", async (importOriginal) => {
 const OPERATOR_ID = "d".repeat(32);
 
 const SETTINGS: MailboxSettings = {
+  status: "configured",
   choice: "operator",
   customSources: null,
   operatorAvailable: true,

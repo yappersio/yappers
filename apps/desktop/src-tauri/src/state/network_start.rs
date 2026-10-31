@@ -5,8 +5,11 @@ use super::*;
 
 impl DesktopState {
     pub(crate) fn foreground_changed(&self, foreground: bool) {
-        self.app
-            .set_mailbox_foreground(foreground && !self.shutting_down.load(Ordering::Acquire));
+        let stopping = self.shutting_down.load(Ordering::Acquire);
+        if !cfg!(any(target_os = "android", target_os = "ios")) && !foreground && !stopping {
+            return;
+        }
+        self.app.set_mailbox_foreground(foreground && !stopping);
     }
     pub async fn start_network(&self) -> Option<u64> {
         if self.shutting_down.load(Ordering::Acquire) {

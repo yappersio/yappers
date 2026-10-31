@@ -212,6 +212,7 @@ impl From<DesktopStateError> for CommandError {
             }
             DesktopStateError::MailboxRouteInvalid => "mailbox_route_invalid",
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
+            DesktopStateError::MailboxSettingsInUse => "mailbox_settings_in_use",
             DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
             DesktopStateError::ServerLinkInvalid(error) => error.code(),
