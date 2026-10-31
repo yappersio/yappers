@@ -230,10 +230,7 @@ impl MailboxService for Service {
             request_id: id,
             remote_endpoint: *session.binding.remote_endpoint(),
         };
-        let source = session
-            .binding
-            .source_ip()
-            .map_or(Source::Endpoint(context.remote_endpoint), Source::Direct);
+        let source = Source::of(session.binding.source_ip());
         match self
             .scheduler
             .submit(

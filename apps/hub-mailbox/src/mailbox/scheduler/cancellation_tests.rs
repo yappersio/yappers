@@ -64,11 +64,8 @@ async fn cancelled_blocking_preparation_keeps_its_source_lease_until_completion(
         }
     }));
     let running = Arc::clone(&scheduler);
-    let pending = tokio::spawn(async move {
-        running
-            .submit(input(81).await, Source::Endpoint([99; 32]))
-            .await
-    });
+    let pending =
+        tokio::spawn(async move { running.submit(input(81).await, Source::Relayed).await });
     tokio::time::timeout(Duration::from_secs(2), waiting)
         .await
         .unwrap()
@@ -80,13 +77,11 @@ async fn cancelled_blocking_preparation_keeps_its_source_lease_until_completion(
         executing.push(
             scheduler
                 .admission
-                .acquire(Source::Endpoint([99; 32]), admission::Class::Ordinary)
+                .acquire(Source::Relayed, admission::Class::Ordinary)
                 .unwrap(),
         );
     }
-    let blocked_result = scheduler
-        .submit(input(85).await, Source::Endpoint([99; 32]))
-        .await;
+    let blocked_result = scheduler.submit(input(85).await, Source::Relayed).await;
     let retained = matches!(
         blocked_result,
         Err(SubmitError::Store(StoreError::RetryLater))

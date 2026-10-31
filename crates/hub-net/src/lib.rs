@@ -142,7 +142,7 @@ pub use resources::{
     AuthorityTransferResources, ConnectionStreams, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
     PEER_GOVERNANCE_EXCHANGE_HARD_MAX, PairingPreAuthorizationResources,
     PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
-    StrangerConnections, StreamPermit, manifest_authority_exchange_timeout,
+    SourceAddress, StrangerConnections, StreamPermit, manifest_authority_exchange_timeout,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,

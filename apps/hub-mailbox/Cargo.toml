@@ -27,6 +27,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "signal"] }
 toml.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 url.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -37,7 +38,6 @@ libc.workspace = true
 
 [dev-dependencies]
 hub-net = { workspace = true, features = ["swarm-hooks"] }
-tracing-subscriber.workspace = true
 hub-app = { path = "../../crates/hub-app", features = ["scale-lab"] }
 hub-crypto = { path = "../../crates/hub-crypto", features = ["internal-test-hooks"] }
 hub-store.workspace = true

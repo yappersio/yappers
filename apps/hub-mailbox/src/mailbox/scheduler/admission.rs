@@ -6,18 +6,13 @@ use hub_core::mailbox::{
     ids::{AllocationId, GrantId},
 };
 use hub_mailbox_store::StoreError;
+pub(crate) use hub_net::SourceAddress as Source;
 use std::{
-    collections::BTreeMap,
-    net::IpAddr,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Source {
-    Endpoint([u8; 32]),
-    Direct(IpAddr),
-}
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Class {
     Control,
     Public,
@@ -55,8 +50,8 @@ struct Counts {
     invitation: usize,
     signup: usize,
     ordinary: usize,
-    sources: BTreeMap<Source, usize>,
-    stranger_sources: BTreeMap<Source, usize>,
+    sources: BTreeMap<hub_net::SourceAddress, usize>,
+    stranger_classes: BTreeSet<(hub_net::SourceAddress, Class)>,
     allocations: BTreeMap<AllocationId, usize>,
     strangers: BTreeMap<AllocationId, usize>,
     grants: BTreeMap<(GrantKind, GrantId), usize>,
@@ -82,9 +77,7 @@ impl Admission {
         if counts.total >= policy::MAX_OPERATIONS
             || *counts.count(class) >= cap
             || counts.sources.get(&source).copied().unwrap_or(0) >= policy::MAX_SOURCE_OPERATIONS
-            || (class.stranger()
-                && counts.stranger_sources.get(&source).copied().unwrap_or(0)
-                    >= policy::MAX_SOURCE_STRANGERS)
+            || (class.stranger() && counts.stranger_classes.contains(&(source, class)))
         {
             return Err(StoreError::RetryLater);
         }
@@ -92,7 +85,7 @@ impl Admission {
         *counts.count(class) += 1;
         *counts.sources.entry(source).or_default() += 1;
         if class.stranger() {
-            *counts.stranger_sources.entry(source).or_default() += 1;
+            counts.stranger_classes.insert((source, class));
         }
         Ok(Lease {
             admission: self.clone(),
@@ -106,7 +99,7 @@ impl Admission {
 
 pub(crate) struct Lease {
     admission: Admission,
-    source: Source,
+    source: hub_net::SourceAddress,
     pub(super) class: Class,
     pub(super) allocation: Option<AllocationId>,
     grant: Option<(GrantKind, GrantId)>,
@@ -152,13 +145,8 @@ impl Drop for Lease {
             counts.total = counts.total.saturating_sub(1);
             let class = counts.count(self.class);
             *class = class.saturating_sub(1);
-            if self.class.stranger()
-                && let Some(count) = counts.stranger_sources.get_mut(&self.source)
-            {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    counts.stranger_sources.remove(&self.source);
-                }
+            if self.class.stranger() {
+                counts.stranger_classes.remove(&(self.source, self.class));
             }
             if let Some(count) = counts.sources.get_mut(&self.source) {
                 *count = count.saturating_sub(1);

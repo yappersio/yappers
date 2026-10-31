@@ -150,7 +150,7 @@ impl Shared {
                     .prepare_request_work(sample, context, request)?
                     .map(|work| self.work.verify(WorkPurpose::REQUEST, sample.wall_ms, work))
                     .transpose();
-                if request.admission.decode()?.kind == AdmissionKind::WORK {
+                if matches!(&work, Ok(Some(_))) {
                     self.work
                         .record(WorkPurpose::REQUEST, sample.wall_ms, started.elapsed());
                 }
@@ -168,8 +168,10 @@ impl Shared {
                     .prepare_signup_work(context, request, options, sample)?
                     .map(|work| self.work.verify(WorkPurpose::SIGNUP, sample.wall_ms, work))
                     .transpose();
-                self.work
-                    .record(WorkPurpose::SIGNUP, sample.wall_ms, started.elapsed());
+                if matches!(&work, Ok(Some(_))) {
+                    self.work
+                        .record(WorkPurpose::SIGNUP, sample.wall_ms, started.elapsed());
+                }
                 Prepared::Signup {
                     options,
                     work: work?,

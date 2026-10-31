@@ -392,6 +392,8 @@ pub struct ProtocolLimits {
     /// relayed connections together (see `SourceAddressBudget`); `None` for
     /// no cap. Bounds what many fresh endpoint ids from one place can take.
     pub max_inbound_connections_per_source: Option<usize>,
+    /// Maximum aggregate direct or relayed share when source-prefix admission is enabled.
+    pub max_inbound_connections_per_path: Option<usize>,
     /// TH-32: the streams of this protocol open at once across all its
     /// connections. Each connection also holds at most
     /// [`Self::streams_per_connection`] of them, so one peer's streams never
@@ -577,6 +579,7 @@ impl ProtocolLimits {
             max_inbound_connections_per_endpoint,
             max_inbound_connections_per_ip: None,
             max_inbound_connections_per_source: None,
+            max_inbound_connections_per_path: None,
             max_streams: max_connections * streams_per_connection,
             max_bi_streams: streams_per_connection,
             max_uni_streams: 0,
@@ -673,6 +676,8 @@ impl ProtocolLimits {
     pub const fn mailbox_service() -> Self {
         let mut limits = Self::new_long_lived(4_096, 8, 8_192, 2, 60, 15, 15);
         limits.max_inbound_connections_per_ip = Some(256);
+        limits.max_inbound_connections_per_source = Some(256);
+        limits.max_inbound_connections_per_path = Some(3_072);
         limits.max_bi_streams = 4;
         limits
     }
@@ -778,13 +783,23 @@ impl ProtocolRuntime {
             connections: Arc::new(Semaphore::new(limits.max_connections)),
             inbound_connections: Arc::new(Mutex::new(HashMap::new())),
             inbound_ips: Arc::new(Mutex::new(HashMap::new())),
-            inbound_sources: limits
-                .max_inbound_connections_per_source
-                .map(|limit| SourceAddressBudget::new(limit, limit)),
+            inbound_sources: limits.max_inbound_connections_per_source.map(|limit| {
+                SourceAddressBudget::new(
+                    limit,
+                    limits.max_inbound_connections_per_path.unwrap_or(limit),
+                    limits
+                        .max_inbound_connections_per_path
+                        .unwrap_or(limits.max_connections),
+                )
+            }),
             strangers: limits.stranger_connections.map(|strangers| {
                 (
                     Arc::new(Semaphore::new(strangers.total)),
-                    SourceAddressBudget::new(strangers.per_source, strangers.relayed),
+                    SourceAddressBudget::new(
+                        strangers.per_source,
+                        strangers.relayed,
+                        strangers.total,
+                    ),
                 )
             }),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
@@ -1283,15 +1298,19 @@ fn decrement_count<K: Eq + std::hash::Hash + Copy>(counts: &mut HashMap<K, usize
 /// subnet is assigned; or one bucket every relayed source shares, since a
 /// relayed connection names no address. A source holding a wider IPv6 block
 /// still spreads over many /64 buckets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum SourceAddress {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SourceAddress {
+    /// A canonical direct IPv4 /24, including mapped IPv4 addresses.
     V4([u8; 3]),
+    /// A direct IPv6 /64.
     V6([u8; 8]),
+    /// Connections without an authenticated direct address share one bucket.
     Relayed,
 }
 
 impl SourceAddress {
-    fn of(direct_ip: Option<IpAddr>) -> Self {
+    /// Groups transport observations without treating fresh endpoint keys as fresh sources.
+    pub fn of(direct_ip: Option<IpAddr>) -> Self {
         match direct_ip.map(|ip| ip.to_canonical()) {
             Some(IpAddr::V4(ip)) => {
                 let [a, b, c, _] = ip.octets();
@@ -1316,15 +1335,22 @@ impl SourceAddress {
 pub(crate) struct SourceAddressBudget {
     per_address: usize,
     relayed: usize,
-    counts: Mutex<HashMap<SourceAddress, usize>>,
+    direct: usize,
+    counts: Mutex<SourceCounts>,
+}
+#[derive(Debug, Default)]
+struct SourceCounts {
+    direct: usize,
+    buckets: HashMap<SourceAddress, usize>,
 }
 
 impl SourceAddressBudget {
-    pub(crate) fn new(per_address: usize, relayed: usize) -> Arc<Self> {
+    pub(crate) fn new(per_address: usize, relayed: usize, direct: usize) -> Arc<Self> {
         Arc::new(Self {
             per_address,
             relayed,
-            counts: Mutex::new(HashMap::new()),
+            direct,
+            counts: Mutex::new(SourceCounts::default()),
         })
     }
 
@@ -1343,10 +1369,14 @@ impl SourceAddressBudget {
             .counts
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if counts.get(&source).copied().unwrap_or_default() >= limit {
+        let direct = source != SourceAddress::Relayed;
+        if counts.buckets.get(&source).copied().unwrap_or_default() >= limit
+            || direct && counts.direct >= self.direct
+        {
             return None;
         }
-        *counts.entry(source).or_default() += 1;
+        counts.direct += usize::from(direct);
+        *counts.buckets.entry(source).or_default() += 1;
         Some(SourceAddressPermit {
             budget: Arc::clone(self),
             source,
@@ -1358,6 +1388,7 @@ impl SourceAddressBudget {
         self.counts
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .buckets
             .len()
     }
 }
@@ -1376,7 +1407,10 @@ impl Drop for SourceAddressPermit {
             .counts
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        decrement_count(&mut counts, self.source);
+        if self.source != SourceAddress::Relayed {
+            counts.direct = counts.direct.saturating_sub(1);
+        }
+        decrement_count(&mut counts.buckets, self.source);
     }
 }
 
@@ -1386,6 +1420,7 @@ mod source_address_budget_tests {
 
     use super::{ProtocolLimits, ProtocolResourceError, ProtocolRuntime, SourceAddressBudget};
     use crate::HubProtocol;
+    mod mailbox;
 
     fn ip(text: &str) -> Option<IpAddr> {
         Some(text.parse().unwrap())
@@ -1393,7 +1428,7 @@ mod source_address_budget_tests {
 
     #[test]
     fn many_endpoints_from_one_address_cannot_take_every_slot() {
-        let budget = SourceAddressBudget::new(2, 2);
+        let budget = SourceAddressBudget::new(2, 2, usize::MAX);
         let held = [
             budget.try_acquire(ip("198.51.100.7")).unwrap(),
             // Another host in the same /24 is the same source.
@@ -1419,7 +1454,7 @@ mod source_address_budget_tests {
 
     #[test]
     fn ipv6_sources_share_one_budget_per_64() {
-        let budget = SourceAddressBudget::new(1, 1);
+        let budget = SourceAddressBudget::new(1, 1, usize::MAX);
         let _held = budget.try_acquire(ip("2001:db8:1:2::1")).unwrap();
         assert!(budget.try_acquire(ip("2001:db8:1:2:ffff::9")).is_none());
         assert!(budget.try_acquire(ip("2001:db8:1:3::1")).is_some());
@@ -1427,7 +1462,7 @@ mod source_address_budget_tests {
 
     #[test]
     fn relayed_sources_share_one_bucket_apart_from_direct_ones() {
-        let budget = SourceAddressBudget::new(1, 2);
+        let budget = SourceAddressBudget::new(1, 2, usize::MAX);
         let _relayed = [
             budget.try_acquire(None).unwrap(),
             budget.try_acquire(None).unwrap(),

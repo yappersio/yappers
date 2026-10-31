@@ -7,6 +7,7 @@
 )]
 
 mod cli;
+mod logging;
 use clap::Parser;
 use hub_mailbox::hosting::{HostError, HostIdentity, HostedService, ServeError};
 use std::{future::Future, process::ExitCode, sync::Arc};
@@ -31,6 +32,10 @@ enum RunError {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if logging::install().is_err() {
+        eprintln!("hub-mailbox: warning logger could not start");
+        return ExitCode::FAILURE;
+    }
     match run(cli::Cli::parse()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

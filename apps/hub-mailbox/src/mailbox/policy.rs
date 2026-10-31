@@ -10,7 +10,6 @@ pub(super) const MAX_PUBLIC_OPERATIONS: usize = 2;
 pub(super) const MAX_INVITATION_OPERATIONS: usize = 1;
 pub(super) const MAX_SIGNUP_OPERATIONS: usize = 1;
 pub(super) const MAX_SOURCE_OPERATIONS: usize = 4;
-pub(super) const MAX_SOURCE_STRANGERS: usize = 3;
 pub(super) const MAX_ALLOCATION_OPERATIONS: usize = 2;
 pub(super) const MAX_ALLOCATION_STRANGERS: usize = 1;
 pub(super) const RETRY_AFTER_MS: u32 = 1_000;

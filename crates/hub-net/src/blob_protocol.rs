@@ -237,10 +237,12 @@ impl BlobProtocol {
             address_connections: SourceAddressBudget::new(
                 MAX_BLOB_CONNECTIONS_PER_ADDRESS,
                 MAX_BLOB_CONNECTIONS_RELAYED,
+                usize::MAX,
             ),
             address_preauth: SourceAddressBudget::new(
                 MAX_BLOB_PREAUTH_PER_ADDRESS,
                 MAX_BLOB_PREAUTH_RELAYED,
+                usize::MAX,
             ),
         }
     }
@@ -419,8 +421,11 @@ mod tests {
 
     #[test]
     fn one_address_or_all_relayed_sources_leave_pre_auth_streams_for_others() {
-        let budget =
-            SourceAddressBudget::new(MAX_BLOB_PREAUTH_PER_ADDRESS, MAX_BLOB_PREAUTH_RELAYED);
+        let budget = SourceAddressBudget::new(
+            MAX_BLOB_PREAUTH_PER_ADDRESS,
+            MAX_BLOB_PREAUTH_RELAYED,
+            usize::MAX,
+        );
         let one_address = Some(IpAddr::from([198, 51, 100, 7]));
         // However many endpoint ids it mints, one address gets only its share.
         let from_one_address = (0..MAX_BLOB_PREAUTH_STREAMS)

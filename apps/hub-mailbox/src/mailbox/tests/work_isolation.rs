@@ -176,6 +176,7 @@ async fn nonzero_public_argon_preparation_does_not_block_ordinary_put_or_ack() {
         }
     }));
     let session = f.session.clone();
+    let repeated = request.clone();
     let public = tokio::spawn(async move {
         call::<_, PutReply>(&session, FrameKind::REQUEST_PUT, 122, &request).await
     });
@@ -183,6 +184,26 @@ async fn nonzero_public_argon_preparation_does_not_block_ordinary_put_or_ack() {
         .await
         .unwrap()
         .unwrap();
+    let fresh = connect(
+        &f.network,
+        f.service.shared.store.config().endpoint_key.into_bytes(),
+        98,
+    )
+    .await;
+    let refused = tokio::time::timeout(
+        Duration::from_secs(2),
+        raw(&fresh, FrameKind::REQUEST_PUT, 126, &repeated),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused.kind, FrameKind::ERROR);
+    let error: hub_core::mailbox::error::ErrorReply =
+        decode_canonical_body(refused.payload.as_slice()).unwrap();
+    assert_eq!(
+        error.code,
+        hub_core::mailbox::error::ErrorCode::RETRY_LATER,
+        "a fresh relayed key cannot reserve the other public work slot"
+    );
     let established = tokio::time::timeout(Duration::from_secs(2), async {
         let put: PutReply = call(&f.session, FrameKind::PUT, 123, &f.put(123)).await;
         let ack: AckReply = call(&f.session, FrameKind::ACK, 124, &acknowledge(123)).await;

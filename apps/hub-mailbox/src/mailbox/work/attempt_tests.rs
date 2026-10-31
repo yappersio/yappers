@@ -23,6 +23,7 @@ fn zero() -> Ed25519Signature {
 
 use hub_mailbox_store::RequestContext;
 use std::sync::atomic::Ordering;
+mod pressure;
 
 struct Signup {
     root: MailboxRootSecrets,
