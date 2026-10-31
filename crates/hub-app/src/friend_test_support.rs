@@ -6,6 +6,8 @@ use hub_core::{friend::FriendRequestBody, governance::GovernanceEnvelope};
 use hub_crypto::DeviceKeyBundle;
 use hub_store::mailbox::{requests::IncomingRequestCommit, test_support::owner_service};
 use hub_viewbase::ValidatedMailboxAuthority;
+#[cfg(test)]
+pub(crate) mod account;
 mod setup;
 pub use setup::{advance_epoch, install_local, install_peer, install_peer_card};
 

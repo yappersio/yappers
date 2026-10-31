@@ -1,9 +1,7 @@
 //! The running foreground entry point consumes terminal failures and skips unchanged buffered work.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
-#[path = "../../../tests/support/current_account.rs"]
-mod account;
-use account::Account;
+use crate::friend_test_support::account::Account;
 use hub_core::{codec::CanonicalBytes, friend::FriendDisplayName, governance::GovernanceRefs};
 use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret};
 use hub_store::mailbox::test_support::{Entropy, owner_service};
