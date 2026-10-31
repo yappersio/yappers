@@ -42,6 +42,13 @@ async fn forged_start_with_verified_head_and_matching_digest_is_superseded_once(
 }
 #[tokio::test]
 async fn a_valid_download_with_an_unverifiable_head_is_never_adopted_or_relayed() {
+    unverified_head_case(false).await;
+}
+#[tokio::test]
+async fn an_unverifiable_head_does_not_prevent_publishing_a_strict_governance_superset() {
+    unverified_head_case(true).await;
+}
+async fn unverified_head_case(advance: bool) {
     let host = Host::new().await;
     let (_directory, app, node) = host.account().await;
     let selected = locator(&app);
@@ -71,9 +78,31 @@ async fn a_valid_download_with_an_unverifiable_head_is_never_adopted_or_relayed(
             .unwrap()
             .is_none()
     );
+    if advance {
+        let (_paired, sibling, _) =
+            crate::paired_account_test_support::join(&app, &VaultPassword::new(ACCOUNT_PASSWORD))
+                .await;
+        drop(sibling);
+        for _ in 0..4 {
+            let report = turn(&app, &node).await;
+            assert_eq!(
+                report.published, 0,
+                "a forged current head cannot confirm selection"
+            );
+            if !host.script.lock().unwrap().puts.is_empty() {
+                break;
+            }
+        }
+        let script = host.script.lock().unwrap();
+        assert_eq!(script.puts.len(), 1);
+        let replacement = script.puts[0].head.decode().unwrap();
+        assert_ne!(replacement.record_id, head.record_id);
+        assert_ne!(replacement.plaintext_hash, head.plaintext_hash);
+    }
     host.script.lock().unwrap().fault = super::scripted::Fault::Pass;
     assert_eq!(turn(&app, &node).await.published, 1);
     assert_eq!(turn(&app, &node).await.authority_pages, 0);
+    assert_eq!(host.script.lock().unwrap().puts.len(), usize::from(advance));
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     host.shutdown().await;
