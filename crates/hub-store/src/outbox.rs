@@ -49,6 +49,14 @@ fn note_history_row_read() {
     HISTORY_ROWS_READ.set(HISTORY_ROWS_READ.get() + 1);
 }
 
+/// When a new delivery or revision is first due: at once. Its `created_at_ms` is the author's
+/// stamp, which the message clock (#37) or a conversation's newest stamp may put ahead of this
+/// device's clock, while every retry time is on this device's clock. Gate 72: DMs stamped
+/// 2.7 s ahead were not due for the new-work wake and waited for an idle sweep, 4 s to 5 min.
+fn first_retry_at_ms(created_at_ms: u64) -> u64 {
+    created_at_ms.min(hub_core::time::unix_now_ms_saturating())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SenderSelector {
     pub account_id: AccountId,
@@ -496,6 +504,80 @@ mod tests {
         );
         audit_pending_index(&store.database()).unwrap();
         store.outbox().audit(sender).unwrap();
+    }
+
+    /// Gate 72: a DM stamped ahead of this device's clock (the message clock) was due only at
+    /// its stamp, so its first attempt waited for an idle sweep. New work and a new revision
+    /// are due at once; the packet keeps its stamp.
+    #[test]
+    fn work_stamped_ahead_of_this_clock_is_due_at_once() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = AccountId::from_bytes([1; 32]);
+        let peer = AccountId::from_bytes([9; 32]);
+        let local_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
+        let local_manifest = test_manifest(local, &local_device, Vec::new());
+        let peer_manifest = test_manifest(peer, &peer_device, Vec::new());
+        install_accepted_contact_for_test(&store, local, &local_manifest, peer);
+        let sender = SenderSelector {
+            account_id: local,
+            device_id: local_device.device_id(),
+            device_generation: 1,
+        };
+        let stamp = hub_core::time::unix_now_ms_saturating() + 60_000;
+        let build = |allocation: OutboxAllocation, entropy: &mut PatternEntropy| {
+            encrypt_packet_with_nonce(
+                &local_device,
+                &local_manifest,
+                &peer_manifest,
+                PacketMetadata {
+                    delivery_id: allocation.delivery_id,
+                    delivery_revision: allocation.delivery_revision,
+                    packet_seq: allocation.packet_seq,
+                    created_at_ms: stamp,
+                    expires_at_ms: None,
+                    kind: PacketKind::GENERIC,
+                    content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                    schema_version: 1,
+                    payload_class: PayloadClass::INLINE,
+                },
+                allocation.nonce,
+                b"stamped ahead",
+                entropy,
+            )
+        };
+        let queued = store
+            .outbox()
+            .enqueue_new(sender, peer, &mut PatternEntropy(100), build)
+            .unwrap();
+        let now = hub_core::time::unix_now_ms_saturating();
+        assert_eq!(queued.envelope.created_at_ms, stamp);
+        assert!(queued.next_retry_at_ms <= now);
+        assert_eq!(
+            store
+                .outbox()
+                .due_route_peers(local, now, 8, 128, None)
+                .unwrap()
+                .peers,
+            [peer]
+        );
+        let refreshed = store
+            .outbox()
+            .refresh_revision(queued.envelope.delivery_id, &mut PatternEntropy(150), build)
+            .unwrap();
+        let now = hub_core::time::unix_now_ms_saturating();
+        assert_eq!(refreshed.envelope.delivery_revision, 1);
+        assert!(refreshed.next_retry_at_ms <= now);
+        assert_eq!(
+            store
+                .outbox()
+                .pending_due_for_route(now, local, peer, 1)
+                .unwrap()
+                .len(),
+            1
+        );
+        audit_pending_index(&store.database()).unwrap();
     }
 
     fn terminal_meta(
