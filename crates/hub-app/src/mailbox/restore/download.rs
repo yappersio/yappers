@@ -118,7 +118,8 @@ pub async fn download_recovery(
     let request = AcquisitionRequest {
         account: source.opportunity().account(),
         peer: account,
-        attempt: input.attempt,
+        // Reuse exact encrypted pages across attended runs; each run keeps its own byte allowance.
+        attempt: hub_store::mailbox::acquisition::recovery_attempt(account.as_bytes()),
         resume: input.resume,
         family: AcquisitionFamily::Recovery { record_id: None },
         mode: AcquisitionMode::ExplicitRecovery(input.attempt),

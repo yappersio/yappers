@@ -105,6 +105,7 @@ fn clear_records(tx: &redb::WriteTransaction, account: AccountId) -> MailboxResu
         b"publication-release-cursor/",
         b"publication-confirmed/",
         b"publisher-download/",
+        b"recovery-progress/",
     ] {
         prefix(
             tx,

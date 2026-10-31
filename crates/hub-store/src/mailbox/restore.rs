@@ -183,6 +183,9 @@ impl MailboxRepository<'_> {
             &job_key(account, job),
             &encode_canonical_body(&row)?,
         )?;
+        if row.account == row.peer && row.latest && head.kind == RecordKind::RECOVERY {
+            progress::advance_recovery(&tx, account, page.len())?;
+        }
         tx.commit()?;
         Ok(RecoveryProgress { row })
     }

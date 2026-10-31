@@ -103,9 +103,8 @@ pub(super) async fn source_ids(
     Ok(stores)
 }
 
-/// Each selected source gets one existing finite download opportunity. It never
-/// drains a partial record with an inner retry loop; durable acquisition bindings
-/// rediscover the same staging on the owner's next capped/backoff attempt.
+/// Each source continues only while durable pages advance, within its explicit byte allowance.
+/// A stalled source returns to the owner's capped backoff without blocking another source.
 pub(super) async fn gather(
     app: &Arc<crate::HubApp>,
     keys: &Arc<RestoreCredentials>,
@@ -129,23 +128,44 @@ pub(super) async fn gather(
         issues: Vec::new(),
     };
     for source in stores {
-        let input = RecoveryDownload {
-            root: &keys.root,
-            attempt,
-            resume: None,
-            store: *source,
-            now_ms: app
-                .message_clock()
-                .now_ms(hub_core::time::unix_now_ms_saturating()),
-        };
-        match download_recovery(app, endpoint, input).await {
-            Ok(turn) => match turn.candidate {
-                Some(candidate) => result.candidates.push(candidate),
-                None => result.issues.push(RecoverySourceIssue::Pending(*source)),
-            },
-            Err(error) => result
-                .issues
-                .push(RecoverySourceIssue::Unavailable(*source, error)),
+        let mut resume = None;
+        let mut previous = 0;
+        for _ in 0..=hub_store::mailbox::restore::MAX_STAGED_RECORD_PAGES {
+            let input = RecoveryDownload {
+                root: &keys.root,
+                attempt,
+                resume,
+                store: *source,
+                now_ms: app
+                    .message_clock()
+                    .now_ms(hub_core::time::unix_now_ms_saturating()),
+            };
+            match download_recovery(app, endpoint, input).await {
+                Ok(turn) => {
+                    if let Some(candidate) = turn.candidate {
+                        result.candidates.push(candidate);
+                        break;
+                    }
+                    let next = app
+                        .store()
+                        .mailbox()
+                        .record_progress(keys.root.root().account_id(), turn.job)
+                        .map_err(|_| AccountRestoreReason::InvalidHistory)?
+                        .map_or(0, |progress| progress.row().next_page);
+                    if next <= previous {
+                        result.issues.push(RecoverySourceIssue::Pending(*source));
+                        break;
+                    }
+                    previous = next;
+                    resume = Some(turn.job);
+                }
+                Err(error) => {
+                    result
+                        .issues
+                        .push(RecoverySourceIssue::Unavailable(*source, error));
+                    break;
+                }
+            }
         }
     }
     Ok(result)
@@ -198,3 +218,6 @@ pub(super) async fn publish_ready(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

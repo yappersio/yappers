@@ -1,6 +1,51 @@
 //! Complete encrypted commitments, retained Unknown and bounded explicit cleanup.
 use super::*;
+fn recovery_progress_key(account: AccountId) -> Vec<u8> {
+    [b"recovery-progress/".as_slice(), account.as_bytes()].concat()
+}
+pub(super) fn advance_recovery(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    bytes: usize,
+) -> MailboxResult<()> {
+    use hub_core::mailbox::storage_types::client_control::ClientControlUsage;
+    let key = recovery_progress_key(account);
+    let mut progress = tx
+        .open_table(schema::MAILBOX_RESTORE_JOBS)?
+        .get(key.as_slice())?
+        .map(|value| decode_canonical_body::<ClientControlUsage>(value.value()))
+        .transpose()?
+        .unwrap_or(ClientControlUsage {
+            rows: 0,
+            bytes: 0,
+            ext: Default::default(),
+        });
+    progress.bytes = progress
+        .bytes
+        .checked_add(bytes as u64)
+        .ok_or(MailboxError::Integrity("recovery progress"))?;
+    storage::put(
+        tx,
+        schema::MAILBOX_RESTORE_JOBS,
+        &key,
+        &encode_canonical_body(&progress)?,
+    )
+}
 impl MailboxRepository<'_> {
+    /// Point-reads durable receive progress for retry accounting, never authority or freshness.
+    pub fn recovery_download_progress(&self, account: AccountId) -> MailboxResult<u64> {
+        use hub_core::mailbox::storage_types::client_control::ClientControlUsage;
+        let read = self.store.database().begin_read()?;
+        Ok(read
+            .open_table(schema::MAILBOX_RESTORE_JOBS)?
+            .get(recovery_progress_key(account).as_slice())?
+            .map(|value| {
+                decode_canonical_body::<ClientControlUsage>(value.value()).map(|row| row.bytes)
+            })
+            .transpose()?
+            .unwrap_or(0))
+    }
+
     /// Checks all staged encrypted pages outside the writer, then marks completion under CAS.
     pub fn complete_record_download(
         &self,

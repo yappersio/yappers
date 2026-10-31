@@ -140,6 +140,11 @@ async fn start_inner(
             status.retry_at_ms = None;
             status.retrying = true;
             publish(&app, owner, &sender, &status);
+            let before = app
+                .store()
+                .mailbox()
+                .recovery_download_progress(identity.account_id())
+                .ok();
             let outcome = tokio::select! {biased;_=token.cancelled()=>break,result=repair(&app,&keys,identity,mode,owner,&token,&mut status,&sender,&transport,&mut repaired)=>result};
             let endpoint = transport
                 .lock()
@@ -162,6 +167,15 @@ async fn start_inner(
                 }
                 break;
             }
+            let progressed = before.is_some_and(|before| {
+                app.store()
+                    .mailbox()
+                    .recovery_download_progress(identity.account_id())
+                    .is_ok_and(|after| after > before)
+            });
+            if progressed {
+                failures = 0;
+            }
             if let Err(reason) = outcome
                 && (super::permanent_reason(reason)
                     || failures.saturating_add(1) >= MAX_AUTOMATIC_RESTORE_ATTEMPTS)
@@ -173,7 +187,9 @@ async fn start_inner(
                 publish(&app, owner, &sender, &status);
                 break;
             }
-            failures = failures.saturating_add(1);
+            if !progressed {
+                failures = failures.saturating_add(1);
+            }
             let delay = Duration::from_secs(2_u64.saturating_mul(1 << failures.min(7)).min(300));
             status.attempt_generation = status.attempt_generation.saturating_add(1);
             status.phase = AccountRestorePhase::Incomplete;

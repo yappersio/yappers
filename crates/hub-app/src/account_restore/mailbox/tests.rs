@@ -1,0 +1,244 @@
+//! Real recovery exceeds twelve old download turns and still completes in one progressing gather.
+use super::*;
+use crate::{
+    LocalDeviceNode,
+    mailbox::{
+        connections::AccountMailboxConnections,
+        restore::{RecoveryPublication, prepare_recovery_publication},
+    },
+};
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{CanonicalBytes, encode_canonical_body},
+    mailbox::{
+        records::{RecordKind, RecoveryMetadata, RetiredContact, RetiredContactState},
+        requests::RecordPut,
+    },
+};
+use hub_crypto::{EntropySource, OsEntropy, VaultPassword};
+
+fn metadata(app: &crate::HubApp, account: AccountId) -> RecoveryMetadata {
+    let authority = app.current_manifest_authority(account).unwrap();
+    let retired = (0..65536_u32)
+        .map(|index| {
+            let mut bytes = [0; 32];
+            bytes
+                .get_mut(..4)
+                .unwrap()
+                .copy_from_slice(&index.to_be_bytes());
+            bytes[31] = 1;
+            let row = RetiredContact {
+                account: AccountId::from_bytes(bytes),
+                grant_revision: u32::MAX,
+                state: RetiredContactState::BLOCKED,
+                ext: Default::default(),
+            };
+            let mut encoded = encode_canonical_body(&row).unwrap();
+            encoded.extend_from_slice(&[62, 2, 60]);
+            encoded.extend_from_slice(&[0; 60]);
+            CanonicalBytes::from_bytes_preserving_unknown(encoded).unwrap()
+        })
+        .collect();
+    RecoveryMetadata {
+        mailbox: CanonicalBytes::from_value(
+            &app.store()
+                .mailbox()
+                .current_sync_state(account)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap(),
+        manifest: BoundedBytes::new(encode_canonical_body(authority.manifest()).unwrap()).unwrap(),
+        governance_heads: BoundedVec::new(
+            authority
+                .manifest()
+                .id_body
+                .governance_heads
+                .as_slice()
+                .iter()
+                .map(|id| id.into_bytes())
+                .collect(),
+        )
+        .unwrap(),
+        contacts: BoundedVec::new(Vec::new()).unwrap(),
+        retired: BoundedVec::new(retired).unwrap(),
+        ext: Default::default(),
+    }
+}
+async fn publish(app: &Arc<crate::HubApp>, node: &LocalDeviceNode) -> u32 {
+    let account = node.identity().account_id();
+    let data = metadata(app, account);
+    let roster = data.mailbox.decode().unwrap().rosters.as_slice()[0]
+        .decode()
+        .unwrap();
+    let service = roster.store_id;
+    let device = node.shared_signing_device();
+    let slot = device
+        .derive_mailbox_slot(service, roster.allocation)
+        .unwrap();
+    let resources = app.mailbox_resources.get(account).unwrap();
+    let catalog = app.mailbox_catalog().unwrap();
+    let connections = AccountMailboxConnections::with_account_resources(
+        account,
+        app.shared_store(),
+        Arc::clone(&device),
+        Arc::clone(&catalog),
+        &resources,
+        false,
+    );
+    let mut opportunity = resources.fetch.begin_wait().await.unwrap();
+    let connection = connections
+        .connect_configured_slot(
+            &mut opportunity,
+            node.endpoint(),
+            service,
+            None,
+            hub_core::time::unix_now_ms_saturating(),
+            &mut OsEntropy,
+        )
+        .await
+        .unwrap();
+    let previous = connection
+        .owned_record(&mut opportunity, RecordKind::RECOVERY, None, 0)
+        .await
+        .unwrap()
+        .head
+        .decode()
+        .unwrap();
+    drop(opportunity);
+    let ownership = app
+        .store()
+        .mailbox()
+        .publication_authority(
+            account,
+            service,
+            &device,
+            hub_crypto::mailbox::slot_id(slot.public_key(), service).unwrap(),
+            RecordKind::RECOVERY,
+        )
+        .unwrap();
+    let authority = app.current_manifest_authority(account).unwrap();
+    let governance =
+        crate::mailbox::authority::current::governance_pages(authority.operations()).unwrap();
+    let certificate = data.mailbox.decode().unwrap().certificates.as_slice()[0].clone();
+    let prepared = prepare_recovery_publication(
+        RecoveryPublication {
+            ownership: &ownership,
+            account,
+            metadata: &data,
+            governance: &governance,
+            certificate,
+            store: service,
+            allocation: roster.allocation,
+            service_pin: catalog.pin(service).unwrap().service_key(),
+            record_id: [249; 32],
+            revision: previous.revision + 1,
+            expected_current: Some(previous.record_id),
+            slot: &slot,
+            recipient: hub_core::wire::X25519PublicKey::from_bytes(roster.recovery_encryption_key),
+        },
+        &device,
+        &mut OsEntropy,
+    )
+    .unwrap();
+    let count = prepared.head().page_count;
+    assert!(count > 25);
+    for (index, page) in prepared.pages().iter().enumerate() {
+        let mut opportunity = resources.fetch.begin_wait().await.unwrap();
+        let mut id = [0; 16];
+        OsEntropy.fill(&mut id).unwrap();
+        connection
+            .publish_record(
+                &mut opportunity,
+                id,
+                &RecordPut {
+                    head: CanonicalBytes::from_value(prepared.head()).unwrap(),
+                    page_index: index as u32,
+                    page: BoundedBytes::new(page.clone()).unwrap(),
+                    retire_previous_day: 0,
+                    ext: Default::default(),
+                },
+            )
+            .await
+            .unwrap();
+    }
+    count
+}
+#[tokio::test]
+async fn one_progressing_gather_finishes_a_real_large_record_and_reuses_it_for_a_new_scope() {
+    let service = crate::service_test_support::CurrentService::new(None).await;
+    let (_directory, app, node) = service.account().await;
+    let count = publish(&app, &node).await;
+    let account = node.identity().account_id();
+    let now = hub_core::time::unix_now_ms_saturating();
+    let root = app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(account, hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(crate::service_test_support::ACCOUNT_PASSWORD),
+            now,
+        )
+        .unwrap();
+    let unlocked = app
+        .unlock_local_device_password(
+            &VaultPassword::new(crate::service_test_support::ACCOUNT_PASSWORD),
+            now,
+        )
+        .unwrap();
+    let mut keys = Arc::new(RestoreCredentials {
+        root,
+        device: unlocked.duplicate_vault_session().unwrap(),
+        nonce: [250; 32],
+    });
+    let stores = app
+        .mailbox_catalog()
+        .unwrap()
+        .stores()
+        .map(|source| source.pin().store_id())
+        .collect::<Vec<_>>();
+    let before = app
+        .store()
+        .mailbox()
+        .recovery_download_progress(account)
+        .unwrap();
+    let result = gather(&app, &keys, node.endpoint(), &stores).await.unwrap();
+    assert!(result.issues.is_empty());
+    assert_eq!(result.candidates.len(), 1);
+    let original = result.candidates[0].job();
+    assert_eq!(
+        app.store()
+            .mailbox()
+            .record_progress(account, original)
+            .unwrap()
+            .unwrap()
+            .row()
+            .next_page,
+        count
+    );
+    assert!(
+        app.store()
+            .mailbox()
+            .recovery_download_progress(account)
+            .unwrap()
+            > before
+    );
+    let after = app
+        .store()
+        .mailbox()
+        .recovery_download_progress(account)
+        .unwrap();
+    Arc::get_mut(&mut keys).unwrap().nonce = [251; 32];
+    let again = gather(&app, &keys, node.endpoint(), &stores).await.unwrap();
+    assert_eq!(again.candidates[0].job(), original);
+    assert_eq!(
+        app.store()
+            .mailbox()
+            .recovery_download_progress(account)
+            .unwrap(),
+        after
+    );
+    app.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    service.shutdown().await;
+}

@@ -83,6 +83,11 @@ pub(super) async fn run(input: Input) {
     let mut failures = 0_u32;
     while owned(&app, owner, &cancel) {
         let mut listened = false;
+        let before = app
+            .store()
+            .mailbox()
+            .recovery_download_progress(status.account_id)
+            .ok();
         let attempt = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
@@ -109,7 +114,13 @@ pub(super) async fn run(input: Input) {
                 }
                 // An attempt that listened through its whole locator lifetime waited already;
                 // the next one renews the locator at once, so the restore stays findable.
-                let delay = if listened {
+                let progressed = before.is_some_and(|before| {
+                    app.store()
+                        .mailbox()
+                        .recovery_download_progress(status.account_id)
+                        .is_ok_and(|after| after > before)
+                });
+                let delay = if listened || progressed {
                     failures = 0;
                     LOCATOR_RENEW_DELAY
                 } else {
