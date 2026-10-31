@@ -200,6 +200,24 @@ impl DeliveryRetry<'_> {
         ) {
             return Err(DeliveryRetryError::MailboxRequestPending);
         }
+        let key = hub_store::mailbox::send_intent::SendKey {
+            account: envelope.from_account,
+            logical_id: envelope.delivery_id,
+            revision: envelope.delivery_revision,
+            kind: hub_core::mailbox::copy::InnerKind::PACKET,
+        };
+        if self
+            .app
+            .store()
+            .mailbox()
+            .send_observation(key)
+            .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?
+            .is_some_and(|observation| {
+                observation.hard_complete && observation.due_at_ms == u64::MAX
+            })
+        {
+            return Ok(MailboxMaintenance::NotDue);
+        }
         let resources = self
             .app
             .mailbox_resources
