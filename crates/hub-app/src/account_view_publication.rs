@@ -248,7 +248,7 @@ impl HubApp {
     }
 
     /// Return the same rebuilt/published preparation for snapshot-bound authoring.
-    /// [`retry_view_publication`] runs it again when its publication loses.
+    /// A caller runs it again when its publication loses ([`lost_view_publication`]).
     pub(crate) fn rebuild_account_view_preparation(
         &self,
         account_id: AccountId,
