@@ -172,60 +172,75 @@ fn authorize_prepared_with_ttl(
     )
     .map_err(hub_store::mailbox::MailboxError::from)
     .map_err(mailbox_error)?;
-    let authority = store
-        .mailbox()
-        .prepare_control_authority(output.manifest().id_body.account_id, incoming)
-        .map_err(mailbox_error)?;
-    let mailbox = credentials
-        .state
-        .map(|state| {
-            store
-                .mailbox()
-                .prepare_control_image(state.account, state, &pins)
-        })
-        .transpose();
-    let mailbox = match mailbox {
-        Ok(image) => image,
-        Err(
-            hub_store::mailbox::MailboxError::PendingAuthority
-            | hub_store::mailbox::MailboxError::Unsupported(_)
-            | hub_store::mailbox::MailboxError::Canonical(
-                hub_core::codec::CanonicalWireError::Unknown(_),
-            ),
-        ) => {
-            // No configured authority means no roster publication, not a failed
-            // ordinary pairing. The exact existing owner image remains untouched.
-            tracing::warn!("pairing mailbox image unavailable; store enrollment remains pending");
-            None
-        }
-        Err(error) => return Err(mailbox_error(error)),
+    let commit = || -> Result<(), PairingRootAuthorizationError> {
+        let authority = store
+            .mailbox()
+            .prepare_control_authority(output.manifest().id_body.account_id, incoming.clone())
+            .map_err(mailbox_error)?;
+        let mailbox = credentials
+            .state
+            .clone()
+            .map(|state| {
+                store
+                    .mailbox()
+                    .prepare_control_image(state.account, state, &pins)
+            })
+            .transpose();
+        let mailbox = match mailbox {
+            Ok(image) => image,
+            Err(
+                hub_store::mailbox::MailboxError::PendingAuthority
+                | hub_store::mailbox::MailboxError::Unsupported(_)
+                | hub_store::mailbox::MailboxError::Canonical(
+                    hub_core::codec::CanonicalWireError::Unknown(_),
+                ),
+            ) => {
+                // No configured authority means no roster publication, not a failed
+                // ordinary pairing. The exact existing owner image remains untouched.
+                tracing::warn!(
+                    "pairing mailbox image unavailable; store enrollment remains pending"
+                );
+                None
+            }
+            Err(error) => return Err(mailbox_error(error)),
+        };
+        let kind = if changed {
+            hub_store::mailbox::control::PairingCommitKind::Append
+        } else {
+            hub_store::mailbox::control::PairingCommitKind::Existing
+        };
+        store
+            .commit_pairing_authority(hub_store::mailbox::control::PairingAuthorityCommitInput {
+                operation: output.operation(),
+                expected_frontier: &prepared.snapshot.frontier,
+                manifest: &manifest,
+                kind,
+                authority,
+                mailbox,
+                certificate: credentials.certificate.clone(),
+            })
+            .map(|_| ())
+            .map_err(|error| match error {
+                hub_store::mailbox::control::PairingAuthorityCommitError::Governance(error) => {
+                    PairingRootAuthorizationError::Commit(error)
+                }
+                hub_store::mailbox::control::PairingAuthorityCommitError::Mailbox(error) => {
+                    mailbox_error(error)
+                }
+                hub_store::mailbox::control::PairingAuthorityCommitError::Binding => {
+                    PairingRootAuthorizationError::AuthorizationRejected
+                }
+            })
     };
-    let kind = if changed {
-        hub_store::mailbox::control::PairingCommitKind::Append
+    let committed = commit();
+    // A refused mailbox CAS writes nothing; reprepare the same signed authorization once.
+    if matches!(&committed, Err(PairingRootAuthorizationError::Mailbox(error))
+        if matches!(error.as_ref(), hub_store::mailbox::MailboxError::StateChanged))
+    {
+        commit()?;
     } else {
-        hub_store::mailbox::control::PairingCommitKind::Existing
-    };
-    store
-        .commit_pairing_authority(hub_store::mailbox::control::PairingAuthorityCommitInput {
-            operation: output.operation(),
-            expected_frontier: &prepared.snapshot.frontier,
-            manifest: &manifest,
-            kind,
-            authority,
-            mailbox,
-            certificate: credentials.certificate,
-        })
-        .map_err(|error| match error {
-            hub_store::mailbox::control::PairingAuthorityCommitError::Governance(error) => {
-                PairingRootAuthorizationError::Commit(error)
-            }
-            hub_store::mailbox::control::PairingAuthorityCommitError::Mailbox(error) => {
-                mailbox_error(error)
-            }
-            hub_store::mailbox::control::PairingAuthorityCommitError::Binding => {
-                PairingRootAuthorizationError::AuthorizationRejected
-            }
-        })?;
+        committed?;
+    }
     if !credentials.skipped.is_empty() {
         tracing::warn!(
             pending_stores = credentials.skipped.len(),
