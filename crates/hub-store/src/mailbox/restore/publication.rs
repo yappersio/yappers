@@ -4,6 +4,7 @@ use hub_core::mailbox::{
     requests::RecordPut,
     storage_types::client_restore::{ClientPublicationRow, ClientPublicationState},
 };
+mod confirmed;
 mod owner;
 mod progress;
 mod resolution;
@@ -140,6 +141,21 @@ impl MailboxRepository<'_> {
             false,
             input.now_ms,
         )?;
+        let tx = crate::durable_write(&self.store.database())?;
+        let owner = &input.ownership.row;
+        retention::queue(
+            &tx,
+            input.account,
+            resolution::publication_job(
+                input.account,
+                owner.device,
+                owner.generation,
+                input.store,
+                head.kind,
+            ),
+            input.job,
+        )?;
+        tx.commit()?;
         let row = ClientPublicationRow {
             account: input.account,
             store: input.store,
@@ -170,6 +186,13 @@ impl MailboxRepository<'_> {
             )?;
         }
         self.complete_record_download(row.account, row.job)?;
+        #[cfg(any(test, feature = "test-support"))]
+        if head.kind == RecordKind::ACCOUNT_AUTHORITY
+            && crate::mailbox::test_support::publication_failure(row.account)
+        {
+            return Err(MailboxError::StateChanged);
+        }
+
         let _guard = self
             .store
             .account_backup_guard
@@ -226,6 +249,7 @@ impl MailboxRepository<'_> {
             )?;
         }
         resolution::index(&tx, &current, predecessor)?;
+        confirmed::retain(&tx, &current)?;
         tx.commit()?;
         drop(_guard);
         self.durable_publication(current.account, current.job)?

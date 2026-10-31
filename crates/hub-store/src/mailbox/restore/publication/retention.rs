@@ -69,10 +69,14 @@ pub(crate) fn pin_inner(
         let pins = if add {
             pins.checked_add(1)
         } else {
-            pins.checked_sub(1)
+            Some(pins.saturating_sub(1))
         }
         .ok_or(MailboxError::Integrity("publication reference count"))?;
         reference.ext.pins = (pins > 0).then_some(pins);
+        if pins == 0 && load_write(tx, account, reference.job)?.is_none() {
+            storage::remove(tx, schema::MAILBOX_RESTORE_JOBS, &key)?;
+            continue;
+        }
         storage::put(
             tx,
             schema::MAILBOX_RESTORE_JOBS,
@@ -82,7 +86,7 @@ pub(crate) fn pin_inner(
     }
     Ok(())
 }
-fn load_reference(
+pub(super) fn load_reference(
     tx: &redb::WriteTransaction,
     key: &[u8],
 ) -> MailboxResult<Option<ClientPublicationReference>> {
@@ -92,50 +96,70 @@ fn load_reference(
         .transpose()
         .map_err(Into::into)
 }
-type QueuedPublication = (Vec<u8>, ClientPublicationReference);
+type QueuedPublication = (Vec<u8>, Option<ClientPublicationReference>);
+fn next_job(key: &[u8], prefix_len: usize) -> Option<[u8; 16]> {
+    let suffix = key.get(prefix_len..)?;
+    let mut next = [0; 16];
+    let len = suffix.len().min(16);
+    next.get_mut(..len)?.copy_from_slice(suffix.get(..len)?);
+    if suffix.len() < 16 {
+        return Some(next);
+    }
+    for byte in next.iter_mut().rev() {
+        if *byte < 255 {
+            *byte += 1;
+            return Some(next);
+        }
+        *byte = 0;
+    }
+    None
+}
 fn pending(
     tx: &redb::WriteTransaction,
     account: AccountId,
     anchor: [u8; 16],
 ) -> MailboxResult<(Vec<QueuedPublication>, bool)> {
     let prefix = queue_prefix(account, anchor);
-    let cursor = load_reference(tx, &cursor_key(account, anchor))?;
+    let cursor = match load_reference(tx, &cursor_key(account, anchor)) {
+        Ok(cursor) => cursor,
+        Err(MailboxError::Canonical(_) | MailboxError::Unsupported(_)) => None,
+        Err(error) => return Err(error),
+    };
     let start = cursor.as_ref().map_or_else(
         || prefix.clone(),
         |cursor| [prefix.clone(), cursor.job.to_vec()].concat(),
     );
-    let end = [prefix, vec![255; 17]].concat();
+    let end = [prefix.clone(), vec![255; 17]].concat();
     let selected = tx
         .open_table(schema::MAILBOX_RESTORE_JOBS)?
         .range(start.as_slice()..end.as_slice())?
-        .filter_map(|item| match item {
-            Ok((key, value)) if key.value() != start || cursor.is_none() => Some(Ok((
-                key.value().to_vec(),
-                decode_canonical_body::<ClientPublicationReference>(value.value()),
-            ))),
-            Ok(_) => None,
-            Err(error) => Some(Err(error)),
-        })
         .take(16)
         .map(|item| {
-            let (key, reference) = item?;
-            Ok((key, reference?))
+            let (key, value) = item?;
+            let reference = (key.value().len() == prefix.len() + 16)
+                .then(|| decode_canonical_body::<ClientPublicationReference>(value.value()).ok())
+                .flatten()
+                .filter(|reference| key.value().ends_with(&reference.job));
+            Ok((key.value().to_vec(), reference))
         })
         .collect::<MailboxResult<Vec<QueuedPublication>>>()?;
-    let exhausted = selected.len() < 16;
+    let next = selected
+        .last()
+        .and_then(|(key, _)| next_job(key, prefix.len()));
+    let exhausted = selected.len() < 16 || next.is_none();
     if exhausted {
         storage::remove(
             tx,
             schema::MAILBOX_RESTORE_JOBS,
             &cursor_key(account, anchor),
         )?;
-    } else if let Some((_, reference)) = selected.last() {
+    } else if let Some(job) = next {
         storage::put(
             tx,
             schema::MAILBOX_RESTORE_JOBS,
             &cursor_key(account, anchor),
             &encode_canonical_body(&ClientPublicationReference {
-                job: reference.job,
+                job,
                 ext: Default::default(),
             })?,
         )?;
@@ -177,6 +201,7 @@ fn release_row(
     if current == Some(row.job) {
         return Ok(false);
     }
+    row.owner.decode()?;
     let head = row.head.decode()?;
     let record_key = resolution::reference_key(account, anchor, Some(head.record_id));
     let record = load_reference(tx, &record_key)?;
@@ -224,8 +249,19 @@ impl MailboxRepository<'_> {
             .map(|reference| reference.job);
         let mut released = Vec::new();
         for (key, reference) in selected {
-            if release_row(&tx, account, anchor, current, &own, reference.job)? {
-                released.push((key, reference.job));
+            let Some(reference) = reference else {
+                tracing::warn!("mailbox publication release keeps an unreadable queue row");
+                continue;
+            };
+            match release_row(&tx, account, anchor, current, &own, reference.job) {
+                Ok(true) => released.push((key, reference.job)),
+                Ok(false) => {}
+                Err(MailboxError::Canonical(_) | MailboxError::Unsupported(_)) => {
+                    tracing::warn!(
+                        "mailbox publication release keeps unsupported retained evidence"
+                    );
+                }
+                Err(error) => return Err(error),
             }
         }
         tx.commit()?;

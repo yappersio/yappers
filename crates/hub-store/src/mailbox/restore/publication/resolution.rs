@@ -243,8 +243,9 @@ pub(super) fn index(
         .map(|value| decode_canonical_body::<ClientPublicationReference>(value.value()))
         .transpose()?;
     if let Some(record) = &record {
-        let old = load_write(tx, row.account, record.job)?.ok_or(MailboxError::StateChanged)?;
-        if old.head != row.head {
+        if let Some(old) = load_write(tx, row.account, record.job)?
+            && old.head != row.head
+        {
             return Err(MailboxError::ImmutableConflict);
         }
     }

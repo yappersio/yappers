@@ -110,6 +110,7 @@ impl MailboxRepository<'_> {
             &key(row.account, row.job),
             &encode_canonical_body(&row)?,
         )?;
+        confirmed::retain(&tx, &row)?;
         tx.commit()?;
         Ok(())
     }

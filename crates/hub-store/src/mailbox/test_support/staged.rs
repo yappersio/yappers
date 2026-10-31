@@ -32,3 +32,21 @@ pub(crate) fn staged_page_failure(account: AccountId, job: [u8; 16], index: u32)
     *failure = None;
     true
 }
+
+static PUBLICATION_FAILURE: Mutex<Option<AccountId>> = Mutex::new(None);
+/// Refuses one account's authority commit after complete encrypted staging, before any put can escape.
+pub fn inject_publication_failure(account: AccountId) {
+    *PUBLICATION_FAILURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(account);
+}
+pub(crate) fn publication_failure(account: AccountId) -> bool {
+    let mut failure = PUBLICATION_FAILURE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *failure != Some(account) {
+        return false;
+    }
+    failure.take();
+    true
+}

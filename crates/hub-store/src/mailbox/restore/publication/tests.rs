@@ -4,7 +4,9 @@ use super::*;
 use crate::mailbox::test_support::{Fixture, owner_image, owner_publication_image, owner_service};
 mod audit;
 mod families;
+mod pins;
 mod publisher_download;
+mod release_queue;
 mod resolution;
 mod retention;
 mod selection;
@@ -90,6 +92,25 @@ fn incomplete_or_mismatched_pages_never_produce_a_durable_publication() {
         store
             .mailbox()
             .durable_publication(account, [3; 16])
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .mailbox()
+            .release_publications(
+                account,
+                f.local.device.device_id(),
+                f.local.device.generation(),
+                service,
+                RecordKind::ACCOUNT_AUTHORITY
+            )
+            .unwrap()
+    );
+    assert!(
+        store
+            .mailbox()
+            .record_progress(account, [3; 16])
             .unwrap()
             .is_none()
     );

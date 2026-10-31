@@ -66,20 +66,35 @@ pub(crate) async fn publish(
         union::synchronize(&db, &authority)?;
         let targets = materialize::targets(&db, &key, &current_card, now_ms)?;
         for target in &targets {
-            db.mailbox()
-                .release_publisher_download(account, target.service)?;
-            for kind in [
-                hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
-                hub_core::mailbox::records::RecordKind::REQUEST_POLICY,
-                hub_core::mailbox::records::RecordKind::RECOVERY,
-            ] {
-                db.mailbox().release_publications(
-                    account,
-                    key.device_id(),
-                    key.generation(),
-                    target.service,
-                    kind,
-                )?;
+            let cleanup = std::iter::once(
+                db.mailbox()
+                    .release_publisher_download(account, target.service),
+            )
+            .chain(
+                [
+                    hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
+                    hub_core::mailbox::records::RecordKind::REQUEST_POLICY,
+                    hub_core::mailbox::records::RecordKind::RECOVERY,
+                ]
+                .into_iter()
+                .map(|kind| {
+                    db.mailbox().release_publications(
+                        account,
+                        key.device_id(),
+                        key.generation(),
+                        target.service,
+                        kind,
+                    )
+                }),
+            );
+            for result in cleanup {
+                match result {
+                    Ok(_) => {}
+                    Err(MailboxError::Canonical(_) | MailboxError::Unsupported(_)) => {
+                        tracing::warn!("mailbox publication keeps unsupported cleanup evidence");
+                    }
+                    Err(error) => return Err(error.into()),
+                }
             }
         }
         let local = Arc::new(materialize::fresh(&db, &key, &current_card)?);
