@@ -37,7 +37,7 @@ pub(super) fn select(
     Ok(candidates)
 }
 
-fn authorized<'a>(
+pub(super) fn authorized<'a>(
     operations: &'a [GovernanceEnvelope],
     accepted: &BTreeSet<GovernanceOpId>,
     current: &CompleteGovernance,

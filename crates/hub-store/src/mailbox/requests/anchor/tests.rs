@@ -63,6 +63,7 @@ fn reconstructs_exact_authorization_anchor_after_unrelated_governance_and_persis
             .unwrap()
             .is_some()
     );
+    let before = DERIVATIONS.with(std::cell::Cell::get);
     for _ in 0..100 {
         let (_, mut catalog) = latest(request.sender, &ops);
         assert!(matches!(
@@ -73,6 +74,7 @@ fn reconstructs_exact_authorization_anchor_after_unrelated_governance_and_persis
             RequestAnchorResolution::Ready
         ));
     }
+    assert_eq!(DERIVATIONS.with(std::cell::Cell::get), before);
 }
 #[test]
 fn random_foreign_and_noncanonical_manifests_never_trigger_subset_search_or_insert() {
@@ -236,4 +238,66 @@ fn a_known_anchor_does_not_waive_the_certified_authorization_binding() {
             assert!(matches!(resolution, RequestAnchorResolution::Unauthorized));
         }
     }
+}
+
+#[test]
+fn alternating_complete_governance_views_reuse_both_negative_memos() {
+    let (f, _, mut request) = super::super::tests::fixture();
+    request.ext.author_manifest_id = Some([231; 32]);
+    request = f.peer.device.sign_mailbox_request(request).unwrap();
+    let mut ops = f.peer.authority.operations().to_vec();
+    let device = DeviceKeyBundle::generate(1, &mut Entropy(232)).unwrap();
+    ops.push(authorize(
+        &f.peer.root,
+        &device,
+        hub_core::ids::IrohEndpointId::from_bytes([233; 32]),
+        vec![ops.last().unwrap().unsigned.governance_op_id],
+        1,
+    ));
+    let first_ops = ops.clone();
+    let first = latest(request.sender, &first_ops);
+    let other = DeviceKeyBundle::generate(1, &mut Entropy(234)).unwrap();
+    ops.push(authorize(
+        &f.peer.root,
+        &other,
+        hub_core::ids::IrohEndpointId::from_bytes([235; 32]),
+        vec![ops.last().unwrap().unsigned.governance_op_id],
+        2,
+    ));
+    let second = latest(request.sender, &ops);
+    for ((current, catalog), operations) in [(&first, &first_ops), (&second, &ops)] {
+        f.store
+            .mailbox()
+            .resolve_request_anchor(&request, operations, current, &mut catalog.clone())
+            .unwrap();
+    }
+    let before = DERIVATIONS.with(std::cell::Cell::get);
+    for _ in 0..100 {
+        for ((current, catalog), operations) in [(&first, &first_ops), (&second, &ops)] {
+            assert!(matches!(
+                f.store
+                    .mailbox()
+                    .resolve_request_anchor(&request, operations, current, &mut catalog.clone())
+                    .unwrap(),
+                RequestAnchorResolution::Buffered
+            ));
+        }
+    }
+    assert_eq!(DERIVATIONS.with(std::cell::Cell::get), before);
+}
+
+#[test]
+fn a_known_anchor_checks_binding_without_creating_a_frontier_search() {
+    let (f, _, request) = super::super::tests::fixture();
+    let operations = f.peer.authority.operations();
+    let (current, mut catalog) = latest(request.sender, operations);
+    let before = DERIVATIONS.with(std::cell::Cell::get);
+    assert!(matches!(
+        f.store
+            .mailbox()
+            .resolve_request_anchor(&request, operations, &current, &mut catalog)
+            .unwrap(),
+        RequestAnchorResolution::Ready
+    ));
+    assert_eq!(DERIVATIONS.with(std::cell::Cell::get), before);
 }

@@ -21,7 +21,26 @@ struct Key {
     authorization: [u8; 32],
     heads: Vec<GovernanceOpId>,
 }
-type Search = Result<RequestAnchorSearch, RequestAnchorError>;
+#[derive(Clone)]
+enum Search {
+    Binding(Result<(), RequestAnchorError>),
+    Frontiers(Result<RequestAnchorSearch, RequestAnchorError>),
+}
+impl Search {
+    fn binding(&self) -> Result<(), RequestAnchorError> {
+        match self {
+            Self::Binding(result) => *result,
+            Self::Frontiers(result) => result.as_ref().map(|_| ()).map_err(|error| *error),
+        }
+    }
+    fn progress(&self) -> usize {
+        match self {
+            Self::Frontiers(Ok(search)) => search.work().frontiers() + 1,
+            Self::Frontiers(Err(_)) => 1,
+            Self::Binding(_) => 0,
+        }
+    }
+}
 struct Cached {
     key: Key,
     signing_key: [u8; 32],
@@ -29,13 +48,15 @@ struct Cached {
     search: Search,
 }
 static CACHE: OnceLock<Mutex<VecDeque<Cached>>> = OnceLock::new();
-const CACHE_ENTRIES: usize = 256;
+const CACHE_ENTRIES: usize =
+    2 * (hub_core::limits::MAX_RELATIONSHIP_PEERS + hub_core::limits::ACTIVE_DEVICES);
 #[cfg(test)]
 thread_local! { static DERIVATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 fn checkout(
     operations: &[GovernanceEnvelope],
     current: &CompleteGovernance,
     certificate: &DeviceCertificate,
+    derive: bool,
 ) -> (Key, Search) {
     let key = Key {
         account: current.reduction().account_id,
@@ -49,30 +70,42 @@ fn checkout(
             .get_or_init(Mutex::default)
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cache.retain(|entry| {
-            entry.key.account != key.account
-                || entry.key.device != key.device
-                || entry.key.generation != key.generation
-                || entry.key.authorization != key.authorization
-                || entry.key.heads == key.heads
-        });
         if let Some(index) = cache.iter().position(|entry| {
             entry.key == key
                 && entry.signing_key == certificate.signing_key
                 && entry.encryption_key == certificate.encryption_key
         }) && let Some(entry) = cache.remove(index)
         {
-            let search = entry.search.clone();
+            let search = if derive {
+                entry.search.clone()
+            } else {
+                Search::Binding(entry.search.binding())
+            };
             cache.push_back(entry);
-            return (key, search);
+            if !derive || !matches!(search, Search::Binding(Ok(()))) {
+                return (key, search);
+            }
         }
     }
-    #[cfg(test)]
-    DERIVATIONS.with(|count| count.set(count.get() + 1));
-    (
-        key,
-        RequestAnchorSearch::new(operations, current, certificate),
-    )
+    if derive {
+        #[cfg(test)]
+        DERIVATIONS.with(|count| count.set(count.get() + 1));
+        (
+            key,
+            Search::Frontiers(RequestAnchorSearch::new(operations, current, certificate)),
+        )
+    } else {
+        (
+            key,
+            Search::Binding(
+                hub_viewbase::request_anchor::validate_request_authorization(
+                    operations,
+                    current,
+                    certificate,
+                ),
+            ),
+        )
+    }
 }
 fn retain(key: Key, certificate: &DeviceCertificate, mut search: Search) {
     let mut cache = CACHE
@@ -85,15 +118,33 @@ fn retain(key: Key, certificate: &DeviceCertificate, mut search: Search) {
             && entry.encryption_key == certificate.encryption_key
     }) && let Some(entry) = cache.remove(index)
     {
-        let previous = entry
-            .search
-            .as_ref()
-            .map_or(0, |search| search.work().frontiers());
-        let next = search
-            .as_ref()
-            .map_or(0, |search| search.work().frontiers());
+        let previous = entry.search.progress();
+        let next = search.progress();
         if previous >= next {
             search = entry.search;
+        }
+    }
+    while cache
+        .iter()
+        .filter(|entry| {
+            entry.key.account == key.account
+                && entry.key.device == key.device
+                && entry.key.generation == key.generation
+                && entry.key.authorization == key.authorization
+        })
+        .count()
+        >= 2
+    {
+        let oldest = cache.iter().position(|entry| {
+            entry.key.account == key.account
+                && entry.key.device == key.device
+                && entry.key.generation == key.generation
+                && entry.key.authorization == key.authorization
+        });
+        if let Some(oldest) = oldest {
+            cache.remove(oldest);
+        } else {
+            break;
         }
     }
     if cache.len() == CACHE_ENTRIES {
@@ -128,7 +179,25 @@ impl RequestAnchorResolution {
         }
     }
 }
+impl From<RequestAnchorError> for RequestAnchorResolution {
+    fn from(error: RequestAnchorError) -> Self {
+        Self::unavailable(error)
+    }
+}
 impl MailboxRepository<'_> {
+    /// Memoises the certified authorization check independently of historical closure derivation.
+    pub fn check_request_anchor_binding(
+        &self,
+        request: &RequestPlain,
+        operations: &[GovernanceEnvelope],
+        current: &CompleteGovernance,
+    ) -> MailboxResult<Result<(), RequestAnchorError>> {
+        let certificate = request.certificate.decode()?;
+        let (key, binding) = checkout(operations, current, &certificate, false);
+        let result = binding.binding();
+        retain(key, &certificate, binding);
+        Ok(result)
+    }
     /// Chooses the lowest accepted activation prefix only for a currently active, unfrozen author.
     pub fn canonical_request_anchor(
         &self,
@@ -156,10 +225,11 @@ impl MailboxRepository<'_> {
         }
         let current = hub_viewbase::validate_complete_governance(account, own.operations())
             .map_err(|_| MailboxError::PendingAuthority)?;
-        let (key, mut search) = checkout(own.operations(), &current, certificate);
+        let (key, mut search) = checkout(own.operations(), &current, certificate, true);
         let result = match &mut search {
-            Ok(search) => search.canonical(own.operations()),
-            Err(error) => Err(*error),
+            Search::Frontiers(Ok(search)) => search.canonical(own.operations()),
+            Search::Frontiers(Err(error)) | Search::Binding(Err(error)) => Err(*error),
+            Search::Binding(Ok(())) => Err(RequestAnchorError::MissingManifest),
         };
         retain(key, certificate, search);
         result
@@ -180,42 +250,34 @@ impl MailboxRepository<'_> {
                 .author_manifest_id
                 .ok_or(MailboxError::InvalidInput("request author anchor missing"))?,
         );
-        let certificate = request.certificate.decode()?;
-        let (key, mut search) = checkout(operations, current, &certificate);
-        if let Err(error) = &search {
-            let result = RequestAnchorResolution::unavailable(*error);
-            retain(key, &certificate, search);
-            return Ok(result);
+        let binding = self.check_request_anchor_binding(request, operations, current)?;
+        if let Err(error) = binding {
+            return Ok(RequestAnchorResolution::unavailable(error));
         }
-        let known = catalog.manifest(anchor).is_some();
-        let historical = if known {
-            None
-        } else {
-            self.store
-                .manifests()
-                .get_trusted(request.sender, anchor)
-                .map_err(|_| MailboxError::PendingAuthority)?
-        };
-        if known {
-            retain(key, &certificate, search);
+        if catalog.manifest(anchor).is_some() {
             return Ok(RequestAnchorResolution::Ready);
         }
+        let historical = self
+            .store
+            .manifests()
+            .get_trusted(request.sender, anchor)
+            .map_err(|_| MailboxError::PendingAuthority)?;
         let historical = if let Some(manifest) = historical {
             manifest
         } else {
+            let certificate = request.certificate.decode()?;
+            let (key, mut search) = checkout(operations, current, &certificate, true);
             let result = match &mut search {
-                Ok(search) => search.matching(operations, anchor),
-                Err(error) => Err(*error),
+                Search::Frontiers(Ok(search)) => search.matching(operations, anchor),
+                Search::Frontiers(Err(error)) | Search::Binding(Err(error)) => Err(*error),
+                Search::Binding(Ok(())) => Err(RequestAnchorError::MissingManifest),
             };
+            retain(key, &certificate, search);
             match result {
                 Ok(manifest) => manifest,
-                Err(error) => {
-                    retain(key, &certificate, search);
-                    return Ok(RequestAnchorResolution::unavailable(error));
-                }
+                Err(error) => return Ok(RequestAnchorResolution::unavailable(error)),
             }
         };
-        retain(key, &certificate, search);
         let latest = current
             .authority_snapshot()
             .map_err(|_| MailboxError::PendingAuthority)?;

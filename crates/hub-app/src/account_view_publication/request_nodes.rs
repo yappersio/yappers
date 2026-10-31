@@ -41,16 +41,18 @@ pub(super) fn reduce(
         peer: Vec::new(),
     };
     let unavailable_manifests = ManifestCatalog::new();
-    let mut local_catalog = None;
-    let mut peer_catalog = None;
+    let mut local_catalog = std::borrow::Cow::Borrowed(local_manifests);
+    let mut peer_catalog = std::borrow::Cow::Borrowed(
+        peers
+            .get(&descriptor.peer_account)
+            .map_or(&unavailable_manifests, |peer| &peer.manifests),
+    );
     for request in requests {
         let local = request.sender == descriptor.owner_account;
-        let (governance, manifests) = if local {
-            (Some(local_governance), local_manifests)
-        } else if let Some(peer) = peers.get(&request.sender) {
-            (Some(&peer.governance), &peer.manifests)
+        let governance = if local {
+            Some(local_governance)
         } else {
-            (None, &unavailable_manifests)
+            peers.get(&request.sender).map(|peer| &peer.governance)
         };
         let certificate = match request.certificate.decode() {
             Ok(certificate) => certificate,
@@ -77,8 +79,7 @@ pub(super) fn reduce(
             &mut local_catalog
         } else {
             &mut peer_catalog
-        }
-        .get_or_insert_with(|| manifests.clone());
+        };
         let operations = if local {
             evidence.governance()
         } else {
@@ -88,47 +89,69 @@ pub(super) fn reduce(
                 .find(|peer| peer.peer_account == request.sender)
                 .map_or(&[][..], |peer| peer.operations.as_slice())
         };
-        let verified =
-            hub_crypto::mailbox::verify_request_author(&request, request.recipient, &certificate)
-                .is_ok();
-        let resolution = governance.filter(|_| verified).map(|governance| {
-            store.mailbox().resolve_request_anchor(
-                &request,
-                operations,
-                governance,
-                request_manifests,
-            )
-        });
-        let inert = match resolution {
-            None => None,
-            Some(Ok(hub_store::mailbox::requests::RequestAnchorResolution::Ready)) => None,
-            Some(Ok(
-                hub_store::mailbox::requests::RequestAnchorResolution::GovernanceUnavailable,
-            )) => Some(RelationshipRequestReduction::buffered(
-                hub_viewbase::RelationshipLaneBufferReason::GovernanceUnavailable,
-            )),
-            Some(Ok(hub_store::mailbox::requests::RequestAnchorResolution::Unauthorized)) => {
-                Some(RelationshipRequestReduction::unauthorized_author())
-            }
-            _ => request.ext.author_manifest_id.map(|anchor| {
-                RelationshipRequestReduction::buffered(
-                    hub_viewbase::RelationshipLaneBufferReason::MissingManifest {
-                        manifest_id: hub_core::ids::ManifestId::from_bytes(anchor),
-                    },
-                )
-            }),
-        };
-        let node = inert.unwrap_or_else(|| {
+        let reduce = |manifests: &ManifestCatalog| {
             reduce_relationship_request(RelationshipRequestInput {
                 freeze_openings: std::sync::Arc::clone(&freeze_openings),
                 owner: descriptor.owner_account,
                 peer: descriptor.peer_account,
                 request: &request,
                 governance,
-                manifests: request_manifests,
-                quarantine,
+                manifests,
+                quarantine: quarantine.clone(),
             })
-        });
+        };
+        let mut node = reduce(request_manifests.as_ref());
+        let missing = matches!(
+            node.status(),
+            hub_viewbase::RelationshipRequestStatus::Buffered(
+                hub_viewbase::RelationshipLaneBufferReason::MissingManifest { .. }
+            )
+        );
+        let authorized = matches!(
+            node.status(),
+            hub_viewbase::RelationshipRequestStatus::Accepted
+                | hub_viewbase::RelationshipRequestStatus::Rejected(
+                    hub_viewbase::RelationshipLaneRejectionReason::FreezeExcluded
+                )
+        );
+        if (missing || authorized)
+            && let Some(governance) = governance
+        {
+            use hub_store::mailbox::requests::RequestAnchorResolution;
+            let resolution = if missing {
+                store.mailbox().resolve_request_anchor(
+                    &request,
+                    operations,
+                    governance,
+                    request_manifests.to_mut(),
+                )
+            } else {
+                store
+                    .mailbox()
+                    .check_request_anchor_binding(&request, operations, governance)
+                    .map(|binding| {
+                        binding.map_or_else(RequestAnchorResolution::from, |()| {
+                            RequestAnchorResolution::Ready
+                        })
+                    })
+            };
+            node = match resolution {
+                Ok(RequestAnchorResolution::Ready) if missing => reduce(request_manifests.as_ref()),
+                Ok(RequestAnchorResolution::Ready) => node,
+                Ok(RequestAnchorResolution::GovernanceUnavailable) => {
+                    RelationshipRequestReduction::buffered(
+                        hub_viewbase::RelationshipLaneBufferReason::GovernanceUnavailable,
+                    )
+                }
+                Ok(RequestAnchorResolution::Unauthorized) => {
+                    RelationshipRequestReduction::unauthorized_author()
+                }
+                _ if !missing => RelationshipRequestReduction::buffered(
+                    hub_viewbase::RelationshipLaneBufferReason::GovernanceUnavailable,
+                ),
+                _ => node,
+            };
+        }
         if local {
             output.local.push(node);
         } else {

@@ -86,6 +86,17 @@ fn pending_certification_waits_for_activation_and_four_lower_proofs_never_reject
             .unwrap(),
         RequestAnchorResolution::Buffered
     ));
+    let before = DERIVATIONS.with(std::cell::Cell::get);
+    for _ in 0..100 {
+        assert!(matches!(
+            f.store
+                .mailbox()
+                .resolve_request_anchor(&request, &sender, &current, &mut catalog)
+                .unwrap(),
+            RequestAnchorResolution::Buffered
+        ));
+    }
+    assert_eq!(DERIVATIONS.with(std::cell::Cell::get), before);
     sender.extend([proofs[4].clone(), proofs[5].clone()]);
     let (current, _) = latest(request.sender, &sender);
     let mut sender_search = RequestAnchorSearch::new(&sender, &current, &certificate).unwrap();

@@ -24,6 +24,21 @@ pub enum RequestAnchorError {
     /// The accepted authorization's identity or keys differ from the certificate.
     Unauthorized,
 }
+/// Checks the certified authorization binding without selecting or reducing an activation frontier.
+pub fn validate_request_authorization(
+    operations: &[GovernanceEnvelope],
+    current: &CompleteGovernance,
+    certificate: &DeviceCertificate,
+) -> Result<(), RequestAnchorError> {
+    let accepted = current
+        .reduction()
+        .accepted
+        .iter()
+        .map(|node| node.governance_op_id)
+        .collect();
+    frontiers::authorized(operations, &accepted, current, certificate).map(|_| ())
+}
+
 /// Shared ancestry and reduction charge across all candidates of one author/frontier tuple.
 #[derive(Clone, Default)]
 pub struct RequestAnchorWork {
