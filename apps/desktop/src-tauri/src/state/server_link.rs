@@ -145,6 +145,7 @@ impl DesktopState {
         &self,
         link: &str,
     ) -> Result<ServerLinkAppliedResponse, DesktopStateError> {
+        self.require_app_unlocked()?;
         let ServerLink {
             relays,
             mailbox,
@@ -159,7 +160,7 @@ impl DesktopState {
         self.apply_mailbox_setting(
             MailboxSetting::Custom {
                 sources: hub_core::bounded::BoundedVec::new(vec![mailbox])
-                    .map_err(|_| DesktopStateError::MailboxRouteInvalid)?,
+                    .expect("one source fits the catalog bound"),
             },
             Some(RelayChoice::Custom(relays.with_pkarr(pkarr))),
         )

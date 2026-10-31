@@ -8,7 +8,7 @@ import {
 } from "./parseOpenIntent";
 
 const accountId = "a".repeat(64);
-const friendInvite = "hubfriend2:Abc_123";
+const friendInvite = "hubfriend1:Abc_123";
 const inviteLink = `yapinvite1:${"A".repeat(50)}`;
 const joinLink = `yapjoin1:${"B".repeat(50)}`;
 // One char past `SCOPED_INVITE_LINK_MAX_CHARS` (8,192, prefix included):
@@ -22,6 +22,14 @@ const longestJoinLink = `yapjoin1:${"B".repeat(5_932)}`;
 const oversizedJoinLink = `yapjoin1:${"B".repeat(5_933)}`;
 
 describe("validated app-open intents", () => {
+  it("accepts the complete current discovery bound and refuses a longer code", () => {
+    const longest = `hubfriend1:${"A".repeat(2814)}`;
+    expect(isFriendInvite(longest)).toBe(true);
+    expect(isFriendInvite(`${longest}A`)).toBe(false);
+    expect(parseOpenIntent(`yappers://people/add?invite=${longest}`)).toEqual({
+      ok: true, intent: { kind: "add-friend", invite: longest },
+    });
+  });
   it("refuses the old scheme and old wrapped link prefixes", () => {
     expect(parseOpenIntent("iroh-hub://devices")).toEqual({ ok: false, error: "invalid-scheme" });
     for (const link of [`hubjoin1:${"B".repeat(50)}`, `hubinvite1:${"A".repeat(50)}`]) {

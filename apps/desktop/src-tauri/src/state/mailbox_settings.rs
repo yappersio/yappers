@@ -47,6 +47,7 @@ pub(super) struct DesktopMailboxSettings {
     path: PathBuf,
     operator: CatalogSources,
     choice: Mutex<MailboxSetting>,
+    probe: tokio::sync::Mutex<()>,
 }
 impl DesktopMailboxSettings {
     pub(super) fn open(data_dir: &Path, operator: CatalogSources) -> Self {
@@ -59,6 +60,7 @@ impl DesktopMailboxSettings {
             path,
             operator,
             choice: Mutex::new(choice),
+            probe: tokio::sync::Mutex::new(()),
         }
     }
     fn choice(&self) -> MailboxSetting {
@@ -218,6 +220,7 @@ impl DesktopState {
         setting: MailboxSetting,
         relays: Option<RelayChoice>,
     ) -> Result<(), DesktopStateError> {
+        self.require_app_unlocked()?;
         let load = catalog::compile(&self.mailbox_settings.sources(&setting))
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let generation = {
@@ -241,6 +244,7 @@ impl DesktopState {
                     _ => DesktopStateError::MailboxSettingsUnavailable,
                 })?;
             let mut network = self.network.lock().await;
+            self.require_app_unlocked()?;
             let previous_relays = self.relay_settings.choice();
             let relays_changed = match relays {
                 Some(relays) => self.relay_settings.apply_changed(relays, &mut network)?,
@@ -272,7 +276,10 @@ impl DesktopState {
     }
     /// Performs an effect-free Describe against an independently supplied pin.
     pub async fn test_mailbox(&self, source: MailboxCatalogSource) -> MailboxTestResponse {
-        if self.shutting_down.load(Ordering::Acquire) {
+        let Ok(_probe) = self.mailbox_settings.probe.try_lock() else {
+            return MailboxTestResponse::failed("unavailable");
+        };
+        if self.require_app_unlocked().is_err() || self.shutting_down.load(Ordering::Acquire) {
             return MailboxTestResponse::failed("unavailable");
         }
         let Ok(load) = catalog::compile(std::slice::from_ref(&source)) else {
@@ -284,7 +291,7 @@ impl DesktopState {
         let Some(endpoint) = configured.endpoints().first() else {
             return MailboxTestResponse::failed("invalid_catalog");
         };
-        let mode = self.network.lock().await.endpoint_mode();
+        let mode = self.connection_privacy.mode();
         if mode == EndpointMode::LocalOnly {
             return MailboxTestResponse::failed("unavailable");
         }

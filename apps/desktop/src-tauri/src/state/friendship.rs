@@ -603,6 +603,15 @@ fn account_friend_invite_error(error: &AccountFriendControlError) -> DesktopStat
         AccountFriendControlError::LocalHubCard(LocalHubCardError::Publication(error)) => {
             match error.as_ref() {
                 AuthorityPublishError::Fetch(error) => match error.as_ref() {
+                    FetchError::Client(ClientError::Refused { code, .. })
+                        if matches!(
+                            *code,
+                            hub_core::mailbox::error::ErrorCode::RETRY_LATER
+                                | hub_core::mailbox::error::ErrorCode::QUOTA
+                        ) =>
+                    {
+                        DesktopStateError::FriendInviteServiceUnreachable
+                    }
                     FetchError::Client(ClientError::Refused { .. }) => {
                         DesktopStateError::FriendInviteRegistrationRejected
                     }
@@ -686,6 +695,30 @@ mod publication_error_tests {
             friend_invite_preparation_error(&error),
             DesktopStateError::FriendInviteRegistrationRejected
         ));
+    }
+
+    #[test]
+    fn transient_mailbox_refusals_remain_retryable_service_failures() {
+        for code in [
+            hub_core::mailbox::error::ErrorCode::RETRY_LATER,
+            hub_core::mailbox::error::ErrorCode::QUOTA,
+        ] {
+            let error = DesktopFriendNetworkError::Friend(
+                LocalHubCardError::Publication(Box::new(AuthorityPublishError::from(
+                    FetchError::Client(ClientError::Refused {
+                        code,
+                        retry_after_ms: 1000,
+                        current_revision: 0,
+                        unsupported_kind: hub_core::mailbox::ops::FrameKind::NONE,
+                    }),
+                )))
+                .into(),
+            );
+            assert!(matches!(
+                friend_invite_preparation_error(&error),
+                DesktopStateError::FriendInviteServiceUnreachable
+            ));
+        }
     }
 
     #[test]

@@ -222,3 +222,58 @@ async fn configured_sources_report_unfinished_account_setup_until_publication_co
     state.shutdown_network().await;
     mailbox.shutdown().await;
 }
+
+#[tokio::test]
+async fn probes_are_single_flight_and_use_the_saved_mode_before_network_start() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(crate::network::DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    let hold = state.mailbox_settings.probe.lock().await;
+    assert_eq!(
+        state.test_mailbox(source(41)).await.error,
+        Some("unavailable")
+    );
+    drop(hold);
+    assert_eq!(state.connection_privacy.mode(), EndpointMode::LocalOnly);
+    assert_eq!(
+        state.test_mailbox(source(41)).await.error,
+        Some("unavailable")
+    );
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_locked_app_cannot_replace_pins_apply_a_server_link_or_start_a_probe() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(crate::network::DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    state
+        .create_account_with_password(Some("mailbox lock test".into()))
+        .await
+        .unwrap();
+    state.app_lock().unwrap();
+    assert!(matches!(
+        state.set_mailbox_settings(MailboxSetting::Operator).await,
+        Err(DesktopStateError::AppLock(
+            super::super::app_lock::AppLockErrorKind::Locked
+        ))
+    ));
+    assert!(matches!(
+        state.apply_server_link("invalid").await,
+        Err(DesktopStateError::AppLock(
+            super::super::app_lock::AppLockErrorKind::Locked
+        ))
+    ));
+    assert_eq!(
+        state.test_mailbox(source(41)).await.error,
+        Some("unavailable")
+    );
+    assert!(!state.mailbox_settings.path.exists());
+    assert_eq!(state.app.mailbox_catalog().unwrap().stores().count(), 0);
+}

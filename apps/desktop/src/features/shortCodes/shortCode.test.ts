@@ -72,7 +72,7 @@ describe("formatShortCodeInput: a code as it is typed", () => {
   });
 
   it("leaves a long invite and a permanent code exactly as pasted", () => {
-    for (const text of ["hubfriend2:Abc_def-123", "yapjoin1:xYz", "yapcode1:Abc-Def_123"]) {
+    for (const text of ["hubfriend1:Abc_def-123", "yapjoin1:xYz", "yapcode1:Abc-Def_123"]) {
       expect(formatShortCodeInput(text)).toBe(text);
     }
   });
@@ -85,7 +85,7 @@ describe("formatShortCodeInput: a code as it is typed", () => {
 describe("parseInviteInput: what a submitted field holds", () => {
   it("tells a code from a long invite or a permanent code", () => {
     expect(parseInviteInput(" 4xh2k 9mq7r ")).toEqual({ kind: "code", code: "4XH2K-9MQ7R" });
-    expect(parseInviteInput(" hubfriend2:abc ")).toEqual({ kind: "long", text: "hubfriend2:abc" });
+    expect(parseInviteInput(" hubfriend1:abc ")).toEqual({ kind: "long", text: "hubfriend1:abc" });
     expect(parseInviteInput("yapcode1:abc")).toEqual({ kind: "long", text: "yapcode1:abc" });
   });
 

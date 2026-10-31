@@ -1,9 +1,5 @@
-//! The account's mailbox choice as Tauri commands (plan slice M07i, owner
-//! decision 58). Each command forwards to its `DesktopState` method; see
-//! `state/mailbox_settings.rs` for the choice, the operator's mailbox, the
-//! DTOs and how a change applies. A change may restart the account network,
-//! so `set_mailbox_settings` invalidates the app snapshot whatever its
-//! outcome, as the content settings do.
+//! Explicit mailbox catalog settings and bounded service probes. Changes invalidate the
+//! app snapshot after the account runtime reconciles its configured sources.
 
 use crate::state::mailbox_settings::MailboxCatalogSource;
 use tauri::{AppHandle, State};
@@ -15,6 +11,7 @@ use crate::state::{DesktopState, MailboxSetting, MailboxSettingsResponse, Mailbo
 pub async fn mailbox_settings(
     state: State<'_, DesktopState>,
 ) -> Result<MailboxSettingsResponse, CommandError> {
+    state.require_app_unlocked()?;
     state.mailbox_settings().await.map_err(Into::into)
 }
 
@@ -29,12 +26,12 @@ pub async fn set_mailbox_settings(
     result.map_err(Into::into)
 }
 
-/// Answers with the test's outcome, a refused route included; never fails
-/// (test round 1, T39).
+/// Returns a bounded probe outcome after the app-lock gate.
 #[tauri::command]
 pub async fn test_mailbox(
     source: MailboxCatalogSource,
     state: State<'_, DesktopState>,
 ) -> Result<MailboxTestResponse, CommandError> {
+    state.require_app_unlocked()?;
     Ok(state.test_mailbox(source).await)
 }

@@ -169,8 +169,8 @@ describe("MailboxSettingsView", () => {
 
 
   it.each([
-    ["mailbox_unreachable", "The mailbox didn't answer, so nothing changed."],
-    ["mailbox_not_a_mailbox", "isn't a Yappers mailbox, so nothing changed."],
+    ["mailbox_settings_in_use", "Keep their configuration."],
+    ["app_locked", "Yappers is locked. Unlock it, then try again."],
   ])("explains the refusal %s", (code, sentence) => {
     render({
       draft: { choice: "custom", customText: "{}" },

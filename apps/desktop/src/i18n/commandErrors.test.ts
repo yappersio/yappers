@@ -96,13 +96,11 @@ describe("EN/TR command error presentation", () => {
     expect(serverLinkErrorCode("DeviceUnavailable")).toBe("backend_unavailable");
   });
 
-  it("preserves contextual refusals and the mailbox grace date in EN and TR", () => {
-    expect(enCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Oct 2026")).toContain("Switch to another after 14 Oct 2026");
-    expect(trCatalog.mailbox.refusal("mailbox_rotation_in_grace", "14 Eki 2026")).toContain("14 Eki 2026 sonrası");
-    for (const code of ["mailbox_unreachable", "mailbox_not_a_mailbox"]) {
-      expect(enCatalog.mailbox.refusal(code, null)).toContain("nothing changed");
-      expect(trCatalog.mailbox.refusal(code, null)).toContain("hiçbir şey değişmedi");
-    }
+  it("preserves current contextual refusals in EN and TR", () => {
+    expect(enCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("Keep their configuration");
+    expect(trCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("koru");
+    expect(enCatalog.mailbox.refusal("app_locked", null)).toContain("Unlock it");
+    expect(trCatalog.mailbox.refusal("app_locked", null)).toContain("Kilidi");
     expect(enCatalog.network.serverRelayFailed("relay.example", "unreachable")).toBe("Relay relay.example didn't answer.");
     expect(trCatalog.network.serverRelayFailed("relay.example", "unreachable")).toBe("relay.example aktarma sunucusu yanıt vermedi.");
     expect(enCatalog.network.serverRelayFailed("relay.example", "unavailable", "future_relay_error")).toContain("Detail code: future_relay_error");

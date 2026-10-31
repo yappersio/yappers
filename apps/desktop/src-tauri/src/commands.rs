@@ -210,7 +210,6 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentStagingUnavailable => {
                 "space_attachment_staging_unavailable"
             }
-            DesktopStateError::MailboxRouteInvalid => "mailbox_route_invalid",
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
             DesktopStateError::MailboxSettingsInUse => "mailbox_settings_in_use",
             DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),

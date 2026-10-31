@@ -911,11 +911,11 @@ async function prepareFriendInvite(page) {
   await pollUntil(
     async () => {
       const value = await page.locator(".friend-code-actions strong").textContent().catch(() => null);
-      return value?.startsWith("hubfriend2:") ? true : null;
+      return value?.startsWith("hubfriend1:") ? true : null;
     },
     { timeoutMs: workflowTimeoutMs, message: "friend invite did not become visible" },
   );
-  return copyProductText(page, "Copy friend invite", (value) => value.startsWith("hubfriend2:"));
+  return copyProductText(page, "Copy friend invite", (value) => value.startsWith("hubfriend1:"));
 }
 
 async function requestFriendVisible(page, friendInvite) {

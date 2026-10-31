@@ -102,10 +102,10 @@ describe("applyServerLinkText", () => {
       kind: "invalid",
       error: "malformed",
     });
-    const silent = vi.fn(async () => Promise.reject({ code: "mailbox_unreachable" }));
+    const silent = vi.fn(async () => Promise.reject({ code: "mailbox_settings_in_use" }));
     expect(await applyServerLinkText(" x ", silent)).toEqual({
       kind: "refused",
-      code: "mailbox_unreachable",
+      code: "mailbox_settings_in_use",
     });
     expect(silent).toHaveBeenCalledWith("yappers-server:x");
     expect(serverLinkError("relay_settings_unavailable")).toBeNull();

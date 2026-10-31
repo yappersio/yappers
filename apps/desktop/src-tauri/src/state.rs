@@ -803,9 +803,6 @@ pub enum DesktopStateError {
     SpaceAttachmentPasteInvalid,
     /// The device could not write the copy of a pasted file.
     SpaceAttachmentStagingUnavailable,
-    /// A custom mailbox route names no usable mailbox for the network's
-    /// transport (plan slice M07i).
-    MailboxRouteInvalid,
     MailboxSettingsUnavailable,
     /// The requested configuration removes a root-bound service pin.
     MailboxSettingsInUse,

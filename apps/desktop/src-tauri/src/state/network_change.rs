@@ -19,8 +19,7 @@
 //! - A burst carries the newest network generation its callbacks saw. The account endpoint is
 //!   told only while that generation still runs: a network started since bound after the
 //!   change and read the new interfaces itself, and the endpoint of an account switched to
-//!   since is never told of a change from before it ran. The embedded mailbox is told
-//!   whichever service runs at the time; a replaced one is never reached.
+//!   since is never told of a change from before it ran.
 
 use std::sync::atomic::Ordering;
 
