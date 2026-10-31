@@ -166,9 +166,7 @@ impl Worker {
             self.selection = None;
             completed.map_err(|_| FetchError::Poisoned)??
         };
-        self.scan = batch.scan;
-        let mut next = batch.wake_at_ms;
-        if let Some(key) = batch.key {
+        if batch.key.is_some() {
             while self
                 .puts
                 .front()
@@ -179,6 +177,10 @@ impl Worker {
             if self.puts.len() >= PACE_SUBMITS {
                 return Ok(self.puts.front().map(|at| *at + PACE_WINDOW));
             }
+        }
+        self.scan = batch.scan;
+        let mut next = batch.wake_at_ms;
+        if let Some(key) = batch.key {
             let opportunity = resources.fetch.begin_until(until).await?;
             let current = self.clock.now_ms(&self.app).ok_or(CarrierError::Clock)?;
             let result = timeout_at(

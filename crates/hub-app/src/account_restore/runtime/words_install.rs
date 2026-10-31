@@ -158,7 +158,7 @@ fn install(
         &mut input.status,
         Phase::AuthorizingDevice,
     )?;
-    let _guard = app
+    let guard = app
         .account_restore
         .cancel
         .lock()
@@ -183,6 +183,7 @@ fn install(
             unix_now_ms_saturating(),
         )
         .map_err(|_| Reason::ActivationFailed)?;
+    drop(guard);
     app.rebuild_current_account_authority(input.status.account_id)
         .map_err(|_| Reason::ActivationFailed)?;
     if app

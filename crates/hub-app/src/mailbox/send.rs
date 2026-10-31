@@ -88,6 +88,27 @@ pub enum SendWork {
     /// No work is ready before this corrected time.
     WaitUntil(u64),
 }
+/// Shared live-start and hedge decisions consumed by both the direct owner and the send reducer.
+pub(crate) fn live_actions(opportunity: SendOpportunity) -> Vec<SendWork> {
+    let mut actions = Vec::new();
+    if opportunity.live_started_at_ms.is_none() {
+        actions.push(SendWork::Live);
+    }
+    let hedge = opportunity
+        .live_link
+        .then_some(opportunity.live_started_at_ms)
+        .flatten()
+        .and_then(|at| at.checked_add(LIVE_HEDGE_MS));
+    if opportunity.live_link && opportunity.live_started_at_ms.is_none()
+        || hedge.is_some_and(|until| opportunity.now_ms < until)
+    {
+        actions.push(SendWork::WaitUntil(
+            hedge.unwrap_or(opportunity.now_ms.saturating_add(LIVE_HEDGE_MS)),
+        ));
+    }
+    actions
+}
+
 /// Computes outstanding hard/soft work without interpreting a storage ACK as delivery.
 pub fn work_state(row: &ClientSendRow) -> MailboxResult<(Hard, SoftWork)> {
     let hard = if terminal(row) {
@@ -133,29 +154,22 @@ pub fn next_work(
     let own = row.kind == InnerKind::OWN_HISTORY;
     let packet = row.kind == InnerKind::PACKET;
     let cancel_pending = row.phase == SendPhase::CANCEL_PENDING;
-    let mut actions = Vec::new();
-    let hedge = if own {
-        row.created_at_ms.checked_add(OWN_HISTORY_GRACE_MS)
-    } else if packet && !cancel_pending && !row.hard_complete && opportunity.live_link {
-        opportunity
-            .live_started_at_ms
-            .and_then(|at| at.checked_add(LIVE_HEDGE_MS))
+    let mut actions = if packet && !cancel_pending && !row.hard_complete {
+        live_actions(opportunity)
     } else {
-        None
+        Vec::new()
     };
-    if packet && !cancel_pending && !row.hard_complete && opportunity.live_started_at_ms.is_none() {
-        actions.push(SendWork::Live);
-    }
-    if (packet
-        && !cancel_pending
-        && opportunity.live_link
-        && !row.hard_complete
-        && opportunity.live_started_at_ms.is_none())
-        || hedge.is_some_and(|until| opportunity.now_ms < until)
+    if actions
+        .iter()
+        .any(|action| matches!(action, SendWork::WaitUntil(_)))
     {
-        actions.push(SendWork::WaitUntil(
-            hedge.unwrap_or(opportunity.now_ms.saturating_add(LIVE_HEDGE_MS)),
-        ));
+        return Ok(actions);
+    }
+    if own
+        && let Some(until) = row.created_at_ms.checked_add(OWN_HISTORY_GRACE_MS)
+        && opportunity.now_ms < until
+    {
+        actions.push(SendWork::WaitUntil(until));
         return Ok(actions);
     }
     let mut next = u64::MAX;

@@ -11,10 +11,7 @@ use hub_core::{
     },
     packet::PacketEnvelope,
 };
-use hub_store::mailbox::{
-    MailboxError,
-    send_intent::{SendEvidence, SendKey},
-};
+use hub_store::mailbox::{MailboxError, send_intent::SendKey};
 
 /// Exact current own-history packet and copy metadata seen by the test transport.
 #[derive(Clone)]
@@ -93,20 +90,20 @@ pub(super) async fn send(
         .load_send(key)?
         .ok_or(MailboxError::NotFound)?;
     use crate::mailbox::send::{SendOpportunity, SendWork, next_work};
-    let actions = next_work(
-        &intent.row,
-        SendOpportunity {
-            now_ms,
-            live_link: false,
-            live_started_at_ms: None,
-            authority_ready: 3,
-        },
-    )?;
-    let service = actions.iter().find_map(|work| match work {
-        SendWork::Put(store) | SendWork::Status(store) => Some(*store),
-        _ => None,
+    let facts = SendOpportunity {
+        now_ms,
+        live_link: false,
+        live_started_at_ms: None,
+        authority_ready: 3,
+    };
+    let actions = next_work(&intent.row, facts)?;
+    let work = actions.iter().copied().find(|work| {
+        matches!(
+            work,
+            SendWork::Put(_) | SendWork::Status(_) | SendWork::StatusVariant { .. }
+        )
     });
-    let Some(service) = service else {
+    let Some(work) = work else {
         return Ok(OwnSendReport {
             reconcile: false,
             committed: false,
@@ -120,6 +117,16 @@ pub(super) async fn send(
                 .min(),
         });
     };
+    use crate::mailbox::send::attempt::{ContactObservation, PreparedOwnAttempt};
+    let attempt = PreparedOwnAttempt::prepare(
+        worker.app.store(),
+        &worker.device,
+        key,
+        work,
+        facts,
+        now_ms.saturating_add(30_000),
+    )?;
+    let service = attempt.store_id();
     let destination = intent
         .row
         .destinations
@@ -130,8 +137,23 @@ pub(super) async fn send(
             (destination.ticket.decode().ok()?.store_id == service).then_some(destination)
         })
         .ok_or(MailboxError::NotFound)?;
-    let header = destination.header.ok_or(MailboxError::NotFound)?.decode()?;
-    let copy_id = header.copy_id;
+    let copy_id = attempt.copy_id();
+    let header = destination
+        .header
+        .into_iter()
+        .chain(
+            destination
+                .prior
+                .as_slice()
+                .iter()
+                .map(|prior| prior.decode().map(|prior| prior.header))
+                .collect::<Result<Vec<_>, _>>()?,
+        )
+        .map(|header| header.decode())
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .find(|header| header.copy_id == copy_id)
+        .ok_or(MailboxError::NotFound)?;
     let inner: Inner =
         decode_canonical_body(intent.inner.as_deref().ok_or(MailboxError::NotFound)?)?;
     let envelope = decode_canonical_body(inner.artifact.as_slice())?;
@@ -143,22 +165,15 @@ pub(super) async fn send(
     .await;
     let repository = worker.app.store().mailbox();
     let row = match outcome {
-        SubmitOutcome::Committed => repository.apply_copy_evidence(
-            key,
-            copy_id,
-            SendEvidence::StoreCommitted {
-                store: service,
-                observed_at_ms: now_ms,
-            },
-        )?,
-        SubmitOutcome::Uncertain => repository.apply_copy_evidence(
-            key,
-            copy_id,
-            SendEvidence::Uncertain {
-                store: service,
-                retry_at_ms: now_ms.saturating_add(30_000),
-            },
-        )?,
+        SubmitOutcome::Committed => {
+            attempt.observe(worker.app.store(), ContactObservation::Committed, now_ms)?
+        }
+        SubmitOutcome::Uncertain => {
+            repository
+                .load_send(key)?
+                .ok_or(MailboxError::NotFound)?
+                .row
+        }
         SubmitOutcome::RetryLater | SubmitOutcome::Refused => {
             use hub_core::mailbox::{
                 error::{ErrorCode, ErrorReply},
@@ -174,8 +189,9 @@ pub(super) async fn send(
                 unsupported_kind: FrameKind::NONE,
                 ext: Default::default(),
             };
-            let next = crate::mailbox::send::refuse(&intent.row, service, &error, now_ms, 30_000)?;
-            repository.transition_send(key, intent.row.generation, &next.row)?
+            attempt
+                .refuse(worker.app.store(), &error, now_ms, 30_000)?
+                .row
         }
     };
     Ok(OwnSendReport {

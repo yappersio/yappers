@@ -56,7 +56,8 @@ const FAILOVER_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// copy starts alongside them, when some device of the peer has a live link; with none, the
 /// copy starts with the dials. A dial to an offline device ends only with its connect timeout
 /// (10 s), and a sender closed or frozen meanwhile left the packet on itself until its next start.
-const MAILBOX_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(2_500);
+const MAILBOX_HEDGE_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(crate::mailbox::send::LIVE_HEDGE_MS);
 const _: () = assert!(
     MAILBOX_HEDGE_DELAY.as_millis()
         < hub_net::ProtocolLimits::for_protocol(hub_net::HubProtocol::FriendRequest)
@@ -1269,8 +1270,20 @@ impl<'app> DeliveryRetry<'app> {
                 "dm mailbox hedge: armed"
             );
         }
+        let actions = crate::mailbox::send::live_actions(crate::mailbox::send::SendOpportunity {
+            now_ms,
+            live_link,
+            live_started_at_ms: None,
+            authority_ready: 0,
+        });
+        let start = actions.into_iter().find_map(|action| match action {
+            crate::mailbox::send::SendWork::WaitUntil(at) => Some(Box::pin(tokio::time::sleep(
+                std::time::Duration::from_millis(at.saturating_sub(now_ms)),
+            ))),
+            _ => None,
+        });
         Some(MailboxHedge {
-            start: live_link.then(|| Box::pin(tokio::time::sleep(MAILBOX_HEDGE_DELAY))),
+            start,
             // Bounded from its first poll, after any hedge delay, not from now.
             work: Box::pin(async move {
                 run_bounded_mailbox_work(

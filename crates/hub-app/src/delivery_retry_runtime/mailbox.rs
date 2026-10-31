@@ -41,6 +41,7 @@ pub(super) struct MailboxRetryCursor {
     more_requests: bool,
     phase: Phase,
     root_setup_after: Option<Instant>,
+    root_setup_failures: u8,
 }
 
 #[derive(Default)]
@@ -110,7 +111,9 @@ impl MailboxRetryCursor {
                         Err(_) => Some(Duration::from_secs(30)),
                     };
                     let mut delay = delay;
-                    if self.root_setup_after.is_none_or(|at| at <= Instant::now()) {
+                    if self.root_setup_failures < 8
+                        && self.root_setup_after.is_none_or(|at| at <= Instant::now())
+                    {
                         match crate::mailbox::enrollment::resume_foreground(
                             app.as_ref(),
                             &endpoint,
@@ -119,13 +122,16 @@ impl MailboxRetryCursor {
                         )
                         .await
                         {
-                            Ok(()) => self.root_setup_after = None,
+                            Ok(()) => {
+                                self.root_setup_after = None;
+                                self.root_setup_failures = 0;
+                            }
                             Err(_) => {
-                                self.root_setup_after =
-                                    Some(Instant::now() + Duration::from_secs(30));
-                                delay = Some(delay.map_or(Duration::from_secs(30), |old| {
-                                    old.min(Duration::from_secs(30))
-                                }));
+                                self.root_setup_failures += 1;
+                                if let Some(retry) = root_setup_delay(self.root_setup_failures) {
+                                    self.root_setup_after = Some(Instant::now() + retry);
+                                    delay = Some(delay.map_or(retry, |old| old.min(retry)));
+                                }
                             }
                         }
                     }
@@ -225,5 +231,28 @@ impl MailboxRetryCursor {
             retry_in: next.map(|at| Duration::from_millis(at.saturating_sub(now_ms))),
             issue: None,
         })
+    }
+}
+
+fn root_setup_delay(failures: u8) -> Option<Duration> {
+    (failures < 8).then(|| Duration::from_secs(30 * (1_u64 << failures.saturating_sub(1))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn root_setup_failures_back_off_and_end_before_an_unbounded_retry_loop() {
+        let delays = (1..=8).map(root_setup_delay).collect::<Vec<_>>();
+        assert_eq!(delays.first(), Some(&Some(Duration::from_secs(30))));
+        assert_eq!(delays.last(), Some(&None));
+        assert!(
+            delays
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .all(|pair| pair.first() < pair.get(1))
+        );
     }
 }

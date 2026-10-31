@@ -389,8 +389,7 @@ impl crate::HubApp {
                 .map_err(crate::AppPasswordError::Unlock)?;
             self.replace_app_password_open(Some(unlocked));
         }
-        // Pending root/device cache remains private for eventual union repair.
-        // Without the future mailbox child there is deliberately no live retry.
+        // Network repair belongs to the account runtime after handoff.
         Ok(activated)
     }
 }

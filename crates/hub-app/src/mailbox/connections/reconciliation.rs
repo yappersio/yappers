@@ -1,42 +1,8 @@
-//! Foreground digest preparation is separate from fixed-size wake-time observation.
+//! Current owner Auth hints are checked against the caller's verified grant snapshot.
 //! Cancellation leaves admitted blocking work holding the same bounded setup lane.
 
 use super::*;
-use hub_core::mailbox::ids::StoreId;
 use hub_store::mailbox::control::{OwnGrantSnapshot, OwnerReconciliation};
-
-impl AccountMailboxConnections {
-    /// Prepares a local exact grant snapshot during explicit startup/foreground work.
-    /// This full bounded ledger scan never belongs inside a phone fetch opportunity.
-    /// At most two admitted local setup jobs can run, including detached work.
-    pub async fn prepare_foreground_grants(
-        &self,
-        service: StoreId,
-        activation: Option<CanonicalBytes<GovernanceEnvelope, 2048>>,
-    ) -> Result<Arc<OwnGrantSnapshot>, FetchError> {
-        let pin = self.catalog.pin(service).ok_or(FetchError::Identity)?;
-        let permit = Arc::clone(&self.setup)
-            .try_acquire_owned()
-            .map_err(|_| FetchError::Busy)?;
-        let store = Arc::clone(&self.store);
-        let device = Arc::clone(&self.device);
-        let account = self.account;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let prepared = store.mailbox().prepare_slot(
-                account,
-                &device,
-                service,
-                pin.service_key(),
-                activation,
-            )?;
-            prepared.own_grant_snapshot(&store, &device).map(Arc::new)
-        })
-        .await
-        .map_err(|_| FetchError::Poisoned)?
-        .map_err(Into::into)
-    }
-}
 
 impl SlotConnection {
     /// Records this exact reader's Auth hints against a foreground-prepared digest.

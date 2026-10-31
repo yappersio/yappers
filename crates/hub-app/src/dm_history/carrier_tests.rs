@@ -1139,16 +1139,16 @@ async fn a_newer_local_event_during_submission_is_not_settled_away() {
     assert_eq!(newer.subject, older.subject);
     assert!(newer.revision > older.revision);
     release.notify_one();
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    assert!(
-        intents(&author, account.id()).contains(&newer)
-            || own_sends(&author, account.id())
-                .iter()
-                .any(|row| row.source_revision == newer.history_seq),
-        "the newer source remains staged or frozen independently of the older copy"
-    );
     mailbox.wait_for(2).await;
     let copies = mailbox.copies();
+    assert_eq!(
+        copies
+            .iter()
+            .map(|copy| copy.envelope.delivery_revision)
+            .collect::<Vec<_>>(),
+        vec![older.revision, newer.revision],
+        "both exact revisions survive the older commitment"
+    );
     assert_eq!(copies[0].envelope.delivery_revision, older.revision);
     let latest = copies
         .iter()
@@ -1273,8 +1273,8 @@ async fn restart_between_commit_and_submit_submits_once_after_the_grace() {
     assert!(intents(&author, account.id()).is_empty());
 }
 
-/// Stopping the DM history runtime flushes: the carrier submits every intent a sibling still
-/// lacks, due or not, and drops one it holds; a mailbox that does not answer cannot hold the
+/// Stopping the DM history runtime flushes due work a sibling still lacks and drops work
+/// already held. Young intents retain their five-second grace; a silent mailbox cannot hold the
 /// stop past three seconds.
 #[tokio::test]
 async fn graceful_shutdown_flushes_pending_intents_within_three_seconds() {
@@ -1345,24 +1345,18 @@ async fn graceful_shutdown_flushes_pending_intents_within_three_seconds() {
             Box::pin(std::future::pending::<SubmitOutcome>())
         })
     };
-    configure_for_test(
+    // Cancel before the background turn so the stalled attempt belongs to the shutdown flush.
+    let worker = Worker::start(
         &author,
-        CarrierTestConfig {
-            clock: CarrierClock::System,
-            hook,
-        },
-    );
-    let runtime = DmHistoryRuntime::spawn(
-        Arc::clone(&author),
-        endpoint.clone(),
-        identity,
-        Arc::clone(&account.devices[0]),
-        DmHistorySessionConfig::production(),
+        &endpoint,
+        &account.devices[0],
+        CarrierClock::System,
+        hook,
     );
     let stopping = std::time::Instant::now();
-    runtime.shutdown().await.unwrap();
+    worker.stop().await;
     let elapsed = stopping.elapsed();
-    assert!((1..=2).contains(&entered.load(std::sync::atomic::Ordering::SeqCst)));
+    assert_eq!(entered.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(
         elapsed >= SHUTDOWN_FLUSH - Duration::from_millis(100),
         "{elapsed:?}"
@@ -1647,3 +1641,6 @@ async fn the_running_carrier_freezes_deadlines_with_the_agreed_message_clock_off
     worker.stop().await;
     endpoint.close().await;
 }
+
+#[path = "carrier_tests/shutdown.rs"]
+mod shutdown;

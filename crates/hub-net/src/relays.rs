@@ -23,8 +23,7 @@
 //! The short, attended endpoints of pairing (joiner and approver) and of a
 //! recovering device bind no fallback task, so they take the choice with the
 //! default relays added ([`RelayChoice::with_default_relays`]): a custom
-//! relay that is down never leaves their code without a home relay. The
-//! embedded mailbox (a separate service) keeps the default relays.
+//! relay that is down never leaves their code without a home relay.
 
 mod fallback;
 mod last_resort;
