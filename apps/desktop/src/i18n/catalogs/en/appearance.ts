@@ -105,13 +105,13 @@ export const appearanceMessages = {
   ambientOff: "Off",
 
   terminalColors: {
-    title: "Threshold colours", note: "Ink and paper · only on this device.",
+    title: "Threshold colours",
     presets: "Presets", names: { classic: "Classic", amber: "Amber", phosphor: "Phosphor",
       ice: "Ice blue", inverted: "Inverted" },
     ink: "Ink", paper: "Paper", custom: (name: string) => `Custom ${name.toLowerCase()}`,
     hex: "Enter a hex colour, such as #FFCC66.",
     contrast: (ratio: string) => `Not applied: ${ratio}:1 contrast. Choose at least 7:1.`,
-    readable: "Readable pair. Preview live; keep changes to save.", preview: "Colour preview",
+    preview: "Colour preview",
     sample: "Home", sampleBody: "A quiet place for your conversations.",
   },
   densityComfortable: "Comfortable",

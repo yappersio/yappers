@@ -38,7 +38,7 @@ describe("Threshold planets", () => {
     expect(atlas.dock([...subset].reverse())).toEqual(new Map([...initial].reverse()));
     expect(atlas.peek(subset[0])).toBe(initial.get(subset[0]));
     atlas.dock(ids.slice(2, 4));
-    expect(atlas.size).toBe(2);
+    expect(ids.filter(id => atlas.peek(id))).toEqual(ids.slice(2, 4));
     expect(atlas.peek(subset[0])).toBeUndefined();
   });
   it("prepares once per order, retains snapshots on remount and isolates accounts", () => {

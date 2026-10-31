@@ -1,3 +1,4 @@
+// Commit-time copies stay inert, blank passwords and stub media; rasters never clone.
 import { isRendered } from "../../browser/isRendered";
 const rasterVisibility = { opacityProperty: true, visibilityProperty: true };
 const MEDIA = "iframe,video,audio,object,embed";
@@ -17,7 +18,7 @@ function* painted(root: HTMLElement) {
       else if (empty) return NodeFilter.FILTER_ACCEPT;
       else if (box.bottom < bounds.top || box.top > bounds.bottom ||
           box.right < bounds.left || box.left > bounds.right) cut.add(node);
-      if (!isRendered(node, rasterVisibility)) hidden.add(node);
+      if (hidden.has(node.parentNode!) || !isRendered(node, rasterVisibility)) hidden.add(node);
       return NodeFilter.FILTER_ACCEPT;
     },
   });

@@ -1,7 +1,6 @@
 @layer hub.mobile-skins {
   :root.hub-exp-terminal[data-mobile-runtime] {
-    --mobile-radius-control: 0px;
-    --mobile-radius-panel: 0px;
+    --mobile-radius-control: 0px; --mobile-radius-panel: 0px;
     --mobile-paper-opacity: 100%;
     --mobile-tab-font: var(--hub-type-nav-item);
     --mobile-tab-fill: var(--hub-text-primary);
@@ -9,57 +8,35 @@
 
     .mobile-shell { background: var(--hub-bg-window); }
     .mobile-shell .mobile-header {
-      border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
-    }
+      border-block-end: var(--hub-line-width) solid var(--hub-line-subtle); }
     .mobile-header-detail { display: none; }
-    .mobile-channel-identity strong, .mobile-title-fallback {
-      font: var(--hub-type-channel-title);
-    }
+    .mobile-channel-identity strong, .mobile-title-fallback { font: var(--hub-type-channel-title); }
     .mobile-channel-identity small { font: var(--hub-type-micro); }
-    .mobile-dock-space:is(:hover, :focus-visible) {
-      background: var(--terminal-checker-fill);
-    }
+    .mobile-dock-space:is(:hover, :focus-visible) { background: var(--terminal-checker-fill); }
     .mobile-dock { overflow: hidden; }
     .mobile-dock .hub-scope-switcher.hub-part-root {
-      flex: 1; block-size: 0; min-block-size: 0; overflow-y: auto;
-    }
+      flex: 1; block-size: 0; min-block-size: 0; overflow-y: auto; }
     .mobile-dock > .hub-scope-icon-button {
-      flex-shrink: 0;
-      background: var(--hub-bg-window);
-    }
+      flex-shrink: 0; background: var(--hub-bg-window); }
     .mobile-dock-items .mobile-dock-space { block-size: var(--hub-space-12); }
     .mobile-dock-space[aria-current] {
       outline: var(--hub-line-width) solid var(--hub-text-primary);
-      outline-offset: var(--hub-focus-offset);
-    }
-    .mobile-nav-body .hub-scope-space-header.hub-part-root {
-      padding-block: var(--hub-space-4);
-    }
+      outline-offset: var(--hub-focus-offset); }
+    .mobile-nav-body .hub-scope-space-header.hub-part-root { padding-block: var(--hub-space-4); }
     .mobile-nav-body .hub-scope-space-nav.hub-part-actions {
-      inset-block-start: var(--hub-space-4);
-    }
+      inset-block-start: var(--hub-space-4); }
     .mobile-chat-group {
-      padding-block-start: var(--hub-space-4);
-      column-gap: var(--hub-space-1);
-    }
+      padding-block-start: var(--hub-space-4); column-gap: var(--hub-space-1); }
     .mobile-drawer-left .hub-scope-space-header.hub-part-name { display: none; }
     .mobile-shell .hub-scope-timeline.hub-part-item:first-child .hub-part-date-divider {
-      inline-size: 1px;
-      block-size: 1px;
-      overflow: hidden;
-      clip-path: inset(50%);
-    }
+      inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
     .mobile-chat-time, .mobile-inline-message-time { font: var(--hub-type-micro); }
     .mobile-shell .hub-scope-composer.hub-part-root {
-      margin: var(--hub-space-2) var(--hub-space-4) var(--hub-space-4);
-    }
+      margin: var(--hub-space-2) var(--hub-space-4) var(--hub-space-4); }
     .mobile-shell .hub-scope-composer.hub-part-bar {
-      border: 0;
-      box-shadow: none;
-    }
+      border: 0; box-shadow: none; }
     .mobile-context-drawer {
-      border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
-    }
+      border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle); }
     .mobile-members-heading { font: var(--hub-type-micro); }
   }
 }

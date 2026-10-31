@@ -12,6 +12,7 @@
 
 import type { ComponentType } from "react";
 
+import type { TerminalColors } from "../../state/appearance/terminalColors";
 import type { PlaceRef } from "../../state/appearance/spaceArtStore";
 import type { DecorKit, EmptyArtKind } from "./decorSlots";
 import type { MobileKit } from "./mobileKit";
@@ -201,7 +202,9 @@ export interface ThemePack<L extends LookId = LookId> {
   /** Keep all dock names, then all icons, before nav labels when they fit beside an icon nav. */
   headerDockPriority?: "names";
   /** Compact footers keep screen share among the existing call keys. */
-  voiceSharePlacement?: "section" | "controls";
+  voiceSharePlacement?: "controls";
+  /** Optional device-colour surfaces used to keep role names readable. */
+  roleSurfaces?(colors: TerminalColors): readonly string[];
 }
 
 /** See `ThemePack.voiceContext`. */

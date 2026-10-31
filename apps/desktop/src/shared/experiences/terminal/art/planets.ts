@@ -91,10 +91,8 @@ export function pixelPath(data: Uint8Array): string {
 }
 
 export interface PlanetMark {
-  variant: number;
-  params: PlanetParams;
-  pixels: Uint8Array;
-  path: string;
+  variant: number; params: PlanetParams;
+  pixels: Uint8Array; path: string;
 }
 
 export function distinct(a: PlanetMark, b: PlanetMark): boolean {
@@ -153,5 +151,4 @@ export class PlanetAtlas {
 
   peek(id: string): PlanetMark | undefined { return this.cache.get(id); }
   clear(): void { this.cache.clear(); this.order = ""; this.layout = new Map(); }
-  get size(): number { return this.cache.size; }
 }

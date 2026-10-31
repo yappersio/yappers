@@ -10,5 +10,6 @@ export function ScopedRoleColorField(props: HubFieldControlProps & {
   const words = messages.roleLooks;
   return <HubColorPicker {...props} label={words.colorLabel} noneLabel={words.colorNone}
     customLabel={words.colorCustomLabel} placeholder={words.colorCustomPlaceholder}
-    swatches={ROLE_COLOR_PALETTE.map(s => ({ value: roleColorText(s.color), label: words.colorName(s.id) }))} />;
+    swatches={ROLE_COLOR_PALETTE.map(s => ({
+      value: roleColorText(s.color), label: words.colorName(s.id) }))} />;
 }

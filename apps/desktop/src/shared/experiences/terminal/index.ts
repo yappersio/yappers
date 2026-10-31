@@ -1,4 +1,5 @@
 import { lazy } from "react";
+import { terminalPaints } from "../../../state/appearance/terminalColors";
 import { definePack } from "../../theme/themePack";
 import { BrandMark } from "./BrandMark";
 import { TERMINAL_MOTION } from "./motionProfile";
@@ -10,6 +11,7 @@ export const terminalPack = definePack({
   portalFallback: true,
   headerDockPriority: "names",
   voiceSharePlacement: "controls",
+  roleSurfaces: colors => { const p = terminalPaints(colors); return [p.ink, p.line]; },
   looks: ["terminal-dark"] as const,
   palettes: { "terminal-dark": TERMINAL_PALETTE },
   motion: TERMINAL_MOTION,

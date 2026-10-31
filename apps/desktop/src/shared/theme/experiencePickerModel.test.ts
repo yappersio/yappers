@@ -29,7 +29,7 @@ const FIRST_RUN = choice(DEFAULT_APPEARANCE.selection, DEFAULT_APPEARANCE.scheme
 /** Open Sky by day, Night Transit at night, preference system: a day-and-night pairing. */
 const PAIRED = choice(auto("sky-light", "night-dark"), "system");
 
-it.each(["light", "dark", "system"] as const)("Threshold keeps the %s preference for the next look", preference => {
+it.each(["light", "dark", "system"] as const)("Threshold retains the %s preference", preference => {
   const picked = applyPickerInput(choice(fixed("sky-light"), preference),
     { kind: "card", experience: "terminal" }, "settings");
   expect(picked).toEqual(choice(fixed("terminal-dark"), preference));

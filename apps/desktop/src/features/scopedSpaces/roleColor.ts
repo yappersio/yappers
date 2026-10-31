@@ -12,8 +12,9 @@
 import { normalizeHex } from "../../shared/format/color";
 import { SCOPED_ROLE_COLOR_MAX } from "../../bridge/scopedRolesBridge";
 import { contrastRatio, parseColor, type Rgba } from "../../shared/theme/contrastPairs";
-import type { LookId } from "../../shared/theme/experiences";
-import { terminalPaints, type TerminalColors } from "../../state/appearance/terminalColors";
+import { LOOKS, type LookId } from "../../shared/theme/experiences";
+import { getThemePack } from "../../shared/theme/packRegistry";
+import type { TerminalColors } from "../../state/appearance/terminalColors";
 
 /** One colour of the role form's palette. `id` names it in the catalog (`roleLooks.colorName`). */
 export interface RoleColorSwatch {
@@ -232,13 +233,11 @@ export function readableRoleColor(
   return css;
 }
 
-let pair: TerminalColors | undefined, cachedSurfaces: readonly string[];
-/** One paint calculation per pair, shared by names on every Space surface. */
+let pairKey = "", cachedSurfaces: readonly string[] | undefined;
 export function roleSurfaces(look: LookId, colors: TerminalColors): readonly string[] | undefined {
-  if (look !== "terminal-dark") return undefined;
-  if (pair?.ink !== colors.ink || pair?.paper !== colors.paper) {
-    const { ink, line } = terminalPaints(colors);
-    pair = colors; cachedSurfaces = [ink, line];
+  const key = `${look}:${colors.ink}:${colors.paper}`;
+  if (pairKey !== key) {
+    pairKey = key; cachedSurfaces = getThemePack(LOOKS[look].experience).roleSurfaces?.(colors);
   }
   return cachedSurfaces;
 }

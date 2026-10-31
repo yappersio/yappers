@@ -21,5 +21,5 @@ export function renderEmpty(kind: EmptyArtKind, _look: LookId,
   const px = EMPTY_ART_PX[size];
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${px}" height="${px}"
     viewBox="0 0 32 32" shape-rendering="crispEdges" fill="none"
-    stroke="currentColor"><path d="${EMPTY_FRAME}${emptyPath(kind)}"/></svg>`;
+    stroke="currentColor" data-decor=""><path d="${EMPTY_FRAME}${emptyPath(kind)}"/></svg>`;
 }

@@ -59,7 +59,8 @@ export interface CatalogImage {
  * generation artifacts). Pixel art stays crisp wherever it is shown; thumbnails never soften.
  */
 export const SET_SOFTENED: Readonly<Record<CatalogSet,boolean>> = {
-  sky:true, night:true, lens:true, horizon:true, pixel:false, relay:true, shared:true, terminal:false,
+  sky:true, night:true, lens:true, horizon:true, pixel:false, relay:true,
+  shared:true, terminal:false,
 };
 /** The blur radius of a softened backdrop, in CSS px. */
 export const SOFTEN_CSS_PX = 2;
@@ -110,7 +111,8 @@ const FOCUS:Partial<Record<CatalogImageId,CatalogFocus>> = {
 };
 const CENTRE:CatalogFocus = Object.freeze({x:.5,y:.5});
 const NAMED_IMAGES:Partial<Record<CatalogImageId,CatalogImage>> = {
-  "terminal-abstract-01": Object.freeze({ id:"terminal-abstract-01", set:"terminal", kind:"abstract", name:"black",
+  "terminal-abstract-01": Object.freeze({
+    id:"terminal-abstract-01", set:"terminal", kind:"abstract", name:"black",
     asset:"shared/black.svg", thumbnail:"shared/black.svg", focus:CENTRE }),
 };
 
@@ -130,7 +132,8 @@ function entry(id:CatalogImageId):CatalogImage {
 }
 
 /** Every built-in image, in set order: cities, regions, then abstracts. */
-export const CATALOG:readonly CatalogImage[] = Object.freeze(CATALOG_IDS.map(id => NAMED_IMAGES[id] ?? entry(id)));
+export const CATALOG:readonly CatalogImage[] =
+  Object.freeze(CATALOG_IDS.map(id => NAMED_IMAGES[id] ?? entry(id)));
 const byId=new Map(CATALOG.map((image)=>[image.id,image]));
 
 export function isCatalogImageId(input:unknown):input is CatalogImageId {

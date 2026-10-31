@@ -191,13 +191,15 @@ export function ExperiencePickerView({
 
   const cards: HubChoiceCardOption[] = EXPERIENCE_IDS.map((experience) => {
     const look = view.previews[experience];
-    const entry: { name: string; description: string; lang?: string } = copy.experiences[experience];
+    const entry: { name: string; description: string; lang?: string } =
+      copy.experiences[experience];
     return {
       value: experience,
       // D7: named by the name and the scheme tag (the label), then the tags (`tagInName`).
       label: (
         <span data-part="heading" className="hub-has-part hub-part-heading">
-          <span data-part="name" data-type="author" data-truncate="" lang={entry.lang ?? "en"} className="hub-has-part hub-part-name">
+          <span data-part="name" data-type="author" data-truncate="" lang={entry.lang ?? "en"}
+            className="hub-has-part hub-part-name">
             {entry.name}
           </span>{" "}
           <span data-part="scheme-tag" data-type="micro" className="hub-has-part hub-part-scheme-tag">

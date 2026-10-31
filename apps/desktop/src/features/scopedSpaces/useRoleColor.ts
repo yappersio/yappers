@@ -1,11 +1,12 @@
 import { useStore } from "zustand";
+import { getThemePack } from "../../shared/theme/packRegistry";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { readableRoleColor, roleSurfaces } from "./roleColor";
 
 export function useRoleSurfaces() {
   const look = useStore(appliedAppearanceStore, state => state.effective.look);
   const terminalColors = useStore(appliedAppearanceStore, state =>
-    state.effective.look === "terminal-dark" ? state.effective.terminalColors : null);
+    getThemePack(state.effective.experience).roleSurfaces ? state.effective.terminalColors : null);
   return { look, backgrounds: terminalColors ? roleSurfaces(look, terminalColors) : undefined };
 }
 

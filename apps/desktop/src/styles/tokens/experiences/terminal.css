@@ -1,6 +1,7 @@
 @font-face {
   font-family: "Threshold Grid";
-  src: url("../../../shared/experiences/terminal/art/threshold-grid.woff2") format("woff2") tech(color-COLRv0);
+  src: url("../../../shared/experiences/terminal/art/threshold-grid.woff2") format("woff2")
+    tech(color-COLRv0);
   font-style: normal; font-weight: 400; font-display: block;
 }
 .hub-exp-terminal {

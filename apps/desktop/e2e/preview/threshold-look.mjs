@@ -69,7 +69,7 @@ async function capture(locale, width, height, state, phone) {
   }
   const name = `${state}-${locale}-${width}x${height}@2x.png`;
   results.push({ name, ...await page.evaluate(geometry) });
-  await page.screenshot({ path: `${root}/${name}`, animations: "allow", caret: "hide" });
+  await page.screenshot({ path: `${root}/${name}`, caret: "hide" });
   if (state === "chat" && [1024, 1440].includes(width)) {
     const trigger = page.locator('[data-scope="channel-header"][data-tool="members"] button');
     const before = await page.locator('[data-scope="shell"][data-region="stage"]').boundingBox();
@@ -87,13 +87,13 @@ async function capture(locale, width, height, state, phone) {
       if (JSON.stringify(before) !== JSON.stringify(overlay)) errors.push("overlay reflowed stage");
       results.push({ name: `context-${locale}`, ...await page.evaluate(geometry) });
       if (locale === "en") results.push({ faults: await injectGeometryFaults(page, geometry) });
-      await page.screenshot({ path: `${root}/context-${locale}-1024@2x.png`, animations: "allow", caret: "hide" });
+      await page.screenshot({ path: `${root}/context-${locale}-1024@2x.png`, caret: "hide" });
     }
   }
   if (phone && state === "phone-chat" && width === 390) {
     await page.locator('[data-mobile-action="right"]').click();
     await page.waitForTimeout(350);
-    await page.screenshot({ path: `${root}/phone-members-${locale}@2x.png`, animations: "allow", caret: "hide" });
+    await page.screenshot({ path: `${root}/phone-members-${locale}@2x.png`, caret: "hide" });
     await page.keyboard.press("Escape");
   }
   await context.close();

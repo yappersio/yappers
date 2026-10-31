@@ -1,3 +1,4 @@
+// One shell owns the inert cover and capped canvas; nothing runs between effects.
 import { tokenTime } from "../overlay/useHubFloating";
 import { pageRaster, pageSnapshot, restoreSnapshot } from "./pageSnapshot";
 import { ShaderCanvas } from "./shaderCanvas";
@@ -49,23 +50,7 @@ export class PageEffects {
           tokenTime(this.root, "--hub-motion-control")); })]);
       clearTimeout(timer);
       if (ended) return;
-      const style = getComputedStyle(this.root);
-      let shader = !plain && document.documentElement.dataset.hubMotion !== "reduced" &&
-        !matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (shader) {
-        this.shader ??= new ShaderCanvas(this.host, this.cancel, this.lifetime.signal);
-        shader = this.shader.ready();
-      }
-      const after = shader ? pageRaster(target) : null;
-      if (after) shader = this.shader!.upload(
-        [before ? pageRaster(before).raster : after.raster, after.raster], after.box,
-        ["--hub-bg-window", "--hub-text-primary"].map(name => style.getPropertyValue(name).trim()),
-        arrival);
-      const duration = tokenTime(this.root, shader ? arrival ? "--hub-motion-enter" :
-        "--hub-motion-route" : "--hub-motion-crossfade");
-      const timing = { duration, fill: "both" as const,
-        easing: shader ? style.getPropertyValue("--hub-ease-dither").trim() :
-          style.getPropertyValue("--hub-ease-standard").trim() };
+      const { shader, after, duration, timing } = this.prepare(target, before, arrival, plain);
       if (shader) {
         this.host.append(this.shader!.canvas);
         const { width: w, height: h } = after!.box;
@@ -101,6 +86,27 @@ export class PageEffects {
       restoreSnapshot(before);
     }
     return effect;
+  }
+  // Prepare both rasters before starting the capped reveal clock.
+  private prepare(target: HTMLElement, old: HTMLElement | null, arrival: boolean, plain = false) {
+    const style = getComputedStyle(this.root);
+    let shader = !plain && document.documentElement.dataset.hubMotion !== "reduced" &&
+      !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (shader) {
+      this.shader ??= new ShaderCanvas(this.host, this.cancel, this.lifetime.signal);
+      shader = this.shader.ready();
+    }
+    const after = shader ? pageRaster(target) : null;
+    if (after) shader = this.shader!.upload(
+      [old ? pageRaster(old).raster : after.raster, after.raster], after.box,
+      ["--hub-bg-window", "--hub-text-primary"].map(name => style.getPropertyValue(name).trim()),
+      arrival);
+    const duration = tokenTime(this.root, shader ? arrival ? "--hub-motion-enter" :
+      "--hub-motion-route" : "--hub-motion-crossfade");
+    const timing = { duration, fill: "both" as const,
+      easing: shader ? style.getPropertyValue("--hub-ease-dither").trim() :
+        style.getPropertyValue("--hub-ease-standard").trim() };
+    return { shader, after, duration, timing };
   }
   dispose() {
     this.cancel(); this.lifetime.abort(); this.shader?.dispose(); this.shader = null;

@@ -2,7 +2,8 @@
 // `bootParity.test.ts` keeps the pre-paint parser in step with this boundary.
 
 import { isLookId, type LookId } from "../../shared/theme/experiences";
-import { DEFAULT_TERMINAL_COLORS, parseTerminalColors, type TerminalColors } from "./terminalColors";
+import { DEFAULT_TERMINAL_COLORS, parseTerminalColors,
+  type TerminalColors } from "./terminalColors";
 
 export const APPEARANCE_VERSION = 3;
 export const APPEARANCE_STORAGE_KEY = "hub.appearance.v3";

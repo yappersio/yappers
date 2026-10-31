@@ -73,11 +73,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
   const bindings = useSwitcherItem(props, index);
   const Peek = useDecor("SpacePeek");
   const item = props.items[index];
-  const image = item.kind === "space" ? item.avatar : null;
-  // Avatar metadata is immutable per operation; only availability can change independently.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const avatar = useMemo(() => image, [image?.operationId, image?.available]);
-
   switch (item.kind) {
     case "space": {
       const button = (
@@ -88,7 +83,7 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
 })}>
           <SpaceTile spaceId={item.spaceId} name={item.name} code={item.code}
             unread={item.unread} voiceLive={item.voiceLive}
-            avatar={avatar} />
+            avatar={item.avatar} />
         </button>
       );
       return (

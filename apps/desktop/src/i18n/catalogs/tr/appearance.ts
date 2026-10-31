@@ -103,13 +103,14 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   ambientOff: "Kapalı",
 
   terminalColors: {
-    title: "Eşik renkleri", note: "Mürekkep ve kâğıt · yalnızca bu cihazda.",
+    title: "Eşik renkleri",
     presets: "Hazır çiftler", names: { classic: "Klasik", amber: "Kehribar", phosphor: "Fosfor",
       ice: "Buz mavisi", inverted: "Ters" },
-    ink: "Mürekkep", paper: "Kâğıt", custom: (name: string) => `Özel ${name.toLocaleLowerCase("tr")}`,
+    ink: "Mürekkep", paper: "Kâğıt",
+    custom: (name: string) => `Özel ${name.toLocaleLowerCase("tr")}`,
     hex: "#FFCC66 gibi bir hex renk gir.",
     contrast: (ratio: string) => `Uygulanmadı: ${ratio}:1 kontrast. En az 7:1 seç.`,
-    readable: "Okunaklı çift. Önizleme canlı; kaydetmek için değişiklikleri koru.", preview: "Renk önizlemesi",
+    preview: "Renk önizlemesi",
     sample: "Ana sayfa", sampleBody: "Sohbetlerin için sakin bir yer.",
   },
   densityComfortable: "Rahat",

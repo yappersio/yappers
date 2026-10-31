@@ -16,7 +16,8 @@ export function PreviewArt({ look }: { look: LookId }) {
       {[35, 57, 79, 101, 123, 145].map((x, i) => (
         <g key={x} stroke="var(--hub-text-primary)" fill="none">
           <ellipse cx={x} cy="9" rx={i % 2 ? 3 : 4} ry="4" />
-          {i % 3 === 0 && <ellipse cx={x} cy="9" rx="6" ry="1.5" transform={`rotate(-25 ${x} 9)`} />}
+          {i % 3 === 0 && <ellipse cx={x} cy="9" rx="6" ry="1.5"
+            transform={`rotate(-25 ${x} 9)`} />}
           <path d={`M${x - 2} 8h4m-3 2h2`} strokeWidth=".5" />
         </g>
       ))}
@@ -35,7 +36,8 @@ export function PreviewArt({ look }: { look: LookId }) {
       ))}
       <path d="M61 84v19M66 86h30m-30 6h60m-60 6h49" stroke="var(--hub-text-secondary)" />
       <g stroke="var(--hub-text-secondary)" fill="none">
-        <path d="M201 28h22M216 37v14m0 0-10 8m10-8 12 8M201 75h30M201 87h26M201 99h30M201 119h30" />
+        <path
+          d="M201 28h22M216 37v14m0 0-10 8m10-8 12 8M201 75h30M201 87h26M201 99h30M201 119h30" />
         <rect x="214" y="49" width="4" height="4" fill="var(--hub-text-primary)" />
       </g>
     </svg>

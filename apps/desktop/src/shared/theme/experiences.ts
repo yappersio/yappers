@@ -1,6 +1,8 @@
 // A look is one experience in one scheme (design-system 2.2).
 
-export const EXPERIENCE_IDS = ["sky", "night", "lens", "horizon", "pixel", "relay", "terminal"] as const;
+export const EXPERIENCE_IDS = [
+  "sky", "night", "lens", "horizon", "pixel", "relay", "terminal",
+] as const;
 export type ExperienceId = (typeof EXPERIENCE_IDS)[number];
 
 export const LOOK_IDS = [
