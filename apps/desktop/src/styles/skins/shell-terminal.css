@@ -181,8 +181,13 @@
   .hub-scope-voice-panel [data-voice-part^="panel-"] { block-size: var(--hub-space-8); }
   .hub-scope-join-requests-notice.hub-part-root {
     color: var(--hub-text-body); background: var(--hub-surface-raised); }
-  :is(.hub-scope-sysnav, .hub-scope-icon-button) svg {
+  /* Static one-bit chrome uses the shared glyphs and keeps their measured boxes. */
+  .lucide, :is(.hub-scope-sysnav, .hub-scope-icon-button,
+      .hub-scope-disclosure.hub-part-indicator) svg {
     shape-rendering: crispEdges; stroke-linecap: square; stroke-linejoin: miter; }
+  :is(.hub-scope-menu.hub-part-item-icon, .hub-scope-channel-row.hub-part-icon,
+      .hub-scope-voice-channel.hub-part-icon, .hub-scope-channel-header.hub-part-icon) {
+    color: var(--hub-text-primary); }
   .hub-scope-space-members.hub-part-presence {
     border-radius: var(--hub-radius-badge); background: var(--hub-terminal-paper); }
   .hub-scope-space-members.hub-part-presence[data-presence="offline"] {

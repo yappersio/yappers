@@ -5,6 +5,7 @@ import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "re
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useDecor } from "../../shared/theme/decorSlots";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import {
@@ -95,6 +96,7 @@ export function ScopedVoiceChannelItem({
 }) {
   const { messages } = useI18n();
   const text = messages.voice;
+  const TypeIcon = useDecor("ChannelTypeIcon");
   const [menu, setMenu] = useState<MenuState>(null);
   const ordered = useMemo(() => voiceJoinOrder(participants), [participants]);
   const label = connected
@@ -150,7 +152,9 @@ export function ScopedVoiceChannelItem({
         }} className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-row"
       >
         <span data-scope="voice-channel" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-voice-channel hub-has-part hub-part-icon">
-          <GameIconWithFallback id={channel.icon} size={16} fallback={<Volume2 size={16} />} />
+          <GameIconWithFallback id={channel.icon} size={16} fallback={
+            <TypeIcon kind="voice"><Volume2 size={16} /></TypeIcon>
+          } />
         </span>
         <span
           data-scope="voice-channel"
