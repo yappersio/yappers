@@ -1064,6 +1064,20 @@ describe("preview scoped backend presence and typing", () => {
     }
   });
 
+  it("answers only a voice channel's people when asked for that channel", async () => {
+    const { backend } = installScenario("voice-connected");
+    type Presence = { members: Array<{ accountId: string }> };
+    const ask = async (args: Record<string, string>) =>
+      (await backend.invoke("scoped_space_presence", args)) as Presence;
+    const all = await ask({ spaceId: TOKYO });
+    const call = await ask({ spaceId: TOKYO, channelId: TOKYO_LOUNGE });
+    const { participants } = await scopedVoiceParticipants(TOKYO, TOKYO_LOUNGE);
+    const people = [...new Set(participants.map((participant) => participant.accountId))];
+    expect(call.members.map((member) => member.accountId).sort()).toEqual(people.sort());
+    expect(call.members.length).toBeGreaterThan(1);
+    expect(call.members.length).toBeLessThan(all.members.length);
+  });
+
   it("shows no live session before this device's own voice join, then one once it links up", async () => {
     const { backend, runScheduled } = installScenario("default");
     type Presence = { members: Array<{ accountId: string; link: { path: string } | null }> };
@@ -1392,12 +1406,17 @@ describe("preview mockup experiences", () => {
   ];
 
   it("keys every experience's switcherOrder to exactly its own Spaces, and its places to exactly the Tokyo/Istanbul artwork", () => {
-    expect([...MOCKUP_EXPERIENCE_KEYS].sort()).toEqual(Object.keys(TOKYO_ISTANBUL_KEYS).sort());
+    expect([...MOCKUP_EXPERIENCE_KEYS].sort())
+      .toEqual([...Object.keys(TOKYO_ISTANBUL_KEYS), "terminal"].sort());
     for (const expKey of MOCKUP_EXPERIENCE_KEYS) {
       const experience = MOCKUP_EXPERIENCES[expKey];
       if (experience === undefined) throw new Error(`no experience for ${expKey}`);
       const spaceKeys = (experience.spaces as ReadonlyArray<{ key: string }>).map((space) => space.key);
       expect([...experience.switcherOrder].sort()).toEqual([...spaceKeys].sort());
+      if (expKey === "terminal") {
+        expect(experience.places).toEqual(Object.fromEntries(spaceKeys.map(key => [key, null])));
+        continue;
+      }
       const keys = TOKYO_ISTANBUL_KEYS[expKey];
       if (keys === undefined) throw new Error(`no Tokyo/Istanbul keys for ${expKey}`);
       const [tokyoKey, istanbulKey] = keys;
@@ -1432,21 +1451,23 @@ describe("preview mockup experiences", () => {
     expect(istanbul.channels.every((channel) => channel.unreadCount === 0)).toBe(true);
   });
 
-  it("keeps every mockup-<exp>-chat's local device out of voice, with that #chat moment's own roster (P3 visual review)", async () => {
+  it("matches each chat concept's local call membership and remote roster", async () => {
     for (const expKey of MOCKUP_EXPERIENCE_KEYS) {
       const experience = MOCKUP_EXPERIENCES[expKey];
       if (experience === undefined) throw new Error(`no experience for ${expKey}`);
       const entry = resolveCatalogueScenario(`mockup-${expKey}-chat`);
-      expect(entry.voiceIdle).toBe(true);
+      expect(entry.voiceIdle).toBe(experience.voiceIdle ?? true);
       installScenario(entry.world, { voiceIdle: entry.voiceIdle });
       const activeSpaceId = previewIds.space(experience.activeSpaceKey);
       const voiceChannelId = previewIds.channel(experience.activeSpaceKey, experience.voiceChannelKey);
       const { participants } = await scopedVoiceParticipants(activeSpaceId, voiceChannelId);
       expect(participants.length).toBeGreaterThan(0);
-      expect(participants.some((participant) => participant.isLocal)).toBe(false);
-      expect((await scopedVoiceState()).channel).toBeNull();
+      expect(participants.some((participant) => participant.isLocal)).toBe(!entry.voiceIdle);
+      expect((await scopedVoiceState()).channel?.spaceId ?? null)
+        .toBe(entry.voiceIdle ? null : activeSpaceId);
       if (experience.idleVoiceRoster !== undefined) {
-        expect(participants.map((participant) => participant.accountId)).toEqual(
+        expect(participants.filter(participant => !participant.isLocal)
+          .map((participant) => participant.accountId)).toEqual(
           experience.idleVoiceRoster.map(([personKey]) => previewIds.account(personKey)),
         );
       }

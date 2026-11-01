@@ -40,7 +40,7 @@ const context: CommandProviderContext = {
       lens: "Aperture",
       horizon: "Horizon",
       pixel: "Pixel City",
-      relay: "Relay",
+      relay: "Relay", terminal: "Threshold",
     },
   },
 };

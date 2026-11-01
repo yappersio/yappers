@@ -2,7 +2,15 @@
 //! Tauri command (or UI flow) makes, in the same order. See
 //! `docs/operations/bot-swarm.md` for the list.
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 use hub_desktop_lib::swarm_hooks::{
     self, DmAttachmentSelectionRef, ReceivedAttachmentExpectedMetadata,
@@ -490,11 +498,17 @@ pub(super) async fn write_files(
                 let kind = spec["kind"].as_str().unwrap_or("bin");
                 let path = folder.join(&name);
                 // `kind` (the bloat scenario's): typed text, JSON or JPEG;
-                // else random bytes.
-                let (sha256, size) = files::kinds::write_kind(&path, kind, seed, size)
+                // else random bytes. The hash and size are what the send
+                // carries; `sourceSha256` the file's own, when they differ.
+                let written = files::kinds::write_kind(&path, kind, seed, size)
                     .map_err(|error| CmdError::new("work_dir", error.to_string()))?;
                 paths.push(path);
-                summaries.push(json!({ "name": name, "size": size, "sha256": sha256 }));
+                let mut summary =
+                    json!({ "name": name, "size": written.size, "sha256": written.sha256 });
+                if let Some(source) = written.source_sha256 {
+                    summary["sourceSha256"] = json!(source);
+                }
+                summaries.push(summary);
             }
             Ok((paths, summaries))
         }
@@ -1040,6 +1054,27 @@ async fn await_space_file(
     }
 }
 
+/// Waits, at most `messageWaitMs` of a Space item that names it, until this device shows the
+/// message carrying the item's nonce (its watcher read it); whether it did. An item without it
+/// does not wait.
+async fn await_message(bot: &Bot, item: &Value) -> bool {
+    let (Some("space"), Some(nonce), Some(wait)) = (
+        item["kind"].as_str(),
+        item["nonce"].as_str(),
+        item["messageWaitMs"].as_u64(),
+    ) else {
+        return true;
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait);
+    while bot.watcher.location(nonce).is_none() {
+        if tokio::time::Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    true
+}
+
 fn is_transient(code: &str) -> bool {
     code.contains("unreachable")
         || code.contains("network_unavailable")
@@ -1064,29 +1099,51 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
     let deadline = Duration::from_millis(item["timeoutMs"].as_u64().unwrap_or(180_000));
     tracing::info!(target: "swarm", key = %key, "file verify: start");
     let stage = std::sync::Mutex::new("lookup");
+    let set_stage = |name: &'static str| {
+        if let Ok(mut stage) = stage.lock() {
+            *stage = name;
+        }
+    };
     // A quit while the item is in flight (a planned churn restart) ends it as
     // the bot leaving: once the network shuts down, every read the item
     // still makes (a waiting file's next view poll) fails as stale.
     let mut stopping = bot.stopping.subscribe();
+    // The message wait comes before the deadline; a message it never saw and
+    // the first lookup cannot find either is `message_not_arrived`.
+    let waited = AtomicU64::new(0);
+    let fetch = async {
+        set_stage("message wait");
+        let shown = await_message(bot, item).await;
+        waited.store(now_ms().saturating_sub(started), Ordering::Relaxed);
+        set_stage("lookup");
+        let outcome =
+            tokio::time::timeout(deadline, verify_inner(bot, item, &folder, &stage)).await;
+        let in_lookup = stage.lock().is_ok_and(|stage| *stage == "lookup");
+        match outcome {
+            Ok(Err(error)) if !shown && in_lookup && error.code == "nonce_not_found" => {
+                Err(CmdError::new(
+                    "message_not_arrived",
+                    format!("not shown within {} ms", item["messageWaitMs"]),
+                ))
+            }
+            Ok(result) => result,
+            Err(_) => Err(CmdError::new(
+                "fetch_hung",
+                format!(
+                    "no outcome within {} s, stuck in {}",
+                    deadline.as_secs(),
+                    stage.lock().map_or("?", |stage| *stage)
+                ),
+            )),
+        }
+    };
     let result = tokio::select! {
         biased;
         _ = stopping.wait_for(|stopping| *stopping) => Err(CmdError::new(
             "bot_exited",
             format!("the bot quit in {}", stage.lock().map_or("?", |stage| *stage)),
         )),
-        outcome = tokio::time::timeout(deadline, verify_inner(bot, item, &folder, &stage)) => {
-            match outcome {
-                Ok(result) => result,
-                Err(_) => Err(CmdError::new(
-                    "fetch_hung",
-                    format!(
-                        "no outcome within {} s, stuck in {}",
-                        deadline.as_secs(),
-                        stage.lock().map_or("?", |stage| *stage)
-                    ),
-                )),
-            }
-        }
+        outcome = fetch => outcome,
     };
     tracing::info!(
         target: "swarm",
@@ -1097,6 +1154,7 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
         "file verify: done"
     );
     let _ = std::fs::remove_dir_all(&folder);
+    let waited_ms = waited.load(Ordering::Relaxed);
     match result {
         Ok((sha256, size, attempts)) => json!({
             "key": key,
@@ -1105,6 +1163,7 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
             "size": size,
             "attempts": attempts,
             "ms": now_ms().saturating_sub(started),
+            "waitedMs": waited_ms,
         }),
         Err(error) => json!({
             "key": key,
@@ -1112,6 +1171,7 @@ async fn verify_one(bot: &Bot, item: &Value) -> Value {
             "error": error.code,
             "detail": error.detail,
             "ms": now_ms().saturating_sub(started),
+            "waitedMs": waited_ms,
         }),
     }
 }

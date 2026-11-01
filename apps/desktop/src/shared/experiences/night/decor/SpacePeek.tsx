@@ -11,6 +11,7 @@ import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
+import { isRendered } from "../../../browser/isRendered";
 import { appliedAppearanceStore } from "../../../theme/applyAppearance";
 import type { SpacePeekProps } from "../../../theme/decorSlots";
 import { lineColor } from "../palettes";
@@ -33,7 +34,7 @@ export function SpacePeek({ item }: SpacePeekProps) {
   useLayoutEffect(() => {
     const element = root.current;
     if (element === null) return undefined;
-    const check = () => setShown(element.checkVisibility({ visibilityProperty: true }));
+    const check = () => setShown(isRendered(element, { visibilityProperty: true }));
     check();
     const positioner = element.closest('[data-part="positioner"]');
     if (positioner === null) return undefined;

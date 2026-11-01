@@ -207,7 +207,9 @@ fn install(
         tracing::debug!(?error, "restored own slot admission remains pending");
         AccountRestoreReason::ActivationFailed
     })?;
-    app.rebuild_account_view(identity.account_id())
-        .map_err(|_| AccountRestoreReason::ActivationFailed)?;
+    crate::account_view_publication::retry_view_publication(|| {
+        app.rebuild_account_view(identity.account_id())
+    })
+    .map_err(|_| AccountRestoreReason::ActivationFailed)?;
     Ok(())
 }

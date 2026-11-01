@@ -124,7 +124,9 @@ function snapshot(root: FakeRoot) {
     classes: [...root.classes].sort(),
     dataset: root.dataset,
     colorScheme: root.colorScheme,
+    background: root.element.style.backgroundColor,
     dpr: root.props.get("--hub-dpr"),
+    colors: ["ink", "paper"].map(name => root.props.get(`--hub-terminal-${name}`)),
   };
 }
 
@@ -134,6 +136,15 @@ const doc = (patch: Partial<AppearanceDocument>): string =>
 const STORED: Array<[string, string | null]> = [
   ["absent", null],
   ["default", doc({})],
+  ["fixed threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" } })],
+  ["amber threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" },
+    terminalColors: { ink: "#0B1020", paper: "#FFCC66" } })],
+  ["inverted threshold", doc({ selection: { kind: "fixed", look: "terminal-dark" },
+    terminalColors: { ink: "#ffffff", paper: "#000000" } })],
+  ["unreadable pair", doc({ terminalColors: { ink: "#333333", paper: "#444444" } })],
+  ["invalid pair keys", doc({ terminalColors: { ink: "#000000", paper: "#ffffff", extra: 1 } as never })],
+  ["invalid pair syntax", doc({ terminalColors: { ink: "red", paper: "#ffffff" } })],
+  ["threshold at night", doc({ selection: { kind: "auto", day: "sky-light", night: "terminal-dark" } })],
   ["fixed relay", doc({ selection: { kind: "fixed", look: "relay-dark" } })],
   ["relay without labels",
     doc({ selection: { kind: "fixed", look: "relay-dark" }, relayLabels: "off" })],
@@ -163,6 +174,7 @@ const STORED: Array<[string, string | null]> = [
   ["selection with an extra key", doc({ selection: { kind: "fixed", look: "sky-dark", day: "sky-light" } as never })],
   ["auto tuned with an extra key", doc({ autoTuned: { material: true, ambient: true, motion: true } as never })],
   ["auto tuned not boolean", doc({ autoTuned: { material: 1, ambient: false } as never })],
+  ["version 2", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 })],
   ["version 1", JSON.stringify({ ...DEFAULT_APPEARANCE, version: 1 })],
   ["unknown relay labels", doc({ relayLabels: "icons" as "on" })],
   ["array", "[]"],
@@ -187,8 +199,13 @@ for (let mask = 0; mask < 16; mask += 1) {
 }
 
 describe("boot-appearance.js parity with the app", () => {
-  it("stays under 2 KiB", () => {
-    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_048);
+  it("keeps the single pre-paint script under 2.5 KiB", () => {
+    const html = readFileSync(new URL("../../../index.html", import.meta.url), "utf8");
+    const classic = [...html.matchAll(/<script\b([^>]*)>/g)]
+      .filter(([, attributes]) => !attributes.includes('type="module"'));
+    expect(classic.map(([, attributes]) => attributes.trim()))
+      .toEqual(['src="/boot-appearance.js"']);
+    expect(new TextEncoder().encode(BOOT_SOURCE).byteLength).toBeLessThanOrEqual(2_560);
   });
 
   for (const [name, stored] of STORED) {
@@ -228,6 +245,14 @@ describe("boot-appearance.js parity with the app", () => {
     const storage = new FakeStorage({ "hub.appearance.v1": JSON.stringify(v1) });
     const defaults = snapshot(runApp(new FakeStorage({}), ENVS[0]));
     expect(snapshot(runBoot(storage, ENVS[0]))).toEqual(defaults);
+  });
+
+  it("does not read the frozen v2 document or overwrite its key", () => {
+    const stored = JSON.stringify({ ...DEFAULT_APPEARANCE, version: 2 });
+    const storage = new FakeStorage({ "hub.appearance.v2": stored });
+    expect(snapshot(runBoot(storage, ENVS[0])))
+      .toEqual(snapshot(runBoot(new FakeStorage({}), ENVS[0])));
+    expect(storage.getItem("hub.appearance.v2")).toBe(stored);
   });
 
   it("never writes the document itself", () => {

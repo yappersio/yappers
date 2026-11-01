@@ -248,6 +248,7 @@ impl HubApp {
     }
 
     /// Return the same rebuilt/published preparation for snapshot-bound authoring.
+    /// A caller runs it again when its publication loses ([`lost_view_publication`]).
     pub(crate) fn rebuild_account_view_preparation(
         &self,
         account_id: AccountId,
@@ -291,7 +292,7 @@ impl HubApp {
                     #[cfg(test)]
                     self.account_view_refresh_count
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    return self.rebuild_account_view(account_id);
+                    return retry_view_publication(|| self.rebuild_account_view(account_id));
                 }
                 refresh.wait_idle();
                 if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
@@ -341,7 +342,9 @@ impl HubApp {
                     #[cfg(test)]
                     self.account_view_refresh_count
                         .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-                    return Ok(self.rebuild_account_view(account_id).ok());
+                    return Ok(
+                        retry_view_publication(|| self.rebuild_account_view(account_id)).ok(),
+                    );
                 }
                 let idle = refresh.wait_idle_until(deadline);
                 if let Some(checkpoint) = self.stored_current_view_after_wait(account_id)? {
@@ -552,7 +555,7 @@ impl HubApp {
         if let Some(banner) = self.remembered_profile_banner(account_id, operation_id) {
             return Ok(Some(banner));
         }
-        let reduction = self.rebuild_account_reduction(account_id)?;
+        let reduction = retry_view_publication(|| self.rebuild_account_reduction(account_id))?;
         let profile = reduction.profile();
         Ok(profile
             .profile
@@ -621,6 +624,39 @@ pub(crate) use test_hooks::*;
 
 #[cfg(not(test))]
 fn run_rebuilt_view_pre_publish_hook(_app: &HubApp, _account_id: AccountId) {}
+
+/// How many times [`retry_view_publication`] runs a rebuild. Any write of the account's
+/// evidence -- a relationship peer's governance, a sibling's sync, this device declaring itself
+/// at runtime start -- that lands between a rebuild's preparation and its publication fails
+/// that publication's compare-and-swap (`CandidateChanged`). Each write fails one attempt at
+/// most, as the next one loads it; the bound keeps a persistent conflict typed.
+pub(crate) const VIEW_PUBLICATION_ATTEMPTS: usize = 4;
+
+/// Runs `rebuild`, which rebuilds and publishes an account view, again while its publication
+/// loses to another write of the account's evidence, at most [`VIEW_PUBLICATION_ATTEMPTS`]
+/// times. The view is derived data, so running it again is always safe; any other error
+/// returns at once.
+pub(crate) fn retry_view_publication<T>(
+    mut rebuild: impl FnMut() -> Result<T, RebuildAccountViewError>,
+) -> Result<T, RebuildAccountViewError> {
+    for _ in 1..VIEW_PUBLICATION_ATTEMPTS {
+        match rebuild() {
+            Err(error) if lost_view_publication(&error) => {}
+            result => return result,
+        }
+    }
+    rebuild()
+}
+
+/// Whether `error` is a view publication that lost to another write of the account's evidence
+/// (`CandidateChanged`), which the same rebuild run again may win. A caller that already loops
+/// runs it again itself rather than nesting [`retry_view_publication`].
+pub(crate) fn lost_view_publication(error: &RebuildAccountViewError) -> bool {
+    matches!(
+        error,
+        RebuildAccountViewError::Store(AccountViewCheckpointStoreError::CandidateChanged)
+    )
+}
 
 pub(crate) fn prepare_account_view_publication(
     store: &Store,

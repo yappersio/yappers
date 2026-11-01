@@ -41,17 +41,27 @@ impl Default for SessionAdmission {
     }
 }
 impl SessionAdmission {
-    /// Waits until no session holds a permit: every session that began here has returned, with
-    /// all it recorded. A session's peer can finish before this side's session returns.
+    /// Waits until no session holds a permit or a reservation: every session that reserved here
+    /// has returned, with all it recorded. A session's peer can finish before this side's session
+    /// returns, and a preferred dial waiting for the one it superseded holds no permit yet. A
+    /// served connection that has not reserved yet is not seen.
     #[cfg(test)]
     pub(super) async fn wait_idle(&self) {
-        let idle = self.permits.acquire_many(SESSION_PERMITS);
-        drop(
-            tokio::time::timeout(Duration::from_secs(30), idle)
-                .await
-                .expect("every session returned")
-                .expect("session permits are never closed"),
-        );
+        let idle = async {
+            loop {
+                let held = self.permits.acquire_many(SESSION_PERMITS).await;
+                let held = held.expect("session permits are never closed");
+                if self.state.lock().is_ok_and(|state| state.peers.is_empty()) {
+                    return;
+                }
+                // The waiting reservation needs a permit to run and return.
+                drop(held);
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(30), idle)
+            .await
+            .expect("every session returned");
     }
 
     pub(super) fn reserve(

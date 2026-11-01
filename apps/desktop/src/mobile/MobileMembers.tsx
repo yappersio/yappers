@@ -11,7 +11,7 @@ import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
 import { AccountIdentity, useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
 import type { MemberListItem, MemberView } from "../features/scopedSpaces/memberSections";
-import { readableRoleColor } from "../features/scopedSpaces/roleColor";
+import { useRoleColor } from "../features/scopedSpaces/useRoleColor";
 import { MobileMenuSheet } from "./MobileMenu";
 import { MobileSelectionSheet } from "./MobileSelectionSheet";
 import { useMobileMessagePress } from "./useMobileMessagePress";
@@ -103,7 +103,7 @@ function MobileMemberRow({ view, onOpen, actionsOf, onHeld }: { view: MemberView
   const notFriend = useNotFriendMark(view.accountId, view.nameKind === "member" ? view.name : null);
   const role = view.isOwner ? messages.scopedSpaces.ownerBadge : view.isAdmin ? messages.scopedSpaces.adminBadge : view.roles[0]?.name;
   const additional = view.isOwner || view.isAdmin ? view.roles.length : Math.max(0, view.roles.length - 1);
-  const color = view.look.color == null ? undefined : readableRoleColor(view.look.color, look);
+  const color = useRoleColor(view.look.color);
   return <><div ref={row} className="mobile-member-row" tabIndex={-1} data-scope="space-members" data-part="row" data-account-id={view.accountId} data-actions-open={menu || roles || undefined}>
     <button type="button" className="mobile-member-avatar" aria-label={messages.messages.openProfile(name)} onClick={() => onOpen(view)}>
       <HubAvatar seed={view.accountId} name={name} size="lg" standalone={false} presence={view.presence === "online" ? "online" : view.presence === "offline" ? "offline" : undefined} />

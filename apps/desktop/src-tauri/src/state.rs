@@ -947,19 +947,9 @@ fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateErro
     tracing::warn!(reason, "profile authoring failed");
     #[cfg(target_os = "android")]
     {
+        // Profile authoring prepares the view without publishing it, so no store error of a
+        // view publication reaches here.
         let category = match &error {
-            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(
-                hub_store::AccountViewCheckpointStoreError::CandidateChanged,
-            )) => "rebuild_store_candidate_changed",
-            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(
-                hub_store::AccountViewCheckpointStoreError::CandidateMismatch,
-            )) => "rebuild_store_candidate_mismatch",
-            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(
-                hub_store::AccountViewCheckpointStoreError::InvalidCheckpoint,
-            )) => "rebuild_store_invalid_checkpoint",
-            ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Store(_)) => {
-                "rebuild_store"
-            }
             ProfileAuthoringError::Rebuild(hub_app::RebuildAccountViewError::Prepare(_)) => {
                 "rebuild_prepare"
             }

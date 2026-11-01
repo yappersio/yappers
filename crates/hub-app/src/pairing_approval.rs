@@ -261,8 +261,11 @@ impl<'app> PairingApprovalUseCases<'app> {
             .app
             .rebuild_current_account_authority(account_id)
             .is_err();
-        let view_refresh_degraded =
-            authority_refresh_degraded || self.app.rebuild_account_view(account_id).is_err();
+        let view_refresh_degraded = authority_refresh_degraded
+            || crate::account_view_publication::retry_view_publication(|| {
+                self.app.rebuild_account_view(account_id)
+            })
+            .is_err();
         if !view_refresh_degraded && (outcome.changed || checkpoint_stale) {
             self.app.notify_account_state_changed(account_id);
         }

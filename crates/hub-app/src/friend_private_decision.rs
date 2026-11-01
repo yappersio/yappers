@@ -17,6 +17,7 @@ use hub_store::{RelationshipStoreError, SourceHead, SourceSelector, SourceStoreE
 use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
     RelationshipCloseIntent, RelationshipDeliveryKey, SettleWait,
+    account_view_publication::lost_view_publication,
     relationship_authoring::standing_friendships,
     sync::{
         AccountDocumentDescriptor, DocumentActor, DocumentError, DocumentLimits, PublicationError,
@@ -629,9 +630,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         created_at_ms: u64,
     ) -> Result<Option<(OperationId, OperationId)>, FriendPrivateDecisionError> {
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.behind_relationship_publications(account_id, || {
+            let prepared = match self.app.behind_relationship_publications(account_id, || {
                 self.app.rebuild_account_view_preparation(account_id)
-            })?;
+            }) {
+                // Lost to another evidence write: the next try rebuilds, as after a moved head.
+                Err(error) if lost_view_publication(&error) => continue,
+                prepared => prepared?,
+            };
             let target = prepared.core_authoring_target()?;
             let checkpoint = prepared.checkpoint.checkpoint();
             let manifest = &checkpoint.snapshot.id_body.manifest;
@@ -721,9 +726,13 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         let mut close_intent = None;
 
         for _ in 0..MAX_SOURCE_HEAD_RETRIES {
-            let prepared = self.app.settled_read(account_id, wait, || {
+            let prepared = match self.app.settled_read(account_id, wait, || {
                 self.app.rebuild_account_view_preparation(account_id)
-            })?;
+            }) {
+                // Lost to another evidence write: the next try rebuilds, as after a moved head.
+                Err(error) if lost_view_publication(&error) => continue,
+                prepared => prepared?,
+            };
             let target = prepared.core_authoring_target()?;
             let checkpoint = prepared.checkpoint.checkpoint();
             let manifest = &checkpoint.snapshot.id_body.manifest;

@@ -9,6 +9,7 @@ import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { isRendered } from "../../shared/browser/isRendered";
 import { useI18n } from "../../i18n/I18nProvider";
 import { acknowledgeInbox, inboxStore } from "./inboxStore";
 import { actionableInbox, inboxTimeGroup, inboxUnread } from "./inboxModel";
@@ -40,12 +41,11 @@ const noContacts: readonly ContactSnapshot[] = [];
 const noQueries: Record<string, ScopedQueryEntry> = {};
 const noConversations: Record<string, ConversationEntry> = {};
 
-/** The bell, or the header menu holding it while the nav has no room for it. WebKit before
- * 17.4 (iOS 16.4 is supported) has no `checkVisibility`. */
+/** The bell, or the header menu holding it while the nav has no room for it. */
 function inboxOpener(origin: HTMLElement | null): HTMLElement | null {
   return [origin, ...document.querySelectorAll<HTMLElement>(
     "[data-inbox-bell], [data-inbox-origin] button",
-  )].find((node) => node && (node.checkVisibility?.() ?? node.offsetParent !== null)) ?? null;
+  )].find((node) => node && isRendered(node)) ?? null;
 }
 export function openInbox(origin: HTMLElement | null = null) {
   const opener = inboxOpener(origin);

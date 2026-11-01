@@ -181,7 +181,7 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, DeviceId, RoomId, RoomOperationId, RoomScopeId},
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
     limits::{
         ALLOWED_CLOCK_SKEW_MS, LAST_SEEN_RETENTION_MS, PRESENCE_RENEWAL_MAX_MS,
         PRESENCE_RENEWAL_MIN_MS, PRESENCE_REQUEST_MIN_INTERVAL_MS, PRESENCE_SNAPSHOT_PAGE_STATES,
@@ -632,8 +632,13 @@ struct RoomChange {
     erase: Vec<AccountId>,
     /// Whether what the book shows changed.
     changed: bool,
-    /// Accounts the book shows online and did not before.
+    /// Accounts the book shows online and did not before, and those one of
+    /// whose devices restarted -- a new incarnation -- while shown online.
     came_online: Vec<AccountId>,
+    /// Accounts one of whose devices the book shows online and did not
+    /// before, or under a new incarnation, whatever the account's other
+    /// devices show.
+    device_came_online: Vec<AccountId>,
 }
 
 /// What one change to the book sends, stores and publishes, acted on once
@@ -665,6 +670,10 @@ struct Effects {
     /// Accounts that came online (test round 1, T33): whatever the local
     /// account still owes each goes now, its backoff reset.
     came_online: BTreeSet<AccountId>,
+    /// Accounts that came online or one of whose devices did, while another
+    /// was online already (gate 72): a Space file waiting for one of them
+    /// as its uploader, or as a mirror of its Space, is fetched now.
+    holders: BTreeSet<AccountId>,
 }
 
 impl Effects {
@@ -741,7 +750,7 @@ impl Effects {
         {
             tracing::debug!(?error, "scoped space presence: pruning last seen failed");
         }
-        if self.publish.is_empty() && self.came_online.is_empty() {
+        if self.publish.is_empty() && self.holders.is_empty() {
             return;
         }
         let Ok(account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
@@ -751,7 +760,7 @@ impl Effects {
             app.signal_delivery_retry(account_id, *peer);
         }
         // A Space file waiting for its uploader, or a mirror of its Space, is fetched now.
-        super::attachment_retries::holders_came_online(app, &self.came_online);
+        super::attachment_retries::holders_came_online(app, &self.holders);
         let scopes: Vec<StateInvalidationScope> = self
             .publish
             .iter()
@@ -768,6 +777,8 @@ impl Effects {
         for account_id in change.erase {
             self.erase.push((room_id, account_id));
         }
+        self.holders.extend(change.came_online.iter().copied());
+        self.holders.extend(change.device_came_online);
         self.came_online.extend(change.came_online);
         if publish {
             self.publish.insert(room_id);
@@ -964,6 +975,7 @@ impl RoomBook {
             return None;
         }
         let account_id = unsigned.account_id;
+        let incarnation = unsigned.incarnation;
         let held = HeldPresence {
             state: state.clone(),
             receipt_ms: now_ms,
@@ -971,7 +983,23 @@ impl RoomBook {
         };
         let clamped_ms = held.clamped_ms();
         let expires_at_ms = held.expires_at_ms();
-        if let Some(replaced) = self.held.insert(key, held) {
+        let online = held.is_online(now_ms);
+        let replaced = self.held.insert(key, held);
+        // The device itself, not only its account: a file it uploaded is fetched from it first,
+        // so its return counts while another device of the account is online already. A new
+        // incarnation is a restart, a return too, though the state it replaces still reads
+        // online: its process ended without an `OFFLINE` state.
+        let was_online = replaced.as_ref().filter(|held| held.is_online(now_ms));
+        let restarted =
+            was_online.is_some_and(|held| held.state.unsigned.incarnation != incarnation);
+        if online && (was_online.is_none() || restarted) {
+            change.device_came_online.push(account_id);
+        }
+        // `refresh` names an account turning online; one a restart left online is named here.
+        if online && restarted {
+            change.came_online.push(account_id);
+        }
+        if let Some(replaced) = replaced {
             self.ids.remove(&replaced.gossip_id);
             self.expiries.remove(&(replaced.expires_at_ms(), key));
         }
@@ -3287,14 +3315,97 @@ impl ScopedRoomUseCases {
         // What this device last saw before it started, even with no session.
         load_last_seen(&self.app, room_id);
         let members: Vec<AccountId> = state.members().map(|(account_id, _)| account_id).collect();
+        let presence = self.app.scoped_room_runtime.space_presence();
+        let mirrors = presence.mirrored_accounts(room_id, now_ms);
+        Ok(self.presence_rows(
+            room_id,
+            &state,
+            &members,
+            &mirrors,
+            local_account_id,
+            now_ms,
+        ))
+    }
+
+    /// The presence of `channel_id`'s current voice participants alone, as
+    /// [`Self::space_presence`] gives each, in ascending account order: what
+    /// a call's screens show of the people in it -- chiefly the path and
+    /// round trip of this device's session with each -- for work and an
+    /// answer that grow with the call, never with the Space. Only for a
+    /// reader of a live channel, as [`Self::voice_participants`] is.
+    pub fn voice_channel_presence(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+    ) -> Result<Vec<ScopedMemberPresence>, ScopedProjectionError> {
+        let local_account_id = self.local_account_id()?;
+        let state = governance::state(&self.app, room_id)?;
+        if state.channel_access(local_account_id, channel_id).is_none() {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: local_account_id,
+            }
+            .into());
+        }
+        super::channel_settings::require_live_channel(&state, channel_id)?;
+        let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
+        // Once per Space, as for the whole list, so a row means what it does there.
+        load_last_seen(&self.app, room_id);
+        Ok(self.participant_presence(room_id, channel_id, &state, local_account_id, now_ms))
+    }
+
+    /// [`Self::voice_channel_presence`] under `state`: one lookup per
+    /// participant who is a member, nothing per other member.
+    pub(super) fn participant_presence(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        state: &GovernanceState,
+        local_account_id: AccountId,
+        now_ms: u64,
+    ) -> Vec<ScopedMemberPresence> {
+        let runtime = &self.app.scoped_room_runtime;
+        let participants: BTreeSet<AccountId> = runtime
+            .voice_presence()
+            .participants(room_id, channel_id)
+            .into_iter()
+            .map(|participant| participant.account_id)
+            .filter(|account_id| state.is_member(*account_id))
+            .collect();
+        let mirrors = runtime
+            .space_presence()
+            .mirrored_among(room_id, &participants, now_ms);
+        let participants: Vec<AccountId> = participants.into_iter().collect();
+        self.presence_rows(
+            room_id,
+            state,
+            &participants,
+            &mirrors,
+            local_account_id,
+            now_ms,
+        )
+    }
+
+    /// The presence of each of `accounts`, members of `room_id`, in their
+    /// order (see [`Self::space_presence`]); `mirrors` holds at least those
+    /// of them whose fresh state names them a mirror.
+    fn presence_rows(
+        &self,
+        room_id: RoomId,
+        state: &GovernanceState,
+        accounts: &[AccountId],
+        mirrors: &BTreeSet<AccountId>,
+        local_account_id: AccountId,
+        now_ms: u64,
+    ) -> Vec<ScopedMemberPresence> {
         let runtime = &self.app.scoped_room_runtime;
         let shown =
             runtime
                 .space_presence()
-                .members_shown(room_id, &members, local_account_id, now_ms);
-        let mirrors = runtime.space_presence().mirrored_accounts(room_id, now_ms);
+                .members_shown(room_id, accounts, local_account_id, now_ms);
         let blocked = super::blocks::blocked_accounts(&self.app);
-        Ok(shown
+        shown
             .into_iter()
             .map(|(account_id, online, last_seen_ms)| {
                 // Plan slice S40: a member the local account blocked reads
@@ -3327,7 +3438,7 @@ impl ScopedRoomUseCases {
                     link,
                 }
             })
-            .collect())
+            .collect()
     }
 
     /// Whether this device shares its status (plan slice S44e, ADR 0055
@@ -4000,6 +4111,13 @@ fn contact_visibility_row(
     }
 }
 
+/// Test-only: how many held states' expiries this thread read since the
+/// last call, for a sibling module's walk counts.
+#[cfg(test)]
+pub(super) fn take_expiry_reads_for_test() -> usize {
+    tests::EXPIRY_READS.with(|reads| reads.replace(0))
+}
+
 #[cfg(test)]
 mod tests {
     //! The book on its own, fed states that passed validation (plan slice
@@ -4365,6 +4483,60 @@ mod tests {
         let offline = state(1, 1, 1, 2, PresenceFlags::OFFLINE, NOW + 2_000);
         let effects = presence.admit(room(), vec![offline], Vec::new(), NOW + 2_000);
         assert!(effects.came_online.is_empty(), "going offline");
+    }
+
+    /// Gate 72 (`r01-d1`/m00447): an uploading device coming back while
+    /// another device of its account is online names the account as a
+    /// holder, so a download waiting for its file goes at once; a renewal
+    /// of a device online already, or a device going offline, names nobody.
+    #[test]
+    fn a_device_coming_online_beside_an_online_sibling_is_named_a_holder() {
+        let presence = ScopedSpacePresence::default();
+        let first = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        let effects = presence.admit(room(), vec![first], Vec::new(), NOW);
+        assert_eq!(effects.holders, BTreeSet::from([account(1)]));
+
+        let uploader = state(1, 2, 2, 1, PresenceFlags::NONE, NOW + 1_000);
+        let effects = presence.admit(room(), vec![uploader], Vec::new(), NOW + 1_000);
+        assert!(effects.came_online.is_empty(), "the account was online");
+        assert_eq!(effects.holders, BTreeSet::from([account(1)]));
+
+        let renewal = state(1, 2, 2, 2, PresenceFlags::NONE, NOW + 2_000);
+        let effects = presence.admit(room(), vec![renewal], Vec::new(), NOW + 2_000);
+        assert!(effects.holders.is_empty(), "a renewal");
+
+        let offline = state(1, 2, 2, 3, PresenceFlags::OFFLINE, NOW + 3_000);
+        let effects = presence.admit(room(), vec![offline], Vec::new(), NOW + 3_000);
+        assert!(effects.holders.is_empty(), "going offline");
+
+        let back = state(1, 2, 3, 1, PresenceFlags::NONE, NOW + 4_000);
+        let effects = presence.admit(room(), vec![back], Vec::new(), NOW + 4_000);
+        assert!(
+            effects.came_online.is_empty(),
+            "device 1 kept the account online"
+        );
+        assert_eq!(effects.holders, BTreeSet::from([account(1)]));
+    }
+
+    /// A device whose process ended without an `OFFLINE` state -- a crash, a
+    /// kill -- and restarts before its last state expires returns under a
+    /// new incarnation: its account is named a holder and as come online,
+    /// though the replaced state still reads online. A renewal of the same
+    /// incarnation names nobody.
+    #[test]
+    fn a_device_restarting_before_its_state_expires_is_named_as_it_returns() {
+        let presence = ScopedSpacePresence::default();
+        let crashed = state(1, 1, 1, 1, PresenceFlags::NONE, NOW);
+        presence.admit(room(), vec![crashed], Vec::new(), NOW);
+        let renewal = state(1, 1, 1, 2, PresenceFlags::NONE, NOW + 1_000);
+        let effects = presence.admit(room(), vec![renewal], Vec::new(), NOW + 1_000);
+        assert!(effects.holders.is_empty(), "a renewal");
+        assert!(effects.came_online.is_empty(), "a renewal");
+
+        let restarted = state(1, 1, 2, 1, PresenceFlags::NONE, NOW + 2_000);
+        let effects = presence.admit(room(), vec![restarted], Vec::new(), NOW + 2_000);
+        assert_eq!(effects.holders, BTreeSet::from([account(1)]));
+        assert_eq!(effects.came_online, BTreeSet::from([account(1)]));
     }
 
     /// Plan slice S44e: a state from the future counts from its receipt, so

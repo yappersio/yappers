@@ -591,6 +591,46 @@ fn hold_next_rebuild(app: &HubApp) -> (std::sync::mpsc::Receiver<()>, std::sync:
     (rebuilding, release)
 }
 
+/// A read of the account's view, as every screen makes, whose rebuild meets this device
+/// declaring itself (`declare_device`, at runtime start) just before it publishes: the
+/// publication loses its compare-and-swap, and the read rebuilds again under its one claim
+/// instead of failing.
+#[tokio::test]
+async fn a_view_read_whose_rebuild_meets_a_device_declaration_rebuilds_again() {
+    let alice = local_account(ALICE_WORDS, "view-read-declaration", 19).await;
+    set_name(&alice, "Alice", 1_100);
+    invalidate_account_view(&alice.app, alice.account_id);
+    let device = Arc::clone(&alice.device);
+    let (declared, declarations) = std::sync::mpsc::channel();
+    crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+        &alice.app,
+        Box::new(move |app| {
+            let declaration = app
+                .account_checkpoints()
+                .declare_device(&device, 2_900)
+                .unwrap();
+            declared.send(declaration).unwrap();
+        }),
+    );
+    let refreshes = alice.app.account_view_refreshes_for_test();
+
+    alice.app.current_account_view(alice.account_id).unwrap();
+    assert!(
+        declarations.try_recv().unwrap().is_some(),
+        "the declaration was written"
+    );
+    assert_eq!(alice.app.account_view_refreshes_for_test() - refreshes, 1);
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_some()
+    );
+}
+
 /// SW-19 follow-up: a send that finds another reader rebuilding the account's view waits for
 /// that rebuild to end and takes the view it published -- told when it ends, never reading the
 /// stored view again and again meanwhile (no polling), and running no rebuild of its own.

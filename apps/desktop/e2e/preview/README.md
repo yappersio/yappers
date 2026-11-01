@@ -234,7 +234,8 @@ shape is free to match the contract exactly):
   `lastSeenMs` and `link` (`{ path, rttMs }`, `rttMs` only for a "direct
   session" peer, never for a relayed one): derived from membership and this
   device's own connected voice channel, not stored, so it needs no per-member
-  fixture data and stays deterministic. `get_presence_settings()` /
+  fixture data and stays deterministic. With `channelId` it answers only the
+  people in that voice channel, as a call's screens ask. `get_presence_settings()` /
   `set_presence_settings({ shareStatus, typingIndicators })` are the per-device
   settings behind its `sharing` field. `scoped_set_typing({ spaceId,
   channelId, typing })` accepts a writable channel's composer state; the

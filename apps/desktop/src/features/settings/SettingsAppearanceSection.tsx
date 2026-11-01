@@ -1,11 +1,12 @@
 import { Check, Play, RotateCcw } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { Suspense, useEffect, useRef, useState, type CSSProperties } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ExperiencePicker, type ExperiencePickerHandle } from "../../shared/theme/ExperiencePicker";
 import { LOOKS } from "../../shared/theme/experiences";
 import { useAppearance } from "../../shared/theme/useAppearance";
+import { appearanceSettingsFor } from "../../shared/theme/packRegistry";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
@@ -88,6 +89,7 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   const saveFailed = useAppearanceStore((state) => state.saveFailed);
   const homePlace = useHomePlace();
   const {effective:{look}}=useAppearance();
+  const LookSettings = appearanceSettingsFor(look);
   // Relay's header row, a desktop setting shown while Relay is the look on screen.
   const relayLabelsShown = !isMobileRuntime() && LOOKS[look].experience === "relay";
   const [homeIntent,setHomeIntent]=useState<{accountId:string;look:string;key:string}|null>(null);
@@ -137,6 +139,9 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
         <ExperiencePicker variant="settings" labelledBy={titleId} ref={pickerRef} />
       </SettingsGroup>
 
+      {LookSettings && (
+        <SettingsGroup><Suspense fallback={null}><LookSettings /></Suspense></SettingsGroup>
+      )}
       {/* The picker legend names this group. */}
       <SettingsGroup>
         <BackdropPicker key={`${accountId}:${look}`} look={look} legend={text.homePlace} value={displayedHome}

@@ -9,9 +9,12 @@
 // is drawn on in that look (hue and saturation stay). The swatches and the
 // stored value keep the chosen colour.
 
+import { normalizeHex } from "../../shared/format/color";
 import { SCOPED_ROLE_COLOR_MAX } from "../../bridge/scopedRolesBridge";
 import { contrastRatio, parseColor, type Rgba } from "../../shared/theme/contrastPairs";
-import type { LookId } from "../../shared/theme/experiences";
+import { LOOKS, type LookId } from "../../shared/theme/experiences";
+import { getThemePack } from "../../shared/theme/packRegistry";
+import type { TerminalColors } from "../../state/appearance/terminalColors";
 
 /** One colour of the role form's palette. `id` names it in the catalog (`roleLooks.colorName`). */
 export interface RoleColorSwatch {
@@ -58,10 +61,8 @@ export function roleColorText(color: number): string {
  * case, surrounding whitespace ignored; `null` for anything else.
  */
 export function parseRoleColorText(text: string): number | null {
-  const match = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/iu.exec(text.trim());
-  if (match === null) return null;
-  const digits = match[1].length === 3 ? [...match[1]].map((digit) => digit + digit).join("") : match[1];
-  return Number.parseInt(digits, 16);
+  const hex = normalizeHex(text);
+  return hex === null ? null : Number.parseInt(hex.slice(1), 16);
 }
 
 /** What the custom colour field holds: nothing (no colour), a colour, or text that is neither. */
@@ -104,6 +105,7 @@ export const ROLE_TEXT_SURFACES: Readonly<Record<LookId, readonly string[]>> = {
   "pixel-light": ["#fffdf8", "#edf4fa", "#ffffff"],
   "pixel-dark": ["#0e1d2b", "#0f2233", "#15293b"],
   "relay-dark": ["#0c0d0b", "#111310", "#181b16"],
+  "terminal-dark": ["#000"] /* Default pair only; live colours come from roleSurfaces. */,
 };
 
 interface Rgb {
@@ -174,8 +176,8 @@ function worstContrast(rgb: Rgb, surfaces: readonly Rgba[]): number {
   return Math.min(...surfaces.map((surface) => contrastRatio(text, surface)));
 }
 
-function surfacesOf(look: LookId): Rgba[] {
-  return ROLE_TEXT_SURFACES[look].map((value) => {
+function surfacesOf(look: LookId, surfaces = ROLE_TEXT_SURFACES[look]): Rgba[] {
+  return surfaces.map((value) => {
     const surface = parseColor(value);
     if (surface === null) throw new Error(`role text surface ${value} is not a colour`);
     return surface;
@@ -218,13 +220,24 @@ const READABLE_CACHE_MAX = 512;
  * `look`: the colour itself where it reads on that look's surfaces, else its
  * lightness moved until it does (`ROLE_TEXT_CONTRAST`).
  */
-export function readableRoleColor(color: number, look: LookId): string {
-  const key = `${look}:${color}`;
+export function readableRoleColor(
+  color: number, look: LookId, backgrounds?: readonly string[],
+): string {
+  const key = `${look}:${color}:${backgrounds?.join() ?? ""}`;
   const cached = readable.get(key);
   if (cached !== undefined) return cached;
   const bounded = Math.min(Math.max(Math.trunc(color), 0), SCOPED_ROLE_COLOR_MAX);
-  const css = roleColorCss(colorOf(nudge(rgbOf(bounded), surfacesOf(look))));
+  const css = roleColorCss(colorOf(nudge(rgbOf(bounded), surfacesOf(look, backgrounds))));
   if (readable.size >= READABLE_CACHE_MAX) readable.clear();
   readable.set(key, css);
   return css;
+}
+
+let pairKey = "", cachedSurfaces: readonly string[] | undefined;
+export function roleSurfaces(look: LookId, colors: TerminalColors): readonly string[] | undefined {
+  const key = `${look}:${colors.ink}:${colors.paper}`;
+  if (pairKey !== key) {
+    pairKey = key; cachedSurfaces = getThemePack(LOOKS[look].experience).roleSurfaces?.(colors);
+  }
+  return cachedSurfaces;
 }

@@ -83,6 +83,9 @@ const SPIKE_WATCH: Duration = Duration::from_secs(150);
 const SPIKE_EVERY: Duration = Duration::from_secs(5);
 /// How long after the send burst's start its receivers are read again.
 const BURST_TAIL: Duration = Duration::from_secs(20);
+/// How long a download waits for its message to show on the downloading
+/// device before it fetches (`message_not_arrived` past that).
+const MESSAGE_WAIT: Duration = Duration::from_secs(120);
 
 /// When a replacement's next catch-up poll starts, after the one that
 /// started at `polled`, `since_join` after its join, and ended at `ended`:
@@ -132,12 +135,16 @@ pub struct SendRecord {
     pub files: Vec<SentFile>,
 }
 
+/// A sent file as the send carried it (a JPEG without its metadata).
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SentFile {
     pub name: String,
     pub size: u64,
     pub sha256: String,
+    /// The generated file's own SHA-256 when the send changed it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -159,10 +166,14 @@ pub struct FollowupRecord {
 pub struct DownloadRecord {
     pub message: String,
     pub file: String,
+    /// The sent file's size (the plan's when it was not sent).
     pub size: u64,
     pub device: String,
     pub at: u64,
+    /// How long the fetch took, to its outcome or error, and how much of it
+    /// waited for the message to show (`MESSAGE_WAIT`).
     pub ms: Option<u64>,
+    pub waited_ms: Option<u64>,
     pub ok: bool,
     pub sha_matches: Option<bool>,
     pub error: Option<String>,
@@ -720,6 +731,7 @@ impl Bloat {
                 name: file["name"].as_str().unwrap_or_default().to_owned(),
                 size: file["size"].as_u64().unwrap_or(0),
                 sha256: file["sha256"].as_str().unwrap_or_default().to_owned(),
+                source_sha256: file["sourceSha256"].as_str().map(str::to_owned),
             })
             .collect()
     }
@@ -902,20 +914,27 @@ impl Bloat {
             at: now_ms(),
             ..DownloadRecord::default()
         };
-        let expected = self
-            .records()
-            .sends
-            .get(&download.message)
-            .filter(|send| send.ok)
-            .and_then(|send| {
-                send.files
-                    .iter()
-                    .find(|file| file.name == download.file)
-                    .map(|file| file.sha256.clone())
+        let (expected, deleted) = {
+            let records = self.records();
+            let expected = records
+                .sends
+                .get(&download.message)
+                .filter(|send| send.ok)
+                .and_then(|send| send.files.iter().find(|file| file.name == download.file))
+                .map(|file| (file.sha256.clone(), file.size));
+            let deleted = records.followups.iter().any(|followup| {
+                followup.kind == "delete" && followup.ok && followup.message == download.message
             });
+            (expected, deleted)
+        };
+        if let Some((_, size)) = &expected {
+            record.size = *size;
+        }
         let account = BloatPlan::account_of(&download.device).to_owned();
         let skip = if expected.is_none() {
             Some("file_not_sent")
+        } else if deleted {
+            Some("deleted")
         } else if !self.member_now(&account) {
             Some("not_member")
         } else if !self.online(&download.device) {
@@ -944,23 +963,26 @@ impl Bloat {
             "nonce": download.message,
             "fileName": download.file,
             "timeoutMs": u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            "messageWaitMs": u64::try_from(MESSAGE_WAIT.as_millis()).unwrap_or(u64::MAX),
         });
         let started = now_ms();
-        match self
+        let answer = self
             .fleet
             .call(
                 &slot,
                 "fetch_verify",
                 json!({ "items": [item] }),
-                timeout + Duration::from_secs(30),
+                MESSAGE_WAIT + timeout + Duration::from_secs(30),
             )
-            .await
-        {
+            .await;
+        record.ms = Some(now_ms().saturating_sub(started));
+        match answer {
             Ok(answer) => {
                 let result = &answer.result["results"][0];
-                record.ms = Some(now_ms().saturating_sub(started));
+                record.waited_ms = result["waitedMs"].as_u64();
                 if result["ok"] == true {
                     record.ok = true;
+                    let expected = expected.map(|(sha256, _)| sha256);
                     record.sha_matches = Some(result["sha256"].as_str() == expected.as_deref());
                 } else {
                     record.error = Some(format!(
@@ -1966,12 +1988,16 @@ impl Bloat {
     /// Deletes the generated and exported files every bot left in its work
     /// directory (and the blob stores' data files with `prune_blobs`), after
     /// the data directories were measured.
-    /// How long the window's last actions may run on after it.
+    /// How long the window's last actions may run on after it: a download's
+    /// whole call too, so none is cut before it records.
     fn drain(&self) -> Duration {
         let bloat = &self.config.bloat;
-        DRAIN.max(Duration::from_secs(
-            bloat.ban_linger_s + bloat.catch_up_deadline_s + 120,
-        ))
+        let download = MESSAGE_WAIT + Duration::from_secs(self.config.timeouts.attachment_s + 30);
+        DRAIN
+            .max(Duration::from_secs(
+                bloat.ban_linger_s + bloat.catch_up_deadline_s + 120,
+            ))
+            .max(download)
     }
 
     fn cleanup(&self) {

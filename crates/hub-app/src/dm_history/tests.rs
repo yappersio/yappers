@@ -195,8 +195,8 @@ impl Fixture {
         self.sessions_returned().await;
         report
     }
-    /// Waits until neither device runs a session: a dialer can return while the session it
-    /// dialed still records and holds its reservation of the dialer.
+    /// Waits until neither device holds a session's reservation: a dialer can return while the
+    /// session it dialed still records and holds its reservation of the dialer.
     async fn sessions_returned(&self) {
         for app in &self.apps {
             app.dm_history_sessions.wait_idle().await;
@@ -1114,19 +1114,40 @@ async fn simultaneous_cross_dials_converge_and_higher_device_can_nudge_again() {
     } else {
         fixture.router.endpoint().addr()
     };
-    let report = sync_dm_history_peer(
-        &fixture.apps[higher],
-        &fixture.endpoints[higher],
-        fixture.identities[higher],
-        Arc::clone(&fixture.devices[higher]),
-        fixture.devices[lower].device_id(),
-        1,
-        destination,
-        DmHistorySessionConfig::production(),
-    )
-    .await
-    .unwrap();
+    // The losing cross-dial's connection can reach its peer's handler after both devices went
+    // idle: admission sees a served connection only once it reserves. Until that session
+    // returns, the tie-break refuses the nudge as busy, as it would in production, where the
+    // runtime dials again later. Only that refusal is retried, within the bound `wait_idle`
+    // gives a session to return.
+    let busy = std::str::from_utf8(DmHistoryError::Busy.tie_break_close().unwrap()).unwrap();
+    let refused = |error: &DmHistoryError| {
+        matches!(error, DmHistoryError::Busy) || format!("{error:?}").contains(busy)
+    };
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    let report = loop {
+        let nudge = sync_dm_history_peer(
+            &fixture.apps[higher],
+            &fixture.endpoints[higher],
+            fixture.identities[higher],
+            Arc::clone(&fixture.devices[higher]),
+            fixture.devices[lower].device_id(),
+            1,
+            destination.clone(),
+            DmHistorySessionConfig::production(),
+        )
+        .await;
+        match nudge {
+            Ok(report) => break report,
+            Err(error) if refused(&error) && tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("the higher device's nudge: {error:?}"),
+        }
+    };
     assert!(report.converged);
+    // The lower device records the nudge's message once it read its stream's end, which can be
+    // after the nudge returned.
+    fixture.sessions_returned().await;
     assert!(
         fixture.apps[lower]
             .store()

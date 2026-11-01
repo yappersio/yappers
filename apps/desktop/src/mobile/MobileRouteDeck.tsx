@@ -1,6 +1,7 @@
 import { Activity, Profiler, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { UNSAFE_LocationContext, useLocation, useOutlet } from "react-router";
 import { RegionHostsContext, ScenePlacementContext, type RegionHosts } from "../app/shell/RegionSlots";
+import { useOptionalDecor } from "../shared/theme/decorSlots";
 import { activeMobileMotion } from "../shared/theme/mobileKit";
 import { contentLayers } from "../shared/ui/motion/contentLayers";
 import { mobileTabPaths } from "./useMobileLayer";
@@ -17,6 +18,7 @@ function hostsFor(parent: RegionHosts): RegionHosts {
 /** Four bounded tab trees keep their DOM/state; hidden Effects and slot registrations stop. */
 export function MobileRouteDeck({ accountId }: { accountId: string }) {
   const outlet = useOutlet();
+  const Shader = useOptionalDecor("ShaderLayer");
   const location = useContext(UNSAFE_LocationContext);
   const path = useLocation().pathname;
   const parent = useContext(RegionHostsContext);
@@ -54,7 +56,7 @@ export function MobileRouteDeck({ accountId }: { accountId: string }) {
       if (stage) {
         stage.scrollTop = scrolls.current.get(scrollKey) ?? 0;
         const reduced = document.documentElement.dataset.hubMotion === "reduced" || matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (previous.current && !reduced) {
+        if (previous.current && !reduced && !Shader) {
           // The applied look's mobile motion: a tab settles in place, a page pushes or pops. A tab's
           // settle plays on its content only: its cards and paper are there at once, as at rest, so
           // a fade never shows the look's backdrop through them (contentLayers.ts).

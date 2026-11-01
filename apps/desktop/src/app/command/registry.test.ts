@@ -93,7 +93,7 @@ describe("bounded command registry", () => {
     );
     expect(results.find((result) => result.id === "space:tokyo")?.intent).toEqual({ kind: "open-space", spaceId: "tokyo" });
     const experiences = results.filter((result) => result.group === "appearance");
-    expect(experiences).toHaveLength(5);
+    expect(experiences).toHaveLength(6);
     expect(experiences.some((result) => result.id === "appearance:sky")).toBe(false);
   });
 
@@ -198,7 +198,7 @@ function readyContext(): CommandProviderContext {
     voice: null,
     appearance: {
       current: "sky",
-      names: { sky: "Open Sky", night: "Night Transit", lens: "Aperture", horizon: "Horizon", pixel: "Pixel City", relay: "Relay" },
+      names: { sky: "Open Sky", night: "Night Transit", lens: "Aperture", horizon: "Horizon", pixel: "Pixel City", relay: "Relay", terminal: "Threshold" },
     },
   };
 }

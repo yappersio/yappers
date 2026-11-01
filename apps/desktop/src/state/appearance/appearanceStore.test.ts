@@ -36,6 +36,25 @@ function setup(initial: Record<string, string> = {}) {
 }
 
 describe("appearanceStore", () => {
+  it("retains the colour pair identity on unrelated appearance patches", () => {
+    const { store } = setup(), colors = store.getState().committed.terminalColors;
+    store.getState().previewPatch({ density: "compact" });
+    expect(currentDocument(store.getState()).terminalColors).toBe(colors);
+  });
+  it("rolls back a Threshold preview, then persists a committed choice across reload", () => {
+    const { store, memory } = setup();
+    const initial = store.getState().committed;
+    const saved = memory.items.get(APPEARANCE_STORAGE_KEY);
+    store.getState().previewPatch({ selection: { kind: "fixed", look: "terminal-dark" } });
+    expect(currentDocument(store.getState()).selection).toEqual({ kind: "fixed", look: "terminal-dark" });
+    store.getState().rollbackPreview();
+    expect(currentDocument(store.getState())).toEqual(initial);
+    expect(memory.items.get(APPEARANCE_STORAGE_KEY)).toBe(saved);
+    store.getState().pick({ selection: { kind: "fixed", look: "terminal-dark" }, schemePreference: "system" });
+    const reloaded = createAppearanceStore({ storage: () => memory.storage, now: () => 2_000 });
+    expect(reloaded.getState().committed).toEqual(store.getState().committed);
+  });
+
   it("reads the document synchronously, with no hydration state", () => {
     const stored = { ...DEFAULT_APPEARANCE, density: "compact" };
     const { store } = setup({ [APPEARANCE_STORAGE_KEY]: JSON.stringify(stored) });

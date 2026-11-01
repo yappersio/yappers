@@ -9,20 +9,10 @@ use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
     VaultError, VaultPassword, VaultRecord,
 };
-use hub_store::{AccountViewCheckpointStoreError, InitialIdentity, LocalIdentity, StoreError};
+use hub_store::{InitialIdentity, LocalIdentity, StoreError};
 use zeroize::Zeroizing;
 
 use crate::{AccountCoreRecoveryError, HubAccountRebuildError, HubApp, RebuildAccountViewError};
-
-/// A concurrent account-view writer (another activation, a route rebuild, an
-/// authoring call) can lose a compare-and-swap race against the checkpoint
-/// activation is about to publish. That race is transient by construction:
-/// the loser simply reloads the new candidate and republishes. Bound the
-/// retries the same way `MAX_ROUTE_REBUILD_RACE_ATTEMPTS`
-/// (`account_network_runtime.rs`) and `MAX_SOURCE_HEAD_RETRIES` (several
-/// authoring modules) bound theirs, so a real, persistent conflict still
-/// fails typed instead of looping forever.
-const MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub enum InitialVaultProtector<'password> {
@@ -608,35 +598,20 @@ impl HubApp {
         Ok(())
     }
 
-    /// Rebuilds the account-view checkpoint during activation, retrying a
-    /// bounded number of times when a concurrent writer loses (or wins) the
-    /// compare-and-swap race and reports `CandidateChanged`. See
-    /// `MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS`.
+    /// Rebuilds the account-view checkpoint during activation, again when a
+    /// concurrent writer of the account's evidence makes its publication lose
+    /// (`retry_view_publication`).
     fn rebuild_account_view_with_candidate_retry(
         &self,
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
-        for attempt in 0..MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS {
+        crate::account_view_publication::retry_view_publication(|| {
             #[cfg(test)]
-            let result = if consume_forced_activation_candidate_changed(account_id) {
-                Err(activation_candidate_changed_view_error())
-            } else {
-                self.rebuild_account_view(account_id)
-            };
-            #[cfg(not(test))]
-            let result = self.rebuild_account_view(account_id);
-            match result {
-                Err(RebuildAccountViewError::Store(
-                    AccountViewCheckpointStoreError::CandidateChanged,
-                )) if attempt + 1 < MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS => {
-                    continue;
-                }
-                result => return result,
+            if consume_forced_activation_candidate_changed(account_id) {
+                return Err(activation_candidate_changed_view_error());
             }
-        }
-        unreachable!(
-            "bounded account-view activation retry loop always returns on its final attempt"
-        )
+            self.rebuild_account_view(account_id)
+        })
     }
 }
 
@@ -708,7 +683,7 @@ fn consume_forced_activation_candidate_changed(account_id: AccountId) -> bool {
 
 #[cfg(test)]
 fn activation_candidate_changed_view_error() -> RebuildAccountViewError {
-    RebuildAccountViewError::Store(AccountViewCheckpointStoreError::CandidateChanged)
+    RebuildAccountViewError::Store(hub_store::AccountViewCheckpointStoreError::CandidateChanged)
 }
 
 struct InitialAccountMaterial {

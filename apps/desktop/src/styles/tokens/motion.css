@@ -1,4 +1,6 @@
 :root {
+  --hub-ease-dither: cubic-bezier(0.333333, 0, 0.666667, 1);
+  --hub-motion-crossfade: 90ms;
   --hub-motion-instant: 0ms;
   --hub-motion-micro: 120ms;
   --hub-motion-control: 180ms;

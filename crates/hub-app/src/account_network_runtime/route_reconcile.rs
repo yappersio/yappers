@@ -851,6 +851,11 @@ fn plan_peer(
                     false,
                 )?;
                 let wait = book.next_unresolved_retry(peer);
+                tracing::debug!(
+                    ?peer,
+                    retry_in_ms = wait,
+                    "account network: a peer's route is pending"
+                );
                 book.deadline(peer, now.saturating_add(wait));
                 PointPlan {
                     route: routes.delivery.into_iter().next(),

@@ -25,9 +25,9 @@ describe("pick your experience", () => {
     expect(html).toContain("You can change your look in Settings.");
   });
 
-  it("offers the six experiences as radios and Continue as the primary action", () => {
+  it("offers the seven experiences as radios and Continue as the primary action", () => {
     const html = render();
-    expect(html.match(/type="radio"/g)).toHaveLength(6);
+    expect(html.match(/type="radio"/g)).toHaveLength(7);
     expect(html).toMatch(/<button[^>]*data-variant="primary"[^>]*>/);
     expect(html).toContain(">Continue<");
     // The picker in onboarding has no day-and-night switch.

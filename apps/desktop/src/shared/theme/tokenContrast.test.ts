@@ -8,6 +8,7 @@ import {
   type PairResult,
 } from "./contrastPairs";
 import { LOOK_IDS, type LookId } from "./experiences";
+import { terminalPaints, TERMINAL_PRESETS } from "../../state/appearance/terminalColors";
 
 /** Node's file reader, typed locally (the desktop app has no Node type definitions). */
 const nodeFs: string = "node:fs";
@@ -25,7 +26,7 @@ const RESULTS = new Map<LookId, PairResult[]>(
 );
 
 describe("contrast pairs (design-system Appendix A)", () => {
-  it("the list has 151 pairs per look, 1,359 checks in all", () => {
+  it("the list has 151 pairs per look, 1,510 checks in all", () => {
     const perLook = CONTRAST_PAIRS.reduce(
       (count, family) =>
         count + family.backgrounds.length * (family.alternatives === true ? 1 : family.foregrounds.length),
@@ -34,7 +35,7 @@ describe("contrast pairs (design-system Appendix A)", () => {
     expect(perLook).toBe(151);
     let total = 0;
     for (const results of RESULTS.values()) total += results.length;
-    expect(total).toBe(1_359);
+    expect(total).toBe(151 * LOOK_IDS.length);
   });
 
   for (const look of LOOK_IDS) {
@@ -43,6 +44,15 @@ describe("contrast pairs (design-system Appendix A)", () => {
         .filter((result) => result.ratio !== null && result.ratio < result.floor)
         .map((result) => `${result.fg} on ${result.bg}: ${result.ratio!.toFixed(2)} < ${result.floor}`);
       expect(failures).toEqual([]);
+    });
+  }
+
+  for (const [name, pair] of Object.entries(TERMINAL_PRESETS)) {
+    it(`Threshold ${name} meets the complete contrast contract`, () => {
+      const tokens = lookTokens("terminal-dark");
+      for (const [key, value] of Object.entries(terminalPaints(pair))) tokens[`terminal-${key}`] = value;
+      expect(evaluateContrastPairs(tokens).filter(result =>
+        result.ratio !== null && result.ratio < result.floor)).toEqual([]);
     });
   }
 

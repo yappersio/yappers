@@ -11,10 +11,10 @@
 //! - **Backoff.** It is fetched again 15 s, 1 min and 5 min after its first, second and third
 //!   failure, then every 15 min ([`retry_wait`]).
 //! - **Early wake.** A holder appearing makes a waiting download due at once: a session peer
-//!   announcing the file (`ObjectHave`, [`super::attachment_holders`]), and the uploader or a
-//!   mirror of its Space coming online (the presence book's `came_online`,
-//!   [`holders_came_online`]). One whose retry runs then is due at once if that retry finds no
-//!   holder, with no failure counted.
+//!   announcing the file (`ObjectHave`, [`super::attachment_holders`]), and any device of the
+//!   uploader, or of a mirror of its Space, coming online, even while another device of its
+//!   account is online (the presence book's `holders`, [`holders_came_online`]). One whose retry
+//!   runs then is due at once if that retry finds no holder, with no failure counted.
 //! - **No stale ends.** Each wait has a generation of its own: a retry of a cancelled wait that
 //!   ends late never touches a newer wait of the same file. A retry's fetch runs in a task of its
 //!   own; one that panics, or a retry whose task ends without its outcome, leaves the download
@@ -652,9 +652,10 @@ async fn run_retries(
     }
 }
 
-/// The presence book's `came_online` (`super::space_presence`): wakes every waiting download
-/// whose uploader is among `accounts`, and every one in a Space one of `accounts` mirrors. One
-/// bounded read per Space a download waits in, never a walk of a Space's members.
+/// The presence book's `holders` (`super::space_presence`), the accounts one of whose devices
+/// came online: wakes every waiting download whose uploader is among `accounts`, and every one in
+/// a Space one of `accounts` mirrors. One bounded read per Space a download waits in, never a
+/// walk of a Space's members.
 pub(super) fn holders_came_online(app: &HubApp, accounts: &BTreeSet<AccountId>) {
     let book = app.scoped_room_runtime.attachment_retries();
     if accounts.is_empty() || book.is_empty() {

@@ -39,6 +39,7 @@ async function loadPortals(): Promise<PortalKit> {
 
 export const horizonPack = definePack({
   id: "horizon",
+  voiceSharePlacement: "controls",
   looks: ["horizon-dark"] as const,
   palettes: HORIZON_PALETTES,
   motion: HORIZON_MOTION,

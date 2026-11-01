@@ -14,13 +14,13 @@ describe("backdrop gallery sections", () => {
       expect(groups[0].section).toBe("look");
       expect(groups[0].choices[0].key).toBe(LOOK_DEFAULT_IMAGE[look]);
       expect(groups.at(-1)?.section).toBe("shared");
-      expect(groups.map((group) => group.section)).toHaveLength(7);
+      expect(groups.map((group) => group.section)).toHaveLength(8);
     }
   });
 
   it("names the other sets in experience order and leaves the look's own set out of them", () => {
     expect(backdropGroups("night-dark").map((group) => group.section))
-      .toEqual(["look", "sky", "lens", "horizon", "pixel", "relay", "shared"]);
+      .toEqual(["look", "sky", "lens", "horizon", "pixel", "relay", "terminal", "shared"]);
     expect(backdropGroups("night-dark")[0].choices.every((choice) => choice.image.set === "night")).toBe(true);
   });
 

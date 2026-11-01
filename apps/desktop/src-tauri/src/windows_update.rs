@@ -90,9 +90,34 @@ fn prune_attempts(cache: &Path) {
 
 /// The failure an earlier update left, told once: it is read and removed on the first ask of
 /// this process, and every later ask of the process answers the same.
-fn take_last_failure(cache: &Path) -> Option<String> {
+fn take_last_failure(cache: &Path, start: Start) -> Option<String> {
     static TOLD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
-    TOLD.get_or_init(|| read_and_clear_failure(cache)).clone()
+    TOLD.get_or_init(|| started_failure(cache, start)).clone()
+}
+
+/// How this process started, which decides what it tells of an earlier update.
+#[derive(Clone, Copy)]
+enum Start {
+    Normal,
+    /// The app the helper restored after a failed attempt (`--yappers-update-failed`).
+    Restored,
+    /// The new version the helper started to acknowledge its install ([`READY`]).
+    Ready,
+}
+
+/// What this start tells of an earlier update; it removes any record it finds.
+/// - The restored app takes the helper's record, so the next update's new version never finds
+///   it, and tells the failure even when the helper could not record it.
+/// - A new version tells none: the helper records a failure only once that version is dead or
+///   never ran, and the restored app or a normal start, which every update begins from, told
+///   any earlier one. A record found then is stale.
+fn started_failure(cache: &Path, start: Start) -> Option<String> {
+    let failure = read_and_clear_failure(cache);
+    match start {
+        Start::Normal => failure,
+        Start::Restored => failure.or_else(|| Some("update_installer".into())),
+        Start::Ready => None,
+    }
 }
 
 fn read_and_clear_failure(cache: &Path) -> Option<String> {
@@ -280,11 +305,10 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
     let cache = app.path().app_cache_dir().ok()?.join("app-updates");
     let args: Vec<_> = std::env::args_os().collect();
     if args.get(1).is_some_and(|a| a == "--yappers-update-failed") {
-        return Some("update_installer".into());
+        return take_last_failure(&cache, Start::Restored);
     }
-    if args.get(1).is_some_and(|a| a == READY)
-        && let Some(path) = args.get(2).map(PathBuf::from)
-    {
+    let ready = args.get(1).is_some_and(|a| a == READY);
+    if ready && let Some(path) = args.get(2).map(PathBuf::from) {
         // The parent directory must be an existing transaction below this app's cache.
         let parent = path.parent()?.canonicalize().ok()?;
         let resolved_cache = cache.canonicalize().ok()?;
@@ -296,7 +320,7 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
         }
     }
     prune_attempts(&cache);
-    take_last_failure(&cache)
+    take_last_failure(&cache, if ready { Start::Ready } else { Start::Normal })
 }
 
 #[cfg(test)]
@@ -334,6 +358,38 @@ mod tests {
         );
         assert!(!directory.path().join("last-failure").exists());
         assert_eq!(read_and_clear_failure(directory.path()), None);
+    }
+
+    /// Windows updater proof: the app the helper restored takes the failed attempt's record, so
+    /// the next, successful update's new version reports no previous error.
+    #[test]
+    fn a_successful_update_after_a_restore_reports_no_previous_error() {
+        let directory = tempfile::tempdir().unwrap();
+        let cache = directory.path();
+        // The failed attempt: the helper records the failure, then starts the restored app.
+        fs::write(cache.join("last-failure"), b"update_installer").unwrap();
+        assert_eq!(
+            started_failure(cache, Start::Restored).as_deref(),
+            Some("update_installer")
+        );
+        assert!(!cache.join("last-failure").exists());
+        // The successful update: its new version starts with the ready switch.
+        assert_eq!(started_failure(cache, Start::Ready), None);
+        // A restored app tells the failure even when the helper could not record it.
+        assert_eq!(
+            started_failure(cache, Start::Restored).as_deref(),
+            Some("update_installer")
+        );
+        // A record a new version still finds is stale: it is removed, not told.
+        fs::write(cache.join("last-failure"), b"update_installer").unwrap();
+        assert_eq!(started_failure(cache, Start::Ready), None);
+        assert!(!cache.join("last-failure").exists());
+        // A normal start tells a record it finds once.
+        fs::write(cache.join("last-failure"), b"update_installer").unwrap();
+        assert_eq!(
+            started_failure(cache, Start::Normal).as_deref(),
+            Some("update_installer")
+        );
     }
 
     /// The helper is staged beside the backup: restoring the backup over the install folder

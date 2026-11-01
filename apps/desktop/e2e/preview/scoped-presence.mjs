@@ -203,8 +203,13 @@ export function presenceHandlers(context) {
     scoped_space_presence(args) {
       const space = context.memberSpace(args.spaceId);
       const local = context.localAccountId();
+      // Asked for a voice channel, only the people in it now, as the backend answers a call.
+      const people = args.channelId === undefined ? null
+        : (context.channel(space, args.channelId).participants ?? []).map((row) => row.accountId);
+      const members = people === null ? space.members
+        : space.members.filter((member) => people.includes(member.accountId));
       return {
-        members: space.members.map((member) => {
+        members: members.map((member) => {
           const row=spacePresenceMember(space,member,local,state.voice);
           const scripted=space.presence?.people?.[member.accountId];
           const peerMirror=scripted === undefined ? member.mirror===true : scripted.mirror===true;

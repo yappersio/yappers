@@ -17,7 +17,8 @@ import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 
 import { ScopedIconField } from "./ScopedIconField";
-import { ScopedRoleBadge, roleNameStyle, useRoleColor } from "./ScopedRoleName";
+import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
+import { useRoleColor } from "./useRoleColor";
 import { ScopedRoleColorField } from "./ScopedRoleColorField";
 import { readRoleColorDraft, roleColorCss } from "./roleColor";
 import {

@@ -18,17 +18,26 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::{
-    Bloat, Records,
+    Bloat, DownloadRecord, Records,
     angles::{self, AnglesReport},
     perf::{self, CatchUpBreakdown, PerfReport},
     plan::BloatPlan,
     sample::StoreSample,
 };
-use crate::orch::{ledger::Ledger, verify::Finding};
+use crate::orch::{ledger::Ledger, report::findings_line, verify::Finding};
 
 /// The rows a ban may add to a member's own key tables per rotated channel
 /// and own device (the grant-row fix: own rows only), with headroom.
 const GRANT_ROWS_PER_DEVICE_CHANNEL: u64 = 2;
+/// A record lands a moment after what it records (a command answers after
+/// the app acted).
+const RECORD_SLACK_MS: u64 = 2_000;
+/// A planned quit may take this long after its record before the bot is
+/// gone (the fleet's quit grace).
+const QUIT_GRACE_MS: u64 = 30_000;
+/// A download that waited for a holder failed on the app only when a holder
+/// was reachable at least this long of the wait.
+const HOLDER_REACHABLE_MS: u64 = 30_000;
 /// A stored blob is a file's ciphertext: the file plus a container prefix
 /// and a tag per MiB chunk; a blob matches a file of `size` within this.
 fn ciphertext_matches(blob: u64, size: u64) -> bool {
@@ -183,7 +192,12 @@ pub struct BloatReport {
     pub sends: BTreeMap<String, u64>,
     pub dms: BTreeMap<String, u64>,
     pub followups: BTreeMap<String, u64>,
+    /// Downloads that succeeded or were skipped, by outcome; those the plan
+    /// ended (see [`expected_failure`]), by why and error code; the rest, the
+    /// failures, by error code.
     pub downloads: BTreeMap<String, u64>,
+    pub downloads_expected: BTreeMap<String, u64>,
+    pub downloads_failed: BTreeMap<String, u64>,
     pub download_ms: Percentiles,
     pub sent_file_bytes: u64,
     pub disk: Vec<DeviceDisk>,
@@ -338,6 +352,143 @@ fn devices_of(ledger: &Ledger, account: &str) -> Vec<String> {
         .collect()
 }
 
+/// When `account` was banned, if it was.
+fn banned_at(records: &Records, account: &str) -> Option<u64> {
+    records
+        .bans
+        .iter()
+        .filter(|ban| ban.ok && ban.target == account)
+        .find_map(|ban| ban.done_at)
+}
+
+/// When `device` could serve no file: down for a planned quit or kill (until
+/// it was ready again), off its link (a flaky drop), or banned.
+fn unreachable(records: &Records, device: &str) -> Vec<(u64, u64)> {
+    let churn = records
+        .offline
+        .iter()
+        .filter(|period| period.churn.device == device)
+        .filter_map(|period| {
+            Some((
+                period.churn.down_at?,
+                period.churn.ready_at.unwrap_or(u64::MAX),
+            ))
+        });
+    let drops = records
+        .flaky
+        .iter()
+        .filter(|drop| drop.device == device)
+        .filter_map(|drop| Some((drop.down_at?, drop.healed_at?)));
+    let ban = banned_at(records, BloatPlan::account_of(device)).map(|at| (at, u64::MAX));
+    churn.chain(drops).chain(ban).collect()
+}
+
+/// How long, from `download`'s start to `end`, some other device that held
+/// its file was reachable: the sending device from the send on, every device
+/// that fetched it from that fetch's end on.
+fn holder_reachable_ms(records: &Records, download: &DownloadRecord, end: u64) -> u64 {
+    let start = download.at;
+    let sender = records
+        .sends
+        .get(&download.message)
+        .and_then(|send| Some((send.device.as_deref()?, send.sent_at?)));
+    let fetchers = records
+        .downloads
+        .iter()
+        .filter(|other| other.ok && other.message == download.message)
+        .filter(|other| other.file == download.file)
+        .map(|other| (other.device.as_str(), other.at + other.ms.unwrap_or(0)));
+    let holders: Vec<(u64, Vec<(u64, u64)>)> = sender
+        .into_iter()
+        .chain(fetchers)
+        .filter(|(device, _)| *device != download.device)
+        .map(|(device, from)| (from, unreachable(records, device)))
+        .collect();
+    let mut cuts = vec![start, end];
+    for (from, gaps) in &holders {
+        cuts.push(*from);
+        cuts.extend(gaps.iter().flat_map(|(down, up)| [*down, *up]));
+    }
+    cuts.retain(|cut| (start..=end).contains(cut));
+    cuts.sort_unstable();
+    cuts.dedup();
+    cuts.windows(2)
+        .filter(|span| {
+            holders.iter().any(|(from, gaps)| {
+                *from <= span[0]
+                    && !gaps
+                        .iter()
+                        .any(|(down, up)| *down <= span[0] && span[1] <= *up)
+            })
+        })
+        .map(|span| span[1] - span[0])
+        .sum()
+}
+
+/// Why a download that failed was the plan's doing, not the app's, if it was
+/// (each cause only with the errors it produces):
+/// - `deleted`: its message was deleted before the fetch ended;
+/// - `downloader_banned`: the downloading account was banned before then;
+/// - `downloader_churn`: a planned quit or kill ended the downloading bot;
+/// - `no_holder`: it waited for a holder, and none was reachable for
+///   [`HOLDER_REACHABLE_MS`] of the wait (the author banned or away, nobody
+///   else had fetched the file).
+fn expected_failure(records: &Records, download: &DownloadRecord) -> Option<&'static str> {
+    let error = download.error.as_deref()?;
+    let code = error_code(error);
+    let end = download.at + download.ms.unwrap_or(0);
+    let by = end + RECORD_SLACK_MS;
+    let holder_wait = error.starts_with("fetch_hung") && error.ends_with("waits for a holder");
+    // What a message gone from under the fetch, or from the downloader's view, ends it with.
+    let message_gone = holder_wait
+        || matches!(
+            code,
+            "nonce_not_found"
+                | "message_not_arrived"
+                | "attachment_not_listed"
+                | "scoped_attachment_wait_ended"
+                | "scoped_rejected"
+        );
+    let deleted = records.followups.iter().any(|followup| {
+        followup.kind == "delete"
+            && followup.ok
+            && followup.message == download.message
+            && followup.done_at.is_some_and(|at| at <= by)
+    });
+    if deleted && message_gone {
+        return Some("deleted");
+    }
+    let banned =
+        banned_at(records, BloatPlan::account_of(&download.device)).is_some_and(|at| at <= by);
+    if banned && (message_gone || matches!(code, "scoped_no_channel_access" | "bot_exited")) {
+        return Some("downloader_banned");
+    }
+    let churned = records.offline.iter().any(|period| {
+        period.churn.device == download.device
+            && period
+                .churn
+                .down_at
+                .is_some_and(|at| at + QUIT_GRACE_MS >= download.at && at <= by)
+    });
+    if churned && matches!(code, "bot_exited" | "bot_offline") {
+        return Some("downloader_churn");
+    }
+    let settled = error.starts_with("scoped_attachment_wait_ended")
+        && error.ends_with("reads not_downloaded");
+    if (holder_wait || settled) && holder_reachable_ms(records, download, end) < HOLDER_REACHABLE_MS
+    {
+        return Some("no_holder");
+    }
+    None
+}
+
+/// A download error's code: `fetch_hung no outcome ...` and
+/// `fetch_verify: bot_exited` read `fetch_hung` and `bot_exited`.
+fn error_code(error: &str) -> &str {
+    let error = error.strip_prefix("fetch_verify: ").unwrap_or(error);
+    error.split(' ').next().unwrap_or(error)
+}
+
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
 #[must_use]
 pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
@@ -441,10 +592,31 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
     }
     let mut download_ms = Vec::new();
     for download in &records.downloads {
-        *report
-            .downloads
-            .entry(outcome(download.ok, &download.skipped, &download.error))
-            .or_default() += 1;
+        let error = download.error.as_deref().unwrap_or_default();
+        if download.ok || download.skipped.is_some() {
+            *report
+                .downloads
+                .entry(outcome(download.ok, &download.skipped, &download.error))
+                .or_default() += 1;
+        } else if let Some(why) = expected_failure(&records, download) {
+            *report
+                .downloads_expected
+                .entry(format!("{why} ({})", error_code(error)))
+                .or_default() += 1;
+        } else {
+            *report
+                .downloads_failed
+                .entry(error_code(error).to_owned())
+                .or_default() += 1;
+            report.findings.push(Finding {
+                category: "bloat_download_failed".to_owned(),
+                hard: false,
+                device: Some(download.device.clone()),
+                account: None,
+                item: Some(download.message.clone()),
+                detail: format!("{}: {error}", download.file),
+            });
+        }
         if download.sha_matches == Some(false) {
             report.findings.push(Finding {
                 category: "bloat_file_corrupt".to_owned(),
@@ -459,7 +631,7 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
             });
         }
         if let Some(ms) = download.ms.filter(|_| download.ok) {
-            download_ms.push(ms);
+            download_ms.push(ms.saturating_sub(download.waited_ms.unwrap_or(0)));
         }
     }
     report.download_ms = Percentiles::of(download_ms, 0);
@@ -1256,12 +1428,19 @@ impl BloatReport {
             ("DMs", &self.dms),
             ("follow-ups", &self.followups),
             ("downloads", &self.downloads),
+            ("downloads the plan ended", &self.downloads_expected),
+            ("downloads failed", &self.downloads_failed),
         ] {
             let list: Vec<String> = counts
                 .iter()
                 .map(|(key, count)| format!("{key} {count}"))
                 .collect();
-            let _ = writeln!(md, "- {title}: {}", list.join(", "));
+            let list = if list.is_empty() {
+                "none".to_owned()
+            } else {
+                list.join(", ")
+            };
+            let _ = writeln!(md, "- {title}: {list}");
         }
         let _ = writeln!(
             md,
@@ -1544,10 +1723,12 @@ pub fn attach(
         .filter(|finding| finding.hard)
         .count() as u64;
     let soft = report.findings.len() as u64 - hard;
-    for (key, add) in [("hardFindings", hard), ("softFindings", soft)] {
-        let before = json_report["summary"][key].as_u64().unwrap_or(0);
-        json_report["summary"][key] = json!(before + add);
-    }
+    let count = |key: &str| json_report["summary"][key].as_u64().unwrap_or(0);
+    let before = (count("hardFindings"), count("softFindings"));
+    let after = (before.0 + hard, before.1 + soft);
+    json_report["summary"]["hardFindings"] = json!(after.0);
+    json_report["summary"]["softFindings"] = json!(after.1);
+    restate_counts(markdown, before, after);
     json_report["bloat"] = serde_json::to_value(report).unwrap_or(Value::Null);
     let section = {
         let records = bloat.records();
@@ -1557,6 +1738,16 @@ pub fn attach(
         Some(at) => markdown.insert_str(at, &format!("\n{section}")),
         None => markdown.push_str(&section),
     }
+}
+
+/// The run header's finding counts, `before` the section's were added,
+/// restated as `after`.
+fn restate_counts(markdown: &mut String, before: (u64, u64), after: (u64, u64)) {
+    *markdown = markdown.replacen(
+        &findings_line(before.0, before.1),
+        &findings_line(after.0, after.1),
+        1,
+    );
 }
 
 #[cfg(test)]
@@ -1589,6 +1780,174 @@ mod tests {
             Some(&reference)
         ));
         assert!(!digest_matches(&reference, None));
+    }
+
+    /// `a01-d1` sent `m1` at 0 s; `r01-d1` fetched it from 100 s to 700 s.
+    fn waited(error: &str) -> (Records, DownloadRecord) {
+        let mut records = Records::default();
+        records.sends.insert(
+            "m1".to_owned(),
+            super::super::SendRecord {
+                device: Some("a01-d1".to_owned()),
+                sent_at: Some(0),
+                ok: true,
+                ..Default::default()
+            },
+        );
+        let download = DownloadRecord {
+            message: "m1".to_owned(),
+            file: "m1.jpg".to_owned(),
+            device: "r01-d1".to_owned(),
+            at: 100_000,
+            ms: Some(600_000),
+            error: Some(error.to_owned()),
+            ..DownloadRecord::default()
+        };
+        (records, download)
+    }
+
+    fn down(device: &str, from_s: u64, to_s: Option<u64>) -> super::super::OfflineRecord {
+        super::super::OfflineRecord {
+            churn: crate::orch::ledger::ChurnRecord {
+                device: device.to_owned(),
+                down_at: Some(from_s * 1_000),
+                ready_at: to_s.map(|to| to * 1_000),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn ban(account: &str, at_s: u64) -> super::super::BanRecord {
+        super::super::BanRecord {
+            target: account.to_owned(),
+            ok: true,
+            done_at: Some(at_s * 1_000),
+            ..Default::default()
+        }
+    }
+
+    const HUNG: &str = "fetch_hung no outcome within 600 s, stuck in space file waits for a holder";
+
+    #[test]
+    fn a_wait_with_no_reachable_holder_is_the_plans_doing() {
+        // The author was away for the whole wait.
+        let (mut records, download) = waited(HUNG);
+        records.offline.push(down("a01-d1", 90, Some(800)));
+        assert_eq!(expected_failure(&records, &download), Some("no_holder"));
+        // Banned 10 s into the wait.
+        let (mut records, download) = waited(HUNG);
+        records.bans.push(ban("a01", 110));
+        assert_eq!(expected_failure(&records, &download), Some("no_holder"));
+        // Back for the last 43 s: a holder was there.
+        let (mut records, download) = waited(HUNG);
+        records.offline.push(down("a01-d1", 90, Some(657)));
+        assert_eq!(expected_failure(&records, &download), None);
+        // Away, but another member had fetched it before the wait.
+        let (mut records, download) = waited(HUNG);
+        records.offline.push(down("a01-d1", 90, None));
+        records.downloads.push(DownloadRecord {
+            message: "m1".to_owned(),
+            file: "m1.jpg".to_owned(),
+            device: "a02-d1".to_owned(),
+            at: 50_000,
+            ms: Some(1_000),
+            ok: true,
+            ..DownloadRecord::default()
+        });
+        assert_eq!(expected_failure(&records, &download), None);
+        // Back, but off its link for all of it but 20 s.
+        let settled = "scoped_attachment_wait_ended m1.jpg reads not_downloaded";
+        let (mut records, download) = waited(settled);
+        records.offline.push(down("a01-d1", 90, Some(400)));
+        records.flaky.push(super::super::FlakyRecord {
+            device: "a01-d1".to_owned(),
+            down_at: Some(420_000),
+            healed_at: Some(800_000),
+            ..Default::default()
+        });
+        assert_eq!(expected_failure(&records, &download), Some("no_holder"));
+        assert_eq!(holder_reachable_ms(&records, &download, 700_000), 20_000);
+        // A wait that settled anything but "not downloaded" is no holder's doing.
+        let mut invalid = download.clone();
+        invalid.error = Some("scoped_attachment_wait_ended m1.jpg reads invalid".to_owned());
+        assert_eq!(expected_failure(&records, &invalid), None);
+    }
+
+    #[test]
+    fn deletes_bans_and_churn_of_the_downloader_are_the_plans_doing() {
+        let (mut records, download) = waited("nonce_not_found no channel message carries m1");
+        assert_eq!(expected_failure(&records, &download), None);
+        records.followups.push(super::super::FollowupRecord {
+            kind: "delete".to_owned(),
+            message: "m1".to_owned(),
+            ok: true,
+            done_at: Some(300_000),
+            ..Default::default()
+        });
+        assert_eq!(expected_failure(&records, &download), Some("deleted"));
+
+        let (mut records, download) = waited("scoped_no_channel_access Scoped(NoChannelAccess)");
+        records.bans.push(ban("r01", 800));
+        assert_eq!(
+            expected_failure(&records, &download),
+            None,
+            "banned after it failed"
+        );
+        records.bans[0].done_at = Some(650_000);
+        assert_eq!(
+            expected_failure(&records, &download),
+            Some("downloader_banned")
+        );
+
+        let (mut records, download) = waited("fetch_verify: bot_exited");
+        assert_eq!(
+            expected_failure(&records, &download),
+            None,
+            "an unplanned exit"
+        );
+        records.offline.push(down("r01-d1", 700, Some(900)));
+        assert_eq!(
+            expected_failure(&records, &download),
+            Some("downloader_churn")
+        );
+        // A call that raced a quit begun 20 s before it.
+        let (mut records, download) = waited("fetch_verify: bot_offline");
+        records.offline.push(down("r01-d1", 80, Some(900)));
+        assert_eq!(
+            expected_failure(&records, &download),
+            Some("downloader_churn")
+        );
+        // A real failure stays one, whatever else happened to the author.
+        let (mut records, download) = waited("message_not_arrived not shown within 120000 ms");
+        records.offline.push(down("a01-d1", 90, None));
+        assert_eq!(expected_failure(&records, &download), None);
+        let (mut records, download) = waited("fetch_hung no outcome within 600 s, stuck in hash");
+        records.offline.push(down("a01-d1", 90, None));
+        assert_eq!(expected_failure(&records, &download), None);
+        // ... and whatever happened to its message or its downloader.
+        records.followups.push(super::super::FollowupRecord {
+            kind: "delete".to_owned(),
+            message: "m1".to_owned(),
+            ok: true,
+            done_at: Some(300_000),
+            ..Default::default()
+        });
+        assert_eq!(expected_failure(&records, &download), None, "deleted");
+        records.bans.push(ban("r01", 650));
+        assert_eq!(expected_failure(&records, &download), None, "banned");
+        assert_eq!(error_code("fetch_verify: bot_exited"), "bot_exited");
+        assert_eq!(error_code(HUNG), "fetch_hung");
+    }
+
+    #[test]
+    fn the_header_counts_the_sections_findings() {
+        let mut markdown = format!("# run\n\nRounds. {}\n\n## Phases\n", findings_line(0, 3));
+        restate_counts(&mut markdown, (0, 3), (483, 5));
+        assert_eq!(
+            markdown,
+            "# run\n\nRounds. Hard findings: **483**, soft: 5.\n\n## Phases\n"
+        );
     }
 
     #[test]

@@ -93,7 +93,7 @@ const TWO = "Light \u00b7 Dark";
 const DARK = "Always dark";
 
 describe("ExperiencePickerView", () => {
-  it("renders six ChoiceCards in a group named by the caller, the framed one checked", () => {
+  it("renders seven ChoiceCards in a group named by the caller, the framed one checked", () => {
     const html = view(LENS_LIGHT, "settings");
     const group = byRole(html, "group", "Pick your experience")!;
     expect(group.tag).toBe("fieldset");
@@ -105,10 +105,10 @@ describe("ExperiencePickerView", () => {
     ]);
     expect(html).not.toContain("<legend");
     expect(html.match(/aria-labelledby="picker-title"/g)).toHaveLength(1);
-    expect(html.match(/data-scope="choice-cards" data-part="item"/g)).toHaveLength(6);
+    expect(html.match(/data-scope="choice-cards" data-part="item"/g)).toHaveLength(7);
     expect(isChecked(html, `Aperture ${TWO}`)).toBe(true);
     expect(isChecked(html, `Open Sky ${TWO}`)).toBe(false);
-    for (const name of ["Open Sky", "Night Transit", "Aperture", "Horizon", "Pixel City", "Relay"]) {
+    for (const name of ["Open Sky", "Night Transit", "Aperture", "Horizon", "Pixel City", "Relay", "Threshold"]) {
       const label = parts(parseMarkup(html), "name").find((node) => textContent(node) === name)!;
       expect(label.tag).toBe("span");
       expect(label.attrs.lang).toBe("en");
@@ -190,6 +190,7 @@ describe("ExperiencePickerView", () => {
       `Horizon ${DARK}`,
       `Pixel City ${TWO}`,
       `Relay ${DARK}`,
+      `Threshold ${DARK}`,
     ]);
     expect(describedBy(html, "radio", `Open Sky ${TWO} Light mode`)).toBe(
       "Daylight cities through round windows.",

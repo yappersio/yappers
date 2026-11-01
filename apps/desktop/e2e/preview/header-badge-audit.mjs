@@ -13,7 +13,10 @@ export function collectHeaderBadges() {
     '[data-scope="switcher"][data-part="dot"]', '[data-scope="switcher"][data-part="count"]',
     '[data-scope="horizon-beacon"][data-part="badge"]',
     '[data-scope="relay-door"][data-part="badge"]',
-  ].join(','))].filter(visible).map(node => ({ node, pseudo: false }));
+  ].join(','))].filter(visible)
+    .filter(node => !document.documentElement.classList.contains('hub-exp-terminal') ||
+      !node.querySelector('[data-scope="badge"][data-part="root"]'))
+    .map(node => ({ node, pseudo: false }));
   for (const node of header.querySelectorAll('[data-switcher-item][data-join-requests]')) {
     const css = getComputedStyle(node, '::before');
     if (visible(node) && css.content !== 'none' &&
@@ -70,7 +73,8 @@ export function collectHeaderBadges() {
         issues.push({ kind: 'icon-badge-not-capped', ...record });
       }
     }
-    const label = badge.querySelector('[data-scope="badge"][data-part="label"]');
+    const label = pseudo && document.documentElement.classList.contains('hub-exp-terminal')
+      ? null : badge.querySelector('[data-scope="badge"][data-part="label"]');
     if (label) {
       const l = rect(label), css = getComputedStyle(label);
       if (label.scrollWidth > label.clientWidth + .5) {

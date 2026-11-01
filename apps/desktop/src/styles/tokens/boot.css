@@ -1,0 +1,2 @@
+/* The window token must exist before Threshold's lazy stylesheet arrives. */
+:root.hub-look-terminal-dark { --hub-bg-window: var(--hub-terminal-ink); }

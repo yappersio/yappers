@@ -38,7 +38,8 @@ import {
 } from "../../shared/ui/primitive/HubMenu";
 
 import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
-import { ScopedRoleBadge, roleNameStyle, useRoleColor } from "./ScopedRoleName";
+import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
+import { useRoleColor } from "./useRoleColor";
 import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
 import { MEMBER_ROLE_CHIP_HEIGHT, type MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";

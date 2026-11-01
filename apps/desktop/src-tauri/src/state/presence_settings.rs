@@ -23,12 +23,15 @@
 //! online, its last seen and -- only for an online member this device holds
 //! a live session with -- the session's path and round-trip time, read now;
 //! the `spacePresence` invalidation follows its changes at most once a
-//! second. `scoped_set_typing` sends this device's typing signal, signed by
-//! the key its running network uses, so it never unlocks the device, and
-//! without waiting for the operations lock, so a repeat is never late. The
-//! `scoped-typing-changed` event (`typing_events.rs`) carries each change of
-//! who types in a channel, and `scoped_channel_typers` who types there now,
-//! for a view shown after the channel's last event.
+//! second. Asked for a voice channel, it lists only the people in it now,
+//! for a call's screens: its work and answer grow with the call, not the
+//! Space, and it reads outside the operations lock. `scoped_set_typing`
+//! sends this device's typing signal, signed by the key its running network
+//! uses, so it never unlocks the device, and without waiting for the
+//! operations lock, so a repeat is never late. The `scoped-typing-changed`
+//! event (`typing_events.rs`) carries each change of who types in a channel,
+//! and `scoped_channel_typers` who types there now, for a view shown after
+//! the channel's last event.
 
 use std::{
     path::{Path, PathBuf},
@@ -225,21 +228,33 @@ impl DesktopState {
         saved.map(|()| settings)
     }
 
-    /// Every member of `space_id` with its online presence (plan slice
+    /// Every member of `space_id` with its online presence, or with
+    /// `channel_id` only the people in that voice channel now (plan slice
     /// S44f; see the module doc).
     pub async fn scoped_space_presence(
         &self,
         space_id: String,
+        channel_id: Option<String>,
     ) -> Result<ScopedSpacePresenceResponse, DesktopStateError> {
         let mut trace = CommandTrace::start("space_presence");
         let room_id = parse_scoped_room_id(&space_id)?;
-        let _operation = self.operations.lock().await;
+        let channel_id = channel_id
+            .as_deref()
+            .map(parse_scoped_channel_id)
+            .transpose()?;
+        let operation = self.operations.lock().await;
         trace.locked();
         self.ready_account()?;
         let scoped = self.app.scoped_rooms();
-        let members = scoped
-            .space_presence(room_id)
-            .map_err(map_scoped_projection_error)?;
+        let members = match channel_id {
+            // A call's few people, read outside the lock as every voice read is.
+            Some(channel_id) => {
+                drop(operation);
+                scoped.voice_channel_presence(room_id, channel_id)
+            }
+            None => scoped.space_presence(room_id),
+        }
+        .map_err(map_scoped_projection_error)?;
         Ok(ScopedSpacePresenceResponse {
             members: members
                 .into_iter()
@@ -824,6 +839,29 @@ mod tests {
         let malformed = state.scoped_channel_typers("space".to_owned(), channel_id.clone());
         assert!(malformed.is_err());
         assert!(state.scoped_channel_typers(space_id, channel_id).is_err());
+    }
+
+    /// A call's presence refuses a malformed channel id and answers only for
+    /// a ready account.
+    #[tokio::test]
+    async fn call_presence_needs_a_valid_channel_and_a_ready_account() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let space_id = encode_id(&[1; 32]);
+        let malformed = Some("channel".to_owned());
+        let refused = state.scoped_space_presence(space_id.clone(), malformed);
+        assert!(matches!(
+            refused.await,
+            Err(DesktopStateError::Scoped(
+                crate::state::ScopedErrorKind::InvalidInput
+            ))
+        ));
+        let channel_id = Some(encode_id(&[2; 32]));
+        let unready = state.scoped_space_presence(space_id, channel_id).await;
+        assert!(matches!(
+            unready,
+            Err(DesktopStateError::FriendNetworkUnavailable)
+        ));
     }
 }
 

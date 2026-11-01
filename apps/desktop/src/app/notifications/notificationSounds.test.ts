@@ -118,10 +118,11 @@ describe("the palettes", () => {
     }
   });
 
-  it("give every look its own sound for every kind", () => {
+  it("give distinct sound palettes their own score for every kind", () => {
+    const palettes = [...new Set(Object.values(SOUND_PALETTES))];
     for (const kind of SOUND_KINDS) {
-      const scores = EXPERIENCE_IDS.map((experience) => JSON.stringify(SOUND_PALETTES[experience][kind]));
-      expect(new Set(scores).size, kind).toBe(EXPERIENCE_IDS.length);
+      const scores = palettes.map(palette => JSON.stringify(palette[kind]));
+      expect(new Set(scores).size, kind).toBe(palettes.length);
     }
   });
 

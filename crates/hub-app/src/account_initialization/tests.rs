@@ -1,8 +1,9 @@
 use hub_crypto::{EntropyError, EntropySource, VaultPassword, VaultRecordKind};
-use hub_store::{Store, VaultKey};
+use hub_store::{AccountViewCheckpointStoreError, Store, VaultKey};
 use hub_viewbase::validate_complete_governance;
 
 use super::*;
+use crate::account_view_publication::VIEW_PUBLICATION_ATTEMPTS;
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -71,11 +72,10 @@ fn activate_account_retries_transient_candidate_changed_below_retry_limit() {
     let account_id = identity.account_id();
 
     // A concurrent account-view writer that loses the compare-and-swap race
-    // `MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS - 1` times in a row is still
+    // `VIEW_PUBLICATION_ATTEMPTS - 1` times in a row is still
     // transient: the bounded retry in `rebuild_account_view_with_candidate_retry`
     // must absorb it and activation must still succeed.
-    let _forced =
-        force_activation_candidate_changed(account_id, MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS - 1);
+    let _forced = force_activation_candidate_changed(account_id, VIEW_PUBLICATION_ATTEMPTS - 1);
     assert_eq!(app.activate_local_account().unwrap(), Some(identity));
 }
 
@@ -95,8 +95,7 @@ fn activate_account_fails_typed_after_candidate_changed_retry_limit() {
     // A conflict that persists for every bounded attempt is no longer
     // transient and must still surface as a typed error, not loop forever or
     // panic.
-    let _forced =
-        force_activation_candidate_changed(account_id, MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS);
+    let _forced = force_activation_candidate_changed(account_id, VIEW_PUBLICATION_ATTEMPTS);
     let error = app.activate_local_account().unwrap_err();
     assert!(matches!(
         error,

@@ -426,7 +426,9 @@ impl HubApp {
         ),
         RebuildAccountViewError,
     > {
-        for _ in 0..3 {
+        // Three rebuilds at most, each read back by the next pass; a rebuild whose publication
+        // lost to another evidence write runs again in this loop.
+        for attempt in 0..4 {
             if let Some((view, receipt)) = self.network_route_changes.published(account)
                 && self
                     .store()
@@ -436,7 +438,14 @@ impl HubApp {
             {
                 return Ok((view, receipt));
             }
-            self.rebuild_account_reduction(account)?;
+            if attempt == 3 {
+                break;
+            }
+            if let Err(error) = self.rebuild_account_reduction(account)
+                && !crate::account_view_publication::lost_view_publication(&error)
+            {
+                return Err(error);
+            }
         }
         Err(RebuildAccountViewError::Store(
             hub_store::AccountViewCheckpointStoreError::CandidateChanged,

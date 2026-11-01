@@ -99,6 +99,7 @@ describe("the event map", () => {
       horizon: "default",
       pixel: "bubble",
       relay: "press",
+      terminal: "mech",
     });
     expect(Object.keys(EXPERIENCE_TO_THEME).sort()).toEqual([...EXPERIENCE_IDS].sort());
   });

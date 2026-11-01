@@ -54,6 +54,9 @@
 //!   [`is_mirrored`] reads hub-app's mirror switch, and
 //!   [`spawn_mirror_revocations`] is `spawn_revocation_events` without a
 //!   window, for the mirror scenario.
+//! - [`strip_photo_metadata`] is what a send does to a photo first
+//!   (`state/outgoing_photos.rs`), so the bloat scenario expects the bytes
+//!   the app sends.
 
 use std::{
     path::{Path, PathBuf},
@@ -65,6 +68,7 @@ use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
 pub mod faults;
 mod synthetic_voice;
 pub use hub_app::swarm_hooks as modified_client;
+pub use hub_app::{PhotoStrip, strip_photo_metadata};
 pub use synthetic_voice::{LOUD_RMS, PERIOD_FRAMES, SyntheticVoice, VOICED_FRAMES};
 
 pub use crate::commands::CommandError;

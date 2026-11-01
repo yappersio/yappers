@@ -159,6 +159,53 @@ fn profile_update_advances_revision_and_exact_head() {
     assert!(accepted.contains(&second.operation_id));
 }
 
+/// Onboarding: a name set right after the account is created races the network runtime's
+/// start, which declares this device in the account core (`declare_device`). A declaration
+/// landing while a view rebuild is about to publish fails that publication's compare-and-swap.
+/// The profile write publishes no view before it writes, so it never meets one; the next
+/// rebuild that publishes does, and runs again.
+#[test]
+fn a_device_declaration_during_a_view_rebuild_does_not_fail_the_profile_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let password = VaultPassword::new("profile-declaration-race");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let declaring = unlocked.duplicate_vault_session().unwrap();
+    let (declared, declarations) = std::sync::mpsc::channel();
+    crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+        &app,
+        Box::new(move |app| {
+            let declaration = app
+                .account_checkpoints()
+                .declare_device(declaring.device(), 2)
+                .unwrap();
+            declared.send(declaration).unwrap();
+        }),
+    );
+
+    let written = app
+        .profile_authoring()
+        .set(unlocked.signing_device(), update("Ada", None, None), 3)
+        .unwrap();
+    assert_eq!(written.write, ProfileWrite::Inserted);
+    // The hook runs only in `rebuild_account_view_preparation`: no such rebuild ran in `set`.
+    assert!(
+        declarations.try_recv().is_err(),
+        "the profile write ran rebuild_account_view_preparation, which can lose its publication"
+    );
+
+    let account_id = unlocked.identity().account_id();
+    let view = crate::account_view_publication::retry_view_publication(|| {
+        app.rebuild_account_view(account_id)
+    })
+    .unwrap();
+    assert!(declarations.try_recv().unwrap().is_some());
+    let profile = view.snapshot.id_body.profile.unwrap();
+    assert_eq!(profile.operation_id, written.operation_id);
+}
+
 #[test]
 fn account_activation_repairs_missing_document_record() {
     let directory = tempfile::tempdir().unwrap();

@@ -2,7 +2,7 @@ import { ArrowLeftRight, ArrowRight, PenLine, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ContextSlot } from "../../app/shell/RegionSlots";
-import { homePlace } from "../../app/shell/spaceTravel";
+import { useHomePlace } from "../../state/appearance/spaceArtStore";
 import {
   commandErrorCode,
   getRecentActivity,
@@ -71,6 +71,7 @@ export function HomeRoute({
   const text = messages.home;
   const mobile = isMobileRuntime();
   const HomeHero = useDecor("HomeHero");
+  const place = useHomePlace();
   const openModal = useUtilityStore((state) => state.openModal);
   const [period] = useState(() => greetingPeriod(new Date().getHours()));
 
@@ -100,7 +101,7 @@ export function HomeRoute({
         >
           {text.title}
         </h1>
-        <HomeHero place={homePlace()} profile={profile === null ? null : {
+        <HomeHero place={place} profile={profile === null ? null : {
           accountId,
           displayName: profile.displayName,
           status: profile.status,

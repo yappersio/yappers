@@ -1,15 +1,12 @@
 import "./roleLook.css";
 
 import { createContext, useContext, useMemo, type CSSProperties, type ReactNode } from "react";
-import { useStore } from "zustand";
 
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
-import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 
-import { readableRoleColor } from "./roleColor";
 import { memberLookIndex, nameLookFor, type ResolvedMemberLook } from "./roleLookModel";
 import { scopedMembersKey, scopedRolesKey } from "./scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "./scopedSpaceQueryStore";
@@ -19,11 +16,7 @@ import { useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 // (`readableRoleColor`); the badge is the role's icon in that colour, and its tooltip names the
 // role it belongs to. Nothing here decides who has which role -- that is `roleLookModel.ts`.
 
-/** The colour a name is drawn in when its role has `color`, in the look on screen; `undefined` for none. */
-export function useRoleColor(color: number | null): string | undefined {
-  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
-  return color === null ? undefined : readableRoleColor(color, look);
-}
+import { useRoleColor, useRoleSurfaces } from "./useRoleColor";
 
 /** The inline style that draws a name in `color`; `undefined` for the default colour. */
 export function roleNameStyle(color: string | undefined): CSSProperties | undefined {
@@ -129,10 +122,10 @@ const PLAIN_NAME: NameLook = { style: undefined, badge: null };
 /** `accountId`'s name look in the Space the caller sits in; plain for anyone without a colour or a badge. */
 export function useNameLook(accountId: string): NameLook {
   const look = useContext(MemberLooksContext).get(accountId);
-  const screen = useStore(appliedAppearanceStore, (state) => state.effective.look);
+  const { look: screen, backgrounds } = useRoleSurfaces();
   return useMemo(() => {
     if (look === undefined) return PLAIN_NAME;
-    const { color, badge } = nameLookFor(look, screen);
+    const { color, badge } = nameLookFor(look, screen, backgrounds);
     return {
       style: roleNameStyle(color),
       badge:
@@ -140,5 +133,5 @@ export function useNameLook(accountId: string): NameLook {
           <ScopedRoleBadge badge={badge.icon} roleName={badge.roleName} color={color} />
         ),
     };
-  }, [look, screen]);
+  }, [look, screen, backgrounds]);
 }

@@ -8,7 +8,7 @@
 // declared here as empty interfaces that P2A completes by declaration
 // merging (`declare module ".../shared/theme/decorSlots"`).
 
-import type { ComponentType, ReactNode, RefObject } from "react";
+import type { ComponentType, ReactElement, ReactNode, RefObject, SVGProps } from "react";
 import { useStore } from "zustand";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
@@ -134,12 +134,19 @@ export interface HomeHeroProps {}
 export interface ContextCardProps {}
 
 export interface DecorSlotProps {
+  ShaderLayer: { shell: RefObject<HTMLElement | null>; routeKey: string };
   ShellLayout: ShellLayoutProps;
   WorldBackdrop: WorldBackdropProps;
   SpaceSwitcher: SpaceSwitcherProps;
   SpacePeek: SpacePeekProps;
   SpaceHeader: SpaceHeaderProps;
+  SpaceMarks: { accountId: string; ids: readonly string[]; children: ReactNode };
+  SpaceMark: { spaceId: string; children?: ReactNode };
   ChannelListDecor: { accent: string };
+  ChannelTypeIcon: {
+    kind: "text" | "voice" | "announcement" | "private";
+    children: ReactElement<SVGProps<SVGSVGElement>>;
+  };
   /** `layout`: the self node at the centre (Home, Devices; the default) or on the ring (voice). */
   LinkMap: { nodes: LinkNode[]; edges: LinkEdge[]; focusId?: string; layout?: LinkMapSelf };
   VoiceStageDecor: { place: PlaceRef; participantsCount: number };
@@ -190,13 +197,17 @@ function PreviewArtSlot({ look, form }: { look: LookId; form?: "window" | "phone
  * The renderer of `slot` in the applied experience: the pack's component once
  * its decor kit has loaded, else the registered default, else nothing.
  */
-export function useDecor<K extends DecorSlotName>(slot: K): ComponentType<DecorSlotProps[K]> {
+export function useOptionalDecor<K extends DecorSlotName>(slot: K) {
   const experience = useStore(appliedAppearanceStore, (state) => state.effective.experience);
   const packComponent = useStore(packKitsStore, (state) => state.decor[experience]?.[slot]);
   if (slot === "PreviewArt") {
     return PreviewArtSlot as ComponentType<DecorSlotProps[K]>;
   }
-  return (packComponent ?? defaults[slot] ?? NullDecor) as ComponentType<DecorSlotProps[K]>;
+  return (packComponent ?? defaults[slot] ?? null) as ComponentType<DecorSlotProps[K]> | null;
+}
+
+export function useDecor<K extends DecorSlotName>(slot: K): ComponentType<DecorSlotProps[K]> {
+  return useOptionalDecor(slot) ?? NullDecor;
 }
 
 registerDefaultDecor("SpeakingRing", SpeakingRing);
@@ -207,3 +218,9 @@ registerDefaultDecor("DeliveryTickArt", DeliveryTickArt);
 registerDefaultDecor("ChannelStart", ChannelStart);
 registerDefaultDecor("Wordmark", Wordmark);
 registerDefaultDecor("EmptyArt", EmptyArt);
+
+registerDefaultDecor("SpaceMark", ({ children }) => <>{children}</>);
+
+registerDefaultDecor("SpaceMarks", ({ children }) => <>{children}</>);
+
+registerDefaultDecor("ChannelTypeIcon", ({ children }) => children);

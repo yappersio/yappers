@@ -384,7 +384,9 @@ fn merge_operations(
         });
     if already_member {
         app.rebuild_current_account_authority(context.account_id)?;
-        app.rebuild_account_view(context.account_id)?;
+        crate::account_view_publication::retry_view_publication(|| {
+            app.rebuild_account_view(context.account_id)
+        })?;
         if projection_stale {
             app.notify_account_state_changed(context.account_id);
         }
@@ -421,7 +423,9 @@ fn merge_operations(
     app.store()
         .merge_governance_with_manifest(&operations, &validated)?;
     app.rebuild_current_account_authority(context.account_id)?;
-    app.rebuild_account_view(context.account_id)?;
+    crate::account_view_publication::retry_view_publication(|| {
+        app.rebuild_account_view(context.account_id)
+    })?;
     app.notify_account_state_changed(context.account_id);
     Ok(())
 }

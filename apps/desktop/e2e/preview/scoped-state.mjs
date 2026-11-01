@@ -268,6 +268,7 @@ export function buildSpaceState(spec, localKey) {
       roleId: roleId(key, role.key),
       name: role.name,
       permissions: [...role.permissions],
+      color: role.color ?? null, badge: role.badge ?? null, hoist: role.hoist === true,
     })),
     members: spec.members.map((person) => ({
       accountId: accountId(person),
