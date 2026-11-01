@@ -265,6 +265,74 @@ async fn dm_send_and_receive_append_no_source_operation() {
     assert_eq!(received.state, NetworkActivityState::Received);
 }
 
+#[tokio::test]
+async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
+    use hub_core::mailbox::{copy::InnerKind, storage_types::client_send::DeliveryProgress};
+    use hub_store::mailbox::send_intent::{SendEvidence, SendKey};
+    let Friends { alice, bob } = friends().await;
+    let delivery = exchange(&alice, &bob, 2_000);
+    let key = SendKey {
+        account: alice.account_id,
+        logical_id: delivery.envelope.delivery_id,
+        revision: delivery.envelope.delivery_revision,
+        kind: InnerKind::PACKET,
+    };
+    let progress = || {
+        alice
+            .app
+            .activity()
+            .recent(alice.account_id, 50)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == key.logical_id)
+            .unwrap()
+            .local_delivery
+            .unwrap()
+            .progress
+    };
+    assert_eq!(progress(), Some(DeliveryProgress::SENDING));
+    let repo = alice.app.store().mailbox();
+    let row = repo.load_send(key).unwrap().unwrap().row;
+    let service = hub_core::mailbox::ids::StoreId::from_bytes([1; 16]);
+    let ticket = hub_core::mailbox::ticket::StoreTicket {
+        store_id: service,
+        grant_id: hub_core::mailbox::ids::GrantId::from_bytes([2; 16]),
+        grant_revision: 1,
+        write_seed: [3; 32],
+        outer_key: [4; 32],
+        epoch: 1,
+        copy_key: [5; 32],
+        retention_seconds: 3600,
+        ext: Default::default(),
+    };
+    repo.prepare_send(key, row.generation, &[ticket]).unwrap();
+    repo.apply_send_evidence(
+        key,
+        SendEvidence::StoreCommitted {
+            store: service,
+            observed_at_ms: 2100,
+        },
+    )
+    .unwrap();
+    assert_eq!(progress(), Some(DeliveryProgress::SENT));
+    for (read, expected) in [
+        (false, DeliveryProgress::DELIVERED),
+        (true, DeliveryProgress::READ),
+    ] {
+        repo.apply_send_evidence(
+            key,
+            SendEvidence::Device {
+                peer: bob.account_id,
+                device: bob.device.device_id(),
+                generation: bob.device.generation(),
+                read,
+            },
+        )
+        .unwrap();
+        assert_eq!(progress(), Some(expected));
+    }
+}
+
 /// Test round #33 (the owner's snapshot: row 9 of 29): a received row synced from a sibling
 /// names that sibling as its author while the receipt held here is this device's own. It still
 /// projects; a receipt a device outside the account signed is still refused.

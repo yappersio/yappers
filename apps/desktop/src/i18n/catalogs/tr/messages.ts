@@ -157,16 +157,15 @@ export const messagesMessages: MessageCatalog["messages"] = {
   discardMessage: "Vazgeç",
   sendFailed: (code: string) => commandErrorMessage("tr", code, "messages.sendFailed"),
 
-  // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
+  // Mailbox custody and authenticated device receipts.
   deliveryTickLabel: (
     label:
       | "waiting"
       | "sending"
       | "notSent"
-      | "queuedHere"
-      | "inMailbox"
       | "sent"
       | "delivered"
+      | "read"
       | "notDelivered"
       | "unknown",
   ) => {
@@ -177,14 +176,12 @@ export const messagesMessages: MessageCatalog["messages"] = {
         return "Gönderiliyor";
       case "notSent":
         return "Gönderilmedi";
-      case "queuedHere":
-        return "Bu cihazda sırada";
-      case "inMailbox":
-        return "Posta kutusunda";
       case "sent":
         return "Gönderildi";
       case "delivered":
         return "Teslim edildi";
+      case "read":
+        return "Okundu";
       case "notDelivered":
         return "Teslim edilmedi";
       case "unknown":
@@ -196,10 +193,9 @@ export const messagesMessages: MessageCatalog["messages"] = {
       | "waiting"
       | "sending"
       | "notSent"
-      | "queuedHere"
-      | "inMailbox"
       | "sent"
       | "delivered"
+      | "read"
       | "notDelivered"
       | "unknown",
   ) => {
@@ -207,17 +203,15 @@ export const messagesMessages: MessageCatalog["messages"] = {
       case "waiting":
         return "Önceki mesajlardan sonra gönderilir.";
       case "sending":
-        return "Bu cihaza kaydediliyor.";
+        return "Mesajın gönderiliyor.";
       case "notSent":
         return "Kaydedilmedi. Tekrar dene ya da sil.";
-      case "queuedHere":
-        return "Bu cihaza kaydedildi; henüz onaylanmadı.";
-      case "inMailbox":
-        return "Karşı tarafın posta kutusunda bekliyor.";
       case "sent":
         return "Hesabından gönderildi. Bu cihazda teslim bilgisi yok.";
       case "delivered":
         return "Karşı tarafın bir cihazı teslimi onayladı.";
+      case "read":
+        return "Bu mesaj okundu.";
       case "notDelivered":
         return "Teslim durdu. Mesaj bu cihazda kalır.";
       case "unknown":

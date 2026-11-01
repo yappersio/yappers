@@ -167,6 +167,7 @@ struct LocalDeliverySnapshot {
     terminal_at_ms: Option<u64>,
     /// DM-7: a mailbox of the peer holds the pending delivery's newest revision.
     mailbox_stored: bool,
+    progress: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -706,6 +707,16 @@ impl From<NetworkActivityItem> for ActivityItemSnapshot {
                 next_retry_at_ms: details.next_retry_at_ms,
                 terminal_at_ms: details.terminal_at_ms,
                 mailbox_stored: details.mailbox_stored,
+                progress: details.progress.and_then(|progress| {
+                    use hub_core::mailbox::storage_types::client_send::DeliveryProgress;
+                    match progress {
+                        DeliveryProgress::SENDING => Some("sending"),
+                        DeliveryProgress::SENT => Some("sent"),
+                        DeliveryProgress::DELIVERED => Some("delivered"),
+                        DeliveryProgress::READ => Some("read"),
+                        _ => None,
+                    }
+                }),
             }),
             issue,
         }
@@ -902,6 +913,7 @@ mod tests {
                 next_retry_at_ms: Some(2),
                 terminal_at_ms: None,
                 mailbox_stored: false,
+                progress: None,
             }),
         };
         let waiting = activity_issue_snapshot(&item);

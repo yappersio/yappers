@@ -43,6 +43,7 @@ fn outbox(state: OutboxState, attempt_count: u32) -> Option<LocalActivityFact> {
         status: status(state, attempt_count),
         received_receipt: None,
         mailbox_stored: false,
+        progress: None,
     })
 }
 
@@ -94,6 +95,7 @@ fn a_pending_delivery_a_mailbox_holds_reports_it() {
                 status: status(state, 2),
                 received_receipt: None,
                 mailbox_stored,
+                progress: None,
             }),
         )
         .unwrap()
@@ -138,6 +140,7 @@ fn archived_receipt_selects_exact_acknowledged_revision() {
                 packet_id: acknowledged,
             }),
             mailbox_stored: false,
+            progress: None,
         }),
     )
     .unwrap();

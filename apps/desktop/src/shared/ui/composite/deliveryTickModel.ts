@@ -2,7 +2,7 @@
 // and direct messages, and the two mappings from what each backend reports.
 // Honesty (design-system Appendix B): "delivered" appears only when the
 // backend has evidence that a device of another person holds the message,
-// never as a guess and never as "read".
+// Read requires an explicit authenticated read receipt.
 
 import type { DeliveryTickState } from "../../theme/decorSlots";
 
@@ -27,7 +27,7 @@ export const DELIVERY_TICK_STATES: readonly DeliveryTickState[] = [
  * The direct-message delivery projection's kinds (`deliveryProjector.ts`):
  * `neutral` is a message with nothing to report (another person's message).
  */
-export type DirectDeliveryKind = "neutral" | "pending" | "queued" | "verified" | "failed" | "degraded";
+export type DirectDeliveryKind = "neutral" | "pending" | "queued" | "verified" | "read" | "failed" | "degraded";
 
 /**
  * Spaces: the message DTO's `delivery` (ADR 0055 decision 57). `null` is a
@@ -53,8 +53,9 @@ export function directDeliveryTick(kind: DirectDeliveryKind): DeliveryTickState 
     case "pending":
       return "sending";
     case "queued":
-      return "queued";
+      return "sent";
     case "verified":
+    case "read":
       return "delivered";
     case "failed":
       return "failed";

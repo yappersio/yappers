@@ -24,7 +24,8 @@ describe("directDeliveryTick", () => {
   it.each<[DirectDeliveryKind, string | null]>([
     ["neutral", null],
     ["pending", "sending"],
-    ["queued", "queued"],
+    ["queued", "sent"],
+    ["read", "delivered"],
     ["verified", "delivered"],
     ["failed", "failed"],
     ["degraded", "degraded"],

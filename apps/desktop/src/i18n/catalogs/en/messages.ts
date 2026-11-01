@@ -160,16 +160,15 @@ export const messagesMessages = {
   discardMessage: "Discard",
   sendFailed: (code: string) => commandErrorMessage("en", code, "messages.sendFailed"),
 
-  // Delivery (design-system 6.48: never "read"; DM-7: one label per real state).
+  // Mailbox custody and authenticated device receipts.
   deliveryTickLabel: (
     label:
       | "waiting"
       | "sending"
       | "notSent"
-      | "queuedHere"
-      | "inMailbox"
       | "sent"
       | "delivered"
+      | "read"
       | "notDelivered"
       | "unknown",
   ) => {
@@ -180,14 +179,12 @@ export const messagesMessages = {
         return "Sending";
       case "notSent":
         return "Not sent";
-      case "queuedHere":
-        return "Queued on this device";
-      case "inMailbox":
-        return "In their mailbox";
       case "sent":
         return "Sent";
       case "delivered":
         return "Delivered";
+      case "read":
+        return "Read";
       case "notDelivered":
         return "Not delivered";
       case "unknown":
@@ -199,10 +196,9 @@ export const messagesMessages = {
       | "waiting"
       | "sending"
       | "notSent"
-      | "queuedHere"
-      | "inMailbox"
       | "sent"
       | "delivered"
+      | "read"
       | "notDelivered"
       | "unknown",
   ) => {
@@ -210,17 +206,15 @@ export const messagesMessages = {
       case "waiting":
         return "Goes out after the messages before it.";
       case "sending":
-        return "Being saved on this device.";
+        return "Sending your message.";
       case "notSent":
         return "It was not saved. Try again or discard it.";
-      case "queuedHere":
-        return "Saved on this device; not confirmed yet.";
-      case "inMailbox":
-        return "Waiting in their mailbox for one of their devices.";
       case "sent":
         return "Sent from your account; no receipt on this device.";
       case "delivered":
         return "A device of theirs confirmed it arrived.";
+      case "read":
+        return "The other person read this message.";
       case "notDelivered":
         return "Delivery stopped. The message stays on this device.";
       case "unknown":

@@ -5,6 +5,8 @@ mod evidence;
 mod incoming;
 mod maintenance;
 mod queries;
+mod reads;
+pub(crate) use reads::note_read_in_write;
 mod reduce;
 mod replay;
 mod scan;
@@ -42,14 +44,7 @@ impl MailboxRepository<'_> {
     /// Unsupported policy disables emission while retaining its raw read-only row;
     /// malformed known policy and actual disk failures remain typed errors.
     pub fn receipt_emission_enabled(&self, account: AccountId) -> MailboxResult<bool> {
-        match self.receipt_preference(account) {
-            Ok(preference) => Ok(preference == ReceiptPreference::Enabled),
-            Err(
-                MailboxError::Canonical(hub_core::codec::CanonicalWireError::Unknown(_))
-                | MailboxError::Unsupported(_),
-            ) => Ok(false),
-            Err(error) => Err(error),
-        }
+        emission_enabled(self.receipt_preference(account))
     }
     /// Reads the local receipt preference; the existing enabled behavior is default.
     pub fn receipt_preference(&self, account: AccountId) -> MailboxResult<ReceiptPreference> {
@@ -109,6 +104,17 @@ impl MailboxRepository<'_> {
         settle_in_write(&write, rows, batch, committed)?;
         write.commit()?;
         Ok(())
+    }
+}
+
+fn emission_enabled(preference: MailboxResult<ReceiptPreference>) -> MailboxResult<bool> {
+    match preference {
+        Ok(preference) => Ok(preference == ReceiptPreference::Enabled),
+        Err(
+            MailboxError::Canonical(hub_core::codec::CanonicalWireError::Unknown(_))
+            | MailboxError::Unsupported(_),
+        ) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 

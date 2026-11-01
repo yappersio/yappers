@@ -10,6 +10,13 @@ use hub_core::{
 use hub_crypto::DeviceKeyBundle;
 use hub_store::mailbox::{MailboxError, MailboxResult, MailboxScanCursor};
 
+pub(super) fn receipt_delay() -> Result<u64, hub_crypto::EntropyError> {
+    use hub_crypto::EntropySource;
+    let mut random = [0; 4];
+    hub_crypto::OsEntropy.fill(&mut random)?;
+    Ok(5000 + u64::from(u32::from_le_bytes(random) % 25001))
+}
+
 /// Disposable account-bound scan position for explicitly triggered receipt work.
 /// Each call examines at most 64 rows; settled/unsupported prefixes cannot starve later work.
 pub struct ReceiptCoordinator {
@@ -35,9 +42,15 @@ impl ReceiptCoordinator {
         catalog: &hub_net::mailbox_catalog::MailboxCatalog,
         now: u64,
     ) -> Result<Option<u64>, super::send::materialize::MaterializeError> {
+        let delay = receipt_delay().map_err(MailboxError::from)?;
+        let read_more = store
+            .mailbox()
+            .stage_read_receipts(self.account, device, now, delay)?;
         let rows = self.due(store, device, now)?;
         if rows.is_empty() {
-            return Ok(self.after.as_ref().map(|_| now).or(self.next_at));
+            return Ok((read_more || self.after.is_some())
+                .then_some(now)
+                .or(self.next_at));
         }
         let authority = store
             .mailbox()

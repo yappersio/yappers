@@ -13,7 +13,7 @@ use hub_core::{
     wire::PacketKind,
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropySource, OsEntropy,
+    DeviceKeyBundle, OsEntropy,
     mailbox::{SealedOuter, open_outer},
 };
 use hub_store::mailbox::{
@@ -87,9 +87,7 @@ pub(super) fn receive(
     }
     let retained = retained.iter().map(Arc::as_ref).collect::<Vec<_>>();
     let mut entropy = OsEntropy;
-    let mut random = [0; 4];
-    entropy.fill(&mut random)?;
-    let jitter = 5000 + u64::from(u32::from_le_bytes(random) % 25001);
+    let jitter = crate::mailbox::receipts::receipt_delay()?;
     for key in keys {
         let opened = match open_outer(
             key.outer_key(),

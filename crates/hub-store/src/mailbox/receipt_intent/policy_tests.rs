@@ -37,6 +37,19 @@ fn critical_policy_disables_effects_and_preserves_its_exact_settings_bytes() {
             )))
         ));
         assert!(!store.mailbox().receipt_emission_enabled(account).unwrap());
+        let write = crate::durable_write(&store.database()).unwrap();
+        // Unsupported outward policy does not prevent the private archive read marker.
+        note_read_in_write(&write, account, AccountId::from_bytes([12; 32]), 0, 1).unwrap();
+        let cursor = [b"receipt-read/".as_slice(), account.as_bytes(), &[12; 32]].concat();
+        assert!(
+            write
+                .open_table(schema::MAILBOX_CONTROL)
+                .unwrap()
+                .get(cursor.as_slice())
+                .unwrap()
+                .is_none()
+        );
+        write.commit().unwrap();
         assert!(matches!(
             store
                 .mailbox()

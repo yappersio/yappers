@@ -42,7 +42,7 @@ function pending(mailboxStored: boolean): ActivityItemSnapshot {
       lastAttemptAtMs: 5,
       nextRetryAtMs: 9,
       terminalAtMs: null,
-      mailboxStored,
+      progress: null, mailboxStored,
     },
     issue: { reason: "confirmation_pending", source: "local_state", retryAvailable: true,
       cancelAvailable: true, needsUserAction: false, recovery: "wait" },
@@ -55,6 +55,20 @@ function accepted(activity: ActivityItemSnapshot): DirectDeliveryLabel | undefin
 }
 
 describe("direct message delivery labels (DM-7)", () => {
+  it("uses mailbox progress for all four statuses and requires explicit Read evidence", () => {
+    for (const [progress, label] of [
+      ["sending", "sending"], ["sent", "sent"],
+      ["delivered", "delivered"], ["read", "read"],
+    ] as const) {
+      const item = pending(false);
+      item.localDelivery!.progress = progress;
+      expect(accepted(item)).toBe(label);
+    }
+    const received = { ...pending(false), state: "received" as const };
+    expect(accepted(received)).toBe("delivered");
+    expect(en.deliveryTickLabel("read")).toBe("Read");
+    expect(tr.deliveryTickLabel("read")).toBe("Okundu");
+  });
   it("never calls a row the send queue still holds a mailbox copy", () => {
     expect(pendingDirectTick("queued")).toEqual({ state: "queued", label: "waiting" });
     expect(en.deliveryTickLabel(pendingDirectTick("queued").label)).toBe("Waiting to send");
@@ -64,11 +78,9 @@ describe("direct message delivery labels (DM-7)", () => {
     expect(pendingDirectTick("failed")).toEqual({ state: "failed", label: "notSent" });
   });
 
-  it("tells a delivery queued on this device from one a mailbox holds", () => {
-    expect(accepted(pending(false))).toBe("queuedHere");
-    expect(accepted(pending(true))).toBe("inMailbox");
-    expect(en.deliveryTickLabel("queuedHere")).toBe("Queued on this device");
-    expect(en.deliveryTickLabel("inMailbox")).toBe("In their mailbox");
+  it("shows Sending before custody and Sent after custody", () => {
+    expect(accepted(pending(false))).toBe("sending");
+    expect(accepted(pending(true))).toBe("sent");
   });
 
   it("names every state, delivered only with a receipt, in English and Turkish", () => {
@@ -76,10 +88,9 @@ describe("direct message delivery labels (DM-7)", () => {
       "waiting",
       "sending",
       "notSent",
-      "queuedHere",
-      "inMailbox",
       "sent",
       "delivered",
+      "read",
       "notDelivered",
       "unknown",
     ];
