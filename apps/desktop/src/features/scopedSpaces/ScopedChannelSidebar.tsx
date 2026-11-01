@@ -545,6 +545,7 @@ const TextRow = memo(function TextRow({
     { isPrivate: channel.isPrivate, readOnly },
     { ownIcon: custom, lockAtEnd: effective.experience === "horizon" },
   );
+  const TypeIcon = useDecor("ChannelTypeIcon");
   const Icon = glyph === "lock" ? Lock : glyph === "megaphone" ? Megaphone : Hash;
   // The open channel is being read: its count is not shown, and the view marks it read.
   const unread = !active && channel.unreadCount > 0;
@@ -589,7 +590,11 @@ const TextRow = memo(function TextRow({
         }} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-link"
       >
         <span data-scope="channel-row" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-icon">
-          <GameIconWithFallback id={channel.icon} size={16} fallback={<Icon size={16} />} />
+          <GameIconWithFallback id={channel.icon} size={16} fallback={
+            <TypeIcon kind={glyph === "lock" ? "private" : readOnly ? "announcement" : "text"}>
+              <Icon size={16} />
+            </TypeIcon>
+          } />
         </span>
         <span
           data-scope="channel-row"

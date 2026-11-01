@@ -8,6 +8,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ChannelMuteToggle } from "../../app/notifications/ChannelMuteToggle";
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useDecor } from "../../shared/theme/decorSlots";
 import { GameIcon } from "../../shared/ui/icons/game/GameIcon";
 import { useGameIconStatus } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
@@ -74,6 +75,7 @@ export function ScopedChannelHeader({
 }: ScopedChannelHeaderProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
+  const TypeIcon = useDecor("ChannelTypeIcon");
   const readOnly = channel.mode === "read_only";
   const Icon = channel.isPrivate ? Lock : readOnly ? Megaphone : Hash;
   // The channel's own icon (test round 1, T19), unless the library does not have it.
@@ -94,7 +96,10 @@ export function ScopedChannelHeader({
         )}
         <div data-scope="channel-header" data-part="title-row" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-title-row">
           {ownIcon === null ? (
-            <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-icon" />
+            <TypeIcon kind={channel.isPrivate ? "private" : readOnly ? "announcement" : "text"}>
+              <Icon aria-hidden="true" size={20} data-scope="channel-header" data-part="icon"
+                className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-icon" />
+            </TypeIcon>
           ) : (
             <span data-scope="channel-header" data-part="icon" data-custom="" aria-hidden="true" className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-icon">
               <GameIcon id={ownIcon} size={20} />

@@ -8,7 +8,7 @@
 // declared here as empty interfaces that P2A completes by declaration
 // merging (`declare module ".../shared/theme/decorSlots"`).
 
-import type { ComponentType, ReactNode, RefObject } from "react";
+import type { ComponentType, ReactElement, ReactNode, RefObject, SVGProps } from "react";
 import { useStore } from "zustand";
 
 import type { DeviceSnapshot } from "../../bridge/backend";
@@ -143,6 +143,10 @@ export interface DecorSlotProps {
   SpaceMarks: { accountId: string; ids: readonly string[]; children: ReactNode };
   SpaceMark: { spaceId: string; children?: ReactNode };
   ChannelListDecor: { accent: string };
+  ChannelTypeIcon: {
+    kind: "text" | "voice" | "announcement" | "private";
+    children: ReactElement<SVGProps<SVGSVGElement>>;
+  };
   /** `layout`: the self node at the centre (Home, Devices; the default) or on the ring (voice). */
   LinkMap: { nodes: LinkNode[]; edges: LinkEdge[]; focusId?: string; layout?: LinkMapSelf };
   VoiceStageDecor: { place: PlaceRef; participantsCount: number };
@@ -218,3 +222,5 @@ registerDefaultDecor("EmptyArt", EmptyArt);
 registerDefaultDecor("SpaceMark", ({ children }) => <>{children}</>);
 
 registerDefaultDecor("SpaceMarks", ({ children }) => <>{children}</>);
+
+registerDefaultDecor("ChannelTypeIcon", ({ children }) => children);
