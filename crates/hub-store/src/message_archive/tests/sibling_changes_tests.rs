@@ -7,6 +7,8 @@ use super::super::{
     CopiedArchiveMessage, MessageArchiveHistoryEntry, sibling_changes::COPIED_TOMBSTONE_WINDOW,
 };
 use super::*;
+#[path = "learned_blocks_tests.rs"]
+mod learned_blocks;
 
 fn copied(
     store: &Store,

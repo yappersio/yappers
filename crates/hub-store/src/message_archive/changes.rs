@@ -18,6 +18,9 @@
 //! delivery, and the same rows by account, peer, arrival time and delivery, which orders a
 //! conversation's rows for the bound.
 
+mod blocked;
+pub(super) use blocked::remove_blocked_pending_in_write;
+
 use hub_core::{
     direct_message::DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES,
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
@@ -774,7 +777,7 @@ fn conversation_rows_for_target(
             .flatten()
             .filter(|pending| key.value().ends_with(pending.source().as_bytes()));
         let (Some(pending), true) = (pending, count < MAX_PENDING_CHANGES_PER_CONVERSATION) else {
-            return conversation_rows_by_order(table, account, peer, target);
+            return conversation_rows_by_order(table, account, peer, Some(target));
         };
         if pending.peer_account_id() != peer {
             continue;
@@ -800,7 +803,7 @@ fn conversation_rows_by_order(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     account: AccountId,
     peer: AccountId,
-    target: DeliveryId,
+    target: Option<DeliveryId>,
 ) -> Result<TargetPendingRows, MessageArchiveStoreError> {
     let start = pending_order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
     let end = pending_order_key(account, peer, u64::MAX, DeliveryId::from_bytes([255; 16]));
@@ -808,13 +811,19 @@ fn conversation_rows_by_order(
     for item in table.range(start.as_slice()..=end.as_slice())? {
         let (order, marker) = item?;
         let (order, marker) = (order.value().to_vec(), marker.value().to_vec());
-        if marker.len() == DELIVERY_BYTES && marker != target.as_bytes() {
+        if marker.len() == DELIVERY_BYTES && target.is_some_and(|t| marker != t.as_bytes()) {
             continue;
         }
         if order.len() != PENDING_ORDER_KEY_BYTES || marker.len() != DELIVERY_BYTES {
             found.reject(order, marker, false);
             continue;
         }
+        let target = DeliveryId::from_bytes(
+            marker
+                .as_slice()
+                .try_into()
+                .map_err(|_| MessageArchiveStoreError::InvalidRecord)?,
+        );
         let source = DeliveryId::from_bytes(
             order[PENDING_ORDER_KEY_BYTES - DELIVERY_BYTES..]
                 .try_into()

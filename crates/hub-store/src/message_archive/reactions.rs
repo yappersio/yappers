@@ -683,6 +683,7 @@ pub(super) struct PendingReaction {
     pub(super) reactor: AccountId,
     pub(super) delivery: DeliveryId,
     pub(super) admitted_at_ms: u64,
+    pub(super) reacted_at_ms: u64,
     encoded: Vec<u8>,
 }
 
@@ -718,6 +719,7 @@ impl PendingReaction {
             reactor,
             delivery: row.delivery,
             admitted_at_ms: row.admitted_at_ms,
+            reacted_at_ms: row.reacted_at_ms,
             encoded: encoded.to_vec(),
         })
     }
