@@ -14,6 +14,23 @@ use hub_store::mailbox::{MailboxError, MailboxResult};
 use std::sync::Arc;
 
 impl HubApp {
+    /// Settings-only observation of this account's existing receive owner.
+    pub fn mailbox_delivery_health(
+        &self,
+        account: hub_core::ids::AccountId,
+    ) -> crate::DeliveryHealth {
+        self.mailbox_resources
+            .get(account)
+            .ok()
+            .and_then(|r| {
+                r.fetch_wake.lock().ok().map(|w| {
+                    w.as_ref()
+                        .map_or(crate::DeliveryHealth::Unknown, |h| h.delivery_health())
+                })
+            })
+            .unwrap_or(crate::DeliveryHealth::Unknown)
+    }
+
     /// Captures one immutable snapshot of explicitly configured service authorities.
     /// Carried introductions and Describe responses never mutate this catalog.
     pub fn mailbox_catalog(&self) -> MailboxResult<Arc<MailboxCatalog>> {

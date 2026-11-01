@@ -8,7 +8,9 @@ use tokio::{
     task::JoinHandle,
 };
 
+mod health;
 mod run;
+pub use health::DeliveryHealth;
 #[cfg(test)]
 mod tests;
 
@@ -86,12 +88,14 @@ pub struct MailboxPollRuntime {
     handle: MailboxPollHandle,
     startup: Option<oneshot::Receiver<()>>,
     join: Option<JoinHandle<()>>,
-    snapshots: watch::Receiver<Option<MailboxPollRuntimeSnapshot>>,
     completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
 }
 /// Wake handle captured without holding application/shell locks over I/O.
 #[derive(Clone)]
-pub(crate) struct MailboxPollHandle(mpsc::Sender<Command>);
+pub(crate) struct MailboxPollHandle(
+    mpsc::Sender<Command>,
+    watch::Receiver<Option<MailboxPollRuntimeSnapshot>>,
+);
 impl MailboxPollHandle {
     pub(crate) fn trigger(
         &self,
@@ -137,9 +141,9 @@ impl MailboxPollRuntime {
         config: MailboxPollRuntimeConfig,
     ) -> Result<Self, MailboxPollRuntimeError> {
         let (commands, rx) = mpsc::channel(COMMAND_CAPACITY);
-        let handle = MailboxPollHandle(commands);
-        work.register(handle.clone())?;
         let (snapshots_tx, snapshots) = watch::channel(None);
+        let handle = MailboxPollHandle(commands, snapshots);
+        work.register(handle.clone())?;
         let (completions, _) = broadcast::channel(COMPLETION_CAPACITY);
         let (ready, startup) = oneshot::channel();
         let join = tokio::spawn(run::run(
@@ -154,7 +158,6 @@ impl MailboxPollRuntime {
             handle,
             startup: Some(startup),
             join: Some(join),
-            snapshots,
             completions,
         })
     }
@@ -164,7 +167,7 @@ impl MailboxPollRuntime {
     }
     /// Settings/lifecycle observer; no caller can reset the active opportunity budget.
     pub fn subscribe(&self) -> watch::Receiver<Option<MailboxPollRuntimeSnapshot>> {
-        self.snapshots.clone()
+        self.handle.1.clone()
     }
     /// Existing runtime completion edge, without replaying transport authority.
     pub fn subscribe_completions(&self) -> broadcast::Receiver<MailboxPollRuntimeSnapshot> {

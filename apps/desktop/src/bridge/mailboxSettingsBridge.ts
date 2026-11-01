@@ -27,6 +27,7 @@ export interface MailboxCatalogSource {
 }
 export interface MailboxSettings {
   status: "missing_catalog" | "setup_pending" | "configured" | "unavailable";
+  deliveryHealth: "unknown" | "healthy" | "degraded" | "unavailable";
   choice: MailboxChoice;
   customSources: MailboxCatalogSource[] | null;
   operatorAvailable: boolean;
@@ -81,10 +82,11 @@ function storeIds(value: unknown, field: string): string[] {
 export function parseMailboxSettings(value: unknown): MailboxSettings {
   const settings = record(value, "Mailbox settings");
   exactKeys(settings, [
-    "status", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores",
+    "status", "deliveryHealth", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores",
   ], "Mailbox settings");
   assertClosedValue(settings.choice, MAILBOX_CHOICES, "Mailbox choice");
   assertClosedValue(settings.status, ["missing_catalog", "setup_pending", "configured", "unavailable"] as const, "Mailbox configuration status");
+  assertClosedValue(settings.deliveryHealth, ["unknown", "healthy", "degraded", "unavailable"] as const, "Mailbox delivery health");
   assertBoolean(settings.operatorAvailable, "Operator configuration availability");
   const customSources = settings.customSources === null
     ? null
@@ -94,6 +96,7 @@ export function parseMailboxSettings(value: unknown): MailboxSettings {
   }
   return {
     status: settings.status,
+    deliveryHealth: settings.deliveryHealth,
     choice: settings.choice,
     customSources,
     operatorAvailable: settings.operatorAvailable,

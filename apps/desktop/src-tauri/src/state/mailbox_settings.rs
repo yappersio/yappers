@@ -22,6 +22,7 @@ pub use catalog::{CatalogSources, MailboxCatalogSource};
 const SETTINGS_FILE: &str = "mailbox-settings.json";
 pub(super) const CATALOG_ENV: &str = "HUB_MAILBOX_CATALOG";
 const CATALOG_RESOURCE: &str = "mailbox-catalog.json";
+// TODO_COORDINATOR_MAILBOX_CATALOG: pin eu-1/us-1 from yappers-server mailbox-catalog after deployment.
 const BUNDLED_CATALOG: &[u8] = include_bytes!("../../operator/mailbox-catalog.json");
 
 /// Explicit local configuration; endpoint-only routes confer no service authority.
@@ -157,6 +158,19 @@ impl DesktopState {
             MailboxConfigurationStatus::Unavailable
         };
         Ok(MailboxSettingsResponse {
+            delivery_health: match status {
+                MailboxConfigurationStatus::Configured => self
+                    .app
+                    .store()
+                    .local_identity()
+                    .ok()
+                    .flatten()
+                    .map_or(hub_app::DeliveryHealth::Unknown, |i| {
+                        self.app.mailbox_delivery_health(i.account_id())
+                    }),
+                MailboxConfigurationStatus::SetupPending => hub_app::DeliveryHealth::Unknown,
+                _ => hub_app::DeliveryHealth::Unavailable,
+            },
             status,
             choice: choice.code(),
             custom_sources: match choice {
@@ -179,7 +193,7 @@ impl DesktopState {
     fn mailbox_account_setup_status(&self) -> MailboxConfigurationStatus {
         let identity = match self.app.store().local_identity() {
             Ok(Some(identity)) => identity,
-            Ok(None) => return MailboxConfigurationStatus::Configured,
+            Ok(None) => return MailboxConfigurationStatus::SetupPending,
             Err(_) => return MailboxConfigurationStatus::Unavailable,
         };
         let owner = match self
@@ -192,6 +206,9 @@ impl DesktopState {
             Ok(None) => return MailboxConfigurationStatus::SetupPending,
             Err(_) => return MailboxConfigurationStatus::Unavailable,
         };
+        if !owner.row().discovery_ready {
+            return MailboxConfigurationStatus::SetupPending;
+        }
         let locator = match owner.row().own_authority.decode() {
             Ok(locator) => locator,
             Err(_) => return MailboxConfigurationStatus::Unavailable,
@@ -338,6 +355,7 @@ impl DesktopState {
 #[serde(rename_all = "camelCase")]
 pub struct MailboxSettingsResponse {
     status: MailboxConfigurationStatus,
+    delivery_health: hub_app::DeliveryHealth,
     choice: &'static str,
     custom_sources: Option<CatalogSources>,
     operator_available: bool,

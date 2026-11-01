@@ -10,7 +10,6 @@ import {
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
-import { shortId } from "../../shared/format/shortId";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
@@ -296,10 +295,14 @@ export function MailboxSettingsView({
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"
           >
             <div>
-              <dt>{text.inUse}</dt>
+              <dt>{text.setupStatus}</dt>
               <dd>
-                {settings.configuredStores.length === 0 ? text.notSetUp : settings.configuredStores.map((id) => shortId(id)).join(", ")}
+                {settings.status === "configured" ? text.setUp : text.notSetUp}
               </dd>
+            </div>
+            <div>
+              <dt>{text.deliveryHealth}</dt>
+              <dd>{text.health[settings.deliveryHealth]}</dd>
             </div>
           </dl>
           {settings.status === "missing_catalog" && <SettingsResult tone="warning">{text.operatorUnavailable}</SettingsResult>}

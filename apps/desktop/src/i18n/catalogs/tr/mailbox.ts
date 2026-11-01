@@ -8,6 +8,15 @@ import type { MailboxRouteTextError } from "../../../features/settings/mailboxSe
 import type { MessageCatalog } from "../../types";
 
 export const mailboxMessages: MessageCatalog["mailbox"] = {
+  setupStatus: "Kurulum",
+  setUp: "Kuruldu",
+  deliveryHealth: "Çevrimdışı teslimat",
+  health: {
+    unknown: "Henüz kontrol edilmedi",
+    healthy: "Kullanılabilir",
+    degraded: "Teslimat daha uzun sürebilir",
+    unavailable: "Şu anda kullanılamıyor",
+  },
   section: "Posta kutusu",
   title: "Posta kutusu",
   description:
@@ -17,7 +26,7 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   recommended: "Önerilen",
   operatorHint:
     "Bu sürüm için yapılandırılmış posta kutularını kullan.",
-  operatorUnavailable: "Bu Yappers sürümünde hazır posta kutusu yok.",
+  operatorUnavailable: "Bu uygulamada Yappers posta kutusu henüz kurulmadı.",
   custom: "Özel bir posta kutusu",
   customHint:
     "Başka birinin posta kutusu. Verdiği rotayı yapıştır.",

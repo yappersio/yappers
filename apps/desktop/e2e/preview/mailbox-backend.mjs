@@ -12,7 +12,7 @@ export function mailboxConfiguration(operatorAvailable, sources = []) {
   const configuredStores = [...new Set([
     ...(operatorAvailable ? [OPERATOR_MAILBOX_STORE_ID] : []), ...sources.map(sourceId),
   ])].sort();
-  return { status: configuredStores.length ? "configured" : "missing_catalog", configuredStores, unavailableStores: [] };
+  return { status: configuredStores.length ? "configured" : "missing_catalog", deliveryHealth: "unknown", configuredStores, unavailableStores: [] };
 }
 export function mailboxHandlers(context) {
   const {state} = context;

@@ -247,9 +247,10 @@ const PREVIEW_SERVER = {
   pkarr: "https://relay.example.org:8443/pkarr",
 };
 
-function mailboxFor({ onboarding, server }) {
+function mailboxFor({ onboarding, server, offline, serverDown }) {
   return {choice:server?"custom":"operator",customSources:server?[structuredClone(PREVIEW_MAILBOX_SOURCE)]:null,
-    operatorAvailable:!onboarding,...mailboxConfiguration(!onboarding, server?[PREVIEW_MAILBOX_SOURCE]:[])};
+    operatorAvailable:!onboarding,...mailboxConfiguration(!onboarding, server?[PREVIEW_MAILBOX_SOURCE]:[]),
+    deliveryHealth: offline || serverDown ? "unavailable" : onboarding ? "unknown" : "healthy"};
 }
 
 /** The relay settings: the default relays, in use unless the network is down; a server's, up or down. */

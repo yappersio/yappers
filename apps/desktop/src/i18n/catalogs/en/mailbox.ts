@@ -10,6 +10,15 @@ import type {
 import type { MailboxRouteTextError } from "../../../features/settings/mailboxSettingsModel";
 
 export const mailboxMessages = {
+  setupStatus: "Setup",
+  setUp: "Set up",
+  deliveryHealth: "Offline delivery",
+  health: {
+    unknown: "Not checked yet",
+    healthy: "Available",
+    degraded: "Delivery may take longer",
+    unavailable: "Unavailable right now",
+  },
   section: "Mailbox",
   title: "Mailbox",
   description:
@@ -19,7 +28,7 @@ export const mailboxMessages = {
   recommended: "Recommended",
   operatorHint:
     "Use the mailbox providers configured for this build.",
-  operatorUnavailable: "No mailbox provider is configured in this build.",
+  operatorUnavailable: "The Yappers mailbox isn't set up for this app yet.",
   custom: "A custom mailbox",
   customHint:
     "Use a mailbox provider you trust. Paste its configuration.",

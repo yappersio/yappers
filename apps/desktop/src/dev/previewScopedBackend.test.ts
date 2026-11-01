@@ -1325,6 +1325,7 @@ describe("preview scenarios", () => {
     });
     expect(await getMailboxSettings()).toMatchObject({
       operatorAvailable: true,
+      deliveryHealth: "unavailable",
       unavailableStores: [],
     });
     await scopedSendMessage(TOKYO, TOKYO_GENERAL, "Are you there?");

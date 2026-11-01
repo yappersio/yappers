@@ -390,9 +390,9 @@ pub use local_device::{
 pub use local_hub_card::{LocalHubCardError, PreparedLocalHubCard, PublishedLocalHubCard};
 pub use mailbox_inbox::{MailboxInbox, MailboxInboxError, MailboxPollReport};
 pub use mailbox_poll_runtime::{
-    MAILBOX_DESKTOP_BACKSTOP, MAILBOX_FETCH_SHUTDOWN, MailboxFetchSchedule, MailboxPollRuntime,
-    MailboxPollRuntimeConfig, MailboxPollRuntimeError, MailboxPollRuntimeOutcome,
-    MailboxPollRuntimeSnapshot, MailboxPollTrigger,
+    DeliveryHealth, MAILBOX_DESKTOP_BACKSTOP, MAILBOX_FETCH_SHUTDOWN, MailboxFetchSchedule,
+    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use manifest_authority::{
     CurrentManifestAuthority, LocalManifestAuthority, ManifestAuthorityError,

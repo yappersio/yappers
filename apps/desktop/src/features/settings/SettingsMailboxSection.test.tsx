@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { MailboxSettings } from "../../bridge/mailboxSettingsBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { MailboxSettingsView, type MailboxApplyError } from "./SettingsMailboxSection";
 import {
   IDLE_ROUTE_TEST,
@@ -35,6 +34,7 @@ const OPERATOR_ID = "d".repeat(32);
 
 const SETTINGS: MailboxSettings = {
   status: "configured",
+  deliveryHealth: "healthy",
   choice: "operator",
   customSources: null,
   operatorAvailable: true,
@@ -102,6 +102,12 @@ function checked(chunk: string): boolean {
 }
 
 describe("MailboxSettingsView", () => {
+  it.each([
+    ["unknown", "Not checked yet"], ["degraded", "Delivery may take longer"],
+    ["unavailable", "Unavailable right now"],
+  ] as const)("shows observed delivery health %s", (deliveryHealth, expected) => {
+    expect(render({ settings: { ...SETTINGS, deliveryHealth } })).toContain(expected);
+  });
   it("shows loading until the settings arrive", () => {
     const html = render({ settings: null, loading: true });
     expect(html).toContain("Loading");
@@ -122,7 +128,9 @@ describe("MailboxSettingsView", () => {
     expect(checked(operator)).toBe(true);
     expect(operator).not.toContain("disabled");
     expect(checked(option(html, "custom"))).toBe(false);
-    expect(html).toContain(shortId(OPERATOR_ID));
+    expect(html).toContain("Set up");
+    expect(html).toContain("Available");
+    expect(html).not.toContain(OPERATOR_ID);
     expect(html).not.toContain("<textarea");
   });
 
@@ -130,13 +138,15 @@ describe("MailboxSettingsView", () => {
     const html = render({
       settings: {
         ...SETTINGS,
+        status: "missing_catalog",
+        deliveryHealth: "unavailable",
         operatorAvailable: false,
         configuredStores: [],
       },
     });
     const operator = option(html, "operator");
     expect(operator).toContain("disabled");
-    expect(operator).toContain("No mailbox provider is configured in this build.");
+    expect(html).toContain("The Yappers mailbox isn&#x27;t set up for this app yet.");
     expect(html).toContain("Not set up yet");
   });
 
@@ -239,7 +249,7 @@ describe("MailboxSettingsView", () => {
       settings: { ...SETTINGS, operatorAvailable: false },
     });
     expect(html).toContain("Posta kutusu");
-    expect(html).toContain("hazır posta kutusu yok");
+    expect(html).toContain("Bu uygulamada Yappers posta kutusu henüz kurulmadı.");
   });
 
 });
