@@ -128,8 +128,12 @@ impl DeliveryManifestRefreshContext {
         now_ms: u64,
         configured_destination: &IrohEndpointAddr,
     ) -> Result<(Vec<IrohEndpointAddr>, bool), DeliveryRetryError> {
-        let mut candidates =
-            current_peer_delivery_candidates(&self.app, local_account, peer_account, now_ms)?;
+        let mut candidates = current_peer_delivery_candidates(
+            self.app.store(),
+            local_account,
+            peer_account,
+            now_ms,
+        )?;
         for candidate in &mut candidates {
             if candidate.destination.id == configured_destination.id {
                 candidate
@@ -200,7 +204,8 @@ pub(crate) fn current_peer_destination(
     now_ms: u64,
     configured_destination: Option<&IrohEndpointAddr>,
 ) -> Result<IrohEndpointAddr, DeliveryRetryError> {
-    let candidates = current_peer_delivery_candidates(app, local_account, peer_account, now_ms)?;
+    let candidates =
+        current_peer_delivery_candidates(app.store(), local_account, peer_account, now_ms)?;
     let mut destination = candidates
         .into_iter()
         .next()
@@ -216,22 +221,20 @@ pub(crate) fn current_peer_destination(
     Ok(destination)
 }
 
-pub(super) fn current_peer_delivery_candidates(
-    app: &HubApp,
+pub(crate) fn current_peer_delivery_candidates(
+    store: &hub_store::Store,
     local_account: AccountId,
     peer_account: AccountId,
     now_ms: u64,
 ) -> Result<Vec<PeerDeliveryCandidate>, DeliveryRetryError> {
-    let current = app
-        .store()
+    let current = store
         .hub_cards()
         .current(peer_account)?
         .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
-    let served =
-        recipient_devices::served_devices(app, local_account, peer_account, current.manifest());
+    let served = current.manifest().id_body.active_devices.as_slice();
     let mut candidates = Vec::with_capacity(served.len());
-    for entry in &served {
-        let prepared = app.store().peer_destinations().prepare_current_device(
+    for entry in served {
+        let prepared = store.peer_destinations().prepare_current_device(
             local_account,
             peer_account,
             hub_store::DeviceRouteSelector {
@@ -240,8 +243,7 @@ pub(super) fn current_peer_delivery_candidates(
                 device_generation: entry.device_generation,
             },
         )?;
-        let (destination, issued_at_ms) = match app
-            .store()
+        let (destination, issued_at_ms) = match store
             .device_routes()
             .resolve_peer_failover_for_dial(&prepared, now_ms)
         {
@@ -280,8 +282,8 @@ pub(super) fn current_peer_delivery_candidates(
 }
 
 #[derive(Clone)]
-pub(super) struct PeerDeliveryCandidate {
-    pub(super) destination: IrohEndpointAddr,
+pub(crate) struct PeerDeliveryCandidate {
+    pub(crate) destination: IrohEndpointAddr,
     pub(super) issued_at_ms: Option<u64>,
     pub(super) published: bool,
 }

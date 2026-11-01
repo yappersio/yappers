@@ -60,6 +60,7 @@ const EMOJI: &str = "\u{1f44d}";
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// `dm sibling copy: submitted` traces the mailbox accepted, over the whole process.
 static COMMITTED_COPIES: AtomicUsize = AtomicUsize::new(0);
+static LIVE_REQUEST_COMPLETIONS: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Default)]
 struct SubmitFields {
@@ -69,14 +70,17 @@ struct SubmitFields {
 
 impl tracing::field::Visit for SubmitFields {
     fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
-        if field.name() == "committed" {
+        if matches!(field.name(), "committed" | "completed") {
             self.accepted = value;
         }
     }
 
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
         if field.name() == "message" {
-            self.submitted = format!("{value:?}") == "own history placement turn ended";
+            self.submitted = matches!(
+                format!("{value:?}").as_str(),
+                "own history placement turn ended" | "live request device attempt completed"
+            );
         }
     }
 }
@@ -93,7 +97,11 @@ impl<S: tracing::Subscriber> Layer<S> for CopyCounter {
         let mut fields = SubmitFields::default();
         event.record(&mut fields);
         if fields.submitted && fields.accepted {
-            COMMITTED_COPIES.fetch_add(1, Ordering::SeqCst);
+            if event.metadata().target() == "hub_app::mailbox::requests::network" {
+                LIVE_REQUEST_COMPLETIONS.fetch_add(1, Ordering::SeqCst);
+            } else {
+                COMMITTED_COPIES.fetch_add(1, Ordering::SeqCst);
+            }
         }
     }
 }
@@ -105,9 +113,13 @@ fn init_tracing() {
             .with_filter(tracing_subscriber::EnvFilter::new(filter))
     });
     let _ = tracing_subscriber::registry()
-        .with(CopyCounter.with_filter(
-            Targets::new().with_target("hub_app::dm_history::carrier", tracing::Level::DEBUG),
-        ))
+        .with(
+            CopyCounter.with_filter(
+                Targets::new()
+                    .with_target("hub_app::dm_history::carrier", tracing::Level::DEBUG)
+                    .with_target("hub_app::mailbox::requests::network", tracing::Level::DEBUG),
+            ),
+        )
         .with(log)
         .try_init();
 }
@@ -696,7 +708,7 @@ async fn befriend(devices: &mut [&mut Device]) {
     .await;
 }
 
-async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
+async fn three_siblings_and_a_stranger(mailbox: &Mailbox) -> [Device; 4] {
     let mut d1 = Device::open("d1");
     d1.app
         .create_account(InitialVaultProtector::WindowsUser)
@@ -732,6 +744,15 @@ async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
         friend_account,
     )
     .await;
+    for device in [&mut d1, &mut d2, &mut d3, &mut friend] {
+        device.unlock();
+    }
+    [d1, d2, d3, friend]
+}
+
+async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
+    let [mut d1, mut d2, mut d3, mut friend] = three_siblings_and_a_stranger(mailbox).await;
+    let friend_account = friend.account();
     befriend(&mut [&mut d1, &mut d2, &mut d3, &mut friend]).await;
     // The author dials both others and they dial it: each holds the other's signed route.
     until(

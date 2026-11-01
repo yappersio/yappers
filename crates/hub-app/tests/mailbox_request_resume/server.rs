@@ -74,14 +74,16 @@ async fn running_account_stages_requests_before_and_after_authority_replacement(
         );
         assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint_before);
         assert_eq!(supervisor.restart_count(), 0);
-        client
-            .send_request(
-                alice_node.endpoint(),
-                supervisor.endpoint_addr().unwrap(),
-                &case.first.request,
-            )
-            .await
-            .unwrap();
+        for _ in 0..20 {
+            client
+                .send_request(
+                    alice_node.endpoint(),
+                    supervisor.endpoint_addr().unwrap(),
+                    &case.first.request,
+                )
+                .await
+                .unwrap();
+        }
         assert!(
             bob.app
                 .store()

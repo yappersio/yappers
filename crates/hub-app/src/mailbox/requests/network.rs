@@ -110,7 +110,7 @@ impl RequestNetwork<'_> {
                 .map_err(|_| FetchError::Busy)?,
         );
         let endpoint = self.endpoint.id();
-        let (row, live_destination) = self
+        let (row, live_destinations) = self
             .disk(&opportunity, &permit, move |store| {
                 let identity = store
                     .local_identity()?
@@ -133,21 +133,17 @@ impl RequestNetwork<'_> {
                 if store.account_block(account, row.peer)?.is_some() {
                     return Err(hub_store::mailbox::MailboxError::StateChanged);
                 }
-                let destination = store
-                    .peer_destinations()
-                    .prepare_current(account, row.peer, None)
-                    .ok()
-                    .and_then(|authority| {
-                        store
-                            .device_routes()
-                            .resolve_peer_for_dial(&authority, now_ms)
-                            .ok()
-                    })
-                    .and_then(|route| {
-                        hub_net::endpoint_addr_from_device_route(route.endpoint(), route.route())
-                            .ok()
-                    });
-                Ok((row, destination))
+                let destinations = crate::delivery_retry::current_peer_delivery_candidates(
+                    store, account, row.peer, now_ms,
+                )
+                .unwrap_or_else(|error| {
+                    tracing::debug!(?error, "live request destinations remain unavailable");
+                    Vec::new()
+                })
+                .into_iter()
+                .map(|c| c.destination)
+                .collect::<Vec<_>>();
+                Ok((row, destinations))
             })
             .await?;
         let mut report = RequestNetworkReport {
@@ -173,18 +169,39 @@ impl RequestNetwork<'_> {
             return Err(hub_store::mailbox::MailboxError::ImmutableConflict.into());
         }
         let mut live = tokio::task::JoinSet::new();
-        if let Some(destination) = live_destination {
+        if !live_destinations.is_empty() {
             let endpoint = self.endpoint.clone();
             let lease = opportunity.lease();
             let deadline = opportunity.deadline();
             live.spawn(async move {
                 let _lease = lease;
-                // Clean EOF is transport completion only. No sender/UI evidence derives from it.
-                let _ = timeout_at(
-                    deadline,
-                    hub_net::FriendRequestClient::new().send_request(&endpoint, destination, &body),
-                )
-                .await;
+                for (index, destination) in live_destinations.iter().enumerate() {
+                    let Ok(until) = store_turn_deadline(deadline, live_destinations.len() - index)
+                    else {
+                        break;
+                    };
+                    // One exact R, sequential failover, one original account deadline.
+                    // Clean EOF proves only staging; it creates no sender/UI evidence.
+                    let result = timeout_at(
+                        until,
+                        hub_net::FriendRequestClient::new().send_request(
+                            &endpoint,
+                            destination.clone(),
+                            &body,
+                        ),
+                    )
+                    .await;
+                    let completed = matches!(result, Ok(Ok(())));
+                    tracing::debug!(
+                        ?result,
+                        index,
+                        completed,
+                        "live request device attempt completed"
+                    );
+                    if completed {
+                        break;
+                    }
+                }
             });
         }
         let stores = row

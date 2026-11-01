@@ -1,4 +1,5 @@
 use super::*;
+mod live_request;
 mod offline;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -140,42 +141,52 @@ async fn a_blocked_friend_can_be_accepted_again_and_exchange_dms() {
             |devices| devices[0].holds(dm),
         )
         .await;
-        let intent = hub_app::AttachmentFetchIntent::manual(hub_app::AttachmentFetchMetadata {
-            file_name: attachment.file_name.as_str().to_owned(),
-            media_type: attachment.media_type.as_str().to_owned(),
-            plaintext_bytes: attachment.plaintext_bytes,
-        });
-        let fetched = d1
-            .network()
-            .attachment_fetcher()
-            .unwrap()
-            .fetch_direct_message_attachment(peer, file_dm, attachment.content_id, &intent)
-            .await
-            .unwrap();
-        assert!(fetched.provider_endpoint_id.is_some());
-        let exported = d1._directory.path().join("downloaded.bin");
-        hub_app::export_direct_message_attachment(
-            &d1.app,
-            d1.keys(),
-            &local_blobs,
-            account,
-            peer,
-            file_dm,
-            attachment.content_id,
-            &exported,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            std::fs::read(exported).unwrap(),
-            b"attachment before the block"
-        );
+        download_file(&mut d1, &local_blobs, peer, file_dm, &attachment).await;
         d1.stop().await;
         friend.stop().await;
         mailbox.service.unwrap().shutdown().await.unwrap();
     })
     .await
     .unwrap();
+}
+
+async fn download_file(
+    device: &mut Device,
+    blobs: &hub_net::FilesystemBlobStore,
+    peer: AccountId,
+    file_dm: DeliveryId,
+    attachment: &hub_core::direct_message::DirectMessageAttachment,
+) {
+    let intent = hub_app::AttachmentFetchIntent::manual(hub_app::AttachmentFetchMetadata {
+        file_name: attachment.file_name.as_str().to_owned(),
+        media_type: attachment.media_type.as_str().to_owned(),
+        plaintext_bytes: attachment.plaintext_bytes,
+    });
+    let fetched = device
+        .network()
+        .attachment_fetcher()
+        .unwrap()
+        .fetch_direct_message_attachment(peer, file_dm, attachment.content_id, &intent)
+        .await
+        .unwrap();
+    assert!(fetched.provider_endpoint_id.is_some());
+    let exported = device._directory.path().join("downloaded.bin");
+    hub_app::export_direct_message_attachment(
+        &device.app,
+        device.keys(),
+        blobs,
+        device.account(),
+        peer,
+        file_dm,
+        attachment.content_id,
+        &exported,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read(exported).unwrap(),
+        b"attachment before the block"
+    );
 }
 
 async fn start_content(

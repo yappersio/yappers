@@ -1,4 +1,5 @@
 mod destination;
+pub(crate) use destination::current_peer_delivery_candidates;
 mod diagnostics;
 mod error;
 mod mailbox;
