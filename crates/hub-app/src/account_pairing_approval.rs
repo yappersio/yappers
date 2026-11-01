@@ -10,7 +10,7 @@ use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     LocalAccountActivationError, LocalHubCardError, LocalRootUnlockError, PairingApprovalError,
     PairingBootstrapReport, PairingRootAuthorizationError, PairingRuntimeError,
-    pairing_authorization::approved_offer,
+    pairing_authorization::approved_offer, pairing_bootstrap_source::PairingBootstrapSourceError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,7 +230,7 @@ impl AccountNetworkSupervisor {
         // The refresh may have bound the runtime again: the attempt goes on there.
         let _refreshed_code_relays = trust_pairing_code_relays(endpoint.id(), qr);
         let preparing_bootstrap_app = Arc::clone(&app);
-        let prepared_bootstrap = tokio::task::spawn_blocking(move || {
+        let prepared_bootstrap = match tokio::task::spawn_blocking(move || {
             preparing_bootstrap_app
                 .pairing_approval()
                 .prepare_bootstrap(device, &authorized)
@@ -240,7 +240,35 @@ impl AccountNetworkSupervisor {
             stage: PairingBlockingStage::BootstrapPreparation,
             task,
             reconciled: false,
-        })??;
+        })? {
+            Ok(prepared) => prepared,
+            // SW-17: the joiner finished through pairing recovery while the routes refreshed,
+            // and its activation moved the frontier this source froze: the approval stands.
+            Err(
+                stale @ PairingApprovalError::Bootstrap(
+                    PairingBootstrapSourceError::GovernanceFrontierMismatch,
+                ),
+            ) => {
+                let Some((manifest_id, authorization_operation_id)) =
+                    approved_offer(app.store(), identity.account_id(), &qr.offer)
+                        .map_err(PairingApprovalError::from)?
+                else {
+                    return Err(stale.into());
+                };
+                let network_refresh = self.refresh_pairing_publication().await?;
+                return Ok(AccountPairingApprovalReport {
+                    bootstrap: PairingBootstrapReport {
+                        account_id: identity.account_id(),
+                        manifest_id,
+                        device_id: qr.offer.initiator_device_id,
+                        device_generation: qr.offer.proposed_device_generation,
+                        authorization_operation_id,
+                    },
+                    network_refresh,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
         let local_device = (identity.device_id(), identity.device_generation());
         let bootstrap = approval
             .send_bootstrap_retrying(

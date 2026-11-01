@@ -1262,30 +1262,9 @@ impl AccountNetworkRuntime {
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
         let report = route_reconcile::reconcile(self).await?;
-        if self
-            .app
-            .complete_mailbox_sends(
-                self.endpoint(),
-                self.identity().account_id(),
-                self.signing_device(),
-            )
-            .await
-            .is_err()
-        {
-            tracing::debug!("ticket exchange remains pending foreground completion");
-        }
-        if self
-            .app
-            .complete_incoming_controls(
-                self.endpoint(),
-                self.identity().account_id(),
-                self.signing_device(),
-            )
-            .await
-            .is_err()
-        {
-            tracing::debug!("foreground live request completion remains pending");
-        }
+        // The retry runtime completes mailbox sends and controls; a route refresh only
+        // wakes it, so an unreachable mailbox never holds up pairing or authority changes.
+        self.app.signal_mailbox_work(self.identity().account_id());
         Ok(report)
     }
 
@@ -1535,12 +1514,14 @@ impl AccountNetworkRuntime {
                 Some(relationship_publication.shutdown()),
             )
             .await;
-        first_failed
-            .stop(
+        // R-NET-4: optional. A stop that outlived its bound waits on another owner's mailbox
+        // turn; dropping it aborts its task, so it never keeps the network from restarting.
+        if let Some(mailbox_poll) = mailbox_poll {
+            stop_optional(
                 AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.map(|child| child.shutdown()),
-            )
-            .await;
+                mailbox_poll.shutdown().await,
+            );
+        }
         if let Some(content) = content {
             let child = content.shutdown(server).await;
             if first_failed.0.is_none() {
