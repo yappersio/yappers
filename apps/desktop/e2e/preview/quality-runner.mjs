@@ -3,10 +3,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { previewIds } from './index.mjs';
 import { probeQuality } from './quality-page.mjs';
+import { collectMessageRhythm } from './message-rhythm-audit.mjs';
 import { assessQuality } from './quality-rules.mjs';
 
 export const QUALITY_LOOKS = ['sky-light', 'sky-dark', 'night-dark', 'lens-light', 'lens-dark',
-  'horizon-dark', 'pixel-light', 'pixel-dark', 'relay-dark'];
+  'horizon-dark', 'pixel-light', 'pixel-dark', 'relay-dark', 'terminal-dark'];
 export const QUALITY_STATES = ['chat', 'voice', 'messages', 'home', 'settings', 'empty'];
 const here = path.dirname(fileURLToPath(import.meta.url));
 const channel = (name) => `/spaces/${previewIds.space('tokyo')}/channels/${previewIds.channel('tokyo', name)}`;
@@ -84,6 +85,7 @@ export async function runQuality(browser, options) {
           await page.evaluate(() => window.__HUB_PREVIEW__.freeze());
         }
         row.metrics = await page.evaluate(probeQuality, { state, look });
+        row.metrics.messageRhythm = await page.evaluate(collectMessageRhythm);
         if (state === 'settings') {
           await checkSaveFeedback(page, row.metrics);
         }

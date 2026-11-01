@@ -1797,3 +1797,16 @@
     padding: 0;
   }
 }
+
+/* A pod keeps two-line status room, including a listening card on its own final row. */
+.hub-exp-pixel .workspace-route .workspace-window-body .workspace-voice
+  .hub-scope-voice-tile:is(.hub-part-state, .hub-part-relay-chip) {
+  line-height: 1.2;
+  min-block-size: calc(2lh + var(--hub-space-1) + 2 * var(--hub-line-width));
+}
+.hub-exp-pixel .workspace-route .workspace-window-body .workspace-voice
+  .hub-scope-voice-tile.hub-part-root:not([data-path="relayed"])
+  .hub-scope-voice-tile.hub-part-state[data-state="listening"] {
+  display: flex;
+  visibility: hidden;
+}

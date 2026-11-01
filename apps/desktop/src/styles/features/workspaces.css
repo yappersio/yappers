@@ -200,7 +200,11 @@
    smaller avatar, inset and type. Only sizes change here; each look keeps its shapes and colours. */
 @layer hub.skins {
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-stage.hub-part-tiles {
-    display:flex; flex-wrap:wrap; justify-content:center; align-items:flex-start; gap:12px var(--voice-gap); grid-auto-rows:auto;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: stretch;
+    gap: var(--hub-space-3) var(--voice-gap);
     max-inline-size:calc(var(--voice-row,4) * var(--voice-pitch) + (var(--voice-row,4) - 1) * var(--voice-gap)); }
   .hub-exp-night .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-stage.hub-part-tiles { row-gap:28px; padding-block-start:14px; }
   .workspace-route .workspace-window-body .workspace-voice .hub-scope-voice-tile.hub-part-root { inline-size:var(--voice-pitch); block-size:auto; min-block-size:0; padding:10px 6px 8px; }

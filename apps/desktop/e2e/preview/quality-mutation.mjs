@@ -6,12 +6,20 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { previewIds } from './index.mjs';
 import { probeQuality } from './quality-page.mjs';
+import { collectMessageRhythm } from './message-rhythm-audit.mjs';
 import { assessQuality } from './quality-rules.mjs';
 
 const port = Number(process.argv[2] ?? 5174);
-const out = path.join(path.dirname(fileURLToPath(import.meta.url)), 'out', 'quality-mutations');
+const out = path.join(path.dirname(fileURLToPath(import.meta.url)), 'out',
+  process.argv[4] ?? 'quality-mutations');
 const voice = `/spaces/${previewIds.space('tokyo')}/channels/${previewIds.channel('tokyo', 'lounge')}`;
 const mutations = [
+  { name: 'message-gap', look: 'terminal-dark', state: 'chat', scenario: 'mockup-terminal-chat',
+    css: '.hub-scope-message-group.hub-part-rows {margin-top:var(--hub-space-6)!important}',
+    rule: 'MESSAGE-RHYTHM' },
+  { name: 'message-avatar', look: 'terminal-dark', state: 'chat', scenario: 'mockup-terminal-chat',
+    css: '.hub-scope-message-group.hub-part-author-open > .hub-scope-avatar {' +
+      'inline-size:var(--hub-space-16)!important}', rule: 'MESSAGE-RHYTHM' },
   { name: 'horizon-near-hit', look: 'horizon-dark', state: 'voice', route: voice,
     css: '.hub-exp-horizon .hub-scope-switcher.hub-part-entry[data-arc]:not([data-far]) button {' +
       'pointer-events:none!important}', rule: 'CONTROL-HIT' },
@@ -35,7 +43,8 @@ const browser = await chromium.launch({
 });
 const results = [];
 try {
-  for (const mutation of mutations) {
+  const selected = mutations.filter(item => !process.argv[3] || item.name === process.argv[3]);
+  for (const mutation of selected) {
     const context = await browser.newContext({ viewport: { width: 1060, height: 720 } });
     try {
       const page = await context.newPage();
@@ -48,7 +57,8 @@ try {
       await page.waitForFunction(() => window.__HUB_PREVIEW__?.ready);
       await page.evaluate(() => window.__HUB_PREVIEW__.ready);
       await page.waitForTimeout(1500);
-      const sample = () => page.evaluate(probeQuality, mutation);
+      const sample = async () => ({ ...await page.evaluate(probeQuality, mutation),
+        messageRhythm: await page.evaluate(collectMessageRhythm) });
       const clean = assessQuality(await sample());
       assert.equal(clean.length, 0, `${mutation.name}: current UI must pass first`);
       const style = await page.addStyleTag({ content: mutation.css });

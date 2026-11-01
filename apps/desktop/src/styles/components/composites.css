@@ -364,6 +364,11 @@
   block-size: 100%;
 }
 
+.hub-scope-message-group.hub-part-author-open > .hub-scope-avatar.hub-part-root {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
 .hub-scope-message-group.hub-part-header {
   position: relative;
   z-index: var(--hub-layer-local-raised);
@@ -756,6 +761,9 @@ button.hub-scope-message-group.hub-part-author:hover {
     grid-template-areas: "icon text" "message message" "action action";
     row-gap: var(--hub-space-2);
   }
+  .hub-scope-attachment-card.hub-part-layout:has(> .hub-part-message:empty) {
+    grid-template-areas: "icon text" "action action";
+  }
 }
 
 /* The edge is its own layer: a shadow list with a look's "none" in it would be invalid. */
@@ -861,6 +869,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 /* No message: no empty line under the name, so the card's contents sit centred. The live region
  * stays in the tree, so a message that arrives is still announced. */
 .hub-scope-attachment-card.hub-part-message:empty {
+  position: absolute;
   min-block-size: 0;
 }
 

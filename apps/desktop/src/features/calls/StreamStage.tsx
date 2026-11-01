@@ -29,7 +29,7 @@ import { watchController, watchStageShown, type WatchController,
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
 
 /** The shape of a picture before it is known: what a screen mostly is. */
-const DEFAULT_RATIO = 16 / 9;
+export const DEFAULT_RATIO = 16 / 9;
 
 /**
  * The canvas the decode worker draws to. A canvas element can be handed to a worker once, so each
