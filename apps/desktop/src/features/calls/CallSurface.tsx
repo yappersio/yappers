@@ -51,6 +51,7 @@ function CallStage({ model }: { model: CallStripModel }) {
     [model.people, state.cameras, camera.on, state.mode]);
   const watchedName = model.people.find(person =>
     person.accountId === watch.sharer?.accountId)?.name;
+  const picture = watch.size ?? watch.info;
   const list = mobile || compact || state.mode === "screen";
   const surface = useRef<HTMLDivElement>(null);
   return <><div ref={surface} className="call-surface" data-mobile={mobile || undefined}>
@@ -70,7 +71,7 @@ function CallStage({ model }: { model: CallStripModel }) {
     </ul>
   </div>
   {!mobile && <CallStageHandle surface={surface} kind={model.scope.kind === "dm" ? "dm" : "space"}
-    screen={state.mode === "screen"}
+    screen={state.mode === "screen"} ratio={picture ? picture.width / picture.height : undefined}
     content={`${state.mode}:${list}:${[...pictures, ...roster].map(person => person.key)}`} />}
   </>;
 }

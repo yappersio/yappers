@@ -183,3 +183,8 @@
     text-transform: uppercase;
   }
 }
+
+/* The group header owns the first line's spacing; continuations keep their row padding. */
+.hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child {
+  padding-block-start: 0;
+}

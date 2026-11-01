@@ -238,10 +238,6 @@
       padding: 2px 64px 2px 22px;
     }
 
-    /* .mrow.is-head holds the header and the first line: no top padding of its own under the header */
-    .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child {
-      padding-block-start: 0;
-    }
 
     /* The editing sheet: an inset, rounded outline, as the channel sheet's own corners */
     .hub-scope-message-row.hub-part-row[data-editing] {

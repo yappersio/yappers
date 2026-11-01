@@ -1,3 +1,4 @@
+import { HardDriveDownload } from "lucide-react";
 import { useEffect, useState } from "react";
 import { listenForMirrorRevoked, type MirrorSpaceStatus } from "../../bridge/scopedMirrorBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -82,8 +83,12 @@ export function useMirrorControls(accountId?: string) {
 }
 export function useMirrorControl(spaceId: string, accountId?: string) { return useMirrorControls(accountId)(spaceId); }
 export function mirrorMenuEntry(control: ReturnType<typeof useMirrorControl>, label: string): HubMenuCheckboxItem {
-  return { kind: "checkbox", id: "mirror-on-device", label, checked: control.checked, disabled: control.disabled,
-    onCheckedChange: enabled => { void control.change(enabled); } };
+  return {
+    kind: "checkbox", id: "mirror-on-device", label,
+    icon: <HardDriveDownload aria-hidden="true" />,
+    checked: control.checked, disabled: control.disabled,
+    onCheckedChange: enabled => { void control.change(enabled); },
+  };
 }
 export function ScopedMirrorControl({ spaceId }: { spaceId: string }) {
   const control = useMirrorControl(spaceId), { messages } = useI18n(), text = messages.scopedSpaces;

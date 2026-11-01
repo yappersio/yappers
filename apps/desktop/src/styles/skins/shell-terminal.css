@@ -136,7 +136,6 @@
     --hub-message-pad-inline: var(--hub-space-8); padding-block-start: var(--hub-space-7); }
   .hub-scope-timeline.hub-part-item:first-child .hub-scope-message-group.hub-part-group {
     padding-block-start: var(--hub-space-4); }
-  .hub-scope-message-group.hub-part-header { margin-block-end: var(--hub-space-1-5); }
   .hub-scope-message-markup.hub-part-code-block {
     border: 0; border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
     box-shadow: none; margin-block: var(--hub-space-4) 0; }

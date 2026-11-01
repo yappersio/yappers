@@ -44,6 +44,9 @@ export function assessQuality(metrics) {
     if (!paint.valid) add("PAINT-OWNER", paint.target, paint.detail);
   }
   for (const corner of metrics.corners ?? []) add("CORNER-CLIP", corner.target, corner.detail);
+  for (const issue of metrics.messageRhythm?.issues ?? []) {
+    add("MESSAGE-RHYTHM", issue.target, issue.detail);
+  }
   const voiceRows = metrics.voiceRows ?? [];
   if (voiceRows.reduce((sum, count) => sum + count, 0) === 4 &&
     voiceRows.length === 2 && voiceRows[0] !== voiceRows[1]) {

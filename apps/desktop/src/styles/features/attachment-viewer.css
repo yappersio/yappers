@@ -45,9 +45,13 @@
   align-items: center;
   flex-wrap: wrap;
   gap: var(--hub-space-2);
-  min-block-size: 26px;
   block-size: auto;
   overflow: visible;
+}
+
+.hub-scope-attachment-card.hub-part-root[data-full]
+  .hub-scope-attachment-card.hub-part-message:not(:empty) {
+  min-block-size: calc(var(--hub-space-6) + var(--hub-space-0-5));
 }
 
 .hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-card.hub-part-message-text {
@@ -119,7 +123,7 @@
 }
 
 .hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-action,
-.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message {
+.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message:not(:empty) {
   position: relative;
   z-index: var(--hub-layer-local-overlay);
 }

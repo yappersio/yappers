@@ -19,6 +19,8 @@
     position: relative; min-inline-size: 0; min-block-size: 0; margin: 0;
     padding: var(--hub-space-0-5) 0; font: var(--mobile-body); -webkit-touch-callout: none;
   }
+  .mobile-chat-rows > .mobile-chat-row:first-child,
+  .mobile-message-measure[data-index="0"] .mobile-chat-row { padding-block-start: 0; }
   .mobile-chat-row:is([data-mobile-pressed], [data-actions-open], [data-highlighted]) { background: var(--hub-surface-pressed); }
   .mobile-chat-row .hub-scope-message-row.hub-part-body { font: var(--mobile-body); min-inline-size: 0; overflow-wrap: anywhere; }
   .mobile-chat-row .hub-scope-message-markup.hub-part-paragraph { margin-block: 0; }
