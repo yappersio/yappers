@@ -419,8 +419,9 @@ Wants=network-online.target
 [Service]
 User=$MAILBOX_USER
 Group=$MAILBOX_USER
+Environment=RUST_LOG=warn
 EnvironmentFile=$MAILBOX_DATA/store.env
-ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --store-id \${HUB_MAILBOX_STORE_ID} --bind-port $MAILBOX_PORT --no-push
+ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --store-id \${HUB_MAILBOX_STORE_ID} --bind-port $MAILBOX_PORT
 Restart=always
 RestartSec=2
 KillSignal=SIGINT
@@ -443,8 +444,9 @@ node_mailbox_dropin() {
 # Written by deploy/selfhost/relay-node.sh: this node's mailbox flags.
 [Service]
 ExecStart=
+Environment=RUST_LOG=warn
 EnvironmentFile=$MAILBOX_DATA/store.env
-ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --store-id \${HUB_MAILBOX_STORE_ID} --bind-port $MAILBOX_PORT --no-push --relay-url https://$1
+ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --store-id \${HUB_MAILBOX_STORE_ID} --bind-port $MAILBOX_PORT --relay-url https://$1
 EOF
 }
 

@@ -51,9 +51,11 @@ the link from the saved server settings and the live `/var/lib/yappers-mailbox/m
 catalog source every time, and refreshes `/etc/yappers/server-link.txt`. The installer installs
 `qrencode` with the other packages; if it is missing, the command prints the text link alone.
 
-The installers run the mailbox with `--no-push`. An operator can explicitly configure the
-existing R5 `--push-gateway <https URL>` flag in a unit override; delivery custody works
-without push. Startup emits `mailbox_store_id`, `mailbox_service_key`, `mailbox_endpoint_id`,
+The mailbox accepts `HUB_MAILBOX_PUSH_GATEWAY` or `--push-gateway <https URL>`;
+`--no-push` disables wakes explicitly. The coordinator must pin the official default
+at `OFFICIAL_PUSH_GATEWAY` in the server CLI; until supplied, startup warns once when push is off.
+For a gateway on this host, see [the gateway installer](../hub-push-gateway/README.md).
+Delivery custody works without push. Startup emits `mailbox_store_id`, `mailbox_service_key`, `mailbox_endpoint_id`,
 `mailbox_catalog_entry` and `mailbox_describe_reply`. The helper copies the existing signed
 catalog entry and its pins into the app's configured source JSON.
 
@@ -65,6 +67,7 @@ for a numbered menu (Show link, Status, Upgrade, Reinstall, Logs, Uninstall, Qui
 ```bash
 sudo yappers-server link
 sudo yappers-server status
+sudo yappers-server mailbox-catalog       # JSON array for operator/mailbox-catalog.json
 sudo yappers-server upgrade
 sudo yappers-server reinstall
 sudo yappers-server logs                 # relay, mailbox and enabled pkarr

@@ -12,8 +12,9 @@ Group=yappers-mailbox
 UMask=0077
 StateDirectory=yappers-mailbox
 StateDirectoryMode=0700
+Environment=RUST_LOG=warn
 EnvironmentFile=/var/lib/yappers-mailbox/store.env
-ExecStart=/opt/yappers/current/hub-mailbox --data-dir /var/lib/yappers-mailbox --store-id ${HUB_MAILBOX_STORE_ID} --bind-port 7843 --no-push
+ExecStart=/opt/yappers/current/hub-mailbox --data-dir /var/lib/yappers-mailbox --store-id ${HUB_MAILBOX_STORE_ID} --bind-port 7843
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGINT

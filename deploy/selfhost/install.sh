@@ -814,7 +814,7 @@ write_mailbox() {
     fi
     command="$OPT_DIR/current/hub-mailbox --data-dir $MAILBOX_DATA"
     command+=' --store-id ${HUB_MAILBOX_STORE_ID}'
-    command+=" --bind-port $MAILBOX_PORT --relay-url https://$DOMAIN --no-push"
+    command+=" --bind-port $MAILBOX_PORT --relay-url https://$DOMAIN"
     if write_file "$UNIT_DIR/$MAILBOX_UNIT.d/selfhost.conf" 0644 root root <<EOF; then
 # Written by deploy/selfhost/install.sh: this server's mailbox flags.
 [Unit]

@@ -18,6 +18,7 @@ pub struct PushGatewayDescriptor {
 /// one before it while devices move over. Empty until the gateway's key
 /// exists (`hub-push-gateway keygen` prints both values): a build without
 /// one registers no device and runs exactly as without push.
+// TODO_COORDINATOR_PUSH_KEYS: pin the deployed gateway public key and key id before enabling native push.
 pub const YAPPERS_PUSH_GATEWAYS: &[PushGatewayDescriptor] = &[];
 
 #[cfg(test)]

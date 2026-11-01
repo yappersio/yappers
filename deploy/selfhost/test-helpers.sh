@@ -45,6 +45,9 @@ if mailbox_source 'mailbox_store_id=bad' >/dev/null; then exit 1; fi
     write_file() { cat >"$1"; }
     mailbox_ready
     assert_eq "$(cat "$MAILBOX_DATA/mailbox-client.json")" "$source_json"
+    server_require_root() { :; }
+    server_load() { :; }
+    assert_eq "$(server_main mailbox-catalog)" "[$source_json]"
     fixture_startup=mailbox_store_id=bad
     if mailbox_ready; then exit 1; fi
     assert_eq "$(cat "$MAILBOX_DATA/mailbox-client.json")" "$source_json"
@@ -127,6 +130,7 @@ if ((EUID != 0)); then
 fi
 if server_main logs invalid >/dev/null 2>&1; then exit 1; fi
 if server_main status extra >/dev/null 2>&1; then exit 1; fi
+if server_main mailbox-catalog extra >/dev/null 2>&1; then exit 1; fi
 if server_main uninstall --invalid >/dev/null 2>&1; then exit 1; fi
 
 # Health failures still report all remaining diagnostics without inventing an HTTP mailbox API.
@@ -373,7 +377,9 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     contains "$(node_relay_unit)" 'AmbientCapabilities=CAP_NET_BIND_SERVICE'
     contains "$(node_pkarr_unit)" 'ReadWritePaths=/var/lib/iroh-dns-server'
     contains "$(node_mailbox_dropin n.example.org)" \
-        '--bind-port 7843 --no-push --relay-url https://n.example.org'
+        '--bind-port 7843 --relay-url https://n.example.org'
+    contains "$(node_mailbox_dropin n.example.org)" 'Environment=RUST_LOG=warn'
+    if contains "$(node_mailbox_unit)" '--no-push'; then exit 1; fi
 
     WITH_MAILBOX=0
     specs=$(node_port_specs)

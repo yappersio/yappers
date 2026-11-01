@@ -6,6 +6,9 @@ use hub_mailbox::hosting::ServeOptions;
 use hub_net::{CustomRelays, CustomRelaysError, EndpointMode, RelayChoice};
 use std::{ffi::OsStr, num::NonZeroU16, path::PathBuf};
 
+// TODO_COORDINATOR_PUSH_URL: pin the official gateway base URL, absent from the checkout.
+const OFFICIAL_PUSH_GATEWAY: Option<&str> = None;
+
 #[derive(Parser)]
 #[command(
     name = "hub-mailbox",
@@ -34,7 +37,7 @@ pub(crate) struct Cli {
     /// Combined message/ledger cache, 1 through 512 MiB.
     #[arg(long, default_value_t = 512)]
     cache_mib: u16,
-    /// Existing R5 gateway URL; HTTPS, or HTTP on loopback only.
+    /// Gateway URL (or HUB_MAILBOX_PUSH_GATEWAY); HTTPS, or HTTP on loopback only.
     #[arg(long, conflicts_with = "no_push")]
     push_gateway: Option<String>,
     /// Run without provider wakes; delivery custody remains available.
@@ -99,15 +102,28 @@ impl Cli {
             bind_port: port,
             relays,
             region: self.region,
-            push_gateway: if self.no_push {
-                None
-            } else {
-                self.push_gateway
-            },
+            push_gateway: resolve_push_gateway(
+                self.push_gateway,
+                std::env::var("HUB_MAILBOX_PUSH_GATEWAY").ok(),
+                self.no_push,
+            ),
             cache_bytes: usize::from(self.cache_mib) * 1024 * 1024,
         };
         Ok((directory, store, options))
     }
+}
+
+fn resolve_push_gateway(
+    flag: Option<String>,
+    environment: Option<String>,
+    disabled: bool,
+) -> Option<String> {
+    if disabled {
+        return None;
+    }
+    flag.or(environment)
+        .or_else(|| OFFICIAL_PUSH_GATEWAY.map(str::to_owned))
+        .filter(|url| !url.is_empty())
 }
 
 fn resolve_port(
@@ -136,6 +152,27 @@ fn resolve_port(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn gateway_override_disable_and_empty_configuration_are_explicit() {
+        assert_eq!(
+            resolve_push_gateway(
+                Some("http://127.0.0.1:8450".into()),
+                Some("other".into()),
+                false
+            )
+            .as_deref(),
+            Some("http://127.0.0.1:8450")
+        );
+        assert_eq!(
+            resolve_push_gateway(None, Some("https://gateway.example".into()), false).as_deref(),
+            Some("https://gateway.example")
+        );
+        assert_eq!(resolve_push_gateway(None, Some(String::new()), false), None);
+        assert_eq!(
+            resolve_push_gateway(Some("https://gateway.example".into()), None, true),
+            None
+        );
+    }
     #[test]
     fn explicit_port_wins_and_empty_environment_is_unset() {
         let flag = NonZeroU16::new(7843);

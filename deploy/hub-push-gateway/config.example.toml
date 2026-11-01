@@ -1,25 +1,26 @@
 # hub-push-gateway config: hub-push-gateway serve --config /etc/hub-push-gateway/config.toml
 #
-# Every path names a file only the gateway's user reads (mode 0600). Nothing
-# secret is in this file. An unknown key or table refuses the start.
+# Original keys stay in root-only files outside the repository. install.sh takes
+# their configurable paths; these paths are the private systemd credential copies.
+# Put only public provider identifiers and file paths in this config.
 
 # Loopback only: nginx terminates TLS in front of it.
 listen = "127.0.0.1:8450"
 
 # The gateway's registration keys, from `hub-push-gateway keygen --out <path>`:
 # the current key first, then at most the one before it while devices move over.
-hpke_keys = ["/etc/hub-push-gateway/hpke-current.key"]
+hpke_keys = ["/run/credentials/hub-push-gateway.service/hpke.key"]
 
 # APNs token authentication (Apple Developer: Keys, Apple Push Notifications service).
 [apns]
-key_path = "/etc/hub-push-gateway/apns-key.p8"
+key_path = "/run/credentials/hub-push-gateway.service/apns.p8"
 key_id = "ABCDE12345"
 team_id = "TEAM123456"
 bundle_id = "io.yappers.app"
 
 # FCM HTTP v1 with a service account holding "Firebase Cloud Messaging API Admin".
 [fcm]
-service_account_path = "/etc/hub-push-gateway/fcm-service-account.json"
+service_account_path = "/run/credentials/hub-push-gateway.service/fcm.json"
 project_id = "yappers-12345"
 
 # Rates, all optional, shown at their defaults.

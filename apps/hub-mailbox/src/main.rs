@@ -49,6 +49,9 @@ async fn run(cli: cli::Cli) -> Result<(), RunError> {
     let shutdown = shutdown_signal()?;
     tokio::pin!(shutdown);
     let (directory, store, options) = cli.resolve()?;
+    if options.push_gateway.is_none() {
+        tracing::warn!("Mailbox push is off: set HUB_MAILBOX_PUSH_GATEWAY or --push-gateway");
+    }
     let start = async move {
         let identity =
             tokio::task::spawn_blocking(move || HostIdentity::open(&directory, store)).await??;
