@@ -26,6 +26,8 @@ use std::{
 
 #[path = "support/current_mailbox.rs"]
 mod current_mailbox;
+#[path = "sibling_mailbox_carrier/regressions.rs"]
+mod regressions;
 
 use hub_app::{
     AccountNetworkSupervisor, ConversationHistoryPage, HubApp, InitialVaultProtector,
@@ -630,8 +632,70 @@ impl Mailbox {
     }
 }
 
-/// One account on three paired devices, all online, and a friend's account it accepted; every
-/// device unlocked for authoring and reading.
+/// The first device accepts the last device's request; intervening devices are its siblings.
+async fn befriend(devices: &mut [&mut Device]) {
+    let account = devices[0].account();
+    let last = devices.len() - 1;
+    let friend_account = devices[last].account();
+    let invite = devices[0]
+        .network()
+        .prepare_friend_invite(now_ms())
+        .await
+        .unwrap()
+        .friend_invite;
+    devices[last]
+        .network()
+        .request_friend_invite(
+            invite,
+            FriendDisplayName::new("Friend".to_owned()).unwrap(),
+            None,
+            now_ms(),
+        )
+        .await
+        .unwrap();
+    until(
+        devices,
+        friend_account,
+        "friend request on the first device",
+        SIBLING_BOUND,
+        |devices| devices[0].contact(friend_account) == Some(ContactState::PENDING),
+    )
+    .await;
+    let request_id = devices[0]
+        .app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account)
+        .unwrap()
+        .unwrap()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == friend_account)
+        .and_then(|contact| contact.request_id)
+        .expect("friend request id");
+    devices[0]
+        .network()
+        .accept_friend(request_id, now_ms())
+        .await
+        .unwrap();
+    until(
+        devices,
+        friend_account,
+        "accepted friendship on every device",
+        SIBLING_BOUND,
+        |devices| {
+            devices[..last]
+                .iter()
+                .all(|device| device.contact(friend_account) == Some(ContactState::ACCEPTED))
+                && devices[last].contact(account) == Some(ContactState::ACCEPTED)
+        },
+    )
+    .await;
+}
+
 async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
     let mut d1 = Device::open("d1");
     d1.app
@@ -644,7 +708,6 @@ async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
         .create_account(InitialVaultProtector::WindowsUser)
         .unwrap();
     friend.start(mailbox).await;
-    let account = d1.account();
     let friend_account = friend.account();
 
     let mut d2 = Device::open("d2");
@@ -669,62 +732,7 @@ async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
         friend_account,
     )
     .await;
-    let invite = d1
-        .network()
-        .prepare_friend_invite(now_ms())
-        .await
-        .unwrap()
-        .friend_invite;
-    friend
-        .network()
-        .request_friend_invite(
-            invite,
-            FriendDisplayName::new("Friend".to_owned()).unwrap(),
-            None,
-            now_ms(),
-        )
-        .await
-        .unwrap();
-    until(
-        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
-        friend_account,
-        "friend request on the first device",
-        SIBLING_BOUND,
-        |devices| devices[0].contact(friend_account) == Some(ContactState::PENDING),
-    )
-    .await;
-    let request_id = d1
-        .app
-        .store()
-        .account_views()
-        .load_current_checkpoint(account)
-        .unwrap()
-        .unwrap()
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == friend_account)
-        .and_then(|contact| contact.request_id)
-        .expect("friend request id");
-    d1.network()
-        .accept_friend(request_id, now_ms())
-        .await
-        .unwrap();
-    until(
-        &mut [&mut d1, &mut d2, &mut d3, &mut friend],
-        friend_account,
-        "accepted friendship on every device",
-        SIBLING_BOUND,
-        |devices| {
-            devices[..3]
-                .iter()
-                .all(|device| device.contact(friend_account) == Some(ContactState::ACCEPTED))
-                && devices[3].contact(account) == Some(ContactState::ACCEPTED)
-        },
-    )
-    .await;
+    befriend(&mut [&mut d1, &mut d2, &mut d3, &mut friend]).await;
     // The author dials both others and they dial it: each holds the other's signed route.
     until(
         &mut [&mut d1, &mut d2, &mut d3, &mut friend],

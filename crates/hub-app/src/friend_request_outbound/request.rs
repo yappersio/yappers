@@ -15,7 +15,7 @@ pub async fn send_friend_request(
     send_friend_request_on_endpoint(
         app,
         node.endpoint(),
-        node.signing_device(),
+        node.shared_signing_device(),
         peer_card,
         display_name,
         work,
@@ -28,7 +28,7 @@ pub async fn send_friend_request(
 pub(crate) async fn send_friend_request_on_endpoint(
     app: &HubApp,
     endpoint: &IrohEndpoint,
-    device: &hub_crypto::DeviceKeyBundle,
+    device: std::sync::Arc<hub_crypto::DeviceKeyBundle>,
     peer_card: &HubCard,
     display_name: FriendDisplayName,
     work: Option<RequestWork>,
@@ -40,7 +40,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
     let account = local.card().unsigned.account_id;
     let authority = app.current_manifest_authority(account)?;
     let authored = app.friend_authoring().request_with_work(
-        device,
+        device.as_ref(),
         authority,
         local.card(),
         peer_card,
@@ -56,6 +56,20 @@ pub(crate) async fn send_friend_request_on_endpoint(
     let catalog = app
         .mailbox_catalog()
         .map_err(crate::mailbox::requests::network::RequestNetworkError::from)?;
+    // R carries newly authored reply grants; include them in this foreground publication turn.
+    if let Err(error) = Box::pin(crate::mailbox::authority::current::publish(
+        app,
+        std::sync::Arc::clone(&catalog),
+        std::sync::Arc::clone(&resources),
+        endpoint,
+        std::sync::Arc::clone(&device),
+        local.card().clone(),
+        now_ms,
+    ))
+    .await
+    {
+        tracing::debug!(?error, "request reply grants remain pending");
+    }
     let network = RequestNetwork {
         store: app.shared_store(),
         resources,

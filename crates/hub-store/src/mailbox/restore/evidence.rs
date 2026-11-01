@@ -134,6 +134,42 @@ pub(super) fn retain_metadata(
     Ok(())
 }
 impl MailboxRepository<'_> {
+    /// Returns unambiguous synchronized capability evidence for one peer, without granting consent.
+    pub fn recovered_peer_ticket(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+    ) -> MailboxResult<Option<ReceivedTicket>> {
+        let read = self.store.database().begin_read()?;
+        let table = read.open_table(schema::MAILBOX_CONTROL)?;
+        let prefix = [
+            b"recovered/".as_slice(),
+            account.as_bytes(),
+            &[2],
+            peer.as_bytes(),
+        ]
+        .concat();
+        let end = [prefix.as_slice(), &[255; 33]].concat();
+        let mut rows = table.range(prefix.as_slice()..end.as_slice())?;
+        let Some(item) = rows.next() else {
+            return Ok(None);
+        };
+        let (stored, bytes) = item?;
+        let row: ClientRecoveredTicketRow = decode_canonical_body(bytes.value())?;
+        if row.account != account
+            || row.peer != peer
+            || key(account, 2, peer, row.received.as_bytes()) != stored.value()
+            || row.received.decode()?.peer != peer
+        {
+            return Err(MailboxError::Integrity("recovered ticket identity"));
+        }
+        if let Some(other) = rows.next() {
+            other?;
+            return Err(MailboxError::PendingAuthority);
+        }
+        Ok(Some(row.received.decode()?))
+    }
+
     /// Reads retained evidence only; callers must not turn an opaque/retired row into contact permission.
     pub fn recovered_evidence(
         &self,

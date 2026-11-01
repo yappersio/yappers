@@ -37,10 +37,12 @@ async fn a_completed_mailbox_copy_does_not_wait_for_the_receive_lease_on_a_direc
     .unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        fixture
-            .app
-            .delivery_retry()
-            .maintain_mailbox_copy(&endpoint, &target, &delivery, NOW_MS),
+        fixture.app.delivery_retry().maintain_mailbox_copy(
+            &endpoint,
+            &target,
+            &delivery.envelope,
+            NOW_MS,
+        ),
     )
     .await
     .unwrap()

@@ -11,6 +11,8 @@ use hub_core::mailbox::{
 };
 use hub_crypto::mailbox::{MailboxRecipientKey, MailboxSecret};
 use zeroize::Zeroizing;
+mod repair;
+pub use repair::{ReceiveBindingCursor, ReceiveBindingRepair};
 
 /// Owner-derived keys for one exact store/grant/epoch, never inferred from an outer sender claim.
 pub struct ReceiveKeyMaterial {
@@ -184,6 +186,32 @@ pub(super) fn bind_owned_grant_in_write(
     control: &hub_core::mailbox::storage_types::client_control::ClientStoreControlRow,
     decision: CanonicalBytes<hub_core::mailbox::grants::GrantUpdate, 219>,
 ) -> MailboxResult<()> {
+    if account != current.row.account {
+        return Err(MailboxError::StateChanged);
+    }
+    let secret = MailboxSecret::from_bytes(Zeroizing::new(current.row.mrs));
+    bind_epoch_in_write(
+        tx,
+        peer,
+        store,
+        current,
+        control,
+        (current.row.epoch, secret),
+        decision,
+    )
+}
+
+fn bind_epoch_in_write(
+    tx: &redb::WriteTransaction,
+    peer: AccountId,
+    store: StoreId,
+    current: &CurrentControlImage,
+    control: &ClientStoreControlRow,
+    source: (u32, MailboxSecret),
+    decision: CanonicalBytes<hub_core::mailbox::grants::GrantUpdate, 219>,
+) -> MailboxResult<()> {
+    let account = current.row.account;
+    let (epoch, secret) = source;
     let roster = tx
         .open_table(schema::MAILBOX_STORE_CONTROL)?
         .get(owner::store_key(account, store).as_slice())?
@@ -197,7 +225,6 @@ pub(super) fn bind_owned_grant_in_write(
         return Err(MailboxError::InvalidInput("owned write grant required"));
     }
     let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
-    let secret = MailboxSecret::from_bytes(Zeroizing::new(current.row.mrs));
     if update.id != secret.grant_id(store, control.roster.decode()?.allocation, peer)?
         || update.ext.allocation_tag != Some(*secret.grant_tag(store, peer)?)
         || grant.write_key
@@ -238,7 +265,7 @@ pub(super) fn bind_owned_grant_in_write(
         store,
         grant: update.id,
         peer,
-        epoch: current.row.epoch,
+        epoch,
         decision,
         ext: old.map_or_else(Default::default, |v| v.ext),
     };

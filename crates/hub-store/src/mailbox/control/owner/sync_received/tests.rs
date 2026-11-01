@@ -84,6 +84,38 @@ fn recovered_metadata_is_not_silently_dropped_or_made_a_current_ticket() {
 }
 
 #[test]
+fn recovered_ticket_lookup_is_peer_scoped_and_refuses_ambiguous_evidence() {
+    let f = Fixture::new();
+    signed::install_ticket(&f);
+    let mut value = current(&f);
+    retain(&f, &value);
+    remove_current(&f);
+    let repo = f.store.mailbox();
+    assert!(
+        repo.recovered_peer_ticket(f.local.account(), f.peer.account())
+            .unwrap()
+            == Some(value.clone())
+    );
+    assert!(
+        repo.recovered_peer_ticket(f.local.account(), f.local.account())
+            .unwrap()
+            .is_none()
+    );
+    let region: Vec<u8> = [vec![2, 40], vec![99; 40]].concat();
+    value.ext = postcard::from_bytes(&postcard::to_allocvec(&region).unwrap()).unwrap();
+    retain(&f, &value);
+    assert!(matches!(
+        repo.recovered_peer_ticket(f.local.account(), f.peer.account()),
+        Err(MailboxError::PendingAuthority)
+    ));
+    assert!(
+        repo.load_ticket(f.local.account(), f.peer.account())
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
 fn local_retirement_dominates_retained_recovered_capability() {
     let f = Fixture::new();
     signed::install_ticket(&f);

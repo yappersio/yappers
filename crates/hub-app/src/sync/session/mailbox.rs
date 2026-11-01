@@ -240,13 +240,14 @@ impl MailboxExchange {
             };
         core.revalidate_turn()?;
         let authority = core.app.validated_sync_frontier(&core.context)?;
+        let before = core.app.store.mailbox().own_control_revision(account)?;
         match core
             .app
             .store
             .mailbox()
             .install_synced_control(prepared, &authority, peer, &page)
         {
-            Ok(()) => Ok(true),
+            Ok(()) => Ok(core.app.store.mailbox().own_control_revision(account)? != before),
             Err(
                 MailboxError::StateChanged
                 | MailboxError::PendingAuthority

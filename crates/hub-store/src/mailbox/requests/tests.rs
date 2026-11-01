@@ -19,7 +19,16 @@ pub(super) fn fixture() -> (
     hub_core::mailbox::request::RequestBootstrap,
     RequestPlain,
 ) {
-    let mut f = Fixture::new();
+    fixture_with(Fixture::new())
+}
+
+pub(super) fn fixture_with(
+    mut f: Fixture,
+) -> (
+    Fixture,
+    hub_core::mailbox::request::RequestBootstrap,
+    RequestPlain,
+) {
     let local = owner_image(&f, 1, 1, 1);
     let recipient = local.root_bootstrap.decode().unwrap();
     let prepared = f

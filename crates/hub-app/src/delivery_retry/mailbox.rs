@@ -93,6 +93,25 @@ pub(crate) enum ControlPlacement {
 }
 
 impl DeliveryRetry<'_> {
+    /// Resumes exact optional protection after a live receipt released the direct outbox.
+    pub(crate) async fn retry_delivered_packet_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        sender: Arc<DeviceKeyBundle>,
+        packet: &hub_core::packet::PacketEnvelope,
+        now_ms: u64,
+    ) -> Result<(), DeliveryRetryError> {
+        self.validate_final_friend_packet_content(packet)?;
+        let target =
+            DeliveryMailboxTarget::new(self.app, packet.from_account, packet.to_account, sender)?;
+        self.run_packet_network_attempt(
+            packet,
+            self.maintain_mailbox_copy(endpoint, &target, packet, now_ms),
+        )
+        .await??;
+        Ok(())
+    }
+
     /// Places one already authored friend decision through the same exact packet
     /// materializer and contact sender as ordinary traffic. No public-request or
     /// single-copy Submit path exists for decisions.
@@ -110,7 +129,7 @@ impl DeliveryRetry<'_> {
         let target =
             DeliveryMailboxTarget::new(self.app, packet.from_account, packet.to_account, sender)?;
         let result = self
-            .maintain_mailbox_copy(endpoint, &target, delivery, now_ms)
+            .maintain_mailbox_copy(endpoint, &target, &delivery.envelope, now_ms)
             .await?;
         let key = hub_store::mailbox::send_intent::SendKey {
             account: packet.from_account,
@@ -180,12 +199,11 @@ impl DeliveryRetry<'_> {
         &self,
         endpoint: &IrohEndpoint,
         target: &DeliveryMailboxTarget,
-        delivery: &hub_store::OutboxDelivery,
+        envelope: &hub_core::packet::PacketEnvelope,
         now_ms: u64,
     ) -> Result<MailboxMaintenance, DeliveryRetryError> {
         target.validate_current(self.app)?;
-        self.validate_mailbox_packet_current(target, &delivery.envelope)?;
-        let envelope = &delivery.envelope;
+        self.validate_mailbox_packet_current(target, envelope)?;
         if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes()
             || envelope.from_account != target.local_account
             || envelope.to_account != target.peer_account

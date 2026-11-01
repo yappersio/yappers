@@ -293,7 +293,30 @@ fn install(
         prepared.authority().operations().iter().cloned(),
     )?;
     store.mailbox().install_control_authority(prepared)?;
-    let verified = hub_crypto::verify_hub_card(&card, closure.manifest())?;
+    let mut verified = hub_crypto::verify_hub_card(&card, closure.manifest())?;
+    // A canonical authority snapshot can outlive its transport route. Keep a newer
+    // signed card only when this same complete latest governance verifies it too.
+    if let Some(current) = store.hub_cards().current(peer)?
+        && let Some(newer) = current.cards().iter().find(|stored| {
+            stored.unsigned.signer_device_id == card.unsigned.signer_device_id
+                && stored.unsigned.signer_device_generation
+                    == card.unsigned.signer_device_generation
+                && stored.unsigned.rotation_epoch >= card.unsigned.rotation_epoch
+                && stored
+                    .unsigned
+                    .route
+                    .as_ref()
+                    .map(|r| r.unsigned.route_generation)
+                    > card
+                        .unsigned
+                        .route
+                        .as_ref()
+                        .map(|r| r.unsigned.route_generation)
+        })
+        && let Ok(newer) = hub_crypto::verify_hub_card(newer, closure.manifest())
+    {
+        verified = newer;
+    }
     let outcome = store
         .hub_cards()
         .put_bootstrap_contact_validated(local, &closure, &verified)?;

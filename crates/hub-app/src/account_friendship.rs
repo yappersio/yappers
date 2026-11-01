@@ -109,7 +109,7 @@ impl AccountNetworkSupervisor {
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
-                &device,
+                std::sync::Arc::clone(&device),
                 peer.imported().card(),
                 display_name,
                 work,
@@ -165,7 +165,7 @@ impl AccountNetworkSupervisor {
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
-                &device,
+                std::sync::Arc::clone(&device),
                 peer.imported().card(),
                 display_name,
                 None,

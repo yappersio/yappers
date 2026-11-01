@@ -95,17 +95,46 @@ impl<'app> PairingCatchUpUseCases<'app> {
         entropy: &mut E,
     ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
         let account_id = fetched.account_id();
-        let result = self
-            .complete_once(
+        let mut refreshed = None;
+        let result = loop {
+            let target = refreshed.as_ref().unwrap_or(fetched);
+            let result = Box::pin(self.complete_once(
                 session_id,
                 endpoint,
-                destination,
+                destination.clone(),
                 local_device,
                 local_authority,
-                fetched,
+                target,
                 entropy,
-            )
+            ))
             .await;
+            if !matches!(result, Err(PairingCatchUpError::CatalogTargetMismatch))
+                || refreshed.is_some()
+            {
+                break result;
+            }
+            // Source documents can advance during sync. Recheck one fresh signed target exactly.
+            match self
+                .app
+                .device_catalog()
+                .fetch_with_authority(
+                    endpoint,
+                    destination.clone(),
+                    local_device,
+                    local_authority,
+                    fetched.responder_device_id(),
+                    fetched.responder_device_generation(),
+                    entropy,
+                )
+                .await
+            {
+                Ok(fresh) => refreshed = Some(fresh),
+                Err(error) => {
+                    tracing::debug!(?error, "pairing catalog refresh remains unavailable");
+                    break result;
+                }
+            }
+        };
         if result
             .as_ref()
             .is_err_and(|error| error.history_is_unavailable())

@@ -376,7 +376,7 @@ fn set_destinations(row: &mut ClientSendRow, tickets: &[StoreTicket]) -> Mailbox
             ever_committed: false,
             uncertain: false,
             unavailable: false,
-            retry_at_ms: row.created_at_ms,
+            retry_at_ms: row.created_at_ms.min(row.due_at_ms),
             last_status_at_ms: 0,
             incarnation: [0; 16],
             prior: BoundedVec::new(Vec::new())

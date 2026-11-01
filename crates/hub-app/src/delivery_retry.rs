@@ -1834,8 +1834,9 @@ impl<'app> DeliveryRetry<'app> {
             return Ok(MailboxMaintenance::NotDue);
         };
         let current = mailbox.for_current_peer(self.app)?;
-        self.maintain_mailbox_copy(endpoint, &current, delivery, now_ms)
+        self.maintain_mailbox_copy(endpoint, &current, &delivery.envelope, now_ms)
             .await
+            .inspect_err(|error| tracing::debug!(?error, "mailbox copy remains pending"))
     }
 
     fn note_next_retry(

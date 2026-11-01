@@ -183,7 +183,10 @@ fn a_known_anchor_does_not_waive_the_certified_authorization_binding() {
 
 #[test]
 fn alternating_complete_governance_views_reuse_both_negative_memos() {
-    let (f, _, mut request) = super::super::tests::fixture();
+    // Other fixtures must not share this process-wide cache's per-author eviction quota.
+    let (f, _, mut request) = super::super::tests::fixture_with(
+        crate::mailbox::test_support::Fixture::with_accounts(217, 218, false),
+    );
     request.ext.author_manifest_id = Some([231; 32]);
     request = f.peer.device.sign_mailbox_request(request).unwrap();
     let mut ops = f.peer.authority.operations().to_vec();

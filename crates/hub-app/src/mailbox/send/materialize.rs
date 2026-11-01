@@ -65,6 +65,24 @@ pub fn packet(
         return Ok(key);
     }
     if intent.row.destinations.is_empty() {
+        if store
+            .mailbox()
+            .load_ticket(key.account, intent.row.peer)?
+            .is_none()
+            && let Some(received) = store
+                .mailbox()
+                .recovered_peer_ticket(key.account, intent.row.peer)?
+        {
+            let latest = store
+                .mailbox()
+                .load_control_authority(key.account, intent.row.peer)?
+                .ok_or(MailboxError::PendingAuthority)?;
+            let ticket =
+                store
+                    .mailbox()
+                    .prepare_recovered_ticket(key.account, &received, &latest, &pins)?;
+            store.mailbox().install_ticket(ticket)?;
+        }
         let ticket = store
             .mailbox()
             .load_ticket(key.account, intent.row.peer)?

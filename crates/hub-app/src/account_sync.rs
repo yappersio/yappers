@@ -617,19 +617,23 @@ impl AccountSyncUseCases {
             .ok_or(AccountSyncError::AccountCoreMissing)?
             .document_id;
         for core in &cores {
-            if !document_needs_sync(
+            let document_changed = document_needs_sync(
                 local_entries.get(&core.document_id),
                 remote_entries.get(&core.document_id).copied(),
-            )? {
+            )?;
+            // Private mailbox pages share the newest core session, independently of document heads.
+            if !document_changed && core.document_id != core_document_id {
                 continue;
             }
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), core)
                 .await?;
-            reports.push(AccountDocumentSyncReport {
-                document_id: core.document_id,
-                sync,
-            });
+            if document_changed || sync.applied_changes > 0 || sync.mailbox_changed {
+                reports.push(AccountDocumentSyncReport {
+                    document_id: core.document_id,
+                    sync,
+                });
+            }
         }
         // The core and peer authority may have committed since the catalog
         // fetch. Use fresh stored local heads, never the remote-preferred union.

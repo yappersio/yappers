@@ -1,4 +1,4 @@
-//! Foreground ticket and receipt controls share exact contact attempts and account admission.
+//! Foreground controls and delivered-packet protection share exact contact attempts and admission.
 //! Exact current copies resume after restart; decisions precede capability transport.
 use crate::{
     HubApp,
@@ -22,11 +22,17 @@ use hub_store::mailbox::{
     send_intent::{SendKey, materialize_send},
 };
 use std::sync::Arc;
+mod protection;
+enum SendSource {
+    Control(SendKey),
+    Packet(Box<hub_core::packet::PacketEnvelope>),
+    Deferred(Box<MailboxError>),
+}
 #[cfg(test)]
 mod tests;
 
 impl HubApp {
-    /// Continues at most one exact ticket or receipt control under a shared account opportunity.
+    /// Continues one exact control or delivered packet under a shared account opportunity.
     pub(crate) async fn complete_mailbox_sends(
         &self,
         endpoint: &IrohEndpoint,
@@ -86,6 +92,12 @@ impl HubApp {
                 let mut continuation = page.next;
                 for row in &page.rows {
                     if (row.kind == InnerKind::RECEIPT && receipts_allowed)
+                        || (row.kind == InnerKind::PACKET
+                            && row.hard_complete
+                            && matches!(
+                                row.progress,
+                                DeliveryProgress::DELIVERED | DeliveryProgress::READ
+                            ))
                         || (row.kind == InnerKind::TICKET_EXCHANGE
                             && (now >= hub_store::mailbox::send_intent::send_deadline(row)
                                 || decision_ready(&store, row)?))
@@ -95,7 +107,22 @@ impl HubApp {
                         break;
                     }
                 }
-                Ok::<_, MailboxError>((key, continuation, page.more || key.is_some(), receipt_due))
+                let source = match key {
+                    Some(key) if key.kind == InnerKind::PACKET => {
+                        match protection::read(&store, key, now) {
+                            Ok(packet) => packet.map(|packet| SendSource::Packet(Box::new(packet))),
+                            Err(error) => Some(SendSource::Deferred(Box::new(error))),
+                        }
+                    }
+                    Some(key) => Some(SendSource::Control(key)),
+                    None => None,
+                };
+                Ok::<_, MailboxError>((
+                    source,
+                    continuation,
+                    page.more || key.is_some(),
+                    receipt_due,
+                ))
             }),
         )
         .await
@@ -111,7 +138,7 @@ impl HubApp {
                 [crate::StateInvalidationScope::NetworkRoutes],
             );
         }
-        let Some(key) = selected.0 else {
+        let Some(source) = selected.0 else {
             return Ok(if selected.2 {
                 Some(std::time::Duration::from_secs(5))
             } else {
@@ -119,6 +146,15 @@ impl HubApp {
                     .3
                     .map(|at| std::time::Duration::from_millis(at.saturating_sub(now)))
             });
+        };
+        let key = match source {
+            SendSource::Control(key) => key,
+            SendSource::Deferred(error) => return Err(ContactAttemptError::Repository(*error)),
+            SendSource::Packet(packet) => {
+                return Ok(Some(
+                    protection::resume(self, endpoint, device, &packet, now, until).await,
+                ));
+            }
         };
         let opportunity = resources
             .fetch

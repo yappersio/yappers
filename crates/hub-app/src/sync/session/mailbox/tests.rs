@@ -55,6 +55,23 @@ pub(super) async fn sessions(
 }
 
 #[tokio::test]
+async fn a_repeated_complete_private_image_does_not_report_progress() {
+    let f = AcceptedFixture::new();
+    let (_directory, replica) = f.install_second_device_app();
+    for expected in [true, false] {
+        let [mut source, mut recipient] =
+            sessions(&f, &replica, SyncBudget::profile_maximum()).await;
+        let page = source.next_mailbox_record_on_cpu().await.unwrap().unwrap();
+        assert!(source.next_mailbox_record_on_cpu().await.unwrap().is_none());
+        assert_eq!(
+            recipient.receive_mailbox_record_on_cpu(page).await.unwrap(),
+            expected
+        );
+        source.finish_mailbox_on_cpu().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn small_negotiated_sessions_resume_exact_state_and_install_only_when_complete() {
     let f = AcceptedFixture::new();
     let (_directory, replica) = f.install_second_device_app();

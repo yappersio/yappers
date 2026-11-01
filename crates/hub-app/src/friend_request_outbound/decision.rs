@@ -81,6 +81,11 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
+    if let Err(error) =
+        Box::pin(app.publish_prepared_authority(identity, endpoint, &device, &local, now_ms)).await
+    {
+        tracing::debug!(?error, "acceptance reply grants remain pending");
+    }
     let authored = app.friend_authoring().accept(
         device.as_ref(),
         app.current_manifest_authority(account)?,

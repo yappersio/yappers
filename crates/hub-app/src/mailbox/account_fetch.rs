@@ -48,6 +48,8 @@ pub struct AccountMailboxFetch {
     format_first: bool,
     keys_pending: bool,
     last_keys: Option<(u64, u64)>,
+    binding_source: Option<(u64, u64)>,
+    binding_after: Option<hub_store::mailbox::control::ReceiveBindingCursor>,
 }
 impl AccountMailboxFetch {
     pub(crate) fn register_poll_handle(
@@ -92,6 +94,8 @@ impl AccountMailboxFetch {
             format_first: false,
             keys_pending: true,
             last_keys: None,
+            binding_source: None,
+            binding_after: None,
         }
     }
     /// Runs one explicit wake/foreground/desktop-backstop opportunity. No caller
@@ -121,6 +125,8 @@ impl AccountMailboxFetch {
         let endpoint_id = *endpoint.id().as_bytes();
         let maintenance = Arc::clone(&resources);
         let lease = opportunity.lease();
+        let binding_source = self.binding_source;
+        let binding_after = self.binding_after;
         let load = tokio::task::spawn_blocking(move || {
             let (_permit, _lease) = (permit, lease);
             let result = (|| {
@@ -137,24 +143,41 @@ impl AccountMailboxFetch {
                     .lock()
                     .map_err(|_| hub_store::mailbox::MailboxError::StateChanged)?
                     .turn(&store, account, now)?;
+                let keys = (
+                    store.mailbox().own_control_revision(account)?,
+                    store.account_views().evidence_revision(account)?,
+                );
+                let bindings = if binding_source != Some(keys) || binding_after.is_some() {
+                    store.mailbox().repair_receive_bindings(
+                        account,
+                        if binding_source == Some(keys) {
+                            binding_after
+                        } else {
+                            None
+                        },
+                    )?
+                } else {
+                    hub_store::mailbox::control::ReceiveBindingRepair::default()
+                };
                 Ok::<_, hub_store::mailbox::MailboxError>((
                     identity,
                     store.mailbox().owned_store_headers(account)?,
-                    (
-                        store.mailbox().own_control_revision(account)?,
-                        store.account_views().evidence_revision(account)?,
-                    ),
+                    keys,
                     maintenance_issues,
+                    bindings,
                 ))
             })();
             drop(store);
             result
         });
-        let (identity, headers, keys, (maintenance_issues, maintenance_more)) =
+        let (identity, headers, keys, (maintenance_issues, maintenance_more), bindings) =
             timeout_at(opportunity.deadline(), load)
                 .await
                 .map_err(|_| FetchError::Deadline)?
                 .map_err(|_| FetchError::Poisoned)??;
+        self.binding_source = Some(keys);
+        self.binding_after = bindings.after;
+        self.keys_pending |= bindings.changed;
         if self.receiver.is_none() {
             let weak = Arc::downgrade(&self.app);
             let clock: ReceiveClock = Arc::new(move || {
@@ -182,8 +205,8 @@ impl AccountMailboxFetch {
             fetch: None,
             setup_issues: Vec::new(),
             header_issues: headers.issues,
-            replay_more: maintenance_more,
-            replay_issues: maintenance_issues,
+            replay_more: maintenance_more || bindings.after.is_some(),
+            replay_issues: maintenance_issues + bindings.issues,
             retry_after_ms: None,
         };
         if self.last_keys != Some(keys) {

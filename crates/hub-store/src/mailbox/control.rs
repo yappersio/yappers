@@ -34,7 +34,7 @@ pub(in crate::mailbox) mod revision;
 mod snapshot_tests;
 pub use authority::PreparedAuthority;
 pub(crate) use authority::{apply_authority_in_write, authority_is_current_in_write};
-pub use keys::ReceiveKeyMaterial;
+pub use keys::{ReceiveBindingCursor, ReceiveBindingRepair, ReceiveKeyMaterial};
 pub(in crate::mailbox) use owner::apply_control_sequence;
 pub(in crate::mailbox) use owner::apply_synced_image;
 pub(in crate::mailbox) use owner::authority_access_hash;
