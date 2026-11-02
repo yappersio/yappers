@@ -68,6 +68,40 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
     match cmd {
         "ping" => ping(bot),
         "info" => info(bot).await,
+        "privacy" => {
+            if let Some(choice) = args.get("choice") {
+                let choice = serde_json::from_value(choice.clone())
+                    .map_err(|e| CmdError::bad_args(e.to_string()))?;
+                Ok(to_json(&bot.state.connection_privacy_set(choice).await?)?)
+            } else {
+                Ok(to_json(&bot.state.connection_privacy_get())?)
+            }
+        }
+        "relay_plan" => Ok(
+            json!({"relays": swarm_hooks::effective_space_relays(&bot.state).map_err(|e| CmdError::new("relay_plan", e))?}),
+        ),
+        "space_relays" => Ok(to_json(
+            &bot.state.scoped_space_relays(a.str("spaceId")?).await?,
+        )?),
+        "space_relays_set" => Ok(to_json(
+            &bot.state
+                .scoped_set_space_relays(a.str("spaceId")?, a.strings("relays"))
+                .await?,
+        )?),
+        "space_relay_trust" => Ok(to_json(
+            &bot.state
+                .scoped_set_space_relay_trust(
+                    a.str("spaceId")?,
+                    a.strings("relays"),
+                    a.bool_or("trusted", false),
+                )
+                .await?,
+        )?),
+        "coverage_corrupt_trust" => {
+            std::fs::write(bot.data_dir.join("space-relay-trust.json"), b"{broken")
+                .map_err(|e| CmdError::new("trust_fixture", e.to_string()))?;
+            Ok(json!({}))
+        }
         "mailbox_catalog" => mailbox_catalog(bot).await,
         "dm_find" => view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
         "receipt_preferences" => Ok(

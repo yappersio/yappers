@@ -570,3 +570,6 @@ fn spawn_backup_production(state: Arc<DesktopState>) {
 
 /// Coverage adapters exist only in the gated state module.
 pub use crate::state::swarm_coverage::receipt_preference;
+
+pub use crate::state::ConnectionPrivacy;
+pub use crate::state::swarm_coverage::effective_space_relays;
