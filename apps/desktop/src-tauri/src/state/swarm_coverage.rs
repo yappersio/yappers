@@ -51,37 +51,6 @@ pub async fn ensure_space_session(
     Ok(sessions.swarm_ensure_session(room, peer).await)
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn adapters_are_in_feature_gated_modules() {
-        let state = include_str!("../state.rs");
-        assert!(
-            state
-                .lines()
-                .collect::<Vec<_>>()
-                .windows(2)
-                .any(|lines| lines
-                    == [
-                        r#"#[cfg(feature = "swarm-hooks")]"#,
-                        "pub(crate) mod swarm_coverage;"
-                    ])
-        );
-        let root = include_str!("../lib.rs");
-        assert!(
-            root.lines()
-                .collect::<Vec<_>>()
-                .windows(3)
-                .any(|lines| lines
-                    == [
-                        r#"#[cfg(feature = "swarm-hooks")]"#,
-                        "#[doc(hidden)]",
-                        "pub mod swarm_hooks;"
-                    ])
-        );
-    }
-}
-
 /// Read-only view of the actual relay plan, not a reimplementation of trust policy.
 pub fn effective_space_relays(state: &DesktopState) -> Result<Vec<String>, String> {
     hub_app::swarm_hooks::effective_space_relays(
@@ -312,4 +281,35 @@ pub async fn restore_finish(
         .finish_backup_import(account, hash)
         .await
         .map_err(|e| e.code.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn adapters_are_in_feature_gated_modules() {
+        let state = include_str!("../state.rs");
+        assert!(
+            state
+                .lines()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|lines| lines
+                    == [
+                        r#"#[cfg(feature = "swarm-hooks")]"#,
+                        "pub(crate) mod swarm_coverage;"
+                    ])
+        );
+        let root = include_str!("../lib.rs");
+        assert!(
+            root.lines()
+                .collect::<Vec<_>>()
+                .windows(3)
+                .any(|lines| lines
+                    == [
+                        r#"#[cfg(feature = "swarm-hooks")]"#,
+                        "#[doc(hidden)]",
+                        "pub mod swarm_hooks;"
+                    ])
+        );
+    }
 }
