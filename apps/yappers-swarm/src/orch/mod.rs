@@ -1599,6 +1599,18 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(mirror_report) = &mirror_report {
         extra.extend(mirror_report.findings.iter().cloned());
     }
+    // Bloat findings use the same totals, category map/table and finding list as every
+    // other stage. Its attachment below only adds the detailed section.
+    let bloat_report = run.bloat.as_ref().map(|bloat| {
+        let mut report = bloat::analysis::analyze(bloat, &ledger);
+        if run.config.coverage.contains(&14) {
+            bloat::analysis::budgets(&mut report, &run.config.bloat, &resources);
+        }
+        report
+    });
+    if let Some(report) = &bloat_report {
+        extra.extend(report.findings.iter().cloned());
+    }
     let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
@@ -1676,14 +1688,10 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
                 .count()
         );
     }
-    if let Some(bloat) = &run.bloat {
-        let mut bloat_report = bloat::analysis::analyze(bloat, &ledger);
-        if run.config.coverage.contains(&14) {
-            bloat::analysis::budgets(&mut bloat_report, &run.config.bloat, &resources);
-        }
+    if let (Some(bloat), Some(bloat_report)) = (&run.bloat, &bloat_report) {
         bloat::analysis::attach(
             bloat,
-            &bloat_report,
+            bloat_report,
             &mut pass,
             &mut json_report,
             &mut markdown,

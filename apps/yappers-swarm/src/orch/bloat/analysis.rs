@@ -24,7 +24,7 @@ use super::{
     plan::BloatPlan,
     sample::StoreSample,
 };
-use crate::orch::{ledger::Ledger, report::findings_line, verify::Finding};
+use crate::orch::{ledger::Ledger, verify::Finding};
 
 /// The rows a ban may add to a member's own key tables per rotated channel
 /// and own device (the grant-row fix: own rows only), with headroom.
@@ -1714,10 +1714,24 @@ impl BloatReport {
     }
 }
 
-/// Puts the section into the run's report and its verdict into the run's.
+/// Adds the detailed section. Findings must already have gone through `report::build`.
 pub fn attach(
     bloat: &Bloat,
     report: &BloatReport,
+    pass: &mut bool,
+    json_report: &mut Value,
+    markdown: &mut String,
+) {
+    let section = {
+        let records = bloat.records();
+        report.markdown(&bloat.plan, &records)
+    };
+    attach_section(report, &section, pass, json_report, markdown);
+}
+
+fn attach_section(
+    report: &BloatReport,
+    section: &str,
     pass: &mut bool,
     json_report: &mut Value,
     markdown: &mut String,
@@ -1728,37 +1742,11 @@ pub fn attach(
         *markdown = markdown.replacen("# Yappers bot swarm: PASS", "# Yappers bot swarm: FAIL", 1);
     }
     json_report["summary"]["bloatVerdict"] = json!(if report.pass { "PASS" } else { "FAIL" });
-    let hard = report
-        .findings
-        .iter()
-        .filter(|finding| finding.hard)
-        .count() as u64;
-    let soft = report.findings.len() as u64 - hard;
-    let count = |key: &str| json_report["summary"][key].as_u64().unwrap_or(0);
-    let before = (count("hardFindings"), count("softFindings"));
-    let after = (before.0 + hard, before.1 + soft);
-    json_report["summary"]["hardFindings"] = json!(after.0);
-    json_report["summary"]["softFindings"] = json!(after.1);
-    restate_counts(markdown, before, after);
     json_report["bloat"] = serde_json::to_value(report).unwrap_or(Value::Null);
-    let section = {
-        let records = bloat.records();
-        report.markdown(&bloat.plan, &records)
-    };
     match markdown.find("\n## Phases") {
         Some(at) => markdown.insert_str(at, &format!("\n{section}")),
-        None => markdown.push_str(&section),
+        None => markdown.push_str(section),
     }
-}
-
-/// The run header's finding counts, `before` the section's were added,
-/// restated as `after`.
-fn restate_counts(markdown: &mut String, before: (u64, u64), after: (u64, u64)) {
-    *markdown = markdown.replacen(
-        &findings_line(before.0, before.1),
-        &findings_line(after.0, after.1),
-        1,
-    );
 }
 
 #[cfg(test)]
@@ -2001,14 +1989,117 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_header_counts_the_sections_findings() {
-        let mut markdown = format!("# run\n\nRounds. {}\n\n## Phases\n", findings_line(0, 3));
-        restate_counts(&mut markdown, (0, 3), (483, 5));
-        assert_eq!(
-            markdown,
-            "# run\n\nRounds. Hard findings: **483**, soft: 5.\n\n## Phases\n"
+    fn finding(category: &str, hard: bool) -> Finding {
+        Finding {
+            category: category.into(),
+            hard,
+            device: None,
+            account: None,
+            item: None,
+            detail: "report fixture".into(),
+        }
+    }
+
+    fn assembled_report(existing: Vec<Finding>, findings: Vec<Finding>) -> (bool, Value, String) {
+        use crate::orch::{plan, report, verify::Verification, voice::VoiceReport};
+        let config = crate::config::Config::smoke();
+        let plan = plan::generate(&config);
+        let verification = Verification {
+            findings: existing,
+            ..Verification::default()
+        };
+        let bloat = BloatReport {
+            pass: findings.iter().all(|finding| !finding.hard),
+            findings,
+            ..BloatReport::default()
+        };
+        let (mut pass, mut json, mut markdown) = report::build(&report::ReportInput {
+            config: &config,
+            plan: &plan,
+            ledger: &Ledger::default(),
+            verification: &verification,
+            resources: &BTreeMap::new(),
+            converged_after_ms: Some(0),
+            convergence_rounds: 1,
+            run_id: "bloat-report-test",
+            interrupted: false,
+            extra_findings: &bloat.findings,
+            warnings: &[],
+            voice: &VoiceReport::default(),
+        });
+        attach_section(
+            &bloat,
+            "## Bloat fixture\n",
+            &mut pass,
+            &mut json,
+            &mut markdown,
         );
+        (pass, json, markdown)
+    }
+
+    #[test]
+    fn bloat_findings_share_totals_categories_and_table_without_double_counting() {
+        let (pass, json, markdown) = assembled_report(
+            vec![finding("shared", false)],
+            vec![
+                finding("bloat_download_failed", true),
+                finding("shared", true),
+                finding("bloat_action_failures", false),
+            ],
+        );
+        assert!(!pass);
+        assert_eq!(json["summary"]["verdict"], "FAIL");
+        assert_eq!(json["summary"]["bloatVerdict"], "FAIL");
+        assert_eq!(json["summary"]["hardFindings"], 2);
+        assert_eq!(json["summary"]["softFindings"], 2);
+        assert_eq!(json["findings"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            json["findingCategories"],
+            json!({
+                "shared": [2, true], "bloat_download_failed": [1, true],
+                "bloat_action_failures": [1, false],
+            })
+        );
+        assert!(markdown.contains(&crate::orch::report::findings_line(2, 2)));
+        for row in [
+            "| shared | 2 | yes |",
+            "| bloat_download_failed | 1 | yes |",
+            "| bloat_action_failures | 1 | no |",
+        ] {
+            assert_eq!(markdown.matches(row).count(), 1);
+        }
+    }
+
+    #[test]
+    fn soft_bloat_findings_populate_an_empty_summary_and_preserve_existing_failure() {
+        for existing_hard in [false, true] {
+            let existing = if existing_hard {
+                vec![finding("existing", true)]
+            } else {
+                Vec::new()
+            };
+            let (pass, json, markdown) =
+                assembled_report(existing, vec![finding("bloat_action_failures", false)]);
+            assert_eq!(pass, !existing_hard);
+            assert_eq!(json["summary"]["bloatVerdict"], "PASS");
+            assert_eq!(
+                json["summary"]["verdict"],
+                if existing_hard { "FAIL" } else { "PASS" }
+            );
+            assert_eq!(json["summary"]["hardFindings"], u64::from(existing_hard));
+            assert_eq!(json["summary"]["softFindings"], 1);
+            assert_eq!(
+                json["findingCategories"]["bloat_action_failures"],
+                json!([1, false])
+            );
+            assert_eq!(
+                markdown
+                    .matches("| bloat_action_failures | 1 | no |")
+                    .count(),
+                1
+            );
+            assert!(!markdown.contains("## Findings by category\n\nNone."));
+        }
     }
 
     #[test]
