@@ -130,6 +130,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_action_changed", "The Space changed during this action. Refresh it and try again.", "Bu arada Space değişti. Yenileyip tekrar dene."],
   ["scoped_audio_unavailable", "Audio devices could not be listed. Connect a microphone or speaker and try again.", "Ses cihazları bulunamadı. Mikrofon ya da hoparlör bağlayıp tekrar dene."],
   ["scoped_word_filter_blocked", "This Space's word filter blocks that message. Change the words and send it again.", "Bu Space'in kelime filtresi mesajı engelliyor. Kelimeleri değiştirip tekrar gönder."],
+  ["scoped_prune_pins_exceeded", "Too many pinned messages to keep. Nothing was deleted. Try a narrower date range.", "Korunacak çok fazla sabitlenmiş mesaj var. Hiçbir şey silinmedi. Daha dar bir tarih aralığı dene."],
   ["scoped_change_too_large", "This change affects too many members. Wait for an app update before trying it again.", "Bu değişiklik çok fazla üyeyi etkiliyor. Bir uygulama güncellemesini bekle."],
   ["scoped_update_required", "This Space needs a newer app. Update Yappers before managing it.", "Bu Space daha yeni bir Yappers istiyor. Yönetmek için güncelle."],
   ["scoped_send_paced", "Messages are being sent too fast. Wait before sending again.", "Çok hızlı mesaj gönderiyorsun. Biraz bekle."],

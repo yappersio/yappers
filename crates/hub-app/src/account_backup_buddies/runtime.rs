@@ -103,7 +103,12 @@ async fn meet_due(
         return true;
     }
     let own = status.own_backup;
-    schedule.retain(|peer, _| status.buddies.iter().any(|buddy| buddy.account == *peer));
+    schedule.retain(|peer, _| {
+        status
+            .buddies
+            .iter()
+            .any(|buddy| buddy.account == *peer && (buddy.trusted || buddy.trusts_back))
+    });
     // A buddy either side still trusts is met: to hand over and check the backup, to learn
     // whether trust is returned, or to deliver a revocation so the friend drops the copy.
     for buddy in status
@@ -185,6 +190,45 @@ fn wall_clock_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn revoked_buddy_is_removed_from_the_schedule() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("revoked-buddy");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                hub_store::VaultKey::new(identity.account_id(), hub_crypto::VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let peer = AccountId::from_bytes([7; 32]);
+        app.set_backup_buddy(Some(&root), peer, false).unwrap();
+        let node = app
+            .unlock_local_device_password(&password, 1)
+            .unwrap()
+            .bind(hub_net::EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let mut schedule = BTreeMap::from([(
+            peer,
+            Due {
+                at: Instant::now() - RETRY_MIN,
+                failures: 1,
+                verified: false,
+            },
+        )]);
+        assert!(meet_due(&app, node.endpoint(), identity.account_id(), &mut schedule).await);
+        assert!(schedule.is_empty());
+        assert_eq!(next_due(&schedule), None);
+        node.endpoint().close().await;
+    }
 
     /// #9: the runtime sleeps until the soonest buddy is due, and a change re-meets verified
     /// buddies at once while one in its failure backoff keeps waiting.

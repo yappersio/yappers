@@ -205,9 +205,13 @@ fn admit(
     crate::profile_photo::authorize(app, local, local_endpoint, requester, remote)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
     let buddies = app.store().backup_buddies();
-    buddies
+    if buddies
         .record_trust(local, trust)
-        .map_err(|_| BackupExchangeError::Invalid)?;
+        .map_err(|_| BackupExchangeError::Invalid)?
+        == hub_store::BackupTrustRecordOutcome::Recorded
+    {
+        app.backup_buddy_wake.notify_one();
+    }
     let standing = buddies
         .trust(local, requester)
         .map_err(|_| BackupExchangeError::State)?;

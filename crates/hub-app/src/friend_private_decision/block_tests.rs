@@ -213,6 +213,23 @@ async fn blocking_a_friend_ends_the_friendship_on_both_sides() {
     assert_eq!(blocked.decision.write, FriendPrivateDecisionWrite::Inserted);
     assert_eq!(blocked.ended.len(), 1, "one friendship stood");
     let ended = blocked.ended.remove(0);
+    let removal = bob
+        .app
+        .store()
+        .mailbox()
+        .load_send(hub_store::mailbox::send_intent::SendKey {
+            account: bob.account_id,
+            logical_id: ended.delivery.envelope.delivery_id,
+            revision: 0,
+            kind: hub_core::mailbox::copy::InnerKind::PACKET,
+        })
+        .unwrap()
+        .unwrap();
+    assert!(
+        !removal.row.destinations.is_empty(),
+        "removal retains mailbox destinations after ticket retirement"
+    );
+
     assert_eq!(
         ended.event.unsigned.id_body.event_kind,
         RelationshipEventKind::CONTACT_REMOVED

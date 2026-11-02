@@ -188,8 +188,19 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         peer_account: AccountId,
         created_at_ms: u64,
     ) -> Result<FriendBlockOutcome, FriendPrivateDecisionError> {
-        let decision = self.block(device, peer_account, created_at_ms)?;
+        let decision = self.apply(
+            device,
+            peer_account,
+            None,
+            FriendPrivateDecisionKind::Blocked,
+            created_at_ms,
+            SettleWait::Wait,
+        )?;
+        // Enqueue captures the ticket's mailbox destinations atomically with each removal.
+        // Keep the ticket on any failure so a retry can enqueue the remaining removals.
         let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        self.retire_peer_ticket(device, peer_account)?;
+        self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(FriendBlockOutcome { decision, ended })
     }
 
