@@ -58,7 +58,7 @@ async fn authoring_a_request_returns_while_the_publication_lane_is_occupied() {
 }
 
 fn state(app: &HubApp, account: AccountId, peer: AccountId) -> Option<ContactState> {
-    app.rebuild_account_view(account)
+    crate::account_view_publication::retry_view_publication(|| app.rebuild_account_view(account))
         .unwrap()
         .snapshot
         .id_body
