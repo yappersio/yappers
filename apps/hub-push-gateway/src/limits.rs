@@ -58,6 +58,11 @@ impl<K: Eq + Hash + Copy> Limiter<K> {
         }
     }
 
+    #[cfg(test)]
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.buckets.contains_key(key)
+    }
+
     /// Takes `cost` from every one of `rates` for `key` at `now`, or nothing
     /// if any lacks it: whether it was taken. When refused, how long until it
     /// would be.

@@ -207,8 +207,8 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     let mailbox = batch.mailbox_endpoint_id;
     let wakes = batch.wakes.into_inner();
     // One lock, in this order (review F2): a replay or a full window refuses
-    // first; then the mailbox's rate, then the ingress of all mailboxes
-    // outside the allowlist; only a batch past all of them is remembered, so
+    // first; then the unknown ingress budget before any per-mailbox allocation
+    // or cleanup, then the mailbox rate. Only an admitted batch is remembered, so
     // a refused one uses no room in the replay window.
     {
         let now = Instant::now();
@@ -219,6 +219,13 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             Replay::Full => return retry_after(Duration::from_secs(10), "replay window full"),
         }
         let known = gateway.mailbox_rates.get(&mailbox);
+        if known.is_none()
+            && let Err(wait) = limits
+                .unknown_ingress
+                .take((), &[UNKNOWN_INGRESS], 1.0, now)
+        {
+            return retry_after(wait, "gateway busy");
+        }
         let taken = match known {
             Some(rates) => limits
                 .allowlisted
@@ -232,13 +239,6 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         };
         if let Err(wait) = taken {
             return retry_after(wait, "mailbox rate");
-        }
-        if known.is_none()
-            && let Err(wait) = limits
-                .unknown_ingress
-                .take((), &[UNKNOWN_INGRESS], 1.0, now)
-        {
-            return retry_after(wait, "gateway busy");
         }
         limits.replay.record(mailbox, batch.nonce, now);
     }
@@ -572,6 +572,52 @@ mod tests {
         let (status, results) = post(&gateway, fixture.batch(wakes, 2, now_ms())).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(results, vec![PushWakeResult::SENT]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exhausted_unknown_ingress_never_touches_mailbox_table() {
+        let fixture = fixture();
+        {
+            let mut limits = fixture.gateway.limits();
+            limits.mailboxes = Limiter::new(1);
+            // A refilled bucket would be removed by a full-table scan.
+            limits
+                .mailboxes
+                .take(
+                    IrohEndpointId::from_bytes([99; 32]),
+                    &fixture.gateway.unknown_mailbox_rates,
+                    0.0,
+                    Instant::now(),
+                )
+                .unwrap();
+            limits
+                .unknown_ingress
+                .take(
+                    (),
+                    &[UNKNOWN_INGRESS],
+                    UNKNOWN_INGRESS.burst,
+                    Instant::now(),
+                )
+                .unwrap();
+        }
+        let wakes = vec![fixture.wake(1, PushWakeClass::MESSAGE, fixture.mailbox())];
+        let body = fixture.batch(wakes, 1, now_ms());
+        assert_eq!(
+            post(&fixture.gateway, body.clone()).await.0,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        {
+            let limits = fixture.gateway.limits();
+            assert!(
+                limits
+                    .mailboxes
+                    .contains_key(&IrohEndpointId::from_bytes([99; 32]))
+            );
+            assert!(!limits.mailboxes.contains_key(&fixture.mailbox()));
+            assert_eq!(limits.replay.len(), 0);
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(post(&fixture.gateway, body).await.0, StatusCode::OK);
     }
 
     /// review F3: a call's rate counts the VoIP token it goes to, so the same
