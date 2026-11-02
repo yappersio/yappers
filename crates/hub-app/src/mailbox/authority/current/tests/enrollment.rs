@@ -85,6 +85,14 @@ async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishe
     let host = Host::pair().await;
     let (_directory, app, node, root) = single_source_account(&host).await;
     let now = hub_core::time::unix_now_ms_saturating();
+    let push = crate::push_registration::PushNetwork {
+        app: Arc::clone(&app),
+        endpoint: node.endpoint().clone(),
+        device: node.shared_signing_device(),
+        account_id: node.identity().account_id(),
+        poll: None,
+    };
+    let initial_selection = push.registration_selection().await.unwrap();
     let before = locator(&app).decode().unwrap();
     assert_eq!(before.routes.len(), 1);
     let (packet, old_key, old_tickets) = super::packets::freeze_packet(&app, &node, 231);
@@ -128,6 +136,11 @@ async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishe
     host.script.lock().unwrap().puts.clear();
     settle(&app, &node).await;
     let after = locator(&app).decode().unwrap();
+    let enrolled_selection = push.registration_selection().await.unwrap();
+    assert_ne!(
+        initial_selection, enrolled_selection,
+        "enrollment re-arms native registration"
+    );
     assert_eq!(after.routes.len(), 2);
     assert_eq!(before.plaintext_hash, after.plaintext_hash);
     assert_eq!(before.manifest_id, after.manifest_id);
@@ -217,8 +230,14 @@ async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishe
         assert_eq!(report.published, 2);
         assert_eq!(report.authority_pages, 0);
         assert_eq!(report.recovered, 2);
+        assert_eq!(
+            push.registration_selection().await.unwrap(),
+            enrolled_selection,
+            "publication bookkeeping must not keep rearming push"
+        );
     }
     assert_eq!(host.script.lock().unwrap().puts.len(), 1);
+    drop(push);
     let (app, node) = super::crash::reopen(app, node, _directory.path(), &host).await;
     assert_eq!(turn(&app, &node).await.authority_pages, 0);
     assert_eq!(host.script.lock().unwrap().puts.len(), 1);

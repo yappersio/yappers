@@ -37,6 +37,57 @@ pub(crate) fn wall_ms() -> u64 {
     hub_core::time::unix_now_ms_saturating()
 }
 impl PushNetwork {
+    /// Local selection only; public slot identities never expose native tokens or signing seeds.
+    pub async fn registration_selection(&self) -> Result<Option<[u8; 32]>, PushAttemptError> {
+        let app = Arc::clone(&self.app);
+        let account = self.account_id;
+        let device = Arc::clone(&self.device);
+        tokio::task::spawn_blocking(move || {
+            let Some(image) = app
+                .store()
+                .mailbox()
+                .current_control_image(account)
+                .map_err(|_| PushAttemptError::Retry)?
+            else {
+                return Ok(None);
+            };
+            let locator = image
+                .row()
+                .own_authority
+                .decode()
+                .map_err(|_| PushAttemptError::Retry)?;
+            let mut hash = blake3::Hasher::new_derive_key("hub.push.local-slot-selection.v1");
+            hash.update(account.as_bytes());
+            hash.update(device.device_id().as_bytes());
+            hash.update(&device.generation().to_be_bytes());
+            for exact in locator.routes.as_slice() {
+                let service = exact
+                    .decode()
+                    .and_then(|route| route.store.decode())
+                    .map_err(|_| PushAttemptError::Retry)?
+                    .store_id;
+                let row = app
+                    .store()
+                    .mailbox()
+                    .store_control(account, service)
+                    .map_err(|_| PushAttemptError::Retry)?
+                    .ok_or(PushAttemptError::Retry)?;
+                let roster = row.roster.decode().map_err(|_| PushAttemptError::Retry)?;
+                let key = device
+                    .derive_mailbox_slot(service, roster.allocation)
+                    .map_err(|_| PushAttemptError::Retry)?;
+                let slot = hub_crypto::mailbox::slot_id(key.public_key(), service)
+                    .map_err(|_| PushAttemptError::Retry)?;
+                hash.update(service.as_bytes());
+                hash.update(slot.as_bytes());
+                hash.update(&roster.epoch.to_be_bytes());
+            }
+            Ok(Some(*hash.finalize().as_bytes()))
+        })
+        .await
+        .map_err(|_| PushAttemptError::Retry)?
+    }
+
     pub(crate) async fn wake_sibling(
         &self,
         target: (hub_core::ids::DeviceId, u32),

@@ -95,6 +95,7 @@ pub fn complete_store_enrollment(
     app.store()
         .install_pairing_mailbox(prepared_authority, Some(prepared))?;
     app.signal_mailbox_work(account);
+    app.notify_account_state_changed(account);
     app.wake_account_sync_from_sibling(account);
     Ok(true)
 }
