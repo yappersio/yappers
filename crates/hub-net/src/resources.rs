@@ -380,6 +380,9 @@ pub fn wait_for_endpoint_addr_change(
     }
 }
 
+/// Unknown FriendPacket request/authority cap and its connection receive window.
+pub(crate) const FRIEND_PACKET_PRE_AUTHORITY_BYTES: u32 = 256 * 1024;
+
 /// Process-local limits for one registered protocol handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProtocolLimits {
@@ -450,17 +453,7 @@ impl ProtocolLimits {
                 15,
                 ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
             ),
-            // All active devices are eligible; simultaneous streams keep the existing work budget.
-            HubProtocol::FriendPacket => Self::authority_transfer_with_hard_max(
-                16,
-                4,
-                ACCOUNT_DEVICE_NETWORK_CONCURRENCY,
-                10,
-                60,
-                15,
-                15,
-                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
-            ),
+            HubProtocol::FriendPacket => Self::friend_packet(),
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
             HubProtocol::DmHistory => Self::dm_history(),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
@@ -512,6 +505,26 @@ impl ProtocolLimits {
             HubProtocol::ProfilePhoto => Self::profile_photo(),
             HubProtocol::AccountBackup => Self::account_backup(),
         }
+    }
+
+    const fn friend_packet() -> Self {
+        let mut limits = Self::authority_transfer_with_hard_max(
+            16,
+            4,
+            ACCOUNT_DEVICE_NETWORK_CONCURRENCY,
+            10,
+            60,
+            15,
+            15,
+            ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+        );
+        limits.stranger_connections = Some(StrangerConnections {
+            total: 4,
+            per_source: 2,
+            relayed: 2,
+        });
+        limits.receive_window_bytes = Some(FRIEND_PACKET_PRE_AUTHORITY_BYTES);
+        limits
     }
 
     /// One friend's hint per connection, one connection per source address prefix and one for
@@ -755,6 +768,7 @@ pub struct ProtocolRuntime {
     /// The strangers' share and its per-source budget, when the protocol
     /// sets one.
     strangers: Option<(Arc<Semaphore>, Arc<SourceAddressBudget>)>,
+    stranger_authority: AuthorityTransferResources,
     /// The protocol's streams across all its connections; each connection
     /// also holds its own share ([`ConnectionStreams`], TH-32).
     streams: Arc<Semaphore>,
@@ -802,6 +816,11 @@ impl ProtocolRuntime {
                     ),
                 )
             }),
+            stranger_authority: AuthorityTransferResources::with_source_share(
+                4 * 1024 * 1024,
+                1024 * 1024,
+                2 * 1024 * 1024,
+            ),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
     }
@@ -828,7 +847,6 @@ impl ProtocolRuntime {
         direct_ip: Option<IpAddr>,
         known: bool,
     ) -> Result<InboundConnectionPermit, ProtocolResourceError> {
-        let connection = self.try_acquire_connection()?;
         let mut counts = self
             .inbound_connections
             .lock()
@@ -858,6 +876,9 @@ impl ProtocolRuntime {
             ),
             None => None,
         };
+        // Refused strangers never temporarily hold a reserved global slot,
+        // including while contending for the inbound-accounting lock.
+        let connection = self.try_acquire_connection()?;
         let ip = match (direct_ip, self.limits.max_inbound_connections_per_ip) {
             (Some(ip), Some(limit)) => {
                 let mut ips = self
@@ -882,7 +903,14 @@ impl ProtocolRuntime {
             inbound_ips: self.inbound_ips.clone(),
             _source: source,
             _stranger: stranger,
+            known,
         })
+    }
+
+    fn begin_stranger_authority_transfer(&self, source: TransferSource) -> AuthorityTransferPermit {
+        let mut permit = self.stranger_authority.begin_transfer_from(|| source);
+        permit.retained_limit = u64::from(FRIEND_PACKET_PRE_AUTHORITY_BYTES);
+        permit
     }
 
     /// The stream permits of one new connection (TH-32).
@@ -922,6 +950,7 @@ pub struct InboundConnectionPermit {
     inbound_ips: Arc<Mutex<HashMap<IpAddr, usize>>>,
     _source: Option<SourceAddressPermit>,
     _stranger: Option<(OwnedSemaphorePermit, SourceAddressPermit)>,
+    known: bool,
 }
 
 impl Drop for InboundConnectionPermit {
@@ -1117,6 +1146,7 @@ impl AuthorityTransferResources {
         AuthorityTransferPermit {
             resources: self.clone(),
             retained_bytes: 0,
+            retained_limit: ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT,
             source: None,
             _bytes: Vec::new(),
         }
@@ -1132,6 +1162,7 @@ impl AuthorityTransferResources {
         AuthorityTransferPermit {
             resources: self.clone(),
             retained_bytes: 0,
+            retained_limit: ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT,
             source: self.share.is_some().then(source),
             _bytes: Vec::new(),
         }
@@ -1154,6 +1185,7 @@ impl Default for AuthorityTransferResources {
 pub struct AuthorityTransferPermit {
     resources: AuthorityTransferResources,
     retained_bytes: usize,
+    retained_limit: u64,
     /// The source the bytes count against, when the router shares by source.
     source: Option<TransferSource>,
     _bytes: Vec<OwnedSemaphorePermit>,
@@ -1168,7 +1200,7 @@ impl AuthorityTransferPermit {
             .ok_or(ProtocolResourceError::AuthorityTransferByteLimit)?;
         if u64::try_from(retained_bytes)
             .ok()
-            .filter(|total| *total <= ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT)
+            .filter(|total| *total <= self.retained_limit)
             .is_none()
         {
             return Err(ProtocolResourceError::AuthorityTransferByteLimit);
@@ -1678,6 +1710,39 @@ mod authority_transfer_resource_tests {
         ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT, AuthorityTransferResources, ProtocolResourceError,
         TransferSource,
     };
+
+    #[test]
+    fn stranger_authority_is_small_and_cannot_consume_known_pool() {
+        let runtime = super::ProtocolRuntime::new(super::ProtocolLimits::for_protocol(
+            super::HubProtocol::FriendPacket,
+        ));
+        let known = AuthorityTransferResources::default();
+        let source = TransferSource::Direct("192.0.2.1".parse().unwrap());
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            let mut permit = runtime.begin_stranger_authority_transfer(source);
+            permit.reserve_frame_bytes(256 * 1024).unwrap();
+            assert!(permit.reserve_frame_bytes(1).is_err());
+            held.push(permit);
+        }
+        assert!(
+            runtime
+                .begin_stranger_authority_transfer(source)
+                .reserve_frame_bytes(1)
+                .is_err()
+        );
+        let mut reserved = known.begin_transfer();
+        reserved
+            .reserve_frame_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT as usize)
+            .unwrap();
+        drop(held);
+        assert!(
+            runtime
+                .begin_stranger_authority_transfer(source)
+                .reserve_frame_bytes(256 * 1024)
+                .is_ok()
+        );
+    }
 
     #[test]
     fn default_shared_budget_admits_one_maximum_artifact_transfer() {
@@ -2452,6 +2517,24 @@ impl HubConnection {
     #[must_use]
     pub fn selected_transport(&self) -> HubTransportObservation {
         selected_transport(&self.inner)
+    }
+
+    /// Unknown FriendPacket senders use a separate small pool, so they cannot
+    /// consume the authority bytes reserved for known contacts and siblings.
+    pub(crate) fn begin_friend_packet_authority_transfer(&self) -> AuthorityTransferPermit {
+        if self.unknown_inbound() {
+            self.runtime
+                .begin_stranger_authority_transfer(TransferSource::of(
+                    self.selected_transport().direct_ip,
+                    self.remote_id(),
+                ))
+        } else {
+            self.begin_authority_transfer()
+        }
+    }
+
+    pub(crate) fn unknown_inbound(&self) -> bool {
+        matches!(&self._permit, ConnectionPermit::Inbound { _connection } if !_connection.known)
     }
 
     /// Whether the connection closed, from either side or by idling out.

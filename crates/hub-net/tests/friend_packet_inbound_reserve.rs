@@ -6,7 +6,6 @@ use std::net::{IpAddr, Ipv4Addr};
 use hub_net::{HubProtocol, IrohSecretKey, ProtocolLimits, ProtocolRuntime};
 
 #[test]
-#[ignore = "open bug: FriendPacket has no stranger share, so unknown endpoints fill every slot"]
 fn unknown_endpoints_from_one_source_leave_capacity_for_a_known_friend() {
     let limits = ProtocolLimits::for_protocol(HubProtocol::FriendPacket);
     let runtime = ProtocolRuntime::new(limits);
@@ -21,10 +20,11 @@ fn unknown_endpoints_from_one_source_leave_capacity_for_a_known_friend() {
             }
         }
     }
+    assert_eq!(held.len(), limits.stranger_connections.unwrap().per_source);
     let known_friend = IrohSecretKey::from_bytes(&[100; 32]).public();
     let admission = runtime.try_acquire_inbound_connection(
         known_friend,
-        Some(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 20))),
+        attacker_ip, // Known contacts sharing the source keep their reserve too.
         true,
     );
     assert!(
@@ -33,4 +33,46 @@ fn unknown_endpoints_from_one_source_leave_capacity_for_a_known_friend() {
         held.len(),
         limits.max_connections,
     );
+}
+
+#[test]
+fn strangers_on_distinct_sources_and_relays_leave_all_reserved_slots() {
+    let limits = ProtocolLimits::for_protocol(HubProtocol::FriendPacket);
+    let share = limits.stranger_connections.unwrap();
+    let runtime = ProtocolRuntime::new(limits);
+    let mut held = Vec::new();
+    for marker in 1..=32_u8 {
+        let ip = (marker > 16).then_some(IpAddr::V4(Ipv4Addr::new(192, 0, marker, 1)));
+        if let Ok(permit) = runtime.try_acquire_inbound_connection(
+            IrohSecretKey::from_bytes(&[marker; 32]).public(),
+            ip,
+            false,
+        ) {
+            held.push(permit);
+        }
+    }
+    assert_eq!(held.len(), share.total);
+    let mut known = Vec::new();
+    for marker in 100..100 + (limits.max_connections - share.total) as u8 {
+        known.push(
+            runtime
+                .try_acquire_inbound_connection(
+                    IrohSecretKey::from_bytes(&[marker; 32]).public(),
+                    None,
+                    true,
+                )
+                .unwrap(),
+        );
+    }
+    drop(held);
+    assert!(
+        runtime
+            .try_acquire_inbound_connection(
+                IrohSecretKey::from_bytes(&[90; 32]).public(),
+                None,
+                false,
+            )
+            .is_ok()
+    );
+    assert_eq!(limits.receive_window_bytes, Some(256 * 1024));
 }
