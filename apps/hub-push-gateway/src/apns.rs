@@ -85,6 +85,7 @@ pub fn build_request(
                     "alert": { "loc-key": "WAKE_MESSAGE" },
                     "sound": "default",
                     "mutable-content": 1,
+                    "content-available": 1,
                     "thread-id": "wake",
                 },
                 "w": 1,
@@ -235,6 +236,8 @@ mod tests {
                 .contains(&("apns-expiration", "1700003600".to_owned()))
         );
         assert_eq!(message.body["aps"]["mutable-content"], 1);
+        assert_eq!(message.body["aps"]["content-available"], 1);
+        assert_eq!(message.body["aps"]["sound"], "default");
         assert_eq!(message.body["aps"]["alert"]["loc-key"], "WAKE_MESSAGE");
 
         let call = build_request(

@@ -181,9 +181,10 @@ pub fn set_background_notify_policy(
         other => other.map(Arc::new),
     };
     let interests = policy.as_deref().map(wake_interests);
+    let notifications_allowed = policy.as_deref().is_some_and(Policy::open);
     *POLICY.lock().unwrap_or_else(PoisonError::into_inner) = policy;
     if let Some(interests) = interests
-        && let Err(error) = state.sibling_wake_interests(interests)
+        && let Err(error) = state.sibling_wake_interests(interests, notifications_allowed)
     {
         tracing::warn!(%error, "sibling wake interests were not updated");
     }

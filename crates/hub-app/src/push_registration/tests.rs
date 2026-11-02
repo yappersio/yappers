@@ -38,7 +38,7 @@ fn tokens(value: u8) -> PushRegistrationPlain {
 }
 fn fixture(mobile: bool, privacy: bool) -> (Arc<Settings>, PushRegistration) {
     let settings = Arc::new(Settings::default());
-    let push = PushRegistration::open(settings.clone(), mobile, privacy).unwrap();
+    let push = PushRegistration::open(settings.clone(), mobile, privacy, Some(true)).unwrap();
     push.start(privacy, true).unwrap();
     (settings, push)
 }
@@ -298,7 +298,7 @@ fn seven_day_deadline_rotates_tokens_and_settings_survive_reopen() {
         panic!()
     };
     assert_eq!(value.token, tokens(2).token);
-    let reopened = PushRegistration::open(settings.clone(), true, true).unwrap();
+    let reopened = PushRegistration::open(settings.clone(), true, true, Some(true)).unwrap();
     reopened.start(true, true).unwrap();
     assert!(record(&settings).last_registered.is_some());
     assert!(
@@ -442,7 +442,7 @@ fn off_cleanup_resumes_after_server_acceptance_but_before_native_disable() {
         .unwrap();
     assert!(record(&settings).last_registered.is_none());
     assert!(record(&settings).platform_tokens.is_some());
-    let reopened = PushRegistration::open(settings, true, false).unwrap();
+    let reopened = PushRegistration::open(settings, true, false, Some(true)).unwrap();
     reopened.start(false, true).unwrap();
     assert!(matches!(
         next(&reopened, Instant::now()),
@@ -612,5 +612,119 @@ fn transport_failure_retries_and_recovers_after_network_change() {
     assert!(matches!(
         next(&push, Instant::now()),
         Some((_, Action::Register(Some(_), _)))
+    ));
+}
+
+#[test]
+fn notification_policy_unregisters_and_restores_without_replacing_the_push_choice() {
+    let (settings, push) = fixture(true, false);
+    registered(&push);
+    let now = Instant::now();
+    assert!(!push.set_notifications_allowed(false).unwrap().enabled);
+    assert_eq!(record(&settings).push_choice, None);
+    let (generation, Action::Register(None, _)) = next(&push, now).unwrap() else {
+        panic!("notification policy uses the existing unregister path")
+    };
+    push.completed(generation, Ok(None), now).unwrap();
+    let (generation, Action::Disable) = next(&push, now).unwrap() else {
+        panic!("native delivery stops after unregister")
+    };
+    push.native_completed(generation, false, Ok(()), now)
+        .unwrap();
+    push.network_changed(false).unwrap();
+    assert!(
+        next(&push, now).is_none(),
+        "network changes do not override DND/off"
+    );
+    assert!(push.set_notifications_allowed(true).unwrap().enabled);
+    let (generation, Action::Enable) = next(&push, now).unwrap() else {
+        panic!("notifications allowed again requests fresh native delivery")
+    };
+    push.native_completed(generation, true, Ok(()), now)
+        .unwrap();
+    push.token_updated(tokens(2)).unwrap();
+    let (generation, Action::Register(Some(_), _)) = next(&push, now).unwrap() else {
+        panic!("fresh tokens register again")
+    };
+    push.completed(generation, Ok(Some(registration())), now)
+        .unwrap();
+    assert_eq!(push.snapshot().state, PushState::Registered);
+    assert_eq!(record(&settings).push_choice, None);
+}
+
+#[test]
+fn notification_policy_waits_at_start_and_never_overrides_push_off_privacy_or_desktop() {
+    for (mobile, privacy, choice) in [
+        (true, false, None),
+        (true, false, Some(false)),
+        (true, true, None),
+        (false, false, Some(true)),
+    ] {
+        let settings = Arc::new(Settings::default());
+        settings
+            .save(
+                &PushRecord {
+                    push_choice: choice,
+                    ..PushRecord::default()
+                }
+                .encode()
+                .unwrap(),
+            )
+            .unwrap();
+        let push = PushRegistration::open(settings.clone(), mobile, privacy, Some(false)).unwrap();
+        push.start(privacy, true).unwrap();
+        assert!(!push.snapshot().enabled);
+        assert!(next(&push, Instant::now()).is_none());
+        let allowed = push.set_notifications_allowed(true).unwrap();
+        assert_eq!(
+            allowed.enabled,
+            effective_push_setting(choice, mobile, privacy)
+        );
+        assert_eq!(record(&settings).push_choice, choice);
+        if allowed.enabled {
+            assert!(matches!(
+                next(&push, Instant::now()),
+                Some((_, Action::Enable))
+            ));
+        } else {
+            assert!(next(&push, Instant::now()).is_none());
+        }
+    }
+}
+
+#[test]
+fn push_on_cannot_cancel_notification_policy_unregistration() {
+    let (settings, push) = fixture(true, false);
+    registered(&push);
+    push.set_notifications_allowed(false).unwrap();
+    let on = push.set_choice(true).unwrap();
+    assert_eq!(on.explicit, Some(true));
+    assert!(!on.enabled);
+    assert!(record(&settings).unregister_pending);
+    assert!(matches!(
+        next(&push, Instant::now()),
+        Some((_, Action::Register(None, _)))
+    ));
+}
+
+#[test]
+fn cold_wakes_keep_saved_delivery_on_or_off_before_webview_policy_arrives() {
+    let (settings, push) = fixture(true, false);
+    registered(&push);
+    let cold_on = PushRegistration::open(settings.clone(), true, false, None).unwrap();
+    cold_on.start(false, true).unwrap();
+    assert!(cold_on.snapshot().enabled);
+    assert!(matches!(
+        next(&cold_on, Instant::now()),
+        Some((_, Action::Enable))
+    ));
+
+    push.set_notifications_allowed(false).unwrap();
+    let cold_off = PushRegistration::open(settings, true, false, None).unwrap();
+    cold_off.start(false, true).unwrap();
+    assert!(!cold_off.snapshot().enabled);
+    assert!(matches!(
+        next(&cold_off, Instant::now()),
+        Some((_, Action::Register(None, _)))
     ));
 }

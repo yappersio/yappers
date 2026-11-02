@@ -715,10 +715,18 @@ impl ScreenShareRuntime {
         Ok(hub.push_audio(frame))
     }
 
-    async fn update_share(&self, settings: ShareSettings) -> Result<(), ScreenShareError> {
+    async fn update_share(
+        &self,
+        generation: u64,
+        settings: ShareSettings,
+    ) -> Result<(), ScreenShareError> {
         settings.stream.validate()?;
-        self.ask(|reply| HubCommand::UpdateStream { settings, reply })
-            .await
+        self.ask(|reply| HubCommand::UpdateStream {
+            generation,
+            settings,
+            reply,
+        })
+        .await
     }
 
     async fn stop(&self, end: ShareEnd) -> Result<(), ScreenShareError> {
@@ -849,9 +857,13 @@ impl ScreenShareUseCases {
     /// The sharer changed its quality, or what the encoder produces changed:
     /// a new source, size or frame rate, or sound turned on or off. The
     /// targets follow a new quality, and every viewer gets the new stream
-    /// info.
-    pub async fn update_share(&self, settings: ShareSettings) -> Result<(), ScreenShareError> {
-        self.runtime().update_share(settings).await
+    /// info. Refused if `generation` is no longer the live share.
+    pub async fn update_share(
+        &self,
+        generation: u64,
+        settings: ShareSettings,
+    ) -> Result<(), ScreenShareError> {
+        self.runtime().update_share(generation, settings).await
     }
 
     /// Stops the share. Refused while this device is not live.

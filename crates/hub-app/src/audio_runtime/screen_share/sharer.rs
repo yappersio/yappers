@@ -217,8 +217,16 @@ impl ShareHub {
     /// The sharer changed its quality or source, or turned its sound on or
     /// off: new targets, and the new stream info to every peer. A viewer
     /// that cannot decode a new codec is refused.
-    pub(super) fn update_share(&mut self, settings: ShareSettings) -> Result<(), ScreenShareError> {
-        let sharer = self.sharer.as_mut().ok_or(ScreenShareError::NotLive)?;
+    pub(super) fn update_share(
+        &mut self,
+        generation: u64,
+        settings: ShareSettings,
+    ) -> Result<(), ScreenShareError> {
+        let sharer = self
+            .sharer
+            .as_mut()
+            .filter(|sharer| sharer.generation == generation)
+            .ok_or(ScreenShareError::NotLive)?;
         // Switching capture kinds starts a new generation and a new placement policy.
         if sharer.settings.stream.source != settings.stream.source {
             return Err(ScreenShareError::InvalidSettings);
