@@ -276,6 +276,52 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.scoped_leave_space(a.str("spaceId")?).await?,
         )?),
         "members" => members(bot, &a.str("spaceId")?).await,
+        "call_state" => Ok(to_json(&bot.state.dm_call_state().await?)?),
+        "call_log" => Ok(to_json(&bot.state.dm_call_log(a.str("peer")?)?)?),
+        "call_start" | "call_accept" | "call_decline" | "call_hang_up" => {
+            let account = info(bot).await?;
+            let owner=serde_json::from_value(json!({"accountId":account["accountId"],"localDeviceId":account["deviceId"],"localDeviceGeneration":account["deviceGeneration"],"callSession":bot.state.event_session_id().to_string()})).map_err(|e|CmdError::bad_args(e.to_string()))?;
+            match cmd {
+                "call_start" => Ok(to_json(
+                    &bot.state
+                        .dm_call_start(a.str("peer")?, owner, a.bool_or("video", false))
+                        .await?,
+                )?),
+                "call_accept" => Ok(to_json(
+                    &bot.state
+                        .dm_call_accept(a.str("callId")?, owner, a.bool_or("video", false))
+                        .await?,
+                )?),
+                "call_decline" => Ok(to_json(
+                    &bot.state.dm_call_decline(a.str("callId")?, owner).await?,
+                )?),
+                _ => Ok(to_json(
+                    &bot.state.dm_call_hang_up(a.str("callId")?, owner).await?,
+                )?),
+            }
+        }
+        "group_create" => Ok(to_json(
+            &bot.state
+                .scoped_create_group(a.str("name")?, a.strings("members"))
+                .await?,
+        )?),
+        "group_info" => Ok(to_json(
+            &bot.state.scoped_group_info(a.str("groupId")?).await?,
+        )?),
+        "group_call" => Ok(to_json(
+            &bot.state.scoped_group_call(a.str("groupId")?).await?,
+        )?),
+        "group_call_join" => Ok(to_json(
+            &bot.state
+                .scoped_join_group_call(a.str("groupId")?, a.bool_or("video", false))
+                .await?,
+        )?),
+        "group_call_decline" => {
+            bot.state
+                .scoped_decline_group_call(a.str("groupId")?)
+                .await?;
+            Ok(json!({}))
+        }
         "voice_join" => voice_join(bot, &a).await,
         "voice_leave" => Ok(to_json(&bot.state.scoped_voice_leave().await?)?),
         "voice_flags" => Ok(to_json(
