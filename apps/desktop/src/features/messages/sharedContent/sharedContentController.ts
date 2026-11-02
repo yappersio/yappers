@@ -77,7 +77,7 @@ export interface SharedContent<Row> {
   loadMore(kind: SharedContentKind, options?: { force?: boolean }): void;
   /** Reads a failed page again. */
   retry(kind: SharedContentKind): void;
-  /** Something may have been shared: reads the newest page of each tab already read and adds what is new. */
+  /** Reconciles each loaded tab, including edits and removals, at its current page depth. */
   refreshNewest(): void;
 }
 
@@ -151,6 +151,8 @@ export function createSharedContent<Row extends SharedRow<unknown, unknown>>(
   }));
   /** Tabs whose newest page should be read again once the read running on them ends. */
   const headStale = new Set<SharedContentKind>();
+  const refreshing = new Set<SharedContentKind>();
+  const depths = new Map<SharedContentKind, number>();
 
   function patch(kind: SharedContentKind, update: (state: SharedKindState<Row>) => SharedKindState<Row>): void {
     store.setState((state) => ({ kinds: { ...state.kinds, [kind]: update(state.kinds[kind]) } }));
@@ -163,6 +165,7 @@ export function createSharedContent<Row extends SharedRow<unknown, unknown>>(
     patch(kind, (state) => ({ ...state, status: first ? "loading" : "more", errorCode: null, failedFirst: false }));
     try {
       const page = await options.load(kind, cursor, pageSize);
+      depths.set(kind, first ? 1 : (depths.get(kind) ?? 0) + 1);
       patch(kind, (state) => {
         const known = new Set(state.rows.map((row) => row.key));
         const added = page.rows.filter((row) => !known.has(row.key));
@@ -188,36 +191,35 @@ export function createSharedContent<Row extends SharedRow<unknown, unknown>>(
     if (headStale.delete(kind)) void refreshHead(kind);
   }
 
-  /** Reads the newest page and puts what is new above the rows held. */
+  /** Replace the loaded window atomically; cached rows cannot prove that a file still exists. */
   async function refreshHead(kind: SharedContentKind): Promise<void> {
     const before = store.getState().kinds[kind];
     if (before.status === "idle" || before.failedFirst) return;
-    if (busy(before)) {
+    if (busy(before) || refreshing.has(kind)) {
       headStale.add(kind);
       return;
     }
-    let page: SharedPage<Row>;
+    refreshing.add(kind);
     try {
-      page = await options.load(kind, null, pageSize);
+      const rows = new Map<string, Row>();
+      let cursor: string | null = null, read = 0;
+      do {
+        const page = await options.load(kind, cursor, pageSize);
+        for (const row of page.rows) rows.set(row.key, row);
+        cursor = page.next;
+        read++;
+      } while (cursor !== null && read < (depths.get(kind) ?? 1));
+      depths.set(kind, read);
+      const loaded = [...rows.values()], query = store.getState().query;
+      patch(kind, (state) => ({ ...state, rows: loaded, cursor,
+        status: "ready", errorCode: null, failedFirst: false,
+        dry: loaded.some((row) => sharedRowShown(row, query, options.hidden)) ? 0 : state.dry }));
     } catch {
-      // What is shown stays; the panel's next visit reads again.
-      return;
+      // Keep the complete prior window if any page failed.
+    } finally {
+      refreshing.delete(kind);
+      if (headStale.delete(kind)) void refreshHead(kind);
     }
-    if (busy(store.getState().kinds[kind])) {
-      headStale.add(kind);
-      return;
-    }
-    patch(kind, (state) => {
-      const known = new Set(state.rows.map((row) => row.key));
-      const fresh = page.rows.filter((row) => !known.has(row.key));
-      if (fresh.length === 0) return state;
-      // A page with nothing in common with the rows held may have left a gap between them (more
-      // arrived than a page holds): the newest page then replaces the list and starts over.
-      if (fresh.length === page.rows.length && state.rows.length > 0 && page.next !== null) {
-        return { ...state, rows: page.rows, cursor: page.next, status: "ready", errorCode: null, dry: 0 };
-      }
-      return { ...state, rows: [...fresh, ...state.rows] };
-    });
   }
 
   return {
@@ -239,7 +241,7 @@ export function createSharedContent<Row extends SharedRow<unknown, unknown>>(
     },
     loadMore(kind, loadOptions) {
       const state = store.getState().kinds[kind];
-      if (busy(state) || state.status === "error") return;
+      if (busy(state) || refreshing.has(kind) || state.status === "error") return;
       if (state.status === "idle") {
         void read(kind, true);
         return;
@@ -251,7 +253,7 @@ export function createSharedContent<Row extends SharedRow<unknown, unknown>>(
     },
     retry(kind) {
       const state = store.getState().kinds[kind];
-      if (state.status !== "error") return;
+      if (state.status !== "error" || refreshing.has(kind)) return;
       void read(kind, state.failedFirst);
     },
     refreshNewest() {

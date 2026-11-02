@@ -30,9 +30,16 @@ export function automaticPhotoAllowed(policy: PhotoAutoDownload, facts: {
   return policy === "trusted" || !facts.mobile || facts.network === "wifi";
 }
 
+/** Only the Android bridge currently reports the active transport. */
+export function canDetectWifi(): boolean {
+  const native = (globalThis.window as Window & { HubMobile?: { network?(): string } })?.HubMobile;
+  return typeof native?.network === "function";
+}
+
 export function photoAutoDownload(): PhotoAutoDownload {
   try {
     const stored = localStorage.getItem(KEY);
+    if (stored === "wifi" && !canDetectWifi()) return DEFAULT_PHOTO_AUTO_DOWNLOAD;
     return PHOTO_AUTO_DOWNLOAD_CHOICES.find((choice) => choice === stored) ?? DEFAULT_PHOTO_AUTO_DOWNLOAD;
   } catch { return DEFAULT_PHOTO_AUTO_DOWNLOAD; }
 }

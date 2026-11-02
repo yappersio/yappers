@@ -32,6 +32,7 @@ export interface WorkspaceSourceContentProps {
   canonicalRevision: number;
   onSnapshot(snapshot: AppSnapshot): void;
   focused: boolean;
+  onClose(): void;
   /** Submitted query; Space search is backend-powered, DM search covers loaded rows. */
   searchQuery?: string;
   onSearchCount?(count: number): void;
@@ -59,7 +60,7 @@ export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
       : source.kind === "channel" || source.kind === "group" ? <ChannelContent {...props} />
       : source.kind === "voice" || source.kind === "stage" ? <WorkspaceVoiceContent {...props} />
       : source.kind === "share" ? <WorkspaceShareContent {...props} />
-      : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} onClose={() => {}} />}
+      : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} />}
   </HubTimelinePolicyContext.Provider>;
 }
 

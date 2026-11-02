@@ -106,12 +106,12 @@ function Value({ children }: { children: ReactNode }) {
   );
 }
 
-/** A part that could not be read: its error code where its rows would be. */
-function Unreadable({ errorCode }: { errorCode: string }) {
+/** Detailed failure codes stay in the copied report. */
+function Unreadable() {
   const text = useI18n().messages.diagnostics;
   return (
     <SettingsRow label={text.unavailableLabel}>
-      <Value>{errorCode}</Value>
+      <Value>{text.unavailableValue}</Value>
     </SettingsRow>
   );
 }
@@ -229,7 +229,7 @@ function BuildGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
           </SettingsRow>
         </>
       ) : (
-        <Unreadable errorCode={build.errorCode} />
+        <Unreadable />
       )}
     </SettingsGroup>
   );
@@ -241,7 +241,7 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
   const facts = relay.kind === "ready" ? relayFacts(relay.value) : null;
   return (
     <SettingsGroup title={text.networkTitle}>
-      {relay.kind === "unavailable" && <Unreadable errorCode={relay.errorCode} />}
+      {relay.kind === "unavailable" && <Unreadable />}
       {facts !== null && (
         <>
           <SettingsRow label={text.relays}>
@@ -258,7 +258,7 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
       <SettingsRow label={text.livePaths} description={text.pathsNote(paths.spaces, paths.unread)} wide>
         <Value>{text.paths(paths.direct, paths.relayed, paths.unknown)}</Value>
       </SettingsRow>
-      {network.kind === "unavailable" && <Unreadable errorCode={network.errorCode} />}
+      {network.kind === "unavailable" && <Unreadable />}
       {network.kind === "ready" && network.value.routes !== null && (
         <SettingsRow label={text.unresolvedRoutes}>
           <Value>{unresolvedRoutes(network.value.routes)}</Value>
@@ -266,7 +266,7 @@ function NetworkGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
       )}
       {network.kind === "ready" && network.value.networkFailure !== null && (
         <SettingsRow label={text.networkProblem} wide>
-          <Value>{network.value.networkFailure}</Value>
+          <Value>{text.networkFailed}</Value>
         </SettingsRow>
       )}
     </SettingsGroup>
@@ -278,7 +278,7 @@ function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
   const sync = snapshot.sync;
   let rows: ReactNode;
   if (sync.kind === "unavailable") {
-    rows = <Unreadable errorCode={sync.errorCode} />;
+    rows = <Unreadable />;
   } else if (sync.value === null) {
     rows = (
       <SettingsRow label={text.syncLast}>
@@ -316,12 +316,12 @@ function SyncGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
         )}
         {report.lastPeerGovernanceFailure !== null && (
           <SettingsRow label={text.syncLastGovernanceFailure}>
-            <Value>{report.lastPeerGovernanceFailure}</Value>
+            <Value>{text.syncFailed}</Value>
           </SettingsRow>
         )}
         {report.lastDeviceSyncFailure !== null && (
           <SettingsRow label={text.syncLastFailure}>
-            <Value>{report.lastDeviceSyncFailure}</Value>
+            <Value>{text.syncFailed}</Value>
           </SettingsRow>
         )}
       </>
@@ -337,16 +337,18 @@ function HealthGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
   if (health.kind === "unavailable") {
     return (
       <SettingsGroup title={text.healthTitle}>
-        <Unreadable errorCode={health.errorCode} />
+        <Unreadable />
       </SettingsGroup>
     );
   }
   const { store, subsystems } = health.value;
   const stopped = subsystems.filter((subsystem) => !subsystem.retrying);
+  const names = stopped.map(({ subsystem }) => Object.hasOwn(text.services, subsystem)
+    ? text.services[subsystem as keyof typeof text.services] : text.serviceUnknown);
   return (
     <SettingsGroup title={text.healthTitle}>
       {store === null ? (
-        <Unreadable errorCode="store_unavailable" />
+        <Unreadable />
       ) : (
         <>
           <SettingsRow label={text.healthData}>
@@ -367,7 +369,7 @@ function HealthGroup({ snapshot }: { snapshot: DiagnosticsSnapshot }) {
         <Value>
           {stopped.length === 0
             ? text.healthStoppedNone
-            : stopped.map((subsystem) => subsystem.subsystem).join(", ")}
+            : names.join(", ")}
         </Value>
       </SettingsRow>
     </SettingsGroup>

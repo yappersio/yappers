@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { diagnosticsMessages as en } from "../../i18n/catalogs/en/diagnostics";
+import { diagnosticsMessages as tr } from "../../i18n/catalogs/tr/diagnostics";
 
 import type {
   AccountSyncDiagnostic,
@@ -600,5 +602,17 @@ describe("diagnosticsReport", () => {
       expect(lines.some((line) => line.startsWith("    #20 session"))).toBe(true);
       expect(lines.some((line) => line.startsWith("    #8 session"))).toBe(false);
     });
+  });
+});
+
+describe("diagnostics labels", () => {
+  it("names background services in both languages, without showing internal keys", () => {
+    expect(en.services.mailbox_poll).toBe("Message checks");
+    expect(tr.services.mailbox_poll).toBe("Mesaj kontrolü");
+    expect(Object.keys(en.services)).toEqual(Object.keys(tr.services));
+    for (const catalog of [en, tr]) {
+      expect(catalog.syncTrigger("new_internal_trigger")).not.toContain("internal");
+      for (const label of Object.values(catalog.services)) expect(label).not.toContain("_");
+    }
   });
 });

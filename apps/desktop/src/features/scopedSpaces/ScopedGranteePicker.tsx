@@ -13,6 +13,7 @@ import type { ScopedChannelGrantee } from "../../bridge/scopedValidation";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { scopedSearchSpaceMembers, type ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import { useLayer } from "../../shared/ui/overlay/layerStack";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { foldForMatch } from "../../shared/ui/primitive/HubCombobox";
 
@@ -66,9 +67,15 @@ export function ScopedGranteePicker({
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const listId = useId();
+  const root = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  useLayer(open, {
+    kind: "combobox", element: () => root.current,
+    onDismiss: () => setOpen(false), opener: input.current,
+  });
   const [found, setFound] = useState<{ query: string; members: ScopedSpaceMember[]; next: string | null; loading: boolean; failed: boolean }>(
     { query: "", members: [], next: null, loading: false, failed: false });
   const generation = useRef(0);
@@ -152,9 +159,10 @@ export function ScopedGranteePicker({
       : options.length === 0 ? (trimmed === "" ? text.searchPersonHint : text.searchNoMatch) : null;
 
   return (
-    <div data-scope="grantee-picker" data-part="root" data-open={open ? "" : undefined}
+    <div ref={root} data-scope="grantee-picker" data-part="root" data-open={open ? "" : undefined}
       className="hub-has-scope hub-scope-grantee-picker hub-has-part hub-part-root">
-      <input type="search" role="combobox" aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
+      <input ref={input} type="search" role="combobox" aria-expanded={open}
+        aria-controls={listId} aria-autocomplete="list"
         aria-label={label ?? placeholder} aria-invalid={invalid || undefined} placeholder={placeholder}
         aria-activedescendant={open && options.length > 0 ? `${listId}-${shownActive}` : undefined}
         value={query} disabled={disabled} autoComplete="off" spellCheck={false}

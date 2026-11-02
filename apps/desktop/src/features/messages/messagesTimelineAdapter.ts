@@ -134,6 +134,11 @@ function sameMessage(
       left.text === right.text &&
       left.createdAtMs === right.createdAtMs &&
       (left.editedAtMs ?? null) === (right.editedAtMs ?? null) &&
+      left.replyTo?.deliveryId === right.replyTo?.deliveryId &&
+      left.replyTo?.state === right.replyTo?.state &&
+      left.replyTo?.authorAccountId === right.replyTo?.authorAccountId &&
+      left.replyTo?.excerpt === right.replyTo?.excerpt &&
+      left.replyTo?.mentionsReader === right.replyTo?.mentionsReader &&
       sameReactions(left.reactions ?? [], right.reactions ?? []) &&
       sameFiles(left.attachments, right.attachments))
   );

@@ -17,6 +17,21 @@ import {
 import { directSendDependencies } from "./directSendQueue";
 
 describe("conversation query adapter", () => {
+  it("coalesces invalidations with one trailing read of the latest revision", async () => {
+    const bridge = bridgeMock(), first = deferred<ConversationPageResponse>();
+    bridge.getPage.mockReturnValueOnce(first.promise).mockResolvedValue(page(["20"], null));
+    const store = createConversationStore(), adapter = new ConversationQueryAdapter(store, bridge);
+    const initial = adapter.open("account", "peer");
+    const updates = [2, 3, 4].map(rev => adapter.invalidateNewest("account", "peer", rev));
+    expect(bridge.getPage).toHaveBeenCalledTimes(1);
+    first.resolve(page(["10"], null));
+    await initial;
+    await Promise.all(updates);
+    expect(bridge.getPage).toHaveBeenCalledTimes(2);
+    expect(store.getState().entries[conversationKey("account", "peer")]).toMatchObject({
+      status: "ready", newestInvalidationRevision: 4, messages: [{ archiveSeq: "20" }],
+    });
+  });
   it("applies a confirmed delete only to its current account and rejects older in-flight pages", () => {
     const store = createConversationStore();
     const key = conversationKey("account", "peer");
@@ -264,7 +279,7 @@ describe("conversation query adapter", () => {
     bridge.getPage
       .mockResolvedValueOnce(page(sequences(900, 800), "101"))
       .mockReturnValueOnce(lateOlder.promise)
-      .mockResolvedValueOnce(page(sequences(950, 50), "901"));
+      .mockResolvedValueOnce(page(sequences(950, 51), "900"));
     const store = createConversationStore();
     const adapter = new ConversationQueryAdapter(store, bridge);
     const key = conversationKey("account", "peer");
@@ -290,7 +305,7 @@ describe("conversation query adapter", () => {
     bridge.getPage
       .mockResolvedValueOnce(page(sequences(900, 800), "101"))
       .mockReturnValueOnce(lateOlder.promise)
-      .mockResolvedValueOnce(page(sequences(950, 50), "901"));
+      .mockResolvedValueOnce(page(sequences(950, 51), "900"));
     const store = createConversationStore();
     const adapter = new ConversationQueryAdapter(store, bridge);
     const key = conversationKey("account", "peer");
@@ -584,7 +599,7 @@ describe("conversation query adapter", () => {
     expect(visiblePendingRows(rows[key] ?? [], status, deliveryIds)).toEqual([]);
   });
 
-  it("lets a newer visible invalidation supersede an older request", async () => {
+  it("reads the newest invalidation after the active read", async () => {
     const older = deferred<ConversationPageResponse>();
     const bridge = bridgeMock();
     bridge.getPage
@@ -595,10 +610,12 @@ describe("conversation query adapter", () => {
     const key = conversationKey("account", "peer");
 
     const initial = adapter.open("account", "peer");
-    expect(await adapter.invalidateNewest("account", "peer", 11)).toBe(true);
+    const trailing = adapter.invalidateNewest("account", "peer", 11);
+    expect(bridge.getPage).toHaveBeenCalledTimes(1);
     older.resolve(page(["10"], null));
 
-    expect(await initial).toBe(false);
+    expect(await initial).toBe(true);
+    expect(await trailing).toBe(true);
     expect(
       store.getState().entries[key]?.messages.map((item) => item.archiveSeq),
     ).toEqual(["20"]);

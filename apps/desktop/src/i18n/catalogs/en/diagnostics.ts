@@ -81,7 +81,7 @@ export const diagnosticsMessages = {
       case "sibling_ahead":
         return "When another device had news";
       default:
-        return trigger;
+        return "Other change";
     }
   },
   syncRoutes: "Devices reached",
@@ -106,6 +106,31 @@ export const diagnosticsMessages = {
   healthStorageOk: "Within its limit",
   healthStopped: "Stopped services",
   healthStoppedNone: "None",
+  unavailableValue: "Try refreshing",
+  networkFailed: "Connection failed",
+  syncFailed: "Sync failed",
+  serviceUnknown: "Background service",
+  services: {
+    content_provider_lifecycle: "File availability",
+    protocol_server: "Connections",
+    mailbox_poll: "Message checks",
+    account_restore_service: "Account recovery",
+    account_recovery_discovery: "Recovery search",
+    scoped_room_sessions: "Space connections",
+    profile_publication: "Profile updates",
+    profile_photos: "Profile photos",
+    backup_buddies: "Backup friends",
+    dm_history: "Message history",
+    cached_mirrors: "Saved Spaces",
+    attachment_retries: "File downloads",
+    account_sync: "Device sync",
+    route_publication: "Device discovery",
+    manifest_refresh: "Account updates",
+    delivery_retry: "Message delivery",
+    relationship_publication: "Friend updates",
+    friend_resync: "Friend sync",
+    relay_fallback: "Connection recovery",
+  },
   healthNoticeDamagedTitle: "Some local data is damaged",
   healthNoticeDamaged:
     "Parts of Yappers may not work. Restoring from recovery words fixes it.",

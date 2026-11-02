@@ -2,10 +2,10 @@ import { useSyncExternalStore } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import {
-  PHOTO_AUTO_DOWNLOAD_CHOICES, photoAutoDownload, setPhotoAutoDownload, subscribeAutoDownloadPolicy,
+  canDetectWifi, PHOTO_AUTO_DOWNLOAD_CHOICES, photoAutoDownload,
+  setPhotoAutoDownload, subscribeAutoDownloadPolicy,
   type PhotoAutoDownload,
 } from "../../shared/files/autoDownloadPolicy";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubSelect, type SelectOption } from "../../shared/ui/overlay/HubSelect";
 import { SettingsGroup, SettingsRow } from "./SettingsPage";
 
@@ -20,9 +20,9 @@ export function AutoDownloadSettings() {
     wifi: text.autoDownloadWifi,
     never: text.autoDownloadNever,
   };
-  // A desktop cannot tell its transport, so it offers no Wi-Fi choice.
+  // Offer Wi-Fi only where the native bridge can identify it.
   const options: SelectOption[] = PHOTO_AUTO_DOWNLOAD_CHOICES
-    .filter((value) => value !== "wifi" || isMobileRuntime() || choice === "wifi")
+    .filter((value) => value !== "wifi" || canDetectWifi())
     .map((value) => ({ value, label: labels[value] }));
   return (
     <SettingsGroup title={text.autoDownloadTitle}>

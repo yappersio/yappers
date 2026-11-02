@@ -292,6 +292,22 @@ describe("stabilizeGroups", () => {
   });
 });
 
+describe("resolved reply refreshes", () => {
+  it("keeps equal quotes stable, but replaces edited, deleted and newly resolved quotes", () => {
+    const reply = { deliveryId: "original", state: "available" as const,
+      authorAccountId: PEER, excerpt: "before", mentionsReader: false };
+    const groups = (replyTo: ConversationMessageSnapshot["replyTo"]) =>
+      groupDirectMessages([{ ...message(2, "incoming", 0), replyTo }], null, oneDay);
+    const original = groups(reply);
+    expect(stabilizeGroups(original, groups({ ...reply }))[0]).toBe(original[0]);
+    for (const changed of [{ ...reply, excerpt: "edited" },
+      { ...reply, state: "missing" as const, excerpt: null, authorAccountId: null }, null]) {
+      const next = groups(changed);
+      expect(stabilizeGroups(original, next)[0]).toBe(next[0]);
+    }
+  });
+});
+
 describe("labels", () => {
   it("keys a message by its delivery id", () => {
     expect(directMessageKey(message(7, "incoming", 0))).toBe("d7");

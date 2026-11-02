@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
-import { automaticPhotoAllowed, type MobileNetworkKind, type PhotoAutoDownload } from "./autoDownloadPolicy";
+import { describe, expect, it, vi, afterEach } from "vitest";
+import {
+  automaticPhotoAllowed, canDetectWifi, photoAutoDownload,
+  type MobileNetworkKind, type PhotoAutoDownload,
+} from "./autoDownloadPolicy";
 
 const transports: MobileNetworkKind[] = ["wifi", "cellular", "other", "offline", "unknown"];
 const phone = (policy: PhotoAutoDownload, trustedSender: boolean) =>
@@ -22,5 +25,18 @@ describe("automatic photo downloads", () => {
   it("never: nothing downloads on its own", () => {
     expect(phone("never", true)).toEqual([false, false, false, false, false]);
     expect(automaticPhotoAllowed("never", { mobile: false, network: "unknown", trustedSender: true })).toBe(false);
+  });
+});
+
+describe("transport capability", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("normalizes a saved Wi-Fi choice on iOS or any host without transport detection", () => {
+    vi.stubGlobal("localStorage", { getItem: () => "wifi" });
+    vi.stubGlobal("window", {});
+    expect(canDetectWifi()).toBe(false);
+    expect(photoAutoDownload()).toBe("trusted");
+    vi.stubGlobal("window", { HubMobile: { network: () => '{"kind":"wifi"}' } });
+    expect(canDetectWifi()).toBe(true);
+    expect(photoAutoDownload()).toBe("wifi");
   });
 });
