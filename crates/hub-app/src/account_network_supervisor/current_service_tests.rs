@@ -16,7 +16,6 @@ use std::time::Duration;
 
 #[tokio::test]
 async fn explicit_invite_waits_for_existing_account_work() {
-    use crate::mailbox::fetch::FetchError;
     let service = CurrentService::new(None).await;
     let (_directory, app, node) = service.account().await;
     let account = node.identity().account_id();
@@ -24,17 +23,7 @@ async fn explicit_invite_waits_for_existing_account_work() {
     node.shutdown().await;
     let mut network = start(&app, &service).await;
     let resources = app.mailbox_resources.get(account).unwrap();
-    let held = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match resources.fetch.begin() {
-                Ok(opportunity) => break opportunity,
-                Err(FetchError::Busy) => tokio::time::sleep(Duration::from_millis(25)).await,
-                Err(error) => panic!("fixture admission failed: {error:?}"),
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let held = resources.fetch.begin_wait().await.unwrap();
     let preparing = tokio::spawn(async move {
         let result = network.prepare_friend_invite(now()).await;
         (result, network)
@@ -223,7 +212,11 @@ async fn run() {
                 Ok(_) => break,
                 Err(crate::MailboxInboxError::Busy) => {}
                 Err(crate::MailboxInboxError::Fetch(error))
-                    if matches!(error.as_ref(), crate::mailbox::fetch::FetchError::Busy) => {}
+                    if matches!(
+                        error.as_ref(),
+                        crate::mailbox::fetch::FetchError::Busy
+                            | crate::mailbox::fetch::FetchError::Deadline
+                    ) => {}
                 Err(error) => panic!("foreground receive failed: {error}"),
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
