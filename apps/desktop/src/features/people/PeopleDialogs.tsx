@@ -1,3 +1,5 @@
+import { FriendRequestOutcomePanel } from "./FriendRequestOutcomePanel";
+import type { FriendRequestSession } from "./friendRequestSession";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useEffect, useRef, useState } from "react";
 
@@ -63,6 +65,8 @@ export function FriendRequestModal({
   initialCode?: string;
   origin?: string;
 }) {
+  const { messages } = useI18n();
+  const [outcome, setOutcome] = useState<FriendRequestSession | null>(null);
   const request = usePeopleSessionStore((state) => state.request);
   const activeGeneration = useRef<number | null>(null);
 
@@ -95,7 +99,7 @@ export function FriendRequestModal({
       onSnapshot(response.snapshot);
       current.settle(accountId, generation, response);
       activeGeneration.current = null;
-      operation.complete();
+      setOutcome(peopleSessionStore.getState().request);
     } catch (error) {
       const current = peopleSessionStore.getState();
       if (!current.isCurrent(accountId, generation)) return;
@@ -113,6 +117,13 @@ export function FriendRequestModal({
     }
     onClose();
   }
+
+  if (outcome !== null) return (
+    <HubDialog open onClose={close} size="md" title={messages.people.addFriend}
+      closeLabel={messages.common.close}>
+      <FriendRequestOutcomePanel session={outcome} onDismiss={close} />
+    </HubDialog>
+  );
 
   return (
     <AddFriendDialog

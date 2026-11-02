@@ -4,6 +4,8 @@
 // publishes answered requests through the notification registry once their Space is available.
 // Individual admin requests are owned by the inbox source reader, avoiding duplicate alerts.
 
+import { toast } from "../../shared/ui/overlay/toast";
+import { commandErrorCode } from "../../bridge/scopedValidation";
 import { useEffect, useRef } from "react";
 import { publishInboxEvent } from "../../app/notifications/inboxPublisher";
 import { scopedCancelPendingJoin, scopedJoinRequestCounts, scopedPendingJoins } from "../../bridge/scopedJoinBridge";
@@ -16,6 +18,7 @@ import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 /** The Spaces this device stopped waiting on itself, so their rows leave without a word. */
 const cancelledHere = new Set<string>();
+const removedHere = new Set<string>();
 let refreshJoins: () => void = () => undefined;
 
 /** Reads both lists again now (a request just sent, a request just answered here). */
@@ -25,12 +28,20 @@ export function refreshScopedJoins(): void {
 
 /** Stops waiting on `spaceId` (or dismisses its refusal); the row leaves silently. */
 export async function cancelScopedPendingJoin(spaceId: string): Promise<void> {
+  const owner = scopedJoinsStore.getState().accountId;
   cancelledHere.add(spaceId);
   try {
     await scopedCancelPendingJoin(spaceId);
-  } finally {
-    refreshJoins();
+  } catch (error) {
+    if (scopedJoinsStore.getState().accountId === owner) cancelledHere.delete(spaceId);
+    throw error;
   }
+  const state = scopedJoinsStore.getState();
+  if (state.accountId !== owner) return;
+  removedHere.add(spaceId);
+  if (state.read !== null) state.apply({ ...state.read,
+    pending: state.read.pending.filter(join => join.spaceId !== spaceId) });
+  refreshJoins();
 }
 
 function spaceNameOf(spaceId: string): string | null {
@@ -51,6 +62,7 @@ export function useScopedJoinsOwner(accountId: string): void {
   useEffect(() => {
     scopedJoinsStore.getState().activate(accountId);
     cancelledHere.clear();
+    removedHere.clear();
     let alive = true;
     let running = false;
     let again = false;
@@ -82,14 +94,20 @@ export function useScopedJoinsOwner(accountId: string): void {
           const [pending, counts] = await Promise.all([scopedPendingJoins(), scopedJoinRequestCounts()]);
           if (!alive || scopedJoinsStore.getState().accountId !== accountId) return;
           const before = scopedJoinsStore.getState().read;
-          const next = { pending, counts };
+          const next = { pending: pending.filter(join => !removedHere.has(join.spaceId)), counts };
           const changes = diffScopedJoins(before, next, cancelledHere);
-          for (const join of before?.pending ?? []) if (!pending.some((row) => row.spaceId === join.spaceId)) cancelledHere.delete(join.spaceId);
+          for (const id of removedHere) if (!pending.some(row => row.spaceId === id)) {
+            cancelledHere.delete(id);
+            removedHere.delete(id);
+          }
           scopedJoinsStore.getState().apply(next);
           for (const change of changes) tell(change, before?.pending.find(join => join.spaceId === change.spaceId)?.requestedAtMs ?? 0);
         } while (again && alive);
-      } catch {
-        // The lists stay as last read; the next invalidation reads them again.
+      } catch (error) {
+        if (alive && scopedJoinsStore.getState().accountId === accountId) {
+          toast.show({ tone: "danger", title: latest.current.scopedSpaces.errorMessage(commandErrorCode(error)),
+            dedupeKey: "pending-joins-refresh" });
+        }
       } finally {
         running = false;
       }

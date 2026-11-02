@@ -176,13 +176,18 @@ export interface ScopedNamedPerson {
   displayName: string | null;
 }
 
+const memberNamesByList = new WeakMap<readonly ScopedNamedPerson[], ReadonlyMap<string, string>>();
+
 /** The Space display names people carry, by account id (pure); blank and missing names are left out. */
 export function scopedMemberNames(people: readonly ScopedNamedPerson[]): ReadonlyMap<string, string> {
+  const cached = memberNamesByList.get(people);
+  if (cached) return cached;
   const names = new Map<string, string>();
   for (const person of people) {
     const name = person.displayName?.trim() ?? "";
     if (name.length > 0 && !names.has(person.accountId)) names.set(person.accountId, name);
   }
+  memberNamesByList.set(people, names);
   return names;
 }
 
