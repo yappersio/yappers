@@ -531,6 +531,10 @@ pub fn causal_order(carried: Vec<Carried>) -> Vec<Carried> {
 
 /// Untimed harness evidence: every scope's exact signed records and heads.
 /// Call outside measurement/probe batches, never inside a timed event.
+#[expect(
+    clippy::type_complexity,
+    reason = "Each untimed scope snapshot contains its exact heads and signed record bytes."
+)]
 pub fn room_storage_snapshot(
     app: &HubApp,
     room: RoomId,

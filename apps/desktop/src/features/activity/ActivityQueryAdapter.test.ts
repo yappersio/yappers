@@ -101,7 +101,7 @@ describe("ActivityQueryAdapter", () => {
         lastAttemptAtMs: 3,
         nextRetryAtMs: 4,
         terminalAtMs: null,
-        mailboxStored: true,
+        progress: null, mailboxStored: true,
         secret: "not approved",
       },
     };

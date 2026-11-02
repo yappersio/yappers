@@ -81,7 +81,8 @@ fn signed_route_card(
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(
             authority.governance_envelopes().to_vec(),
         )
@@ -105,11 +106,6 @@ fn signed_route_card(
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
             ),
-            mailbox_service_endpoint_id: member.endpoint_id(),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([0x73; 16]),
         })
         .unwrap()
 }

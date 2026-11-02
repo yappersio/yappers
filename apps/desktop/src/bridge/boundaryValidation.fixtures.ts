@@ -3,7 +3,7 @@ import type { AppSnapshot, PacketDeliveryResponse, FriendControlResponse } from 
 export const snapshotFixture: AppSnapshot = {
   revision: 7,
   backend: { storeOpen: true, schemaVersion: 1, supportedSchemaVersion: 1,
-    contentStorageDegraded: false, network: { state: "waiting_for_account" }, mailbox: { state: "ready" } },
+    contentStorageDegraded: false, network: { state: "waiting_for_account" } },
   account: { state: "ready", accountId: "a".repeat(64), deviceId: "b".repeat(64), deviceGeneration: 1,
     profile: null, friendInvite: null, contacts: [], devices: { manifestId: "c".repeat(64), items: [] },
     isAdmin: true, backupPending: true },

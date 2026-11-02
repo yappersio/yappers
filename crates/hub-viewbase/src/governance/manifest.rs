@@ -1,4 +1,4 @@
-//! Manifest projection shares stable-authority checks across both account schemas.
+//! Manifest projection shares stable-authority checks for canonical account bodies.
 
 use super::*;
 
@@ -6,37 +6,11 @@ pub(super) fn derive_manifest(
     account_id: AccountId,
     accepted_count: usize,
     heads: &[GovernanceOpId],
-    mailbox: Option<MailboxInboxId>,
-    devices: &[DeviceGovernanceState],
-) -> Result<DeviceManifest, ManifestError> {
-    let mailbox_inbox_id = mailbox.ok_or(ManifestError::MissingMailbox)?;
+    devices: &[DeviceGovernanceState<hub_core::governance::DeviceAuthorizedPayload>],
+) -> Result<hub_core::manifest::DeviceManifest, ManifestError> {
     let (generation, governance_heads, active_devices) =
         manifest_parts(accepted_count, heads, devices)?;
-    let id_body = ManifestIdBody {
-        version: WireVersion::new(),
-        account_id,
-        generation,
-        governance_heads,
-        active_devices,
-        mailbox_inbox_id,
-    };
-    let manifest_id = derive_manifest_id(&id_body).map_err(|_| ManifestError::Encoding)?;
-    Ok(DeviceManifest {
-        version: WireVersion::new(),
-        manifest_id,
-        id_body,
-    })
-}
-
-pub(super) fn derive_current_manifest(
-    account_id: AccountId,
-    accepted_count: usize,
-    heads: &[GovernanceOpId],
-    devices: &[DeviceGovernanceState<hub_core::account_format_next::DeviceAuthorizedPayload>],
-) -> Result<hub_core::account_format_next::DeviceManifest, ManifestError> {
-    let (generation, governance_heads, active_devices) =
-        manifest_parts(accepted_count, heads, devices)?;
-    let id_body = hub_core::account_format_next::ManifestIdBody {
+    let id_body = hub_core::manifest::ManifestIdBody {
         version: WireVersion::new(),
         account_id,
         generation,
@@ -44,9 +18,9 @@ pub(super) fn derive_current_manifest(
         active_devices,
         ext: Default::default(),
     };
-    let manifest_id = hub_core::account_format_next::derive_manifest_id(&id_body)
-        .map_err(|_| ManifestError::Encoding)?;
-    Ok(hub_core::account_format_next::DeviceManifest {
+    let manifest_id =
+        hub_core::manifest::derive_manifest_id(&id_body).map_err(|_| ManifestError::Encoding)?;
+    Ok(hub_core::manifest::DeviceManifest {
         version: WireVersion::new(),
         manifest_id,
         id_body,

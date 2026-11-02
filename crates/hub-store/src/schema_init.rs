@@ -8,7 +8,9 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// only when a row format breaks. A table missing from an existing store is created empty, and a
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
-pub const CURRENT_SCHEMA_VERSION: u64 = 131;
+/// Schema 132 includes SO1 content-resource policy, current outbox and mailbox rows, local cards
+/// and relationship request nodes. Retired transport tables have no reader.
+pub const CURRENT_SCHEMA_VERSION: u64 = 132;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
@@ -22,7 +24,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
         }
     }
 
-    let write = crate::durable_write(&database)?;
+    let write = crate::durable_write(database)?;
     open_current_tables(&write)?;
 
     // R-STORE-3 phase 2: an existing store's derived inbox and source rows are checked, and
@@ -32,7 +34,6 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
         rebuild_inbox_derived_rows_in_write(&write, true)?;
     }
     crate::inbox::retention::initialize_in_write(&write, fresh)?;
-    crate::mailbox_receipt_obligation::initialize_in_write(&write, fresh)?;
     initialize_repository_usage(&write, fresh)?;
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
@@ -54,7 +55,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 
 fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     crate::reporting::initialize(write)?;
-    crate::mailbox_next::schema::open_tables(write)?;
+    crate::mailbox::schema::open_tables(write)?;
     write.open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?;
     write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
     write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
@@ -127,14 +128,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
-    write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
-    write.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
-    write.open_table(schema::MAILBOX_TERMINAL)?;
-    write.open_table(schema::MAILBOX_RECEIPT_OBLIGATIONS)?;
-    write.open_table(schema::MAILBOX_RECEIPT_OBLIGATION_USAGE)?;
-    write.open_table(schema::MAILBOX_RECEIPT_OBLIGATION_EXPIRY)?;
-    write.open_table(schema::MAILBOX_RECEIPT_OBLIGATION_SENDERS)?;
-    write.open_table(schema::MAILBOX_RECEIPT_OBLIGATION_DUE)?;
+    write.open_table(schema::LOCAL_HUB_CARDS)?;
     for definition in schema::REPOSITORY_TABLES {
         write.open_table(definition)?;
     }

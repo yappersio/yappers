@@ -14,10 +14,7 @@ use hub_core::{
         DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceOpIdBody,
         GovernanceRefs, GovernanceUnsigned,
     },
-    ids::{
-        AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, RoomId, RoomOperationId},
     limits::{
         GOVERNANCE_HEADS_PARENTS, ROOM_JOIN_LINK_MAX_USES, ROOM_JOIN_LINK_REQUEST_ACTIVATION_BYTES,
         ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES, ROOM_JOIN_LINK_REQUEST_BYTES,
@@ -89,7 +86,6 @@ fn authorization(account: AccountId, parents: usize) -> GovernanceEnvelope {
         signing_public_key: Ed25519PublicKey::from_bytes([8; 32]),
         encryption_public_key: X25519PublicKey::from_bytes([9; 32]),
         iroh_endpoint_id: IrohEndpointId::from_bytes([10; 32]),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([11; 32]),
     })
     .unwrap();
     let parents = (0..parents)

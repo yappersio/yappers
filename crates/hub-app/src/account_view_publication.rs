@@ -219,7 +219,7 @@ impl HubApp {
             .account_views()
             .load_checkpoint_candidate(local_account)?
             .with_projected_peer_governance(projected_peer)?;
-        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
+        let prepared = prepare_account_view_from_evidence(self.store(), evidence, false, None)?;
         let PreparedAccountViewPublication {
             evidence,
             checkpoint,
@@ -666,7 +666,7 @@ pub(crate) fn prepare_account_view_publication(
     let evidence = store
         .account_views()
         .load_publication_candidate(account_id, packet_id)?;
-    prepare_account_view_from_evidence(evidence, true, None)
+    prepare_account_view_from_evidence(store, evidence, true, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view(
@@ -687,7 +687,7 @@ pub(crate) fn prepare_growth_account_view(
     let evidence = store
         .account_views()
         .load_growth_candidate(account_id, peer)?;
-    prepare_account_view_from_evidence(evidence, false, None)
+    prepare_account_view_from_evidence(store, evidence, false, None)
 }
 
 pub(crate) fn prepare_rebuilt_account_view_with_authority(
@@ -706,7 +706,7 @@ pub(crate) fn prepare_rebuilt_account_view_with_authority(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(evidence, false, authority)
+    prepare_account_view_from_evidence(store, evidence, false, authority)
 }
 
 /// SW-23: the account's current view for a read-only fold -- the Space
@@ -732,7 +732,7 @@ pub(crate) fn prepare_account_view_for_reading(
         }
         None => None,
     };
-    prepare_account_view_from_evidence(evidence, false, authority)
+    prepare_account_view_from_evidence(store, evidence, false, authority)
 }
 
 pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
@@ -745,10 +745,11 @@ pub(crate) fn prepare_checkpoint_candidate_with_peer_governance(
     if evidence.peer_governance().is_empty() {
         return Ok(None);
     }
-    prepare_account_view_from_evidence(evidence, false, None).map(Some)
+    prepare_account_view_from_evidence(store, evidence, false, None).map(Some)
 }
 
 fn prepare_account_view_from_evidence(
+    store: &Store,
     evidence: UntrustedAccountViewEvidence,
     finalize_publication: bool,
     cached_authority: Option<&crate::CurrentManifestAuthority>,
@@ -839,6 +840,7 @@ fn prepare_account_view_from_evidence(
         .collect::<Vec<_>>();
     let peer_contexts = build_peer_contexts(evidence.peer_governance())?;
     let (relationships, unrelated_blocks, unrelated_intervals) = reduce_relationships(
+        store,
         account_id,
         &evidence,
         local_governance,
@@ -870,6 +872,10 @@ fn prepare_account_view_from_evidence(
     })
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "Checkpoint loading returns its applied checkpoint, source reductions and document descriptors."
+)]
 fn reduce_local_account_evidence(
     account_id: AccountId,
     governance: &CompleteGovernance,
@@ -967,6 +973,9 @@ struct PeerContext {
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
 }
+mod request_nodes;
+mod request_parents;
+pub(crate) use request_parents::requested_parents;
 
 fn build_peer_contexts(
     peers: &[AccountViewPeerGovernanceEvidence],
@@ -1095,6 +1104,7 @@ pub(crate) fn validate_synced_relationship_records(
 struct GroupedRelationshipRecords {
     events: BTreeMap<RelationshipLaneSelector, Vec<SignedRelationshipEvent>>,
     openings: BTreeMap<RelationshipLaneSelector, Vec<RelationshipLaneFreezeOpening>>,
+    requests: Vec<hub_core::mailbox::request::RequestPlain>,
 }
 
 fn group_relationship_records(
@@ -1103,10 +1113,14 @@ fn group_relationship_records(
 ) -> Result<GroupedRelationshipRecords, AccountViewPublicationError> {
     let mut events = BTreeMap::new();
     let mut openings = BTreeMap::new();
+    let mut requests = Vec::new();
     for record in records {
-        record
-            .validate_for_descriptor(descriptor)
-            .map_err(|_| AccountViewPublicationError::EvidenceMismatch)?;
+        if record.validate_for_descriptor(descriptor).is_err() {
+            if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+                continue;
+            }
+            return Err(AccountViewPublicationError::EvidenceMismatch);
+        }
         if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
             let event = decode_canonical_body::<SignedRelationshipEvent>(record.value.as_slice())?;
             let body = &event.unsigned.id_body;
@@ -1119,6 +1133,11 @@ fn group_relationship_records(
                 })
                 .or_insert_with(Vec::new)
                 .push(event);
+        } else if record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST {
+            let (request, _) = hub_core::codec::decode_canonical_body_preserving_unknown::<
+                hub_core::mailbox::request::RequestPlain,
+            >(record.value.as_slice())?;
+            requests.push(request);
         } else {
             let opening =
                 decode_canonical_body::<RelationshipLaneFreezeOpening>(record.value.as_slice())?;
@@ -1140,7 +1159,11 @@ fn group_relationship_records(
     {
         return Err(AccountViewPublicationError::EvidenceMismatch);
     }
-    Ok(GroupedRelationshipRecords { events, openings })
+    Ok(GroupedRelationshipRecords {
+        events,
+        openings,
+        requests,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -1161,6 +1184,22 @@ fn reduce_relationship_lanes(
     missing_peer_authority: MissingPeerAuthority,
 ) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
     let mut reductions = Vec::new();
+    let local_revokes = local_governance
+        .reduction()
+        .devices
+        .iter()
+        .flat_map(|device| &device.generations)
+        .flat_map(|generation| &generation.freezes)
+        .map(|freeze| freeze.governance_op_id)
+        .collect::<BTreeSet<_>>();
+    let peer_revokes = peers
+        .get(&peer_account)
+        .into_iter()
+        .flat_map(|peer| &peer.governance.reduction().devices)
+        .flat_map(|device| &device.generations)
+        .flat_map(|generation| &generation.freezes)
+        .map(|freeze| freeze.governance_op_id)
+        .collect::<BTreeSet<_>>();
     for (selector, lane_events) in grouped.events {
         let (governance, manifests) = if selector.event_account == local_account {
             (local_governance, local_manifests)
@@ -1188,11 +1227,24 @@ fn reduce_relationship_lanes(
             })
             .transpose()?
             .unwrap_or_default();
+        let foreign_revokes = if selector.event_account == local_account {
+            &peer_revokes
+        } else {
+            &local_revokes
+        };
+        let openings = grouped
+            .openings
+            .get(&selector)
+            .into_iter()
+            .flatten()
+            .filter(|opening| !foreign_revokes.contains(&opening.revoke_governance_op_id))
+            .cloned()
+            .collect::<Vec<_>>();
         reductions.push(reduce_relationship_lane(RelationshipLaneInput {
             selector,
             governance,
             events: &lane_events,
-            freeze_openings: grouped.openings.get(&selector).map_or(&[], Vec::as_slice),
+            freeze_openings: &openings,
             manifests,
             quarantine,
         })?);
@@ -1200,7 +1252,12 @@ fn reduce_relationship_lanes(
     Ok(reductions)
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "The pair projection returns contacts, retirement identities and block intervals together."
+)]
 fn reduce_relationships(
+    store: &Store,
     local_account: AccountId,
     evidence: &UntrustedAccountViewEvidence,
     local_governance: &CompleteGovernance,
@@ -1234,7 +1291,23 @@ fn reduce_relationships(
             None if !reservation.materialized => Vec::new(),
             None => return Err(AccountViewPublicationError::EvidenceMismatch),
         };
-        let grouped = group_relationship_records(&reservation.descriptor, &records)?;
+        let mut grouped = group_relationship_records(&reservation.descriptor, &records)?;
+        let request_nodes = request_nodes::reduce(
+            store,
+            std::mem::take(&mut grouped.requests),
+            grouped
+                .openings
+                .values()
+                .flatten()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            evidence,
+            local_governance,
+            local_manifests,
+            peers,
+            &reservation.descriptor,
+        )?;
         let reductions = reduce_relationship_lanes(
             local_account,
             peer_account,
@@ -1255,12 +1328,14 @@ fn reduce_relationships(
             }
         }
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &request_nodes.local,
             event_account: local_account,
             peer_account,
             lanes: &local_lanes,
             quarantine: direction_quarantine(evidence, local_account, peer_account)?,
         })?;
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &request_nodes.peer,
             event_account: peer_account,
             peer_account: local_account,
             lanes: &peer_lanes,
@@ -1296,12 +1371,14 @@ fn reduce_relationships(
             continue;
         }
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: local_account,
             peer_account,
             lanes: &[],
             quarantine: direction_quarantine(evidence, local_account, peer_account)?,
         })?;
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: peer_account,
             peer_account: local_account,
             lanes: &[],
@@ -1379,14 +1456,15 @@ fn build_evidence_frontier(
     let documents = evidence
         .documents()
         .iter()
-        .map(|document| AccountDocumentFrontier {
-            document_id: document.document_id,
-            descriptor: document.descriptor.clone(),
-            revision: document.revision,
-            heads: BoundedVec::new(document.heads.clone())
-                .expect("store document head bound fits sync head bound"),
+        .map(|document| {
+            Ok::<_, hub_core::bounded::LimitError>(AccountDocumentFrontier {
+                document_id: document.document_id,
+                descriptor: document.descriptor.clone(),
+                revision: document.revision,
+                heads: BoundedVec::new(document.heads.clone())?,
+            })
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, _>>()?;
     let peer_governance = evidence
         .peer_governance()
         .iter()
@@ -1566,10 +1644,7 @@ impl From<AccountViewPublicationError> for RebuildAccountViewError {
 /// stranger -- never reaches the account view, so no number of them can make it unreadable.
 #[cfg(test)]
 mod relationship_peer_scope_tests {
-    use hub_core::{
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-    };
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
     use super::*;
@@ -1617,7 +1692,6 @@ mod relationship_peer_scope_tests {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([7; 32]),
-                    MailboxInboxId::from_bytes([8; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )

@@ -5,7 +5,7 @@ use hub_core::{
         CanonicalBody, WireBody, decode_canonical_body, decode_wire_frame, encode_canonical_body,
         encode_wire_frame,
     },
-    control::{MailboxCommand, PairingBody},
+    control::PairingBody,
     device_sync::DeviceSyncBody,
     frame::decode_frame,
     friend_code::FriendCode,
@@ -42,7 +42,7 @@ fn exercise(data: &[u8]) {
 
     decode_body::<DeviceSyncBody>(data);
     decode_body::<PairingBody>(data);
-    decode_body::<MailboxCommand>(data);
+    decode_body::<hub_core::mailbox::ops::MailboxFrame>(data);
     decode_body::<DeviceAuthorizedPayload>(data);
     decode_body::<DeviceRevokedWithLanesPayload>(data);
     decode_body::<GovernanceOpIdBody>(data);
@@ -73,7 +73,7 @@ fn exercise(data: &[u8]) {
 
     decode_wire::<DeviceSyncBody>(data);
     decode_wire::<PairingBody>(data);
-    decode_wire::<MailboxCommand>(data);
+    decode_wire::<hub_core::mailbox::ops::MailboxFrame>(data);
     decode_wire::<GovernanceEnvelope>(data);
     decode_wire::<SignedOp>(data);
     decode_wire::<HubCard>(data);

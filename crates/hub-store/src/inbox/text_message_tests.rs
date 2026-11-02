@@ -11,8 +11,8 @@ use hub_core::{
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
-        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
-        OperationId, RelationshipEventId,
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, ManifestId, OperationId,
+        RelationshipEventId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
@@ -78,7 +78,6 @@ impl Fixture {
             .authorize_device(
                 &sender,
                 IrohEndpointId::from_bytes([1; 32]),
-                MailboxInboxId::from_bytes([1; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -109,7 +108,6 @@ impl Fixture {
             .authorize_device(
                 &replacement,
                 IrohEndpointId::from_bytes([3; 32]),
-                self.sender_manifest.id_body.mailbox_inbox_id,
                 GovernanceRefs::new(vec![self.sender_governance[0].unsigned.governance_op_id])
                     .unwrap(),
                 1,
@@ -913,6 +911,7 @@ fn provenance(
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -925,7 +924,6 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> Devi
             iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

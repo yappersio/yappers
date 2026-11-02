@@ -1,156 +1,136 @@
-#[path = "../../../crates/hub-app/tests/support/seeded_fresh_account.rs"]
-mod seeded_fresh_account;
-use seeded_fresh_account::SeededFreshAccountFixture;
-
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use hub_app::{
-    DefaultMailboxRoute, FriendDeliveryPath, HubApp, InitialVaultProtector, resolve_friend_code,
-    send_friend_request,
+//! First contact retains exact signed R after real service custody, independent of live peers.
+#[path = "../../../crates/hub-app/src/service_test_support.rs"]
+mod service;
+use hub_app::{FriendDeliveryPath, import_friend_invite_on_endpoint, send_friend_request};
+use hub_core::{
+    friend::FriendDisplayName, mailbox::storage_types::client_request::RequestDeliveryState,
 };
-use hub_core::friend::FriendDisplayName;
-use hub_crypto::VaultPassword;
-use hub_mailbox::{
-    AdaptiveProofOfWorkPolicy, MailboxAbusePolicy, MailboxService, MailboxServiceConfig,
-};
-use hub_net::EndpointMode;
-
-const ACCOUNT_A_MNEMONIC: &str =
-    "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const ACCOUNT_B_MNEMONIC: &str =
-    "legal winner thank year wave sausage worth useful legal winner thank yellow";
+use service::CurrentService;
+use std::sync::Arc;
 
 #[tokio::test]
-async fn offline_friend_request_stays_in_outbox_after_mailbox_ack() {
-    offline_friend_request_through(MailboxAbusePolicy::default()).await;
-}
-
-/// Backlog item 7h: a mailbox that asks work of every first contact answers
-/// the friend request's first submission with the work it owes; the client
-/// solves it and submits again, and the request is taken as before.
-#[tokio::test]
-async fn a_first_contact_friend_request_solves_the_work_its_mailbox_asks() {
-    offline_friend_request_through(
-        MailboxAbusePolicy::new(
-            60_000,
-            120,
-            120,
-            240,
-            120,
-            AdaptiveProofOfWorkPolicy::enabled(1, 2, 3).unwrap(),
-        )
-        .unwrap(),
-    )
-    .await;
-}
-
-async fn offline_friend_request_through(policy: MailboxAbusePolicy) {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap()
-        .with_abuse_policy(policy),
-    )
-    .await
-    .unwrap();
-    let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-    let directory_a = tempfile::tempdir().unwrap();
-    let directory_b = tempfile::tempdir().unwrap();
-    let app_a = HubApp::open(Some(directory_a.path())).unwrap();
-    let app_b = HubApp::open(Some(directory_b.path())).unwrap();
-    let password_a = VaultPassword::new("friend-request-a");
-    let password_b = VaultPassword::new("friend-request-b");
-    let account_a = app_a
-        .create_seeded_account_fixture(
-            ACCOUNT_A_MNEMONIC,
-            InitialVaultProtector::Password(&password_a),
-        )
-        .unwrap()
-        .account_id();
-    let account_b = app_b
-        .create_seeded_account_fixture(
-            ACCOUNT_B_MNEMONIC,
-            InitialVaultProtector::Password(&password_b),
-        )
-        .unwrap()
-        .account_id();
-    let node_a = app_a
-        .unlock_local_device_password(&password_a, 1)
-        .unwrap()
-        .bind(EndpointMode::LocalOnly)
+async fn offline_friend_request_retains_exact_r_after_custody_and_restart() {
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_env_filter("hub_app::mailbox::requests=debug,hub_app::delivery_retry_runtime=debug")
+        .try_init();
+    let service = CurrentService::new(None).await;
+    let (directory, app, node) = service.account().await;
+    let (_peer_directory, peer, peer_node) = service.account().await;
+    let account = node.identity().account_id();
+    let peer_id = peer_node.identity().account_id();
+    let invite = peer
+        .current_friend_invite(peer_node.shared_signing_device().as_ref(), "Recipient")
+        .unwrap();
+    let resolved = import_friend_invite_on_endpoint(&app, node.endpoint(), account, &invite)
         .await
         .unwrap();
-    let node_b = app_b
-        .unlock_local_device_password(&password_b, 1)
-        .unwrap()
-        .bind(EndpointMode::LocalOnly)
-        .await
-        .unwrap();
-    let now_ms = current_time_ms();
-    let card_a = node_a
-        .prepare_local_hub_card(&app_a, &route, now_ms)
-        .unwrap();
-    node_a
-        .publish_local_hub_card(&app_a, &route, &card_a, now_ms)
-        .await
-        .unwrap();
-    let card_b = node_b
-        .prepare_local_hub_card(&app_b, &route, now_ms)
-        .unwrap();
-    node_b
-        .publish_local_hub_card(&app_b, &route, &card_b, now_ms)
-        .await
-        .unwrap();
-    let peer = resolve_friend_code(&app_a, &node_a, &route, card_b.friend_code())
-        .await
-        .unwrap();
-    node_b.shutdown().await;
-
+    peer_node.shutdown().await;
+    let now = hub_core::time::unix_now_ms_saturating();
     let delivery = send_friend_request(
-        &app_a,
-        &node_a,
-        peer.imported().card(),
-        FriendDisplayName::new("Account A".to_owned()).unwrap(),
+        &app,
+        &node,
+        resolved.imported().card(),
+        FriendDisplayName::new("Sender".into()).unwrap(),
         None,
-        now_ms + 1,
+        now,
     )
     .await
     .unwrap();
-    assert_eq!(delivery.peer_account, account_b);
-    assert_eq!(delivery.path, FriendDeliveryPath::MailboxSubmitted);
-    let stored = app_a
+    assert!(matches!(
+        delivery.path,
+        FriendDeliveryPath::MailboxSubmitted | FriendDeliveryPath::Deferred
+    ));
+    let retries = hub_app::DeliveryRetryRuntime::spawn(
+        Arc::clone(&app),
+        node.endpoint().clone(),
+        node.shared_signing_device(),
+        Vec::new(),
+        hub_app::DeliveryRetryRuntimeConfig::default(),
+    )
+    .unwrap();
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let row = app
+                .store()
+                .mailbox()
+                .request_intent(account, *delivery.request_id.as_bytes())
+                .unwrap()
+                .unwrap();
+            if row
+                .destinations
+                .as_slice()
+                .iter()
+                .any(|exact| exact.decode().unwrap().state == RequestDeliveryState::COMMITTED)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    let diagnostic = app
         .store()
-        .outbox()
-        .get(delivery.delivery_id)
+        .mailbox()
+        .request_intent(account, *delivery.request_id.as_bytes())
         .unwrap()
         .unwrap();
-    assert!(stored.mailbox_copy.is_some());
-    assert_eq!(stored.envelope.from_account, account_a);
-    assert_eq!(stored.envelope.to_account, account_b);
-    assert_eq!(
-        app_a
-            .store()
-            .outbox()
-            .pending_due_for_route(u64::MAX, account_a, account_b, 10)
-            .unwrap()
-            .len(),
-        1
+    let states = diagnostic
+        .destinations
+        .as_slice()
+        .iter()
+        .map(|entry| {
+            let entry = entry.decode().unwrap();
+            (entry.state.code(), entry.retry_at_ms)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        completed.is_ok(),
+        "offline R continuation: phase={}, destinations={states:?}, now={}",
+        diagnostic.phase.code(),
+        hub_core::time::unix_now_ms_saturating()
     );
-    assert_eq!(mailbox.store().health_snapshot().unwrap().queue_count, 1);
-
-    node_a.shutdown().await;
-    mailbox.shutdown().await.unwrap();
-}
-
-fn current_time_ms() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+    assert!(delivery.packet_id.is_none() && delivery.delivery_id.is_none());
+    let row = app
+        .store()
+        .mailbox()
+        .request_intent(account, *delivery.request_id.as_bytes())
+        .unwrap()
+        .unwrap();
+    assert!(
+        row.destinations
+            .as_slice()
+            .iter()
+            .any(|exact| exact.decode().unwrap().state == RequestDeliveryState::COMMITTED)
+    );
+    assert_eq!(row.request.decode().unwrap().recipient, peer_id);
+    let exact = row.request.as_bytes().to_vec();
+    let deadline = row.not_after;
+    assert!(
+        app.store()
+            .outbox()
+            .pending_due(u64::MAX, 64)
             .unwrap()
-            .as_millis(),
-    )
-    .unwrap()
+            .is_empty()
+    );
+    assert!(
+        peer.store()
+            .mailbox()
+            .load_ticket(peer_id, account)
+            .unwrap()
+            .is_none()
+    );
+    retries.shutdown().await.unwrap();
+    node.shutdown().await;
+    drop(app);
+    let reopened = hub_app::HubApp::open(Some(directory.path())).unwrap();
+    let retained = reopened
+        .store()
+        .mailbox()
+        .request_intent(account, *delivery.request_id.as_bytes())
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.request.as_bytes(), exact);
+    assert_eq!(retained.not_after, deadline);
+    service.shutdown().await;
 }

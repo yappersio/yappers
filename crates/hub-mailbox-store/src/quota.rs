@@ -2,7 +2,7 @@
 //! I01/I08: request pools remain distinct from contact grants; terminal metadata
 //! is reserved separately and never consumes a recipient's resident allowance.
 
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     ids::{AllocationId, GrantId, SlotId},
     storage_types::data_rows::{CopyMetaRow, PoolKind, UsageRow},
 };

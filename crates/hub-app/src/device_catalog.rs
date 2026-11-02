@@ -46,8 +46,8 @@ use pages::*;
 pub use summaries::PeerGovernanceRefreshRequirement;
 use summaries::*;
 pub(crate) use summaries::{
-    holds_every_target, is_pending_inbound, local_holds_peer_target,
-    manifest_and_summaries_from_checkpoint, manifest_and_summaries_from_prepared,
+    holds_every_target, local_holds_peer_target, manifest_and_summaries_from_checkpoint,
+    manifest_and_summaries_from_prepared,
 };
 
 use summary_targets::SummaryTarget;

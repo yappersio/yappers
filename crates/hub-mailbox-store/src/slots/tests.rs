@@ -9,7 +9,7 @@ use crate::{
 use hub_core::{
     bounded::BoundedVec,
     codec::decode_canonical_body,
-    mailbox_next::{
+    mailbox::{
         copy::Wake,
         inbox::AckDisposition,
         ops::FrameKind,
@@ -18,7 +18,7 @@ use hub_core::{
     },
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::{MailboxSigningKey, slot_id};
+use hub_crypto::mailbox::{MailboxSigningKey, slot_id};
 
 fn raw(f: &Fixture, index: usize) -> Vec<u8> {
     f.store
@@ -36,7 +36,7 @@ fn raw(f: &Fixture, index: usize) -> Vec<u8> {
 fn authenticate(
     f: &Fixture,
     index: usize,
-) -> crate::Result<(crate::Actor, hub_core::mailbox_next::replies::AuthReply)> {
+) -> crate::Result<(crate::Actor, hub_core::mailbox::replies::AuthReply)> {
     let context = f.context(index, 95);
     let mut request = Auth {
         role: AuthRole::SLOT,

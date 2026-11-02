@@ -47,8 +47,7 @@ function networkSnapshot(state: "ready" | "error"): AppSnapshot {
       supportedSchemaVersion: 1,
       contentStorageDegraded: false,
       network: { state },
-      mailbox: { state: "ready" },
-    },
+      },
     account: { state: "uninitialized", pairing: null },
   };
 }

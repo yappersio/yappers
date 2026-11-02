@@ -56,8 +56,8 @@ pub struct BotArgs {
     /// The log file (appended).
     #[arg(long)]
     pub log: PathBuf,
-    /// The app's resource directory (where a bundled operator mailbox route
-    /// is found); `HUB_OPERATOR_MAILBOX` takes precedence.
+    /// The app's resource directory (where a bundled signed mailbox catalog
+    /// is found); `HUB_MAILBOX_CATALOG` takes precedence.
     #[arg(long)]
     pub resource_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 4)]
@@ -235,6 +235,10 @@ pub type CmdResult = Result<Value, CmdError>;
 
 async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     let out = Output::new();
+    if let Err(error) = crate::mailbox::configure_hints() {
+        out.event(&json!({ "event": protocol::EVENT_FATAL, "error": error }));
+        return ExitCode::from(3);
+    }
     tracing::info!(target: "swarm", bot = %args.name, pid = std::process::id(), "bot starting");
     if let Err(error) = std::fs::create_dir_all(&args.work_dir) {
         out.event(

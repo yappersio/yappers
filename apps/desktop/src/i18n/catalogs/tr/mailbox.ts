@@ -2,14 +2,21 @@ import { commandErrorMessage } from "../../commandErrors";
 // Turkish catalog mirror of ../en/mailbox.ts (see that file's own doc).
 
 import type {
-  MailboxEffectiveKind,
-  MailboxFallbackReason,
   MailboxTestError,
 } from "../../../bridge/mailboxSettingsBridge";
 import type { MailboxRouteTextError } from "../../../features/settings/mailboxSettingsModel";
 import type { MessageCatalog } from "../../types";
 
 export const mailboxMessages: MessageCatalog["mailbox"] = {
+  setupStatus: "Kurulum",
+  setUp: "Kuruldu",
+  deliveryHealth: "Çevrimdışı teslimat",
+  health: {
+    unknown: "Henüz kontrol edilmedi",
+    healthy: "Kullanılabilir",
+    degraded: "Teslimat daha uzun sürebilir",
+    unavailable: "Şu anda kullanılamıyor",
+  },
   section: "Posta kutusu",
   title: "Posta kutusu",
   description:
@@ -18,11 +25,8 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   operator: "Yappers posta kutusu",
   recommended: "Önerilen",
   operatorHint:
-    "Varsayılan. Yappers kapalıyken de herkes sana ulaşır.",
-  operatorUnavailable: "Bu Yappers sürümünde hazır posta kutusu yok.",
-  thisDevice: "Yalnızca bu cihaz",
-  thisDeviceHint:
-    "Sana yalnızca Yappers açıkken ulaşılır.",
+    "Bu sürüm için yapılandırılmış posta kutularını kullan.",
+  operatorUnavailable: "Bu uygulamada Yappers posta kutusu henüz kurulmadı.",
   custom: "Özel bir posta kutusu",
   customHint:
     "Başka birinin posta kutusu. Verdiği rotayı yapıştır.",
@@ -50,34 +54,8 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   applied: "Posta kutusu ayarları uygulandı.",
   inUse: "Şu an kullanılan",
   notSetUp: "Henüz kurulmadı",
-  effective: (kind: MailboxEffectiveKind, endpoint: string): string => {
-    switch (kind) {
-      case "operator":
-        return `Yappers posta kutusu (${endpoint})`;
-      case "this_device":
-        return `Bu cihaz (${endpoint})`;
-      case "custom":
-        return `Özel posta kutun (${endpoint})`;
-      case "other":
-        return `Başka bir posta kutusu (${endpoint})`;
-    }
-  },
-  fallback: (reason: MailboxFallbackReason): string => {
-    switch (reason) {
-      case "operator_unavailable":
-        return "Bu sürümde hazır posta kutusu yok; bu cihazınki kullanılıyor.";
-      case "rotation_in_grace":
-        return "Posta kutun yeni değişti. Eskisi bırakılınca tekrar uygula.";
-      case "mailbox_not_adopted":
-        return "Posta kutusu kurulamadı; eskisi kullanılıyor. Rotayı kontrol edip tekrar uygula.";
-      case "waits_for_network":
-        return "Kaydedildi. Ağ bir sonraki başlayışta uygular.";
-      case "changed_elsewhere":
-        return "Başka bir cihazın posta kutusunu değiştirdi. Geri dönmek için tekrar uygula.";
-    }
-  },
-  graceEnds: (date: string) =>
-    `Önceki posta kutun ${date} tarihine kadar kontrol edilmeye devam ediyor.`,
+  setupPending: "Posta kutusu kurulumu tamamlanmadı. Yeniden denemek için uygulamayı çevrimiçi tutun.",
+  configurationUnavailable: "Yapılandırılmış bazı posta kutuları kullanılamıyor.",
   loadError: "Posta kutusu ayarları yüklenemedi.",
   refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code, "mailbox.refusal", graceEnds),
 };

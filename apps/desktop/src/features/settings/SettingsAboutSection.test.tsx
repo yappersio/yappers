@@ -8,8 +8,7 @@ import { SettingsAboutSection } from "./SettingsAboutSection";
 
 const backend: AppSnapshot["backend"] = {
   storeOpen: true, schemaVersion: 1, supportedSchemaVersion: 2,
-  contentStorageDegraded: false, network: { state: "stopped" }, mailbox: { state: "ready" },
-};
+  contentStorageDegraded: false, network: { state: "stopped" }, };
 function parts(node: MarkupNode, scope: string, part: string): MarkupNode[] {
   const found = node.attrs["data-scope"] === scope && node.attrs["data-part"] === part ? [node] : [];
   return found.concat(node.children.flatMap((child) => parts(child, scope, part)));

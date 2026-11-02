@@ -55,8 +55,8 @@ export function createPairingBackend() {
   let ordinal = 0;
   let revision = 1;
 
-  const UNINITIALIZED_BACKEND = { network: "waiting_for_account", mailbox: "disabled" };
-  const READY_BACKEND = { network: "ready", mailbox: "ready" };
+  const UNINITIALIZED_BACKEND = "waiting_for_account";
+  const READY_BACKEND = "ready";
 
   function snapshotFor(account, backendState) {
     revision += 1;
@@ -67,8 +67,7 @@ export function createPairingBackend() {
         schemaVersion: 20,
         supportedSchemaVersion: 20,
         contentStorageDegraded: false,
-        network: { state: backendState.network },
-        mailbox: { state: backendState.mailbox },
+        network: { state: backendState },
       },
       account,
     };

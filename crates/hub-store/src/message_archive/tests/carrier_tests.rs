@@ -23,7 +23,7 @@ use hub_core::{
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::{
-        AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId, PacketId,
+        AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, PacketId,
         RelationshipEventId,
     },
     manifest::{
@@ -89,7 +89,6 @@ impl Fixture {
             .authorize_device(
                 &peer_device,
                 IrohEndpointId::from_bytes([1; 32]),
-                MailboxInboxId::from_bytes([1; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -1129,6 +1128,7 @@ fn pending_intents_survive_reopen() {
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -1141,7 +1141,6 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
             iroh_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

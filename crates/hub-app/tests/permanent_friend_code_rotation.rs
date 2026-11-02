@@ -2,69 +2,30 @@
 //! code resolvable by republishing the chunks it captured. All registry operations are in
 //! memory; no sockets or external services are used.
 
-use hub_app::{HubApp, InitialVaultProtector, ShortCodeUseError};
+use hub_app::{HubApp, ShortCodeUseError};
 use hub_core::{
-    friend_invite::FriendInvite,
-    hub_card::HubCardUnsigned,
-    ids::IrohEndpointId,
-    manifest::{DirectAddresses, RelayUrls},
-    wire::{FriendSubmissionSecret, WireVersion},
+    bounded::BoundedBytes, friend_invite::FriendInvite, mailbox::request::FriendDiscovery,
 };
-use hub_crypto::{VaultPassword, VaultRecordKind, short_ticket_chunk_count};
+use hub_crypto::short_ticket_chunk_count;
 use hub_net::short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry};
-use hub_store::VaultKey;
+use hub_store::mailbox::test_support::{Fixture, owner_image};
 
 #[tokio::test]
 #[ignore = "open bug: a permanent code's published ticket never expires, so its chunks replay"]
 async fn rotated_permanent_code_cannot_be_kept_resolvable_by_its_former_holder() {
     const NOW: u64 = 1_800_000_000_000;
-    let directory = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    let password = VaultPassword::new("permanent code rotation password");
-    let created = app
-        .create_account(InitialVaultProtector::Password(&password))
-        .unwrap();
-    let identity = created.account().identity();
-    let device = app
-        .store()
-        .vault()
-        .unlock_device_password(
-            VaultKey::new(identity.account_id(), VaultRecordKind::Device),
-            &password,
-            NOW,
-        )
-        .unwrap();
-    let authority = app
-        .current_manifest_authority(identity.account_id())
-        .unwrap();
-    let manifest = authority.manifest();
-    let card = device
-        .device()
-        .sign_hub_card(HubCardUnsigned {
-            version: WireVersion::new(),
-            account_id: identity.account_id(),
-            rotation_epoch: 1,
-            signer_device_id: identity.device_id(),
-            signer_device_generation: identity.device_generation(),
-            signer_public_key: device.device().signing_key().public_key(),
-            iroh_endpoint_id: identity.iroh_endpoint_id(),
-            route: None,
-            manifest_id: manifest.manifest_id,
-            manifest_generation: manifest.id_body.generation,
-            inline_manifest_proof: Some(app.current_manifest_proof(identity.account_id()).unwrap()),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
-                *hub_net::IrohSecretKey::from_bytes(&[71; 32])
-                    .public()
-                    .as_bytes(),
-            ),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([72; 16]),
-            ext: Default::default(),
-        })
-        .unwrap();
-    let invite = FriendInvite::new(card).unwrap();
+    let f = Fixture::new();
+    let image = owner_image(&f, 1, 1, 1);
+    let invite = FriendInvite::new(&FriendDiscovery {
+        account_id: f.local.account(),
+        name: BoundedBytes::new(b"Owner".to_vec()).unwrap(),
+        bootstrap: image.root_bootstrap,
+        authority: image.own_authority,
+        ext: Default::default(),
+    })
+    .unwrap();
+    drop(f.store);
+    let app = HubApp::open(Some(f.directory.path())).unwrap();
     let registry = MemoryShortCodeRegistry::default();
     let old = app
         .short_codes()

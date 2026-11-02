@@ -4,8 +4,8 @@
 
 use super::*;
 use crate::test_support::Fixture;
-use hub_core::mailbox_next::work::{WorkOffer, WorkProof};
-use hub_crypto::mailbox_next::MailboxRootSecrets;
+use hub_core::mailbox::work::{WorkOffer, WorkProof};
+use hub_crypto::mailbox::MailboxRootSecrets;
 
 fn work_signup(f: &Fixture, seed: u8, nonce: u8) -> Describe {
     let root = MailboxRootSecrets::derive(&[seed; 64], f.store.config().store_id).unwrap();

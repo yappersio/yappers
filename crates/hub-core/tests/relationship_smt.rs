@@ -8,7 +8,7 @@ use hub_core::{
     ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     limits::{RELATIONSHIP_LANE_MAP_HEADS, SPARSE_MERKLE_OPENING_BYTES},
     relationship::{
-        RelationshipContactRequested, RelationshipEventBody, RelationshipEventIdBody,
+        RelationshipContactRemoved, RelationshipEventBody, RelationshipEventIdBody,
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_smt::{
@@ -59,13 +59,12 @@ fn relationship_event(
     previous_event_id: Option<RelationshipEventId>,
     created_at_ms: u64,
 ) -> SignedRelationshipEvent {
-    let selected = RelationshipContactRequested {
+    let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: account(2),
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -77,9 +76,12 @@ fn relationship_event(
         author_manifest_id: ManifestId::from_bytes([8; 32]),
         lane_seq,
         previous_event_id,
-        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        causal_parents: BoundedVec::new(vec![hub_core::ids::RelationshipEventId::from_bytes(
+            [99; 32],
+        )])
+        .unwrap(),
         created_at_ms,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let derived = derive_relationship_event_id(&id_body).unwrap();
@@ -494,13 +496,12 @@ fn lane_head_validates_exact_event() {
     let owner = account(1);
     let peer = account(2);
     let author = device(500);
-    let selected = RelationshipContactRequested {
+    let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account: peer,
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let event_body: RelationshipEventBody =
         BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap();
@@ -514,9 +515,12 @@ fn lane_head_validates_exact_event() {
         author_manifest_id: ManifestId::from_bytes([8; 32]),
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        causal_parents: BoundedVec::new(vec![hub_core::ids::RelationshipEventId::from_bytes(
+            [99; 32],
+        )])
+        .unwrap(),
         created_at_ms: 1_700_000_000_000,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body,
     };
     let exact_event_id = derive_relationship_event_id(&id_body).unwrap();

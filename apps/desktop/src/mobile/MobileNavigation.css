@@ -29,4 +29,3 @@
 @layer hub.a11y {
   :root[data-mobile-font="large"] .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop { grid-template-columns: minmax(0, 1fr); }
 }
-

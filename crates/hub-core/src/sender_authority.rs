@@ -229,7 +229,10 @@ impl ArtifactAuthorityEvidence {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(bytes.as_slice())
                 .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?;
             let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-                &proof.manifest,
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?,
                 proof.governance_operations.as_slice(),
             )?;
             if commitment != self.commitment {
@@ -606,7 +609,10 @@ pub(super) fn inline_closure_for(
     let proof = decode_canonical_body::<ManifestGovernanceProof>(bytes.as_slice())
         .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?;
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-        &proof.manifest,
+        &proof
+            .manifest
+            .decode()
+            .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?,
         proof.governance_operations.as_slice(),
     )?;
     if commitment != evidence.commitment {
@@ -833,7 +839,7 @@ canonical_body!(
     ArtifactAuthorityPage::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &ArtifactAuthorityPage| {
-for nested_0 in (&value.envelopes).as_slice() {
+for nested_0 in value.envelopes.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 Ok(())

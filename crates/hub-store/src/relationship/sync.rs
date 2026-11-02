@@ -114,6 +114,10 @@ impl RelationshipRepository<'_> {
             None,
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "One CAS commit checks captured authority, quarantine, reservation, usage and peer sync frontiers."
+    )]
     pub fn commit_synced_document_with_growth_admission(
         &self,
         descriptor: &RelationshipDocumentDescriptor,
@@ -204,12 +208,17 @@ impl RelationshipRepository<'_> {
         ),
         RelationshipStoreError,
     > {
-        if candidate.descriptor() != &descriptor.id_body || reductions.is_empty() {
+        if candidate.descriptor() != &descriptor.id_body {
             return Err(RelationshipStoreError::SyncedDocumentRejected(
                 "descriptor or reductions missing",
             ));
         }
         let records = candidate.records()?;
+        if records.is_empty() {
+            return Err(RelationshipStoreError::SyncedDocumentRejected(
+                "empty relationship document",
+            ));
+        }
         validate_reduction_coverage(&descriptor.id_body, &records, reductions)?;
         let candidate_metrics = candidate.metrics();
         let candidate_snapshot = candidate.save()?;
@@ -256,10 +265,13 @@ impl RelationshipRepository<'_> {
             }
             .into());
         }
+        let mut previous_nodes = super::request_nodes::Usage::default();
         let previous_change_count = if let Some(snapshot) = baseline.as_ref() {
             let mut previous =
                 RelationshipDocument::load(descriptor.id_body.clone(), &snapshot.bytes)?;
-            if !records_are_subset(&previous.records()?, &records)? {
+            let previous_records = previous.records()?;
+            previous_nodes = super::request_nodes::usage(&previous_records)?;
+            if !records_are_subset(&previous_records, &records)? {
                 return Err(RelationshipStoreError::SyncedDocumentRejected(
                     "records drop baseline records",
                 ));
@@ -352,6 +364,18 @@ impl RelationshipRepository<'_> {
                 checked_admission.as_ref(),
             )?;
         }
+        super::request_nodes::apply_delta(
+            &write,
+            descriptor.account_id(),
+            previous_nodes,
+            super::request_nodes::usage(&records)?,
+        )?;
+        super::request_nodes::rows::put(
+            &write,
+            descriptor.account_id(),
+            descriptor.id_body.peer_account,
+            &records,
+        )?;
         let document = replace_relationship_document_in_transaction(
             &write,
             descriptor,
@@ -421,7 +445,12 @@ fn validate_reduction_coverage(
     records: &[RelationshipDocumentRecord],
     reductions: &[RelationshipLaneReduction],
 ) -> Result<(), RelationshipStoreError> {
-    let actual = index_records(records)?;
+    let lane_records = records
+        .iter()
+        .filter(|record| record.record_kind != RelationshipDocumentRecordKind::MAILBOX_REQUEST)
+        .cloned()
+        .collect::<Vec<_>>();
+    let actual = index_records(&lane_records)?;
     let mut expected_records = Vec::new();
     let mut previous_selector = None;
     for reduction in reductions {
@@ -474,7 +503,9 @@ fn index_records(
     let mut events = BTreeMap::new();
     let mut freezes = BTreeMap::new();
     for record in records {
-        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+        {
             let id = record
                 .event_id
                 .ok_or(RelationshipStoreError::SyncedDocumentRejected(
@@ -584,16 +615,13 @@ pub(crate) fn apply_document_usage(
 #[cfg(test)]
 mod tests {
     use hub_core::{
-        bounded::{BoundedBytes, BoundedString},
+        bounded::BoundedBytes,
         codec::encode_canonical_body,
         document::RelationshipDocumentIdBody,
         governance::GovernanceRefs,
-        ids::{
-            AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId,
-            PeerGovernanceEvidenceSetHash,
-        },
+        ids::{AccountId, FriendRequestId, IrohEndpointId, PeerGovernanceEvidenceSetHash},
         relationship::{
-            RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+            RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
             RelationshipEventUnsigned, derive_relationship_event_id,
         },
         relationship_publication::RelationshipDocumentRecord,
@@ -646,7 +674,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([21; 32]),
-                    MailboxInboxId::from_bytes([22; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -660,13 +687,12 @@ mod tests {
             manifests
                 .validate_and_insert(&manifest, std::slice::from_ref(&authorization))
                 .unwrap();
-            let selected = RelationshipContactRequested {
+            let selected = RelationshipContactRemoved {
                 ext: Default::default(),
                 version: WireVersion::new(),
                 request_id: FriendRequestId::from_bytes([31; 16]),
                 peer_account: peer,
-                display_name: BoundedString::new("Peer".to_owned()).unwrap(),
-                avatar_included: false,
+                accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
             };
             let id_body = RelationshipEventIdBody {
                 ext: Default::default(),
@@ -678,9 +704,12 @@ mod tests {
                 author_manifest_id: manifest.manifest_id,
                 lane_seq: 1,
                 previous_event_id: None,
-                causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+                causal_parents: RelationshipCausalParents::new(vec![
+                    hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
+                ])
+                .unwrap(),
                 created_at_ms: 1,
-                event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+                event_kind: RelationshipEventKind::CONTACT_REMOVED,
                 event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
             };
             let event = device
@@ -804,7 +833,7 @@ mod tests {
 
     #[test]
     fn startup_repair_rebuilds_lane_caches_and_an_unreadable_document_from_signed_events() {
-        fn signed_rows(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+        fn signed_rows(store: &Store) -> Vec<crate::OwnedRow> {
             let database = store.database();
             let read = database.begin_read().unwrap();
             read.open_table(schema::RELATIONSHIP_EVENTS)

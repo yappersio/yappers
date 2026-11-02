@@ -1,0 +1,291 @@
+//! Accept decisions through the existing signed relationship owner.
+use super::*;
+impl FriendRequestAuthoring<'_> {
+    /// Accepts the currently pending exact request with fresh authority and atomic reply capability.
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept<E: EntropySource, D: Borrow<DeviceKeyBundle>>(
+        &self,
+        device: D,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
+        self.accept_requested(
+            device.borrow(),
+            local_manifest_authority.into(),
+            local_hub_card,
+            peer_account,
+            request_id,
+            None,
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    /// Accepts `requested`, a new request of a contact this account already
+    /// holds as accepted (a device of it restored or behind its siblings), so the requester
+    /// takes the friendship back; the contact stays accepted, and no request shows.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn accept_resync<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: impl Into<LocalManifestAuthority>,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        requested: hub_core::mailbox::request::RequestPlain,
+        history: Option<hub_core::relationship::RelationshipLaneEvents>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
+        self.accept_requested(
+            device,
+            local_manifest_authority.into(),
+            local_hub_card,
+            peer_account,
+            request_id,
+            Some((requested, history)),
+            created_at_ms,
+            entropy,
+        )
+    }
+
+    /// `resync` names the request when the contact is already accepted; else the pending
+    /// request `request_id` is read from the view.
+    #[allow(clippy::too_many_arguments)]
+    fn accept_requested<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: LocalManifestAuthority,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        resync: Option<(
+            hub_core::mailbox::request::RequestPlain,
+            Option<hub_core::relationship::RelationshipLaneEvents>,
+        )>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
+        let mut result = self.accept_requested_once(
+            device,
+            local_manifest_authority.clone(),
+            local_hub_card,
+            peer_account,
+            request_id,
+            resync.clone(),
+            created_at_ms,
+            entropy,
+        );
+        let changed = match &result {
+            Err(AcceptFriendRequestError::Mailbox(error)) => matches!(
+                error.as_ref(),
+                hub_store::mailbox::MailboxError::StateChanged
+            ),
+            Err(AcceptFriendRequestError::Outbox(error)) => {
+                matches!(error.as_ref(), OutboxStoreError::Mailbox(error)
+                    if matches!(error.as_ref(), hub_store::mailbox::MailboxError::StateChanged))
+            }
+            _ => false,
+        };
+        // A refused writer committed nothing. Reload consent and authority once.
+        if changed {
+            result = self.accept_requested_once(
+                device,
+                local_manifest_authority,
+                local_hub_card,
+                peer_account,
+                request_id,
+                resync,
+                created_at_ms,
+                entropy,
+            );
+        }
+        result
+    }
+
+    /// `resync` names the request when the contact is already accepted; else the pending
+    /// request `request_id` is read from the view.
+    #[allow(clippy::too_many_arguments)]
+    fn accept_requested_once<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        local_manifest_authority: LocalManifestAuthority,
+        local_hub_card: &HubCard,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        resync: Option<(
+            hub_core::mailbox::request::RequestPlain,
+            Option<hub_core::relationship::RelationshipLaneEvents>,
+        )>,
+        created_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<AcceptedFriendRequest, AcceptFriendRequestError> {
+        let local = validate_local_manifest_authority(local_manifest_authority)?;
+        validate_local_device(&local, device)?;
+        let local_account = local.manifest.id_body.account_id;
+        let verified_card = verify_hub_card(local_hub_card, &local.manifest)?;
+        if verified_card.card().unsigned.account_id != local_account {
+            return Err(AcceptFriendRequestError::LocalHubCardMismatch);
+        }
+        let _slot = self
+            .app
+            .reserve_friend_action(local_account, peer_account)?;
+        #[cfg(test)]
+        crate::friend_test_hooks::here(crate::friend_test_hooks::Here::BetweenReads);
+        let resyncing = resync.is_some();
+        let (requested_event, history) = match resync {
+            Some((event, history)) => (event, history),
+            None => (
+                self.pending_request(local_account, peer_account, request_id)?,
+                None,
+            ),
+        };
+        let requested_event_id =
+            hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                &requested_event,
+            )?;
+        let retained = self
+            .app
+            .store()
+            .relationships()
+            .requested_node(local_account, peer_account, requested_event_id)?
+            .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
+        if retained.as_bytes() != encode_canonical_body(&requested_event)?
+            || requested_event.sender != peer_account
+            || requested_event.recipient != local_account
+            || requested_event.request_id != *request_id.as_bytes()
+        {
+            return Err(AcceptFriendRequestError::PendingRequestUnavailable);
+        }
+        let peer_authority = self
+            .app
+            .store()
+            .mailbox()
+            .load_control_authority(local_account, peer_account)?
+            .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+        let catalog = self.app.mailbox_catalog()?;
+        let (view, receipt) = self
+            .app
+            .friend_view(local_account, crate::SettleWait::Wait)?;
+        let acceptance = self.app.store().mailbox().prepare_request_acceptance(
+            hub_store::mailbox::tickets::RequestAcceptance {
+                request: &requested_event,
+                latest: &peer_authority,
+                receipt: &receipt,
+                checkpoint: &view,
+                now_ms: created_at_ms,
+            },
+            |store| catalog.pin(store).map(|pin| pin.service_key()),
+        )?;
+        let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
+            self.app,
+            local_account,
+            peer_account,
+        )
+        .map_err(|_| AcceptFriendRequestError::PeerRouteUnavailable)?;
+        let (event, delivery) = self.enqueue_decision(
+            device,
+            &local,
+            local_hub_card,
+            &peer_manifest,
+            DecisionDraft {
+                peer_account,
+                request_id,
+                decision_kind: FriendDecisionKind::ACCEPTED,
+                event_kind: RelationshipEventKind::CONTACT_ACCEPTED,
+                event_body: encode_canonical_body(&RelationshipContactAccepted {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    request_id,
+                    peer_account,
+                    requested_event_id,
+                })?,
+                causal_parent: requested_event_id,
+                history,
+                acceptance: Some(&acceptance),
+            },
+            created_at_ms,
+            entropy,
+        )?;
+        let checkpoint = self
+            .app
+            .account_view_after_write(local_account)?
+            .checkpoint()
+            .clone();
+        if resyncing {
+            // The contact may keep showing the first accepted request; it must stay accepted.
+            require_accepted_contact(&checkpoint, peer_account, delivery.envelope.delivery_id)?;
+        } else {
+            require_contact_state(
+                &checkpoint,
+                peer_account,
+                request_id,
+                ContactState::ACCEPTED,
+                delivery.envelope.delivery_id,
+            )?;
+        }
+        self.app.notify_account_state_changed(local_account);
+        let authority = self
+            .app
+            .prepare_packet_authority(&delivery.envelope, device)?;
+        Ok(AcceptedFriendRequest {
+            decision: FriendDecisionBody {
+                ext: Default::default(),
+                version: WireVersion::new(),
+                authority: authority.carrier,
+                packet: delivery.envelope.clone(),
+            },
+            authority_plan: authority.page_plan,
+            event,
+            delivery,
+            checkpoint,
+        })
+    }
+
+    fn pending_request(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+    ) -> Result<hub_core::mailbox::request::RequestPlain, AcceptFriendRequestError> {
+        let (view, _) = self
+            .app
+            .friend_view(local_account, crate::SettleWait::Wait)?;
+        let contact = view
+            .checkpoint()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| {
+                contact.peer_account == peer_account
+                    && contact.state == ContactState::PENDING
+                    && contact.request_id == Some(request_id)
+            })
+            .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
+        let node = contact
+            .requested
+            .as_ref()
+            .filter(|node| node.event_account == peer_account)
+            .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
+        let request = self
+            .app
+            .store()
+            .relationships()
+            .requested_node(local_account, peer_account, node.event_id)?
+            .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?
+            .decode()?;
+        if request.sender != peer_account
+            || request.recipient != local_account
+            || request.request_id != *request_id.as_bytes()
+        {
+            return Err(AcceptFriendRequestError::PendingRequestUnavailable);
+        }
+        Ok(request)
+    }
+}

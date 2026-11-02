@@ -16,10 +16,7 @@ pub fn served_devices(
 
 #[cfg(test)]
 mod tests {
-    use hub_core::{
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-    };
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
     use super::*;
@@ -63,7 +60,6 @@ mod tests {
                 root.authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([marker; 32]),
-                    MailboxInboxId::from_bytes([1; 32]),
                     GovernanceRefs::new(parents).unwrap(),
                     u64::from(index),
                 )

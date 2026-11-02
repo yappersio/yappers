@@ -15,13 +15,13 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, VaultPassword, VaultRecordKind};
-use hub_net::{EndpointMode, IrohEndpointAddr};
+use hub_net::EndpointMode;
 use hub_store::SourceSelector;
 
 use super::space_directory::SpaceDirectoryError;
 use crate::{
-    AcceptFriendRequestError, DefaultMailboxRoute, HubApp, InitialVaultProtector,
-    ProfileAuthoringError, ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate,
+    AcceptFriendRequestError, HubApp, InitialVaultProtector, ProfileAuthoringError,
+    ProfileAvatarUpdate, ProfileBannerUpdate, ProfileUpdate,
 };
 
 /// One account on one device, its keys and its published card in hand.
@@ -51,11 +51,8 @@ impl Account {
             .bind(EndpointMode::LocalOnly)
             .await
             .unwrap();
-        let mailbox =
-            DefaultMailboxRoute::from_endpoint_addr(IrohEndpointAddr::new(node.endpoint().id()))
-                .unwrap();
         let card = node
-            .prepare_local_hub_card(&app, &mailbox, now_ms())
+            .prepare_local_hub_card(&app, now_ms())
             .unwrap()
             .card()
             .clone();
@@ -102,7 +99,6 @@ impl Account {
             .authorize_device(
                 &replacement,
                 IrohEndpointId::from_bytes([0x6b; 32]),
-                old.manifest().id_body.mailbox_inbox_id,
                 GovernanceRefs::new(heads.clone()).unwrap(),
                 1,
             )
@@ -200,7 +196,6 @@ async fn a_revoked_local_device_refuses_to_author_and_writes_nothing() {
         &local.card,
         &peer.card,
         FriendDisplayName::new("Revoked".to_owned()).unwrap(),
-        None,
         now_ms(),
         &mut OsEntropy,
     );

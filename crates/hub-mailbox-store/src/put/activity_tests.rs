@@ -7,7 +7,7 @@ use crate::{
 };
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{ids::GrantId, inbox::Pending},
+    mailbox::{ids::GrantId, inbox::Pending},
 };
 
 #[test]
@@ -59,7 +59,7 @@ fn retained_own_history_retry_reactivates_the_author_without_changing_custody() 
         .store
         .read(|tx| {
             Ok(
-                tables::get::<hub_core::mailbox_next::storage_types::slots::SlotRecord>(
+                tables::get::<hub_core::mailbox::storage_types::slots::SlotRecord>(
                     tx,
                     schema::SLOTS,
                     &key,
@@ -77,7 +77,7 @@ fn retained_own_history_retry_reactivates_the_author_without_changing_custody() 
         .store
         .read(|tx| {
             Ok(
-                tables::get::<hub_core::mailbox_next::storage_types::slots::SlotRecord>(
+                tables::get::<hub_core::mailbox::storage_types::slots::SlotRecord>(
                     tx,
                     schema::SLOTS,
                     &key,

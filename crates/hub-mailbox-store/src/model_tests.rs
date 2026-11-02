@@ -14,7 +14,7 @@ use crate::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake},
         grants::{Grant, GrantKind},
         ids::CopyId,
@@ -284,7 +284,7 @@ fn one_hundred_thousand_seeded_schedules_match_real_staged_custody() {
             let mut opaque = encode_canonical_body(&row).unwrap();
             opaque.extend_from_slice(&[3, 3, 1, seed.to_le_bytes()[0]]);
             tables::raw_put(&tx, schema::COPY_META, &[200; 32], &opaque).unwrap();
-            let pending = hub_core::mailbox_next::inbox::Pending {
+            let pending = hub_core::mailbox::inbox::Pending {
                 after_seq: 0,
                 limit: 64,
                 ext: Default::default(),

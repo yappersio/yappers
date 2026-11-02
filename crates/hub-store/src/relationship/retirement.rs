@@ -52,7 +52,7 @@ pub struct RelationshipInboundOrderPage {
     pub next_sequence: Option<u64>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RelationshipLegacyInboundOrderPage {
+pub struct RelationshipSyncedInboundOrderPage {
     pub evidence_revision: u64,
     pub peer_accounts: Vec<AccountId>,
     pub next_document_id: Option<DocumentId>,
@@ -92,6 +92,19 @@ pub(super) fn retired_counts_in_write(
 }
 
 impl RelationshipRepository<'_> {
+    /// Captures retained peer retirements from bounded reservation metadata, without document bodies.
+    pub fn retired_peers(
+        &self,
+        account: AccountId,
+    ) -> Result<Vec<AccountId>, RelationshipStoreError> {
+        let read = self.store.database().begin_read()?;
+        Ok(reservation::account_snapshot_in_read(&read, account)?
+            .into_iter()
+            .filter(|row| row.retired)
+            .map(|row| row.descriptor.peer_account)
+            .collect())
+    }
+
     pub fn peer_is_retired(
         &self,
         local: AccountId,
@@ -216,12 +229,12 @@ impl RelationshipRepository<'_> {
     /// relationship document has none, and this page is its eviction path.
     /// The App rechecks these bounded candidates against the trusted pending
     /// contact.
-    pub fn legacy_inbound_order(
+    pub fn synced_inbound_order(
         &self,
         account: AccountId,
         after: Option<DocumentId>,
         limit: usize,
-    ) -> Result<RelationshipLegacyInboundOrderPage, RelationshipStoreError> {
+    ) -> Result<RelationshipSyncedInboundOrderPage, RelationshipStoreError> {
         if limit == 0 || limit > MAX_INBOUND_PAGE {
             return Err(RelationshipStoreError::InvalidPageRequest);
         }
@@ -242,7 +255,7 @@ impl RelationshipRepository<'_> {
             let (owner, document) = keys::decode_reservation_key(key.value())?;
             if owner != account {
                 return Err(RelationshipStoreError::Corrupt(
-                    "legacy order escapes account",
+                    "synced order escapes account",
                 ));
             }
             if Some(document) == after {
@@ -265,7 +278,7 @@ impl RelationshipRepository<'_> {
                 peers.push(row.descriptor.peer_account);
             }
         }
-        Ok(RelationshipLegacyInboundOrderPage {
+        Ok(RelationshipSyncedInboundOrderPage {
             evidence_revision: revision,
             peer_accounts: peers,
             next_document_id: if more { last } else { None },
@@ -313,24 +326,10 @@ impl RelationshipRepository<'_> {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
         let checkpoint = validated.checkpoint();
-        let mut heads = checkpoint
-            .snapshot
-            .id_body
-            .relationship_heads
-            .as_slice()
-            .iter()
-            .filter(|head| {
-                (head.event_account == local && head.peer_account == peer)
-                    || (head.event_account == peer && head.peer_account == local)
-            })
-            .map(|head| head.event_id)
-            .collect::<Vec<_>>();
-        heads.sort();
-        heads.dedup();
-        if heads.is_empty()
-            || heads.len() > 32
-            || heads.as_slice() != policy.relationship_parents.as_slice()
-        {
+        let heads = validated
+            .retirement_frontier(peer)
+            .ok_or(RelationshipStoreError::RetirementCasConflict)?;
+        if heads != policy.relationship_parents.as_slice() {
             return Err(RelationshipStoreError::RetirementCasConflict);
         }
         let contact = checkpoint
@@ -792,9 +791,9 @@ pub(crate) fn apply_retirement_in_write(
     if row.publication_gate_count != 0 || row.hold.is_some() {
         return Ok(RelationshipRetirementOutcome::NotRetirable);
     }
-    let (local, directory) = retired_counts_in_write(&write, prepared.local_account)?;
-    let account_usage = repository::read_account_usage(&write, prepared.local_account)?;
-    let directory_usage = repository::read_directory_usage(&write)?;
+    let (local, directory) = retired_counts_in_write(write, prepared.local_account)?;
+    let account_usage = repository::read_account_usage(write, prepared.local_account)?;
+    let directory_usage = repository::read_directory_usage(write)?;
     let (next_local, next_directory) = if retiring {
         if local >= MAX_RETIRED_RELATIONSHIP_PEERS as u64
             || directory >= MAX_RETIRED_RELATIONSHIP_PEERS as u64
@@ -855,7 +854,7 @@ pub(crate) fn apply_retirement_in_write(
     }
     // Bulk usage and anti-replay pins stay unchanged. This touch invalidates
     // any cached projection or action proof prepared before this flag.
-    crate::account_evidence::touch_in_write(&write, prepared.local_account)?;
+    crate::account_evidence::touch_in_write(write, prepared.local_account)?;
 
     Ok(if retiring {
         RelationshipRetirementOutcome::Applied

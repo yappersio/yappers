@@ -273,6 +273,7 @@ function projectActivityItem(item: ActivityItemSnapshot): ActivityItemSnapshot {
             nextRetryAtMs: item.localDelivery.nextRetryAtMs,
             terminalAtMs: item.localDelivery.terminalAtMs,
             mailboxStored: item.localDelivery.mailboxStored,
+            progress: item.localDelivery.progress,
           },
   };
 }

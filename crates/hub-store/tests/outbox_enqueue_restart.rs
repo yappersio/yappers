@@ -66,7 +66,8 @@ fn missing_allocator_fails_closed() {
     const ALLOCATORS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("packet_allocators");
     const USAGE: TableDefinition<&str, &[u8]> = TableDefinition::new("outbox_usage");
 
-    for missing in ["allocator"] {
+    {
+        let missing = "allocator";
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let mut entropy = TwoFillEntropy::new(70, 71);

@@ -1205,12 +1205,12 @@ impl Store {
                     false,
                 )?;
             }
-        } else {
-            if !crate::physical_blobs::transaction::has_exact_owner_in_write(&write, key, &owner)? {
-                // A duplicate can preserve exact existing custody, never
-                // resurrect it or bless missing/wrong-size physical metadata.
-                return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
-            }
+        } else if !crate::physical_blobs::transaction::has_exact_owner_in_write(
+            &write, key, &owner,
+        )? {
+            // A duplicate can preserve exact existing custody, never
+            // resurrect it or bless missing/wrong-size physical metadata.
+            return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
         }
         commit_durable_write(self, write)?;
         self.note_mirror_source_change(Some(batch.room_id));
@@ -2215,7 +2215,7 @@ mod tests {
     use hub_core::{
         bounded::BoundedVec,
         governance::{GovernanceEnvelope, GovernanceRefs},
-        ids::{IrohEndpointId, MailboxInboxId, RoomChannelId},
+        ids::{IrohEndpointId, RoomChannelId},
         manifest::DeviceManifest,
         manifest_authority::ManifestAuthorityCommitment,
         room_operation::RoomOperationKind,
@@ -2293,7 +2293,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([endpoint_marker; 32]),
-                    MailboxInboxId::from_bytes([endpoint_marker; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -4008,7 +4007,6 @@ mod tests {
                 .authorize_device(
                     &account.device,
                     endpoint.endpoint_id(),
-                    MailboxInboxId::from_bytes([73; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )

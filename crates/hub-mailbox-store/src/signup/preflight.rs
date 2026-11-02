@@ -6,13 +6,13 @@ use crate::{
 };
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         provisioning::{AllocationCertificate, Plan, SignupRequest},
         requests::Describe,
         storage_types::{control_rows::ControlCounter, ledger::AdmissionLedger},
     },
 };
-use hub_crypto::mailbox_next::verify_signup_describe;
+use hub_crypto::mailbox::verify_signup_describe;
 use redb::ReadableDatabase;
 
 pub(super) enum SignupState {

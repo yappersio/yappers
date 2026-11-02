@@ -10,7 +10,7 @@ rust-version.workspace = true
 # P-SCALE-LAB step 2: `lab_support`, the session runtime seam the scale lab
 # (`crates/hub-scale-lab`) drives over an in-memory network. No shipped
 # crate enables it.
-scale-lab = []
+scale-lab = ["hub-store/test-support"]
 # P-SPAM-DEFENSE-2 and AS-2: `swarm_hooks`, the modified-client switches the
 # bot swarm's spammer bots turn on and its fault switches (with hub-net's and
 # hub-store's) (`apps/yappers-swarm`). Off until a bot sets them; no shipped
@@ -38,6 +38,7 @@ iroh.workspace = true
 iroh-blobs.workspace = true
 postcard.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 redb.workspace = true
 thiserror.workspace = true
 time.workspace = true
@@ -49,6 +50,7 @@ tempfile = "=3.20.0"
 zeroize.workspace = true
 
 [dev-dependencies]
+hub-mailbox-store.workspace = true
 hub-mailbox = { path = "../../apps/hub-mailbox" }
 # Test fixtures revoke a device without relationship lanes through
 # `RootSigningKey::revoke_device`, which only this feature compiles.
@@ -60,5 +62,5 @@ hub-room = { workspace = true, features = ["fold-oracle"] }
 hub-store = { workspace = true, features = ["test-support"] }
 # Tests time short codes against a simulated pkarr relay with our relay's
 # limit on writes, which only this feature compiles.
-hub-net = { workspace = true, features = ["test-support"] }
+hub-net = { workspace = true, features = ["test-support", "swarm-hooks"] }
 tracing-subscriber.workspace = true

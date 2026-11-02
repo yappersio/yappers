@@ -32,8 +32,6 @@ pub const RESTORE_HOLDER_PROOF_DOMAIN: &[u8] = b"hub.restore-holder-proof.v1";
 /// The friend packet content type that carries a [`SignedRestoreRendezvousGrant`].
 pub const RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE: &str =
     "application/vnd.hub.restore-rendezvous-grant.v1";
-/// The domain of the root signature over a [`RestoreRendezvousGrant`].
-
 /// A transport-authenticated dialing hint, never account authority. The receiver binds
 /// `holder_endpoint_id` to the actual connection peer and its pending account and nonce, and
 /// checks `holder_proof` under the holder secret of `holder_account_id` before admitting one

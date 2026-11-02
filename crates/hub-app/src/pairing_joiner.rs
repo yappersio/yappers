@@ -196,6 +196,10 @@ impl PendingDevicePairing {
             OsEntropy,
             SystemPairingClock::new(),
             app.shared_store(),
+        )
+        .with_mailbox_catalog(
+            app.mailbox_catalog()
+                .map_err(|error| DevicePairingError::Mailbox(Box::new(error)))?,
         );
         let validation_started = service.subscribe_validation_started();
         let authorization_staged = service.subscribe_authorization_staged();
@@ -277,6 +281,9 @@ impl PendingDevicePairing {
             &result,
             Err(DevicePairingError::Cancelled | DevicePairingError::DeviceLimitReached)
         );
+        self.app
+            .mailbox_resources
+            .close_from(self.router.endpoint().id());
         if self.router.shutdown().await.is_err() && (result.is_ok() || discarded) {
             Err(DevicePairingError::RouterShutdown)
         } else {
@@ -312,7 +319,9 @@ impl PendingDevicePairing {
             .map_err(|_| DevicePairingError::Timeout)??
             {
                 PairingWait::Bootstrap(installed) => AuthorizedBootstrap::Installed(installed),
-                PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+                PairingWait::AuthorizationStaged => {
+                    Box::pin(self.wait_for_authorized_bootstrap()).await?
+                }
                 PairingWait::DeviceLimitReached => {
                     return Err(DevicePairingError::DeviceLimitReached);
                 }
@@ -320,7 +329,9 @@ impl PendingDevicePairing {
                     unreachable!("validation wait excludes validation events")
                 }
             },
-            PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
+            PairingWait::AuthorizationStaged => {
+                Box::pin(self.wait_for_authorized_bootstrap()).await?
+            }
             PairingWait::DeviceLimitReached => return Err(DevicePairingError::DeviceLimitReached),
         };
         let installed = match authorized {
@@ -341,6 +352,13 @@ impl PendingDevicePairing {
             installed.transcript.challenge.approver_route.as_ref(),
         )?;
         let local_authority = installed.authority;
+        crate::mailbox::pairing::setup::installed_slots(
+            &self.app,
+            local_authority.manifest().id_body.account_id,
+            Arc::clone(&self.device),
+            self.router.endpoint(),
+        )
+        .await;
         let fetched = match self
             .app
             .device_catalog()
@@ -747,6 +765,9 @@ fn wall_time_ms() -> Result<u64, DevicePairingError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DevicePairingError {
+    /// Explicit local service trust could not be captured for this pairing.
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error("local identity is already initialized")]

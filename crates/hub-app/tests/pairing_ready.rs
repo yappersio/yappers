@@ -14,12 +14,9 @@ use hub_core::{
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, ManifestId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest::{
-        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-        RelayUrls,
-    },
+    manifest::{DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, RelayUrls},
     manifest_refresh::{
         AssembledManifestRefreshClosure, ManifestRefreshClosureIdBody,
         ManifestRefreshEvidenceEntry, ManifestRefreshEvidenceSetHashBody, ManifestRefreshRequest,
@@ -35,8 +32,8 @@ use hub_core::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
     wire::{
-        CatalogRequestNonce, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
-        PairingMode, PairingNonce, WireVersion,
+        CatalogRequestNonce, DeviceOperationKind, DocumentKind, PairingMode, PairingNonce,
+        WireVersion,
     },
 };
 use hub_crypto::{
@@ -128,15 +125,24 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
         .authorize_device(
             &third,
             THIRD_ENDPOINT,
-            fixture.bundle.manifest.id_body.mailbox_inbox_id,
-            fixture.bundle.manifest.id_body.governance_heads.clone(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .clone(),
             fixture.next_governance_height(),
         )
         .unwrap();
     let mut governance = fixture.governance.clone();
     governance.push(authorization);
     let (target, mut refresh) = fixture.refresh(governance);
-    assert_ne!(target.manifest_id, fixture.bundle.manifest.manifest_id);
+    assert_ne!(
+        target.manifest_id,
+        fixture.bundle.manifest.decode().unwrap().manifest_id
+    );
     assert!(
         target
             .id_body
@@ -203,7 +209,10 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     );
     assert!(matches!(
         app.store().local_sources().append_idempotent(
-            &fixture.operation(&fixture.second, fixture.bundle.manifest.manifest_id),
+            &fixture.operation(
+                &fixture.second,
+                fixture.bundle.manifest.decode().unwrap().manifest_id
+            ),
             None,
         ),
         Err(SourceStoreError::PairingBootstrap(
@@ -492,15 +501,24 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
         .authorize_device(
             &third,
             THIRD_ENDPOINT,
-            fixture.bundle.manifest.id_body.mailbox_inbox_id,
-            fixture.bundle.manifest.id_body.governance_heads.clone(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .clone(),
             fixture.next_governance_height(),
         )
         .unwrap();
     let mut governance = fixture.governance.clone();
     governance.push(authorization);
     let (target, mut refresh) = fixture.refresh(governance);
-    assert_ne!(target.manifest_id, fixture.bundle.manifest.manifest_id);
+    assert_ne!(
+        target.manifest_id,
+        fixture.bundle.manifest.decode().unwrap().manifest_id
+    );
     assert!(
         target
             .id_body
@@ -584,7 +602,7 @@ fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
         .unwrap();
     assert_eq!(
         ready.writer_authority,
-        PairingWriterAuthority::Enabled(fixture.bundle.manifest.manifest_id)
+        PairingWriterAuthority::Enabled(fixture.bundle.manifest.decode().unwrap().manifest_id)
     );
     assert!(
         app.store()
@@ -640,12 +658,10 @@ impl Fixture {
             .unwrap();
         let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
         let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
         let first_authorization = root
             .authorize_device(
                 &first,
                 first_endpoint,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -660,7 +676,8 @@ impl Fixture {
         let proof = hub_core::manifest::ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: first_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(first_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
                 first_governance,
             )
@@ -712,6 +729,8 @@ impl Fixture {
                         hub_core::wire::Ed25519Signature::from_bytes([35; 64]),
                     )
                     .unwrap(),
+
+                ext: Default::default(),
             },
         };
         let proposal = create_pairing_authorization_proposal(&second, &transcript, None).unwrap();
@@ -719,7 +738,6 @@ impl Fixture {
             .authorize_pending_device(
                 &second,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
-                mailbox,
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -772,7 +790,8 @@ impl Fixture {
                 require_complete_governance: true,
                 require_complete_document_catalog: true,
             },
-            manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                .expect("canonical manifest fixture"),
             document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
         };
         Self {
@@ -795,7 +814,9 @@ impl Fixture {
     }
 
     fn same_account_manifest_refresh_request(&self) -> ManifestRefreshRequest {
-        self.same_account_manifest_refresh_request_for_manifest(self.bundle.manifest.manifest_id)
+        self.same_account_manifest_refresh_request_for_manifest(
+            self.bundle.manifest.decode().unwrap().manifest_id,
+        )
     }
 
     fn same_account_manifest_refresh_request_for_manifest(
@@ -834,7 +855,7 @@ impl Fixture {
                 account_id: self.account_id(),
                 requester_device_id: self.second.device_id(),
                 requester_device_generation: self.second.generation(),
-                requester_manifest_id: self.bundle.manifest.manifest_id,
+                requester_manifest_id: self.bundle.manifest.decode().unwrap().manifest_id,
                 initiator_endpoint_id: self.second_endpoint,
                 responder_endpoint_id: self.first_endpoint,
                 request_nonce: CatalogRequestNonce::from_bytes([41; 32]),
@@ -861,7 +882,7 @@ impl Fixture {
                 account_id: self.account_id(),
                 responder_device_id: self.first.device_id(),
                 responder_device_generation: self.first.generation(),
-                responder_manifest_id: self.bundle.manifest.manifest_id,
+                responder_manifest_id: self.bundle.manifest.decode().unwrap().manifest_id,
                 initiator_endpoint_id: self.second_endpoint,
                 responder_endpoint_id: self.first_endpoint,
                 catalog_id: derive_catalog_id(&catalog).unwrap(),
@@ -1020,11 +1041,6 @@ impl Fixture {
                 manifest_id: target.manifest_id,
                 manifest_generation: target.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: target.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
             })
             .unwrap();
         governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -1081,10 +1097,13 @@ fn exact_catalog_publishes_ready_and_only_enables_paired_writer() {
     assert_eq!(snapshot.stage, PairingBootstrapStage::Ready);
     let ready = snapshot.ready.unwrap();
     assert_eq!(ready.writer_device_id, fixture.second.device_id());
-    assert_eq!(ready.ready_manifest_id, fixture.bundle.manifest.manifest_id);
+    assert_eq!(
+        ready.ready_manifest_id,
+        fixture.bundle.manifest.decode().unwrap().manifest_id
+    );
     assert_eq!(
         ready.writer_authority,
-        PairingWriterAuthority::Enabled(fixture.bundle.manifest.manifest_id)
+        PairingWriterAuthority::Enabled(fixture.bundle.manifest.decode().unwrap().manifest_id)
     );
     assert_eq!(ready.checkpoint_id, checkpoint.snapshot.view_id);
     drop(app);
@@ -1098,7 +1117,10 @@ fn exact_catalog_publishes_ready_and_only_enables_paired_writer() {
             .is_some()
     );
 
-    let wrong_device = fixture.operation(&fixture.first, fixture.bundle.manifest.manifest_id);
+    let wrong_device = fixture.operation(
+        &fixture.first,
+        fixture.bundle.manifest.decode().unwrap().manifest_id,
+    );
     assert!(matches!(
         app.store()
             .local_sources()
@@ -1134,7 +1156,10 @@ fn exact_catalog_publishes_ready_and_only_enables_paired_writer() {
         ))
     ));
 
-    let accepted = fixture.operation(&fixture.second, fixture.bundle.manifest.manifest_id);
+    let accepted = fixture.operation(
+        &fixture.second,
+        fixture.bundle.manifest.decode().unwrap().manifest_id,
+    );
     app.store()
         .local_sources()
         .append_idempotent(&accepted, None)

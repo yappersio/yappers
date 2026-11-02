@@ -1,3 +1,4 @@
+use hub_core::mailbox::storage_types::client_send::DeliveryProgress;
 use hub_core::{
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
     wire::{ActivityDirection, ContentType, PacketKind, ReceiptStatus},
@@ -63,6 +64,8 @@ pub struct LocalDeliveryDetails {
     /// DM-7: a mailbox of the peer accepted a copy of the newest revision while no device of
     /// the peer confirmed it yet. Only a pending delivery has one.
     pub mailbox_stored: bool,
+    /// Existing authenticated mailbox progress, absent when this device has no intent.
+    pub progress: Option<DeliveryProgress>,
 }
 
 /// One packet of the account's local activity index (P-ACCOUNT-LOG AL2), with its local
@@ -110,7 +113,8 @@ impl<'app> NetworkActivityUseCases<'app> {
         };
         let received_receipt = repository.archived_received_receipt_identity(record.delivery_id)?;
         let delivery = repository.get(record.delivery_id)?;
-        let mut mailbox_stored = false;
+        let mut revision =
+            received_receipt.map_or(record.delivery_revision, |r| r.delivery_revision);
         match (status.state, delivery) {
             (OutboxState::Pending, Some(delivery)) => {
                 let envelope = &delivery.envelope;
@@ -132,19 +136,29 @@ impl<'app> NetworkActivityUseCases<'app> {
                 {
                     return Err(NetworkActivityError::InconsistentOutbox);
                 }
-                mailbox_stored = delivery
-                    .mailbox_copy
-                    .is_some_and(|copy| copy.delivery_revision == envelope.delivery_revision);
+                revision = envelope.delivery_revision;
             }
             (OutboxState::Pending, None) | (_, Some(_)) => {
                 return Err(NetworkActivityError::InconsistentOutbox);
             }
             (_, None) => {}
         }
+        let observation = self
+            .app
+            .store()
+            .mailbox()
+            .send_observation(hub_store::mailbox::send_intent::SendKey {
+                account: account_id,
+                logical_id: record.delivery_id,
+                revision,
+                kind: hub_core::mailbox::copy::InnerKind::PACKET,
+            })
+            .map_err(|error| NetworkActivityError::Mailbox(Box::new(error)))?;
         Ok(Some(LocalActivityFact::Outbox {
             status,
             received_receipt,
-            mailbox_stored,
+            mailbox_stored: observation.is_some_and(|o| o.ever_committed),
+            progress: observation.map(|o| o.progress),
         }))
     }
 
@@ -213,6 +227,7 @@ enum LocalActivityFact {
         received_receipt: Option<OutboxReceivedReceiptIdentity>,
         /// A mailbox holds a copy of the pending delivery's newest revision (DM-7).
         mailbox_stored: bool,
+        progress: Option<DeliveryProgress>,
     },
     InboxReceived,
 }
@@ -238,8 +253,9 @@ fn project_record(
         Some(LocalActivityFact::Outbox {
             status,
             mailbox_stored,
+            progress,
             ..
-        }) => Some(local_delivery_details(status, mailbox_stored)),
+        }) => Some(local_delivery_details(status, mailbox_stored, progress)),
         None | Some(LocalActivityFact::InboxReceived) => None,
     };
     Ok(NetworkActivityItem {
@@ -283,7 +299,11 @@ fn project_state(
     }
 }
 
-fn local_delivery_details(status: OutboxStatus, mailbox_stored: bool) -> LocalDeliveryDetails {
+fn local_delivery_details(
+    status: OutboxStatus,
+    mailbox_stored: bool,
+    progress: Option<DeliveryProgress>,
+) -> LocalDeliveryDetails {
     let pending = status.state == OutboxState::Pending;
     LocalDeliveryDetails {
         attempt_count: status.attempt_count,
@@ -291,6 +311,7 @@ fn local_delivery_details(status: OutboxStatus, mailbox_stored: bool) -> LocalDe
         next_retry_at_ms: pending.then_some(status.next_retry_at_ms),
         terminal_at_ms: status.terminal_at_ms,
         mailbox_stored: pending && mailbox_stored,
+        progress,
     }
 }
 
@@ -317,6 +338,9 @@ fn project_reason(
 
 #[derive(Debug, thiserror::Error)]
 pub enum NetworkActivityError {
+    /// Current compact transport evidence could not be read without interpretation loss.
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error("activity record does not belong to its account")]
     InvalidActivityRecord,
     #[error("activity revisions conflict for delivery {delivery_id:?}")]

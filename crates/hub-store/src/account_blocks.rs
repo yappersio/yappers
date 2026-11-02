@@ -137,7 +137,7 @@ pub(crate) fn sent_while_blocked_in(
 /// Whether `interval` holds `authored_at_ms`: from the block's time, included, to the
 /// unblock's, excluded, or on while no unblock lifted it.
 #[must_use]
-fn interval_covers(interval: &BlockInterval, authored_at_ms: u64) -> bool {
+pub(crate) fn interval_covers(interval: &BlockInterval, authored_at_ms: u64) -> bool {
     authored_at_ms >= interval.blocked_at_ms
         && interval
             .unblocked_at_ms
@@ -157,8 +157,8 @@ pub(crate) fn record_intervals_in_write(
     if intervals.is_empty() {
         return Ok(());
     }
-    let mut table = write.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?;
     for (peer_account, offered) in intervals {
+        let mut table = write.open_table(schema::ACCOUNT_BLOCK_INTERVALS)?;
         let held = read_peer_intervals(&table, account_id, *peer_account)?;
         let mut merged = held.clone();
         for interval in offered {
@@ -185,13 +185,24 @@ pub(crate) fn record_intervals_in_write(
         for block in held.keys().filter(|block| !merged.contains_key(block)) {
             table.remove(encode_interval_key(account_id, *peer_account, *block).as_slice())?;
         }
+        let mut changed = false;
         for (block, interval) in &merged {
             if held.get(block) != Some(interval) {
+                changed = true;
                 table.insert(
                     encode_interval_key(account_id, *peer_account, *block).as_slice(),
                     encode_interval_value(interval).as_slice(),
                 )?;
             }
+        }
+        drop(table);
+        if changed {
+            crate::message_archive::remove_blocked_items_in_write(
+                write,
+                account_id,
+                *peer_account,
+                &merged.into_values().collect::<Vec<_>>(),
+            )?;
         }
     }
     Ok(())

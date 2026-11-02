@@ -459,14 +459,14 @@ pub(super) fn received(
     let typing = app.scoped_room_runtime.typing();
     if state.channel_access(local.0, unsigned.channel_id).is_none()
         || !unsigned.is_fresh_at(now_ms)
-        || !typing.wants(room_id, &unsigned, now_ms)
+        || !typing.wants(room_id, unsigned, now_ms)
         || !signed_by_author(app, &signal)
         || !state.typing_standing(unsigned.account_id, unsigned.channel_id)
     {
         return;
     }
     let blocked = blocks::blocked_accounts(app);
-    let Some(forward) = typing.accept(room_id, &unsigned, now_ms, local.0, &blocked) else {
+    let Some(forward) = typing.accept(room_id, unsigned, now_ms, local.0, &blocked) else {
         return;
     };
     if forward {

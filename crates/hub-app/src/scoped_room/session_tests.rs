@@ -1079,7 +1079,6 @@ fn authorize_device(account: &TestAccount, device: &DeviceKeyBundle) {
         signing_public_key: device.signing_key().public_key(),
         encryption_public_key: device.encryption_key().public_key(),
         iroh_endpoint_id: IrohEndpointId::from_bytes([70; 32]),
-        mailbox_inbox_id: reduction.mailbox_inbox_id.expect("account mailbox"),
     };
     let highest = reduction
         .accepted
@@ -1191,8 +1190,6 @@ fn signed_authorization(
     height: u64,
     endpoint_marker: u8,
 ) -> hub_core::governance::GovernanceEnvelope {
-    let account_id = account.account_id();
-    let current = load_current_governance(account.app.store(), account_id).expect("governance");
     let payload = DeviceAuthorizedPayload {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -1201,11 +1198,6 @@ fn signed_authorization(
         signing_public_key: device.signing_key().public_key(),
         encryption_public_key: device.encryption_key().public_key(),
         iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-        mailbox_inbox_id: current
-            .complete()
-            .reduction()
-            .mailbox_inbox_id
-            .expect("account mailbox"),
     };
     let root = unlock_root(account);
     let authorization = root

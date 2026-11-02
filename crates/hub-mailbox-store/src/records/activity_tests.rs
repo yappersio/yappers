@@ -6,7 +6,7 @@ use super::{
     policy::DAY_MS,
 };
 use crate::{schema, tables, test_support::Fixture};
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     inbox::Pending,
     records::RecordKind,
     requests::RecordGet,
@@ -143,7 +143,7 @@ fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
         codec::{CanonicalBytes, encode_canonical_body},
-        mailbox_next::{
+        mailbox::{
             grants::{AuthorityReadGrant, GrantKind, GrantState, GrantUpdate},
             requests::{GrantBatch, RecordReadProof},
         },
@@ -161,11 +161,9 @@ fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
             &[vec![1; 40]],
         ),
     );
-    let id = hub_crypto::mailbox_next::authority_read_id(
-        fixture.allocation,
-        fixture.writer.public_key(),
-    )
-    .unwrap();
+    let id =
+        hub_crypto::mailbox::authority_read_id(fixture.allocation, fixture.writer.public_key())
+            .unwrap();
     let grant = AuthorityReadGrant {
         id,
         read_key: fixture.writer.public_key().into_bytes(),
@@ -184,7 +182,10 @@ fn authority_read_grant_does_not_touch_an_unrelated_supplied_actor() {
                         kind: GrantKind::AUTHORITY_READ,
                         id,
                         payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
-                        ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new(fixture.writer.public_key().into_bytes()),
+                        ext:
+                            hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new(
+                                fixture.writer.public_key().into_bytes(),
+                            ),
                     })
                     .unwrap(),
                 ])

@@ -10,7 +10,7 @@ use crate::{
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         copy::Wake,
         grants::{Grant, GrantKind, GrantUpdate},
         ids::CopyId,

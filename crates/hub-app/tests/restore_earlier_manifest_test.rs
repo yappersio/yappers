@@ -8,12 +8,11 @@ use hub_app::{
 use hub_core::{
     account_state_export::ExportPreferences,
     bounded::{BoundedString, BoundedVec},
+    friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
     governance::{DeviceActivatedPayload, DeviceAuthorizedPayload, GovernanceRefs},
     hub_card::HubCardUnsigned,
-    ids::{IrohEndpointId, MailboxRequestId},
-    mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
     manifest_authority::ManifestAuthorityCommitment,
-    wire::{FriendSubmissionSecret, WireVersion},
+    wire::WireVersion,
 };
 use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret, OsEntropy, VaultPassword, VaultRecordKind};
 use hub_store::VaultKey;
@@ -97,7 +96,6 @@ fn restore_profile(profile_before_roster_change: bool) {
         .authorize_device(
             &another,
             endpoint.endpoint_id(),
-            before.manifest().id_body.mailbox_inbox_id,
             before.manifest().id_body.governance_heads.clone(),
             next_height,
         )
@@ -152,18 +150,13 @@ fn restore_profile(profile_before_roster_change: bool) {
             manifest_id: authority.manifest().manifest_id,
             manifest_generation: authority.manifest().id_body.generation,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([182; 32]),
-            mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
-            mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
-            mailbox_inbox_id: authority.manifest().id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([183; 16]),
         })
         .unwrap();
     let snapshot = RecoveryReadSnapshot {
         version: WireVersion::new(),
-        request_id: MailboxRequestId::from_bytes([185; 16]),
+        request_id: [185; 16],
         account_id: account,
-        service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+        service_endpoint_id: identity.iroh_endpoint_id(),
         claimant_endpoint_id: pending.status().endpoint_id,
         nonce: pending.nonce(),
         commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
@@ -201,7 +194,6 @@ fn restore_profile(profile_before_roster_change: bool) {
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
                 iroh_endpoint_id: pending.status().endpoint_id,
-                mailbox_inbox_id: authority.manifest().id_body.mailbox_inbox_id,
             },
             authority.manifest().id_body.governance_heads.clone(),
             next_height + 1,

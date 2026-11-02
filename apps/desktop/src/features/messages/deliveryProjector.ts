@@ -27,6 +27,7 @@ export type MessageDeliveryProjection =
   | { kind: "queued"; retryEligible: boolean }
   | { kind: "sent"; retryEligible: false }
   | { kind: "verified"; retryEligible: false }
+  | { kind: "read"; retryEligible: false }
   | { kind: "failed"; retryEligible: false }
   | { kind: "degraded"; retryEligible: boolean };
 
@@ -50,8 +51,15 @@ export function projectMessageDelivery(
   // Activity entry that the peer received the packet. Activity "sent" is not
   // receipt evidence (this device holds no outbox status for the message:
   // another device sent it, or its terminal history was pruned).
-  if (response?.receiptVerified === true || activity?.state === "received") {
+  const progress = activity?.localDelivery?.progress;
+  if (progress === "read") return { kind: "read", retryEligible: false };
+  if (progress === "delivered" || response?.receiptVerified === true || activity?.state === "received") {
     return { kind: "verified", retryEligible: false };
+  }
+  // Custody is Sent even while another named store is still being retried.
+  if (progress === "sent" || response?.deliveryPath === "mailbox_submitted" ||
+    activity?.localDelivery?.mailboxStored === true) {
+    return { kind: "queued", retryEligible };
   }
   if (
     activity?.state === "failed" ||
@@ -70,14 +78,6 @@ export function projectMessageDelivery(
     (response.deliveryStateDegraded || response.snapshotRefreshFailed)
   ) {
     return { kind: "degraded", retryEligible };
-  }
-  // DM-7: a mailbox holds a copy -- the response of the send that put it there, or the outbox
-  // state Activity reports -- while no device of the peer has confirmed it.
-  if (
-    response?.deliveryPath === "mailbox_submitted" ||
-    (retryEligible && activity?.localDelivery?.mailboxStored === true)
-  ) {
-    return { kind: "queued", retryEligible };
   }
   if (
     response?.outboxPending === true ||

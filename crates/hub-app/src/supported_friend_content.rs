@@ -52,7 +52,6 @@ pub(crate) fn shows_placeholder(content_type: &str) -> bool {
 /// the device fetches when it next opens, and wakes nobody.
 pub(crate) fn mailbox_wake_class(kind: PacketKind, content_type: &str) -> PushWakeClass {
     match kind {
-        PacketKind::FRIEND_REQUEST => PushWakeClass::MESSAGE,
         PacketKind::GENERIC => SupportedFriendPacketContent::from_content_type(content_type)
             .map_or(
                 PushWakeClass::NONE,
@@ -227,10 +226,12 @@ mod tests {
     /// schema version, never parked as unknown.
     #[test]
     fn retired_content_types_are_reserved_and_refused_in_every_build() {
-        assert_eq!(
-            RETIRED_FRIEND_CONTENT_TYPES[1],
-            "application/vnd.hub.content-provider-claim.v1"
-        );
+        for label in [
+            "application/vnd.hub.content-provider-claim.v1",
+            "application/vnd.hub.friend-request.v1",
+        ] {
+            assert!(RETIRED_FRIEND_CONTENT_TYPES.contains(&label));
+        }
         for label in RETIRED_FRIEND_CONTENT_TYPES {
             assert_eq!(SupportedFriendPacketContent::from_content_type(label), None);
             assert!(!OWN_ACCOUNT_CONTENT_TYPES.contains(&label));
@@ -399,13 +400,6 @@ mod tests {
                 "{content_type}"
             );
         }
-        assert_eq!(
-            mailbox_wake_class(
-                PacketKind::FRIEND_REQUEST,
-                hub_core::friend::FRIEND_REQUEST_CONTENT_TYPE
-            ),
-            PushWakeClass::MESSAGE
-        );
         assert_eq!(
             mailbox_wake_class(
                 PacketKind::FRIEND_DECISION,

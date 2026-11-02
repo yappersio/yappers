@@ -125,6 +125,10 @@ fn the_channel_list_per_message_stays_flat_from_1x_to_10x_history() {
 #[tokio::test]
 #[ignore = "A-5: every DM appends to the never-pruned account log and rebuilds the whole \
             account view; enable when fixed"]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Serializes process-wide allocation counters for the entire asynchronous measurement."
+)]
 async fn a_dm_stays_flat_from_1x_to_10x_account_history() {
     let _lifecycle = budget_lifecycle::lock();
     let small = measured(scenarios::dm(1).await);

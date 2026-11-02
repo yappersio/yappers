@@ -1205,11 +1205,10 @@ impl<'a> Ctx<'a> {
         for later in self.override_versions(channel, action.target) {
             if later != update
                 && self.dominates(later, SubjectId::Override(channel, action.target), update)
+                && let Action::ChannelPermissionOverrideSet(later) = &self.record(later).action
             {
-                if let Action::ChannelPermissionOverrideSet(later) = &self.record(later).action {
-                    lost_allow = lost_allow.difference(later.allow);
-                    added_deny = added_deny.intersection(later.deny);
-                }
+                lost_allow = lost_allow.difference(later.allow);
+                added_deny = added_deny.intersection(later.deny);
             }
         }
         (lost_allow, added_deny)
@@ -2745,19 +2744,18 @@ impl<'a> Ctx<'a> {
         let record = self.record(node);
         if !matches!(record.action, Action::SpaceCreated(_)) {
             let (genesis, _, _) = self.space()?;
-            if let Action::SpaceCreated(created) = &self.record(genesis).action {
-                if let Some(restriction) = created
+            if let Action::SpaceCreated(created) = &self.record(genesis).action
+                && let Some(restriction) = created
                     .genesis
                     .group_restriction(&record.operation, &record.action)
-                {
-                    let authority =
-                        self.require(node, RoomPermissions::NONE, Reason::RolePermissionDenied)?;
-                    return Ok(if authority.is_effective() {
-                        no_effect(restriction.into())
-                    } else {
-                        authority
-                    });
-                }
+            {
+                let authority =
+                    self.require(node, RoomPermissions::NONE, Reason::RolePermissionDenied)?;
+                return Ok(if authority.is_effective() {
+                    no_effect(restriction.into())
+                } else {
+                    authority
+                });
             }
         }
         match &record.action {

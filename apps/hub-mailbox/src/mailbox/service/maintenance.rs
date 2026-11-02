@@ -1,0 +1,65 @@
+//! Bounded background turns and fixed-field diagnostics never block foreground hinting.
+
+use super::Shared;
+use hub_core::mailbox::{ids::AllocationId, ops::FrameKind};
+use hub_mailbox_store::{ClockSample, StoreError};
+use std::sync::atomic::Ordering;
+
+impl Shared {
+    pub(in crate::mailbox) fn hint_result<T>(
+        &self,
+        kind: FrameKind,
+        allocation: Option<AllocationId>,
+        result: &Result<T, StoreError>,
+    ) {
+        let control = matches!(
+            kind,
+            FrameKind::AUTH
+                | FrameKind::ALLOCATE
+                | FrameKind::SLOT_SET
+                | FrameKind::RESET
+                | FrameKind::PLAN_SET
+                | FrameKind::GRANT_BATCH
+        );
+        if ((control && result.is_ok()) || matches!(result, Err(StoreError::RetryLater)))
+            && let Some(allocation) = allocation
+            && let Ok(mut cursor) = self.maintenance.try_lock()
+        {
+            cursor.hint(allocation);
+        }
+        // Hints are disposable; the round-robin store scan covers a busy/full cursor.
+    }
+    pub(in crate::mailbox) fn maintenance_pending(&self) -> bool {
+        self.maintenance
+            .try_lock()
+            .is_ok_and(|cursor| cursor.has_pending())
+    }
+    pub(in crate::mailbox) fn maintain(&self) -> bool {
+        let result = (|| {
+            let sample = self.sample()?;
+            let mut cursor = self.maintenance.lock().map_err(|_| StoreError::Poisoned)?;
+            self.store.maintenance_turn(sample, &mut cursor)
+        })();
+        match result {
+            Ok(progress) => progress,
+            Err(error) => {
+                tracing::warn!(target: "hub_mailbox::mailbox", error_code = ?error.code(),
+                    "mailbox maintenance failed");
+                false
+            }
+        }
+    }
+    pub(in crate::mailbox) fn sample(&self) -> Result<ClockSample, StoreError> {
+        let sample = (self.config.clock)().ok_or(StoreError::Clock)?;
+        let health = self.store.clock_health(sample)?;
+        if self.frozen.swap(health.admission_frozen, Ordering::AcqRel) != health.admission_frozen {
+            tracing::warn!(target: "hub_mailbox::mailbox",
+                admission_frozen = health.admission_frozen, floor_ms = health.floor_ms,
+                "mailbox clock health changed");
+        }
+        Ok(sample)
+    }
+}
+
+#[cfg(test)]
+mod tests;

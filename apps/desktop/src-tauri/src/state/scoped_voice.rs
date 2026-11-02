@@ -2241,6 +2241,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn native_answer_arms_the_camera_only_for_a_video_ring() {
+        let mailbox = crate::state::mailbox_test_support::Mailbox::new().await;
         use crate::state::AccountSnapshot;
         use hub_net::EndpointMode;
 
@@ -2248,11 +2249,11 @@ mod tests {
             let open = |directory: &tempfile::TempDir| {
                 let path = directory.path().to_owned();
                 async move {
-                    let state = DesktopState::open_embedded_with_options(
+                    let state = DesktopState::open_runtime_with_options(
                         Some(&path),
                         false,
                         EndpointMode::LocalOnly,
-                        None,
+                        Default::default(),
                     )
                     .await
                     .unwrap();
@@ -2277,7 +2278,9 @@ mod tests {
                 )
                 .await
                 .unwrap();
+            mailbox.configure(&caller).await;
             caller.start_network().await.unwrap();
+            mailbox.configure(&callee).await;
             callee.start_network().await.unwrap();
             let published = callee.prepare_friend_invite().await.unwrap();
             let AccountSnapshot::Ready(ready) = published.account else {
@@ -2287,6 +2290,7 @@ mod tests {
                 .request_friend(ready.friend_invite.unwrap(), "Caller".to_owned())
                 .await
                 .unwrap();
+            assert_eq!(crate::state::mailbox_test_support::wait_pending_request(&callee).await, requested.request_id);
             callee.accept_contact(requested.request_id).await.unwrap();
 
             let (space_id, lounge, _, _) = voice_space(&callee).await;
@@ -2339,6 +2343,7 @@ mod tests {
         })
         .await
         .expect("the native answer never got there");
+        mailbox.shutdown().await;
     }
 
     #[test]

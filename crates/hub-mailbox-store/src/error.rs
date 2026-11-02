@@ -1,6 +1,6 @@
 //! Typed storage and scoped protocol failures; no text-matched classification.
 
-use hub_core::{codec::CanonicalWireError, mailbox_next::error as codes};
+use hub_core::{codec::CanonicalWireError, mailbox::error as codes};
 
 /// Store result; failures never imply a durable acceptance.
 pub type Result<T> = std::result::Result<T, StoreError>;

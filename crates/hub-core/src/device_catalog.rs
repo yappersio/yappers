@@ -755,7 +755,7 @@ canonical_body!(
     CatalogPageUnsigned::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &CatalogPageUnsigned| {
-for nested_0 in (&value.hub_cards).as_slice() {
+for nested_0 in value.hub_cards.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 Ok(())

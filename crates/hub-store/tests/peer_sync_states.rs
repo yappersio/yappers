@@ -1,7 +1,7 @@
 use hub_core::{
     governance::GovernanceRefs,
     governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
-    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId},
     wire::{DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -36,7 +36,6 @@ fn authorized_document(store: &Store) -> (DocumentDescriptor, PeerSyncKey, PeerC
         .authorize_device(
             &device,
             endpoint,
-            MailboxInboxId::from_bytes([92; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )

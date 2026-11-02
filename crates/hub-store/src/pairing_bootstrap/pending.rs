@@ -51,8 +51,8 @@ pub(super) fn validate(
     // The exact selected pending-or-active authorization was proved by
     // PreparedBootstrap::new. Vault and proposal match it above; source is active below.
 
-    let source = bundle
-        .manifest
+    let manifest = super::decoded_manifest(bundle)?;
+    let source = manifest
         .id_body
         .active_devices
         .as_slice()

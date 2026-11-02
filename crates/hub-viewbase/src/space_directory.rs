@@ -290,7 +290,7 @@ mod tests {
 
     #[test]
     fn departure_requires_left_and_excludes_rejoined_and_dropped_live_incarnations() {
-        let mut records = joined_rooms(1_100, |marker| u64::from(marker));
+        let mut records = joined_rooms(1_100, u64::from);
         records.extend([
             left(1, 1),
             joined(1, 2, 0, 0),

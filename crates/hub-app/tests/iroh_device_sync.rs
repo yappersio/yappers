@@ -34,13 +34,10 @@ use hub_core::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody,
         SignedOp, SignedOpUnsigned, derive_operation_id, derive_scope_id,
     },
-    ids::{
-        AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, FriendRequestId, IrohEndpointId, ManifestId, RoomId, RoomOperationId},
     message::MessageType,
     relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_publication::RelationshipDocumentRecord,
@@ -298,11 +295,17 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         .load_event(account_id, second.unsigned.event_id)
         .unwrap()
         .unwrap();
-    let preview = decode_canonical_body::<RelationshipContactRequested>(
+    let preview = decode_canonical_body::<RelationshipContactRemoved>(
         synced.unsigned.id_body.event_body.as_slice(),
     )
     .unwrap();
-    assert_eq!(preview.display_name.as_str(), "Peer");
+    assert_eq!(
+        preview,
+        decode_canonical_body::<RelationshipContactRemoved>(
+            second.unsigned.id_body.event_body.as_slice()
+        )
+        .unwrap()
+    );
     let document_before_replay = fixture
         .app_a
         .store()
@@ -661,7 +664,6 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
                 &peer_device,
                 IrohEndpointId::from_bytes([121; 32]),
             ),
-            MailboxInboxId::from_bytes([122; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -774,7 +776,6 @@ impl FrontierChangingPeerGovernanceService {
                     &temporary,
                     IrohEndpointId::from_bytes([251; 32]),
                 ),
-                MailboxInboxId::from_bytes([252; 32]),
                 GovernanceRefs::new(before.clone()).expect("governance parent"),
                 2,
             )
@@ -848,7 +849,6 @@ async fn peer_governance_frontier_change_before_persistence_fails_closed() {
                 &peer_device,
                 IrohEndpointId::from_bytes([127; 32]),
             ),
-            MailboxInboxId::from_bytes([128; 32]),
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
@@ -1635,12 +1635,10 @@ fn install_accounts(
         .derive_root_signing_key()
         .expect("derive fixture root");
     let account_id = root.account_id();
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
     let authorize_a = root
         .authorize_device(
             device_a,
             stable_endpoint(account_id, device_a, endpoint_a_id),
-            mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
@@ -1649,7 +1647,6 @@ fn install_accounts(
         .authorize_device(
             device_b,
             stable_endpoint(account_id, device_b, endpoint_b_id),
-            mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("A governance ref"),
             1,
@@ -1718,7 +1715,6 @@ fn grow_governance_to_operation_count(
             .authorize_device(
                 &device,
                 stable_endpoint(account_id, &device, endpoint),
-                MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(frontier.clone()).expect("governance parent"),
                 logical_height,
             )
@@ -1910,13 +1906,12 @@ fn relationship_event(
     lane_seq: u16,
     previous_event_id: Option<hub_core::ids::RelationshipEventId>,
 ) -> SignedRelationshipEvent {
-    let selected = RelationshipContactRequested {
+    let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([lane_seq as u8; 16]),
         peer_account,
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
     };
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -1928,9 +1923,12 @@ fn relationship_event(
         author_manifest_id: manifest_id,
         lane_seq,
         previous_event_id,
-        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+        causal_parents: RelationshipCausalParents::new(vec![
+            hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
+        ])
+        .unwrap(),
         created_at_ms: u64::from(lane_seq),
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     device

@@ -6,9 +6,8 @@ use hub_core::ids::{
     AccountId, ChannelKeyEpochId, DeliveryId, DeviceId, HubCardGovernanceBootstrapAnchorId,
     HubCardGovernanceBootstrapEnvelopeDigest, HubCardGovernanceBootstrapEvidenceSetHash,
     HubCardGovernanceBootstrapPageId, HubCardGovernanceBootstrapRequestId, HubCardHash,
-    MailboxItemId, MailboxLeaseId, MailboxRequestId, ManifestAuthorityBindingId,
-    ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, PairingSessionId,
-    ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
+    ManifestAuthorityBindingId, ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash,
+    PairingSessionId, ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -25,9 +24,6 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(DeviceId::BYTE_LEN, 32);
     assert_eq!(DeliveryId::BYTE_LEN, 16);
     assert_eq!(PairingSessionId::BYTE_LEN, 16);
-    assert_eq!(MailboxRequestId::BYTE_LEN, 16);
-    assert_eq!(MailboxLeaseId::BYTE_LEN, 16);
-    assert_eq!(MailboxItemId::BYTE_LEN, 32);
     assert_eq!(RelationshipEventId::BYTE_LEN, 32);
     assert_eq!(RoomId::BYTE_LEN, 32);
     assert_eq!(RoomOperationId::BYTE_LEN, 32);
@@ -64,7 +60,6 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::Receipt, 0x0009),
         (MessageType::DeviceSync, 0x000a),
         (MessageType::Pairing, 0x000b),
-        (MessageType::MailboxCommand, 0x000c),
         (MessageType::DeviceCatalog, 0x000d),
         (MessageType::PeerGovernance, 0x000e),
         (MessageType::ManifestRefresh, 0x000f),
@@ -73,7 +68,6 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::Content, 0x0015),
         (MessageType::ByteStream, 0x0016),
         (MessageType::LiveAudio, 0x0017),
-        (MessageType::MailboxResolverGovernance, 0x0018),
         (MessageType::ManifestAuthority, 0x0019),
         (MessageType::AccountRecovery, 0x001a),
         (MessageType::RoomJoin, 0x001f),
@@ -96,17 +90,23 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x002c), None);
+    assert_eq!(
+        MessageType::from_code(0x002c),
+        Some(MessageType::FriendRecoveryFrame)
+    );
+    assert_eq!(MessageType::from_code(0x002d), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x2c];
+    let invalid_postcard_code = [0x2d];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 
     // The retired message types' codes are reserved: no type holds one, and a frame naming one is
     // refused as invalid, never read as unknown.
     assert_eq!(
         MessageType::RESERVED_CODES,
-        &[0x0011, 0x0012, 0x0014, 0x001b, 0x001c, 0x001d, 0x001e]
+        &[
+            0x000c, 0x0011, 0x0012, 0x0014, 0x0018, 0x001b, 0x001c, 0x001d, 0x001e
+        ]
     );
     for &code in MessageType::RESERVED_CODES {
         assert!(MessageType::is_reserved(code));
@@ -305,11 +305,6 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::Receipt,
             b"hub.receipt.v1".as_slice(),
             MessageType::Receipt,
-        ),
-        (
-            SignatureDomain::MailboxCommand,
-            b"hub.mailbox-command.v1".as_slice(),
-            MessageType::MailboxCommand,
         ),
         (
             SignatureDomain::PairingControl,
@@ -609,6 +604,10 @@ fn identifier_domain_registry_is_exact() {
             "hub.relationship-event-id.v1",
         ),
         (
+            IdentifierDomain::RelationshipMailboxRequest,
+            "hub.relationship-mailbox-request-id.v1",
+        ),
+        (
             IdentifierDomain::RelationshipLaneMapKey,
             "hub.relationship-lane-map-key.v1",
         ),
@@ -697,9 +696,8 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::INLINE_PLAINTEXT_PAYLOAD_BYTES, 262_144);
     assert_eq!(limits::PAYLOAD_CIPHERTEXT_BYTES, 262_160);
     assert_eq!(limits::SYNC_SESSION_TRANSFERRED_BYTES, 16_777_216);
-    assert_eq!(limits::FRIEND_CODE_BINARY_BYTES, 19);
-    assert_eq!(limits::FRIEND_CODE_ZBASE32_CHARS, 31);
-    assert_eq!(limits::FRIEND_CODE_VISIBLE_CHARS, 43);
+    assert_eq!(hub_core::friend_code::PERMANENT_CODE_BINARY_BYTES, 53);
+    assert_eq!(hub_core::friend_code::PERMANENT_CODE_TEXT_BYTES, 80);
     assert_eq!(limits::RELATIONSHIP_EVENT_BODY_BYTES, 512);
     assert_eq!(
         limits::SIGNED_RELATIONSHIP_EVENT_BYTES,
@@ -752,7 +750,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
         262_000
     );
 
-    assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
+    assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 3_657);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);
     assert_eq!(
         limits::max_body_bytes(MessageType::DeviceRoute),
@@ -783,7 +781,7 @@ macro_rules! every_domain {
 fn reserved_domains_are_never_reused() {
     let signature = every_domain!(SignatureDomain:
         SignatureDomain::AccountBackup,
-        SignatureDomain::RecoveryRead,
+        SignatureDomain::FriendRecoveryRead,
         SignatureDomain::BackupTrust,
         SignatureDomain::BackupRetrieve,
         SignatureDomain::RestoreRendezvousGrant,
@@ -804,7 +802,6 @@ fn reserved_domains_are_never_reused() {
         SignatureDomain::RoomScopedReactionState,
         SignatureDomain::Packet,
         SignatureDomain::Receipt,
-        SignatureDomain::MailboxCommand,
         SignatureDomain::PairingControl,
         SignatureDomain::PairingRecoveryRequest,
         SignatureDomain::PairingRecoveryBootstrap,
@@ -889,6 +886,7 @@ fn reserved_domains_are_never_reused() {
         IdentifierDomain::StreamSessionTranscript,
         IdentifierDomain::AudioSessionTranscript,
         IdentifierDomain::RelationshipEvent,
+        IdentifierDomain::RelationshipMailboxRequest,
         IdentifierDomain::RelationshipFreezeEvidence,
         IdentifierDomain::RelationshipLaneMapKey,
         IdentifierDomain::RelationshipLaneMapValue,
@@ -960,9 +958,9 @@ fn root_record_domains_pin_their_framed_carriers() {
             b"hub.account-backup-signature.v1".as_slice(),
         ),
         (
-            SignatureDomain::RecoveryRead,
-            0x000c_u16,
-            b"hub.mailbox-recovery-read-signature.v1".as_slice(),
+            SignatureDomain::FriendRecoveryRead,
+            0x002c_u16,
+            b"hub.friend-recovery-read-signature.v1".as_slice(),
         ),
         (
             SignatureDomain::BackupTrust,

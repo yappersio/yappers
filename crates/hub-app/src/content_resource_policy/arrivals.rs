@@ -117,10 +117,10 @@ async fn arrival_pass(app: Weak<HubApp>) {
     };
     // Arrivals from now on schedule the next pass, at least a delay away.
     app.content_custody_arrivals.state().scheduled = false;
-    if let Ok(now_ms) = hub_core::time::unix_now_ms() {
-        if let Err(error) = super::enforce_content_custody(&app, now_ms).await {
-            tracing::debug!(?error, "content custody: an arrival pass failed");
-        }
+    if let Ok(now_ms) = hub_core::time::unix_now_ms()
+        && let Err(error) = super::enforce_content_custody(&app, now_ms).await
+    {
+        tracing::debug!(?error, "content custody: an arrival pass failed");
     }
     #[cfg(test)]
     app.content_custody_arrivals

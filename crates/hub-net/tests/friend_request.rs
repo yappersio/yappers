@@ -23,6 +23,14 @@ struct RejectProbe {
 }
 
 impl FriendRequestService for RejectProbe {
+    async fn stage_request(
+        &self,
+        _peer: hub_net::AuthenticatedTransportPeer,
+        _body: hub_core::friend::FriendRequestBody,
+    ) -> Result<(), FriendRequestServiceError> {
+        self.called.store(true, Ordering::SeqCst);
+        Err(FriendRequestServiceError::Rejected("unexpected live stage"))
+    }
     async fn handle(
         &self,
         _peer: hub_net::AuthenticatedTransportPeer,

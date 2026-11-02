@@ -1,0 +1,216 @@
+//! Revisions select complete original policies, including every future even byte.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::*;
+use crate::{
+    bounded::BoundedBytes,
+    codec::{OpaqueExtensions, UnknownPart, decode_canonical_body, encode_canonical_body},
+    mailbox::grants::{AuthorityReadGrant, Grant},
+};
+
+pub(super) fn extension(full: bool) -> OpaqueExtensions {
+    let mut value = OpaqueExtensions::empty();
+    if full {
+        value.unknown.push(2, vec![7; 61]);
+    }
+    value
+}
+
+pub(super) fn update(
+    id: u32,
+    revision: u32,
+    state: u16,
+    full: bool,
+) -> CanonicalBytes<GrantUpdate, 219> {
+    let mut bytes = [0; 16];
+    bytes[..4].copy_from_slice(&id.to_be_bytes());
+    let grant = Grant {
+        id: GrantId::from_bytes(bytes),
+        write_key: [3; 32],
+        revision,
+        max_items: u16::MAX,
+        max_bytes: u32::MAX,
+        message_wakes_per_hour: u16::MAX,
+        call_wakes_per_hour: u16::MAX,
+        state: GrantState::from_code(state).unwrap(),
+        ext: extension(full),
+    };
+    CanonicalBytes::from_value(&GrantUpdate {
+        kind: GrantKind::WRITE,
+        id: grant.id,
+        payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+        ext: super::super::allocation_binding::AllocationBindingExtensions {
+            allocation_tag: None,
+            unknown: extension(full).unknown,
+        },
+    })
+    .unwrap()
+}
+
+pub(super) fn state(updates: Vec<CanonicalBytes<GrantUpdate, 219>>) -> StoreGrantState {
+    StoreGrantState {
+        store_id: StoreId::from_bytes([1; 16]),
+        updates: BoundedVec::new(updates).unwrap(),
+        ext: extension(true),
+    }
+}
+
+#[test]
+fn higher_revision_keeps_narrower_budgets_and_both_exact_extensions() {
+    let old = update(1, 5, 0, true);
+    let current = state(vec![old.clone()]);
+    let mut new = old.decode().unwrap();
+    let mut policy = decode_canonical_body::<Grant>(new.payload.as_slice()).unwrap();
+    policy.revision = 6;
+    policy.max_items = 3;
+    policy.max_bytes = 1_024;
+    policy.message_wakes_per_hour = 2;
+    policy.call_wakes_per_hour = 1;
+    policy.ext = OpaqueExtensions::empty();
+    policy.ext.unknown.push(2, vec![8; 32]);
+    new.ext = Default::default();
+    new.ext.unknown.push(4, vec![9; 32]);
+    new.payload = BoundedBytes::new(encode_canonical_body(&policy).unwrap()).unwrap();
+    let newer = CanonicalBytes::from_value(&new).unwrap();
+    let merged =
+        merge_grant_updates(&current, current.store_id, std::slice::from_ref(&newer)).unwrap();
+    assert_eq!(merged.updates.as_slice()[0].as_bytes(), newer.as_bytes());
+    assert_eq!(merged.ext, current.ext);
+    let stale = merge_grant_updates(&merged, current.store_id, &[old]).unwrap();
+    assert_eq!(
+        encode_canonical_body(&stale).unwrap(),
+        encode_canonical_body(&merged).unwrap()
+    );
+}
+
+#[test]
+fn equal_revision_requires_the_entire_canonical_decision_to_match() {
+    let original = update(1, 5, 0, false);
+    let current = state(vec![original.clone()]);
+    let before = encode_canonical_body(&current).unwrap();
+    let identical =
+        merge_grant_updates(&current, current.store_id, std::slice::from_ref(&original)).unwrap();
+    assert_eq!(encode_canonical_body(&identical).unwrap(), before);
+    let mut edited = original.decode().unwrap();
+    edited.ext.unknown.push(2, vec![4; 32]);
+    let edited = CanonicalBytes::from_value(&edited).unwrap();
+    assert!(matches!(
+        merge_grant_updates(&current, current.store_id, &[edited]),
+        Err(GrantMergeError::Conflict { revision: 5, .. })
+    ));
+    assert_eq!(encode_canonical_body(&current).unwrap(), before);
+    assert!(matches!(
+        merge_grant_updates(&current, StoreId::from_bytes([2; 16]), &[]),
+        Err(GrantMergeError::StoreMismatch)
+    ));
+}
+
+#[test]
+fn grant_families_are_separate_and_output_has_canonical_identity_order() {
+    let ordinary = update(1, 1, 0, false);
+    let id = ordinary.decode().unwrap().id;
+    let read = AuthorityReadGrant {
+        id,
+        read_key: [4; 32],
+        revision: 5,
+        state: GrantState::REVOKED,
+        ext: extension(true),
+    };
+    let read = CanonicalBytes::from_value(&GrantUpdate {
+        kind: GrantKind::AUTHORITY_READ,
+        id,
+        payload: BoundedBytes::new(encode_canonical_body(&read).unwrap()).unwrap(),
+        ext: super::super::allocation_binding::AllocationBindingExtensions {
+            allocation_tag: None,
+            unknown: extension(true).unknown,
+        },
+    })
+    .unwrap();
+    let current = state(vec![]);
+    let first = merge_grant_updates(
+        &current,
+        current.store_id,
+        &[read.clone(), ordinary.clone()],
+    )
+    .unwrap();
+    let second = merge_grant_updates(&current, current.store_id, &[ordinary, read]).unwrap();
+    assert_eq!(
+        encode_canonical_body(&first).unwrap(),
+        encode_canonical_body(&second).unwrap()
+    );
+    assert_eq!(first.updates.len(), 2);
+    assert_eq!(
+        first.updates.as_slice()[0].decode().unwrap().kind,
+        GrantKind::WRITE
+    );
+    assert_eq!(
+        first.updates.as_slice()[1].decode().unwrap().kind,
+        GrantKind::AUTHORITY_READ
+    );
+}
+
+#[test]
+fn duplicate_input_and_unknown_critical_container_never_choose_a_permission() {
+    let entry = update(1, 1, 0, false);
+    let mut current = state(vec![]);
+    assert!(matches!(
+        merge_grant_updates(&current, current.store_id, &[entry.clone(), entry]),
+        Err(GrantMergeError::DuplicateIdentity { .. })
+    ));
+    current.ext = OpaqueExtensions::empty();
+    current.ext.unknown.push(3, vec![1]);
+    assert!(matches!(
+        merge_grant_updates(&current, current.store_id, &[]),
+        Err(GrantMergeError::Canonical(CanonicalWireError::Unknown(
+            UnknownPart::CriticalField(3)
+        )))
+    ));
+}
+
+#[test]
+fn unknown_update_is_retained_without_reinterpreting_a_known_grant() {
+    let mut unknown = update(1, 1, 0, false).as_bytes().to_vec();
+    unknown[0] = 2;
+    let unknown = CanonicalBytes::from_bytes_preserving_unknown(unknown).unwrap();
+    let current = state(vec![]);
+    let merged =
+        merge_grant_updates(&current, current.store_id, std::slice::from_ref(&unknown)).unwrap();
+    assert_eq!(merged.updates.as_slice()[0].as_bytes(), unknown.as_bytes());
+    assert!(inspect_decision(&unknown).unwrap().1.is_none());
+    let encoded = encode_canonical_body(&merged).unwrap();
+    assert_eq!(
+        decode_canonical_body::<StoreGrantState>(&encoded)
+            .unwrap()
+            .updates
+            .len(),
+        1
+    );
+    assert!(current.updates.is_empty());
+}
+
+#[test]
+fn revocation_and_new_admission_use_final_counts_independent_of_input_order() {
+    let current = state((1..=4_128).map(|id| update(id, 1, 0, false)).collect());
+    let addition = update(9_000, 1, 0, false);
+    let revocation = update(1, 2, 1, false);
+    assert!(matches!(
+        merge_grant_updates(&current, current.store_id, std::slice::from_ref(&addition)),
+        Err(GrantMergeError::Capacity {
+            active: 4_129,
+            retired: 0
+        })
+    ));
+    let merged = merge_grant_updates(
+        &current,
+        current.store_id,
+        &[addition.clone(), revocation.clone()],
+    )
+    .unwrap();
+    let reverse = merge_grant_updates(&current, current.store_id, &[revocation, addition]).unwrap();
+    assert_eq!(merged.updates.len(), 4_129);
+    assert_eq!(
+        encode_canonical_body(&merged).unwrap(),
+        encode_canonical_body(&reverse).unwrap()
+    );
+}

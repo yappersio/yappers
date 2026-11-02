@@ -6,7 +6,7 @@ use crate::{
     quota::{self, Scope},
     slot_counts,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     copy::Copy,
     grants::GrantKind,
     ids::{GrantId, SlotId},
@@ -87,7 +87,7 @@ pub(super) fn verify(
                             .or_insert_with(quota::empty_usage),
                         row.charged_bytes,
                     )?;
-                    if grants.len() > hub_core::mailbox_next::grants::MAX_GRANT_DECISIONS {
+                    if grants.len() > hub_core::mailbox::grants::MAX_GRANT_DECISIONS {
                         return Err(StoreError::Integrity);
                     }
                 }

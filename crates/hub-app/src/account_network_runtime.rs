@@ -9,8 +9,7 @@ use std::{
 use std::sync::{Mutex as TestMutex, MutexGuard as TestMutexGuard};
 
 use hub_core::{
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::ActiveDeviceEntry,
+    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
     wire::ContactState,
 };
 use hub_crypto::DeviceKeyBundle;
@@ -19,13 +18,15 @@ use hub_net::{
     KnownPeerGroup, LastResortTask, LastResortTimings, RelayChoice, RelayFallbackTask,
     RelayFallbackTimings, RelayRouteStatus, RelayStatusPublisher, ScopedDialer, ScopedLink,
     ScopedLinkError, ScopedLinkFuture, ScopedListener, default_relay_map,
-    endpoint_addr_from_device_route, endpoint_addr_from_hints, last_resort_relay_map,
-    spawn_last_resort, spawn_relay_fallback,
+    endpoint_addr_from_device_route, last_resort_relay_map, spawn_last_resort,
+    spawn_relay_fallback,
 };
 use hub_store::{DeviceRouteSelector, LocalIdentity};
 use tokio::{sync::mpsc, time::Instant};
 
+mod identity;
 mod relay_plan;
+use identity::{card_signer_entry, carries_local_device};
 use relay_plan::RelayRouteTasks;
 
 use crate::account_attachment_fetcher::AccountAttachmentFetcher;
@@ -41,11 +42,10 @@ use crate::scoped_room::{
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentResourceSignals,
-    ContentServePolicyRuntime, CurrentManifestAuthority, DefaultMailboxRoute, DeliveryRetryRoute,
-    DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
-    DmAttachmentMaintenanceRuntime, DmAttachmentMaintenanceRuntimeConfig, HubApp,
-    IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox, MailboxInboxError,
-    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    ContentServePolicyRuntime, CurrentManifestAuthority, DeliveryRetryRoute, DeliveryRetryRuntime,
+    DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, DmAttachmentMaintenanceRuntime,
+    DmAttachmentMaintenanceRuntimeConfig, HubApp, IncomingAudioSessions, MailboxInbox,
+    MailboxInboxError, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
@@ -163,6 +163,7 @@ pub enum AccountNetworkChildRuntime {
     ManifestRefresh,
     DeliveryRetry,
     RelationshipPublication,
+    FriendResync,
     RelayFallback,
 }
 
@@ -187,6 +188,7 @@ impl AccountNetworkChildRuntime {
             Self::ManifestRefresh => "manifest_refresh",
             Self::DeliveryRetry => "delivery_retry",
             Self::RelationshipPublication => "relationship_publication",
+            Self::FriendResync => "friend_resync",
             Self::RelayFallback => "relay_fallback",
         }
     }
@@ -223,9 +225,6 @@ pub struct AccountNetworkRuntime {
     app: Arc<HubApp>,
     mode: EndpointMode,
     authority_manifest_id: ManifestId,
-    /// The mailbox inbox the runtime started with: a manifest naming another
-    /// one is carried by a restart, never in place.
-    mailbox_inbox_id: MailboxInboxId,
     delivery_peers: BTreeSet<AccountId>,
     route_reconcile: route_reconcile::RouteReconcileBook,
     /// Sibling and unresolved contact refresh routes last armed by this runtime.
@@ -236,6 +235,7 @@ pub struct AccountNetworkRuntime {
     /// backoff ([`Self::degradations`]).
     mailbox_poll: Option<MailboxPollRuntime>,
     mailbox_poll_config: MailboxPollRuntimeConfig,
+    mailbox_configuration: Option<(Arc<hub_net::mailbox_catalog::MailboxCatalog>, u64)>,
     restore_service: Option<AccountRestoreServiceRuntime>,
     /// R-NET-4: the optional subsystems this runtime runs without.
     degradations: Degradations,
@@ -282,19 +282,17 @@ impl AccountNetworkRuntime {
     pub async fn start(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Self::start_with_config(app, mode, mailbox, AccountNetworkRuntimeConfig::default()).await
+        Self::start_with_config(app, mode, AccountNetworkRuntimeConfig::default()).await
     }
 
     pub async fn start_with_config(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
         // Boxed: hosts await the start through several layers, each holding it inline.
-        Box::pin(Self::start_inner(app, mode, mailbox, config, None)).await
+        Box::pin(Self::start_inner(app, mode, config, None)).await
     }
 
     pub fn take_incoming_audio_sessions(
@@ -308,11 +306,10 @@ impl AccountNetworkRuntime {
     pub(crate) async fn start_with_content(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
         config: AccountNetworkRuntimeConfig,
         content: AccountContentRuntimeConfig,
     ) -> Result<Self, AccountNetworkRuntimeError> {
-        Box::pin(Self::start_inner(app, mode, mailbox, config, Some(content))).await
+        Box::pin(Self::start_inner(app, mode, config, Some(content))).await
     }
 
     /// Starts the account network. R-NET-4: only a core step failing fails
@@ -325,7 +322,6 @@ impl AccountNetworkRuntime {
     async fn start_inner(
         app: Arc<HubApp>,
         mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
         mut config: AccountNetworkRuntimeConfig,
         content: Option<AccountContentRuntimeConfig>,
     ) -> Result<Self, AccountNetworkRuntimeError> {
@@ -372,25 +368,23 @@ impl AccountNetworkRuntime {
         let (server, content) = match content {
             Some(content) => {
                 let signals = content.signals();
-                let (server, serve) =
-                    match AccountProtocolServer::start_with_mailbox_route_and_content(
-                        Arc::clone(&app),
-                        mode,
-                        &config.relays,
-                        mailbox,
-                        &content,
-                    )
-                    .await
-                    {
-                        Ok(started) => started,
-                        Err(error) => {
-                            return Err(Self::stop_publication_after_startup_error(
-                                relationship_publication,
-                                error.into(),
-                            )
-                            .await);
-                        }
-                    };
+                let (server, serve) = match AccountProtocolServer::start_with_content(
+                    Arc::clone(&app),
+                    mode,
+                    &config.relays,
+                    &content,
+                )
+                .await
+                {
+                    Ok(started) => started,
+                    Err(error) => {
+                        return Err(Self::stop_publication_after_startup_error(
+                            relationship_publication,
+                            error.into(),
+                        )
+                        .await);
+                    }
+                };
                 let lifecycle =
                     match start_dm_attachment_maintenance(&app, server.signing_device(), signals)
                         .await
@@ -412,11 +406,10 @@ impl AccountNetworkRuntime {
                 };
                 (server, Some(content))
             }
-            None => match AccountProtocolServer::start_with_mailbox_route_and_relays(
+            None => match AccountProtocolServer::start_with_relays(
                 Arc::clone(&app),
                 mode,
                 &config.relays,
-                mailbox,
             )
             .await
             {
@@ -461,7 +454,6 @@ impl AccountNetworkRuntime {
         let backgrounds = match Self::start_backgrounds(
             Arc::clone(&app),
             &server,
-            mailbox,
             mode,
             &config,
             &mut degradations,
@@ -492,7 +484,6 @@ impl AccountNetworkRuntime {
             &app,
             server.endpoint().clone(),
             server.identity().account_id(),
-            config.mailbox_poll.local_mailbox,
         );
         let profile_photos = crate::profile_photo::ProfilePhotoRuntime::spawn(
             Arc::clone(&app),
@@ -561,7 +552,6 @@ impl AccountNetworkRuntime {
                 endpoint: server.endpoint().clone(),
                 device: server.signing_device(),
                 account_id: server.identity().account_id(),
-                destination: mailbox.destination(),
                 poll: backgrounds
                     .mailbox_poll
                     .as_ref()
@@ -574,7 +564,6 @@ impl AccountNetworkRuntime {
             app,
             mode,
             authority_manifest_id: backgrounds.authority_manifest_id,
-            mailbox_inbox_id: backgrounds.mailbox_inbox_id,
             delivery_peers: backgrounds.delivery_peers,
             route_reconcile: backgrounds.route_reconcile,
             manifest_routes: backgrounds.manifest_routes,
@@ -582,6 +571,7 @@ impl AccountNetworkRuntime {
             delivery_retry: backgrounds.delivery_retry,
             mailbox_poll: backgrounds.mailbox_poll,
             mailbox_poll_config: config.mailbox_poll,
+            mailbox_configuration: None,
             restore_service: backgrounds.restore_service,
             degradations,
             manifest_refresh: backgrounds.manifest_refresh,
@@ -658,7 +648,6 @@ impl AccountNetworkRuntime {
     async fn start_backgrounds(
         app: Arc<HubApp>,
         server: &AccountProtocolServer,
-        mailbox: &DefaultMailboxRoute,
         mode: EndpointMode,
         config: &AccountNetworkRuntimeConfig,
         degradations: &mut Degradations,
@@ -667,7 +656,6 @@ impl AccountNetworkRuntime {
         let identity = server.identity();
         let device = server.signing_device();
         let authority = app.current_manifest_authority(identity.account_id())?;
-        let mailbox_inbox_id = authority.manifest().id_body.mailbox_inbox_id;
         let mut routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
         let route_reconcile =
             route_reconcile::RouteReconcileBook::seed(&app, identity.account_id(), &mut routes);
@@ -699,6 +687,7 @@ impl AccountNetworkRuntime {
         let delivery_retry = DeliveryRetryRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
+            Arc::clone(&device),
             routes.delivery,
             config.delivery_retry,
         )?;
@@ -727,7 +716,8 @@ impl AccountNetworkRuntime {
         };
         backgrounds.account_sync = Some(account_sync);
         // Test round #32: answer accepted friends' new requests (`crate::friend_resync`).
-        app.start_friend_resync(Arc::clone(&device), identity.account_id());
+        app.start_friend_resync(Arc::clone(&device), identity.account_id(), endpoint.clone())
+            .await;
         // ADR 0055 plan slice S11c: the scoped room session scheduler.
         // `AccountProtocolServer::start_inner` already registered the
         // scoped ALPN on the shared production router and is the only
@@ -759,7 +749,6 @@ impl AccountNetworkRuntime {
             endpoint.clone(),
             identity,
             Arc::clone(&device),
-            mailbox.clone(),
         ) {
             Ok(service) => service,
             Err(error) => return Err(backgrounds.fail(error.into()).await),
@@ -767,18 +756,8 @@ impl AccountNetworkRuntime {
         // First inbox belongs exclusively to the service child until Ready.
         if backgrounds.restore_service.is_none() {
             // R-NET-4: mailbox polling is optional and retried.
-            let polled = start_mailbox_poll(
-                &app,
-                &endpoint,
-                &device,
-                authority,
-                backgrounds
-                    .delivery_retry
-                    .as_ref()
-                    .expect("staged delivery retry is present"),
-                config.mailbox_poll,
-            )
-            .await;
+            let polled =
+                start_mailbox_poll(&app, &endpoint, &device, authority, config.mailbox_poll).await;
             match polled {
                 Ok(mailbox_poll) => backgrounds.mailbox_poll = Some(mailbox_poll),
                 Err(error) => {
@@ -805,7 +784,6 @@ impl AccountNetworkRuntime {
                 server.endpoint().clone(),
                 identity,
                 Arc::clone(&device),
-                mailbox.clone(),
             ) {
                 Ok(runtime) => runtime,
                 Err(error) => return Err(backgrounds.fail(error.into()).await),
@@ -825,7 +803,6 @@ impl AccountNetworkRuntime {
         }
         Ok(backgrounds.into_backgrounds(
             authority_manifest_id,
-            mailbox_inbox_id,
             delivery_peers,
             manifest_routes,
             routes.report,
@@ -864,16 +841,12 @@ impl AccountNetworkRuntime {
         self.server.signing_device()
     }
 
-    pub(crate) fn push_network(
-        &self,
-        mailbox: &DefaultMailboxRoute,
-    ) -> crate::push_registration::PushNetwork {
+    pub(crate) fn push_network(&self) -> crate::push_registration::PushNetwork {
         crate::push_registration::PushNetwork {
             app: Arc::clone(&self.app),
             endpoint: self.endpoint().clone(),
             device: self.signing_device(),
             account_id: self.identity().account_id(),
-            destination: mailbox.destination(),
             poll: self
                 .mailbox_poll
                 .as_ref()
@@ -1055,8 +1028,7 @@ impl AccountNetworkRuntime {
     /// re-check the account's devices and end only a revoked sibling's
     /// sessions. [`AccountNetworkRuntimeError::AuthorityRestartRequired`]
     /// when only a restart can carry the change: this device left the
-    /// manifest, its keys or endpoint changed, or the manifest names
-    /// another mailbox inbox.
+    /// manifest, or its keys or endpoint changed.
     pub(crate) async fn apply_authority_change(
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
@@ -1065,11 +1037,10 @@ impl AccountNetworkRuntime {
         let current_manifest_id = authority.manifest().manifest_id;
         if current_manifest_id != self.authority_manifest_id {
             let device = self.server.signing_device();
-            if !authority_carries_runtime(
-                authority.manifest(),
+            if !carries_local_device(
+                authority.manifest().id_body.active_devices.as_slice(),
                 &device,
                 identity.iroh_endpoint_id(),
-                self.mailbox_inbox_id,
             ) {
                 return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
                     started_manifest_id: self.authority_manifest_id,
@@ -1095,7 +1066,6 @@ impl AccountNetworkRuntime {
                     self.server.endpoint(),
                     &device,
                     authority,
-                    &self.delivery_retry,
                     self.mailbox_poll_config,
                 )
                 .await;
@@ -1138,7 +1108,6 @@ impl AccountNetworkRuntime {
         {
             return;
         }
-        let mailbox = service.mailbox().clone();
         if let Err(error) = service.join_ready().await {
             self.degradations
                 .note(AccountNetworkChildRuntime::RoutePublication, error, true);
@@ -1150,7 +1119,6 @@ impl AccountNetworkRuntime {
                 self.server.endpoint().clone(),
                 self.identity(),
                 self.server.signing_device(),
-                mailbox,
             );
             let mut publication = match started {
                 Ok(publication) => publication,
@@ -1186,7 +1154,6 @@ impl AccountNetworkRuntime {
                     self.server.endpoint(),
                     &self.server.signing_device(),
                     authority,
-                    &self.delivery_retry,
                     self.mailbox_poll_config,
                 )
                 .await
@@ -1217,7 +1184,6 @@ impl AccountNetworkRuntime {
                         self.server.endpoint(),
                         &self.server.signing_device(),
                         authority,
-                        &self.delivery_retry,
                         self.mailbox_poll_config,
                     )
                     .await
@@ -1251,43 +1217,55 @@ impl AccountNetworkRuntime {
     /// changed. A poll that stopped is dropped and retried; a read of the
     /// mailboxes that failed keeps the poll on the ones it has.
     async fn replace_mailbox_destinations(&mut self, account_id: AccountId) -> bool {
-        let Some(mailbox_poll) = self.mailbox_poll.as_ref() else {
+        if account_id != self.identity().account_id() {
             return false;
-        };
-        let destinations = match now_ms().and_then(|now| {
+        }
+        let source = self.app.mailbox_catalog().and_then(|catalog| {
             self.app
-                .mailbox_poll_destinations(account_id, now)
-                .map_err(Into::into)
-        }) {
-            Ok(destinations) => destinations,
+                .store()
+                .mailbox()
+                .own_control_revision(account_id)
+                .map(|revision| (catalog, revision))
+        });
+        let (catalog, revision) = match source {
+            Ok(source) => source,
             Err(error) => {
-                tracing::warn!(
-                    ?error,
-                    "account network: the account's mailboxes are unreadable"
-                );
+                self.degradations
+                    .note(AccountNetworkChildRuntime::MailboxPoll, error, true);
                 return false;
             }
         };
-        match mailbox_poll.replace_destinations(destinations).await {
-            Ok(changed) => changed,
-            Err(error) => {
-                if let Some(mailbox_poll) = self.mailbox_poll.take() {
-                    stop_optional(
-                        AccountNetworkChildRuntime::MailboxPoll,
-                        mailbox_poll.shutdown().await,
-                    );
-                }
+        if self
+            .mailbox_configuration
+            .as_ref()
+            .is_some_and(|(previous, old)| Arc::ptr_eq(previous, &catalog) && *old == revision)
+        {
+            return false;
+        }
+        self.mailbox_configuration = Some((catalog, revision));
+        match self
+            .mailbox_poll
+            .as_ref()
+            .map(MailboxPollRuntime::configuration_changed)
+        {
+            Some(Ok(changed)) => changed,
+            Some(Err(error)) => {
                 self.degradations
                     .note(AccountNetworkChildRuntime::MailboxPoll, error, true);
                 false
             }
+            None => false,
         }
     }
 
     pub async fn reconcile_routes(
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
-        route_reconcile::reconcile(self).await
+        let report = route_reconcile::reconcile(self).await?;
+        // The retry runtime completes mailbox sends and controls; a route refresh only
+        // wakes it, so an unreachable mailbox never holds up pairing or authority changes.
+        self.app.signal_mailbox_work(self.identity().account_id());
+        Ok(report)
     }
 
     async fn reconcile_routes_full(
@@ -1411,6 +1389,7 @@ impl AccountNetworkRuntime {
         // Fence new typing actions before joining any other child runtime.
         self.server.cancel_dm_typing();
         let Self {
+            app,
             sibling_wake,
             route_reconcile,
             delivery_retry,
@@ -1438,6 +1417,12 @@ impl AccountNetworkRuntime {
         drop(sibling_wake);
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();
+        first_failed
+            .stop(
+                AccountNetworkChildRuntime::FriendResync,
+                Some(app.stop_friend_resync()),
+            )
+            .await;
         first_failed
             .stop(
                 AccountNetworkChildRuntime::CachedMirrors,
@@ -1489,12 +1474,6 @@ impl AccountNetworkRuntime {
             .await;
         first_failed
             .stop(
-                AccountNetworkChildRuntime::MailboxPoll,
-                mailbox_poll.map(|child| child.shutdown()),
-            )
-            .await;
-        first_failed
-            .stop(
                 AccountNetworkChildRuntime::AccountRecoveryDiscovery,
                 recovery_discovery.map(|child| child.shutdown()),
             )
@@ -1535,6 +1514,14 @@ impl AccountNetworkRuntime {
                 Some(relationship_publication.shutdown()),
             )
             .await;
+        // R-NET-4: optional. A stop that outlived its bound waits on another owner's mailbox
+        // turn; dropping it aborts its task, so it never keeps the network from restarting.
+        if let Some(mailbox_poll) = mailbox_poll {
+            stop_optional(
+                AccountNetworkChildRuntime::MailboxPoll,
+                mailbox_poll.shutdown().await,
+            );
+        }
         if let Some(content) = content {
             let child = content.shutdown(server).await;
             if first_failed.0.is_none() {
@@ -1820,38 +1807,21 @@ async fn start_dm_attachment_maintenance(
     Ok(lifecycle)
 }
 
-/// R-NET-4: starts polling the account's mailboxes with an inbox signing
-/// with `authority`, each completed poll waking the delivery retries.
+/// Starts the coalescing receive owner with current account/device authority.
 async fn start_mailbox_poll(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     device: &Arc<DeviceKeyBundle>,
     authority: CurrentManifestAuthority,
-    delivery_retry: &DeliveryRetryRuntime,
     config: MailboxPollRuntimeConfig,
 ) -> Result<MailboxPollRuntime, AccountNetworkRuntimeError> {
-    let account_id = authority.manifest().id_body.account_id;
-    let inbox = Arc::new(MailboxInbox::new_with_authority(
+    let account = authority.manifest().id_body.account_id;
+    let inbox = Arc::new(MailboxInbox::new(
         Arc::clone(app),
+        account,
         Arc::clone(device),
-        authority,
-    )?);
-    let destinations = app.mailbox_poll_destinations(account_id, now_ms()?)?;
-    let mailbox_poll =
-        MailboxPollRuntime::spawn_many(inbox, endpoint.clone(), destinations, config)?;
-    let recovery_events = mailbox_poll.subscribe_completions();
-    let recovery_snapshot = *mailbox_poll.subscribe().borrow();
-    if let Err(error) = delivery_retry
-        .attach_mailbox_recovery(account_id, recovery_events, recovery_snapshot)
-        .await
-    {
-        stop_optional(
-            AccountNetworkChildRuntime::MailboxPoll,
-            mailbox_poll.shutdown().await,
-        );
-        return Err(error.into());
-    }
-    Ok(mailbox_poll)
+    ));
+    Ok(MailboxPollRuntime::spawn(inbox, endpoint.clone(), config)?)
 }
 
 /// R-PAIR-3: LAN recovery discovery, for a device holding the account's root
@@ -1895,37 +1865,8 @@ fn publish_known_peers(app: &HubApp, endpoints: &BTreeSet<IrohEndpointId>) {
         .replace(KnownPeerGroup::Account, endpoints);
 }
 
-/// R-PAIR-4: whether `manifest` can be carried by a runtime running as
-/// `device` at `endpoint` with `mailbox_inbox_id`: the device is one of its
-/// active devices with the keys and endpoint it runs with, and the mailbox
-/// inbox is the same.
-fn authority_carries_runtime(
-    manifest: &hub_core::manifest::DeviceManifest,
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-    mailbox_inbox_id: MailboxInboxId,
-) -> bool {
-    manifest.id_body.mailbox_inbox_id == mailbox_inbox_id
-        && carries_local_device(manifest.id_body.active_devices.as_slice(), device, endpoint)
-}
-
-fn carries_local_device(
-    entries: &[ActiveDeviceEntry],
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-) -> bool {
-    entries.iter().any(|entry| {
-        entry.device_id == device.device_id()
-            && entry.device_generation == device.generation()
-            && entry.signing_public_key == device.signing_key().public_key()
-            && entry.encryption_public_key == device.encryption_key().public_key()
-            && entry.iroh_endpoint_id == endpoint
-    })
-}
-
 struct AccountNetworkBackgrounds {
     authority_manifest_id: ManifestId,
-    mailbox_inbox_id: MailboxInboxId,
     delivery_peers: BTreeSet<AccountId>,
     route_reconcile: route_reconcile::RouteReconcileBook,
     manifest_routes: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
@@ -1982,7 +1923,6 @@ impl StartingBackgrounds {
     fn into_backgrounds(
         self,
         authority_manifest_id: ManifestId,
-        mailbox_inbox_id: MailboxInboxId,
         delivery_peers: BTreeSet<AccountId>,
         manifest_routes: BTreeMap<(AccountId, DeviceId, u32), ManifestRefreshRetryRoute>,
         route_report: AccountNetworkRouteReport,
@@ -1990,7 +1930,6 @@ impl StartingBackgrounds {
     ) -> AccountNetworkBackgrounds {
         AccountNetworkBackgrounds {
             authority_manifest_id,
-            mailbox_inbox_id,
             delivery_peers,
             route_reconcile,
             manifest_routes,
@@ -2104,93 +2043,6 @@ impl ScopedListener for ChannelScopedListener {
     }
 }
 
-#[cfg(test)]
-mod card_signer_entry_tests {
-    use hub_core::{ids::IrohEndpointId, manifest::ActiveDeviceEntry};
-    use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
-
-    use super::{card_signer_entry, carries_local_device};
-
-    struct PatternEntropy(u8);
-
-    impl EntropySource for PatternEntropy {
-        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
-            self.0 = self.0.wrapping_add(1);
-            destination.fill(self.0);
-            Ok(())
-        }
-    }
-
-    fn entry(device: &DeviceKeyBundle, endpoint_marker: u8) -> ActiveDeviceEntry {
-        ActiveDeviceEntry {
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            signing_public_key: device.signing_key().public_key(),
-            encryption_public_key: device.encryption_key().public_key(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-        }
-    }
-
-    #[test]
-    fn card_signer_selects_exact_device_independent_of_manifest_order() {
-        let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
-        let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
-        let first_entry = entry(&first, 30);
-        let second_entry = entry(&second, 40);
-
-        let second_order = [first_entry.clone(), second_entry.clone()];
-        let second_selected =
-            card_signer_entry(&second_order, second.device_id(), second.generation()).unwrap();
-        assert_eq!(second_selected, &second_entry);
-
-        let first_order = [second_entry, first_entry.clone()];
-        let first_selected =
-            card_signer_entry(&first_order, first.device_id(), first.generation()).unwrap();
-        assert_eq!(first_selected, &first_entry);
-    }
-
-    #[test]
-    fn card_signer_rejects_missing_device_or_generation() {
-        let present = DeviceKeyBundle::generate(1, &mut PatternEntropy(50)).unwrap();
-        let missing = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
-        let entries = [entry(&present, 70)];
-
-        assert!(card_signer_entry(&entries, missing.device_id(), missing.generation()).is_none());
-        assert!(card_signer_entry(&entries, present.device_id(), 2).is_none());
-    }
-
-    /// R-PAIR-4: a sibling paired or revoked leaves the local device as the
-    /// runtime runs it, so the change is carried in place; the local device
-    /// revoked, re-keyed or on another endpoint requires a restart.
-    #[test]
-    fn only_a_change_of_the_local_device_requires_a_restart() {
-        let local = DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap();
-        let sibling = DeviceKeyBundle::generate(1, &mut PatternEntropy(90)).unwrap();
-        let local_entry = entry(&local, 100);
-        let endpoint = local_entry.iroh_endpoint_id;
-
-        let paired = [local_entry.clone(), entry(&sibling, 110)];
-        assert!(carries_local_device(&paired, &local, endpoint));
-        assert!(carries_local_device(
-            std::slice::from_ref(&local_entry),
-            &local,
-            endpoint
-        ));
-
-        assert!(!carries_local_device(
-            &[entry(&sibling, 110)],
-            &local,
-            endpoint
-        ));
-        let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(120)).unwrap();
-        let mut rekeyed = entry(&replacement, 100);
-        rekeyed.device_id = local.device_id();
-        assert!(!carries_local_device(&[rekeyed], &local, endpoint));
-        let moved = IrohEndpointId::from_bytes([101; 32]);
-        assert!(!carries_local_device(&[local_entry], &local, moved));
-    }
-}
-
 fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {
     use hub_core::time::{ClockError, unix_now_ms};
     unix_now_ms().map_err(|error| match error {
@@ -2255,8 +2107,6 @@ pub enum AccountNetworkRuntimeError {
     DeliveryRetry(#[from] DeliveryRetryRuntimeError),
     #[error(transparent)]
     MailboxInbox(#[from] MailboxInboxError),
-    #[error(transparent)]
-    LocalMailboxRoute(#[from] LocalMailboxRouteError),
     #[error(transparent)]
     MailboxPoll(#[from] MailboxPollRuntimeError),
     #[error(transparent)]

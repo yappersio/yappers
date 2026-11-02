@@ -905,9 +905,7 @@ async fn accept_on_stream(
         Err(error) => return Err(ScopedSessionError::Authority(error)),
     };
     let remote = link.remote().endpoint_id();
-    if let Err(error) = verify_peer_device(app, &peer_authority, &initiator_hello, remote) {
-        return Err(error);
-    }
+    verify_peer_device(app, &peer_authority, &initiator_hello, remote)?;
     write_authority_pages(
         send,
         local_authority.commitment(),

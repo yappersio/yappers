@@ -6,7 +6,7 @@ use crate::{Result, Store, StoreError, counters, schema, tables, transaction::Wr
 use hub_core::{
     bounded::BoundedBytes,
     codec::CanonicalWireError,
-    mailbox_next::{
+    mailbox::{
         ids::AllocationId,
         records::RecordKind,
         storage_types::{

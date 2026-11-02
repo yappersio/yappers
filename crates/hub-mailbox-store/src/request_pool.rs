@@ -6,7 +6,7 @@ use crate::{
     Result, Store, StoreError, records, schema,
     tables::{self, ReadTables},
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     ids::AllocationId,
     records::{RecordKind, RecoveryEnabled, RequestPolicy},
 };
@@ -20,7 +20,7 @@ impl Store {
         _now: u64,
     ) -> Result<()> {
         let tag = policy.ext.allocation_tag.ok_or(StoreError::Conflict)?;
-        let bound = hub_core::mailbox_next::allocation_binding::request_entry_id(allocation, &tag)
+        let bound = hub_core::mailbox::allocation_binding::request_entry_id(allocation, &tag)
             .map_err(|_| StoreError::Integrity)?;
         if bound != policy.entry_id {
             return Err(StoreError::Conflict);

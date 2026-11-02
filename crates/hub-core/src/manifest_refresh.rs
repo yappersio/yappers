@@ -659,7 +659,7 @@ canonical_body!(
     ManifestRefreshPageUnsigned::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &ManifestRefreshPageUnsigned| {
-for nested_0 in (&value.envelopes).as_slice() {
+for nested_0 in value.envelopes.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 if let Some(nested_1) = &value.route_card {

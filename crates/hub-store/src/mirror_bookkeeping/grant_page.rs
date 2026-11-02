@@ -88,6 +88,10 @@ impl Store {
         }
         Ok(Some(raw.value().to_vec()))
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The custody witness, exact index range and separate row/byte bounds are independently checked."
+    )]
     pub fn mirror_index_range_bounded(
         &self,
         source: &MirrorCustodySourceSnapshot,
@@ -97,7 +101,7 @@ impl Store {
         end: &[u8],
         limit: usize,
         budget: usize,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, MirrorBookkeepingError> {
+    ) -> Result<Vec<crate::OwnedRow>, MirrorBookkeepingError> {
         if limit == 0 || start > end {
             return Ok(Vec::new());
         }

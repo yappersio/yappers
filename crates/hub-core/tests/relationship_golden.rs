@@ -17,10 +17,9 @@ use hub_core::{
         RelationshipEventId,
     },
     relationship::{
-        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
-        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
-        RelationshipLaneProof, RelationshipRequestWithdrawn, SignedRelationshipEvent,
-        derive_relationship_event_id,
+        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipEventIdBody,
+        RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
+        RelationshipRequestWithdrawn, SignedRelationshipEvent, derive_relationship_event_id,
     },
     wire::{
         Ed25519Signature, GovernanceActionKind, RelationshipEventKind, SparseMerkleRoot,
@@ -64,48 +63,35 @@ fn print_relationship_vectors() {
 }
 
 fn vectors() -> Vec<(&'static str, Vec<u8>)> {
-    let request = event(
+    let request = RelationshipEventId::from_bytes([9; 32]);
+    let accepted = event(
         1,
         None,
-        Vec::new(),
-        RelationshipEventKind::CONTACT_REQUESTED,
-        &RelationshipContactRequested {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            request_id: FriendRequestId::from_bytes([6; 16]),
-            peer_account: AccountId::from_bytes([2; 32]),
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
-        },
-    );
-    let accepted = event(
-        2,
-        Some(request.unsigned.event_id),
-        vec![request.unsigned.event_id],
+        vec![request],
         RelationshipEventKind::CONTACT_ACCEPTED,
         &RelationshipContactAccepted {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
-            requested_event_id: request.unsigned.event_id,
+            requested_event_id: request,
         },
     );
     let withdrawn = event(
-        3,
+        2,
         Some(accepted.unsigned.event_id),
-        vec![request.unsigned.event_id],
+        vec![request],
         RelationshipEventKind::REQUEST_WITHDRAWN,
         &RelationshipRequestWithdrawn {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([6; 16]),
             peer_account: AccountId::from_bytes([2; 32]),
-            requested_event_id: request.unsigned.event_id,
+            requested_event_id: request,
         },
     );
     let removed = event(
-        4,
+        3,
         Some(withdrawn.unsigned.event_id),
         vec![accepted.unsigned.event_id],
         RelationshipEventKind::CONTACT_REMOVED,
@@ -118,7 +104,6 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         },
     );
     let mut output = Vec::new();
-    append("requested", &request, &mut output);
     append("accepted", &accepted, &mut output);
     append("withdrawn", &withdrawn, &mut output);
     append("removed", &removed, &mut output);
@@ -126,8 +111,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         "active-lane-proof",
         encode_canonical_body(&RelationshipLaneProof {
             version: WireVersion::new(),
-            target_event_id: accepted.unsigned.event_id,
-            events: RelationshipLaneEvents::new(vec![request, accepted]).unwrap(),
+            target_event_id: withdrawn.unsigned.event_id,
+            events: RelationshipLaneEvents::new(vec![accepted, withdrawn]).unwrap(),
         })
         .unwrap(),
     ));

@@ -10,7 +10,7 @@ use crate::{
     group::tests::put,
     test_support::Fixture,
 };
-use hub_core::mailbox_next::{copy::SizeClass, ids::CopyId};
+use hub_core::mailbox::{copy::SizeClass, ids::CopyId};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},

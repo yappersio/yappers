@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 237] = [
+const EXPECTED_TABLES: [&str; 232] = [
     "space_private_report_meta",
     "space_private_reports",
     "space_private_report_statuses",
@@ -139,9 +139,7 @@ const EXPECTED_TABLES: [&str; 237] = [
     "local_packet_activity",
     "device_routes",
     "hub_cards",
-    "local_mailbox_routes",
-    "local_mailbox_route_grace",
-    "mailbox_terminal",
+    "local_hub_cards",
     "mailbox_send_meta",
     "mailbox_send_inner",
     "mailbox_send_artifact",
@@ -159,6 +157,7 @@ const EXPECTED_TABLES: [&str; 237] = [
     "mailbox_retained_secrets",
     "mailbox_restore_jobs",
     "mailbox_restore_pages",
+    "mailbox_sync",
     "mailbox_receive_identities",
     "mailbox_receive_acks",
     "mailbox_receive_ack_due",
@@ -170,11 +169,6 @@ const EXPECTED_TABLES: [&str; 237] = [
     "mailbox_quarantine_usage",
     "mailbox_fetch_hints",
     "mailbox_fetch_evidence",
-    "mailbox_receipt_obligations",
-    "mailbox_receipt_obligation_usage",
-    "mailbox_receipt_obligation_expiry",
-    "mailbox_receipt_obligation_senders",
-    "mailbox_receipt_obligation_due",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -183,6 +177,7 @@ const EXPECTED_TABLES: [&str; 237] = [
     "relationship_quarantine_frontier",
     "relationship_usage",
     "relationship_peer_reservations",
+    "relationship_request_nodes",
     "relationship_retirements",
     "relationship_retirement_usage",
     "relationship_inbound_order",
@@ -305,7 +300,7 @@ const EXPECTED_TABLES: [&str; 237] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 131);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 132);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -374,10 +369,8 @@ fn store_at_version(data_dir: &std::path::Path, version: u64) -> redb::Database 
     database
 }
 
-/// No pre-release store is migrated: a store with today's table set under any other version,
-/// older (the last pre-v1 schemas 125 and 126 among them, and 130, the last before the
-/// consolidated index tables of 131) or newer, is refused by version, repeatedly, and neither
-/// the database nor the identity and vault files beside it change.
+/// Every other marker, including 131, is refused before decoding account rows.
+/// Repeated attempts leave the database and its identity/vault files unchanged.
 #[test]
 fn other_schema_version_is_refused_without_touching_the_store() {
     for version in [
@@ -388,6 +381,7 @@ fn other_schema_version_is_refused_without_touching_the_store() {
         128,
         129,
         130,
+        131,
         CURRENT_SCHEMA_VERSION + 1,
         u64::MAX,
     ] {

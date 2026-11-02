@@ -656,6 +656,10 @@ pub(crate) struct ScopedRoomRuntime {
     /// every head the peer held; see [`Self::note_digest_exchange`].
     caught_up: Mutex<BTreeMap<RoomId, Arc<BTreeSet<RoomScopeId>>>>,
     /// Bounded source receipts for deferred shared permission losses.
+    #[expect(
+        clippy::type_complexity,
+        reason = "Queued room/operation receipts retain immutable sets of authorized scopes."
+    )]
     permission_receipts: Mutex<VecDeque<(RoomId, RoomOperationId, Arc<BTreeSet<RoomScopeId>>)>>,
     /// P-SPACE-SCALE SS6: per room and topic, how many equal digest exchanges with a peer of
     /// another account this device has had; see [`Self::equal_exchanges`].
@@ -2472,6 +2476,22 @@ impl ScopedRoomUseCases {
     }
 }
 
+/// Holds `authority` in `book`, replacing the pair's older one, the oldest dropped first past
+/// [`MAX_UNADMITTED_AUTHORITIES`].
+fn hold_in(
+    book: &Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
+    authority: Arc<AcceptedRoomAccountAuthority>,
+) {
+    let mut unadmitted = book.lock().unwrap_or_else(PoisonError::into_inner);
+    unadmitted.retain(|held| {
+        (held.room_id(), held.account_id()) != (authority.room_id(), authority.account_id())
+    });
+    if unadmitted.len() >= MAX_UNADMITTED_AUTHORITIES {
+        unadmitted.pop_front();
+    }
+    unadmitted.push_back(authority);
+}
+
 #[cfg(test)]
 mod own_read_ready_tests {
     use super::*;
@@ -2501,20 +2521,4 @@ mod own_read_ready_tests {
             "restart/app replacement must revalidate its own store"
         );
     }
-}
-
-/// Holds `authority` in `book`, replacing the pair's older one, the oldest dropped first past
-/// [`MAX_UNADMITTED_AUTHORITIES`].
-fn hold_in(
-    book: &Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
-    authority: Arc<AcceptedRoomAccountAuthority>,
-) {
-    let mut unadmitted = book.lock().unwrap_or_else(PoisonError::into_inner);
-    unadmitted.retain(|held| {
-        (held.room_id(), held.account_id()) != (authority.room_id(), authority.account_id())
-    });
-    if unadmitted.len() >= MAX_UNADMITTED_AUTHORITIES {
-        unadmitted.pop_front();
-    }
-    unadmitted.push_back(authority);
 }

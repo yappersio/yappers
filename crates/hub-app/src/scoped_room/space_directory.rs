@@ -828,7 +828,7 @@ impl ScopedRoomUseCases {
             )?;
             let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
-                &local,
+                local,
                 expected_head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor.clone(),

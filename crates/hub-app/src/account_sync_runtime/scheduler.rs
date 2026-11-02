@@ -582,13 +582,12 @@ async fn run_runtime(
                         if !cancelled {
                             // DM-only offline changes do not alter account_core. A successful
                             // sibling exchange still wakes its separate durable history cursor.
-                            if completion.report.succeeded > 0 && completion.report.failed == 0 {
-                                if let Some(app) = app.upgrade() {
+                            if completion.report.succeeded > 0 && completion.report.failed == 0
+                                && let Some(app) = app.upgrade() {
                                     app.notify_dm_history_peer_ready(
                                         identity.account_id(), completion.key.1, completion.key.2,
                                     );
                                 }
-                            }
                             if completion.report.succeeded > 0
                                 && completion.report.failed == 0
                                 && completion.report.deferred == 0

@@ -27,6 +27,8 @@ use super::{
 };
 use crate::{HubApp, RelationshipAccountCloseIntent, SyncAuthorityStateError};
 
+mod mailbox;
+
 #[derive(Clone)]
 pub(super) struct OwnedDocumentContext {
     store: Arc<hub_store::Store>,
@@ -247,6 +249,7 @@ struct OwnedDocumentSyncSession {
     // checkpoint invalidation keeps generic delivery closed in that gap.
     account_close_intent: Option<RelationshipAccountCloseIntent>,
     worker_control: Option<Arc<super::cpu_lane::JobControl>>,
+    mailbox: Option<mailbox::MailboxExchange>,
     #[cfg(test)]
     before_owner: Option<Arc<WorkerCommitPause>>,
 }
@@ -307,6 +310,7 @@ impl OwnedDocumentSyncSession {
             schema_rejected_messages: 0,
             account_close_intent: None,
             worker_control: None,
+            mailbox: None,
             #[cfg(test)]
             before_owner: None,
         })
@@ -431,7 +435,7 @@ impl OwnedDocumentSyncSession {
             return Ok(PreparedDocumentReceive::StateOnly {
                 summary,
                 metrics,
-                state: state_only,
+                state: Box::new(state_only),
                 bytes,
             });
         }
@@ -441,7 +445,7 @@ impl OwnedDocumentSyncSession {
         Ok(PreparedDocumentReceive::Changes {
             message,
             wire_changes,
-            preloaded,
+            preloaded: preloaded.map(Box::new),
         })
     }
 
@@ -480,7 +484,7 @@ impl OwnedDocumentSyncSession {
                         bytes,
                     },
                 )?;
-                self.peer_state = state;
+                self.peer_state = *state;
                 self.peer_state_revision = Some(committed.revision);
                 return Ok(DocumentSyncReceive {
                     applied_changes: 0,
@@ -493,7 +497,7 @@ impl OwnedDocumentSyncSession {
                 message,
                 wire_changes,
                 preloaded,
-            } => (message, wire_changes, preloaded),
+            } => (message, wire_changes, preloaded.map(|document| *document)),
         };
         let descriptor = self.descriptor.clone();
         let actor = self.actor.clone();
@@ -1031,7 +1035,7 @@ pub(super) enum PreparedDocumentReceive {
     StateOnly {
         summary: hub_store::DocumentSummary,
         metrics: super::DocumentMetrics,
-        state: State,
+        state: Box<State>,
         bytes: Vec<u8>,
     },
     /// Decoded document changes, applied only under the owner lock to the
@@ -1039,12 +1043,14 @@ pub(super) enum PreparedDocumentReceive {
     Changes {
         message: Message,
         wire_changes: usize,
-        preloaded: Option<super::registry::PreloadedDocument>,
+        preloaded: Option<Box<super::registry::PreloadedDocument>>,
     },
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentSyncSessionError {
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error("account document CPU work is temporarily unavailable")]
     CpuUnavailable,
     #[error("document owner is unavailable")]
@@ -1080,6 +1086,12 @@ pub enum DocumentSyncSessionError {
     Document(#[from] super::DocumentError),
     #[error(transparent)]
     Store(#[from] hub_store::DocumentStoreError),
+}
+
+impl From<hub_store::mailbox::MailboxError> for DocumentSyncSessionError {
+    fn from(error: hub_store::mailbox::MailboxError) -> Self {
+        Self::Mailbox(Box::new(error))
+    }
 }
 
 impl From<DocumentOwnerError> for DocumentSyncSessionError {

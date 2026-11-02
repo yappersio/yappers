@@ -563,7 +563,7 @@ mod tests {
     fn a_sixteen_bit_png_is_reduced_to_eight_bits_when_turned_upright() {
         let mut source = Vec::new();
         PngEncoder::new(&mut source)
-            .write_image(&vec![0x40; 6 * 4 * 6], 6, 4, ExtendedColorType::Rgb16)
+            .write_image(&[0x40; 6 * 4 * 6], 6, 4, ExtendedColorType::Rgb16)
             .unwrap();
         let mut tagged = source[..33].to_vec();
         tagged.extend(png_chunk(b"eXIf", &exif(6)[6..]));

@@ -51,7 +51,7 @@ enum Command {
         #[command(subcommand)]
         command: FriendCommand,
     },
-    /// Run the two-node direct and offline-mailbox delivery spike.
+    /// Run the two-node direct and durable mailbox delivery smoke.
     DirectSpike {
         /// Fresh root under which node-a and node-b stores are created.
         #[arg(long)]

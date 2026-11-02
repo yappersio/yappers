@@ -341,7 +341,7 @@ mod tests {
             DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceUnsigned,
             derive_governance_op_id,
         },
-        ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId},
+        ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
         limits::ROOM_SCOPED_AUTHORITY_MAX_PAGES,
         manifest_authority::derive_manifest_authority_aggregate_closure_byte_count,
         wire::{
@@ -376,7 +376,6 @@ mod tests {
                     signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
                     encryption_public_key: X25519PublicKey::from_bytes([4; 32]),
                     iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
-                    mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
                 };
                 let id_body = GovernanceOpIdBody {
                     ext: Default::default(),

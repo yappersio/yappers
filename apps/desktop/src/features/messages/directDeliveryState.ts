@@ -1,8 +1,4 @@
-// What an own direct message's tick says (DM-7), one label per state the message is really in
-// (docs/design/protocol-guarantees.md, 1.2): still in this device's send queue, handed over,
-// refused; then, once the backend accepted it, queued on this device, held by the peer's
-// mailbox, delivered by a receipt, or stopped. The glyph stays the shared vocabulary's
-// (`deliveryTickModel.ts`); only the label tells the queue apart from the mailbox.
+// DM labels follow local sending, mailbox custody and authenticated device receipts.
 
 import {
   directDeliveryTick,
@@ -14,18 +10,16 @@ import type { SendItemState } from "../../state/sendQueue";
 export type DirectDeliveryLabel =
   /** In this device's send queue, not handed to the backend yet. */
   | "waiting"
-  /** Being handed to the backend. */
+  /** Sending locally or awaiting custody. */
   | "sending"
   /** The backend refused it: Retry or Discard. */
   | "notSent"
-  /** Accepted and saved on this device; no receipt and no mailbox copy yet. */
-  | "queuedHere"
-  /** A mailbox of the peer accepted a copy; no receipt yet. */
-  | "inMailbox"
-  /** Sent, and this device holds no receipt state for it (another device sent it). */
+  /** Mailbox custody or an own sibling's sent message, without a device receipt. */
   | "sent"
   /** A device of the peer confirmed it with a receipt. */
   | "delivered"
+  /** An authenticated Read receipt from the peer. */
+  | "read"
   /** Delivery stopped (cancelled). */
   | "notDelivered"
   /** The delivery state could not be read. */
@@ -50,9 +44,10 @@ export function pendingDirectTick(state: SendItemState): DirectTick {
 }
 
 const PROJECTED_LABELS: Record<Exclude<DirectDeliveryKind, "neutral">, DirectDeliveryLabel> = {
-  pending: "queuedHere",
-  queued: "inMailbox",
+  pending: "sending",
+  queued: "sent",
   verified: "delivered",
+  read: "read",
   failed: "notDelivered",
   degraded: "unknown",
 };

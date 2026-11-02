@@ -1058,18 +1058,18 @@ fn mailbox_flood(inputs: &Inputs<'_>) -> VectorReport {
         ));
     }
     report.delivered = flood.2;
-    // The mailbox queue: what it held at most while the target was away,
+    // Resident bodies while the target was away,
     // against what its quotas allow.
     let before = inputs
         .record
-        .mailbox_queue
+        .mailbox_custody
         .iter()
         .rev()
         .find(|(at, _, _)| *at <= down_at)
         .map(|(_, count, _)| *count);
     let peak = inputs
         .record
-        .mailbox_queue
+        .mailbox_custody
         .iter()
         .filter(|(at, _, _)| *at >= down_at && span.ready_at.is_none_or(|ready| *at <= ready))
         .map(|(_, count, _)| *count)
@@ -1090,7 +1090,7 @@ fn mailbox_flood(inputs: &Inputs<'_>) -> VectorReport {
     if let Some(growth) = growth {
         if growth > bound {
             report.failures.push(format!(
-                "the mailbox queue grew by {growth} items while the target was away, more than the {bound} its per-sender quota allows"
+                "the resident mailbox grew by {growth} items while the target was away, more than the {bound} its per-sender quota allows"
             ));
         }
         let flood_in_mailbox = growth.saturating_sub(honest_counts.1 + requests_sent);
@@ -1103,7 +1103,7 @@ fn mailbox_flood(inputs: &Inputs<'_>) -> VectorReport {
     } else {
         report
             .notes
-            .push("no mailbox queue samples (only `--mailbox local` has them)".to_owned());
+            .push("no resident mailbox samples (only `--mailbox local` has them)".to_owned());
     }
     let mut sorted = honest_latency.clone();
     sorted.sort_unstable();

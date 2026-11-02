@@ -1,0 +1,151 @@
+//! The existing R5 gateway is invoked only after durable content-free wake claims.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use super::fixture::*;
+use crate::push::gateway::{BatchError, WakeSink};
+use hub_core::{
+    push::{PushGatewayKeyId, PushWake, PushWakeClass, PushWakeResult, SealedPushRegistration},
+    wire::WireVersion,
+};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+#[derive(Default)]
+struct Recorder {
+    calls: AtomicUsize,
+    wakes: Mutex<Vec<PushWake>>,
+}
+impl WakeSink for Recorder {
+    async fn send(&self, wakes: Vec<PushWake>) -> Result<Vec<PushWakeResult>, BatchError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let replies = vec![PushWakeResult::SENT; wakes.len()];
+        self.wakes.lock().unwrap().extend(wakes);
+        Ok(replies)
+    }
+}
+
+async fn committed_wake() -> Fixture {
+    let f = Fixture::with_push(20, true).await;
+    let registration = SealedPushRegistration {
+        version: WireVersion::new(),
+        gateway_key_id: PushGatewayKeyId([4; 8]),
+        hpke_enc: [5; 32],
+        ciphertext: BoundedBytes::new(vec![6; 272]).unwrap(),
+        ext: Default::default(),
+    };
+    let reply: PushWakeReply = call(
+        &f.session,
+        FrameKind::PUSH_SET,
+        70,
+        &PushSet {
+            registration: Some(
+                BoundedBytes::new(encode_canonical_body(&registration).unwrap()).unwrap(),
+            ),
+            ext: Default::default(),
+        },
+    )
+    .await;
+    assert_eq!(reply.state, PushState::ACCEPTED);
+    let mut request = f.put(71);
+    let mut copy = request.copy.decode().unwrap();
+    let mut header = copy.header.decode().unwrap();
+    header.wake = Wake::CALL;
+    copy.header = CanonicalBytes::from_value(&header).unwrap();
+    request.copy = CanonicalBytes::from_value(&copy).unwrap();
+    request.signature = f
+        .writer
+        .sign_command(
+            f.session.binding().exporter(),
+            &[71; 16],
+            FrameKind::PUT.code(),
+            &request.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    let reply: PutReply = call(&f.session, FrameKind::PUT, 71, &request).await;
+    assert_eq!(reply.state, PutState::COMMITTED);
+    f
+}
+
+#[tokio::test]
+async fn committed_call_custody_precedes_the_existing_r5_gateway_batch() {
+    let f = committed_wake().await;
+    let sink = Recorder::default();
+    assert_eq!(sink.calls.load(Ordering::SeqCst), 0);
+    let first = super::super::push::flush_with(&sink, &f.service)
+        .await
+        .unwrap();
+    let second = super::super::push::flush_with(&sink, &f.service)
+        .await
+        .unwrap();
+    assert_eq!(first + second, 1);
+    assert_eq!(sink.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        sink.wakes.lock().unwrap().first().unwrap().class,
+        PushWakeClass::CALL
+    );
+    assert_eq!(
+        super::super::push::flush_with(&sink, &f.service)
+            .await
+            .unwrap(),
+        0
+    );
+    f.close().await;
+}
+
+struct Refusing(Result<Vec<PushWakeResult>, BatchError>);
+impl WakeSink for Refusing {
+    async fn send(&self, _: Vec<PushWake>) -> Result<Vec<PushWakeResult>, BatchError> {
+        self.0.clone()
+    }
+}
+
+#[tokio::test]
+async fn gateway_batch_refusals_and_count_mismatches_preserve_the_bounded_durable_retry() {
+    for (result, wait) in [
+        (Err(BatchError::Refused), 60_000),
+        (
+            Err(BatchError::RateLimited(std::time::Duration::from_secs(180))),
+            60_000,
+        ),
+        (
+            Err(BatchError::RateLimited(std::time::Duration::from_secs(2))),
+            2_000,
+        ),
+        (Ok(Vec::new()), 60_000),
+    ] {
+        let f = committed_wake().await;
+        assert_eq!(
+            super::super::push::flush_with(&Refusing(result), &f.service)
+                .await
+                .unwrap(),
+            1
+        );
+        let mut before = f.clock;
+        before.wall_ms += wait - 1;
+        before.monotonic_ms += wait - 1;
+        assert!(
+            f.service
+                .shared
+                .store
+                .take_wakes(before)
+                .unwrap()
+                .into_outcome()
+                .is_empty()
+        );
+        before.wall_ms += 1;
+        before.monotonic_ms += 1;
+        assert_eq!(
+            f.service
+                .shared
+                .store
+                .take_wakes(before)
+                .unwrap()
+                .into_outcome()
+                .len(),
+            1
+        );
+        f.close().await;
+    }
+}

@@ -42,6 +42,8 @@ pub(crate) mod schema;
 mod signup;
 mod slot_counts;
 mod slots;
+mod statistics;
+pub use statistics::Statistics;
 pub(crate) mod tables;
 mod transaction;
 mod types;
@@ -51,7 +53,7 @@ pub use clock::{ClockHealth, ClockSample};
 pub use config::StoreConfig;
 pub use db::Store;
 pub use error::{Result, StoreError};
-pub use hub_core::mailbox_next::inbox::AckDisposition;
+pub use hub_core::mailbox::inbox::AckDisposition;
 pub use types::{
     Actor, ControlDigest, Incarnation, PendingPage, RecordPage, RequestContext, StoreCommit,
     StoredBody,

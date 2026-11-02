@@ -86,7 +86,7 @@ impl ArchiveIdentity {
 /// edits or deletes one (P-MULTI-DEVICE-DM, D4).
 pub(crate) enum PreparedDirectMessage {
     Reaction(super::reactions::PreparedReaction),
-    Message(PreparedMessageArchiveInsert),
+    Message(Box<PreparedMessageArchiveInsert>),
     Edit(PreparedEdit),
     Delete(DeleteChange),
 }
@@ -201,6 +201,7 @@ pub(crate) fn prepare_direct_message(
             admitted_at_ms,
             entropy,
         )
+        .map(Box::new)
         .map(PreparedDirectMessage::Message);
     }
     let peer_account_id =
@@ -313,6 +314,10 @@ pub(crate) fn prepare_insert(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Archive admission binds validated author, body, identity, clear policy and original time before writing."
+)]
 fn prepare_validated_record(
     store: &Store,
     device: &DeviceKeyBundle,
@@ -332,7 +337,7 @@ fn prepare_validated_record(
             identity.delivery_id,
         )?;
         if let Some((existing, encoded)) = existing {
-            require_same_message(device, identity, &body, &existing)?;
+            require_same_message(device, identity, body, &existing)?;
             let pending =
                 super::reactions::prepare_pending_reactions(store, device, &existing, false)?;
             return PreparedMessageArchiveInsert::existing(existing, encoded)
@@ -344,7 +349,7 @@ fn prepare_validated_record(
         device,
         account_id,
         identity,
-        &body,
+        body,
         global,
         admitted_at_ms,
         entropy,

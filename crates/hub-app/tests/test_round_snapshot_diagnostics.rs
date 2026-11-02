@@ -44,6 +44,7 @@ fn activity_cause(error: &ActivityQueryError) -> &'static str {
             NetworkActivityError::Outbox(_) => "OutboxStoreError",
             NetworkActivityError::Inbox(_) => "InboxStoreError",
             NetworkActivityError::Manifest(_) => "ManifestStoreError",
+            NetworkActivityError::Mailbox(_) => "MailboxStoreError",
         },
     }
 }

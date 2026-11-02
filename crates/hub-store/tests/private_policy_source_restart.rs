@@ -37,14 +37,13 @@ fn signed_policy(
         .id_body
         .clone();
     body.payload = BoundedBytes::new(payload).unwrap();
-    let signed = keys
-        .sign_operation(SignedOpUnsigned {
-            version: WireVersion::new(),
-            operation_id: derive_operation_id(&body).unwrap(),
-            id_body: body,
-        })
-        .expect("sign the real policy source operation");
-    signed
+
+    keys.sign_operation(SignedOpUnsigned {
+        version: WireVersion::new(),
+        operation_id: derive_operation_id(&body).unwrap(),
+        id_body: body,
+    })
+    .expect("sign the real policy source operation")
 }
 
 fn envelope(

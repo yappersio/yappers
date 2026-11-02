@@ -177,9 +177,6 @@ export interface AppSnapshot {
     network: {
       state: "unconfigured" | "waiting_for_account" | "starting" | "ready" | "error" | "stopped";
     };
-    mailbox: {
-      state: "disabled" | "starting" | "ready" | "degraded" | "stopped";
-    };
   };
   account: AccountSnapshot;
 }
@@ -272,7 +269,7 @@ export interface ActivityItemSnapshot {
   direction: "incoming" | "outgoing";
   peerAccountId: string;
   deliveryRevision: number;
-  packetKind: "generic" | "friend_request" | "friend_decision";
+  packetKind: "generic" | "friend_decision";
   contentType: string;
   byteCount: number;
   createdAtMs: number;
@@ -293,6 +290,8 @@ export interface ActivityItemSnapshot {
     terminalAtMs: number | null;
     /** DM-7: a mailbox of the peer accepted a copy of the newest revision; no receipt yet. */
     mailboxStored: boolean;
+    /** Authenticated mailbox progress; no device receipt is inferred from custody. */
+    progress: "sending" | "sent" | "delivered" | "read" | null;
   } | null;
   /** Derived query facts. */
   issue: ActivityDeliveryIssue;
@@ -390,7 +389,6 @@ export interface DeliveryActionResponse {
   delivered: number;
   deferred: number;
   state: "cancelled" | null;
-  mailboxDelete: "not_queued" | "deleted" | "failed" | null;
 }
 
 /**

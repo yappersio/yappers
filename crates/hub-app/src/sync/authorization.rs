@@ -341,7 +341,6 @@ mod tests {
     use hub_core::{
         bounded::BoundedVec,
         governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
-        ids::MailboxInboxId,
         manifest::{ActiveDeviceEntry, ActiveDevices, ManifestIdBody, derive_manifest_id},
         wire::{DocumentKind, Ed25519PublicKey, WireVersion, X25519PublicKey},
     };
@@ -377,12 +376,12 @@ mod tests {
             .into_iter()
             .collect();
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation,
             governance_heads: BoundedVec::new(Vec::new()).unwrap(),
             active_devices: ActiveDevices::new(devices).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

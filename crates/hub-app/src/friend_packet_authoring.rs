@@ -1,3 +1,6 @@
+//! Shared friend-packet authoring uses the existing outbox/authority checks.
+//! Compact mailbox work and optional own history join the same durable write.
+
 use std::sync::Arc;
 
 use hub_core::{
@@ -7,10 +10,7 @@ use hub_core::{
         DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
         DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
     },
-    friend::{
-        FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
-        FriendRequestPayload,
-    },
+    friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::{AccountId, DeliveryId},
     wire::{ContactState, ContentType, PacketKind, PayloadClass},
 };
@@ -21,6 +21,14 @@ use hub_crypto::{
 use hub_store::{MESSAGE_ARCHIVE_CONTENT_TYPE, OutboxDelivery, SenderSelector};
 
 use crate::{HubApp, LocalManifestAuthority, friend_ingress::validate_local_manifest_authority};
+
+/// Preserves existing outbox refusal/retry classification through the mailbox adapter.
+fn mailbox_authoring_error(error: hub_store::mailbox::MailboxError) -> hub_store::OutboxStoreError {
+    match error {
+        hub_store::mailbox::MailboxError::Outbox(error) => *error,
+        error => hub_store::OutboxStoreError::Mailbox(Box::new(error)),
+    }
+}
 
 pub struct FriendPacketAuthoring<'app> {
     app: &'app HubApp,
@@ -225,36 +233,59 @@ impl<'app> FriendPacketAuthoring<'app> {
             .encode()?;
             Ok((envelope, source))
         };
-        let outbox = self.app.store().outbox();
         #[cfg(test)]
         crate::friend_test_hooks::reached(
             crate::friend_test_hooks::Keyed::BeforeGenericEnqueue,
             crate::friend_test_hooks::app(self.app),
             self.app,
         );
-        let queued = if archive_text {
-            outbox.enqueue_new_text_message_completing_send(
-                sender,
-                peer_account,
-                local.manifest.id_body.governance_heads.as_slice(),
-                device,
-                payload,
-                created_at_ms,
-                completes,
-                carry_to_siblings,
-                entropy,
-                build,
-            )
-        } else if completes.is_some() {
+        if !archive_text && completes.is_some() {
             return Err(FriendPacketAuthoringError::UnsupportedFriendPacketContent);
-        } else {
-            outbox.enqueue_new_with_payload_source_at_governance_frontier(
-                sender,
-                peer_account,
-                local.manifest.id_body.governance_heads.as_slice(),
+        }
+        let mut intent_seed = [0; 32];
+        entropy.fill(&mut intent_seed).map_err(|error| {
+            FriendPacketAuthoringError::Outbox(mailbox_authoring_error(error.into()))
+        })?;
+        let receipts_allowed =
+            crate::mailbox::receipts::receipt_emission_enabled(self.app.store(), local_account)
+                .map_err(|error| {
+                    FriendPacketAuthoringError::Outbox(mailbox_authoring_error(error))
+                })?;
+        let mailbox = hub_store::mailbox::send_intent::PacketSendOptions {
+            intent_seed,
+            receipts_allowed,
+        };
+        let queued = if archive_text {
+            crate::mailbox::own_carrier::author_and_enqueue(
+                self.app,
+                hub_store::mailbox::send_intent::AuthoredPacket {
+                    sender,
+                    peer: peer_account,
+                    expected_frontier: local.manifest.id_body.governance_heads.as_slice(),
+                    local_device: device,
+                    plaintext: payload,
+                    admitted_at_ms: created_at_ms,
+                    completes,
+                    carry_to_siblings,
+                    mailbox,
+                },
                 entropy,
                 build,
             )
+            .map_err(mailbox_authoring_error)
+        } else {
+            self.app
+                .store()
+                .mailbox()
+                .author_and_enqueue_packet(
+                    sender,
+                    peer_account,
+                    local.manifest.id_body.governance_heads.as_slice(),
+                    mailbox,
+                    entropy,
+                    build,
+                )
+                .map_err(mailbox_authoring_error)
         };
         let delivery = match queued {
             Ok(delivery) => delivery,
@@ -343,7 +374,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         let envelope = &delivery.envelope;
         let control = match envelope.kind {
             PacketKind::GENERIC => false,
-            PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION => true,
+            PacketKind::FRIEND_DECISION => true,
             _ => return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind),
         };
         if control {
@@ -383,7 +414,9 @@ impl<'app> FriendPacketAuthoring<'app> {
                 envelope.to_account,
             )?
         };
-        if envelope.recipient_manifest_id == peer_manifest.manifest_id {
+        if envelope.recipient_manifest_id == peer_manifest.manifest_id
+            && envelope.sender_manifest_id == local.manifest.manifest_id
+        {
             return Ok(None);
         }
         let recipients = crate::delivery_retry::recipient_devices::served_devices(
@@ -519,18 +552,14 @@ pub(crate) fn require_accepted_contact(
     }
 }
 
-/// The one metadata shape a friend request or decision is authored with
+/// The one metadata shape an ordinary friend decision is authored with
 /// ([`crate::FriendRequestAuthoring`]): its kind's content type, schema 1,
 /// inline.
 fn validate_friend_control_metadata(
     envelope: &hub_core::packet::PacketEnvelope,
 ) -> Result<(), FriendPacketAuthoringError> {
-    let content_type = if envelope.kind == PacketKind::FRIEND_REQUEST {
-        FRIEND_REQUEST_CONTENT_TYPE
-    } else {
-        FRIEND_DECISION_CONTENT_TYPE
-    };
-    if envelope.content_type.as_str() != content_type
+    if envelope.kind != PacketKind::FRIEND_DECISION
+        || envelope.content_type.as_str() != FRIEND_DECISION_CONTENT_TYPE
         || envelope.schema_version != 1
         || envelope.payload_class != PayloadClass::INLINE
     {
@@ -546,19 +575,12 @@ fn validate_friend_control_payload(
     envelope: &hub_core::packet::PacketEnvelope,
     plaintext: &[u8],
 ) -> Result<(), FriendPacketAuthoringError> {
-    let valid = if envelope.kind == PacketKind::FRIEND_REQUEST {
-        decode_canonical_body::<FriendRequestPayload>(plaintext).is_ok_and(|payload| {
+    let valid = envelope.kind == PacketKind::FRIEND_DECISION
+        && decode_canonical_body::<FriendDecisionPayload>(plaintext).is_ok_and(|payload| {
             payload
                 .validate_for_accounts(envelope.from_account, envelope.to_account)
                 .is_ok()
-        })
-    } else {
-        decode_canonical_body::<FriendDecisionPayload>(plaintext).is_ok_and(|payload| {
-            payload
-                .validate_for_accounts(envelope.from_account, envelope.to_account)
-                .is_ok()
-        })
-    };
+        });
     if valid {
         Ok(())
     } else {

@@ -10,15 +10,12 @@ use hub_core::{
     },
     ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest::{DirectAddresses, ManifestGovernanceProof, RelayUrls},
+    manifest::{ManifestGovernanceProof, RelayUrls},
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
         PairingQrPayload, PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
     },
-    wire::{
-        AccountOperationKind, DeviceOperationKind, FriendSubmissionSecret, PairingMode,
-        PairingNonce, WireVersion,
-    },
+    wire::{AccountOperationKind, DeviceOperationKind, PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, IrohEndpointSecret};
 use hub_net::{
@@ -76,8 +73,8 @@ impl Joiner {
         let proof_bytes = manifest_proof(approver_app, fixture.root.account_id());
         let proof =
             decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice()).unwrap();
-        let approver = proof
-            .manifest
+        let manifest = proof.manifest.decode().unwrap();
+        let approver = manifest
             .id_body
             .active_devices
             .as_slice()
@@ -111,11 +108,13 @@ impl Joiner {
             approver_endpoint_id: endpoint_id(&fixture.approver_transport),
             approver_device_id: fixture.approver.device_id(),
             approver_device_generation: fixture.approver.generation(),
-            approver_manifest_id: proof.manifest.manifest_id,
+            approver_manifest_id: proof.manifest.decode().unwrap().manifest_id,
             approver_encryption_public_key: approver.encryption_public_key,
             approver_route: None,
             approver_nonce: PairingNonce::from_bytes([session_seed.wrapping_add(2); 32]),
             manifest_authority: pairing_manifest_authority(&proof, &fixture.approver, session_id),
+
+            ext: Default::default(),
         };
         Self {
             _directory: directory,
@@ -274,7 +273,6 @@ async fn paired_sibling_accepting_activation_reopens_with_current_ready_writer()
         .authorize_pending_device(
             &device_c,
             IrohEndpointId::from_bytes([44; 32]),
-            manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(manifest.id_body.governance_heads.clone().into_inner()).unwrap(),
             height,
         )

@@ -3,7 +3,7 @@
 
 use super::{fixtures::publication, policy};
 use crate::{ClockSample, counters, schema, tables, test_support::Fixture};
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     records::{MAX_RECORD_PAGE_BYTES, RecordKind},
     storage_types::record_rows::CandidateRecordRow,
 };

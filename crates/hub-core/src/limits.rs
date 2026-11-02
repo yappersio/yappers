@@ -18,7 +18,7 @@ pub const PROFILE_EXTENSION_BYTES: usize = 512;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
-pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_657;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
 pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 /// One DM history page's encoded bound: a whole frame body.
@@ -85,8 +85,8 @@ pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
 /// `hub_audio` `MediaDatagram` wire encoding (48-byte header plus up to 1000
 /// bytes of Opus payload) plus the 16-byte XChaCha20-Poly1305 tag.
 pub const ENCRYPTED_MEDIA_FRAME_CIPHERTEXT_BYTES: usize = 1_064;
-// Friend request and decision bodies have identical outer constituents.
-pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
+// Sealed friend decisions use the ordinary packet body ceiling.
+pub const FRIEND_DECISION_BODY_BYTES: usize = 524_288;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
 pub const DEVICE_SYNC_CONTROL_BODY_BYTES: usize = 262_144 + 3 * FRAME_EXTENSION_BYTES;
 pub const DEVICE_ROUTE_UNSIGNED_BODY_BYTES: usize = 8_192;
@@ -1557,11 +1557,6 @@ pub const ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES: usize = 262_144;
 pub const ARTIFACT_AUTHORITY_PAGE_OPERATIONS: usize = 512;
 pub const ARTIFACT_AUTHORITY_PAGE_BODY_BYTES: usize = 262_000;
 pub const ARTIFACT_AUTHORITY_SESSION_BYTES: usize = 256 * 1024 * 1024;
-pub const MAILBOX_SUBMIT_BODY_BYTES: usize = 262_144;
-pub const MAILBOX_FETCH_ITEM_BODY_BYTES: usize = 262_144;
-pub const MAILBOX_RESOLVE_REQUEST_BODY_BYTES: usize = 64 + SMALL_EXTENSION_BYTES;
-pub const MAILBOX_RECORD_BODY_BYTES: usize = 262_167 + SMALL_EXTENSION_BYTES;
-pub const MAILBOX_COMMAND_BODY_BYTES: usize = MAILBOX_RECORD_BODY_BYTES + 6 + SMALL_EXTENSION_BYTES;
 pub const CONTROL_PAYLOAD_BYTES: usize = 262_096 + 2 * FRAME_EXTENSION_BYTES;
 pub const DEVICE_SYNC_RECORD_PAYLOAD_BYTES: usize = 262_000 + FRAME_EXTENSION_BYTES;
 pub const AUTOMERGE_SYNC_MESSAGE_BYTES: usize = 261_900;
@@ -1573,14 +1568,18 @@ pub const PAIRING_DIRECT_ADDRESSES: usize = 1;
 pub const PAIRING_RELAY_URLS: usize = 1;
 pub const PAIRING_SESSION_OFFER_BYTES: usize = 992;
 pub const PAIRING_QR_PAYLOAD_BYTES: usize = 1_024 + crate::limits::SMALL_EXTENSION_BYTES;
-pub const PAIRING_APPROVER_CHALLENGE_BYTES: usize = MANIFEST_PROOF_BYTES + 4_608;
+pub const PAIRING_APPROVER_CHALLENGE_BYTES: usize = MANIFEST_PROOF_BYTES + 4_608 + 512;
 pub const PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES: usize =
     PAIRING_SESSION_OFFER_BYTES + PAIRING_APPROVER_CHALLENGE_BYTES + 16;
 pub const PAIRING_CONFIRMATION_BYTES: usize = 96 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_COMPLETION_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
 pub const PAIRING_AUTHORIZATION_REQUEST_BYTES: usize = 64 + crate::limits::SMALL_EXTENSION_BYTES;
-pub const PAIRING_AUTHORIZATION_PROPOSAL_BYTES: usize =
+/// Existing bounded proposal core, excluding its final E1024 extension region.
+pub const PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES: usize =
     8_192 + crate::limits::SMALL_EXTENSION_BYTES;
+/// Current complete pairing proposal bound, including critical mailbox slot proposals.
+pub const PAIRING_AUTHORIZATION_PROPOSAL_BYTES: usize =
+    PAIRING_AUTHORIZATION_PROPOSAL_CORE_BYTES + 1_024;
 pub const PAIRING_BOOTSTRAP_BUNDLE_BYTES: usize = 196_608;
 pub const PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES: usize = PAIRING_BOOTSTRAP_BUNDLE_BYTES + 16;
 pub const PAIRING_BOOTSTRAP_ENVELOPE_BYTES: usize = 197_000;
@@ -1588,8 +1587,8 @@ pub const PAIRING_BOOTSTRAP_CONFIRMATION_BYTES: usize = 4096 + crate::limits::SM
 pub const PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS: usize = 512;
 pub const PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS: usize = 256;
 pub const PAIRING_RECOVERY_CIPHERTEXT_BYTES: usize = 196_624;
-pub const PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES: usize = 79_096;
-pub const PAIRING_RECOVERY_REQUEST_BYTES: usize = 79_224;
+pub const PAIRING_RECOVERY_REQUEST_UNSIGNED_BYTES: usize = 79_608;
+pub const PAIRING_RECOVERY_REQUEST_BYTES: usize = 79_736;
 pub const PAIRING_RECOVERY_BOOTSTRAP_METADATA_BYTES: usize = 512;
 pub const PAIRING_RECOVERY_BOOTSTRAP_UNSIGNED_BYTES: usize = 197_192;
 pub const PAIRING_RECOVERY_BOOTSTRAP_BYTES: usize = 197_256;
@@ -1666,7 +1665,6 @@ pub const ROOM_JOIN_LINK_REQUEST_BYTES: usize = ROOM_JOIN_LINK_REQUEST_STATEMENT
     + 64
     + ROOM_JOIN_LINK_REQUEST_AUTHORIZATION_BYTES
     + ROOM_JOIN_LINK_REQUEST_EXTENSION_BYTES;
-pub const DEFAULT_MAILBOX_COPY_TTL_MS: u64 = 604_800_000;
 pub const PAIRING_SESSION_CONTROL_TTL_MS: u64 = 300_000;
 // Applies only after an authenticated authorization proposal durably stages identity;
 // does not extend QR or initial unauthenticated pairing acceptance.
@@ -1675,17 +1673,9 @@ pub const RETRY_INITIAL_DELAY_MS: u64 = 1_000;
 pub const RETRY_MAXIMUM_DELAY_MS: u64 = 300_000;
 pub const RETRY_MULTIPLIER: u32 = 2;
 pub const RETRY_JITTER_PERCENT: u8 = 20;
-pub const MAILBOX_QUEUED_ITEMS_PER_ACCOUNT: usize = 256;
-pub const MAILBOX_QUEUED_CIPHERTEXT_BYTES_PER_ACCOUNT: u64 = 67_108_864;
 pub const SYNC_SESSION_TRANSFERRED_BYTES: u64 = 16_777_216;
 pub const SYNC_SESSION_OPERATIONS_CHANGES: usize = 10_000;
 pub const SYNC_SESSION_DURATION_MS: u64 = 60_000;
-
-pub const FRIEND_CODE_BINARY_BYTES: usize = 19;
-pub const FRIEND_CODE_SECRET_BYTES: usize = 16;
-pub const FRIEND_CODE_CHECKSUM_BYTES: usize = 2;
-pub const FRIEND_CODE_ZBASE32_CHARS: usize = 31;
-pub const FRIEND_CODE_VISIBLE_CHARS: usize = 43;
 
 /// Maximum canonical body size accepted for a registered message type.
 #[must_use]
@@ -1704,9 +1694,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
             crate::peer_governance_exchange::MAX_PEER_GOVERNANCE_WIRE_BODY_BYTES
         }
         MessageType::ManifestRefresh => MANIFEST_REFRESH_BODY_BYTES,
-        MessageType::MailboxResolverGovernance | MessageType::ManifestAuthority => {
-            MANIFEST_REFRESH_BODY_BYTES
-        }
+        MessageType::ManifestAuthority => MANIFEST_REFRESH_BODY_BYTES,
         MessageType::ArtifactAuthority => ARTIFACT_AUTHORITY_PAGE_BODY_BYTES,
         MessageType::Room => ROOM_CONTROL_BODY_BYTES,
         MessageType::RoomSync => ROOM_SYNC_BODY_BYTES,
@@ -1714,8 +1702,10 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
-        MessageType::MailboxCommand => MAILBOX_COMMAND_BODY_BYTES,
         MessageType::MailboxFrame => ABSOLUTE_FRAME_BODY_BYTES,
+        MessageType::FriendRecoveryFrame => {
+            crate::friend_recovery::FriendRecoveryFrame::STRUCTURAL_MAX_BYTES
+        }
         MessageType::DeviceRoute => DEVICE_ROUTE_ENVELOPE_BODY_BYTES,
         MessageType::DeviceSync | MessageType::Pairing => DEVICE_SYNC_CONTROL_BODY_BYTES,
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,

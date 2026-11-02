@@ -42,6 +42,9 @@ pub enum StoreError {
     MissingSchema,
     #[error("Hub durable index is corrupt: {0}")]
     Corrupt(&'static str),
+    /// A retained account body has future semantics; callers keep it read-only.
+    #[error("stored account body requires a newer reader: {0:?}")]
+    UnknownBody(hub_core::codec::UnknownPart),
     #[error("vault record does not exist")]
     VaultNotFound,
     #[error("vault record already exists")]
@@ -61,6 +64,8 @@ pub enum StoreError {
         #[source]
         source: io::Error,
     },
+    #[error("mailbox control capacity is exhausted")]
+    ControlCapacity,
     #[error("initial identity journal conflicts with durable local identity")]
     IdentityInitConflict,
     #[error("initial identity journal is corrupt: {0}")]
@@ -136,7 +141,8 @@ impl StoreError {
             | Self::VaultIdentityMismatch
             | Self::IdentityInitCorrupt(_)
             | Self::AccountBackupCorrupt(_) => StoreFailureKind::Corrupt,
-            Self::Transaction(_)
+            Self::ControlCapacity
+            | Self::Transaction(_)
             | Self::Commit(_)
             | Self::Durability(_)
             | Self::VaultNotFound
@@ -144,6 +150,7 @@ impl StoreError {
             | Self::VaultConflict { .. }
             | Self::IdentityInitConflict
             | Self::AccountBackupConflict => StoreFailureKind::Other,
+            Self::UnknownBody(_) => StoreFailureKind::Other,
         }
     }
 }

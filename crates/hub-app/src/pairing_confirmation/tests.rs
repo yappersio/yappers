@@ -1,7 +1,7 @@
 use hub_core::{
     bounded::BoundedString,
     governance::GovernanceRefs,
-    ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{IrohEndpointId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     pairing::{
@@ -150,7 +150,6 @@ impl Fixture {
             .authorize_device(
                 &approver,
                 approver_endpoint_id,
-                MailboxInboxId::from_bytes([33; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -165,7 +164,8 @@ impl Fixture {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
             checkpoint: None,
         };
@@ -203,6 +203,8 @@ impl Fixture {
             approver_route: None,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_authority: pairing_manifest_authority(&proof, &approver, session_id),
+
+            ext: Default::default(),
         };
         Self {
             initiator,

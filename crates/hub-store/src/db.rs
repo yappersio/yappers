@@ -34,6 +34,8 @@ pub struct Store {
     #[cfg(test)]
     pub(crate) report_global_scans: AtomicU64,
     pub(crate) account_backup_guard: Mutex<()>,
+    /// Local restore capabilities cannot cross a store open/restart.
+    pub(crate) restore_activation_owner: std::sync::Arc<()>,
     /// The restored-history audit completed last (see `identity_init::marker`).
     pub(crate) restored_history_audit:
         Mutex<Option<crate::identity_init::marker::RestoredHistoryAudit>>,
@@ -155,6 +157,7 @@ impl Store {
             #[cfg(test)]
             report_global_scans: AtomicU64::new(0),
             account_backup_guard: Mutex::new(()),
+            restore_activation_owner: std::sync::Arc::new(()),
             restored_history_audit: Mutex::new(None),
             #[cfg(test)]
             restored_history_audits: AtomicU64::new(0),
@@ -310,16 +313,6 @@ impl Store {
     #[must_use]
     pub fn inbox(&self) -> crate::InboxRepository<'_> {
         crate::InboxRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn mailbox_terminal(&self) -> crate::MailboxTerminalRepository<'_> {
-        crate::MailboxTerminalRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn mailbox_receipt_obligations(&self) -> crate::MailboxReceiptObligationRepository<'_> {
-        crate::MailboxReceiptObligationRepository::new(self)
     }
 
     #[must_use]

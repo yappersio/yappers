@@ -436,19 +436,19 @@ mod tests {
             DomainOperationPayload, OperationIdBody, SignedOp, SignedOpUnsigned,
             derive_operation_id,
         },
-        ids::{DeviceId, DocumentId, MailboxInboxId, ManifestId, ScopeId},
+        ids::{DeviceId, DocumentId, ManifestId, ScopeId},
         manifest::{ActiveDevices, ManifestIdBody, derive_manifest_id},
         wire::{DeviceOperationKind, Ed25519Signature, WireVersion},
     };
 
     fn fixture_manifest(account_id: AccountId) -> hub_core::manifest::DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
             governance_heads: hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
             active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
         };
         hub_core::manifest::DeviceManifest {
             version: WireVersion::new(),

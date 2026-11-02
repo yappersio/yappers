@@ -1,4 +1,5 @@
 mod destination;
+pub(crate) use destination::current_peer_delivery_candidates;
 mod diagnostics;
 mod error;
 mod mailbox;
@@ -7,6 +8,7 @@ pub(crate) mod recipient_devices;
 pub(crate) use destination::*;
 pub use diagnostics::*;
 pub use error::*;
+pub(crate) use mailbox::ControlPlacement;
 use mailbox::*;
 pub use policy::*;
 
@@ -15,35 +17,19 @@ use std::{
 };
 
 use hub_core::{
-    codec::encode_canonical_body,
-    friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
+    friend::{FriendDecisionBody, FriendPacketBody},
     hub_card::HubCard,
-    ids::{
-        AccountId, DeliveryId, DeviceId, IrohEndpointId as HubIrohEndpointId, MailboxInboxId,
-        MailboxRequestId, ManifestId,
-    },
+    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId as HubIrohEndpointId, ManifestId},
     limits::{
-        ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS, RETRY_INITIAL_DELAY_MS,
-        RETRY_JITTER_PERCENT, RETRY_MAXIMUM_DELAY_MS, RETRY_MULTIPLIER,
+        RETRY_INITIAL_DELAY_MS, RETRY_JITTER_PERCENT, RETRY_MAXIMUM_DELAY_MS, RETRY_MULTIPLIER,
     },
-    mailbox::{
-        MailboxAuthorizedRequest, MailboxDeleteIntent, MailboxDeviceCommandUnsigned,
-        MailboxItemAuthority, MailboxRefreshIntent, MailboxSubmitRequest, MailboxSubmitRequestExt,
-        derive_friend_submission_capability_id, derive_mailbox_payload_hash,
-        mailbox_packet_item_id,
-    },
-    sender_authority::ArtifactKind,
-    wire::{
-        FriendSubmissionSecret, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind,
-        PayloadClass, WireVersion,
-    },
+    wire::{PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
     FrameIoError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
     FriendRequestClient, FriendRequestClientError, HubConnectError, HubStreamError, IrohEndpoint,
-    IrohEndpointAddr, IrohEndpointId, MailboxClient, MailboxItemFrame, ProtocolResourceError,
-    endpoint_addr_from_device_route, endpoint_addr_from_hints,
+    IrohEndpointAddr, ProtocolResourceError, endpoint_addr_from_device_route,
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
@@ -53,7 +39,6 @@ use tokio::time::{Timeout, error::Elapsed};
 
 use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 
-const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
 /// The most deliveries one due query of the outbox returns.
 const MAX_DUE_QUERY_LIMIT: usize = 100;
 /// D1 of P-MULTI-DEVICE-DM: an attempt dials every served device of the peer, at most this
@@ -72,7 +57,8 @@ const FAILOVER_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_
 /// copy starts alongside them, when some device of the peer has a live link; with none, the
 /// copy starts with the dials. A dial to an offline device ends only with its connect timeout
 /// (10 s), and a sender closed or frozen meanwhile left the packet on itself until its next start.
-const MAILBOX_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(2_500);
+const MAILBOX_HEDGE_DELAY: std::time::Duration =
+    std::time::Duration::from_millis(crate::mailbox::send::LIVE_HEDGE_MS);
 const _: () = assert!(
     MAILBOX_HEDGE_DELAY.as_millis()
         < hub_net::ProtocolLimits::for_protocol(hub_net::HubProtocol::FriendRequest)
@@ -105,24 +91,17 @@ pub struct DeliveryRetryReport {
     pub(crate) exact_outcome: Option<ExactDeliveryRetryOutcome>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MailboxDeleteResult {
-    NotQueued,
-    Deleted,
-    Failed,
-}
-
+/// Local cancellation commits no remote recall claim.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DeliveryCancelReport {
+    /// Actual retained house outbox state after the cancellation transaction.
     pub status: OutboxStatus,
-    pub mailbox_delete: MailboxDeleteResult,
 }
 
 pub struct DeliveryRetry<'app> {
     app: &'app HubApp,
     friend_control: FriendRequestClient,
     friend_packet: FriendPacketClient,
-    mailbox: MailboxClient,
     policy: RetryPolicy,
     #[cfg(test)]
     direct_send_hook: Option<DirectSendHook>,
@@ -132,10 +111,6 @@ pub struct DeliveryRetry<'app> {
     after_direct_hook: Option<AfterDirectHook>,
     #[cfg(test)]
     mailbox_submit_hook: Option<MailboxTransportHook>,
-    #[cfg(test)]
-    mailbox_refresh_hook: Option<MailboxTransportHook>,
-    #[cfg(test)]
-    after_mailbox_refresh_hook: Option<AfterMailboxRefreshHook>,
     /// Unit tests see a live link to the peer unless a test says otherwise (`None` asks the
     /// endpoint), so their attempts hedge the mailbox copy at [`MAILBOX_HEDGE_DELAY`].
     #[cfg(test)]
@@ -166,9 +141,6 @@ type AfterDirectHook = Arc<dyn Fn(DeliveryId) + Send + Sync>;
 type MailboxTransportHook = Arc<
     dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> + Send + Sync,
 >;
-
-#[cfg(test)]
-type AfterMailboxRefreshHook = Arc<dyn Fn(DeliveryId) + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct DeliverySnapshot {
@@ -211,7 +183,7 @@ struct DirectFanOut<'attempt> {
 }
 
 enum DirectFanOutExit {
-    Finished(DirectFanOutOutcome),
+    Finished(Box<DirectFanOutOutcome>),
     RelationshipClosed { attempted: bool },
     DeliveryChanged,
 }
@@ -248,13 +220,10 @@ struct MailboxHedge<'attempt> {
 
 struct HedgedCopy {
     copied: MailboxAttempt,
-    /// The outbox recorded the acknowledged copy: the delivery was still the pending revision
-    /// the attempt started with.
-    recorded: bool,
 }
 
 enum FanOutEvent {
-    Dial(Option<DirectDialOutput>),
+    Dial(Option<Box<DirectDialOutput>>),
     HedgeStarted,
     HedgeSettled(MailboxAttempt),
 }
@@ -292,17 +261,19 @@ fn leaves_unanswered_devices(
     envelope: &hub_core::packet::PacketEnvelope,
     answered: &[(DeviceId, u32)],
 ) -> bool {
-    envelope.kind == PacketKind::GENERIC
-        && envelope
-            .recipient_key_slots
-            .as_slice()
-            .iter()
-            .any(|slot| !answered.contains(&(slot.target_device, slot.target_device_generation)))
+    matches!(
+        envelope.kind,
+        PacketKind::GENERIC | PacketKind::FRIEND_DECISION
+    ) && envelope
+        .recipient_key_slots
+        .as_slice()
+        .iter()
+        .any(|slot| !answered.contains(&(slot.target_device, slot.target_device_generation)))
 }
 
 fn count_mailbox_copy(report: &mut DeliveryRetryReport, copied: &MailboxAttempt) {
     match copied {
-        Ok(Ok(MailboxMaintenance::Acknowledged(_))) => {
+        Ok(Ok(MailboxMaintenance::Acknowledged)) => {
             report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
         }
         Ok(Ok(MailboxMaintenance::NotDue)) => {}
@@ -346,49 +317,29 @@ fn receipt_device(receipt: &hub_net::FriendReceipt) -> (DeviceId, u32) {
     )
 }
 
+/// Current local author for repository-backed contact placement, independent of live routes.
 #[derive(Clone, Debug)]
 pub struct DeliveryMailboxTarget {
-    destination: IrohEndpointAddr,
     local_account: AccountId,
     peer_account: AccountId,
-    inbox_id: MailboxInboxId,
-    submission_secret: FriendSubmissionSecret,
     sender: Arc<DeviceKeyBundle>,
     sender_manifest_id: ManifestId,
-    sender_mailbox_inbox_id: MailboxInboxId,
     sender_endpoint_id: HubIrohEndpointId,
 }
-
 impl DeliveryMailboxTarget {
     pub(crate) fn same_route_as(&self, other: &Self) -> bool {
-        self.destination == other.destination
-            && self.local_account == other.local_account
+        self.local_account == other.local_account
             && self.peer_account == other.peer_account
-            && self.inbox_id == other.inbox_id
-            && self.submission_secret == other.submission_secret
             && self.sender_manifest_id == other.sender_manifest_id
-            && self.sender_mailbox_inbox_id == other.sender_mailbox_inbox_id
             && self.sender_endpoint_id == other.sender_endpoint_id
             && same_device_bundle(self.sender.as_ref(), other.sender.as_ref())
     }
 }
-
 fn same_device_bundle(left: &DeviceKeyBundle, right: &DeviceKeyBundle) -> bool {
     left.device_id() == right.device_id()
         && left.generation() == right.generation()
         && left.signing_key().public_key() == right.signing_key().public_key()
         && left.encryption_key().public_key() == right.encryption_key().public_key()
-}
-
-#[derive(Clone, Debug)]
-pub struct DeliveryMailboxDeleteTarget {
-    destination: IrohEndpointAddr,
-    local_account: AccountId,
-    peer_account: AccountId,
-    sender: Arc<DeviceKeyBundle>,
-    sender_manifest_id: ManifestId,
-    sender_mailbox_inbox_id: MailboxInboxId,
-    sender_endpoint_id: HubIrohEndpointId,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -470,7 +421,6 @@ impl<'app> DeliveryRetry<'app> {
             friend_control: FriendRequestClient::new(),
             friend_packet: FriendPacketClient::new()
                 .with_connection_pool(app.friend_packet_connections.clone()),
-            mailbox: MailboxClient::new(),
             policy: RetryPolicy::default(),
             #[cfg(test)]
             direct_send_hook: None,
@@ -480,10 +430,6 @@ impl<'app> DeliveryRetry<'app> {
             after_direct_hook: None,
             #[cfg(test)]
             mailbox_submit_hook: None,
-            #[cfg(test)]
-            mailbox_refresh_hook: None,
-            #[cfg(test)]
-            after_mailbox_refresh_hook: None,
             #[cfg(test)]
             live_link_hook: Some(true),
         }
@@ -519,18 +465,6 @@ impl<'app> DeliveryRetry<'app> {
         self
     }
 
-    #[cfg(test)]
-    fn with_mailbox_refresh_hook(mut self, hook: MailboxTransportHook) -> Self {
-        self.mailbox_refresh_hook = Some(hook);
-        self
-    }
-
-    #[cfg(test)]
-    fn with_after_mailbox_refresh_hook(mut self, hook: AfterMailboxRefreshHook) -> Self {
-        self.after_mailbox_refresh_hook = Some(hook);
-        self
-    }
-
     /// `None` asks the endpoint, as outside tests.
     #[cfg(test)]
     fn with_live_link_hook(mut self, live: Option<bool>) -> Self {
@@ -538,47 +472,7 @@ impl<'app> DeliveryRetry<'app> {
         self
     }
 
-    pub async fn cancel_with_mailbox_delete(
-        &self,
-        endpoint: &IrohEndpoint,
-        mailbox: Option<&DeliveryMailboxDeleteTarget>,
-        delivery_id: hub_core::ids::DeliveryId,
-        cancelled_at_ms: u64,
-    ) -> Result<DeliveryCancelReport, DeliveryRetryError> {
-        let lock = self
-            .app
-            .delivery_lock(delivery_id)
-            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
-        let guard = lock.lock().await;
-        let delivery = self.app.store().outbox().get(delivery_id)?;
-        let status = self
-            .app
-            .store()
-            .outbox()
-            .cancel(delivery_id, cancelled_at_ms)?;
-        drop(guard);
-        self.app.dm_delivery_settled(delivery_id);
-        let mailbox_delete = match delivery
-            .and_then(|delivery| delivery.mailbox_copy.map(|copy| (delivery.envelope, copy)))
-        {
-            None => MailboxDeleteResult::NotQueued,
-            Some((envelope, copy)) => match mailbox {
-                Some(target)
-                    if self
-                        .delete_mailbox_copy(endpoint, target, &envelope, copy, cancelled_at_ms)
-                        .await =>
-                {
-                    MailboxDeleteResult::Deleted
-                }
-                _ => MailboxDeleteResult::Failed,
-            },
-        };
-        Ok(DeliveryCancelReport {
-            status,
-            mailbox_delete,
-        })
-    }
-
+    /// Cancels local work atomically; uncertain copies remain exact Status work.
     pub async fn cancel_local(
         &self,
         local_account: AccountId,
@@ -586,27 +480,6 @@ impl<'app> DeliveryRetry<'app> {
         delivery_id: DeliveryId,
         cancelled_at_ms: u64,
     ) -> Result<DeliveryCancelReport, DeliveryRetryError> {
-        self.cancel_local_capture(local_account, peer_account, delivery_id, cancelled_at_ms)
-            .await
-            .map(|(report, _)| report)
-    }
-
-    pub(crate) async fn cancel_local_capture(
-        &self,
-        local_account: AccountId,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-        cancelled_at_ms: u64,
-    ) -> Result<
-        (
-            DeliveryCancelReport,
-            Option<(
-                hub_core::packet::PacketEnvelope,
-                hub_store::OutboxMailboxCopyState,
-            )>,
-        ),
-        DeliveryRetryError,
-    > {
         let lock = self
             .app
             .delivery_lock(delivery_id)
@@ -626,39 +499,13 @@ impl<'app> DeliveryRetry<'app> {
         {
             return Err(DeliveryRetryError::DeliveryRouteMismatch);
         }
-        let mailbox_copy = delivery
-            .mailbox_copy
-            .map(|copy| (delivery.envelope.clone(), copy));
-        let mailbox_delete = if mailbox_copy.is_some() {
-            MailboxDeleteResult::Failed
-        } else {
-            MailboxDeleteResult::NotQueued
-        };
         let status = self
             .app
             .store()
             .outbox()
             .cancel(delivery_id, cancelled_at_ms)?;
         self.app.dm_delivery_settled(delivery_id);
-        Ok((
-            DeliveryCancelReport {
-                status,
-                mailbox_delete,
-            },
-            mailbox_copy,
-        ))
-    }
-
-    pub(crate) async fn delete_cancelled_mailbox_copy(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: &DeliveryMailboxDeleteTarget,
-        envelope: &hub_core::packet::PacketEnvelope,
-        copy: hub_store::OutboxMailboxCopyState,
-        now_ms: u64,
-    ) -> bool {
-        self.delete_mailbox_copy(endpoint, target, envelope, copy, now_ms)
-            .await
+        Ok(DeliveryCancelReport { status })
     }
 
     pub async fn flush_route(
@@ -836,9 +683,9 @@ impl<'app> DeliveryRetry<'app> {
                     .filter(|_| refreshes_stale_recipient_manifest(delivery.envelope.kind))
                     .map(|context| Arc::clone(&context.local_device))
                     .or_else(|| {
-                        mailbox_only.then(|| {
-                            Arc::clone(&mailbox.expect("mailbox-only was validated").sender)
-                        })
+                        mailbox
+                            .filter(|_| mailbox_only)
+                            .map(|target| Arc::clone(&target.sender))
                     });
                 // Test round 1, N3: a friend request or decision the recipient's
                 // current manifest no longer opens is re-encrypted as a generic
@@ -851,11 +698,10 @@ impl<'app> DeliveryRetry<'app> {
                     } else {
                         current_peer_manifest_id(self.app, peer_account)?
                     };
-                    if delivery.envelope.recipient_manifest_id != current_manifest_id {
-                        if !self
-                            .retire_mailbox_copy(endpoint, mailbox, &delivery, snapshot, now_ms)
-                            .await?
-                        {
+                    if delivery.envelope.recipient_manifest_id != current_manifest_id
+                        || self.unfrozen_sender_authority_changed(&delivery.envelope)?
+                    {
+                        if !self.source_revision_is_current(snapshot).await? {
                             let guard = lock.lock().await;
                             let refresh_exit =
                                 if let Some(current) = self.current_if_exact(snapshot)? {
@@ -929,7 +775,7 @@ impl<'app> DeliveryRetry<'app> {
                 let mut envelope = delivery.envelope.clone();
                 if !matches!(
                     envelope.kind,
-                    PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION | PacketKind::GENERIC
+                    PacketKind::FRIEND_DECISION | PacketKind::GENERIC
                 ) {
                     report.unsupported = report.unsupported.saturating_add(1);
                     report.exact_outcome = exact_lane.map(|lane| {
@@ -1035,6 +881,8 @@ impl<'app> DeliveryRetry<'app> {
                     hook(delivery_id);
                 }
 
+                self.run_packet_network_attempt(&envelope, async {}).await?;
+
                 // Asking the responder for its manifest needs an accepted contact
                 // on both sides, which a friend request or decision in flight
                 // lacks, so control packets refresh only above, from a manifest
@@ -1081,13 +929,11 @@ impl<'app> DeliveryRetry<'app> {
                         delivery = current;
                         drop(guard);
                         if refreshed.is_ok()
-                            && current_peer_manifest_id(self.app, peer_account)?
+                            && (current_peer_manifest_id(self.app, peer_account)?
                                 != envelope.recipient_manifest_id
+                                || self.unfrozen_sender_authority_changed(&envelope)?)
                         {
-                            if self
-                                .retire_mailbox_copy(endpoint, mailbox, &delivery, snapshot, now_ms)
-                                .await?
-                            {
+                            if self.source_revision_is_current(snapshot).await? {
                                 delivery = match self
                                     .refresh_delivery_or_defer_missing_source(
                                         snapshot,
@@ -1219,16 +1065,15 @@ impl<'app> DeliveryRetry<'app> {
                     Err(error) => return Err(error),
                 }
                 // A copy the attempt already started alongside its dials is this attempt's one.
-                let (copied, recorded) =
+                let copied =
                     match hedged.take() {
-                        Some(HedgedCopy { copied, recorded }) => (copied, recorded),
-                        None => (
+                        Some(HedgedCopy { copied }) => copied,
+                        None => {
                             run_bounded_mailbox_work(self.maintain_mailbox_after_direct(
                                 endpoint, mailbox, &delivery, now_ms,
                             ))
-                            .await,
-                            false,
-                        ),
+                            .await
+                        }
                     };
                 let mailbox_result = match copied {
                     Ok(result) => result,
@@ -1250,17 +1095,23 @@ impl<'app> DeliveryRetry<'app> {
                         exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                     return Ok(DeliveryFlow::Next);
                 };
+                if matches!(&mailbox_result, Err(DeliveryRetryError::MailboxFetch(error))
+                    if matches!(error.as_ref(), crate::mailbox::fetch::FetchError::Busy))
+                {
+                    let retry = self
+                        .app
+                        .message_clock()
+                        .now_ms(hub_core::time::unix_now_ms_saturating())
+                        .saturating_add(1000);
+                    report.next_retry_at_ms =
+                        Some(report.next_retry_at_ms.map_or(retry, |at| at.min(retry)));
+                    return Ok(DeliveryFlow::Next);
+                }
                 let mailbox_refused =
                     matches!(mailbox_result, Ok(MailboxMaintenance::Failed) | Err(_));
                 match mailbox_result {
                     Ok(MailboxMaintenance::NotDue) => {}
-                    Ok(MailboxMaintenance::Acknowledged(copy)) => {
-                        if !recorded {
-                            self.app
-                                .store()
-                                .outbox()
-                                .record_mailbox_acknowledgement(delivery_id, copy)?;
-                        }
+                    Ok(MailboxMaintenance::Acknowledged) => {
                         report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
                     }
                     Ok(MailboxMaintenance::Failed) => {
@@ -1299,6 +1150,10 @@ impl<'app> DeliveryRetry<'app> {
             match attempt {
                 Ok(DeliveryFlow::Next) => {}
                 Ok(DeliveryFlow::Stop) => break,
+                Err(DeliveryRetryError::RelationshipClosed(_)) => {
+                    report.exact_outcome =
+                        exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
+                }
                 Err(error)
                     if exact_lane.is_some()
                         || matches!(
@@ -1416,8 +1271,20 @@ impl<'app> DeliveryRetry<'app> {
                 "dm mailbox hedge: armed"
             );
         }
+        let actions = crate::mailbox::send::live_actions(crate::mailbox::send::SendOpportunity {
+            now_ms,
+            live_link,
+            live_started_at_ms: None,
+            authority_ready: 0,
+        });
+        let start = actions.into_iter().find_map(|action| match action {
+            crate::mailbox::send::SendWork::WaitUntil(at) => Some(Box::pin(tokio::time::sleep(
+                std::time::Duration::from_millis(at.saturating_sub(now_ms)),
+            ))),
+            _ => None,
+        });
         Some(MailboxHedge {
-            start: live_link.then(|| Box::pin(tokio::time::sleep(MAILBOX_HEDGE_DELAY))),
+            start,
             // Bounded from its first poll, after any hedge delay, not from now.
             work: Box::pin(async move {
                 run_bounded_mailbox_work(
@@ -1428,11 +1295,7 @@ impl<'app> DeliveryRetry<'app> {
         })
     }
 
-    /// Settles the attempt's hedged mailbox copy. An acknowledged one is recorded while the
-    /// delivery is still the pending revision the attempt started with, so a sender stopped
-    /// right after keeps it and its next attempt submits no second copy; a revision refresh
-    /// later in the attempt retires it first. A delivered packet's copy is neither recorded nor
-    /// retried, as D1.3's is not.
+    /// Network completion already applied exact-copy evidence in the current repository.
     async fn settle_hedged_copy(
         &self,
         lock: &tokio::sync::Mutex<()>,
@@ -1440,20 +1303,9 @@ impl<'app> DeliveryRetry<'app> {
         copied: MailboxAttempt,
         outcome: &mut DirectFanOutOutcome,
     ) -> Result<(), DeliveryRetryError> {
-        let mut recorded = false;
-        if let Ok(Ok(MailboxMaintenance::Acknowledged(copy))) = &copied {
-            let guard = lock.lock().await;
-            if self.current_if_exact(snapshot)?.is_some() {
-                self.app
-                    .store()
-                    .outbox()
-                    .record_mailbox_acknowledgement(snapshot.delivery_id, *copy)?;
-                outcome.latest = self.current_if_exact(snapshot)?;
-                recorded = true;
-            }
-            drop(guard);
-        }
-        outcome.hedged = Some(HedgedCopy { copied, recorded });
+        let _guard = lock.lock().await;
+        outcome.latest = self.current_if_exact(snapshot)?;
+        outcome.hedged = Some(HedgedCopy { copied });
         Ok(())
     }
 
@@ -1514,12 +1366,12 @@ impl<'app> DeliveryRetry<'app> {
             // A dial's result goes first: its receipt holds back a copy due at the same time.
             let event = tokio::select! {
                 biased;
-                next = next_direct_result(&mut dials) => FanOutEvent::Dial(next),
+                next = next_direct_result(&mut dials) => FanOutEvent::Dial(next.map(Box::new)),
                 () = elapsed(grace.as_mut()) => FanOutEvent::Dial(None),
                 event = hedge_step(hedge.as_mut()) => event,
             };
             let next = match event {
-                FanOutEvent::Dial(next) => next,
+                FanOutEvent::Dial(next) => next.map(|output| *output),
                 FanOutEvent::HedgeStarted => {
                     if crate::message_history::is_direct_message_packet(envelope) {
                         tracing::info!(
@@ -1601,7 +1453,7 @@ impl<'app> DeliveryRetry<'app> {
             self.settle_hedged_copy(&lock, snapshot, copied, &mut outcome)
                 .await?;
         }
-        Ok(DirectFanOutExit::Finished(outcome))
+        Ok(DirectFanOutExit::Finished(Box::new(outcome)))
     }
 
     /// Records how a fan-out ended; `None` ends this delivery's attempt.
@@ -1619,7 +1471,7 @@ impl<'app> DeliveryRetry<'app> {
                     report.delivered = report.delivered.saturating_add(1);
                     report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted);
                 }
-                Some(outcome)
+                Some(*outcome)
             }
             DirectFanOutExit::RelationshipClosed { attempted } => {
                 if attempted {
@@ -1828,28 +1680,12 @@ impl<'app> DeliveryRetry<'app> {
             );
         }
         let result = match envelope.kind {
-            PacketKind::FRIEND_REQUEST => self
-                .friend_control
-                .send(
-                    endpoint,
-                    destination,
-                    &FriendControlBody::Request(FriendRequestBody {
-                        ext: Default::default(),
-                        version: WireVersion::new(),
-                        authority: authority.carrier,
-                        packet: envelope.clone(),
-                    }),
-                    &authority.page_plan,
-                )
-                .await
-                .map(Some)
-                .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
             PacketKind::FRIEND_DECISION => self
                 .friend_control
                 .send(
                     endpoint,
                     destination,
-                    &FriendControlBody::Decision(FriendDecisionBody {
+                    &FriendControlBody::decision(FriendDecisionBody {
                         ext: Default::default(),
                         version: WireVersion::new(),
                         authority: authority.carrier,
@@ -1860,7 +1696,7 @@ impl<'app> DeliveryRetry<'app> {
                 .await
                 .map(Some)
                 .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
-            PacketKind::GENERIC => self
+            PacketKind::GENERIC => match self
                 .friend_packet
                 .send(
                     endpoint,
@@ -1874,8 +1710,11 @@ impl<'app> DeliveryRetry<'app> {
                     &authority.page_plan,
                 )
                 .await
-                .map(Some)
-                .map_err(|error| DirectSendFailure::FriendPacket(Box::new(error))),
+            {
+                Ok(receipt) => Ok(Some(receipt)),
+                Err(FriendPacketClientError::NoReceipt) => Ok(None),
+                Err(error) => Err(DirectSendFailure::FriendPacket(Box::new(error))),
+            },
             _ => Err(DirectSendFailure::Unsupported),
         };
         if crate::message_history::is_direct_message_packet(envelope) {
@@ -1927,7 +1766,7 @@ impl<'app> DeliveryRetry<'app> {
         now_ms: u64,
     ) -> (bool, LocalDiagnosticOutcome, Option<u16>) {
         let Some(receipt) = receipt else {
-            return (false, LocalDiagnosticOutcome::TransportError, Some(50));
+            return (false, LocalDiagnosticOutcome::Accepted, None);
         };
         let delivery =
             crate::latency_trace::Short(receipt.body.receipt.unsigned.delivery_id.as_bytes());
@@ -1943,6 +1782,12 @@ impl<'app> DeliveryRetry<'app> {
             Ok(hub_store::OutboxReceiptApplyOutcome::AlreadyDelivered { .. }) => {
                 tracing::info!(%delivery, "direct receipt: already delivered");
                 return (true, LocalDiagnosticOutcome::Accepted, None);
+            }
+            Ok(
+                hub_store::OutboxReceiptApplyOutcome::SignalDisabled { .. }
+                | hub_store::OutboxReceiptApplyOutcome::HistoricalSignal { .. },
+            ) => {
+                return (false, LocalDiagnosticOutcome::Accepted, None);
             }
             Err(error) => error,
         };
@@ -1966,101 +1811,17 @@ impl<'app> DeliveryRetry<'app> {
         refused
     }
 
-    /// Retires the mailbox copy of `delivery` before its re-encryption for the recipient's
-    /// current manifest: deletes it from its mailbox, or, when it cannot be deleted now, leaves
-    /// it there to expire if [`Self::superseded_copy_may_expire`]. Says whether the copy is
-    /// retired, so the delivery may take its next revision.
-    async fn retire_mailbox_copy(
+    /// Confirms the source revision before its atomic outbox replacement.
+    async fn source_revision_is_current(
         &self,
-        endpoint: &IrohEndpoint,
-        mailbox: Option<&DeliveryMailboxTarget>,
-        delivery: &hub_store::OutboxDelivery,
         snapshot: DeliverySnapshot,
-        now_ms: u64,
     ) -> Result<bool, DeliveryRetryError> {
-        let Some(copy) = delivery.mailbox_copy else {
-            return Ok(true);
-        };
-        if copy.requested_copy_expires_at_ms > now_ms {
-            let deleted = match mailbox {
-                Some(target) => {
-                    self.delete_mailbox_copy(
-                        endpoint,
-                        &target.delete_target(),
-                        &delivery.envelope,
-                        copy,
-                        now_ms,
-                    )
-                    .await
-                }
-                None => false,
-            };
-            if !deleted && !self.superseded_copy_may_expire(delivery) {
-                return Ok(false);
-            }
-        }
         let lock = self
             .app
             .delivery_lock(snapshot.delivery_id)
             .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
-        let guard = lock.lock().await;
-        let Some(current) = self.current_if_exact(snapshot)? else {
-            return Ok(false);
-        };
-        if current.mailbox_copy != Some(copy) {
-            return Ok(false);
-        }
-        self.app.store().outbox().clear_mailbox_copy_if_matches(
-            delivery.envelope.delivery_id,
-            delivery.envelope.packet_id,
-            copy,
-        )?;
-        let cleared = self
-            .app
-            .store()
-            .outbox()
-            .get(delivery.envelope.delivery_id)?
-            .is_some_and(|current| snapshot.matches(&current) && current.mailbox_copy.is_none());
-        drop(guard);
-        Ok(cleared)
-    }
-
-    /// D1-03: whether the mailbox copy of `delivery` may stay in its mailbox until it expires
-    /// instead of being deleted first: every device it opens for is still active, with the same
-    /// key, in the recipient's current manifest (the recipient only added devices). Such a copy
-    /// shows nothing to a device the next revision leaves out, and the recipient takes either
-    /// revision as the one delivery, so an unreachable old mailbox never holds the current
-    /// recipient's delivery back. A copy a removed device opens is deleted first, as before.
-    fn superseded_copy_may_expire(&self, delivery: &hub_store::OutboxDelivery) -> bool {
-        let envelope = &delivery.envelope;
-        let manifest = if envelope.kind == PacketKind::GENERIC {
-            recipient_devices::current_manifest(
-                self.app,
-                envelope.from_account,
-                envelope.to_account,
-            )
-            .ok()
-        } else {
-            self.app
-                .store()
-                .hub_cards()
-                .current(envelope.to_account)
-                .ok()
-                .flatten()
-                .map(|snapshot| snapshot.manifest().clone())
-        };
-        let Some(manifest) = manifest else {
-            return false;
-        };
-        let active = manifest.id_body.active_devices.as_slice();
-        envelope.recipient_key_slots.as_slice().iter().all(|slot| {
-            active.iter().any(|device| {
-                device.device_id == slot.target_device
-                    && device.device_generation == slot.target_device_generation
-                    && hub_core::wire::derive_encryption_key_id(&device.encryption_public_key)
-                        == slot.encryption_key_id
-            })
-        })
+        let _guard = lock.lock().await;
+        Ok(self.current_if_exact(snapshot)?.is_some())
     }
 
     async fn maintain_mailbox_after_direct(
@@ -2073,16 +1834,10 @@ impl<'app> DeliveryRetry<'app> {
         let Some(mailbox) = mailbox else {
             return Ok(MailboxMaintenance::NotDue);
         };
-        let current_mailbox = if delivery.mailbox_copy.is_none() {
-            mailbox.for_current_peer(self.app).ok()
-        } else {
-            Some(mailbox.clone())
-        };
-        let Some(current_mailbox) = current_mailbox else {
-            return Ok(MailboxMaintenance::Failed);
-        };
-        self.maintain_mailbox_copy(endpoint, &current_mailbox, delivery, now_ms)
+        let current = mailbox.for_current_peer(self.app)?;
+        self.maintain_mailbox_copy(endpoint, &current, &delivery.envelope, now_ms)
             .await
+            .inspect_err(|error| tracing::debug!(?error, "mailbox copy remains pending"))
     }
 
     fn note_next_retry(
@@ -2184,350 +1939,17 @@ impl<'app> DeliveryRetry<'app> {
         }
         Ok(())
     }
-
-    async fn maintain_mailbox_copy(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: &DeliveryMailboxTarget,
-        delivery: &hub_store::OutboxDelivery,
-        now_ms: u64,
-    ) -> Result<MailboxMaintenance, DeliveryRetryError> {
-        target.validate_current(self.app)?;
-        let envelope = &delivery.envelope;
-        self.validate_mailbox_packet_current(target, envelope)?;
-        if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes()
-            || envelope.from_account != target.local_account
-            || envelope.to_account != target.peer_account
-            || envelope.from_device != target.sender.device_id()
-            || envelope.from_device_generation != target.sender.generation()
-        {
-            return Err(DeliveryRetryError::InvalidMailboxTarget);
-        }
-        let capability_id =
-            derive_friend_submission_capability_id(target.submission_secret.clone());
-        let matching_copy = delivery.mailbox_copy.filter(|copy| {
-            copy.delivery_revision == envelope.delivery_revision
-                && copy.mailbox_endpoint_id.as_bytes() == target.destination.id.as_bytes()
-                && copy.mailbox_inbox_id == target.inbox_id
-                && copy.submission_capability_id == capability_id
-        });
-        let renewable_copy =
-            matching_copy.filter(|copy| copy.requested_copy_expires_at_ms > now_ms);
-        if matching_copy.is_some_and(|copy| {
-            copy.acknowledged_at_ms
-                .saturating_add(MAILBOX_MAINTENANCE_INTERVAL_MS)
-                > now_ms
-        }) {
-            return Ok(MailboxMaintenance::NotDue);
-        }
-        let requested_copy_expires_at_ms = now_ms
-            .checked_add(DEFAULT_MAILBOX_COPY_TTL_MS)
-            .map(|expiry| expiry.min(envelope.expires_at_ms.unwrap_or(u64::MAX)))
-            .filter(|expiry| *expiry > now_ms)
-            .ok_or(DeliveryRetryError::PacketExpired)?;
-        let acknowledged = if renewable_copy.is_some() {
-            let refreshed = self
-                .run_packet_network_attempt(
-                    envelope,
-                    self.refresh_mailbox(
-                        endpoint,
-                        target,
-                        envelope,
-                        now_ms,
-                        requested_copy_expires_at_ms,
-                    ),
-                )
-                .await?;
-            #[cfg(test)]
-            if let Some(hook) = &self.after_mailbox_refresh_hook {
-                hook(envelope.delivery_id);
-            }
-            let resubmitted = self
-                .run_packet_network_attempt(
-                    envelope,
-                    self.submit_mailbox(endpoint, target, envelope, requested_copy_expires_at_ms),
-                )
-                .await?;
-            refreshed || resubmitted
-        } else {
-            self.run_packet_network_attempt(
-                envelope,
-                self.submit_mailbox(endpoint, target, envelope, requested_copy_expires_at_ms),
-            )
-            .await?
-        };
-        if !acknowledged {
-            return Ok(MailboxMaintenance::Failed);
-        }
-        target.validate_current(self.app)?;
-        self.validate_mailbox_packet_current(target, envelope)?;
-        Ok(MailboxMaintenance::Acknowledged(
-            hub_store::OutboxMailboxCopyState {
-                delivery_revision: envelope.delivery_revision,
-                mailbox_endpoint_id: HubIrohEndpointId::from_bytes(
-                    *target.destination.id.as_bytes(),
-                ),
-                mailbox_inbox_id: target.inbox_id,
-                submission_capability_id: capability_id,
-                acknowledged_at_ms: now_ms,
-                requested_copy_expires_at_ms,
-            },
-        ))
-    }
-
-    async fn submit_mailbox(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: &DeliveryMailboxTarget,
-        envelope: &hub_core::packet::PacketEnvelope,
-        requested_copy_expires_at_ms: u64,
-    ) -> bool {
-        let mut request_id = [0_u8; 16];
-        request_id.copy_from_slice(&envelope.packet_id.as_bytes()[..16]);
-        let item_id = mailbox_packet_item_id(envelope.packet_id);
-        let Ok(authority) = self.app.prepare_packet_authority(envelope, &target.sender) else {
-            return false;
-        };
-        let request = MailboxSubmitRequest {
-            version: WireVersion::new(),
-            friend_submission_secret: target.submission_secret.clone(),
-            target_inbox_id: target.inbox_id,
-            item_kind: MailboxItemKind::PACKET,
-            item_id,
-            authority: MailboxItemAuthority {
-                version: WireVersion::new(),
-                kind: ArtifactKind::PACKET,
-                carrier: authority.carrier,
-            },
-            requested_copy_expires_at_ms,
-            ext: MailboxSubmitRequestExt {
-                wake: Some(crate::supported_friend_content::mailbox_wake_class(
-                    envelope.kind,
-                    envelope.content_type.as_str(),
-                )),
-                ..Default::default()
-            },
-        };
-        #[cfg(test)]
-        if let Some(hook) = &self.mailbox_submit_hook {
-            return hook().await;
-        }
-        if crate::message_history::is_direct_message_packet(envelope) {
-            tracing::info!(
-                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
-                revision = envelope.delivery_revision,
-                "dm mailbox submit: attempting"
-            );
-        }
-        let response = self
-            .mailbox
-            .submit(
-                endpoint,
-                target.destination.clone(),
-                MailboxRequestId::from_bytes(request_id),
-                &request,
-                &MailboxItemFrame::Packet(envelope.clone()),
-                &authority.page_plan,
-            )
-            .await;
-        let stored = response
-            .as_ref()
-            .is_ok_and(|response| mailbox_submit_stored(response.outcome));
-        if crate::message_history::is_direct_message_packet(envelope) {
-            tracing::info!(
-                delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
-                revision = envelope.delivery_revision,
-                stored,
-                transport_ok = response.is_ok(),
-                "dm mailbox submit: completed"
-            );
-        }
-        stored
-    }
-
-    async fn refresh_mailbox(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: &DeliveryMailboxTarget,
-        envelope: &hub_core::packet::PacketEnvelope,
-        now_ms: u64,
-        requested_copy_expires_at_ms: u64,
-    ) -> bool {
-        if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes() {
-            return false;
-        }
-        let Ok(packet_authority) = self.app.prepare_packet_authority(envelope, &target.sender)
-        else {
-            return false;
-        };
-        let Ok(authority) = packet_authority.prepare_mailbox_mutation_authority(&target.sender)
-        else {
-            return false;
-        };
-        let intent = MailboxRefreshIntent {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            target_inbox_id: target.inbox_id,
-            item_kind: MailboxItemKind::PACKET,
-            item_id: mailbox_packet_item_id(envelope.packet_id),
-            delivery_id: Some(envelope.delivery_id),
-            delivery_revision: Some(envelope.delivery_revision),
-            requested_copy_expires_at_ms,
-            authority: authority.authority,
-        };
-        let Ok(payload) = encode_canonical_body(&intent) else {
-            return false;
-        };
-        let Some(expires_at_ms) = now_ms.checked_add(ALLOWED_CLOCK_SKEW_MS) else {
-            return false;
-        };
-        let mut request_transcript = Vec::with_capacity(48);
-        request_transcript.extend_from_slice(envelope.packet_id.as_bytes());
-        request_transcript.extend_from_slice(&requested_copy_expires_at_ms.to_be_bytes());
-        request_transcript.extend_from_slice(b"refresh");
-        let request_hash = derive_mailbox_payload_hash(&request_transcript);
-        let mut request_id = [0_u8; 16];
-        request_id.copy_from_slice(&request_hash.as_bytes()[..16]);
-        let Ok(command) = target
-            .sender
-            .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
-                ext: Default::default(),
-                version: WireVersion::new(),
-                operation: MailboxOperation::REFRESH,
-                request_id: MailboxRequestId::from_bytes(request_id),
-                account_id: envelope.from_account,
-                device_id: target.sender.device_id(),
-                device_generation: target.sender.generation(),
-                manifest_id: target.sender_manifest_id,
-                client_endpoint_id: target.sender_endpoint_id,
-                mailbox_inbox_id: target.sender_mailbox_inbox_id,
-                issued_at_ms: now_ms,
-                expires_at_ms,
-                payload_hash: derive_mailbox_payload_hash(&payload),
-            })
-        else {
-            return false;
-        };
-        let Ok(request) = MailboxAuthorizedRequest::new_without_manifest_proof(command, &intent)
-        else {
-            return false;
-        };
-        #[cfg(test)]
-        if let Some(hook) = &self.mailbox_refresh_hook {
-            return hook().await;
-        }
-        self.mailbox
-            .refresh(
-                endpoint,
-                target.destination.clone(),
-                &request,
-                &authority.page_plan,
-            )
-            .await
-            .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
-    }
-
-    async fn delete_mailbox_copy(
-        &self,
-        endpoint: &IrohEndpoint,
-        target: &DeliveryMailboxDeleteTarget,
-        envelope: &hub_core::packet::PacketEnvelope,
-        copy: hub_store::OutboxMailboxCopyState,
-        now_ms: u64,
-    ) -> bool {
-        let destination = if copy.mailbox_endpoint_id.as_bytes() == target.destination.id.as_bytes()
-        {
-            target.destination.clone()
-        } else {
-            let Ok(endpoint_id) = IrohEndpointId::from_bytes(copy.mailbox_endpoint_id.as_bytes())
-            else {
-                return false;
-            };
-            IrohEndpointAddr::new(endpoint_id)
-        };
-        if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes()
-            || target.validate_current(self.app).is_err()
-            || envelope.from_account != target.local_account
-            || envelope.to_account != target.peer_account
-            || envelope.from_device != target.sender.device_id()
-            || envelope.from_device_generation != target.sender.generation()
-            || copy.delivery_revision != envelope.delivery_revision
-        {
-            return false;
-        }
-        let Ok(packet_authority) = self.app.prepare_packet_authority(envelope, &target.sender)
-        else {
-            return false;
-        };
-        let Ok(authority) = packet_authority.prepare_mailbox_mutation_authority(&target.sender)
-        else {
-            return false;
-        };
-        let intent = MailboxDeleteIntent {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            target_inbox_id: copy.mailbox_inbox_id,
-            item_kind: MailboxItemKind::PACKET,
-            item_id: mailbox_packet_item_id(envelope.packet_id),
-            authority: authority.authority,
-        };
-        let Ok(payload) = encode_canonical_body(&intent) else {
-            return false;
-        };
-        let Some(expires_at_ms) = now_ms.checked_add(ALLOWED_CLOCK_SKEW_MS) else {
-            return false;
-        };
-        let mut request_transcript = Vec::with_capacity(38);
-        request_transcript.extend_from_slice(envelope.packet_id.as_bytes());
-        request_transcript.extend_from_slice(b"delete");
-        let request_hash = derive_mailbox_payload_hash(&request_transcript);
-        let mut request_id = [0_u8; 16];
-        request_id.copy_from_slice(&request_hash.as_bytes()[..16]);
-        let Ok(command) = target
-            .sender
-            .sign_mailbox_device_command(MailboxDeviceCommandUnsigned {
-                ext: Default::default(),
-                version: WireVersion::new(),
-                operation: MailboxOperation::DELETE,
-                request_id: MailboxRequestId::from_bytes(request_id),
-                account_id: envelope.from_account,
-                device_id: target.sender.device_id(),
-                device_generation: target.sender.generation(),
-                manifest_id: target.sender_manifest_id,
-                client_endpoint_id: target.sender_endpoint_id,
-                mailbox_inbox_id: target.sender_mailbox_inbox_id,
-                issued_at_ms: now_ms,
-                expires_at_ms,
-                payload_hash: derive_mailbox_payload_hash(&payload),
-            })
-        else {
-            return false;
-        };
-        let Ok(request) = MailboxAuthorizedRequest::new_without_manifest_proof(command, &intent)
-        else {
-            return false;
-        };
-        self.mailbox
-            .delete(endpoint, destination, &request, &authority.page_plan)
-            .await
-            .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
-    }
 }
 
 /// The packet kinds a queued delivery re-encrypts for the recipient's current
-/// manifest: friend packets, and friend requests and decisions.
+/// manifest: friend packets and signed friend decisions.
 fn refreshes_stale_recipient_manifest(kind: PacketKind) -> bool {
-    matches!(
-        kind,
-        PacketKind::GENERIC | PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION
-    )
+    matches!(kind, PacketKind::GENERIC | PacketKind::FRIEND_DECISION)
 }
 
 fn direct_diagnostic_protocol(kind: PacketKind) -> Option<LocalDiagnosticProtocol> {
     match kind {
-        PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION => {
-            Some(LocalDiagnosticProtocol::FriendRequest)
-        }
+        PacketKind::FRIEND_DECISION => Some(LocalDiagnosticProtocol::FriendRequest),
         PacketKind::GENERIC => Some(LocalDiagnosticProtocol::FriendPacket),
         _ => None,
     }
@@ -2579,12 +2001,11 @@ mod tests {
     use hub_core::{
         governance::GovernanceRefs,
         hub_card::{HubCard, HubCardUnsigned},
-        ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId},
+        ids::{AccountId, DeliveryId, IrohEndpointId, ManifestId},
         manifest::{
-            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-            RelayUrls, derive_manifest_id,
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
-        wire::{ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, WireVersion},
+        wire::{ContentType, PacketKind, PayloadClass, WireVersion},
     };
     use hub_crypto::{
         DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, encrypt_packet_with_nonce,
@@ -2822,6 +2243,7 @@ mod tests {
 
     fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -2834,7 +2256,6 @@ mod tests {
                 iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),
@@ -2864,11 +2285,6 @@ mod tests {
                 manifest_id,
                 manifest_generation: 1,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: MailboxInboxId::from_bytes([91; 32]),
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([92; 16]),
             })
             .unwrap()
     }
@@ -2933,7 +2349,7 @@ mod tests {
     #[tokio::test]
     async fn stalled_network_does_not_block_local_cancel() {
         let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 80);
+        let delivery = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 80);
         let endpoint = test_endpoint(70).await;
         let (entered_tx, entered_rx) = oneshot::channel();
         let release = Arc::new(Semaphore::new(0));
@@ -2979,7 +2395,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn direct_candidate_timeout_drops_parked_transport() {
         let fixture = Arc::new(DeliveryFixture::new());
-        fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 81);
+        fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 81);
         let endpoint = test_endpoint(75).await;
         let (entered_tx, entered_rx) = oneshot::channel();
         let (release_tx, release_rx) = oneshot::channel::<()>();
@@ -3084,7 +2500,8 @@ mod tests {
     #[tokio::test]
     async fn late_network_result_cannot_overwrite_new_revision() {
         let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 100);
+        let delivery =
+            fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 100);
         let endpoint = test_endpoint(72).await;
         let (entered_tx, entered_rx) = oneshot::channel();
         let release = Arc::new(Semaphore::new(0));
@@ -3123,7 +2540,7 @@ mod tests {
         let fixture = Arc::new(DeliveryFixture::new());
         let stamp = hub_core::time::unix_now_ms_saturating() + 60_000;
         let delivery = fixture.enqueue_stamped(
-            PacketKind::FRIEND_REQUEST,
+            PacketKind::FRIEND_DECISION,
             PayloadClass::INLINE,
             None,
             120,
@@ -3159,8 +2576,8 @@ mod tests {
 
     #[tokio::test]
     async fn exact_future_backoff_is_typed_and_recovery_bypasses_it() {
-        let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 110);
+        let fixture = Arc::new(AcceptedDeliveryFixture::new());
+        let delivery = fixture.enqueue_generic(110);
         fixture
             .app
             .store()
@@ -3173,14 +2590,24 @@ mod tests {
         let target = DeliveryRetryTarget {
             destination: &destination,
             mailbox: None,
-            local_device: &fixture.sender,
-            local_account: fixture.sender_account,
-            peer_account: fixture.recipient_account,
+            local_device: &fixture.local_device,
+            local_account: fixture.local_account,
+            peer_account: fixture.peer_account,
         };
         let retry = fixture
             .app
             .delivery_retry()
-            .with_direct_send_hook(counting_send_hook(Arc::clone(&sends)));
+            .with_direct_send_hook(Arc::new({
+                let sends = Arc::clone(&sends);
+                move |_| {
+                    sends.fetch_add(1, Ordering::Relaxed);
+                    Box::pin(async {
+                        Err(DirectSendFailure::FriendPacket(Box::new(
+                            hub_net::FriendPacketClientError::NoReceipt,
+                        )))
+                    })
+                }
+            }));
 
         let waiting = retry
             .flush_route_configured(
@@ -3219,7 +2646,7 @@ mod tests {
         };
         assert_eq!(failure.lane, ExactDeliveryLane::Generic);
         assert_eq!(failure.stage, ExactDeliveryFailureStage::ReceiptSettlement);
-        assert_eq!(failure.code, NonZeroU16::new(50).unwrap());
+        assert_eq!(failure.code, NonZeroU16::new(42).unwrap());
         endpoint.close().await;
     }
 

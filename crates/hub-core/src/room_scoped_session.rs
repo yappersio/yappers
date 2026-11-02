@@ -514,7 +514,7 @@ impl private::Sealed for RoomScopedFrame {}
 impl CanonicalBody for RoomScopedFrame {
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
-        (&value.kind).validate_nested_regions()?;
+        value.kind.validate_nested_regions()?;
         Ok(())
     }
 
@@ -961,7 +961,7 @@ mod pending_since_tests {
 impl RoomScopedAuthorityResponsePage {
     pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
-        for nested_0 in (&value.envelopes).as_slice() {
+        for nested_0 in value.envelopes.as_slice() {
             crate::codec::validate_nested_body(nested_0)?;
         }
         Ok(())
@@ -1038,7 +1038,7 @@ impl RoomScopedGossipPushEntry {
 impl RoomScopedHistoryPage {
     pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
-        for nested_0 in (&value.operations).as_slice() {
+        for nested_0 in value.operations.as_slice() {
             crate::codec::validate_nested_body(nested_0)?;
         }
         Ok(())
@@ -1048,11 +1048,8 @@ impl RoomScopedHistoryPage {
 impl RoomScopedJoinLinkResult {
     pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
-        match value {
-            Self::InviteIssued(nested_field_0) => {
-                crate::codec::validate_nested_body(nested_field_0)?;
-            }
-            _ => {}
+        if let Self::InviteIssued(nested_field_0) = value {
+            crate::codec::validate_nested_body(nested_field_0)?;
         }
         Ok(())
     }

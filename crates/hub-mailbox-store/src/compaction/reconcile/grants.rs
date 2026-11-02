@@ -1,7 +1,7 @@
 //! Grant ownership, exact usage and cached commitments are verified in bounded pages.
 
 use super::*;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     ids::StoreId,
     storage_types::control_rows::{ControlUsage, StoredGrant},
 };

@@ -1,9 +1,6 @@
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
-    ids::{
-        AccountId, CapabilityId, DeliveryId, DeviceId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, PacketId, RelationshipEventId,
-    },
+    ids::{AccountId, DeliveryId, DeviceId, GovernanceOpId, PacketId, RelationshipEventId},
     packet::PacketEnvelope,
     receipt::Receipt,
     relationship_publication::RelationshipDocumentRecord,
@@ -21,8 +18,6 @@ use crate::{Store, StoreError, schema};
 const VALUE_VERSION: u16 = 1;
 const ALLOCATOR_BYTES: usize = 2 + 8;
 const USAGE_BYTES: usize = 2 + 8 + 8;
-const META_BYTES: usize =
-    2 + 1 + 32 + 32 + 4 + 32 + 4 + 8 + 4 + 8 + 8 + 1 + 8 + 1 + 8 + 1 + 4 + 32 + 32 + 32 + 8 + 8;
 const ATTEMPT_BYTES: usize = 2 + 8 + 8;
 const MAX_PENDING_DELIVERIES: u64 = 10_000;
 const MAX_PENDING_BYTES: u64 = 512 * 1024 * 1024;
@@ -106,13 +101,24 @@ pub enum OutboxReceiptApplyOutcome {
     AlreadyDelivered {
         status: OutboxStatus,
     },
+    /// A permitted exact old-revision signal was retained without settling newer work.
+    HistoricalSignal {
+        status: OutboxStatus,
+    },
+    /// The exact intent disabled application receipt effects; no new delivery claim is made.
+    SignalDisabled {
+        status: OutboxStatus,
+    },
 }
 
 impl OutboxReceiptApplyOutcome {
     #[must_use]
     pub const fn status(&self) -> OutboxStatus {
         match self {
-            Self::Applied { status, .. } | Self::AlreadyDelivered { status } => *status,
+            Self::Applied { status, .. }
+            | Self::AlreadyDelivered { status }
+            | Self::HistoricalSignal { status }
+            | Self::SignalDisabled { status } => *status,
         }
     }
 }
@@ -136,20 +142,9 @@ pub struct OutboxDelivery {
     pub envelope: PacketEnvelope,
     pub attempt_count: u32,
     pub next_retry_at_ms: u64,
-    pub mailbox_copy: Option<OutboxMailboxCopyState>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OutboxMailboxCopyState {
-    pub delivery_revision: u32,
-    pub mailbox_endpoint_id: IrohEndpointId,
-    pub mailbox_inbox_id: MailboxInboxId,
-    pub submission_capability_id: CapabilityId,
-    pub acknowledged_at_ms: u64,
-    pub requested_copy_expires_at_ms: u64,
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct DeliveryMeta {
     state: OutboxState,
     sender: SenderSelector,
@@ -161,7 +156,7 @@ struct DeliveryMeta {
     envelope_bytes: u64,
     last_attempt_at_ms: Option<u64>,
     terminal_at_ms: Option<u64>,
-    mailbox_copy: Option<OutboxMailboxCopyState>,
+    ext: hub_core::codec::OpaqueExtensions,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -171,9 +166,7 @@ struct Usage {
 }
 
 struct MessageArchiveHook<'message> {
-    own_history: Option<&'message crate::mailbox_next::send_intent::OwnHistoryAuthor<'message>>,
-    /// Optional current mailbox intent committed with this already-existing authoring path.
-    mailbox: Option<crate::mailbox_next::send_intent::PacketSendOptions>,
+    own_history: Option<&'message crate::mailbox::send_intent::OwnHistoryAuthor<'message>>,
     local_device: &'message DeviceKeyBundle,
     plaintext: &'message [u8],
     admitted_at_ms: u64,
@@ -184,13 +177,26 @@ struct MessageArchiveHook<'message> {
     carry_to_siblings: bool,
 }
 
+/// Optional effects share allocation and the final outbox transaction.
+/// Non-archive control packets can carry compact mailbox work without a fake history row.
+struct EnqueueEffects<'message> {
+    archive: Option<MessageArchiveHook<'message>>,
+    follow_up: Option<&'message crate::mailbox::send_intent::CompactSend>,
+    mailbox: Option<crate::mailbox::send_intent::PacketSendOptions>,
+    acceptance: Option<(
+        &'message crate::mailbox::tickets::PreparedRequestAcceptance,
+        &'message hub_core::relationship::SignedRelationshipEvent,
+    )>,
+}
+
 pub struct OutboxRepository<'store> {
     store: &'store Store,
 }
 
 mod audit;
 mod codec;
-mod mailbox_next;
+mod mailbox;
+mod metadata;
 mod pending_index;
 mod repository;
 mod support;
@@ -200,6 +206,7 @@ mod terminal;
 pub(crate) use audit::audit_delivery_history;
 pub(crate) use audit::audit_packet_allocators;
 use codec::*;
+use metadata::{decode_meta, encode_meta};
 pub use pending_index::{PendingRouteCursor, PendingRoutePeerPage};
 pub(crate) use pending_index::{
     audit_pending_index, rebuild_pending_index, retirement_blocked_in_write,
@@ -213,7 +220,7 @@ use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_
 pub enum OutboxStoreError {
     /// The compact mailbox intent could not join this authoring transaction.
     #[error(transparent)]
-    Mailbox(Box<crate::mailbox_next::MailboxError>),
+    Mailbox(Box<crate::mailbox::MailboxError>),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
@@ -253,12 +260,6 @@ pub enum OutboxStoreError {
     NotExpired,
     #[error("outbox retry schedule is invalid")]
     InvalidRetrySchedule,
-    #[error("outbox mailbox copy acknowledgement is invalid")]
-    InvalidMailboxCopy,
-    #[error("outbox mailbox copy does not match the active delivery revision")]
-    MailboxCopyMismatch,
-    #[error("outbox mailbox copy must be retired before refreshing the delivery revision")]
-    MailboxCopyRetirementRequired,
     #[error("outbox attempt count is exhausted")]
     AttemptCountExhausted,
     #[error("outbox query limit is outside 1..=100")]
@@ -305,7 +306,7 @@ store_error_from_redb!(OutboxStoreError);
 
 #[cfg(test)]
 mod tests {
-    mod mailbox_next;
+    mod mailbox;
     use super::*;
     use hub_core::{
         account_view::{
@@ -317,7 +318,7 @@ mod tests {
         device_sync::SyncHeads,
         document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
         governance::GovernanceRefs,
-        ids::{FriendRequestId, ManifestId, RelationshipEventId},
+        ids::{FriendRequestId, IrohEndpointId, ManifestId, RelationshipEventId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
@@ -454,7 +455,10 @@ mod tests {
             drop(value);
             meta.next_retry_at_ms = 5000;
             table
-                .insert(target.as_bytes().as_slice(), encode_meta(meta).as_slice())
+                .insert(
+                    target.as_bytes().as_slice(),
+                    encode_meta(&meta).unwrap().as_slice(),
+                )
                 .unwrap();
             reindex_pending_in_write(&write, target, &meta).unwrap();
         }
@@ -597,7 +601,7 @@ mod tests {
             envelope_bytes: 0,
             last_attempt_at_ms: None,
             terminal_at_ms: Some(terminal_at_ms),
-            mailbox_copy: None,
+            ext: Default::default(),
         }
     }
 
@@ -628,7 +632,7 @@ mod tests {
                     state,
                     sequence as u64,
                 );
-                let encoded = encode_meta(meta);
+                let encoded = encode_meta(&meta).unwrap();
                 outbox
                     .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                     .unwrap();
@@ -739,7 +743,7 @@ mod tests {
                 outbox
                     .insert(
                         delivery_id.as_bytes().as_slice(),
-                        encode_meta(meta).as_slice(),
+                        encode_meta(&meta).unwrap().as_slice(),
                     )
                     .unwrap();
                 insert_terminal_index(&mut terminal_index, row, delivery_id).unwrap();
@@ -933,7 +937,6 @@ mod tests {
                             b"pending DM",
                             entropy,
                         )
-                        .map_err(Into::into)
                     },
                 )
             };
@@ -1195,7 +1198,7 @@ mod tests {
                 outbox
                     .insert(
                         delivery_id.as_bytes().as_slice(),
-                        encode_meta(meta).as_slice(),
+                        encode_meta(&meta).unwrap().as_slice(),
                     )
                     .unwrap();
                 reindex_pending_in_write(&write, delivery_id, &meta).unwrap();
@@ -1228,7 +1231,7 @@ mod tests {
                 outbox
                     .insert(
                         u128::from(id).to_be_bytes().as_slice(),
-                        encode_meta(meta).as_slice(),
+                        encode_meta(&meta).unwrap().as_slice(),
                     )
                     .unwrap();
             }
@@ -1298,7 +1301,6 @@ mod tests {
             .authorize_device(
                 &peer_device,
                 IrohEndpointId::from_bytes(*peer_device.device_id().as_bytes()),
-                MailboxInboxId::from_bytes([31; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -1506,6 +1508,7 @@ mod tests {
         governance_heads: Vec<GovernanceOpId>,
     ) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -1518,7 +1521,6 @@ mod tests {
                 iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

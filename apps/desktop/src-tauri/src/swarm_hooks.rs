@@ -6,7 +6,7 @@
 //! without a window:
 //!
 //! - [`open`] opens the state the way `startup_recovery` does, on the
-//!   blocking pool through `DesktopState::open_embedded`;
+//!   blocking pool through `DesktopState::open_runtime`;
 //!   [`open_relay_only`] the same on the relay-only transport.
 //! - [`start_services`] starts what `start_services` in `lib.rs` starts for a
 //!   running app: the invalidation loop with its network refresh actor (the
@@ -100,7 +100,7 @@ pub async fn open(
     let opened = tokio::task::spawn_blocking(move || {
         let runtime = tokio::runtime::Handle::current();
         runtime
-            .block_on(DesktopState::open_embedded(
+            .block_on(DesktopState::open_runtime(
                 Some(data_dir.as_path()),
                 resource_dir.as_deref(),
             ))
@@ -131,9 +131,9 @@ pub async fn open_relay_only(
         let mode = hub_net::EndpointMode::RelayOnly;
         let disabled = std::env::var_os(crate::network::HUB_NETWORK_DISABLED_ENV)
             .is_some_and(|value| value == "1");
-        let operator = DesktopState::swarm_operator_mailbox(resource_dir.as_deref(), mode);
+        let operator = crate::state::mailbox_settings::installed_catalog(resource_dir.as_deref());
         runtime
-            .block_on(DesktopState::open_embedded_with_options(
+            .block_on(DesktopState::open_runtime_with_options(
                 Some(data_dir.as_path()),
                 disabled,
                 mode,

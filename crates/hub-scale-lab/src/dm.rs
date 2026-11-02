@@ -14,45 +14,31 @@ use std::{
     time::{Duration, Instant},
 };
 
-use hub_app::{FriendPacketIngress, FriendRequestIngress, HubApp};
+use hub_app::{FriendPacketIngress, HubApp};
 use hub_core::{
-    bounded::BoundedBytes,
     codec::encode_canonical_body,
-    friend::{
-        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendPacketBody, FriendRequestBody,
-        FriendRequestPayload,
-    },
+    friend::{FriendDisplayName, FriendPacketBody},
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, DeliveryId, IrohEndpointId},
     manifest::{
-        DeviceManifest, DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
-        ManifestProofBytes, RelayUrls,
+        DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
     },
     packet::PacketEnvelope,
-    relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
-        RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
-        derive_relationship_event_id,
-    },
-    relationship_proof::RelationshipLaneProofCarrier,
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
         ArtifactAuthorityPageSequence, ArtifactSubject, CurrentCarriageProofUnsigned,
         FinalizedArtifactAuthorityEvidence, prepare_packet_authority,
     },
-    wire::{
-        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, RelationshipEventKind,
-        WireVersion,
-    },
+    wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, PacketMetadata, RootSigningKey,
     VaultPassword, VaultRecord, encrypt_packet,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody, HubConnection,
-    HubDialer, HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohEndpoint,
+    AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
+    HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohEndpoint,
 };
 use hub_store::{InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE};
 use iroh::{SecretKey, protocol::Router};
@@ -64,7 +50,6 @@ const LOCAL_MNEMONIC: &str =
 const PEER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const PASSWORD: &str = "scale-lab-dm";
-const FRIEND_REQUEST_MARKER: u8 = 41;
 const FRIEND_ACCEPTED_AT_MS: u64 = 2_500;
 
 /// Every received DM is received at this time, and created before it.
@@ -99,7 +84,6 @@ impl DmAccount {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes(*endpoint.as_bytes()),
-                MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).lab("empty governance refs")?,
                 0,
             )
@@ -133,8 +117,8 @@ impl DmAccount {
 
     /// Installs this account as `app`'s own, its vaults sealed with
     /// [`PASSWORD`].
-    fn install(&self, app: &HubApp) -> LabResult<()> {
-        let mnemonic = AccountMnemonic::import(LOCAL_MNEMONIC).lab("import the local mnemonic")?;
+    fn install(&self, app: &HubApp, words: &str) -> LabResult<()> {
+        let mnemonic = AccountMnemonic::import(words).lab("import the local mnemonic")?;
         let password = VaultPassword::new(PASSWORD);
         let mut entropy = LabEntropy::new("dm vault", 0);
         let root_vault = VaultRecord::seal_root_password(&mnemonic, &password, &mut entropy)
@@ -154,22 +138,29 @@ impl DmAccount {
             .lab("install the initial identity")?;
         app.rebuild_account_view(self.account_id())
             .lab("build the first account view")?;
+        hub_app::friend_test_support::install_local(
+            app,
+            &mnemonic,
+            &self.device,
+            std::slice::from_ref(&self.authorization),
+        );
         Ok(())
     }
 
-    fn proof(&self) -> ManifestGovernanceProof {
-        ManifestGovernanceProof {
+    fn proof(&self) -> LabResult<ManifestGovernanceProof> {
+        Ok(ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: self.manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&self.manifest)
+                .lab("bound the proof manifest")?,
             governance_operations: GovernanceProofOperations::new(vec![self.authorization.clone()])
-                .expect("one governance operation fits a proof"),
+                .lab("bound the proof operations")?,
             checkpoint: None,
-        }
+        })
     }
 
     fn proof_bytes(&self) -> LabResult<ManifestProofBytes> {
-        let encoded = encode_canonical_body(&self.proof()).lab("encode a manifest proof")?;
+        let encoded = encode_canonical_body(&self.proof()?).lab("encode a manifest proof")?;
         ManifestProofBytes::new(encoded).lab("bound a manifest proof")
     }
 
@@ -196,12 +187,6 @@ impl DmAccount {
                 manifest_id: self.manifest.manifest_id,
                 manifest_generation: self.manifest.id_body.generation,
                 inline_manifest_proof: Some(self.proof_bytes()?),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new())
-                    .lab("no direct addresses")?,
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).lab("no relay urls")?,
-                mailbox_inbox_id: self.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
             })
             .lab("sign a hub card")
     }
@@ -324,7 +309,7 @@ impl DmFixture {
         let dir = disk::store_dir(label)?;
         let app = Arc::new(HubApp::open(Some(dir.path())).lab("open the DM app")?);
         let local = DmAccount::new(LOCAL_MNEMONIC, 10)?;
-        local.install(&app)?;
+        local.install(&app, LOCAL_MNEMONIC)?;
         let peer = DmAccount::new(PEER_MNEMONIC, 70)?;
         accept_friend(&app, &local, &peer).await?;
         let live = LivePeer::connect(peer.endpoint_secret()).await?;
@@ -477,124 +462,42 @@ impl DmSender<'_> {
 /// `peer` asks `local` for friendship and `local` accepts, as
 /// `support/content_friend.rs` does.
 async fn accept_friend(app: &Arc<HubApp>, local: &DmAccount, peer: &DmAccount) -> LabResult<()> {
-    let live = LivePeer::connect(peer.endpoint_secret()).await?;
-    let request_id = FriendRequestId::from_bytes([FRIEND_REQUEST_MARKER; 16]);
-    let recipient_authority = app
-        .current_manifest_authority(local.account_id())
-        .lab("the local manifest authority")?;
-    let (body, plan) = friend_request(peer, local, request_id)?;
-    let sender_authority = finalize_authority(&body.authority, &plan)?;
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(app),
-        Arc::clone(&local.device),
-        recipient_authority,
-    )
-    .lab("start friend request ingress")?
-    .receive_with_finalized_authority(
-        live.peer,
-        FriendControlBody::Request(body),
-        &sender_authority,
-    )
-    .lab("receive the friend request")?;
+    let directory = tempfile::tempdir().lab("create the request author store")?;
+    let peer_app = HubApp::open(Some(directory.path())).lab("open the request author store")?;
+    peer.install(&peer_app, PEER_MNEMONIC)?;
+    hub_app::friend_test_support::know_peer(app, &peer_app);
+    hub_app::friend_test_support::know_peer(&peer_app, app);
+    let requested = peer_app
+        .friend_authoring()
+        .request(
+            peer.device.as_ref(),
+            peer_app
+                .current_manifest_authority(peer.account_id())
+                .lab("requester authority")?,
+            &peer.card()?,
+            &local.card()?,
+            FriendDisplayName::new("Lab friend".to_owned()).lab("a friend display name")?,
+            1_000,
+            &mut LabEntropy::new("friend request", 0),
+        )
+        .lab("author the signed request node")?;
+    hub_app::friend_test_support::admit_request(
+        app,
+        &local.device,
+        &requested.request,
+        std::slice::from_ref(&peer.authorization),
+        2_000,
+    );
     app.friend_authoring()
         .accept(
             Arc::clone(&local.device),
             local.proof_bytes()?,
             &local.card()?,
             peer.account_id(),
-            request_id,
+            requested.request_id,
             FRIEND_ACCEPTED_AT_MS,
             &mut LabEntropy::new("friend accept", 0),
         )
         .lab("accept the friend request")?;
     Ok(())
-}
-
-/// `sender`'s signed friend request to `receiver`.
-fn friend_request(
-    sender: &DmAccount,
-    receiver: &DmAccount,
-    request_id: FriendRequestId,
-) -> LabResult<(FriendRequestBody, ArtifactAuthorityPagePlan)> {
-    let display_name =
-        || FriendDisplayName::new("Lab friend".to_owned()).lab("a friend display name");
-    let event_body = RelationshipContactRequested {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        request_id,
-        peer_account: receiver.account_id(),
-        display_name: display_name()?,
-        avatar_included: false,
-    };
-    let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        account_id: sender.account_id(),
-        peer_account: receiver.account_id(),
-        author_device_id: sender.device.device_id(),
-        author_device_generation: sender.device.generation(),
-        author_manifest_id: sender.manifest.manifest_id,
-        lane_seq: 1,
-        previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(Vec::new())
-            .lab("no relationship parents")?,
-        created_at_ms: 1_000,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
-        event_body: BoundedBytes::new(
-            encode_canonical_body(&event_body).lab("encode the contact request")?,
-        )
-        .lab("bound the contact request")?,
-    };
-    let event = sender
-        .device
-        .sign_relationship_event(RelationshipEventUnsigned {
-            version: WireVersion::new(),
-            event_id: derive_relationship_event_id(&id_body).lab("derive the event id")?,
-            id_body,
-        })
-        .lab("sign the contact request")?;
-    let payload = FriendRequestPayload {
-        version: WireVersion::new(),
-        request_id,
-        proof: RelationshipLaneProofCarrier::active(RelationshipLaneProof {
-            version: WireVersion::new(),
-            target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEvents::new(vec![event]).lab("one lane event")?,
-        }),
-        return_hub_card: sender.card()?,
-        display_name: display_name()?,
-        small_avatar: None,
-        ext: Default::default(),
-    };
-    let plaintext = encode_canonical_body(&payload).lab("encode the friend request")?;
-    let packet = encrypt_packet(
-        &sender.device,
-        &sender.manifest,
-        &receiver.manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([FRIEND_REQUEST_MARKER.wrapping_add(1); 16]),
-            delivery_revision: 0,
-            packet_seq: 1,
-            created_at_ms: 1_000,
-            expires_at_ms: None,
-            kind: PacketKind::FRIEND_REQUEST,
-            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned())
-                .lab("the friend request content type")?,
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &plaintext,
-        &mut LabEntropy::new("friend request", 0),
-    )
-    .lab("encrypt the friend request")?;
-    let (authority, plan) = sender.packet_authority(&packet)?;
-    Ok((
-        FriendRequestBody {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            authority,
-            packet,
-        },
-        plan,
-    ))
 }

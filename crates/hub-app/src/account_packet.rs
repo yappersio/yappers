@@ -5,7 +5,7 @@ use hub_core::ids::{AccountId, DeliveryId};
 use crate::{
     AccountNetworkSupervisor, AccountNetworkSupervisorError, DeliveryCancelReport,
     DeliveryRetryRuntimeReport, FriendPacketOutboundError,
-    friend_packet_outbound::cancel_friend_delivery_on_endpoint,
+    friend_packet_outbound::cancel_friend_delivery_locally,
 };
 
 impl AccountNetworkSupervisor {
@@ -28,27 +28,10 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<DeliveryCancelReport, AccountPacketError> {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
-        let (identity, endpoint, device) = {
-            let runtime = self.active_runtime()?;
-            (
-                runtime.identity(),
-                runtime.endpoint().clone(),
-                runtime.signing_device(),
-            )
-        };
-        cancel_friend_delivery_on_endpoint(
-            &app,
-            identity,
-            &endpoint,
-            device,
-            &mailbox,
-            peer_account,
-            delivery_id,
-            now_ms,
-        )
-        .await
-        .map_err(Into::into)
+        let identity = self.active_runtime()?.identity();
+        cancel_friend_delivery_locally(&app, identity, peer_account, delivery_id, now_ms)
+            .await
+            .map_err(Into::into)
     }
 }
 

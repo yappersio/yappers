@@ -552,16 +552,26 @@ async fn run(args: SwarmArgs) -> ExitCode {
 
     // The mailbox the bots name.
     let mut local_mailbox = None;
-    let route_file = match config.network.mailbox.as_str() {
+    let catalog_file = match config.network.mailbox.as_str() {
         "production" => {
             if config.network.operator_mailbox_file.is_empty() {
                 PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../desktop/src-tauri/operator/operator-mailbox.json")
+                    .join("../desktop/src-tauri/operator/mailbox-catalog.json")
             } else {
                 PathBuf::from(&config.network.operator_mailbox_file)
             }
         }
-        "local" => match start_local_mailbox(&run_dir.join("mailbox"), config.local_only()).await {
+        "local" => match crate::mailbox::start(
+            &run_dir.join("mailbox"),
+            if config.local_only() {
+                hub_net::EndpointMode::LocalOnly
+            } else {
+                hub_net::EndpointMode::Public
+            },
+            hub_net::RelayChoice::Default,
+        )
+        .await
+        {
             Ok((service, route)) => {
                 local_mailbox = Some(service);
                 route
@@ -579,15 +589,15 @@ async fn run(args: SwarmArgs) -> ExitCode {
             }
         },
     };
-    if !route_file.is_file() {
+    if !catalog_file.is_file() {
         eprintln!(
-            "yappers-swarm: mailbox route file {} not found",
-            route_file.display()
+            "yappers-swarm: mailbox catalog file {} not found",
+            catalog_file.display()
         );
         return ExitCode::from(2);
     }
-    let route_file = route_file.canonicalize().unwrap_or(route_file);
-    println!("mailbox route: {}", route_file.display());
+    let catalog_file = catalog_file.canonicalize().unwrap_or(catalog_file);
+    println!("mailbox catalog: {}", catalog_file.display());
 
     let bot_exe = args.bot_exe.clone().unwrap_or_else(|| {
         exe_dir().join(if cfg!(windows) {
@@ -605,11 +615,22 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     let mut env = vec![
         (
-            "HUB_OPERATOR_MAILBOX".to_owned(),
-            route_file.display().to_string(),
+            "HUB_MAILBOX_CATALOG".to_owned(),
+            catalog_file.display().to_string(),
         ),
         ("RUST_BACKTRACE".to_owned(), "1".to_owned()),
     ];
+    if config.local_only()
+        && let Some(service) = &local_mailbox
+    {
+        match crate::mailbox::hints(service) {
+            Ok(hints) => env.push((crate::mailbox::HINTS_ENV.to_owned(), hints)),
+            Err(error) => {
+                eprintln!("yappers-swarm: mailbox hints: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     env.extend(profiled_bot_env());
     if config.local_only() {
         env.push(("HUB_NETWORK_LOCAL_ONLY".to_owned(), "1".to_owned()));
@@ -710,7 +731,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
             log.clone(),
             local_mailbox
                 .as_ref()
-                .map(hub_mailbox::MailboxService::health),
+                .map(|service| Arc::clone(service.service())),
         )
     });
     let faults = fault_plan.map(|(fault_plan, _)| {
@@ -738,10 +759,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
             log.clone(),
             local_mailbox
                 .as_ref()
-                .map(hub_mailbox::MailboxService::health),
+                .map(|service| Arc::clone(service.service())),
             local_mailbox
                 .as_ref()
-                .map(|service| crate::hex(service.endpoint_id().as_bytes())),
+                .map(|service| crate::hex(service.endpoint_addr().id.as_bytes())),
         )
     });
     let run = Arc::new(Run {
@@ -782,39 +803,6 @@ async fn run(args: SwarmArgs) -> ExitCode {
         );
     }
     finish(&run, interrupted)
-}
-
-async fn start_local_mailbox(
-    directory: &Path,
-    local_only: bool,
-) -> Result<(hub_mailbox::MailboxService, PathBuf), String> {
-    std::fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-    let mode = if local_only {
-        hub_net::EndpointMode::LocalOnly
-    } else {
-        hub_net::EndpointMode::Public
-    };
-    let config = hub_mailbox::MailboxServiceConfig::load_or_create(Some(directory), mode)
-        .map_err(|error| error.to_string())?;
-    let service = hub_mailbox::MailboxService::start(config)
-        .await
-        .map_err(|error| error.to_string())?;
-    if !local_only {
-        tokio::time::timeout(Duration::from_secs(30), service.wait_until_online())
-            .await
-            .map_err(|_| {
-                "the mailbox endpoint did not reach a relay within 30 seconds".to_owned()
-            })?;
-    }
-    let route = hub_mailbox::MailboxRouteFile::from_endpoint_addr(&service.endpoint_addr());
-    let path = directory.join("route.json");
-    std::fs::write(
-        &path,
-        serde_json::to_vec_pretty(&route).map_err(|error| error.to_string())?,
-    )
-    .map_err(|error| error.to_string())?;
-    println!("local mailbox {} ({:?})", service.endpoint_id(), mode);
-    Ok((service, path))
 }
 
 /// The scenario, end to end.

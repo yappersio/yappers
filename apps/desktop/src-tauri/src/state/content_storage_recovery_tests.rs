@@ -5,27 +5,13 @@
 use std::time::Duration;
 
 use hub_core::ids::ContentId;
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::{ContentPin, EndpointMode};
+
+use hub_net::ContentPin;
 use hub_store::{ContentPinOwnerId, ContentPinReason, ContentPinReference};
 
 use super::{CONTENT_BLOB_DIRECTORY, DesktopNetworkConfig, DesktopState, NetworkStatus};
 
 const START_WAIT: Duration = Duration::from_secs(60);
-
-async fn local_mailbox(directory: &std::path::Path) -> MailboxService {
-    MailboxService::start(
-        MailboxServiceConfig::load_or_create(Some(directory), EndpointMode::LocalOnly).unwrap(),
-    )
-    .await
-    .unwrap()
-}
-
-fn local_config(mailbox: &MailboxService) -> Option<DesktopNetworkConfig> {
-    Some(DesktopNetworkConfig::local(
-        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap(),
-    ))
-}
 
 async fn assert_network_runs(state: &DesktopState) {
     tokio::time::timeout(START_WAIT, state.start_network())
@@ -40,17 +26,15 @@ async fn assert_network_runs(state: &DesktopState) {
     assert!(state.network.lock().await.is_running());
 }
 
-/// A content storage that cannot open (here its directory is a file) leaves
-/// the network running, content storage marked degraded, and file
-/// transfers refused, instead of the network failing with it.
 #[tokio::test]
 async fn a_content_storage_failure_leaves_the_network_running() {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = local_mailbox(mailbox_directory.path()).await;
     let directory = tempfile::tempdir().unwrap();
     {
-        let state = DesktopState::open_with_network(Some(directory.path()), local_config(&mailbox))
-            .unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
         state.create_account().await.unwrap();
     }
     let root = directory.path().join(CONTENT_BLOB_DIRECTORY);
@@ -59,8 +43,11 @@ async fn a_content_storage_failure_leaves_the_network_running() {
     }
     std::fs::write(&root, b"not a directory").unwrap();
 
-    let state =
-        DesktopState::open_with_network(Some(directory.path()), local_config(&mailbox)).unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(DesktopNetworkConfig::local()),
+    )
+    .unwrap();
     assert_network_runs(&state).await;
     assert!(state.snapshot().unwrap().backend.content_storage_degraded);
     assert!(state.content_blobs.lock().await.is_none());
@@ -71,12 +58,13 @@ async fn a_content_storage_failure_leaves_the_network_running() {
 /// it, restarts to serve content.
 #[tokio::test]
 async fn content_storage_that_opens_later_joins_the_running_network() {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = local_mailbox(mailbox_directory.path()).await;
     let directory = tempfile::tempdir().unwrap();
     {
-        let state = DesktopState::open_with_network(Some(directory.path()), local_config(&mailbox))
-            .unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
         state.create_account().await.unwrap();
     }
     let root = directory.path().join(CONTENT_BLOB_DIRECTORY);
@@ -84,8 +72,11 @@ async fn content_storage_that_opens_later_joins_the_running_network() {
         std::fs::remove_dir_all(&root).unwrap();
     }
     std::fs::write(&root, b"not a directory").unwrap();
-    let state =
-        DesktopState::open_with_network(Some(directory.path()), local_config(&mailbox)).unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(DesktopNetworkConfig::local()),
+    )
+    .unwrap();
     assert_network_runs(&state).await;
     assert!(state.network.lock().await.runs_without_content());
 
@@ -108,13 +99,14 @@ async fn content_storage_that_opens_later_joins_the_running_network() {
 /// is pinned again at the next start, and the network starts.
 #[tokio::test]
 async fn a_pin_record_without_its_blob_store_pin_is_repaired_and_the_network_starts() {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = local_mailbox(mailbox_directory.path()).await;
     let directory = tempfile::tempdir().unwrap();
     let content_id = ContentId::from_bytes([61; 32]);
     let stored = {
-        let state = DesktopState::open_with_network(Some(directory.path()), local_config(&mailbox))
-            .unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(DesktopNetworkConfig::local()),
+        )
+        .unwrap();
         state.create_account().await.unwrap();
         state.initialize_content_storage().await.unwrap();
         let source = directory.path().join("upload.bin");
@@ -148,8 +140,11 @@ async fn a_pin_record_without_its_blob_store_pin_is_repaired_and_the_network_sta
         stored
     };
 
-    let state =
-        DesktopState::open_with_network(Some(directory.path()), local_config(&mailbox)).unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(DesktopNetworkConfig::local()),
+    )
+    .unwrap();
     assert_network_runs(&state).await;
     assert!(!state.snapshot().unwrap().backend.content_storage_degraded);
     let blobs = state.content_blobs.lock().await.clone().unwrap();

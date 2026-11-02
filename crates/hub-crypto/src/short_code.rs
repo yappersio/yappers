@@ -2,7 +2,7 @@
 //! (plan slice FF1, ADR 0009 and ADR 0055 amendments of 2026-09-28; P-CR01,
 //! accepted 2026-10-06 with the owner's hybrid option, R-FRIEND-1).
 //!
-//! A friend ticket (`hubfriend2:`) or a Space link (`yapinvite1:`,
+//! A friend discovery ticket (`hubfriend1:`) or a Space link (`yapinvite1:`,
 //! `yapjoin1:`) runs to hundreds of characters. A code stands for one: the
 //! ticket is sealed under a key derived from the code and published as
 //! pkarr records under public keys that are also derived from the code
@@ -43,9 +43,9 @@
 //!
 //! ## The permanent code
 //!
-//! [`PermanentCode`]: the publisher's full public key and a random 16-byte
-//! code secret, with a 4-byte checksum, as `yapcode1:` and 70 base64url
-//! characters. It is shared by QR, link or copy, never typed, and lives
+//! [`PermanentCode`]: family byte 1, the publisher's full public key and a random
+//! 16-byte code secret, with a 4-byte checksum, as `yapcode1:` and 71 base64url
+//! characters (80 total). It is shared by QR, link or copy, never typed, and lives
 //! until its publisher rotates it. A resolver checks the ticket against the
 //! very key the code names.
 //!
@@ -87,7 +87,6 @@
 //! record exists, its size class and when it is republished.
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
-use data_encoding::BASE64URL_NOPAD;
 use hub_core::{
     limits::{ALLOWED_CLOCK_SKEW_MS, DISPLAY_NAME_BYTES},
     request_work::{SHORT_TICKET_EXTENSION_BYTES, ShortTicketExt, is_published_work_bits},
@@ -124,7 +123,9 @@ pub const SHORT_CODE_MAX_INPUT_CHARS: usize = 32;
 /// The longest a short code may live: as long as a Space invite.
 pub const SHORT_CODE_MAX_LIFETIME_MS: u64 = 7 * DAY_MS;
 /// What a permanent code's text starts with.
-pub const PERMANENT_CODE_PREFIX: &str = "yapcode1:";
+pub use hub_core::friend_code::PERMANENT_CODE_PREFIX;
+mod permanent;
+pub use permanent::PermanentCode;
 
 /// A code secret: drawn at random for each code (see the module doc).
 pub type ShortCodeSecret = [u8; SHORT_CODE_SECRET_BYTES];
@@ -135,7 +136,6 @@ const SHORT_SIGN_CONTEXT: &str = "hub.short-code.v2.sign";
 const SHORT_SEAL_CONTEXT: &str = "hub.short-code.v2.seal";
 const PERMANENT_SIGN_CONTEXT: &str = "hub.permanent-code.v1.sign";
 const PERMANENT_SEAL_CONTEXT: &str = "hub.permanent-code.v1.seal";
-const PERMANENT_CHECKSUM_CONTEXT: &str = "hub.permanent-code.v1.checksum";
 const AAD_PREFIX: &[u8] = b"hub.short-code.v2";
 const SIGNATURE_PREFIX: &[u8] = b"hub.short-code.v2.ticket";
 /// The binding salt: this prefix, then the expiry day (big endian).
@@ -152,14 +152,11 @@ const SIGNATURE_BYTES: usize = 64;
 /// label's length.
 const HEADER_BYTES: usize =
     1 + 1 + 8 + PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + SIGNATURE_BYTES + 1;
-const PERMANENT_CHECKSUM_BYTES: usize = 4;
-const PERMANENT_BINARY_BYTES: usize =
-    PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + PERMANENT_CHECKSUM_BYTES;
 
 /// What a sealed ticket is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShortTicketKind {
-    /// A `hubfriend2:` friend invite's binary form.
+    /// A `hubfriend1:` friend invite's binary form.
     FriendInvite,
     /// A `yapinvite1:` Space invite link's binary form.
     SpaceInvite,
@@ -354,103 +351,6 @@ impl ShortCode {
 impl std::fmt::Debug for ShortCode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.debug_struct("ShortCode").finish_non_exhaustive()
-    }
-}
-
-/// A permanent code (see the module doc). Its `Debug` hides its secret.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PermanentCode {
-    publisher: Ed25519PublicKey,
-    secret: ShortCodeSecret,
-}
-
-impl PermanentCode {
-    #[must_use]
-    pub const fn new(publisher: Ed25519PublicKey, secret: ShortCodeSecret) -> Self {
-        Self { publisher, secret }
-    }
-
-    /// The publisher key every ticket under this code must be signed by.
-    #[must_use]
-    pub const fn publisher(&self) -> Ed25519PublicKey {
-        self.publisher
-    }
-
-    /// The code's text: [`PERMANENT_CODE_PREFIX`] and the base64url of the
-    /// public key, the secret and the checksum.
-    #[must_use]
-    pub fn encode(&self) -> String {
-        let mut binary = [0_u8; PERMANENT_BINARY_BYTES];
-        binary[..PUBLIC_KEY_BYTES].copy_from_slice(self.publisher.as_bytes());
-        binary[PUBLIC_KEY_BYTES..PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES]
-            .copy_from_slice(&self.secret);
-        binary[PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES..]
-            .copy_from_slice(&permanent_checksum(self.publisher.as_bytes(), &self.secret));
-        format!("{PERMANENT_CODE_PREFIX}{}", BASE64URL_NOPAD.encode(&binary))
-    }
-
-    /// Parses a permanent code's text, around which whitespace is ignored;
-    /// refused [`ShortCodeError::Malformed`] unless it is [`Self::encode`]'s
-    /// exact form with a matching checksum.
-    pub fn parse(input: &str) -> Result<Self, ShortCodeError> {
-        let body = input
-            .trim()
-            .strip_prefix(PERMANENT_CODE_PREFIX)
-            .ok_or(ShortCodeError::Malformed)?;
-        if body.len() != (PERMANENT_BINARY_BYTES * 4).div_ceil(3) {
-            return Err(ShortCodeError::Malformed);
-        }
-        let binary = BASE64URL_NOPAD
-            .decode(body.as_bytes())
-            .map_err(|_| ShortCodeError::Malformed)?;
-        if binary.len() != PERMANENT_BINARY_BYTES {
-            return Err(ShortCodeError::Malformed);
-        }
-        let mut publisher = [0_u8; PUBLIC_KEY_BYTES];
-        publisher.copy_from_slice(&binary[..PUBLIC_KEY_BYTES]);
-        let mut secret = [0_u8; SHORT_CODE_SECRET_BYTES];
-        secret
-            .copy_from_slice(&binary[PUBLIC_KEY_BYTES..PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES]);
-        if binary[PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES..]
-            != permanent_checksum(&publisher, &secret)
-        {
-            return Err(ShortCodeError::Malformed);
-        }
-        Ok(Self::new(Ed25519PublicKey::from_bytes(publisher), secret))
-    }
-
-    /// Record `index`'s Ed25519 signing seed: its public key is where the
-    /// record lives.
-    #[must_use]
-    pub fn record_seed(&self, index: u8) -> Zeroizing<[u8; 32]> {
-        let mut input = self.key_input();
-        input.push(index);
-        Zeroizing::new(blake3::derive_key(PERMANENT_SIGN_CONTEXT, &input))
-    }
-
-    fn seal_key(&self) -> Zeroizing<[u8; 32]> {
-        Zeroizing::new(blake3::derive_key(
-            PERMANENT_SEAL_CONTEXT,
-            &self.key_input(),
-        ))
-    }
-
-    fn key_input(&self) -> Zeroizing<Vec<u8>> {
-        let mut input = Zeroizing::new(Vec::with_capacity(
-            PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES + 1,
-        ));
-        input.extend_from_slice(self.publisher.as_bytes());
-        input.extend_from_slice(&self.secret);
-        input
-    }
-}
-
-impl std::fmt::Debug for PermanentCode {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PermanentCode")
-            .field("publisher", &self.publisher)
-            .finish_non_exhaustive()
     }
 }
 
@@ -845,19 +745,6 @@ fn binding_tag(
     Ok(output)
 }
 
-fn permanent_checksum(
-    publisher: &[u8; PUBLIC_KEY_BYTES],
-    secret: &ShortCodeSecret,
-) -> [u8; PERMANENT_CHECKSUM_BYTES] {
-    let mut input = [0_u8; PUBLIC_KEY_BYTES + SHORT_CODE_SECRET_BYTES];
-    input[..PUBLIC_KEY_BYTES].copy_from_slice(publisher);
-    input[PUBLIC_KEY_BYTES..].copy_from_slice(secret);
-    let digest = blake3::derive_key(PERMANENT_CHECKSUM_CONTEXT, &input);
-    let mut checksum = [0_u8; PERMANENT_CHECKSUM_BYTES];
-    checksum.copy_from_slice(&digest[..PERMANENT_CHECKSUM_BYTES]);
-    checksum
-}
-
 fn aad(form: CodeForm, total: u8) -> Vec<u8> {
     let mut aad = Vec::with_capacity(AAD_PREFIX.len() + 2);
     aad.extend_from_slice(AAD_PREFIX);
@@ -868,6 +755,9 @@ fn aad(form: CodeForm, total: u8) -> Vec<u8> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ShortCodeError {
+    /// The reference names a future permanent-code family; it grants no lookup permission.
+    #[error("the permanent code requires a newer application")]
+    UnsupportedCodeFamily,
     #[error("the code is neither 10 characters of the code alphabet nor a permanent code")]
     Malformed,
     #[error("the ticket is too large for a short code")]

@@ -36,7 +36,6 @@ fn wide_closure(account: &TestAccount, total: usize) -> Vec<GovernanceEnvelope> 
     let account_id = account.account_id();
     let current = load_current_governance(account.app.store(), account_id).expect("governance");
     let reduction = current.complete().reduction();
-    let mailbox_inbox_id = reduction.mailbox_inbox_id.expect("account mailbox");
     let base_height = reduction
         .accepted
         .iter()
@@ -65,7 +64,6 @@ fn wide_closure(account: &TestAccount, total: usize) -> Vec<GovernanceEnvelope> 
                     signing_public_key: device.signing_key().public_key(),
                     encryption_public_key: device.encryption_key().public_key(),
                     iroh_endpoint_id: IrohEndpointId::from_bytes(endpoint),
-                    mailbox_inbox_id,
                 },
                 GovernanceRefs::new(frontier.clone()).expect("governance parents"),
                 base_height + 1,

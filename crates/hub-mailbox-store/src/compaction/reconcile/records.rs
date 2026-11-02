@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::records::policy;
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     records::{RecordHead, RecordKind},
     storage_types::{
         record_rows::{CandidateRecordRow, RecordGcRow, StoredRecordRow, StoredRecordState},

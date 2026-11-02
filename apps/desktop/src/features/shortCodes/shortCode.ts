@@ -4,7 +4,7 @@
 // forgivingly (uppercase, dashes and spaces dropped, I and L as 1, O as 0);
 // these helpers do the same for what the field shows while the person types,
 // and tell a code from a long invite or a permanent friend code
-// (`hubfriend2:`, `yapinvite1:`, `yapjoin1:`, `yapcode1:`), which always
+// (`hubfriend1:`, `yapinvite1:`, `yapjoin1:`, `yapcode1:`), which always
 // carries a colon and is left exactly as pasted. Besides the plain dash and
 // space they take the ones a paste brings (en and em dashes, the
 // non-breaking hyphen, the no-break space), which the backend itself would

@@ -8,7 +8,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
-    ids::{DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{DeviceId, IrohEndpointId, PairingSessionId},
     limits::{
         DIRECT_ADDRESS_STRING_BYTES, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
         PAIRING_SESSION_CONTROL_TTL_MS,
@@ -924,7 +924,8 @@ impl Fixture {
             relay_urls: PairingRelayUrls::new(Vec::new()).unwrap(),
             initiator_nonce: PairingNonce::from_bytes([43; 32]),
         };
-        let entry = &proof.manifest.id_body.active_devices.as_slice()[0];
+        let manifest = proof.manifest.decode().unwrap();
+        let entry = &manifest.id_body.active_devices.as_slice()[0];
         let manifest_authority = pairing_manifest_authority(&proof, &approver, session_id);
         let challenge = PairingApproverChallenge {
             version: WireVersion::new(),
@@ -936,11 +937,13 @@ impl Fixture {
             ),
             approver_device_id: approver.device_id(),
             approver_device_generation: approver.generation(),
-            approver_manifest_id: proof.manifest.manifest_id,
+            approver_manifest_id: proof.manifest.decode().unwrap().manifest_id,
             approver_encryption_public_key: entry.encryption_public_key,
             approver_route: None,
             approver_nonce: PairingNonce::from_bytes([44; 32]),
             manifest_authority,
+
+            ext: Default::default(),
         };
         Self {
             root,
@@ -1021,7 +1024,7 @@ pub(crate) fn pairing_manifest_authority(
     session_id: PairingSessionId,
 ) -> ManifestAuthorityCarrier {
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-        &proof.manifest,
+        &proof.manifest.decode().unwrap(),
         proof.governance_operations.as_slice(),
     )
     .unwrap();
@@ -1053,7 +1056,6 @@ fn approver_proof(
         .authorize_device(
             approver,
             IrohEndpointId::from_bytes(*transport.public().as_bytes()),
-            MailboxInboxId::from_bytes([31; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -1063,7 +1065,10 @@ fn approver_proof(
     ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: governance.authority_snapshot().unwrap().manifest().clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(
+            &(governance.authority_snapshot().unwrap().manifest().clone()),
+        )
+        .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
         checkpoint: None,
     }

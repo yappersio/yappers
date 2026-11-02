@@ -236,17 +236,15 @@ impl ManifestRefreshUseCases {
                         .ok_or(ManifestRefreshNetworkError::Unavailable)?
                         .as_slice(),
                 )?;
-                if proof.manifest != *cached.manifest()
-                    || proof.manifest.manifest_id != card.unsigned.manifest_id
-                    || proof.manifest.id_body.account_id != peer
+                let manifest = proof.manifest.decode()?;
+                if manifest != *cached.manifest()
+                    || manifest.manifest_id != card.unsigned.manifest_id
+                    || manifest.id_body.account_id != peer
                 {
                     return Err(ManifestRefreshNetworkError::Unavailable);
                 }
-                hub_crypto::verify_hub_card(card, &proof.manifest)?;
-                (
-                    proof.manifest,
-                    proof.governance_operations.as_slice().to_vec(),
-                )
+                hub_crypto::verify_hub_card(card, &manifest)?;
+                (manifest, proof.governance_operations.as_slice().to_vec())
             } else {
                 (
                     guard
@@ -432,7 +430,7 @@ impl ManifestRefreshUseCases {
             };
             let before = card_manifest();
             app.adopt_accepted_contact_manifest_refresh(connection, &request, &pages, now_ms)
-                .map(|report| {
+                .inspect(|_report| {
                     // Test round #13: the contact's device list changed, so our profile card
                     // is due to it again and reaches the new device (`ProfilePublication`).
                     if card_manifest() != before
@@ -443,7 +441,6 @@ impl ManifestRefreshUseCases {
                         tracing::debug!(?error, "manifest refresh: profile resend not armed");
                     }
                     app.notify_peer_account_state_changed(local_account, peer_account);
-                    report
                 })
                 .map_err(ManifestRefreshNetworkError::from)
         })

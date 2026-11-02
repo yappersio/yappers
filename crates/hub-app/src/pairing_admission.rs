@@ -235,7 +235,7 @@ mod tests {
     use hub_core::{
         bounded::BoundedString,
         governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId, ManifestId, PairingSessionId},
+        ids::{IrohEndpointId, ManifestId, PairingSessionId},
         limits::DIRECT_ADDRESS_STRING_BYTES,
         manifest::{GovernanceProofOperations, ManifestGovernanceProof},
         pairing::{
@@ -282,7 +282,6 @@ mod tests {
                 .unwrap()
                 .derive_root_signing_key()
                 .unwrap();
-            let mailbox = MailboxInboxId::from_bytes([90; 32]);
             let mut operations = Vec::new();
             let mut parents = Vec::new();
             let mut approver = None;
@@ -292,7 +291,6 @@ mod tests {
                     .authorize_device(
                         &device,
                         IrohEndpointId::from_bytes([value + 1; 32]),
-                        mailbox,
                         GovernanceRefs::new(parents).unwrap(),
                         operations.len() as u64,
                     )
@@ -314,7 +312,8 @@ mod tests {
                 proof: ManifestGovernanceProof {
                     ext: Default::default(),
                     version: WireVersion::new(),
-                    manifest,
+                    manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                        .expect("canonical manifest fixture"),
                     governance_operations: GovernanceProofOperations::new(operations).unwrap(),
                     checkpoint: None,
                 },
@@ -322,7 +321,8 @@ mod tests {
         }
 
         fn transcript(&self, proof: &ManifestGovernanceProof) -> PairingPreAuthorizationTranscript {
-            let active = proof.manifest.id_body.active_devices.as_slice();
+            let manifest = proof.manifest.decode().unwrap();
+            let active = manifest.id_body.active_devices.as_slice();
             let approver = active
                 .iter()
                 .find(|entry| entry.device_id == self.approver.device_id())
@@ -358,7 +358,7 @@ mod tests {
                     approver_endpoint_id: approver.iroh_endpoint_id,
                     approver_device_id: approver.device_id,
                     approver_device_generation: approver.device_generation,
-                    approver_manifest_id: proof.manifest.manifest_id,
+                    approver_manifest_id: proof.manifest.decode().unwrap().manifest_id,
                     approver_encryption_public_key: approver.encryption_public_key,
                     approver_route: None,
                     approver_nonce: PairingNonce::from_bytes([72; 32]),
@@ -367,6 +367,8 @@ mod tests {
                         &self.approver,
                         session_id,
                     ),
+
+                    ext: Default::default(),
                 },
             }
         }
@@ -376,7 +378,8 @@ mod tests {
     fn staged_recovery_sources_put_qr_approver_first() {
         let fixture = Fixture::new();
         let transcript = fixture.transcript(&fixture.proof);
-        let active = fixture.proof.manifest.id_body.active_devices.as_slice();
+        let manifest = fixture.proof.manifest.decode().unwrap();
+        let active = manifest.id_body.active_devices.as_slice();
         let approver = active
             .iter()
             .find(|entry| entry.device_id == fixture.approver.device_id())
@@ -384,7 +387,7 @@ mod tests {
 
         let sources = verified_staged_recovery_sources(
             &transcript,
-            &fixture.proof.manifest,
+            &fixture.proof.manifest.decode().unwrap(),
             fixture.requester.device_id(),
             fixture.requester.generation(),
         )
@@ -406,7 +409,7 @@ mod tests {
     fn staged_recovery_sources_reject_a_manifest_the_transcript_does_not_name() {
         let fixture = Fixture::new();
         let transcript = fixture.transcript(&fixture.proof);
-        let mut other = fixture.proof.manifest.clone();
+        let mut other = fixture.proof.manifest.decode().unwrap();
         other.manifest_id = ManifestId::from_bytes([1; 32]);
 
         assert!(matches!(
@@ -431,7 +434,7 @@ mod tests {
 
         let sources = verified_staged_recovery_sources(
             &transcript,
-            &fixture.proof.manifest,
+            &fixture.proof.manifest.decode().unwrap(),
             fixture.requester.device_id(),
             fixture.requester.generation(),
         )
@@ -461,7 +464,7 @@ mod tests {
                 vault,
                 transcript,
                 proposal,
-                fixture.proof.manifest.clone(),
+                fixture.proof.manifest.decode().unwrap(),
             )
             .unwrap()
         } else {

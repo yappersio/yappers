@@ -3,7 +3,7 @@
 
 use super::usage_key;
 use crate::{ClockSample, Result, Store, StoreError, schema, tables};
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     grant_digest::{GrantDigestError, grant_digest_hasher},
     ids::{AllocationId, StoreId},
     storage_types::control_rows::{ControlUsage, StoredGrant},

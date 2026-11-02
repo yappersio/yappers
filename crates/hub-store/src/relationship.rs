@@ -9,12 +9,13 @@ pub(crate) mod quarantine;
 mod reduction;
 mod repair;
 mod repository;
+pub(crate) mod request_nodes;
 pub(crate) mod reservation;
 pub(crate) mod retirement;
 #[cfg(all(test, windows))]
 mod retirement_tests;
 mod sync;
-pub use retirement::RelationshipLegacyInboundOrderPage;
+pub use retirement::RelationshipSyncedInboundOrderPage;
 
 pub(crate) use audit::audit;
 pub(crate) use publication::{

@@ -23,9 +23,9 @@ use tokio::sync::mpsc;
 
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
-    CurrentManifestAuthority, DefaultMailboxRoute, DeviceCatalogError, DmCallNetwork,
-    FriendIngressError, FriendPacketIngressError, HubApp, IncomingAudioSessions,
-    LocalDeviceBindError, LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
+    CurrentManifestAuthority, DeviceCatalogError, DmCallNetwork, FriendIngressError,
+    FriendPacketIngressError, HubApp, IncomingAudioSessions, LocalDeviceBindError, LocalDeviceNode,
+    LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
     ManifestRefreshIngress, ManifestRefreshRoute, PairingRecoveryIngress, PairingRuntimeError,
     PeerGovernanceError,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
@@ -80,42 +80,32 @@ impl AccountProtocolServer {
         app: Arc<HubApp>,
         mode: EndpointMode,
     ) -> Result<Self, AccountProtocolServerError> {
-        Ok(
-            Self::start_inner(app, mode, &RelayChoice::Default, None, None)
-                .await?
-                .0,
-        )
-    }
-
-    pub async fn start_with_mailbox_route(
-        app: Arc<HubApp>,
-        mode: EndpointMode,
-        mailbox: &DefaultMailboxRoute,
-    ) -> Result<Self, AccountProtocolServerError> {
-        Self::start_with_mailbox_route_and_relays(app, mode, &RelayChoice::Default, mailbox).await
-    }
-
-    pub(crate) async fn start_with_mailbox_route_and_relays(
-        app: Arc<HubApp>,
-        mode: EndpointMode,
-        relays: &RelayChoice,
-        mailbox: &DefaultMailboxRoute,
-    ) -> Result<Self, AccountProtocolServerError> {
-        Ok(Self::start_inner(app, mode, relays, Some(mailbox), None)
+        Ok(Self::start_inner(app, mode, &RelayChoice::Default, None)
             .await?
             .0)
     }
 
-    pub(crate) async fn start_with_mailbox_route_and_content(
+    pub(crate) async fn start_with_relays(
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,
-        mailbox: &DefaultMailboxRoute,
+    ) -> Result<Self, AccountProtocolServerError> {
+        Ok(Self::start_inner(app, mode, relays, None).await?.0)
+    }
+
+    pub(crate) async fn start_with_content(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        relays: &RelayChoice,
+
         content: &AccountContentRuntimeConfig,
     ) -> Result<(Self, ContentServePolicyRuntime), AccountProtocolServerError> {
-        let (server, runtime) =
-            Self::start_inner(app, mode, relays, Some(mailbox), Some(content)).await?;
-        Ok((server, runtime.expect("content runtime requested")))
+        let (server, runtime) = Self::start_inner(app, mode, relays, Some(content)).await?;
+        let Some(runtime) = runtime else {
+            server.shutdown().await?;
+            return Err(AccountProtocolServerError::ContentRuntimeUnavailable);
+        };
+        Ok((server, runtime))
     }
 
     /// The recovery service's context, and the restore rendezvous grants due this session,
@@ -124,6 +114,7 @@ impl AccountProtocolServer {
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
+        node: &LocalDeviceNode,
     ) -> Result<
         (
             AccountRecoveryContext,
@@ -146,6 +137,49 @@ impl AccountProtocolServer {
         if root.root().account_id() != account_id {
             return Err(AccountProtocolServerError::RecoveryRootMismatch);
         }
+        let configured = app
+            .mailbox_catalog()
+            .ok()
+            .is_some_and(|catalog| catalog.stores().next().is_some());
+        let initial = app
+            .store()
+            .mailbox()
+            .initial_setup(account_id)
+            .ok()
+            .flatten()
+            .is_some_and(|intent| !intent.completed);
+        if configured {
+            let setup_now = system_now_ms()?;
+            let setup = async {
+                if initial {
+                    crate::mailbox::initial_setup::initialize(app, &root, node, setup_now).await
+                } else if app
+                    .store()
+                    .mailbox()
+                    .current_control_image(account_id)
+                    .ok()
+                    .flatten()
+                    .is_some()
+                {
+                    crate::mailbox::enrollment::reconcile_with_root(
+                        app,
+                        &root,
+                        node.endpoint(),
+                        node.signing_device(),
+                        setup_now,
+                    )
+                    .await
+                } else {
+                    Ok(())
+                }
+            };
+            if !matches!(
+                tokio::time::timeout(std::time::Duration::from_secs(10), setup).await,
+                Ok(Ok(()))
+            ) {
+                tracing::debug!("mailbox root setup remains pending");
+            }
+        }
         let material = root.recovery_material()?;
         let grants = crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
         // #32: the open backup search's locator secrets, never the root itself.
@@ -165,29 +199,9 @@ impl AccountProtocolServer {
         app: Arc<HubApp>,
         mode: EndpointMode,
         relays: &RelayChoice,
-        mailbox: Option<&DefaultMailboxRoute>,
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
         let unlocked = app.unlock_local_device_platform_user().await?;
-        // Direct capability-authenticated recovery also works on local-only
-        // endpoints. Discovery remains separately disabled in LocalOnly mode.
-        let (recovery, restore_grants, search_secrets) =
-            if app.has_local_root(unlocked.identity().account_id())? {
-                // The recovery service is optional: a device that cannot offer it still runs
-                // every other protocol.
-                match Self::load_recovery_context(&app, unlocked.identity().account_id()).await {
-                    Ok((context, grants, search)) => (Some(context), grants, search),
-                    Err(error) => {
-                        tracing::warn!(
-                            ?error,
-                            "account network: the account recovery service is off on this device"
-                        );
-                        (None, None, None)
-                    }
-                }
-            } else {
-                (None, None, None)
-            };
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
         let node = unlocked.bind_account_runtime(&app, mode, relays).await?;
         macro_rules! try_with_node_shutdown {
@@ -201,14 +215,31 @@ impl AccountProtocolServer {
                 }
             };
         }
+        // Direct capability-authenticated recovery also works on local-only
+        // endpoints. Discovery remains separately disabled in LocalOnly mode.
+        let (recovery, restore_grants, search_secrets) =
+            if app.has_local_root(node.identity().account_id())? {
+                // The recovery service is optional: a device that cannot offer it still runs
+                // every other protocol.
+                match Self::load_recovery_context(&app, node.identity().account_id(), &node).await {
+                    Ok((context, grants, search)) => (Some(context), grants, search),
+                    Err(error) => {
+                        tracing::warn!(
+                            ?error,
+                            "account network: the account recovery service is off on this device"
+                        );
+                        (None, None, None)
+                    }
+                }
+            } else {
+                (None, None, None)
+            };
         let now_ms = try_with_node_shutdown!(system_now_ms());
-        let prepared_card = match mailbox {
-            // Card preparation installs its transport binding and route atomically.
-            Some(mailbox) => Some(try_with_node_shutdown!(
-                node.prepare_local_hub_card(&app, mailbox, now_ms)
-            )),
-            None => try_with_node_shutdown!(node.refresh_local_hub_card_route(&app, now_ms)),
-        };
+        // Live card/route installation belongs to account networking even when
+        // mailbox setup is pending or no service catalog is configured.
+        let prepared_card = Some(try_with_node_shutdown!(
+            node.prepare_local_hub_card(&app, now_ms)
+        ));
         let identity = node.identity();
         let authority =
             try_with_node_shutdown!(app.current_manifest_authority(identity.account_id()));
@@ -256,13 +287,7 @@ impl AccountProtocolServer {
             IrohVoiceLinkAcceptHandler::channel(crate::scoped_room::voice_link_capacity(&app));
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
-            ManifestRefreshRoute::new(
-                card.unsigned.rotation_epoch,
-                card.unsigned.mailbox_service_endpoint_id,
-                card.unsigned.mailbox_service_direct_addresses.clone(),
-                card.unsigned.mailbox_service_relay_urls.clone(),
-                card.unsigned.friend_submission_secret.clone(),
-            )
+            ManifestRefreshRoute::new(card.unsigned.rotation_epoch)
         });
         let (_, _, endpoint) = node.into_runtime_parts();
         let shutdown_endpoint = endpoint.clone();
@@ -312,8 +337,7 @@ impl AccountProtocolServer {
                         identity,
                         Arc::clone(&device),
                         crate::dm_history::DmHistorySessionConfig::production(),
-                    )
-                    .with_endpoint(endpoint.clone()),
+                    ),
                 )?
                 .accept_handler(
                     HubProtocol::PeerGovernance,
@@ -548,7 +572,6 @@ impl AccountProtocolServer {
                 &self.device,
                 now_ms,
                 minimum_selection_expires_at_ms,
-                &mut hub_crypto::OsEntropy,
             )?;
         self.ingress.replace(services);
         self.authority_manifest_id = authority.manifest().manifest_id;
@@ -608,6 +631,7 @@ impl AccountProtocolServer {
         drop(self.dm_call_network);
         crate::scoped_room::detach_voice_link_transport(&self.app, self.voice_link_transport);
         let endpoint_id = self.router.endpoint().id();
+        self.app.mailbox_resources.close_from(endpoint_id);
         let stopped = self.router.shutdown().await;
         // A connection holds its endpoint's sockets for as long as it is
         // held: the friend-packet connections this endpoint pooled, closed
@@ -637,6 +661,9 @@ fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum AccountProtocolServerError {
+    /// The requested optional content worker was not constructed.
+    #[error("requested content runtime is unavailable")]
+    ContentRuntimeUnavailable,
     #[error(transparent)]
     DmTyping(#[from] crate::DmTypingError),
     #[error("account network runtime failed to shut down")]

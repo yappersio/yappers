@@ -1,7 +1,7 @@
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId},
+    ids::{AccountId, IrohEndpointId, ManifestId, RoomId},
     manifest::{ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody},
     room_member_profile_card::RoomMemberProfileCard,
     wire::{Ed25519PublicKey, WireVersion},
@@ -40,6 +40,7 @@ fn named_manifest(author: &DeviceKeyBundle) -> DeviceManifest {
         version: WireVersion::new(),
         manifest_id: ManifestId::from_bytes([4; 32]),
         id_body: ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([3; 32]),
             generation: 2,
@@ -52,7 +53,6 @@ fn named_manifest(author: &DeviceKeyBundle) -> DeviceManifest {
                 iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([8; 32]),
         },
     }
 }

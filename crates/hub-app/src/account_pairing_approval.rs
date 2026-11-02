@@ -10,7 +10,7 @@ use crate::{
     AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
     LocalAccountActivationError, LocalHubCardError, LocalRootUnlockError, PairingApprovalError,
     PairingBootstrapReport, PairingRootAuthorizationError, PairingRuntimeError,
-    pairing_authorization::approved_offer,
+    pairing_authorization::approved_offer, pairing_bootstrap_source::PairingBootstrapSourceError,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +42,6 @@ impl AccountNetworkSupervisor {
                 .await?;
         }
         let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (
@@ -89,9 +88,7 @@ impl AccountNetworkSupervisor {
                 identity,
                 &preparing_endpoint,
                 &preparing_device,
-                &mailbox,
                 now_ms,
-                &mut entropy,
             )?;
             let prepared = preparing_app.prepare_pairing_transcript_for_active_device(
                 identity,
@@ -233,7 +230,7 @@ impl AccountNetworkSupervisor {
         // The refresh may have bound the runtime again: the attempt goes on there.
         let _refreshed_code_relays = trust_pairing_code_relays(endpoint.id(), qr);
         let preparing_bootstrap_app = Arc::clone(&app);
-        let prepared_bootstrap = tokio::task::spawn_blocking(move || {
+        let prepared_bootstrap = match tokio::task::spawn_blocking(move || {
             preparing_bootstrap_app
                 .pairing_approval()
                 .prepare_bootstrap(device, &authorized)
@@ -243,7 +240,35 @@ impl AccountNetworkSupervisor {
             stage: PairingBlockingStage::BootstrapPreparation,
             task,
             reconciled: false,
-        })??;
+        })? {
+            Ok(prepared) => prepared,
+            // SW-17: the joiner finished through pairing recovery while the routes refreshed,
+            // and its activation moved the frontier this source froze: the approval stands.
+            Err(
+                stale @ PairingApprovalError::Bootstrap(
+                    PairingBootstrapSourceError::GovernanceFrontierMismatch,
+                ),
+            ) => {
+                let Some((manifest_id, authorization_operation_id)) =
+                    approved_offer(app.store(), identity.account_id(), &qr.offer)
+                        .map_err(PairingApprovalError::from)?
+                else {
+                    return Err(stale.into());
+                };
+                let network_refresh = self.refresh_pairing_publication().await?;
+                return Ok(AccountPairingApprovalReport {
+                    bootstrap: PairingBootstrapReport {
+                        account_id: identity.account_id(),
+                        manifest_id,
+                        device_id: qr.offer.initiator_device_id,
+                        device_generation: qr.offer.proposed_device_generation,
+                        authorization_operation_id,
+                    },
+                    network_refresh,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
         let local_device = (identity.device_id(), identity.device_generation());
         let bootstrap = approval
             .send_bootstrap_retrying(
@@ -283,25 +308,12 @@ impl AccountNetworkSupervisor {
                 runtime.signing_device(),
             )
         };
-        // A successor keeps the verified installed card's chosen mailbox even
-        // while strict current-card readers reject its previous manifest.
-        let mailbox = match app
-            .store()
-            .hub_cards()
-            .local_route_for_authority_refresh(identity.account_id())
-        {
-            Ok(Some(card)) => crate::DefaultMailboxRoute::from_hub_card(&card)?,
-            Ok(None) => self.mailbox_route()?,
-            Err(error) => return Err(LocalHubCardError::from(error).into()),
-        };
         match tokio::task::spawn_blocking(move || {
             app.prepare_local_hub_card_for_active_device(
                 identity,
                 &endpoint,
                 &device,
-                &mailbox,
                 wall_time_ms()?,
-                &mut OsEntropy,
             )
             .map_err(AccountPairingApprovalError::from)
         })
@@ -555,8 +567,7 @@ mod tests {
     #[tokio::test]
     async fn pairing_approval_waits_for_a_late_joiner_without_harness_retry() {
         use crate::{
-            DefaultMailboxRoute, HubApp, InitialVaultProtector, PairingConfirmationService,
-            SystemPairingClock,
+            HubApp, InitialVaultProtector, PairingConfirmationService, SystemPairingClock,
         };
         use hub_core::{bounded::BoundedString, ids::PairingSessionId, pairing::*, wire::*};
         use hub_crypto::{DeviceKeyBundle, IrohEndpointSecret};
@@ -572,8 +583,7 @@ mod tests {
                 InitialVaultProtector::WindowsUser,
             ).unwrap();
             let mailbox = EndpointConfig::new(iroh::SecretKey::from_bytes(&[91; 32]), EndpointMode::LocalOnly).bind().await.unwrap();
-            let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&owner), EndpointMode::LocalOnly,
-                DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap()).await.unwrap();
+            let mut supervisor = AccountNetworkSupervisor::start(Arc::clone(&owner), EndpointMode::LocalOnly).await.unwrap();
             let joiner = Arc::new(HubApp::open(Some(joiner_dir.path())).unwrap());
             let device = Arc::new(DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap());
             let secret = IrohEndpointSecret::from_bytes([92; 32]);
@@ -627,7 +637,7 @@ mod tests {
         use hub_net::{EndpointConfig, EndpointMode};
         use iroh::SecretKey;
 
-        use crate::{DefaultMailboxRoute, HubApp, InitialVaultProtector, PendingDevicePairing};
+        use crate::{HubApp, InitialVaultProtector, PendingDevicePairing};
 
         const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
             abandon abandon abandon about";
@@ -639,6 +649,7 @@ mod tests {
             approver
                 .create_seeded_account_fixture(MNEMONIC, InitialVaultProtector::WindowsUser)
                 .unwrap();
+            crate::friend_test_support::install_windows(&approver);
             let account_id = approver
                 .store()
                 .local_identity()
@@ -650,14 +661,10 @@ mod tests {
                     .bind()
                     .await
                     .unwrap();
-            let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-            let mut supervisor = AccountNetworkSupervisor::start(
-                Arc::clone(&approver),
-                EndpointMode::LocalOnly,
-                mailbox_route,
-            )
-            .await
-            .unwrap();
+            let mut supervisor =
+                AccountNetworkSupervisor::start(Arc::clone(&approver), EndpointMode::LocalOnly)
+                    .await
+                    .unwrap();
 
             let initial_card = approver
                 .prepared_local_hub_card(wall_time_ms().unwrap())
@@ -667,6 +674,11 @@ mod tests {
                 .clone();
             let initial_endpoint_id = supervisor.active_runtime().unwrap().endpoint().id();
             let initial_restart_count = supervisor.restart_count();
+            let initial_code = approver
+                .short_codes()
+                .current_permanent_friend_code()
+                .unwrap()
+                .map(|code| code.encode());
             let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
             let pending = PendingDevicePairing::start(
                 Arc::clone(&joiner),
@@ -731,18 +743,12 @@ mod tests {
                 initial_endpoint_id
             );
             assert_eq!(supervisor.restart_count(), initial_restart_count);
-            assert_eq!(
-                published.card().unsigned.friend_submission_secret,
-                initial_card.unsigned.friend_submission_secret
-            );
+
             assert_eq!(
                 published.card().unsigned.rotation_epoch,
                 initial_card.unsigned.rotation_epoch
             );
-            assert_eq!(
-                published.card().unsigned.mailbox_service_endpoint_id,
-                initial_card.unsigned.mailbox_service_endpoint_id
-            );
+
             let projection = approver
                 .project_ready_account(account_id, wall_time_ms().unwrap())
                 .unwrap();
@@ -750,10 +756,7 @@ mod tests {
                 projection.account.manifest_id,
                 Some(authority.manifest().manifest_id)
             );
-            assert_eq!(
-                projection.account.friend_code,
-                Some(published.friend_code().encode())
-            );
+            assert_eq!(projection.account.friend_code, initial_code);
 
             let joined = joiner_task.await.unwrap().unwrap();
             assert_eq!(joined.identity.account_id(), account_id);

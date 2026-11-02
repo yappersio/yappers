@@ -149,14 +149,13 @@ impl Drop for Reservation {
         self.cancel.cancel();
         drop(self.permit.take());
         self.done.cancel();
-        if let Ok(mut state) = self.state.lock() {
-            if state
+        if let Ok(mut state) = self.state.lock()
+            && state
                 .peers
                 .get(&self.peer)
                 .is_some_and(|active| active.id == self.id)
-            {
-                state.peers.remove(&self.peer);
-            }
+        {
+            state.peers.remove(&self.peer);
         }
     }
 }

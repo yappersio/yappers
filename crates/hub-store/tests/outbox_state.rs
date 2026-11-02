@@ -1,8 +1,10 @@
+#[path = "outbox_state/current_copies.rs"]
+mod current_copies;
 mod support;
 
 use hub_core::{
     governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
-    ids::{AccountId, CapabilityId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, GovernanceOpId, IrohEndpointId, PacketId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
@@ -12,8 +14,8 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, verify_receipt_for_manifest};
 use hub_store::{
-    DocumentDescriptor, GovernanceStoreError, OutboxMailboxCopyState, OutboxReceiptApplyOutcome,
-    OutboxState, OutboxStoreError, SenderSelector, Store,
+    DocumentDescriptor, GovernanceStoreError, OutboxReceiptApplyOutcome, OutboxState,
+    OutboxStoreError, SenderSelector, Store,
 };
 use support::outbox::{
     TwoFillEntropy, build_envelope as build_generic_envelope,
@@ -31,17 +33,6 @@ fn peer_authority_guard(
         .snapshot_with_guard(local_account, peer_account)
         .unwrap()
         .1
-}
-
-fn mailbox_copy() -> OutboxMailboxCopyState {
-    OutboxMailboxCopyState {
-        delivery_revision: 0,
-        mailbox_endpoint_id: IrohEndpointId::from_bytes([114; 32]),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([115; 32]),
-        submission_capability_id: CapabilityId::from_bytes([116; 32]),
-        acknowledged_at_ms: 2_000,
-        requested_copy_expires_at_ms: 3_000,
-    }
 }
 
 #[test]
@@ -222,22 +213,6 @@ fn generic_refresh_cannot_change_kind_to_bypass_contact_check() {
     store.outbox().audit(sender()).unwrap();
 }
 
-fn queued_with_mailbox_copy(
-    store: &Store,
-) -> (hub_core::ids::DeliveryId, PacketId, OutboxMailboxCopyState) {
-    let mut entropy = TwoFillEntropy::new(112, 113);
-    let queued = store
-        .outbox()
-        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
-        .unwrap();
-    let copy = mailbox_copy();
-    store
-        .outbox()
-        .record_mailbox_acknowledgement(queued.envelope.delivery_id, copy)
-        .unwrap();
-    (queued.envelope.delivery_id, queued.envelope.packet_id, copy)
-}
-
 #[test]
 fn retry_schedule_and_cancel_survive_restart() {
     let temp = tempfile::tempdir().unwrap();
@@ -285,139 +260,6 @@ fn retry_schedule_and_cancel_survive_restart() {
             .state,
         OutboxState::Cancelled
     );
-}
-
-#[test]
-fn clear_mailbox_copy_requires_exact_match() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let (delivery_id, packet_id, copy) = queued_with_mailbox_copy(&store);
-    store
-        .outbox()
-        .clear_mailbox_copy_if_matches(delivery_id, packet_id, copy)
-        .unwrap();
-    assert_eq!(
-        store
-            .outbox()
-            .get(delivery_id)
-            .unwrap()
-            .unwrap()
-            .mailbox_copy,
-        None
-    );
-}
-
-#[test]
-fn mismatched_mailbox_copy_retirement_leaves_copy() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let (delivery_id, packet_id, copy) = queued_with_mailbox_copy(&store);
-    let mismatched_copy = OutboxMailboxCopyState {
-        mailbox_inbox_id: MailboxInboxId::from_bytes([117; 32]),
-        ..copy
-    };
-    assert!(matches!(
-        store
-            .outbox()
-            .clear_mailbox_copy_if_matches(delivery_id, packet_id, mismatched_copy),
-        Err(OutboxStoreError::MailboxCopyMismatch)
-    ));
-    assert_eq!(
-        store
-            .outbox()
-            .get(delivery_id)
-            .unwrap()
-            .unwrap()
-            .mailbox_copy,
-        Some(copy)
-    );
-    assert!(matches!(
-        store.outbox().clear_mailbox_copy_if_matches(
-            delivery_id,
-            PacketId::from_bytes([118; 32]),
-            copy,
-        ),
-        Err(OutboxStoreError::MailboxCopyMismatch)
-    ));
-    assert_eq!(
-        store
-            .outbox()
-            .get(delivery_id)
-            .unwrap()
-            .unwrap()
-            .mailbox_copy,
-        Some(copy)
-    );
-}
-
-#[test]
-fn revision_refresh_is_blocked_while_mailbox_copy_remains() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let (delivery_id, _, copy) = queued_with_mailbox_copy(&store);
-    let mut refresh_entropy = TwoFillEntropy::new(117, 118);
-    assert!(matches!(
-        store
-            .outbox()
-            .refresh_revision(delivery_id, &mut refresh_entropy, build_envelope),
-        Err(OutboxStoreError::MailboxCopyRetirementRequired)
-    ));
-    let current = store.outbox().get(delivery_id).unwrap().unwrap();
-    assert_eq!(current.envelope.delivery_revision, 0);
-    assert_eq!(current.mailbox_copy, Some(copy));
-}
-
-#[test]
-fn mailbox_copy_retirement_state_survives_restart() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let (delivery_id, packet_id, copy) = queued_with_mailbox_copy(&store);
-    drop(store);
-
-    let reopened = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        reopened
-            .outbox()
-            .get(delivery_id)
-            .unwrap()
-            .unwrap()
-            .mailbox_copy,
-        Some(copy)
-    );
-    reopened
-        .outbox()
-        .clear_mailbox_copy_if_matches(delivery_id, packet_id, copy)
-        .unwrap();
-    drop(reopened);
-
-    let final_store = Store::open(Some(temp.path())).unwrap();
-    assert_eq!(
-        final_store
-            .outbox()
-            .get(delivery_id)
-            .unwrap()
-            .unwrap()
-            .mailbox_copy,
-        None
-    );
-}
-
-#[test]
-fn revision_refresh_succeeds_after_mailbox_copy_retirement() {
-    let temp = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(temp.path())).unwrap();
-    let (delivery_id, packet_id, copy) = queued_with_mailbox_copy(&store);
-    store
-        .outbox()
-        .clear_mailbox_copy_if_matches(delivery_id, packet_id, copy)
-        .unwrap();
-    let mut refresh_entropy = TwoFillEntropy::new(117, 118);
-    let refreshed = store
-        .outbox()
-        .refresh_revision(delivery_id, &mut refresh_entropy, build_envelope)
-        .unwrap();
-    assert_eq!(refreshed.envelope.delivery_revision, 1);
-    assert_eq!(refreshed.mailbox_copy, None);
 }
 
 #[test]
@@ -1444,12 +1286,12 @@ fn devices_manifest(
         .collect::<Vec<_>>();
     entries.sort_unstable_by_key(|entry| entry.device_id);
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
         active_devices: ActiveDevices::new(entries).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

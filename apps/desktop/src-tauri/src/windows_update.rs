@@ -203,10 +203,10 @@ pub fn handle_helper() -> bool {
     if args.get(1).is_none_or(|a| a != SWITCH) {
         return false;
     }
-    if let Some(root) = args.get(2) {
-        if let Err(error) = run_helper(Path::new(root)) {
-            let _ = fs::write(Path::new(root).join("helper-error.txt"), error.to_string());
-        }
+    if let Some(root) = args.get(2)
+        && let Err(error) = run_helper(Path::new(root))
+    {
+        let _ = fs::write(Path::new(root).join("helper-error.txt"), error.to_string());
     }
     true
 }
@@ -246,25 +246,24 @@ fn run_helper(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .status();
     let marker = root.join("app.ready");
     let mut healthy = false;
-    if outcome.is_ok_and(|s| s.success()) {
-        if let Ok(mut candidate) = Command::new(&transaction.executable)
+    if outcome.is_ok_and(|s| s.success())
+        && let Ok(mut candidate) = Command::new(&transaction.executable)
             .arg(READY)
             .arg(&marker)
             .spawn()
-        {
-            let deadline = Instant::now() + Duration::from_secs(45);
-            loop {
-                if fs::read_to_string(&marker).is_ok_and(|v| v == transaction.version) {
-                    healthy = true;
-                    break;
-                }
-                if candidate.try_wait()?.is_some() || Instant::now() > deadline {
-                    let _ = candidate.kill();
-                    let _ = candidate.wait();
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100));
+    {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        loop {
+            if fs::read_to_string(&marker).is_ok_and(|v| v == transaction.version) {
+                healthy = true;
+                break;
             }
+            if candidate.try_wait()?.is_some() || Instant::now() > deadline {
+                let _ = candidate.kill();
+                let _ = candidate.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
     let failure = root
@@ -309,17 +308,15 @@ pub fn configuration_ready(app: &AppHandle) -> Option<String> {
         return take_last_failure(&cache, Start::Restored);
     }
     let ready = args.get(1).is_some_and(|a| a == READY);
-    if ready {
-        if let Some(path) = args.get(2).map(PathBuf::from) {
-            // The parent directory must be an existing transaction below this app's cache.
-            let parent = path.parent()?.canonicalize().ok()?;
-            let resolved_cache = cache.canonicalize().ok()?;
-            if path.file_name().is_some_and(|n| n == "app.ready")
-                && parent.starts_with(&resolved_cache)
-                && parent.join("transaction.json").is_file()
-            {
-                let _ = fs::write(path, app.package_info().version.to_string());
-            }
+    if ready && let Some(path) = args.get(2).map(PathBuf::from) {
+        // The parent directory must be an existing transaction below this app's cache.
+        let parent = path.parent()?.canonicalize().ok()?;
+        let resolved_cache = cache.canonicalize().ok()?;
+        if path.file_name().is_some_and(|n| n == "app.ready")
+            && parent.starts_with(&resolved_cache)
+            && parent.join("transaction.json").is_file()
+        {
+            let _ = fs::write(path, app.package_info().version.to_string());
         }
     }
     prune_attempts(&cache);

@@ -635,7 +635,7 @@ mod tests {
     use hub_core::{
         bounded::BoundedVec,
         governance::GovernanceRefs,
-        ids::{MailboxInboxId, ManifestAuthorityEvidenceSetHash, PeerGovernanceRequestId},
+        ids::{ManifestAuthorityEvidenceSetHash, PeerGovernanceRequestId},
         manifest_authority::{
             ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
             ManifestAuthorityCommitment, ManifestAuthoritySubject,
@@ -669,7 +669,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([2; 32]),
-                MailboxInboxId::from_bytes([3; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -774,7 +773,6 @@ mod tests {
             .authorize_device(
                 &peer_device,
                 IrohEndpointId::from_bytes([42; 32]),
-                MailboxInboxId::from_bytes([43; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

@@ -1210,7 +1210,6 @@ fn two_signed_devices_cannot_retire_heads_to_reset_retained_fork_capacity() {
         .authorize_device(
             &second,
             IrohEndpointId::from_bytes([72; 32]),
-            account.current_manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(parents.clone()).unwrap(),
             1,
         )

@@ -520,6 +520,10 @@ impl ScopedRoomUseCases {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Epoch authoring binds current authority, channel, pending context and explicit bundle publication policy."
+    )]
     pub(super) fn author_channel_epoch_with_bundles(
         &self,
         device: &DeviceKeyBundle,

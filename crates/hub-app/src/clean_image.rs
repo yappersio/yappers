@@ -603,6 +603,10 @@ pub type CleanImageResult = Result<Arc<CleanImage>, CleanImageError>;
 /// images is not decoded again on every render.
 #[derive(Default)]
 pub struct CleanImageCache {
+    #[expect(
+        clippy::type_complexity,
+        reason = "Two cache lanes retain hash/result entries together with their charged byte totals."
+    )]
     lanes: [Mutex<(VecDeque<([u8; 32], CleanImageResult)>, usize)>; 2],
 }
 

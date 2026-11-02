@@ -9,7 +9,7 @@ use crate::{
     records::fixtures::{publication, publish},
     test_support::Fixture,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     copy::SizeClass,
     records::{MAX_RECORD_PAGE_BYTES, RecordKind},
     storage_types::{control_rows::ControlUsage, record_rows::RecordPointerRow, slots::SlotRecord},

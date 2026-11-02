@@ -16,7 +16,7 @@ pub(super) fn generation_roots<F: Family>(
     Ok(roots)
 }
 
-pub(super) struct Reachability<'nodes, 'operation, F: Family = Legacy> {
+pub(super) struct Reachability<'nodes, 'operation, F: Family = Current> {
     pub(super) nodes: &'nodes BTreeMap<GovernanceOpId, Node<'operation, F>>,
     pub(super) accepted: &'nodes BTreeSet<GovernanceOpId>,
     pub(super) steps: usize,

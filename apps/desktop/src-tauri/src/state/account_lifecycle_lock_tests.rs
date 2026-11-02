@@ -16,8 +16,6 @@
 
 use std::{sync::Arc, time::Duration};
 
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::EndpointMode;
 use tokio::time::timeout;
 
 use super::{
@@ -81,44 +79,25 @@ async fn assert_pre_account_queries_progress(state: &DesktopState) {
         .expect("activity_page must not wait behind a parked account-lifecycle command");
 }
 
-async fn start_mailbox() -> (
-    tempfile::TempDir,
-    MailboxService,
-    hub_app::DefaultMailboxRoute,
-) {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-    (mailbox_directory, mailbox, route)
-}
-
 /// A fresh, uninitialized, network-configured `DesktopState` (needed for
-/// `prepare_joiner_pairing`: the configured local network keeps its endpoint on
-/// loopback). The mailbox and its directory must outlive the state.
+/// `prepare_joiner_pairing`, which reads the endpoint mode from a configured
+/// network).
 async fn networked_fresh_state() -> (
-    tempfile::TempDir,
-    MailboxService,
+    super::mailbox_test_support::Mailbox,
     tempfile::TempDir,
     Arc<DesktopState>,
 ) {
-    let (mailbox_directory, mailbox, route) = start_mailbox().await;
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     let directory = tempfile::tempdir().unwrap();
     let state = Arc::new(
         DesktopState::open_with_network(
             Some(directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap(),
     );
-    (mailbox_directory, mailbox, directory, state)
+    mailbox.configure(&state).await;
+    (mailbox, directory, state)
 }
 
 /// Spawns the completion task for a successfully started fresh pairing so
@@ -221,7 +200,7 @@ async fn second_create_account_during_parked_create_reports_account_exists() {
 #[tokio::test]
 async fn joiner_pairing_start_during_parked_create_reports_account_exists() {
     timeout(Duration::from_secs(30), async {
-        let (_mailbox_directory, mailbox, _directory, state) = networked_fresh_state().await;
+        let (_mailbox, _directory, state) = networked_fresh_state().await;
         let gate = park_at_account_lifecycle_gate(&state).await;
 
         let create_state = Arc::clone(&state);
@@ -248,7 +227,6 @@ async fn joiner_pairing_start_during_parked_create_reports_account_exists() {
 
         clear_account_lifecycle_gates(&state).await;
         assert!(state.shutdown_network().await.is_clean());
-        mailbox.shutdown().await.unwrap();
     })
     .await
     .expect("joiner-pairing-start-during-parked-create test must not hang");
@@ -257,7 +235,7 @@ async fn joiner_pairing_start_during_parked_create_reports_account_exists() {
 #[tokio::test]
 async fn create_account_during_parked_joiner_pairing_start_reports_pairing_in_progress() {
     timeout(Duration::from_secs(30), async {
-        let (_mailbox_directory, mailbox, _directory, state) = networked_fresh_state().await;
+        let (_mailbox, _directory, state) = networked_fresh_state().await;
         let gate = NetworkOperationTestGate::default();
         *state.joiner_pairing_start_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(gate.clone()),
@@ -288,7 +266,6 @@ async fn create_account_during_parked_joiner_pairing_start_reports_pairing_in_pr
         *state.joiner_pairing_start_gates.lock().await = NetworkOperationTestGates::default();
         register_started(&state, started);
         assert!(state.shutdown_network().await.is_clean());
-        mailbox.shutdown().await.unwrap();
     })
     .await
     .expect("create-during-parked-joiner-pairing-start test must not hang");

@@ -6,13 +6,11 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     hub_card::{HubCard, HubCardUnsigned},
-    ids::MailboxInboxId,
     manifest::{
-        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-        DirectRouteAddress, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
+        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectRouteAddress,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes, RelayUrls,
     },
-    wire::{ContentType, FriendSubmissionSecret, WireVersion},
+    wire::{ContentType, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
@@ -75,7 +73,6 @@ impl Identity {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes(*secret.public().as_bytes()),
-                MailboxInboxId::from_bytes(*blake3::hash(label.as_bytes()).as_bytes()),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -101,6 +98,14 @@ impl Identity {
         app.rebuild_current_account_authority(root.account_id())
             .unwrap();
         app.rebuild_account_view(root.account_id()).unwrap();
+        crate::friend_test_support::install_local(
+            &app,
+            &mnemonic,
+            &device,
+            app.current_manifest_authority(root.account_id())
+                .unwrap()
+                .operations(),
+        );
         Self {
             app,
             root,
@@ -124,7 +129,8 @@ impl Identity {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: current.manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(current.manifest().clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(current.operations().to_vec())
                 .unwrap(),
             checkpoint: None,
@@ -145,11 +151,6 @@ impl Identity {
                 inline_manifest_proof: Some(
                     ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
                 ),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([231; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: current.manifest().id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([232; 16]),
             })
             .unwrap()
     }
@@ -172,6 +173,24 @@ impl Identity {
         self.app
             .rebuild_account_view(self.root.account_id())
             .unwrap();
+        let mailbox = hub_viewbase::ValidatedMailboxAuthority::validate(
+            self.root.account_id(),
+            current.operations().to_vec(),
+        )
+        .unwrap();
+        let prepared = self
+            .app
+            .store()
+            .mailbox()
+            .prepare_control_authority(self.root.account_id(), mailbox)
+            .unwrap();
+        self.app
+            .store()
+            .mailbox()
+            .install_control_authority(prepared)
+            .unwrap();
+        let card = self.card(&self.device, self.endpoint(), None);
+        crate::friend_test_support::publish_own_authority(&self.app, &self.device, &card, clock());
     }
 }
 fn finalized(
@@ -187,6 +206,7 @@ fn finalized(
 }
 pub(crate) fn accept_pair(caller: &Identity, peer: &Identity, peer_low_card: &HubCard) {
     let caller_card = caller.card(&caller.device, caller.endpoint(), None);
+    crate::friend_test_support::know_peer(&caller.app, &peer.app);
     let requested = caller
         .app
         .friend_authoring()
@@ -196,23 +216,17 @@ pub(crate) fn accept_pair(caller: &Identity, peer: &Identity, peer_low_card: &Hu
             &caller_card,
             peer_low_card,
             hub_core::friend::FriendDisplayName::new("C20 peer".to_owned()).unwrap(),
-            None,
             clock(),
             &mut OsEntropy,
         )
         .unwrap();
     let request_id = requested.request_id;
-    let evidence = finalized(&requested.request.authority, &requested.authority_plan);
-    crate::FriendRequestIngress::new_with_authority(
-        Arc::clone(&peer.app),
-        Arc::clone(&peer.device),
-        peer.authority(),
-    )
-    .unwrap()
-    .receive_with_finalized_authority(
-        AuthenticatedTransportPeer::from_endpoint_id(caller.endpoint()),
-        FriendControlBody::Request(requested.request),
-        &evidence,
+    crate::friend_test_support::admit_request(
+        &peer.app,
+        &peer.device,
+        &requested.request,
+        caller.authority().operations(),
+        clock(),
     )
     .unwrap();
     let accepted = peer
@@ -237,15 +251,12 @@ pub(crate) fn accept_pair(caller: &Identity, peer: &Identity, peer_low_card: &Hu
     .unwrap()
     .receive_with_finalized_authority(
         AuthenticatedTransportPeer::from_endpoint_id(peer.endpoint()),
-        FriendControlBody::Decision(accepted.decision),
+        FriendControlBody::decision(accepted.decision),
         &evidence,
     )
     .unwrap();
-    caller
-        .app
-        .store()
-        .outbox()
-        .cancel(requested.delivery.envelope.delivery_id, clock())
+    peer.app
+        .import_contact_hub_card(peer.root.account_id(), &caller_card)
         .unwrap();
     peer.app
         .store()
@@ -257,6 +268,12 @@ pub(crate) fn accept_pair(caller: &Identity, peer: &Identity, peer_low_card: &Hu
 #[tokio::test]
 async fn offline_lower_device_recovers_current_authority_via_live_higher_then_delivers_dm_and_rings_call()
  {
+    let _ = tracing_subscriber::fmt()
+        .with_test_writer()
+        .with_env_filter(
+            "hub_app::dm_call=debug,hub_app::audio_runtime=debug,hub_net::router=debug",
+        )
+        .try_init();
     let first =
         Arc::new(DeviceKeyBundle::generate(1, &mut Seeded::new("c20-peer-device-a")).unwrap());
     let second =
@@ -281,7 +298,6 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
         .authorize_device(
             &low,
             low_endpoint,
-            old.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(old.manifest().id_body.governance_heads.as_slice().to_vec())
                 .unwrap(),
             1,
@@ -358,7 +374,6 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
         .authorize_device(
             &extra,
             IrohEndpointId::from_bytes([214; 32]),
-            before.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(
                 before
                     .manifest()
@@ -440,13 +455,7 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
     let refresh = crate::ManifestRefreshIngress::new(
         Arc::clone(&peer.app),
         Arc::clone(&high),
-        crate::ManifestRefreshRoute::new(
-            1,
-            IrohEndpointId::from_bytes([231; 32]),
-            DirectAddresses::new(Vec::new()).unwrap(),
-            RelayUrls::new(Vec::new()).unwrap(),
-            FriendSubmissionSecret::from_bytes([232; 16]),
-        ),
+        crate::ManifestRefreshRoute::new(1),
     );
     let packets = crate::FriendPacketIngress::new_with_authority(
         Arc::clone(&peer.app),
@@ -531,6 +540,7 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
     let mut delivery_runtime = crate::DeliveryRetryRuntime::spawn(
         Arc::clone(&caller.app),
         caller_endpoint.clone(),
+        Arc::clone(&caller.device),
         routes.delivery,
         crate::DeliveryRetryRuntimeConfig::default(),
     )
@@ -583,7 +593,7 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
         .dm_calls()
         .start(peer.root.account_id(), io)
         .unwrap();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    let ringing = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             if peer.app.dm_calls().current().is_some_and(|view| {
                 view.peer_account_id == caller.root.account_id()
@@ -599,8 +609,13 @@ async fn offline_lower_device_recovers_current_authority_via_live_higher_then_de
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await
-    .expect("fresh authority must produce an authenticated DM ring");
+    .await;
+    assert!(
+        ringing.is_ok(),
+        "fresh authority must ring: caller={:?}, peer={:?}",
+        caller.app.dm_calls().current(),
+        peer.app.dm_calls().current()
+    );
     caller.app.dm_calls().hang_up();
     peer.app.dm_calls().hang_up();
     drop(caller_link);
@@ -638,7 +653,6 @@ async fn a_failing_sibling_leaves_the_live_device_a_refresh_candidate() {
         .authorize_device(
             &low,
             low_endpoint,
-            old.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(old.manifest().id_body.governance_heads.as_slice().to_vec())
                 .unwrap(),
             1,

@@ -1,0 +1,134 @@
+//! Peer isolation and expiry return optional custody capacity without halting receives.
+
+use super::*;
+use crate::mailbox::test_support::{Fixture, install_receive_grants};
+use hub_crypto::mailbox::MailboxSecret;
+
+#[test]
+fn a_contacts_1025_bad_copies_are_bounded_rejected_and_do_not_pause_another_peer() {
+    let f = Fixture::new();
+    install_receive_grants(&f);
+    let server = Fixture::stores()[0];
+    let secret = MailboxSecret::from_bytes([37; 32].into());
+    let grant = secret
+        .grant_id(
+            server,
+            f.local
+                .mnemonic
+                .derive_mailbox_root(server)
+                .unwrap()
+                .allocation(),
+            f.peer.account(),
+        )
+        .unwrap();
+    for id in 0..1025 {
+        let mut body = copy(id).decode().unwrap();
+        let mut header = body.header.decode().unwrap();
+        header.grant_id = grant;
+        body.header = CanonicalBytes::from_value(&header).unwrap();
+        f.store
+            .mailbox()
+            .quarantine_copy(
+                f.local.account(),
+                server,
+                &CanonicalBytes::from_value(&body).unwrap(),
+                QuarantineState::INTEGRITY_BLOCKED,
+                1,
+            )
+            .unwrap();
+    }
+    let read = f.store.database().begin_read().unwrap();
+    let usage: hub_core::mailbox::storage_types::client_receive::ClientReceiveUsage =
+        decode_canonical_body(
+            read.open_table(schema::MAILBOX_QUARANTINE_USAGE)
+                .unwrap()
+                .get(storage::QUARANTINE.key)
+                .unwrap()
+                .unwrap()
+                .value(),
+        )
+        .unwrap();
+    assert_eq!(usage.rows, MAX_QUARANTINE_PER_GRANT);
+    let mut other = copy(2000).decode().unwrap();
+    let mut header = other.header.decode().unwrap();
+    header.grant_id = GrantId::from_bytes([91; 16]);
+    other.header = CanonicalBytes::from_value(&header).unwrap();
+    f.store
+        .mailbox()
+        .quarantine_copy(
+            f.local.account(),
+            server,
+            &CanonicalBytes::from_value(&other).unwrap(),
+            QuarantineState::PENDING_KEYS,
+            1,
+        )
+        .unwrap();
+    let plan = f
+        .store
+        .mailbox()
+        .plan_receive(f.local.account(), server, &[CopyId::from_bytes([92; 32])])
+        .unwrap();
+    assert!(plan.can_get);
+    assert_eq!(plan.missing.len(), 1);
+    assert!(
+        plan.acknowledgements
+            .iter()
+            .all(|a| a.decode().unwrap().disposition
+                == hub_core::mailbox::inbox::AckDisposition::REJECTED)
+    );
+    assert_eq!(plan.acknowledgements.len(), 64);
+    let page = f
+        .store
+        .mailbox()
+        .cleanup_receive_evidence(
+            f.local.account(),
+            EvidencePool::Contact,
+            10_000_001 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS,
+            None,
+        )
+        .unwrap();
+    assert_eq!(page.removed, 64);
+    assert!(page.next.is_some());
+}
+
+#[test]
+fn expiry_prunes_pending_and_integrity_rows_without_retrying_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = crate::Store::open(Some(directory.path())).unwrap();
+    let account = AccountId::from_bytes([1; 32]);
+    let server = StoreId::from_bytes([2; 16]);
+    for (id, state) in [
+        (1, QuarantineState::PENDING_KEYS),
+        (2, QuarantineState::INTEGRITY_BLOCKED),
+    ] {
+        store
+            .mailbox()
+            .quarantine_copy(account, server, &copy(id), state, 1)
+            .unwrap();
+    }
+    let now = 10_000_001 + hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert!(
+        store
+            .mailbox()
+            .claim_quarantine_due(account, now, 64)
+            .unwrap()
+            .is_empty()
+    );
+    let page = store
+        .mailbox()
+        .cleanup_receive_evidence(account, EvidencePool::Contact, now, None)
+        .unwrap();
+    assert_eq!(page.removed, 2);
+    assert_eq!(page.issues, 0);
+    assert!(
+        store
+            .mailbox()
+            .plan_receive(
+                account,
+                server,
+                &[copy(1).decode().unwrap().header.decode().unwrap().copy_id]
+            )
+            .unwrap()
+            .can_get
+    );
+}

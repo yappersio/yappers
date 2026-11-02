@@ -348,19 +348,19 @@ fn rotating_current_set_from_operations<'a>(
             continue;
         };
         let kind = payload.operation_kind;
-        if kind == AccountOperationKind::SIBLING_WAKE_READS {
-            if let Ok(update) = decode_canonical_body::<hub_core::sibling_wake::SiblingWakeReads>(
+        if kind == AccountOperationKind::SIBLING_WAKE_READS
+            && let Ok(update) = decode_canonical_body::<hub_core::sibling_wake::SiblingWakeReads>(
                 payload.operation_body.as_slice(),
-            ) {
-                for read in update.reads.as_slice() {
-                    let rank = (read.created_at_ms, read.operation, std::cmp::Reverse(id));
-                    wake_reads
-                        .entry((read.room, read.channel))
-                        .and_modify(|old| *old = (*old).max(rank))
-                        .or_insert(rank);
-                }
-                continue;
+            )
+        {
+            for read in update.reads.as_slice() {
+                let rank = (read.created_at_ms, read.operation, std::cmp::Reverse(id));
+                wake_reads
+                    .entry((read.room, read.channel))
+                    .and_modify(|old| *old = (*old).max(rank))
+                    .or_insert(rank);
             }
+            continue;
         }
         if kind == AccountOperationKind::PROFILE_SET
             || kind == AccountOperationKind::ACCOUNT_CHECKPOINT
@@ -395,31 +395,27 @@ fn rotating_current_set_from_operations<'a>(
                 current.insert(id);
                 continue;
             }
-        } else if kind == AccountOperationKind::DEVICE_FEATURES
-            || kind == AccountOperationKind::SIBLING_WAKE_STATE
-        {
-            if (kind == AccountOperationKind::DEVICE_FEATURES
-                && decode_canonical_body::<hub_core::domain::DeviceFeatures>(
+        } else if (kind == AccountOperationKind::DEVICE_FEATURES
+            && decode_canonical_body::<hub_core::domain::DeviceFeatures>(
+                payload.operation_body.as_slice(),
+            )
+            .is_ok())
+            || (kind == AccountOperationKind::SIBLING_WAKE_STATE
+                && decode_canonical_body::<hub_core::sibling_wake::SiblingWakeState>(
                     payload.operation_body.as_slice(),
                 )
                 .is_ok())
-                || (kind == AccountOperationKind::SIBLING_WAKE_STATE
-                    && decode_canonical_body::<hub_core::sibling_wake::SiblingWakeState>(
-                        payload.operation_body.as_slice(),
-                    )
-                    .is_ok())
-            {
-                let rank = (body.source_seq, id);
-                features
-                    .entry((
-                        body.author_device_id,
-                        body.author_device_generation,
-                        kind.code(),
-                    ))
-                    .and_modify(|previous| *previous = (*previous).max(rank))
-                    .or_insert(rank);
-                continue;
-            }
+        {
+            let rank = (body.source_seq, id);
+            features
+                .entry((
+                    body.author_device_id,
+                    body.author_device_generation,
+                    kind.code(),
+                ))
+                .and_modify(|previous| *previous = (*previous).max(rank))
+                .or_insert(rank);
+            continue;
         }
         current.insert(id);
     }

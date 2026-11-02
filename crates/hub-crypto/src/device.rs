@@ -773,7 +773,13 @@ impl DeviceKeyBundle {
         if let Some(proof_bytes) = &card.unsigned.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| CryptoError::InvalidProtocolBody)?;
-            crate::hub_card::verify_hub_card(&card, &proof.manifest)?;
+            crate::hub_card::verify_hub_card(
+                &card,
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| CryptoError::InvalidProtocolBody)?,
+            )?;
         }
         Ok(card)
     }
@@ -850,16 +856,6 @@ impl DeviceKeyBundle {
         if unsigned.receiving_device != self.device_id
             || unsigned.receiving_device_generation != self.generation
         {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign(&self.signing_key.0, unsigned)
-    }
-
-    pub fn sign_mailbox_device_command(
-        &self,
-        unsigned: hub_core::mailbox::MailboxDeviceCommandUnsigned,
-    ) -> Result<hub_core::mailbox::MailboxDeviceCommand, CryptoError> {
-        if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign(&self.signing_key.0, unsigned)

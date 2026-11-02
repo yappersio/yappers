@@ -13,7 +13,7 @@ use hub_core::{
     },
     ids::{
         AccountId, ArtifactSubjectId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId,
-        IrohEndpointId, MailboxInboxId, ManifestId, PacketId,
+        IrohEndpointId, ManifestId, PacketId,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
@@ -737,7 +737,7 @@ fn immutable_friend_wrapper_ignores_current_shape_but_rejects_wrong_role() {
     );
 
     let mut wrong_role = packet;
-    wrong_role.kind = PacketKind::FRIEND_REQUEST;
+    wrong_role.kind = PacketKind::FRIEND_DECISION;
     wrong_role.packet_id = derive_packet_id(&wrong_role.packet_id_body()).unwrap();
     let wrong_role = FriendPacketBody {
         ext: Default::default(),
@@ -947,7 +947,6 @@ fn operation(marker: u8) -> GovernanceEnvelope {
         signing_public_key: Ed25519PublicKey::from_bytes([marker.wrapping_add(1); 32]),
         encryption_public_key: X25519PublicKey::from_bytes([marker.wrapping_add(2); 32]),
         iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(3); 32]),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([marker.wrapping_add(4); 32]),
     };
     let id_body = GovernanceOpIdBody {
         ext: Default::default(),
@@ -975,6 +974,7 @@ fn authority_source(
     operations: &[GovernanceEnvelope],
 ) -> (ArtifactAuthorityEvidenceSource, DeviceManifest) {
     let manifest_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -993,7 +993,6 @@ fn authority_source(
             iroh_endpoint_id: IrohEndpointId::from_bytes([27; 32]),
         }])
         .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([28; 32]),
     };
     let manifest = DeviceManifest {
         version: WireVersion::new(),
@@ -1017,7 +1016,8 @@ fn inline_authority_source(
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: BoundedVec::new(operations.to_vec()).unwrap(),
         checkpoint: None,
     };

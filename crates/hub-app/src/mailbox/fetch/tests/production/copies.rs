@@ -1,0 +1,178 @@
+//! The real repository receiver opens signed encrypted copies through one bounded opportunity.
+
+use hub_core::{
+    bounded::BoundedBytes,
+    codec::{CanonicalBytes, encode_canonical_body},
+    ids::DeliveryId,
+    mailbox::{
+        allocation_binding::AllocationBindingExtensions,
+        copy::{Copy, CopyHeader, Inner, InnerKind, SizeClass, Wake},
+        grants::{Grant, GrantKind, GrantState, GrantUpdate},
+    },
+    wire::{ContentType, PacketKind, PayloadClass},
+};
+use hub_crypto::{
+    PacketMetadata,
+    mailbox::{MailboxSecret, copy_id, seal_outer},
+};
+use hub_store::mailbox::test_support::{Fixture, evidence, owner_image, owner_service};
+
+pub(crate) fn install(f: &Fixture) {
+    let state = owner_image(f, 1, 1, 1);
+    let service = owner_service();
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_control_image(f.local.account(), state, |_| Some(service.public_key()))
+        .unwrap();
+    f.store.mailbox().install_control_image(prepared).unwrap();
+    let secret = MailboxSecret::from_bytes([37; 32].into());
+    for store in Fixture::stores() {
+        let root = f.local.mnemonic.derive_mailbox_root(store).unwrap();
+        let id = secret
+            .grant_id(store, root.allocation(), f.peer.account())
+            .unwrap();
+        let grant = Grant {
+            id,
+            write_key: secret
+                .grant_write_key(store, f.peer.account(), 1)
+                .unwrap()
+                .public_key()
+                .into_bytes(),
+            revision: 1,
+            max_items: 100,
+            max_bytes: 400_000,
+            message_wakes_per_hour: 20,
+            call_wakes_per_hour: 4,
+            state: GrantState::ACTIVE,
+            ext: Default::default(),
+        };
+        let update = GrantUpdate {
+            kind: GrantKind::WRITE,
+            id,
+            payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
+            ext: AllocationBindingExtensions::new(
+                *secret.grant_tag(store, f.peer.account()).unwrap(),
+            ),
+        };
+        f.store
+            .mailbox()
+            .bind_owned_grant(
+                f.local.account(),
+                f.peer.account(),
+                store,
+                CanonicalBytes::from_value(&update).unwrap(),
+            )
+            .unwrap();
+    }
+}
+
+pub(crate) fn copies(f: &Fixture, epoch: u32) -> Vec<CanonicalBytes<Copy, 278762>> {
+    message_copies(
+        f,
+        epoch,
+        66,
+        hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE,
+        b"one offline body, two store acknowledgements",
+    )
+}
+pub(crate) fn message_copies(
+    f: &Fixture,
+    epoch: u32,
+    id: u8,
+    content: &str,
+    plaintext: &[u8],
+) -> Vec<CanonicalBytes<Copy, 278762>> {
+    message_copies_at(f, epoch, id, content, plaintext, 1000)
+}
+/// [`message_copies`] of a packet its author dated `created_at_ms`.
+pub(crate) fn message_copies_at(
+    f: &Fixture,
+    epoch: u32,
+    id: u8,
+    content: &str,
+    plaintext: &[u8],
+    created_at_ms: u64,
+) -> Vec<CanonicalBytes<Copy, 278762>> {
+    let packet = hub_crypto::encrypt_mailbox_packet(
+        &f.peer.device,
+        f.peer.manifest(),
+        f.local.manifest(),
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([id; 16]),
+            delivery_revision: 1,
+            packet_seq: u64::from(id),
+            created_at_ms,
+            expires_at_ms: Some(created_at_ms.max(500_000)),
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(content.to_owned()).unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        plaintext,
+        &mut hub_store::mailbox::test_support::Entropy(id.wrapping_add(100)),
+    )
+    .unwrap();
+    let artifact = encode_canonical_body(&packet).unwrap();
+    let proof = evidence(
+        f.peer.account(),
+        &f.peer.device,
+        &f.peer.certificate,
+        f.peer.manifest(),
+        &artifact,
+    );
+    let inner = encode_canonical_body(&Inner {
+        kind: InnerKind::PACKET,
+        not_after: 500_000,
+        authority: Some(CanonicalBytes::from_value(&proof).unwrap()),
+        artifact: BoundedBytes::new(artifact).unwrap(),
+        ext: Default::default(),
+    })
+    .unwrap();
+    let secret = MailboxSecret::from_bytes([37; 32].into());
+    Fixture::stores()
+        .into_iter()
+        .map(|store| {
+            let allocation = f
+                .local
+                .mnemonic
+                .derive_mailbox_root(store)
+                .unwrap()
+                .allocation();
+            let header = CanonicalBytes::from_value(&CopyHeader {
+                copy_id: copy_id(
+                    &secret.copy_key(store, f.peer.account()).unwrap(),
+                    store,
+                    packet.delivery_id.as_bytes(),
+                    1,
+                    InnerKind::PACKET.code(),
+                )
+                .unwrap(),
+                grant_id: secret
+                    .grant_id(store, allocation, f.peer.account())
+                    .unwrap(),
+                epoch,
+                not_after: 500_000,
+                wake: Wake::NONE,
+                size_class: SizeClass::KIB_4,
+                ext: Default::default(),
+            })
+            .unwrap();
+            let sealed = seal_outer(
+                secret.outer_key(store, epoch).unwrap().public_key(),
+                store,
+                header.as_bytes(),
+                &inner,
+                &[167; 32],
+            )
+            .unwrap();
+            CanonicalBytes::from_value(&Copy {
+                header,
+                enc: sealed.enc,
+                ciphertext: BoundedBytes::new(sealed.ciphertext).unwrap(),
+                ext: Default::default(),
+            })
+            .unwrap()
+        })
+        .collect()
+}

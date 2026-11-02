@@ -300,7 +300,7 @@ async fn authenticated_media_and_command_flood_preserves_actual_playout_flush_re
                 ()=stop_listener.cancelled()=>break,
                 control=listener_link.recv_control()=>match control {
                     Ok(VoiceLinkControl::MediaKeyGrant(grant))=>{
-                        if let Some(reply)=listener_cipher.install_peer_grant(&grant,runtime_time_ms().unwrap(),&mut OsEntropy).unwrap() {if listener_link.send_media_key_grant(reply).await.is_err(){break;}}
+                        if let Some(reply)=listener_cipher.install_peer_grant(&grant,runtime_time_ms().unwrap(),&mut OsEntropy).unwrap()&& listener_link.send_media_key_grant(reply).await.is_err(){break;}
                     },Ok(_)=>{},Err(_)=>break,
                 },
                 media=listener_link.recv_media()=> {

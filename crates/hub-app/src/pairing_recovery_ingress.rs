@@ -128,6 +128,13 @@ impl PairingRecoveryIngress {
         &self,
         account_id: hub_core::ids::AccountId,
     ) -> Result<(), PairingRecoveryServiceError> {
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::infallible_destructuring_match,
+                reason = "Tests also exercise a synthetic endpoint; production has only bound endpoints."
+            )
+        )]
         let endpoint = match &self.endpoint {
             RecoveryEndpoint::Bound(endpoint) => endpoint,
             #[cfg(test)]
@@ -147,7 +154,7 @@ impl PairingRecoveryIngress {
             })?;
         // Only the verified successor preparation path can consume a historical
         // installed card. Normal consumers still demand exact current authority.
-        let Some(card) = self
+        if self
             .app
             .store()
             .hub_cards()
@@ -155,14 +162,12 @@ impl PairingRecoveryIngress {
             .map_err(|_| {
                 recovery_unavailable("recovery local publication predecessor", "HubCardStore")
             })?
-        else {
-            // A protocol server without a configured mailbox has no HubCard
-            // publication; the source still validates current membership below.
+            .is_none()
+        {
+            // Before a local live card exists, the source still validates
+            // current membership below without creating publication state.
             return Ok(());
-        };
-        let mailbox = crate::DefaultMailboxRoute::from_hub_card(&card).map_err(|_| {
-            recovery_unavailable("recovery local publication mailbox", "InvalidRoute")
-        })?;
+        }
         let now_ms = hub_core::time::unix_now_ms().map_err(|_| {
             recovery_unavailable("recovery local publication clock", "ClockUnavailable")
         })?;
@@ -171,9 +176,7 @@ impl PairingRecoveryIngress {
                 identity,
                 endpoint,
                 &self.local_device,
-                &mailbox,
                 now_ms,
-                &mut OsEntropy,
             )
             .map_err(|_| {
                 recovery_unavailable(
@@ -377,11 +380,11 @@ impl PairingRecoveryService for PairingRecoveryIngress {
                     "AuthorityRejected",
                 )
             })?;
-        self.refresh_source_publication(pending.source.bundle().manifest.id_body.account_id)?;
+        self.refresh_source_publication(authority.manifest().id_body.account_id)?;
         // SW-17: the new device acknowledged its installed recovery: it holds its credentials.
         let offer = &pending.source.transcript().offer;
         self.app.note_sibling_contact(
-            pending.source.bundle().manifest.id_body.account_id,
+            authority.manifest().id_body.account_id,
             (
                 self.local_device.device_id(),
                 self.local_device.generation(),
@@ -567,18 +570,19 @@ mod tests {
         fixture: &Fixture,
         endpoint: IrohEndpointId,
     ) -> hub_core::account_governance::AccountGovernanceRequest {
+        let manifest = source.bundle().manifest.decode().unwrap();
         fixture
             .new_device()
             .sign_account_governance_request(AccountGovernanceRequestUnsigned {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                account_id: source.bundle().manifest.id_body.account_id,
-                target_manifest_id: source.bundle().manifest.manifest_id,
+                account_id: manifest.id_body.account_id,
+                target_manifest_id: manifest.manifest_id,
                 target_heads: source.bundle().catch_up.governance_heads.clone(),
                 bootstrap_hash: source.bootstrap_hash(),
                 requester_device_id: fixture.new_device().device_id(),
                 requester_device_generation: fixture.new_device().generation(),
-                requester_manifest_id: source.bundle().manifest.manifest_id,
+                requester_manifest_id: manifest.manifest_id,
                 initiator_endpoint_id: fixture.transcript().offer.initiator_endpoint_id,
                 responder_endpoint_id: endpoint,
                 request_nonce: AccountGovernanceRequestNonce::from_bytes([91; 32]),
@@ -645,7 +649,6 @@ mod tests {
                     signing_public_key: fixture.new_device().signing_key().public_key(),
                     encryption_public_key: conflicting_key.encryption_key().public_key(),
                     iroh_endpoint_id: IrohEndpointId::from_bytes([131; 32]),
-                    mailbox_inbox_id: fixture.mailbox_inbox_id(),
                 },
                 GovernanceRefs::new(vec![fixture.current_head()]).unwrap(),
                 2,

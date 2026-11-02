@@ -259,6 +259,31 @@ impl Drop for CallerCancellation {
     }
 }
 
+#[cfg(feature = "scale-lab")]
+impl crate::HubApp {
+    /// Actual account worker wall durations; these are NOT audio or CPU-time metrics.
+    pub fn document_cpu_lane_work(&self) -> DocumentCpuWork {
+        let (peak, mut queue, mut run) = self.document_cpu_lane.measured();
+        queue.sort_unstable();
+        run.sort_unstable();
+        let percentile = |values: &[u64], n: usize| {
+            if values.is_empty() {
+                0
+            } else {
+                values[((values.len() - 1) * n) / 100]
+            }
+        };
+        DocumentCpuWork {
+            peak_running: peak,
+            queue_samples: queue.len(),
+            queue_p95_us: percentile(&queue, 95),
+            queue_p99_us: percentile(&queue, 99),
+            run_p95_us: percentile(&run, 95),
+            run_p99_us: percentile(&run, 99),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,30 +389,5 @@ mod tests {
         // The already admitted atomic writer may finish; it cannot be followed by another.
         drop(guard);
         assert!(admitted_first.admit_commit().is_err());
-    }
-}
-
-#[cfg(feature = "scale-lab")]
-impl crate::HubApp {
-    /// Actual account worker wall durations; these are NOT audio or CPU-time metrics.
-    pub fn document_cpu_lane_work(&self) -> DocumentCpuWork {
-        let (peak, mut queue, mut run) = self.document_cpu_lane.measured();
-        queue.sort_unstable();
-        run.sort_unstable();
-        let percentile = |values: &[u64], n: usize| {
-            if values.is_empty() {
-                0
-            } else {
-                values[((values.len() - 1) * n) / 100]
-            }
-        };
-        DocumentCpuWork {
-            peak_running: peak,
-            queue_samples: queue.len(),
-            queue_p95_us: percentile(&queue, 95),
-            queue_p99_us: percentile(&queue, 99),
-            run_p95_us: percentile(&run, 95),
-            run_p99_us: percentile(&run, 99),
-        }
     }
 }

@@ -1031,7 +1031,7 @@ mod tests {
                 '7' => 't',
                 other => other.to_lowercase().next().unwrap_or(other),
             };
-            if out.chars().last() != Some(folded) {
+            if !out.ends_with(folded) {
                 out.push(folded);
             }
         }

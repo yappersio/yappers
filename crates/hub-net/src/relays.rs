@@ -23,8 +23,7 @@
 //! The short, attended endpoints of pairing (joiner and approver) and of a
 //! recovering device bind no fallback task, so they take the choice with the
 //! default relays added ([`RelayChoice::with_default_relays`]): a custom
-//! relay that is down never leaves their code without a home relay. The
-//! embedded mailbox (a separate service) keeps the default relays.
+//! relay that is down never leaves their code without a home relay.
 
 mod fallback;
 mod last_resort;
@@ -676,25 +675,22 @@ async fn probe_relay_with(
 }
 
 /// Closes a probe endpoint when dropped, without waiting for the close.
-pub(crate) struct ProbeEndpoint(Option<Endpoint>);
+pub(crate) struct ProbeEndpoint(Endpoint);
 
 impl ProbeEndpoint {
     pub(crate) fn new(endpoint: Endpoint) -> Self {
-        Self(Some(endpoint))
+        Self(endpoint)
     }
 
     pub(crate) fn get(&self) -> &Endpoint {
-        self.0
-            .as_ref()
-            .expect("a probe endpoint is held until dropped")
+        &self.0
     }
 }
 
 impl Drop for ProbeEndpoint {
     fn drop(&mut self) {
-        if let Some(endpoint) = self.0.take()
-            && let Ok(runtime) = tokio::runtime::Handle::try_current()
-        {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let endpoint = self.0.clone();
             runtime.spawn(async move { endpoint.close().await });
         }
     }

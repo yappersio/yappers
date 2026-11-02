@@ -9,6 +9,8 @@ use std::{
 };
 use tokio::{sync::watch, time::Instant};
 
+mod registration;
+mod sibling;
 mod state;
 pub use state::*;
 pub(crate) mod transport;

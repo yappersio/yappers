@@ -7,9 +7,9 @@ use crate::{
 };
 use hub_core::{
     bounded::BoundedVec,
-    mailbox_next::{copy::Wake, inbox::AckDisposition, provisioning::RosterSlot},
+    mailbox::{copy::Wake, inbox::AckDisposition, provisioning::RosterSlot},
 };
-use hub_crypto::mailbox_next::{MailboxSigningKey, slot_id};
+use hub_crypto::mailbox::{MailboxSigningKey, slot_id};
 
 #[test]
 fn full_position_sole_reader_removal_terminalizes_before_waiting_slot_installs() {

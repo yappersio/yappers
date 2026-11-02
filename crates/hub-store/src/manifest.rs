@@ -1,5 +1,8 @@
 //! Bounded trusted-manifest persistence and isolated candidate quarantine.
 
+mod value;
+use value::{decode_value, encode_value, validate_encoded_layout};
+
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     ids::{AccountId, ManifestId},
@@ -1094,62 +1097,6 @@ fn manifest_id_from_key(
     ))
 }
 
-fn encode_value(canonical: &[u8]) -> Result<Vec<u8>, ManifestStoreError> {
-    if canonical.len() > DEVICE_MANIFEST_BODY_BYTES {
-        return Err(ManifestStoreError::InvalidManifest);
-    }
-    let length = u32::try_from(canonical.len()).map_err(|_| ManifestStoreError::InvalidManifest)?;
-    let mut encoded = Vec::with_capacity(VALUE_HEADER_BYTES + canonical.len());
-    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
-    encoded.extend_from_slice(&length.to_be_bytes());
-    encoded.extend_from_slice(canonical);
-    Ok(encoded)
-}
-
-fn decode_value(
-    encoded: &[u8],
-    account_id: AccountId,
-    manifest_id: ManifestId,
-) -> Result<DeviceManifest, ManifestStoreError> {
-    #[cfg(test)]
-    crate::peer_governance::record_prepared_writer_manifest_decode();
-    validate_encoded_layout(encoded)?;
-    let manifest = decode_canonical_body::<DeviceManifest>(&encoded[VALUE_HEADER_BYTES..])
-        .map_err(|_| ManifestStoreError::Corrupt("manifest canonical value is invalid"))?;
-    manifest
-        .validate_integrity()
-        .map_err(|_| ManifestStoreError::Corrupt("manifest integrity is invalid"))?;
-    if manifest.id_body.account_id != account_id || manifest.manifest_id != manifest_id {
-        return Err(ManifestStoreError::Corrupt("manifest storage key mismatch"));
-    }
-    Ok(manifest)
-}
-
-fn validate_encoded_layout(encoded: &[u8]) -> Result<(), ManifestStoreError> {
-    if encoded.len() < VALUE_HEADER_BYTES {
-        return Err(ManifestStoreError::Corrupt(
-            "manifest value header is truncated",
-        ));
-    }
-    if u16::from_be_bytes(encoded[..2].try_into().expect("fixed slice")) != VALUE_VERSION {
-        return Err(ManifestStoreError::Corrupt(
-            "unsupported manifest value version",
-        ));
-    }
-    let declared = u32::from_be_bytes(encoded[2..6].try_into().expect("fixed slice")) as usize;
-    if declared > DEVICE_MANIFEST_BODY_BYTES {
-        return Err(ManifestStoreError::Corrupt(
-            "manifest value exceeds byte quota",
-        ));
-    }
-    if declared != encoded.len() - VALUE_HEADER_BYTES {
-        return Err(ManifestStoreError::Corrupt(
-            "manifest value length mismatch",
-        ));
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct ManifestUsage {
     records: usize,
@@ -1286,7 +1233,6 @@ store_error_from_redb!(ManifestStoreError);
 mod tests {
     use hub_core::{
         governance::GovernanceRefs,
-        ids::MailboxInboxId,
         manifest::{ActiveDevices, ManifestIdBody, derive_manifest_id},
         wire::WireVersion,
     };
@@ -1583,12 +1529,12 @@ mod tests {
 
     fn test_manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation,
             governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
             active_devices: ActiveDevices::new(Vec::new()).expect("active devices"),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([generation as u8; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

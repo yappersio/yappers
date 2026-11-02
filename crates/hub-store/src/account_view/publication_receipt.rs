@@ -70,12 +70,8 @@ impl PublicationRegistry {
 mod tests {
     use super::*;
     use hub_core::{
-        account_view::AccountEvidenceFrontier,
-        bounded::BoundedVec,
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-        relationship_store::RelationshipQuarantineFrontier,
-        wire::WireVersion,
+        account_view::AccountEvidenceFrontier, bounded::BoundedVec, governance::GovernanceRefs,
+        ids::IrohEndpointId, relationship_store::RelationshipQuarantineFrontier, wire::WireVersion,
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
     use hub_viewbase::{
@@ -106,7 +102,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([30; 32]),
-                MailboxInboxId::from_bytes([40; 32]),
                 GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )

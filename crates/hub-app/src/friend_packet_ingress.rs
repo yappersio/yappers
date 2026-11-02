@@ -440,7 +440,7 @@ impl FriendPacketIngress {
             self.app
                 .notify_network_route_peer_changed(envelope.to_account, envelope.from_account);
         }
-        if crate::message_history::is_direct_message_packet(&envelope) && !dropped {
+        if crate::message_history::is_direct_message_packet(envelope) && !dropped {
             tracing::info!(
                 delivery = %crate::latency_trace::Short(envelope.delivery_id.as_bytes()),
                 local = %crate::latency_trace::Short(envelope.to_account.as_bytes()),
@@ -481,7 +481,7 @@ impl FriendPacketIngress {
             );
         }
         if content == SupportedFriendPacketContent::ProfileCard {
-            self.cache_profile_card(envelope.to_account, &plaintext, now_ms);
+            self.cache_profile_card(envelope.to_account, plaintext, now_ms);
         }
         self.prepare_durable_receipt(outcome.receipt)
     }
@@ -570,6 +570,17 @@ impl FriendPacketIngress {
 }
 
 impl FriendPacketService for FriendPacketIngress {
+    fn allow_positive_receipt(&self) -> bool {
+        crate::run_store_work(|| {
+            matches!(
+                crate::mailbox::receipts::receipt_emission_enabled(
+                    self.app.store(),
+                    self.recipient_manifest.id_body.account_id,
+                ),
+                Ok(true)
+            )
+        })
+    }
     async fn handle_typing(
         &self,
         peer: AuthenticatedTransportPeer,
@@ -620,8 +631,23 @@ impl FriendPacketService for FriendPacketIngress {
             .await
             .ok_or(FriendPacketServiceError::Rejected("responder is closing"))?;
         // Store, crypto and fsync work leaves the async worker's other tasks to the pool.
-        crate::run_store_work(|| self.receive_with_finalized_authority(peer, body, &authority))
-            .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))
+        crate::run_store_work(|| {
+            let receipt = self
+                .receive_with_finalized_authority(peer, body, &authority)
+                .map_err(|error| FriendPacketServiceError::Rejected(error.service_rejection()))?;
+            if receipt.body.receipt.unsigned.status == ReceiptStatus::RECEIVED
+                && !matches!(
+                    crate::mailbox::receipts::receipt_emission_enabled(
+                        self.app.store(),
+                        self.recipient_manifest.id_body.account_id,
+                    ),
+                    Ok(true)
+                )
+            {
+                return Err(FriendPacketServiceError::ReceiptSuppressed);
+            }
+            Ok(receipt)
+        })
     }
 }
 
@@ -799,7 +825,9 @@ const fn friend_ingress_diagnostic_failure(
     error: &crate::FriendIngressError,
 ) -> LocalDiagnosticFriendPacketFailure {
     match error {
-        crate::FriendIngressError::Outer(_) => LocalDiagnosticFriendPacketFailure::Carrier,
+        crate::FriendIngressError::Outer(_) | crate::FriendIngressError::WrongCarrier => {
+            LocalDiagnosticFriendPacketFailure::Carrier
+        }
         crate::FriendIngressError::Governance(_)
         | crate::FriendIngressError::Manifest(_)
         | crate::FriendIngressError::Catalog(_)

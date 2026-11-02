@@ -257,19 +257,7 @@ async fn recovering_and_recovery_required_invalidations_keep_the_existing_refres
 /// short-code commands) or by the app's own network start.
 #[tokio::test]
 async fn a_revoked_device_never_starts_its_network_again_lazily_or_at_startup() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            hub_net::EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
-    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-    let config = crate::network::DesktopNetworkConfig::local(route);
+    let config = crate::network::DesktopNetworkConfig::local();
     let (_directory, state, context) = revoked_on_sibling_with(Some(config)).await;
     state.initialize_content_storage().await.unwrap();
     assert!(
@@ -299,5 +287,4 @@ async fn a_revoked_device_never_starts_its_network_again_lazily_or_at_startup() 
         Some("device_revoked")
     );
     state.shutdown_network().await;
-    mailbox.shutdown().await.unwrap();
 }

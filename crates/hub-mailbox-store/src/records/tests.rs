@@ -9,7 +9,7 @@ use crate::{ClockSample, StoreError, counters, test_support::Fixture};
 use hub_core::{
     bounded::BoundedBytes,
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         provisioning::Plan,
         records::{MAX_RECORD_PAGE_BYTES, RecordKind},
         storage_types::counters::{AllocationUsage, GlobalUsage},

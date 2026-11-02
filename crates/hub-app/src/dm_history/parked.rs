@@ -88,7 +88,7 @@ async fn replay_controlled(
     device: &Arc<DeviceKeyBundle>,
     cancel: tokio_util::sync::CancellationToken,
     #[cfg(test)] ready: Option<Arc<tokio::sync::Notify>>,
-    #[cfg(test)] after_apply: Option<Arc<dyn Fn(&HubApp) + Send + Sync>>,
+    #[cfg(test)] after_apply: Option<AfterApplyHook>,
 ) -> Result<(), DmHistoryError> {
     let mut after = None;
     loop {
@@ -133,7 +133,7 @@ async fn replay_page(
     after: Option<hub_store::ParkedHistoryCursor>,
     cancel: &tokio_util::sync::CancellationToken,
     #[cfg(test)] ready: Option<Arc<tokio::sync::Notify>>,
-    #[cfg(test)] after_apply: Option<Arc<dyn Fn(&HubApp) + Send + Sync>>,
+    #[cfg(test)] after_apply: Option<AfterApplyHook>,
 ) -> Result<(Option<hub_store::ParkedHistoryCursor>, bool), DmHistoryError> {
     if cancel.is_cancelled() {
         return Err(DmHistoryError::Cancelled);
@@ -249,13 +249,12 @@ async fn replay_page(
                 // The existing session budget and cancellation bound async
                 // delivery-lock waits. A synchronous admitted writer finishes
                 // before this select can run again; it is never aborted midway.
-                let admission = admission::apply(
+                let admission = admission::apply_entry(
                     app,
                     identity,
                     device,
                     admission::CopySource::Session(&context),
                     &entry,
-                    None,
                 );
                 #[cfg(test)]
                 let admission = {
@@ -381,3 +380,6 @@ fn retained_row(
     );
     Ok(())
 }
+
+#[cfg(test)]
+type AfterApplyHook = Arc<dyn Fn(&HubApp) + Send + Sync>;

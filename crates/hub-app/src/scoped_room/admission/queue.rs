@@ -181,7 +181,7 @@ struct RecentPushes([Option<(AccountId, Instant)>; 2]);
 impl RecentPushes {
     /// Notes a push from `from` at `at`.
     fn note(&mut self, from: AccountId, at: Instant) {
-        if !self.0[0].is_some_and(|(latest, _)| latest == from) {
+        if self.0[0].is_none_or(|(latest, _)| latest != from) {
             self.0[1] = self.0[0];
         }
         self.0[0] = Some((from, at));

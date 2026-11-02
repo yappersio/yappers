@@ -11,6 +11,8 @@ fn removed_peer_route_is_selected_only_by_its_owned_pending_removal_and_cancel_r
     let remover_directory = tempfile::tempdir().unwrap();
     let remover_app = Arc::new(HubApp::open(Some(remover_directory.path())).unwrap());
     install_local_account(&remover_app, &remover);
+    crate::friend_test_support::know_peer(&requester_app, &remover_app);
+    crate::friend_test_support::know_peer(&remover_app, &requester_app);
     let requested = requester_app
         .friend_authoring()
         .request(
@@ -21,23 +23,25 @@ fn removed_peer_route_is_selected_only_by_its_owned_pending_removal_and_cancel_r
             &requester.card(),
             &remover.card(),
             FriendDisplayName::new("Requester".to_owned()).unwrap(),
-            None,
             1_000,
             &mut PatternEntropy(151),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::with_clock(
-        Arc::clone(&remover_app),
-        Arc::clone(&remover.device),
-        remover.proof_bytes(),
-        retry_test_time,
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
+    crate::friend_test_support::admit_request(
+        &remover_app,
+        &remover.device,
+        &requested.request,
+        requester_app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
     remover_app
@@ -175,14 +179,22 @@ fn private_block_never_grants_a_removed_control_route_to_that_peer() {
             .unwrap(),
         )
         .unwrap();
+    crate::friend_test_support::install_local(
+        &remover_app,
+        &mnemonic,
+        &remover.device,
+        remover.proof.governance_operations.as_slice(),
+    );
     remover_app.rebuild_account_view(remover_account).unwrap();
     assert_eq!(
         remover_app
             .current_manifest_authority(remover_account)
             .unwrap()
             .manifest(),
-        &remover.proof.manifest,
+        &remover.proof.manifest.decode().unwrap(),
     );
+    crate::friend_test_support::know_peer(&requester_app, &remover_app);
+    crate::friend_test_support::know_peer(&remover_app, &requester_app);
     let requested = requester_app
         .friend_authoring()
         .request(
@@ -193,23 +205,25 @@ fn private_block_never_grants_a_removed_control_route_to_that_peer() {
             &requester.card(),
             &remover.card(),
             FriendDisplayName::new("Requester".to_owned()).unwrap(),
-            None,
             1_000,
             &mut PatternEntropy(151),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::with_clock(
-        Arc::clone(&remover_app),
-        Arc::clone(&remover.device),
-        remover.proof_bytes(),
-        retry_test_time,
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
+    crate::friend_test_support::admit_request(
+        &remover_app,
+        &remover.device,
+        &requested.request,
+        requester_app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
     remover_app

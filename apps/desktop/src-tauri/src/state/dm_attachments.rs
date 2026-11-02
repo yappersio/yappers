@@ -1912,24 +1912,25 @@ mod tests {
         /// `failed`; once B blocks A it is refused before any dial.
         #[tokio::test]
         async fn dm_files_travel_between_two_friends() {
+            let mailbox = crate::state::mailbox_test_support::Mailbox::new().await;
             use hub_net::EndpointMode;
 
             tokio::time::timeout(Duration::from_secs(120), async {
                 let directory_a = tempfile::tempdir().unwrap();
                 let directory_b = tempfile::tempdir().unwrap();
-                let state_a = DesktopState::open_embedded_with_options(
+                let state_a = DesktopState::open_runtime_with_options(
                     Some(directory_a.path()),
                     false,
                     EndpointMode::LocalOnly,
-                    None,
+                    Default::default(),
                 )
                 .await
                 .unwrap();
-                let state_b = DesktopState::open_embedded_with_options(
+                let state_b = DesktopState::open_runtime_with_options(
                     Some(directory_b.path()),
                     false,
                     EndpointMode::LocalOnly,
-                    None,
+                    Default::default(),
                 )
                 .await
                 .unwrap();
@@ -1945,7 +1946,9 @@ mod tests {
                     .unwrap();
                 state_a.initialize_content_storage().await.unwrap();
                 state_b.initialize_content_storage().await.unwrap();
+                mailbox.configure(&state_a).await;
                 state_a.start_network().await.unwrap();
+                mailbox.configure(&state_b).await;
                 state_b.start_network().await.unwrap();
                 let published_b = state_b.prepare_friend_invite().await.unwrap();
                 let AccountSnapshot::Ready(ready_b) = published_b.account else {
@@ -1956,6 +1959,7 @@ mod tests {
                     .request_friend(ready_b.friend_invite.unwrap(), "Account A".to_owned())
                     .await
                     .unwrap();
+                assert_eq!(crate::state::mailbox_test_support::wait_pending_request(&state_b).await, requested.request_id);
                 state_b
                     .accept_contact(requested.request_id.clone())
                     .await
@@ -2185,6 +2189,7 @@ mod tests {
             })
             .await
             .expect("DM files between two friends must not hang");
+            mailbox.shutdown().await;
         }
     }
 }

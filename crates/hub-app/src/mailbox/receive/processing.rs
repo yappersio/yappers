@@ -1,0 +1,319 @@
+//! Exact local keys and portable author evidence select atomic category-specific effects.
+
+use crate::supported_friend_content::SupportedFriendPacketContent as Content;
+use hub_core::{
+    codec::{CanonicalBytes, CanonicalWireError, decode_canonical_body},
+    ids::AccountId,
+    mailbox::{
+        copy::{Copy, InnerKind},
+        ids::StoreId,
+        storage_types::client_receive::QuarantineState,
+    },
+    packet::PacketEnvelope,
+    wire::PacketKind,
+};
+use hub_crypto::{
+    DeviceKeyBundle, OsEntropy,
+    mailbox::{SealedOuter, open_outer},
+};
+use hub_store::mailbox::{
+    MailboxError, MailboxResult,
+    inbox_state::{ReceiveContent, ReceiveInput},
+    own_history::PreparedOwnHistory,
+};
+use std::sync::Arc;
+
+pub(super) enum Action {
+    Done,
+    Committed {
+        peer: AccountId,
+        result: hub_store::mailbox::inbox_state::ReceiveCommit,
+        history: bool,
+        known: bool,
+        delete: bool,
+        placeholder: bool,
+        profile: Option<Box<hub_core::profile_card::ProfileCard>>,
+    },
+    Receipt {
+        peer: AccountId,
+        changed: bool,
+    },
+    Own(Box<PreparedOwnHistory>),
+}
+
+/// Historical opening time and current effect time remain separate across key retries.
+pub(super) struct ReceiveTimes {
+    /// Original corrected local ciphertext observation, in milliseconds.
+    pub(super) observed_at: u64,
+    /// Current corrected receive opportunity time, in milliseconds.
+    pub(super) now: u64,
+}
+
+pub(super) fn receive(
+    app: &Arc<crate::HubApp>,
+    account: AccountId,
+    device: &Arc<DeviceKeyBundle>,
+    retained: &[Arc<DeviceKeyBundle>],
+    source: StoreId,
+    copy: CanonicalBytes<Copy, 278762>,
+    times: ReceiveTimes,
+) -> MailboxResult<Action> {
+    let ReceiveTimes { observed_at, now } = times;
+    let store = app.store();
+    let body = copy.decode()?;
+    let header = body.header.decode()?;
+    let repo = store.mailbox();
+    match repo.try_stage_control(account, source, &copy, now) {
+        Ok(true) => {
+            app.signal_mailbox_work(account);
+            return Ok(Action::Done);
+        }
+        Ok(false) => {}
+        Err(error) => return quarantine(store, account, source, &copy, now, error),
+    }
+    let keys = match repo.receive_key_candidates(account, source, header.grant_id, header.epoch) {
+        Ok(keys) => keys,
+        Err(error) => return quarantine(store, account, source, &copy, now, error),
+    };
+    if keys.is_empty() {
+        return quarantine(
+            store,
+            account,
+            source,
+            &copy,
+            now,
+            MailboxError::PendingAuthority,
+        );
+    }
+    let retained = retained.iter().map(Arc::as_ref).collect::<Vec<_>>();
+    let mut entropy = OsEntropy;
+    let jitter = crate::mailbox::receipts::receipt_delay()?;
+    for key in keys {
+        let opened = match open_outer(
+            key.outer_key(),
+            source,
+            body.header.as_bytes(),
+            &SealedOuter {
+                enc: body.enc,
+                ciphertext: body.ciphertext.as_slice().to_vec(),
+            },
+        ) {
+            Ok(inner) => inner,
+            Err(_) => continue,
+        };
+        let input = |content| ReceiveInput {
+            account,
+            peer: key.peer(),
+            store: source,
+            header: &header,
+            inner: &opened,
+            copy_keys: key.copy_keys(),
+            now_ms: observed_at,
+            receipt_delay_ms: jitter,
+            content,
+        };
+        let result = match opened.kind() {
+            InnerKind::PACKET if !key.own_history() => {
+                let packet = match decode_canonical_body::<PacketEnvelope>(opened.artifact()) {
+                    Ok(packet) => packet,
+                    Err(error) => {
+                        return quarantine(store, account, source, &copy, now, error.into());
+                    }
+                };
+                let content = if packet.kind == PacketKind::FRIEND_DECISION {
+                    match super::decision::receive(
+                        app, device, source, &header, &opened, &key, &packet, now,
+                    ) {
+                        Ok(crate::friend_ingress::IngressAdmission::Admitted) => {}
+                        Ok(crate::friend_ingress::IngressAdmission::RefusedAtLimit) => {
+                            repo.reject_received_copy(account, source, &copy)?;
+                            return Ok(Action::Done);
+                        }
+                        Err(error) => return quarantine(store, account, source, &copy, now, error),
+                    }
+                    ReceiveContent::RelationshipDecision
+                } else {
+                    match classify_packet(&packet) {
+                        Ok(value) => value,
+                        Err(error) => return quarantine(store, account, source, &copy, now, error),
+                    }
+                };
+                let mut result = Err(MailboxError::StateChanged);
+                for _ in 0..3 {
+                    result = repo
+                        .prepare_receive_retry(input(content), device, &retained, &mut entropy, now)
+                        .and_then(|prepared| {
+                            let profile = prepared.profile_card().cloned();
+                            let history = prepared.has_history_effect();
+                            let known = prepared.has_known_effect();
+                            let result = repo.commit_receive(prepared)?;
+                            Ok(Action::Committed {
+                                peer: key.peer(),
+                                result,
+                                history,
+                                known,
+                                delete: packet.content_type.as_str()
+                                    == hub_core::direct_message::DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
+                                placeholder: !known
+                                    && crate::supported_friend_content::shows_placeholder(
+                                        packet.content_type.as_str(),
+                                    ),
+                                profile: profile.map(Box::new),
+                            })
+                        });
+                    if !retryable(&result) {
+                        break;
+                    }
+                }
+                result
+            }
+            InnerKind::RECEIPT if !key.own_history() => repo
+                .prepare_receipt_receive(input(ReceiveContent::UnknownContent), device)
+                .and_then(|prepared| repo.commit_receipt_receive(prepared))
+                .map(|result| Action::Receipt {
+                    peer: key.peer(),
+                    changed: result.applied > 0,
+                }),
+            InnerKind::OWN_HISTORY if key.own_history() => repo
+                .prepare_own_history(
+                    input(ReceiveContent::UnknownContent),
+                    device,
+                    &retained,
+                    &mut entropy,
+                )
+                .map(|prepared| Action::Own(Box::new(prepared))),
+            _ => Err(MailboxError::Unsupported(
+                hub_core::codec::UnknownPart::Kind(opened.kind().code()),
+            )),
+        };
+        return match result {
+            Ok(action) => Ok(action),
+            Err(error) => quarantine(store, account, source, &copy, now, error),
+        };
+    }
+    quarantine(
+        store,
+        account,
+        source,
+        &copy,
+        now,
+        MailboxError::Integrity("outer copy could not be opened"),
+    )
+}
+
+fn retryable(result: &MailboxResult<Action>) -> bool {
+    matches!(
+        result,
+        Err(MailboxError::StateChanged
+            | MailboxError::Inbox(hub_store::InboxStoreError::PreparedReceiptStateChanged)
+            | MailboxError::Inbox(hub_store::InboxStoreError::MessageArchive(
+                hub_store::MessageArchiveStoreError::PreparedStateChanged
+            ))
+            | MailboxError::Archive(hub_store::MessageArchiveStoreError::PreparedStateChanged))
+    )
+}
+
+pub(crate) fn classify_packet(packet: &PacketEnvelope) -> MailboxResult<ReceiveContent> {
+    if packet.kind != PacketKind::GENERIC {
+        return Err(MailboxError::InvalidInput(
+            "mailbox packet requires category receiver",
+        ));
+    }
+    match Content::validate(
+        packet.content_type.as_str(),
+        packet.schema_version,
+        packet.payload_class,
+    )
+    .map_err(|_| MailboxError::InvalidInput("retired or invalid packet content"))?
+    {
+        Content::TextPlain
+        | Content::DirectMessageReply
+        | Content::DirectMessageAttachments
+        | Content::DirectMessageEdit
+        | Content::DirectMessageDelete
+        | Content::DirectMessageReaction => Ok(ReceiveContent::DirectMessage),
+        Content::Unknown => Ok(ReceiveContent::UnknownContent),
+        _ => Ok(ReceiveContent::OtherKnown),
+    }
+}
+
+pub(super) fn quarantine(
+    store: &hub_store::Store,
+    account: AccountId,
+    source: StoreId,
+    copy: &CanonicalBytes<Copy, 278762>,
+    now: u64,
+    error: MailboxError,
+) -> MailboxResult<Action> {
+    let state = match &error {
+        MailboxError::Inbox(hub_store::InboxStoreError::ContactNotAccepted) => {
+            if super::consent::must_wait(store, account, source, copy)? {
+                store.mailbox().quarantine_copy(
+                    account,
+                    source,
+                    copy,
+                    QuarantineState::PENDING_KEYS,
+                    now,
+                )?;
+                return Ok(Action::Done);
+            }
+            match store.mailbox().reject_received_copy(account, source, copy) {
+                Ok(()) => {}
+                Err(error @ MailboxError::Store(_)) => return Err(error),
+                Err(_) => store.mailbox().quarantine_copy(
+                    account,
+                    source,
+                    copy,
+                    QuarantineState::INTEGRITY_BLOCKED,
+                    now,
+                )?,
+            }
+            return Ok(Action::Done);
+        }
+        MailboxError::Inbox(
+            hub_store::InboxStoreError::CountQuotaExceeded
+            | hub_store::InboxStoreError::ByteQuotaExceeded,
+        ) => {
+            return Err(MailboxError::Capacity(
+                hub_store::mailbox::MailboxPool::Metadata,
+            ));
+        }
+        // An edit dated ahead waits for its time, as a message does.
+        MailboxError::Archive(hub_store::MessageArchiveStoreError::EditNotDue { due_at_ms }) => {
+            store
+                .mailbox()
+                .hold_copy_until_due(account, source, copy, *due_at_ms, now)?;
+            return Ok(Action::Done);
+        }
+        MailboxError::PendingAuthority
+        | MailboxError::Crypto(hub_crypto::CryptoError::RecipientSlotNotFound) => {
+            QuarantineState::PENDING_KEYS
+        }
+        MailboxError::Unsupported(_) | MailboxError::Canonical(CanonicalWireError::Unknown(_)) => {
+            QuarantineState::UNSUPPORTED_AUTHORITY
+        }
+        MailboxError::Crypto(_)
+        | MailboxError::Inbox(
+            hub_store::InboxStoreError::AudioControlExpired
+            | hub_store::InboxStoreError::StreamControlExpired,
+        )
+        | MailboxError::ImmutableConflict
+        | MailboxError::Archive(_)
+        | MailboxError::Authority(_)
+        | MailboxError::Outbox(_)
+        | MailboxError::Relationship(_)
+        | MailboxError::Inbox(_)
+        | MailboxError::StateChanged
+        | MailboxError::NotFound
+        | MailboxError::Conflict
+        | MailboxError::Stale
+        | MailboxError::Integrity(_)
+        | MailboxError::InvalidInput(_) => QuarantineState::INTEGRITY_BLOCKED,
+        _ => return Err(error),
+    };
+    tracing::debug!(?state, ?error, "mailbox copy retained without an effect");
+    store
+        .mailbox()
+        .quarantine_copy(account, source, copy, state, now)?;
+    Ok(Action::Done)
+}

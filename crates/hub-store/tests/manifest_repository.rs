@@ -1,7 +1,7 @@
 use hub_core::{
     codec::encode_canonical_body,
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
+    ids::{AccountId, IrohEndpointId, ManifestId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     wire::WireVersion,
 };
@@ -22,19 +22,13 @@ const MNEMONIC_B: &str =
 
 fn manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation,
         governance_heads: GovernanceRefs::new(Vec::new()).expect("governance heads"),
         active_devices: ActiveDevices::new(Vec::new()).expect("active devices"),
         // Every generation, including multiples of 256, needs a distinct nonzero inbox id.
-        mailbox_inbox_id: MailboxInboxId::from_bytes(
-            generation
-                .to_be_bytes()
-                .repeat(8)
-                .try_into()
-                .expect("mailbox id"),
-        ),
     };
     DeviceManifest {
         version: WireVersion::new(),
@@ -486,7 +480,6 @@ fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {
         .authorize_device(
             &device,
             IrohEndpointId::from_bytes([marker.wrapping_add(150); 32]),
-            MailboxInboxId::from_bytes([marker.wrapping_add(200); 32]),
             GovernanceRefs::new(Vec::new()).expect("parents"),
             0,
         )

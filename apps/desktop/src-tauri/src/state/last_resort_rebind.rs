@@ -204,7 +204,7 @@ impl DesktopState {
                 .restart_network_for_settings(&mut network, generation)
                 .await;
             if restarted {
-                self.note_mailbox_applied(&network);
+                self.push_settings.network_changed();
             }
             restarted
         };

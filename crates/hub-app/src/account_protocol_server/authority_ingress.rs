@@ -77,6 +77,14 @@ impl<S: fmt::Debug> fmt::Debug for Swappable<S> {
 }
 
 impl<S: FriendRequestService> FriendRequestService for Swappable<S> {
+    fn stage_request(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: hub_core::friend::FriendRequestBody,
+    ) -> impl Future<Output = Result<(), FriendRequestServiceError>> + Send {
+        let service = self.current();
+        async move { service.stage_request(peer, body).await }
+    }
     fn handle(
         &self,
         peer: AuthenticatedTransportPeer,

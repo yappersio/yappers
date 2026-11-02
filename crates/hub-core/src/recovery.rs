@@ -331,7 +331,7 @@ canonical_body!(
     RecoveryClaimPageBody::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     nested = |value: &RecoveryClaimPageBody| {
-for nested_0 in (&value.governance).as_slice() {
+for nested_0 in value.governance.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 Ok(())

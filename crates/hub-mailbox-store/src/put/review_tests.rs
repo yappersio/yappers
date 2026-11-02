@@ -8,7 +8,7 @@ use crate::{
 };
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{
+    mailbox::{
         ids::{AllocationId, CopyId, GrantId},
         inbox::AckDisposition,
     },

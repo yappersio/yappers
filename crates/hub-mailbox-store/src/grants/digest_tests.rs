@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
 use crate::test_support::Fixture;
-use hub_core::mailbox_next::{grant_digest::grant_digest, grants::StoreGrantState};
+use hub_core::mailbox::{grant_digest::grant_digest, grants::StoreGrantState};
 
 fn batch(f: &Fixture, from: u8, through: u8, revision: u32) -> GrantBatch {
     let mut grants = (from..=through)

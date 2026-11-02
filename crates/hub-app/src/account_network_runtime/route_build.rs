@@ -195,11 +195,6 @@ pub(super) fn build_routes_selected(
                 unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
                 return Ok(());
             };
-            let mailbox = endpoint_addr_from_hints(
-                card.unsigned.mailbox_service_endpoint_id,
-                &card.unsigned.mailbox_service_direct_addresses,
-                &card.unsigned.mailbox_service_relay_urls,
-            );
             let observed_now_ms = now_ms()?;
             let prepared_route = (|| {
                 let route = DeliveryRetryRoute::new_for_peer_card(
@@ -216,13 +211,7 @@ pub(super) fn build_routes_selected(
                     entry.device_id,
                     entry.device_generation,
                 )?;
-                match mailbox {
-                    Ok(mailbox) => route.with_mailbox(app, mailbox, Arc::clone(&device)),
-                    Err(_) => {
-                        direct_only_peers = direct_only_peers.saturating_add(1);
-                        Ok(route)
-                    }
-                }
+                route.with_mailbox(app, Arc::clone(&device))
             })();
             let route = match prepared_route {
                 Ok(route) => route,
@@ -287,33 +276,23 @@ pub(super) fn build_routes_selected(
                                 ),
                             }
                         }
-                        // Background refresh remains armed independently; this route can only
-                        // submit freshly encrypted GENERIC work to the verified historical broker.
-                        for mailbox_card in snapshot.cards() {
-                            if let Ok(mailbox_destination) = endpoint_addr_from_hints(
-                                mailbox_card.unsigned.mailbox_service_endpoint_id,
-                                &mailbox_card.unsigned.mailbox_service_direct_addresses,
-                                &mailbox_card.unsigned.mailbox_service_relay_urls,
-                            ) {
-                                match DeliveryRetryRoute::new_mailbox_fallback(
-                                    app,
-                                    Arc::clone(&device),
-                                    identity.account_id(),
-                                    peer_account,
-                                    mailbox_destination,
-                                ) {
-                                    Ok(route) => {
-                                        delivery.push(route);
-                                        delivery_peers.insert(peer_account);
-                                        break;
-                                    }
-                                    Err(error) => tracing::warn!(
-                                        ?peer_account,
-                                        ?error,
-                                        "account network: historical mailbox capability is unavailable"
-                                    ),
-                                }
+                        // The independent current ticket repository supplies placement;
+                        // the current root endpoint is only a refresh seed, never a data dial.
+                        match DeliveryRetryRoute::new_mailbox_fallback(
+                            app,
+                            Arc::clone(&device),
+                            identity.account_id(),
+                            peer_account,
+                        ) {
+                            Ok(route) => {
+                                delivery.push(route);
+                                delivery_peers.insert(peer_account);
                             }
+                            Err(error) => tracing::warn!(
+                                ?peer_account,
+                                ?error,
+                                "account network: current contact placement is unavailable"
+                            ),
                         }
                         return Ok(());
                     }
@@ -476,7 +455,6 @@ pub(super) fn is_peer_card_authority_conflict(error: &hub_store::HubCardStoreErr
     matches!(
         error,
         hub_store::HubCardStoreError::ManifestLineageConflicted
-            | hub_store::HubCardStoreError::RotationEpochConflicted { .. }
             | hub_store::HubCardStoreError::RouteGenerationConflicted { .. }
             | hub_store::HubCardStoreError::EndpointIdConflicted
             | hub_store::HubCardStoreError::DivergentHighWater
@@ -507,16 +485,6 @@ pub(super) fn is_unresolved_contact_route(error: &DeliveryRetryRuntimeError) -> 
         DeliveryRetryRuntimeError::Delivery(DeliveryRetryError::HubCard(error))
             if is_peer_card_authority_conflict(error)
     )
-}
-
-pub(super) fn card_signer_entry(
-    entries: &[hub_core::manifest::ActiveDeviceEntry],
-    signer_device_id: DeviceId,
-    signer_device_generation: u32,
-) -> Option<&hub_core::manifest::ActiveDeviceEntry> {
-    entries.iter().find(|entry| {
-        entry.device_id == signer_device_id && entry.device_generation == signer_device_generation
-    })
 }
 
 pub(super) fn device_destination(

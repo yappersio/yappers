@@ -263,10 +263,22 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     match event {
         RunEvent::WindowEvent {
             label,
+            event: WindowEvent::Focused(foreground),
+            ..
+        } if label == MAIN_WINDOW_LABEL => {
+            if let Some(state) = app.try_state::<DesktopState>() {
+                state.foreground_changed(foreground);
+            }
+        }
+        RunEvent::WindowEvent {
+            label,
             event: WindowEvent::CloseRequested { api, .. },
             ..
         } if should_hide_on_close(&label, app.state::<QuitCoordinator>().phase()) => {
             api.prevent_close();
+            if let Some(state) = app.try_state::<DesktopState>() {
+                state.foreground_changed(false);
+            }
             app.state::<RevealLatch>().mark();
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 let _ = window.hide();

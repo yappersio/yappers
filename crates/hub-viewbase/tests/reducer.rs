@@ -12,10 +12,7 @@ use hub_core::{
         OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id,
         derive_operation_id, derive_scope_id,
     },
-    ids::{
-        AccountId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, GovernanceOpId, IrohEndpointId, OperationId, RoomId, RoomOperationId},
     view::derive_account_view_id,
     wire::{
         AccountOperationKind, DeviceOperationKind, DocumentKind, SpaceDirectoryLeftReason,
@@ -281,7 +278,6 @@ fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snaps
         .authorize_device(
             &extra_device,
             IrohEndpointId::from_bytes([82; 32]),
-            MailboxInboxId::from_bytes([9; 32]),
             GovernanceRefs::new(vec![GovernanceOpId::from_bytes([88; 32])]).unwrap(),
             1,
         )
@@ -757,7 +753,8 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
     let provenance = RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
     // B1: the origin of a carried operation is derived from the account, so it survives the
     // detach of its document and needs no retained catalog entry.
-    let missing = DocumentCatalog::new(fixture.account_id, &[container.body.clone()]).unwrap();
+    let missing =
+        DocumentCatalog::new(fixture.account_id, std::slice::from_ref(&container.body)).unwrap();
     assert_eq!(
         extract_saved_account_document_with_catalog(
             &container,
@@ -1300,12 +1297,11 @@ impl Fixture {
         let account_id = root.account_id();
         let device_a = device(first_device_byte);
         let device_b = device(first_device_byte + 1);
-        let mailbox = MailboxInboxId::from_bytes([9; 32]);
+
         let authorize_a = root
             .authorize_device(
                 &device_a,
                 IrohEndpointId::from_bytes([11; 32]),
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -1314,7 +1310,6 @@ impl Fixture {
             .authorize_device(
                 &device_b,
                 IrohEndpointId::from_bytes([12; 32]),
-                mailbox,
                 GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
                 1,
             )

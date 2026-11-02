@@ -372,6 +372,11 @@ impl AccountSyncUseCases {
         match reserved {
             Ok(()) => {}
             Err(hub_store::RelationshipStoreError::Store(error)) => return Err(error.into()),
+            Err(error @ hub_store::RelationshipStoreError::RetirementCasConflict) => {
+                return Err(AccountSyncError::DeviceSync(Box::new(
+                    DeviceSyncNetworkError::RelationshipRegistry(Box::new(error.into())),
+                )));
+            }
             Err(error) => tracing::warn!(
                 ?error,
                 "account sync: a sibling's relationships could not all be reserved"
@@ -612,19 +617,23 @@ impl AccountSyncUseCases {
             .ok_or(AccountSyncError::AccountCoreMissing)?
             .document_id;
         for core in &cores {
-            if !document_needs_sync(
+            let document_changed = document_needs_sync(
                 local_entries.get(&core.document_id),
                 remote_entries.get(&core.document_id).copied(),
-            )? {
+            )?;
+            // Private mailbox pages share the newest core session, independently of document heads.
+            if !document_changed && core.document_id != core_document_id {
                 continue;
             }
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), core)
                 .await?;
-            reports.push(AccountDocumentSyncReport {
-                document_id: core.document_id,
-                sync,
-            });
+            if document_changed || sync.applied_changes > 0 || sync.mailbox_changed {
+                reports.push(AccountDocumentSyncReport {
+                    document_id: core.document_id,
+                    sync,
+                });
+            }
         }
         // The core and peer authority may have committed since the catalog
         // fetch. Use fresh stored local heads, never the remote-preferred union.
@@ -938,14 +947,9 @@ impl AccountSyncUseCases {
             .iter()
             .filter(|contact| {
                 contact.state == hub_core::wire::ContactState::ACCEPTED
-                    || crate::device_catalog::is_pending_inbound(contact)
+                    || contact.is_pending_inbound()
             })
-            .map(|contact| {
-                (
-                    contact.peer_account,
-                    crate::device_catalog::is_pending_inbound(contact),
-                )
-            })
+            .map(|contact| (contact.peer_account, contact.is_pending_inbound()))
             .collect::<BTreeMap<_, _>>();
         let summaries = fetched
             .peer_governance_summaries()
@@ -1538,9 +1542,6 @@ fn hub_card_detail(error: &hub_store::HubCardStoreError) -> &'static str {
         Card::ManifestLineageRollback => "catalog_adoption_hub_card_manifest_lineage_rollback",
         Card::ManifestLineageConflicted => "catalog_adoption_hub_card_manifest_lineage_conflicted",
         Card::RotationEpochRollback { .. } => "catalog_adoption_hub_card_rotation_epoch_rollback",
-        Card::RotationEpochConflicted { .. } => {
-            "catalog_adoption_hub_card_rotation_epoch_conflicted"
-        }
         Card::RouteGenerationRollback { .. } => {
             "catalog_adoption_hub_card_route_generation_rollback"
         }
@@ -1554,13 +1555,9 @@ fn hub_card_detail(error: &hub_store::HubCardStoreError) -> &'static str {
         | Card::AccountByteQuotaExceeded
         | Card::GlobalByteQuotaExceeded
         | Card::CurrentDescriptorByteQuotaExceeded => "catalog_adoption_hub_card_quota",
-        Card::GraceRouteQuotaExceeded
-        | Card::GraceRouteByteQuotaExceeded
-        | Card::GraceRotationInProgress
-        | Card::GraceCapabilityMismatch
-        | Card::GraceExpiryOverflow
-        | Card::LocalRouteQuotaExceeded
-        | Card::LocalRouteByteQuotaExceeded => "catalog_adoption_hub_card_mailbox_route",
+        Card::LocalRouteQuotaExceeded | Card::LocalRouteByteQuotaExceeded => {
+            "catalog_adoption_hub_card_live_card"
+        }
         Card::Manifest(_) => "catalog_adoption_hub_card_manifest_store",
         Card::Governance(_) => "catalog_adoption_hub_card_governance_store",
         Card::DeviceRoute(_) => "catalog_adoption_hub_card_device_route",

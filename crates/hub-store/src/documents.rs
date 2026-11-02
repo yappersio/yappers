@@ -2405,7 +2405,10 @@ mod tests {
                 .load_checkpoint_candidate(account)
                 .unwrap();
             assert_ne!(after.evidence_token(), before.evidence_token());
-            assert_eq!(after.origin_descriptors(), &[descriptor.id_body.clone()]);
+            assert_eq!(
+                after.origin_descriptors(),
+                std::slice::from_ref(&descriptor.id_body)
+            );
             assert!(after.documents().is_empty());
         }
         let reopened = Store::open(Some(temp.path())).unwrap();

@@ -1358,7 +1358,7 @@ impl Mirror {
         let mut rounds = 0_u32;
         let missing = loop {
             // The whole channels every third round, the cheap state between.
-            let view: Option<Value> = if rounds % 3 == 0 {
+            let view: Option<Value> = if rounds.is_multiple_of(3) {
                 self.view(MIRROR, space).await
             } else {
                 None
@@ -1815,15 +1815,16 @@ impl Mirror {
             .to_owned();
         lock(&self.record).serving.link_at = Some(now_ms());
         let joined_from = Instant::now();
-        self.join(NEWCOMER, space, &link).await.map_err(|error| {
-            self.find(
-                "mirror_newcomer_join_failed",
-                true,
-                Some(NEWCOMER),
-                error.clone(),
-            );
-            error
-        })?;
+        self.join(NEWCOMER, space, &link)
+            .await
+            .inspect_err(|error| {
+                self.find(
+                    "mirror_newcomer_join_failed",
+                    true,
+                    Some(NEWCOMER),
+                    error.clone(),
+                );
+            })?;
         lock(&self.record).serving.joined_at = Some(now_ms());
         // The whole history, as sent.
         let deadline = Instant::now() + Duration::from_secs(self.config.mirror.serve_bound_s);

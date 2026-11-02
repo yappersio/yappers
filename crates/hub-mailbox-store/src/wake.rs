@@ -4,7 +4,7 @@ use crate::{
     authority::understood, data, dormancy, quota::Scope, rate, schema, tables,
     transaction::WriteTransaction,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     copy::Wake,
     grants::Grant,
     ids::{AllocationId, SlotId},

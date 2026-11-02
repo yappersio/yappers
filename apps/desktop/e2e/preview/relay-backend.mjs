@@ -8,7 +8,7 @@
 // first, as the backend does: offline, or with the server down, its first
 // relay stays silent.
 
-import { OPERATOR_MAILBOX_ENDPOINT_ID } from "./mailbox-backend.mjs";
+import { validSource, mailboxConfiguration } from "./mailbox-backend.mjs";
 import { refuse } from "./scoped-context.mjs";
 
 export const RELAY_STATUS_CHANGED_EVENT = "relay-status-changed";
@@ -43,7 +43,7 @@ function canonicalRelayUrl(text) {
 }
 
 const SERVER_LINK_PREFIX = "yappers-server:";
-const MAX_SERVER_LINK_BYTES = 8 * 1024;
+const MAX_SERVER_LINK_BYTES = 16 * 1024;
 
 /** The link `text` names, as `read_server_link` answers it; refuses as the backend would. */
 function readServerLink(text) {
@@ -67,16 +67,8 @@ function readServerLink(text) {
   const relays = Array.isArray(value.relays) ? value.relays.map(canonicalRelayUrl) : [];
   if (relays.length === 0 || relays.length > MAX_CUSTOM_RELAYS) refuse("server_link_relays");
   if (relays.some((url) => url === null || !url.startsWith("https:"))) refuse("server_link_relays");
-  const mailbox = value.mailbox ?? {};
-  const route = {
-    endpoint_id: mailbox.endpoint_id,
-    direct_addresses: mailbox.direct_addresses ?? [],
-    relay_urls: mailbox.relay_urls ?? [],
-  };
-  if (!/^[0-9a-f]{64}$/u.test(route.endpoint_id ?? "") || route.relay_urls.length === 0) {
-    refuse("server_link_mailbox");
-  }
-  return { relays, mailbox: route, pkarr: value.pkarr ?? null };
+  if (!validSource(value.mailbox)) refuse("server_link_mailbox");
+  return {relays,mailbox:structuredClone(value.mailbox),pkarr:value.pkarr??null};
 }
 
 /** A refusal naming the refused relay URL, as `set_relay_settings` rejects one. */
@@ -151,10 +143,9 @@ export function relayHandlers(context) {
       if (context.offline) throw { code: "server_link_relay_unreachable", entry: 0 };
       const mailbox = state.mailbox;
       mailbox.choice = "custom";
-      mailbox.customRoute = structuredClone(link.mailbox);
-      mailbox.effective = "custom";
-      mailbox.effectiveEndpointId = link.mailbox.endpoint_id;
-      mailbox.fallbackReason = null;
+      mailbox.customSources = [structuredClone(link.mailbox)];
+      Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable, [link.mailbox]));
+      mailbox.unavailableStores = [];
       const relays = state.relays;
       relays.choice = "custom";
       relays.urls = link.relays;
@@ -171,10 +162,9 @@ export function relayHandlers(context) {
     use_default_server() {
       const mailbox = state.mailbox;
       mailbox.choice = "operator";
-      mailbox.customRoute = null;
-      mailbox.effective = "operator";
-      mailbox.effectiveEndpointId = OPERATOR_MAILBOX_ENDPOINT_ID;
-      mailbox.fallbackReason = null;
+      mailbox.customSources = null;
+      Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable));
+      mailbox.unavailableStores = [];
       const relays = state.relays;
       relays.choice = "default";
       relays.urls = [];

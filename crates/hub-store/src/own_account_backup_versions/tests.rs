@@ -370,7 +370,6 @@ fn export_binding_seed(store: &Store, seed: u8) -> OwnAccountBackupExportBinding
         .authorize_device(
             &device,
             endpoint.endpoint_id(),
-            hub_core::ids::MailboxInboxId::from_bytes([32; 32]),
             hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )

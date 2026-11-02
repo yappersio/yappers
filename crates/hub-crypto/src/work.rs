@@ -10,9 +10,7 @@
 //! Each use has its own context:
 //! - a friend request to a stranger, bound to the sender and the recipient account
 //!   ([`friend_request_work_challenge`]), at the difficulty the recipient published;
-//! - a first-contact mailbox submission, bound to the submitting endpoint, the target inbox
-//!   and the item ([`mailbox_submit_work_challenge`]), at the difficulty the mailbox asked;
-//! - the unwired mailbox admission contract, bound to its store and exact signed offer
+//! - mailbox admission, bound to its store and exact signed offer
 //!   ([`mailbox_work_challenge`]), which includes the purpose, writer and frozen body hash;
 //! - a join through a Space's join link (6e E2), bound to the seed the link device handed
 //!   out, the room, the link and the requester's account ([`join_link_work_challenge`]), at
@@ -22,7 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use hub_core::{
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, MailboxItemId, RoomId, RoomOperationId},
+    ids::{AccountId, RoomId, RoomOperationId},
     request_work::{MAX_REQUEST_WORK_BITS, REQUEST_WORK_NONCE_BYTES, RequestWork},
     room_join_link::RoomJoinLinkWorkSeed,
 };
@@ -30,7 +28,6 @@ use hub_core::{
 use crate::EntropySource;
 
 const FRIEND_REQUEST_CONTEXT: &str = "hub.friend-request-work.v1";
-const MAILBOX_SUBMIT_CONTEXT: &str = "hub.mailbox-submit-work.v1";
 const MAILBOX_WORK_CONTEXT: &str = "hub.mailbox.work-challenge.v1";
 const JOIN_LINK_CONTEXT: &str = "hub.join-link-work.v1";
 /// How many attempts a solver makes for each one the difficulty takes on average: missing a
@@ -72,24 +69,11 @@ pub fn friend_request_work_challenge(sender: AccountId, recipient: AccountId) ->
     )
 }
 
-/// The challenge of the submission of `item_id` to `inbox_id` from the endpoint `sender`.
-#[must_use]
-pub fn mailbox_submit_work_challenge(
-    sender: IrohEndpointId,
-    inbox_id: MailboxInboxId,
-    item_id: MailboxItemId,
-) -> WorkChallenge {
-    challenge(
-        MAILBOX_SUBMIT_CONTEXT,
-        &[sender.as_bytes(), inbox_id.as_bytes(), item_id.as_bytes()],
-    )
-}
-
 /// Binds mailbox admission work to its store and exact signed canonical WorkOffer.
 /// The typed mailbox verifier checks the offer and body before evaluating this challenge.
 #[must_use]
 pub fn mailbox_work_challenge(
-    store: hub_core::mailbox_next::ids::StoreId,
+    store: hub_core::mailbox::ids::StoreId,
     canonical_offer: &[u8],
 ) -> WorkChallenge {
     challenge(MAILBOX_WORK_CONTEXT, &[store.as_bytes(), canonical_offer])
@@ -294,27 +278,6 @@ mod tests {
     }
 
     #[test]
-    fn a_mailbox_challenge_binds_endpoint_inbox_and_item() {
-        let challenge = mailbox_submit_work_challenge(
-            IrohEndpointId::from_bytes([1; 32]),
-            MailboxInboxId::from_bytes([2; 32]),
-            MailboxItemId::from_bytes([3; 32]),
-        );
-        let work = solved(&challenge, 8);
-        assert!(verify_work(TINY, &challenge, &work, 8).unwrap());
-        let other_item = mailbox_submit_work_challenge(
-            IrohEndpointId::from_bytes([1; 32]),
-            MailboxInboxId::from_bytes([2; 32]),
-            MailboxItemId::from_bytes([4; 32]),
-        );
-        assert!(!verify_work(TINY, &other_item, &work, 8).unwrap());
-        assert_ne!(
-            challenge,
-            friend_request_work_challenge(account(1), account(2))
-        );
-    }
-
-    #[test]
     fn a_join_link_challenge_binds_seed_room_link_and_requester() {
         let room = RoomId::from_bytes([5; 32]);
         let link = RoomOperationId::from_bytes([6; 32]);
@@ -367,7 +330,7 @@ mod tests {
 
     #[test]
     fn mailbox_offer_challenge_matches_independent_length_framing_vector() {
-        let store = hub_core::mailbox_next::ids::StoreId::from_bytes([17; 16]);
+        let store = hub_core::mailbox::ids::StoreId::from_bytes([17; 16]);
         let value = mailbox_work_challenge(store, &[1, 2, 3]);
         assert_eq!(
             data_encoding::HEXLOWER.encode(&value.0),
@@ -377,7 +340,7 @@ mod tests {
         assert_ne!(
             value,
             mailbox_work_challenge(
-                hub_core::mailbox_next::ids::StoreId::from_bytes([18; 16]),
+                hub_core::mailbox::ids::StoreId::from_bytes([18; 16]),
                 &[1, 2, 3]
             )
         );

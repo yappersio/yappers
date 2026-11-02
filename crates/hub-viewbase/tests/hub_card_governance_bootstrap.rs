@@ -12,10 +12,10 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_evidence_set_hash,
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
-    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DeviceManifest, DirectAddresses, RelayUrls},
+    ids::{GovernanceOpId, IrohEndpointId, ManifestId},
+    manifest::DeviceManifest,
     wire::{
-        Ed25519Signature, FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
+        Ed25519Signature, HubCardGovernanceBootstrapPurpose,
         HubCardGovernanceBootstrapRequestNonce, WireVersion,
     },
 };
@@ -46,7 +46,6 @@ struct Fixture {
     root: RootSigningKey,
     responder: DeviceKeyBundle,
     other: DeviceKeyBundle,
-    mailbox_inbox_id: MailboxInboxId,
     operations: Vec<GovernanceEnvelope>,
     manifest: DeviceManifest,
 }
@@ -59,15 +58,13 @@ impl Fixture {
             .unwrap();
         let responder = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
-        let mailbox_inbox_id = MailboxInboxId::from_bytes([10; 32]);
         let first = root
-            .authorize_device(&responder, endpoint(9), mailbox_inbox_id, refs([]), 0)
+            .authorize_device(&responder, endpoint(9), refs([]), 0)
             .unwrap();
         let second = root
             .authorize_device(
                 &other,
                 endpoint(19),
-                mailbox_inbox_id,
                 refs([first.unsigned.governance_op_id]),
                 1,
             )
@@ -81,7 +78,6 @@ impl Fixture {
             root,
             responder,
             other,
-            mailbox_inbox_id,
             operations,
             manifest,
         }
@@ -93,7 +89,6 @@ impl Fixture {
             endpoint(9),
             self.manifest.manifest_id,
             self.manifest.id_body.generation,
-            self.mailbox_inbox_id,
         )
     }
 
@@ -103,7 +98,6 @@ impl Fixture {
         iroh_endpoint_id: IrohEndpointId,
         manifest_id: ManifestId,
         manifest_generation: u32,
-        mailbox_inbox_id: MailboxInboxId,
     ) -> HubCard {
         signer
             .sign_hub_card(HubCardUnsigned {
@@ -119,11 +113,6 @@ impl Fixture {
                 manifest_id,
                 manifest_generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([11; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([12; 16]),
             })
             .unwrap()
     }
@@ -216,21 +205,12 @@ fn candidate_manifest_and_responder_selector_mismatches_fail_closed() {
             endpoint(9),
             ManifestId::from_bytes([81; 32]),
             fixture.manifest.id_body.generation,
-            fixture.mailbox_inbox_id,
         ),
         fixture.card_for(
             &fixture.responder,
             endpoint(9),
             fixture.manifest.manifest_id,
             fixture.manifest.id_body.generation + 1,
-            fixture.mailbox_inbox_id,
-        ),
-        fixture.card_for(
-            &fixture.responder,
-            endpoint(9),
-            fixture.manifest.manifest_id,
-            fixture.manifest.id_body.generation,
-            MailboxInboxId::from_bytes([82; 32]),
         ),
     ] {
         let evidence = fixture.evidence(card, &fixture.responder, &fixture.operations, 2);
@@ -254,7 +234,6 @@ fn candidate_manifest_and_responder_selector_mismatches_fail_closed() {
         endpoint(59),
         fixture.manifest.manifest_id,
         fixture.manifest.id_body.generation,
-        fixture.mailbox_inbox_id,
     );
     let evidence = fixture.evidence(wrong_device, &outsider, &fixture.operations, 2);
     assert_eq!(
@@ -267,7 +246,6 @@ fn candidate_manifest_and_responder_selector_mismatches_fail_closed() {
         endpoint(99),
         fixture.manifest.manifest_id,
         fixture.manifest.id_body.generation,
-        fixture.mailbox_inbox_id,
     );
     let evidence = fixture.evidence(
         endpoint_conflict,
@@ -290,7 +268,6 @@ fn semantic_rejected_conflicting_and_incomplete_closures_fail_closed() {
         .authorize_device(
             &fixture.other,
             endpoint(29),
-            fixture.mailbox_inbox_id,
             refs([first.unsigned.governance_op_id]),
             2,
         )
@@ -304,13 +281,7 @@ fn semantic_rejected_conflicting_and_incomplete_closures_fail_closed() {
 
     let conflicting = fixture
         .root
-        .authorize_device(
-            &fixture.responder,
-            endpoint(39),
-            fixture.mailbox_inbox_id,
-            refs([]),
-            0,
-        )
+        .authorize_device(&fixture.responder, endpoint(39), refs([]), 0)
         .unwrap();
     let conflicting_operations = vec![first, conflicting];
     let evidence = fixture.evidence(
@@ -327,13 +298,7 @@ fn semantic_rejected_conflicting_and_incomplete_closures_fail_closed() {
     let missing_parent = GovernanceOpId::from_bytes([99; 32]);
     let orphan = fixture
         .root
-        .authorize_device(
-            &fixture.responder,
-            endpoint(49),
-            fixture.mailbox_inbox_id,
-            refs([missing_parent]),
-            1,
-        )
+        .authorize_device(&fixture.responder, endpoint(49), refs([missing_parent]), 1)
         .unwrap();
     let card = fixture.card();
     let (request, anchor, pages) = bootstrap(&fixture.responder, &card, &[orphan], 1);

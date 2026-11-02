@@ -3,7 +3,7 @@
 
 use crate::transaction::WriteTransaction;
 use crate::{Result, StoreError, quota::Scope, schema, tables};
-use hub_core::mailbox_next::storage_types::data_rows::RateRow;
+use hub_core::mailbox::storage_types::data_rows::RateRow;
 
 pub(crate) struct Limit {
     pub(crate) category: u8,

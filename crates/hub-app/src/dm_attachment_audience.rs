@@ -424,14 +424,13 @@ impl DmServeContext {
             && device.device_id() == self.device.device_id()
             && device.generation() == self.device.generation()
             && delivery.envelope.from_account == self.account
+            && let Err(error) = self.add_pending(delivery)
         {
-            if let Err(error) = self.add_pending(delivery) {
-                tracing::warn!(
-                    account=?self.account,
-                    ?error,
-                    "a new DM's files could not join the audience"
-                );
-            }
+            tracing::warn!(
+                account=?self.account,
+                ?error,
+                "a new DM's files could not join the audience"
+            );
         }
     }
     fn confirm_participant(

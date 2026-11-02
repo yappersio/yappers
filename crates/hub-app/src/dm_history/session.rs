@@ -11,8 +11,8 @@ use hub_core::{
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
-    HubBiStream, HubDialer, HubProtocol, IrohEndpoint, IrohEndpointAddr,
-    MailboxFetchResponseFrameBudget, read_frame_with_byte_budget, write_frame,
+    FrameByteBudget, HubBiStream, HubDialer, HubProtocol, IrohEndpoint, IrohEndpointAddr,
+    read_frame_with_byte_budget, write_frame,
 };
 use hub_store::LocalIdentity;
 use tokio::{sync::mpsc, task::JoinHandle, time::timeout};
@@ -78,7 +78,7 @@ pub async fn sync_dm_history_peer(
             _ = reservation.cancel.cancelled() => Err(DmHistoryError::Cancelled),
             result = async {
                 let stream = connection.open_bi().await?;
-                run(app, identity, &device, context, stream, config, Some(endpoint)).await
+                run(app, identity, &device, context, stream, config).await
             } => result,
         };
         if result.is_err() {
@@ -97,7 +97,6 @@ pub(super) async fn run(
     context: AuthorizedPeerContext,
     stream: HubBiStream,
     config: DmHistorySessionConfig,
-    endpoint: Option<&IrohEndpoint>,
 ) -> Result<DmHistorySyncReport, DmHistoryError> {
     authorization::revalidate(app, identity, device, &context)?;
     let (log_id, head_seq) = app.store().message_archive().history_log()?;
@@ -134,7 +133,7 @@ pub(super) async fn run(
         Ok(())
     }));
     queue(&writer, &hello).await?;
-    let mut budget = MailboxFetchResponseFrameBudget::new(config.max_session_bytes);
+    let mut budget = FrameByteBudget::new(config.max_session_bytes);
     let remote_frame = read_frame_with_byte_budget(
         recv.recv_mut(),
         &[MessageType::DmHistoryHello],
@@ -189,7 +188,7 @@ pub(super) async fn run(
                     Ok(frame) => frame,
                     Err(error) => {
                         let local_budget = matches!(&error, hub_net::FrameIoError::Resource(
-                            hub_net::ProtocolResourceError::MailboxFetchResponseByteLimit));
+                            hub_net::ProtocolResourceError::FrameByteLimit));
                         if local_budget || (is_budget_transport_end(&error)
                             && (has_progress(&report, cursor) || report.pages_sent >= config.max_pages
                                 || report.pages_received >= config.max_pages))
@@ -310,13 +309,12 @@ pub(super) async fn run(
                     let applied = match refused {
                         Some(error) => Err(error),
                         None => {
-                            admission::apply(
+                            admission::apply_entry(
                                 app,
                                 identity,
                                 device,
                                 admission::CopySource::Session(&context),
                                 entry,
-                                endpoint,
                             )
                             .await
                         }

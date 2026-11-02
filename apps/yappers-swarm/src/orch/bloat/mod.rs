@@ -248,10 +248,11 @@ pub struct JoinRecord {
 #[serde(rename_all = "camelCase")]
 pub struct MailboxSample {
     pub at_s: u64,
-    pub queue_count: u64,
-    pub queue_bytes: u64,
-    pub stranger_items: u64,
-    pub resolvers: u64,
+    pub resident_items: u64,
+    pub retained_identities: u64,
+    pub terminal_bytes: u64,
+    pub record_bytes: u64,
+    pub control_bytes: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -326,7 +327,7 @@ pub struct Bloat {
     fleet: Arc<Fleet>,
     ledger: SharedLedger,
     log: EventLog,
-    mailbox: Option<hub_mailbox::MailboxHealth>,
+    mailbox: Option<Arc<hub_mailbox::Service>>,
     mailbox_endpoint: Option<String>,
     records: Mutex<Records>,
     t0: OnceLock<Instant>,
@@ -354,7 +355,7 @@ impl Bloat {
         fleet: Arc<Fleet>,
         ledger: SharedLedger,
         log: EventLog,
-        mailbox: Option<hub_mailbox::MailboxHealth>,
+        mailbox: Option<Arc<hub_mailbox::Service>>,
         mailbox_endpoint: Option<String>,
     ) -> Arc<Self> {
         let tables_csv = Csv::create(&run_dir.join("tables.csv"), sample::TABLES_HEADER);
@@ -1756,15 +1757,16 @@ impl Bloat {
         let Some(health) = &self.mailbox else {
             return;
         };
-        let Ok(snapshot) = health.snapshot() else {
+        let Ok(snapshot) = health.statistics() else {
             return;
         };
         let sample = MailboxSample {
             at_s: self.window_s(),
-            queue_count: snapshot.store.queue_count,
-            queue_bytes: snapshot.store.queue_bytes,
-            stranger_items: snapshot.store.stranger_items,
-            resolvers: snapshot.store.resolver_count,
+            resident_items: snapshot.store.resident_items,
+            retained_identities: snapshot.store.retained_identities,
+            terminal_bytes: snapshot.store.terminal_bytes,
+            record_bytes: snapshot.store.record_bytes,
+            control_bytes: snapshot.store.control_bytes,
         };
         self.records().mailbox.push(sample);
     }

@@ -8,21 +8,20 @@
 use std::fmt;
 
 use hub_core::{
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::encode_canonical_body,
     governance::{
         DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, GovernanceActionPayload,
         GovernanceEnvelope, GovernanceOpIdBody, GovernanceRefs, GovernanceUnsigned,
         derive_governance_op_id,
     },
-    ids::{DeviceId, IrohEndpointId, MailboxInboxId, OperationId},
+    ids::{DeviceId, IrohEndpointId, OperationId},
     manifest::ManifestGovernanceProof,
     wire::{GovernanceActionKind, SparseMerkleRoot, WireVersion},
 };
 
 use crate::{
-    CryptoError, DeviceKeyBundle, RootSigningKey,
-    provider::validate_hpke_public_key,
-    signing::{verify_manifest_checkpoint, verify_root_governance},
+    CryptoError, DeviceKeyBundle, RootSigningKey, provider::validate_hpke_public_key,
+    signing::verify_manifest_checkpoint,
 };
 
 impl RootSigningKey {
@@ -30,7 +29,6 @@ impl RootSigningKey {
         &self,
         device: &DeviceKeyBundle,
         iroh_endpoint_id: IrohEndpointId,
-        mailbox_inbox_id: MailboxInboxId,
         parents: GovernanceRefs,
         logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
@@ -42,7 +40,6 @@ impl RootSigningKey {
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
             iroh_endpoint_id,
-            mailbox_inbox_id,
         };
         self.authorize_device_payload(payload, parents, logical_height)
     }
@@ -72,7 +69,6 @@ impl RootSigningKey {
         &self,
         device: &DeviceKeyBundle,
         iroh_endpoint_id: IrohEndpointId,
-        mailbox_inbox_id: MailboxInboxId,
         parents: GovernanceRefs,
         logical_height: u64,
     ) -> Result<GovernanceEnvelope, CryptoError> {
@@ -85,7 +81,6 @@ impl RootSigningKey {
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
                 iroh_endpoint_id,
-                mailbox_inbox_id,
             },
             parents,
             logical_height,
@@ -206,6 +201,7 @@ impl RootSigningKey {
 
 pub struct CryptographicallyVerifiedManifestProof<'a> {
     proof: &'a ManifestGovernanceProof,
+    manifest: hub_core::manifest::DeviceManifest,
 }
 
 impl CryptographicallyVerifiedManifestProof<'_> {
@@ -216,7 +212,7 @@ impl CryptographicallyVerifiedManifestProof<'_> {
 
     #[must_use]
     pub fn manifest(&self) -> &hub_core::manifest::DeviceManifest {
-        &self.proof.manifest
+        &self.manifest
     }
 }
 
@@ -224,7 +220,7 @@ impl fmt::Debug for CryptographicallyVerifiedManifestProof<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("CryptographicallyVerifiedManifestProof")
-            .field("manifest_id", &self.proof.manifest.manifest_id)
+            .field("manifest_id", &self.manifest.manifest_id)
             .field(
                 "governance_operation_count",
                 &self.proof.governance_operations.len(),
@@ -244,18 +240,22 @@ pub fn verify_manifest_governance_proof(
         return Err(CryptoError::MissingGovernanceEvidence);
     }
 
-    let account_id = proof.manifest.id_body.account_id;
+    let manifest = proof
+        .manifest
+        .decode()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let account_id = manifest.id_body.account_id;
     for operation in proof.governance_operations.as_slice() {
         verify_governance_operation_crypto(account_id, operation)?;
     }
-    for entry in proof.manifest.id_body.active_devices.as_slice() {
+    for entry in manifest.id_body.active_devices.as_slice() {
         validate_hpke_public_key(entry.encryption_public_key)?;
     }
     if let Some(checkpoint) = &proof.checkpoint {
         verify_manifest_checkpoint(account_id, checkpoint)?;
     }
 
-    Ok(CryptographicallyVerifiedManifestProof { proof })
+    Ok(CryptographicallyVerifiedManifestProof { proof, manifest })
 }
 
 /// Verifies one governance node's canonical id, root signature, and nested
@@ -264,29 +264,5 @@ pub fn verify_governance_operation_crypto(
     account_id: hub_core::ids::AccountId,
     operation: &GovernanceEnvelope,
 ) -> Result<(), CryptoError> {
-    if matches!(
-        operation.signer,
-        hub_core::governance::GovernanceSigner::Device { .. }
-    ) {
-        crate::signing::verify_device_activation_signature(account_id, operation)?;
-        return Ok(());
-    }
-    verify_root_governance(account_id, operation)?;
-    verify_governance_action_crypto(operation)
-}
-
-fn verify_governance_action_crypto(operation: &GovernanceEnvelope) -> Result<(), CryptoError> {
-    if operation.unsigned.id_body.action_kind == GovernanceActionKind::AUTHORIZE {
-        let payload = decode_canonical_body::<DeviceAuthorizedPayload>(
-            operation.unsigned.id_body.action_payload.as_slice(),
-        )
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        validate_hpke_public_key(payload.encryption_public_key)
-    } else {
-        decode_canonical_body::<DeviceRevokedWithLanesPayload>(
-            operation.unsigned.id_body.action_payload.as_slice(),
-        )
-        .map(|_| ())
-        .map_err(|_| CryptoError::InvalidProtocolBody)
-    }
+    crate::mailbox::verify_mailbox_governance_operation(account_id, operation)
 }

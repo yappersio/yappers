@@ -1660,6 +1660,7 @@ dependencies = [
  "hub-net",
  "hub-store",
  "hub-viewbase",
+ "iroh",
  "iroh-relay",
  "rpassword",
  "serde",
@@ -2954,6 +2955,7 @@ dependencies = [
  "hub-core",
  "hub-crypto",
  "hub-mailbox",
+ "hub-mailbox-store",
  "hub-net",
  "hub-room",
  "hub-store",
@@ -2965,6 +2967,7 @@ dependencies = [
  "postcard",
  "redb",
  "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "time",
@@ -3114,7 +3117,6 @@ dependencies = [
 name = "hub-mailbox"
 version = "0.1.0"
 dependencies = [
- "axum",
  "blake3",
  "clap",
  "data-encoding",
@@ -3128,15 +3130,11 @@ dependencies = [
  "hub-viewbase",
  "iroh",
  "libc",
- "postcard",
  "redb",
  "reqwest",
- "serde",
- "serde_json",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
- "toml 1.1.2+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -9642,6 +9640,8 @@ name = "yappers-swarm"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "hub-app",
+ "hub-core",
  "hub-desktop",
  "hub-mailbox",
  "hub-net",

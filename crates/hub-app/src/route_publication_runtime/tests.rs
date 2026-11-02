@@ -14,9 +14,12 @@ use super::{
     },
 };
 
-fn digest(marker: u8) -> DeviceRouteEnvelopeDigest {
-    DeviceRouteEnvelopeDigest::from_bytes([marker; 32])
+fn source(marker: u8) -> super::PublicationSource {
+    (DeviceRouteEnvelopeDigest::from_bytes([marker; 32]), 0, 0)
 }
+
+#[path = "tests/control.rs"]
+mod control;
 
 #[tokio::test]
 async fn startup_reply_waits_for_the_startup_publication() {
@@ -40,7 +43,7 @@ async fn startup_reply_waits_for_the_startup_publication() {
 fn one_publication_is_in_flight_at_a_time() {
     let now = Instant::now();
     assert!(publication_due(None, None, None, now));
-    assert!(!publication_due(Some(digest(1)), None, None, now));
+    assert!(!publication_due(Some(source(1)), None, None, now));
 }
 
 #[test]
@@ -48,7 +51,7 @@ fn a_failed_publication_waits_for_its_retry_and_stops_after_nine_attempts() {
     let now = Instant::now();
     let due = now + Duration::from_secs(1);
     let failed = FailedAttempts {
-        digest: digest(2),
+        source: source(2),
         count: 1,
     };
     assert!(!publication_due(None, Some(failed), Some(due), now));

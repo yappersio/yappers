@@ -11,13 +11,16 @@ mod connection_observer;
 pub mod dht;
 mod diagnostics;
 pub mod endpoint;
+mod frame_budget;
 pub mod frame_io;
+pub use frame_budget::FrameByteBudget;
 pub mod live_audio;
 #[cfg(any(test, feature = "swarm-hooks"))]
 pub mod local_pkarr;
-mod mailbox_probe;
-/// Signed current mailbox discovery, compiled before product integration.
-pub mod mailbox_probe_next;
+/// Explicit installed mailbox pins and their verified configured service entries.
+pub mod mailbox_catalog;
+/// Signed current mailbox discovery verified against configured service pins.
+pub mod mailbox_probe;
 pub mod peer_protocol;
 pub mod protocols;
 pub mod push;
@@ -80,49 +83,45 @@ pub use endpoint::{
     endpoint_addr_from_id, wait_until_reachable, wait_until_reachable_or_last_resort,
 };
 pub use frame_io::{
-    AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError,
-    MailboxFetchResponseFrameBudget, OwnedFrame, read_frame, read_frame_generic, read_frame_or_eof,
-    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
-    read_frame_with_byte_budget, read_wire_body, write_frame, write_frame_generic,
-    write_frame_until, write_wire_body,
+    AuthorityExchangeFrameBudget, FrameIoError, GenericFrameIoError, OwnedFrame, read_frame,
+    read_frame_generic, read_frame_or_eof, read_frame_with_authority_exchange_admission,
+    read_frame_with_authority_exchange_budget, read_frame_with_byte_budget, read_wire_body,
+    write_frame, write_frame_generic, write_frame_until, write_wire_body,
 };
-pub use mailbox_probe::{MailboxProbeError, probe_mailbox};
+pub use mailbox_probe::{
+    ProbeError as MailboxProbeError, ProbeOutcome, ProbeRequest, probe_mailbox,
+};
 pub use peer_protocol::{
     AlpnConnectError, PEER_LACKS_PROTOCOL_CAPACITY, PEER_LACKS_PROTOCOL_CONFIRM_SPACING,
     PEER_LACKS_PROTOCOL_CONFIRM_WINDOW, PEER_LACKS_PROTOCOL_FIRST_BLOCK,
     PEER_LACKS_PROTOCOL_MAX_BLOCK, PeerLacksProtocol, connect_alpn, forget_local_endpoint,
     note_peer_refused_protocol, note_peer_speaks_protocol, peer_lacks_protocol,
 };
-/// Current mailbox adapters, retained under the preparation name until integration.
-pub use protocols::mailbox_next;
+pub use protocols::friend_recovery;
+/// Bounded mailbox transport and connection-bound reader sessions.
+pub use protocols::mailbox;
 pub use protocols::{
     ConnectionPool, DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler,
-    DeviceCatalogService, DeviceCatalogServiceError, FetchedRecoveryClosure, FriendControlBody,
-    FriendPacketClient, FriendPacketClientError, FriendPacketHandler, FriendPacketService,
-    FriendPacketServiceError, FriendReceipt, FriendRequestClient, FriendRequestClientError,
-    FriendRequestHandler, FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
+    DeviceCatalogService, DeviceCatalogServiceError, FriendControlBody, FriendPacketClient,
+    FriendPacketClientError, FriendPacketHandler, FriendPacketService, FriendPacketServiceError,
+    FriendReceipt, FriendRequestClient, FriendRequestClientError, FriendRequestHandler,
+    FriendRequestService, FriendRequestServiceError, FriendTypingSendError,
     FriendTypingSendOutcome, HubCardGovernanceBootstrapResponse,
     HubCardGovernanceBootstrapResponseBuildError, HubCardGovernanceBootstrapResponseBuilder,
     MAX_DEVICE_CATALOG_RESPONSE_BYTES, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,
-    MAX_MAILBOX_FETCH_RESPONSE_BYTES, MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES,
-    MAX_MANIFEST_REFRESH_RESPONSE_BODY_BYTES, MAX_PEER_GOVERNANCE_RESPONSE_BYTES, MailboxClient,
-    MailboxClientError, MailboxFetchFrame, MailboxFetchFrames, MailboxFetchItemBody,
-    MailboxFetchResponseFrames, MailboxItemFrame, MailboxPeer, MailboxProtocolHandler,
-    MailboxProtocolRequest, MailboxProtocolResponse, MailboxProtocolService,
-    MailboxProtocolServiceError, ManifestRefreshClient, ManifestRefreshClientError,
-    ManifestRefreshHandler, ManifestRefreshResponse, ManifestRefreshResponseBuilder,
-    ManifestRefreshService, ManifestRefreshServiceError, PairingBootstrapDelivery,
-    PairingBootstrapService, PairingClient, PairingClientError, PairingCombinedHandler,
-    PairingGovernanceProvider, PairingHandler, PairingRecoveryClient, PairingRecoveryClientError,
-    PairingRecoveryHandler, PairingRecoveryInstallSession, PairingRecoveryService,
-    PairingRecoveryServiceError, PairingResponseDelivery, PairingService, PairingServiceError,
-    PeerGovernanceClient, PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
+    MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES, MAX_MANIFEST_REFRESH_RESPONSE_BODY_BYTES,
+    MAX_PEER_GOVERNANCE_RESPONSE_BYTES, MailboxClient, MailboxHandler, MailboxService,
+    MailboxSession, ManifestRefreshClient, ManifestRefreshClientError, ManifestRefreshHandler,
+    ManifestRefreshResponse, ManifestRefreshResponseBuilder, ManifestRefreshService,
+    ManifestRefreshServiceError, PairingBootstrapDelivery, PairingBootstrapService, PairingClient,
+    PairingClientError, PairingCombinedHandler, PairingGovernanceProvider, PairingHandler,
+    PairingRecoveryClient, PairingRecoveryClientError, PairingRecoveryHandler,
+    PairingRecoveryInstallSession, PairingRecoveryService, PairingRecoveryServiceError,
+    PairingResponseDelivery, PairingService, PairingServiceError, PeerGovernanceClient,
+    PeerGovernanceClientError, PeerGovernanceHandler, PeerGovernanceService,
     PeerGovernanceServiceError, PreparedFriendReceipt, PreparedHubCardGovernanceBootstrapResponse,
     PreparedManifestRefreshResponse, PreparedPairingBootstrap, PreparedPairingRecovery,
-    PreparedPairingResponse, RecoveryReadError, RecoveryReadPageSource, RecoveryReadPages,
-    UnverifiedMailboxFetchFrame, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
-    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components,
+    PreparedPairingResponse,
 };
 pub use recovery_paged_io::{ACCOUNT_RECOVERY_PAGED_DIRECTION_BYTES, AccountRecoveryPagedIo};
 pub use relay_date::relay_clock_offset;
@@ -143,7 +142,7 @@ pub use resources::{
     AuthorityTransferResources, ConnectionStreams, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
     PEER_GOVERNANCE_EXCHANGE_HARD_MAX, PairingPreAuthorizationResources,
     PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
-    StrangerConnections, StreamPermit, manifest_authority_exchange_timeout,
+    SourceAddress, StrangerConnections, StreamPermit, manifest_authority_exchange_timeout,
 };
 pub use resources::{
     HubBiStream, HubConnectError, HubConnection, HubConnectionEvent, HubConnectionEvents,

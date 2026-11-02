@@ -6,7 +6,7 @@ use crate::{
     StoreError, capacity::BackendEvent, counters, data, group::tests::put, schema, tables,
     test_hooks::CommitPoint, test_support::Fixture,
 };
-use hub_core::mailbox_next::{copy::SizeClass, error::ErrorCode, ids::CopyId};
+use hub_core::mailbox::{copy::SizeClass, error::ErrorCode, ids::CopyId};
 use std::{
     io,
     sync::{

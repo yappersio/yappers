@@ -12,7 +12,9 @@ Group=yappers-mailbox
 UMask=0077
 StateDirectory=yappers-mailbox
 StateDirectoryMode=0700
-ExecStart=/opt/yappers/current/hub-mailbox --data-dir /var/lib/yappers-mailbox --health-bind 127.0.0.1:9464 --write-client-config /var/lib/yappers-mailbox/mailbox-client.json --first-contact-work
+Environment=RUST_LOG=warn
+EnvironmentFile=/var/lib/yappers-mailbox/store.env
+ExecStart=/opt/yappers/current/hub-mailbox --data-dir /var/lib/yappers-mailbox --store-id ${HUB_MAILBOX_STORE_ID} --bind-port 7843
 Restart=on-failure
 RestartSec=5s
 KillSignal=SIGINT
@@ -21,9 +23,7 @@ TimeoutStopSec=15s
 NoNewPrivileges=true
 PrivateDevices=true
 PrivateTmp=true
-# Off so the time answer can read the kernel sync status (read-only adjtimex); with no
-# capabilities the service still cannot set the clock.
-ProtectClock=false
+ProtectClock=true
 ProtectControlGroups=true
 ProtectHome=true
 ProtectHostname=true

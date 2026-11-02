@@ -79,6 +79,8 @@ async fn accepted_pair() -> AcceptedPair {
     receiver_app
         .install_local_hub_card(&receiver_card, installed_at)
         .unwrap();
+    know_peer(&sender_app, &receiver);
+    know_peer(&receiver_app, &sender);
     let sender_device = Arc::new(sender.device);
     let receiver_device = Arc::new(receiver.device);
 
@@ -90,27 +92,19 @@ async fn accepted_pair() -> AcceptedPair {
             &sender_card,
             &receiver_card,
             FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            None,
             1_000,
             &mut PatternEntropy(161),
         )
         .unwrap();
-    let request_receipt = FriendRequestIngress::with_clock(
+    current_admission::admit(
         Arc::clone(&receiver_app),
-        Arc::clone(&receiver_device),
-        receiver_proof.clone(),
-        fixed_time,
+        &receiver_device,
+        &requested.request,
+        sender.proof.governance_operations.as_slice(),
+        2_000,
     )
-    .unwrap()
-    .receive_test(
-        sender_live.peer(),
-        FriendControlBody::Request(requested.request),
-    )
+    .await
     .unwrap();
-    sender_app
-        .deliveries()
-        .apply_test_receipt_exchange(&request_receipt, 2_100)
-        .unwrap();
     let accepted = receiver_app
         .friend_authoring()
         .accept(
@@ -132,7 +126,7 @@ async fn accepted_pair() -> AcceptedPair {
     .unwrap()
     .receive_test(
         receiver_live.peer(),
-        FriendControlBody::Decision(accepted.decision),
+        FriendControlBody::decision(accepted.decision),
     )
     .unwrap();
     receiver_app
@@ -149,8 +143,8 @@ async fn accepted_pair() -> AcceptedPair {
         receiver_device,
         sender_proof,
         receiver_proof,
-        sender_manifest,
-        receiver_manifest,
+        sender_manifest: sender_manifest.decode().unwrap(),
+        receiver_manifest: receiver_manifest.decode().unwrap(),
         sender_endpoint_secret,
         receiver_endpoint_secret,
         sender_account,

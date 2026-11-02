@@ -147,6 +147,10 @@ impl ScopedRoomUseCases {
     }
 
     /// Current-root delivery only: never grants a retired root for historical repair.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Audience grants bind the current device and authority to channel recipients and the pending operation batch."
+    )]
     pub(super) fn author_audience_grants(
         &self,
         device: &DeviceKeyBundle,
@@ -232,10 +236,10 @@ impl ScopedRoomUseCases {
             if state.membership(account).is_none() {
                 return Ok(false);
             }
-            if !authorities.contains_key(&account) {
+            if let std::collections::btree_map::Entry::Vacant(e) = authorities.entry(account) {
                 match self.resolve_authority(state.room_id(), account) {
                     Ok(authority) => {
-                        authorities.insert(account, epoch_rotation::AccountDevices::of(&authority));
+                        e.insert(epoch_rotation::AccountDevices::of(&authority));
                     }
                     Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
                     Err(error) => return Err(error),

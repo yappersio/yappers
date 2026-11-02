@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{grants::usage_key, test_support::Fixture};
-use hub_core::mailbox_next::storage_types::control_rows::ControlUsage;
+use hub_core::mailbox::storage_types::control_rows::ControlUsage;
 
 fn dirty(f: &Fixture) -> [u8; 32] {
     f.store

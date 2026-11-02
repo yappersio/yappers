@@ -1049,16 +1049,14 @@ async fn finish_ticket_join_inner(
     invite_operation_id: RoomOperationId,
     now_ms: u64,
 ) -> Result<(), ScopedJoinError> {
-    if let Err(error) = validate_join_request(
+    validate_join_request(
         app,
         room_id,
         peer_account_id,
         &request,
         invite_operation_id,
         now_ms,
-    ) {
-        return Err(error);
-    }
+    )?;
 
     let accepted_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
     let operation = match accepted_frame.kind {

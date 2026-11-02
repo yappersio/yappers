@@ -156,8 +156,7 @@ function pendingSnapshot(): AppSnapshot {
       supportedSchemaVersion: 1,
       contentStorageDegraded: false,
       network: { state: "waiting_for_account" },
-      mailbox: { state: "ready" },
-    },
+      },
     account: {
       state: "ready",
       accountId: "account-id",

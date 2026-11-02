@@ -1,4 +1,4 @@
-//! Bounded outer carriers for pairing and mailbox control protocols.
+//! Bounded outer carriers for pairing control protocols.
 
 use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
@@ -8,11 +8,7 @@ use crate::{
     bounded::BoundedBytes,
     codec::{CanonicalBody, decode_canonical_body, encode_canonical_body},
     ids::PairingSessionId,
-    limits::{
-        CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES, MAILBOX_COMMAND_BODY_BYTES,
-        MAILBOX_RECORD_BODY_BYTES,
-    },
-    mailbox::{MailboxError, MailboxRecord},
+    limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
     manifest_authority::ManifestAuthorityPage,
     message::MessageType,
     pairing::{
@@ -26,11 +22,10 @@ use crate::{
     pairing_recovery::{
         PairingRecoveryBootstrap, PairingRecoveryInstalled, PairingRecoveryRequest,
     },
-    wire::{MailboxCommandCarrierKind, PairingCarrierKind, WireVersion},
+    wire::{PairingCarrierKind, WireVersion},
 };
 
 pub type ControlPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
-pub type MailboxCommandPayload = BoundedBytes<MAILBOX_RECORD_BODY_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingBody {
@@ -41,25 +36,6 @@ pub struct PairingBody {
     pub schema_version: u16,
     pub payload: ControlPayload,
     pub ext: crate::codec::OpaqueExtensions,
-}
-
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MailboxCommand {
-    pub version: WireVersion,
-    pub command_kind: MailboxCommandCarrierKind,
-    pub schema_version: u16,
-    pub payload: MailboxCommandPayload,
-    pub ext: crate::codec::OpaqueExtensions,
-}
-
-impl std::fmt::Debug for MailboxCommand {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("MailboxCommand")
-            .field("command_kind", &self.command_kind)
-            .field("schema_version", &self.schema_version)
-            .finish_non_exhaustive()
-    }
 }
 
 impl PairingBody {
@@ -596,7 +572,12 @@ fn validate_governance_request_for_bootstrap(
         .map_err(|_| PairingControlError::InvalidPayload)?;
     let unsigned = &request.unsigned;
     if unsigned.account_id != transcript.challenge.requested_account_id
-        || unsigned.target_manifest_id != bundle.manifest.manifest_id
+        || unsigned.target_manifest_id
+            != bundle
+                .manifest
+                .decode()
+                .map_err(|_| PairingControlError::InvalidPayload)?
+                .manifest_id
         || unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
         || unsigned.limit != bundle.catch_up.governance_page_records
         || unsigned.bootstrap_hash != envelope.bootstrap_hash
@@ -643,7 +624,12 @@ fn validate_governance_request_for_recovery(
         .map_err(|_| PairingControlError::InvalidPayload)?;
     let unsigned = &request.unsigned;
     if unsigned.account_id != recovery_request.unsigned.requester.account_id
-        || unsigned.target_manifest_id != bundle.manifest.manifest_id
+        || unsigned.target_manifest_id
+            != bundle
+                .manifest
+                .decode()
+                .map_err(|_| PairingControlError::InvalidPayload)?
+                .manifest_id
         || unsigned.target_heads.as_slice() != bundle.catch_up.governance_heads.as_slice()
         || unsigned.limit != bundle.catch_up.governance_page_records
         || unsigned.bootstrap_hash != metadata.bootstrap_hash
@@ -673,38 +659,10 @@ fn validate_bootstrap_envelope_for_transcript(
     Ok(())
 }
 
-impl MailboxCommand {
-    pub fn from_record(record: &MailboxRecord) -> Result<Self, MailboxError> {
-        Ok(Self {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
-            schema_version: 1,
-            payload: MailboxCommandPayload::new(encode_canonical_body(record)?)?,
-        })
-    }
-
-    pub fn decode_record(&self) -> Result<MailboxRecord, MailboxError> {
-        if self.schema_version != 1 {
-            return Err(MailboxError::UnexpectedRecord);
-        }
-        Ok(decode_canonical_body(self.payload.as_slice())?)
-    }
-
-    pub fn validate_shape(&self) -> Result<(), ControlShapeError> {
-        if self.schema_version != 1 {
-            return Err(ControlShapeError::InvalidMailboxSchema);
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ControlShapeError {
     #[error("pairing carrier schema version must be exactly one")]
     InvalidPairingSchema,
-    #[error("mailbox carrier schema version must be exactly one")]
-    InvalidMailboxSchema,
     #[error("pairing expiry must be nonzero")]
     ZeroPairingExpiry,
     #[error("pairing carrier payload must not be empty")]
@@ -732,12 +690,4 @@ canonical_body!(
     PairingBody::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
     wire = MessageType::Pairing
-);
-canonical_body!(
-    MailboxCommand,
-    "mailbox-command-v1",
-    MAILBOX_COMMAND_BODY_BYTES,
-    MailboxCommand::validate_shape;
-    ext = crate::limits::SMALL_EXTENSION_BYTES;
-    wire = MessageType::MailboxCommand
 );

@@ -1,3 +1,8 @@
+//! Current governance persistence, bounded graph indexes and prepared transactional commits.
+
+mod value;
+use value::{decode_operation, encode_operation};
+
 use std::collections::BTreeMap;
 
 use hub_core::{
@@ -712,61 +717,6 @@ fn operation_id_from_key(
             .try_into()
             .expect("fixed governance operation id"),
     ))
-}
-
-fn encode_operation(canonical: &[u8]) -> Result<Vec<u8>, GovernanceStoreError> {
-    if canonical.len() > GOVERNANCE_SIGNED_OP_BODY_BYTES {
-        return Err(GovernanceStoreError::Corrupt(
-            "governance value exceeds byte quota",
-        ));
-    }
-    let length = u32::try_from(canonical.len())
-        .map_err(|_| GovernanceStoreError::Corrupt("governance value length overflow"))?;
-    let mut encoded = Vec::with_capacity(VALUE_HEADER_BYTES + canonical.len());
-    encoded.extend_from_slice(&VALUE_VERSION.to_be_bytes());
-    encoded.extend_from_slice(&length.to_be_bytes());
-    encoded.extend_from_slice(canonical);
-    Ok(encoded)
-}
-
-fn decode_operation(
-    encoded: &[u8],
-    account_id: AccountId,
-    operation_id: GovernanceOpId,
-) -> Result<GovernanceEnvelope, GovernanceStoreError> {
-    if encoded.len() < VALUE_HEADER_BYTES {
-        return Err(GovernanceStoreError::Corrupt(
-            "governance value header is truncated",
-        ));
-    }
-    if u16::from_be_bytes(encoded[..2].try_into().expect("fixed slice")) != VALUE_VERSION {
-        return Err(GovernanceStoreError::Corrupt(
-            "unsupported governance value version",
-        ));
-    }
-    let declared = u32::from_be_bytes(encoded[2..6].try_into().expect("fixed slice")) as usize;
-    if declared > GOVERNANCE_SIGNED_OP_BODY_BYTES {
-        return Err(GovernanceStoreError::Corrupt(
-            "governance value exceeds byte quota",
-        ));
-    }
-    if declared != encoded.len() - VALUE_HEADER_BYTES {
-        return Err(GovernanceStoreError::Corrupt(
-            "governance value length mismatch",
-        ));
-    }
-    let envelope = decode_canonical_body::<GovernanceEnvelope>(&encoded[VALUE_HEADER_BYTES..])
-        .map_err(|_| GovernanceStoreError::Corrupt("governance canonical value is invalid"))?;
-    if envelope.unsigned.id_body.account_id != account_id
-        || envelope.unsigned.governance_op_id != operation_id
-    {
-        return Err(GovernanceStoreError::Corrupt(
-            "governance storage key mismatch",
-        ));
-    }
-    verify_governance_operation_crypto(account_id, &envelope)
-        .map_err(|_| GovernanceStoreError::Corrupt("governance root signature is invalid"))?;
-    Ok(envelope)
 }
 
 fn validate_frontier_graph<O, R>(

@@ -89,7 +89,8 @@ impl Default for LimitsSection {
 
 impl GatewayConfig {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let config: Self = toml::from_str(text).map_err(|error| error.to_string())?;
+        let config: Self =
+            toml::from_str(text).map_err(|_| "invalid gateway configuration".to_owned())?;
         if config.hpke_keys.is_empty() || config.hpke_keys.len() > 2 {
             return Err("hpke_keys names the current key, and at most one before it".to_owned());
         }
@@ -156,5 +157,11 @@ mod tests {
             config.limits.messages_per_hour,
             LimitsSection::default().messages_per_hour
         );
+    }
+
+    #[test]
+    fn malformed_config_does_not_echo_credential_contents() {
+        let error = GatewayConfig::parse("listen = '127.0.0.1:8450'\nhpke_keys = ['/key']\nprivate_key = 'DO_NOT_ECHO_THIS_SECRET'\n").unwrap_err();
+        assert_eq!(error, "invalid gateway configuration");
     }
 }

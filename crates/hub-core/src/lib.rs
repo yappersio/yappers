@@ -11,7 +11,8 @@ mod region_growth;
 
 pub mod account_backup;
 pub mod account_backup_buddy;
-pub mod account_format_next;
+#[cfg(test)]
+mod account_format_vectors;
 pub mod account_governance;
 pub mod account_state_export;
 pub mod account_view;
@@ -45,6 +46,8 @@ pub mod frame;
 pub mod friend;
 pub mod friend_code;
 pub mod friend_invite;
+/// Independent root-authorized friend-assisted history framing and bodies.
+pub mod friend_recovery;
 pub mod friend_request_attempt;
 pub mod friend_request_control;
 pub mod governance;
@@ -55,9 +58,6 @@ pub mod ids;
 pub mod key_bundle;
 pub mod limits;
 pub mod mailbox;
-pub mod mailbox_next;
-pub mod mailbox_recovery;
-mod mailbox_resolver_governance;
 pub mod manifest;
 pub mod manifest_authority;
 pub mod manifest_authority_closure;

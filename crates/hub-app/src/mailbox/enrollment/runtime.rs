@@ -1,0 +1,175 @@
+//! The existing foreground account owner resumes attended targets; no root or service seed enters DeviceSync.
+use super::*;
+use hub_core::ids::AccountId;
+use hub_crypto::VaultRecordKind;
+use hub_store::{LocalIdentityKind, VaultKey};
+
+pub(crate) async fn resume_foreground(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    account: AccountId,
+    device: &DeviceKeyBundle,
+) -> Result<(), InitialSetupError> {
+    if !app
+        .mailbox_foreground
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Ok(());
+    }
+    let identity = app
+        .store()
+        .local_identity()
+        .map_err(hub_store::mailbox::MailboxError::from)?
+        .ok_or(InitialSetupError::Binding)?;
+    if identity.account_id() != account || identity.kind() != LocalIdentityKind::Root {
+        return Ok(());
+    }
+    let initial = app
+        .store()
+        .mailbox()
+        .current_control_image(account)?
+        .is_none();
+    if initial {
+        if app
+            .store()
+            .mailbox()
+            .initial_setup(account)?
+            .is_none_or(|intent| intent.completed)
+        {
+            return Ok(());
+        }
+    } else {
+        let pending = app.store().mailbox().pending_store_enrollments(account)?;
+        if !pending.is_empty() {
+            let mut ready = false;
+            for row in &pending {
+                ready |= app
+                    .store()
+                    .mailbox()
+                    .store_enrollment_readiness(account, row.store)?
+                    .missing
+                    .is_empty();
+            }
+            if !ready {
+                return Ok(());
+            }
+        } else if next_target(app, account)?.is_none() {
+            return Ok(());
+        }
+    }
+    let root = match app.app_password_open_root(account) {
+        Ok(Some(root)) => root,
+        Ok(None) => match app
+            .store()
+            .vault()
+            .unlock_root_platform_user(VaultKey::new(account, VaultRecordKind::Root))
+            .await
+        {
+            Ok(root) => root,
+            Err(_) => return Ok(()),
+        },
+        Err(_) => return Ok(()),
+    };
+    if initial {
+        return crate::mailbox::initial_setup::initialize_current(
+            app,
+            &root,
+            identity,
+            endpoint,
+            device,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .await;
+    }
+    reconcile_with_root(
+        app,
+        &root,
+        endpoint,
+        device,
+        hub_core::time::unix_now_ms_saturating(),
+    )
+    .await
+}
+
+pub(crate) async fn reconcile_with_root(
+    app: &HubApp,
+    root: &RootVaultSession,
+    endpoint: &IrohEndpoint,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+) -> Result<(), InitialSetupError> {
+    let account = root.root().account_id();
+    if !app
+        .mailbox_foreground
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Ok(());
+    }
+    let catalog = app.mailbox_catalog()?;
+    app.store()
+        .mailbox()
+        .cleanup_store_enrollments(account, |store| catalog.pin(store).is_some())?;
+    let mut pending = app.store().mailbox().pending_store_enrollments(account)?;
+    if pending.is_empty()
+        && let Some(store) = next_target(app, account)?
+    {
+        begin_store_enrollment(app, root, endpoint, device, store, now_ms).await?;
+        pending = app.store().mailbox().pending_store_enrollments(account)?;
+    }
+    for row in pending {
+        if !app
+            .mailbox_foreground
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            break;
+        }
+        if !app
+            .store()
+            .mailbox()
+            .store_enrollment_readiness(account, row.store)?
+            .missing
+            .is_empty()
+        {
+            continue;
+        }
+        if row.descriptor.decode()?.expires_at <= now_ms {
+            begin_store_enrollment(app, root, endpoint, device, row.store, now_ms).await?;
+        }
+        complete_store_enrollment(app, root, row.store, now_ms)?;
+    }
+    Ok(())
+}
+fn next_target(app: &HubApp, account: AccountId) -> Result<Option<StoreId>, InitialSetupError> {
+    let catalog = app.mailbox_catalog()?;
+    if let Some(row) = app
+        .store()
+        .mailbox()
+        .enrollment_proposals(account)?
+        .into_iter()
+        .find(|row| catalog.pin(row.store).is_some())
+    {
+        return Ok(Some(row.store));
+    }
+    let owner = app
+        .store()
+        .mailbox()
+        .current_control_image(account)?
+        .ok_or(InitialSetupError::Binding)?;
+    let routes = owner.row().own_authority.decode()?.routes;
+    if routes.len() >= 2 {
+        return Ok(None);
+    }
+    let current = routes
+        .as_slice()
+        .iter()
+        .map(|route| route.decode().and_then(|route| route.store.decode()))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(catalog
+        .stores()
+        .find(|source| {
+            !current
+                .iter()
+                .any(|intro| intro.store_id == source.pin().store_id())
+        })
+        .map(|source| source.pin().store_id()))
+}

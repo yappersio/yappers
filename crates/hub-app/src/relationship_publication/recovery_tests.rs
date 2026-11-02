@@ -4,14 +4,14 @@ use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     document::RelationshipDocumentIdBody,
-    friend::{FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestPayload},
+    friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     governance::{GovernanceEnvelope, GovernanceRefs},
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, PacketId},
-    manifest::{DeviceManifest, DirectAddresses, RelayUrls},
+    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, PacketId},
+    manifest::DeviceManifest,
     receipt::ReceiptUnsigned,
     relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
         RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
         SignedRelationshipEvent, derive_relationship_event_id,
     },
@@ -22,8 +22,7 @@ use hub_core::{
     },
     relationship_store::RelationshipPeerHoldReason,
     wire::{
-        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, ReceiptStatus,
-        RelationshipEventKind, WireVersion,
+        ContentType, PacketKind, PayloadClass, ReceiptStatus, RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{
@@ -97,7 +96,6 @@ impl TestAccount {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes(*endpoint.as_bytes()),
-                MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -123,7 +121,7 @@ impl TestAccount {
         vec![self.authorization.clone()]
     }
 
-    fn card(&self, marker: u8) -> hub_core::hub_card::HubCard {
+    fn card(&self) -> hub_core::hub_card::HubCard {
         let entry = self
             .manifest
             .id_body
@@ -146,11 +144,6 @@ impl TestAccount {
                 manifest_id: self.manifest.manifest_id,
                 manifest_generation: self.manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
             })
             .unwrap()
     }
@@ -231,6 +224,18 @@ impl TestPair {
             .unwrap();
     }
 
+    fn stage_then_lose_governance(&self, store: &Store, marker: u8) -> StagedCase {
+        self.import_sender_governance(store);
+        let staged = self.stage(store, marker);
+        hub_store::mailbox::test_support::lose_peer_governance(
+            store,
+            self.local.account_id(),
+            self.sender.account_id(),
+        )
+        .unwrap();
+        staged
+    }
+
     fn stage(&self, store: &Store, marker: u8) -> StagedCase {
         self.stage_with_event_marker(store, marker, marker)
     }
@@ -241,7 +246,7 @@ impl TestPair {
         packet_marker: u8,
         event_marker: u8,
     ) -> StagedCase {
-        let event = self.request_event(event_marker);
+        let event = self.removal_event(event_marker);
         let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
             version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
@@ -273,13 +278,12 @@ impl TestPair {
         })
         .unwrap();
         let request_id = FriendRequestId::from_bytes([event_marker; 16]);
-        let payload = FriendRequestPayload {
+        let payload = FriendDecisionPayload {
             version: WireVersion::new(),
             request_id,
             proof: proof.clone(),
-            return_hub_card: self.sender.card(packet_marker),
-            display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            small_avatar: None,
+            return_hub_card: self.sender.card(),
+            decision_kind: hub_core::wire::FriendDecisionKind::REMOVED,
             ext: Default::default(),
         };
         let plaintext = encode_canonical_body(&payload).unwrap();
@@ -293,8 +297,8 @@ impl TestPair {
                 packet_seq: u64::from(packet_marker),
                 created_at_ms: 1_000 + u64::from(packet_marker),
                 expires_at_ms: None,
-                kind: PacketKind::FRIEND_REQUEST,
-                content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+                kind: PacketKind::FRIEND_DECISION,
+                content_type: ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
@@ -358,14 +362,13 @@ impl TestPair {
         }
     }
 
-    fn request_event(&self, marker: u8) -> SignedRelationshipEvent {
-        let requested = RelationshipContactRequested {
+    fn removal_event(&self, marker: u8) -> SignedRelationshipEvent {
+        let requested = RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.local.account_id(),
-            display_name: FriendDisplayName::new("Sender".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([marker; 32]),
         };
         let id_body = RelationshipEventIdBody {
             ext: Default::default(),
@@ -377,9 +380,10 @@ impl TestPair {
             author_manifest_id: self.sender.manifest.manifest_id,
             lane_seq: 1,
             previous_event_id: None,
-            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+            causal_parents: RelationshipCausalParents::new(vec![requested.accepted_event_id])
+                .unwrap(),
             created_at_ms: 1_000 + u64::from(marker),
-            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
             event_body: BoundedBytes::new(encode_canonical_body(&requested).unwrap()).unwrap(),
         };
         self.sender
@@ -465,7 +469,6 @@ impl TestPair {
             .authorize_device(
                 &replacement,
                 IrohEndpointId::from_bytes([202; 32]),
-                self.sender.manifest.id_body.mailbox_inbox_id,
                 GovernanceRefs::new(vec![self.sender.authorization.unsigned.governance_op_id])
                     .unwrap(),
                 1,
@@ -575,7 +578,7 @@ fn missing_governance_activation_fails_closed_with_marker() {
     let password = VaultPassword::new("missing-governance-activation");
     let app = HubApp::open(Some(directory.path())).unwrap();
     pair.install_local_identity(&app, &password, 13);
-    let staged = pair.stage(app.store(), 14);
+    let staged = pair.stage_then_lose_governance(app.store(), 14);
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
@@ -999,7 +1002,7 @@ fn failed_activation_preserves_stale_unowned_publication_error() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     pair.install_local_identity(&app, &password, 27);
     let local_account = pair.local.account_id();
-    pair.stage(app.store(), 28);
+    pair.stage_then_lose_governance(app.store(), 28);
     let expected = "preserved publication failure";
     assert!(!app.signal_relationship_publication_failure(local_account, expected.to_owned()));
 
@@ -1285,7 +1288,7 @@ fn retryable_missing_governance_leaves_marker_untouched() {
     let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 60);
     let app = HubApp::open(Some(directory.path())).unwrap();
     pair.install_local(&app);
-    let staged = pair.stage(app.store(), 81);
+    let staged = pair.stage_then_lose_governance(app.store(), 81);
     let before = app
         .store()
         .relationships()

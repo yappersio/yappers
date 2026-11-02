@@ -1,0 +1,163 @@
+//! Bounded adaptive work difficulty; issued offers retain their original difficulty through expiry.
+
+mod attempts;
+
+use super::{policy::WORK_OFFER_LIFETIME_MS, service::Shared};
+use hub_core::{
+    codec::CanonicalBytes,
+    mailbox::{
+        replies::WorkChallengeReply,
+        requests::WorkChallenge,
+        work::{WorkOffer, WorkPurpose},
+    },
+    wire::Ed25519Signature,
+};
+use hub_mailbox_store::{RequestContext, StoreError};
+use std::{sync::Mutex, time::Duration};
+
+#[derive(Default)]
+struct Pressure {
+    minute: Option<u64>,
+    busy_ms: u64,
+    quiet: u8,
+    bits: u8,
+}
+
+impl Pressure {
+    fn advance(&mut self, now: u64) {
+        let minute = now / 60_000;
+        if let Some(previous) = self.minute {
+            if minute <= previous {
+                return;
+            }
+            let elapsed = minute - previous;
+            if self.busy_ms > 45_000 {
+                self.bits = if self.bits == 0 {
+                    8
+                } else {
+                    self.bits.saturating_add(1).min(20)
+                };
+                self.quiet = 0;
+            } else if self.busy_ms < 30_000 {
+                self.quiet = self.quiet.saturating_add(1);
+            } else {
+                self.quiet = 0;
+            }
+            let quiet = u64::from(self.quiet).saturating_add(elapsed.saturating_sub(1));
+            let reductions = u8::try_from((quiet / 5).min(20)).unwrap_or(20);
+            self.bits = self.bits.saturating_sub(reductions);
+            self.quiet = u8::try_from(quiet % 5).unwrap_or(0);
+        }
+        self.minute = Some(minute);
+        self.busy_ms = 0;
+    }
+}
+
+#[derive(Default)]
+pub(super) struct WorkPolicy {
+    request: Mutex<Pressure>,
+    signup: Mutex<Pressure>,
+    attempts: Mutex<attempts::Attempts>,
+    #[cfg(test)]
+    pub(super) evaluations: std::sync::atomic::AtomicUsize,
+}
+
+impl WorkPolicy {
+    fn pressure(&self, purpose: WorkPurpose) -> &Mutex<Pressure> {
+        if purpose == WorkPurpose::SIGNUP {
+            &self.signup
+        } else {
+            &self.request
+        }
+    }
+    pub(super) fn bits(&self, purpose: WorkPurpose, now: u64) -> Result<u8, StoreError> {
+        let mut pressure = self
+            .pressure(purpose)
+            .lock()
+            .map_err(|_| StoreError::Poisoned)?;
+        pressure.advance(now);
+        Ok(pressure.bits)
+    }
+    pub(super) fn record(&self, purpose: WorkPurpose, now: u64, busy: Duration) {
+        if let Ok(mut pressure) = self.pressure(purpose).lock() {
+            pressure.advance(now);
+            pressure.busy_ms = pressure
+                .busy_ms
+                .saturating_add(u64::try_from(busy.as_millis()).unwrap_or(u64::MAX));
+        }
+    }
+}
+
+impl Shared {
+    pub(super) fn work_bits(&self, purpose: WorkPurpose, now: u64) -> Result<u8, StoreError> {
+        let bits = self.work.bits(purpose, now)?;
+        Ok(
+            if purpose == WorkPurpose::SIGNUP && self.store.record_pressure()? {
+                bits.max(8)
+            } else {
+                bits
+            },
+        )
+    }
+    pub(super) fn work_offer(
+        &self,
+        context: &RequestContext,
+        request: &WorkChallenge,
+        now: u64,
+    ) -> Result<WorkChallengeReply, StoreError> {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).map_err(|_| StoreError::RetryLater)?;
+        let offer = self.config.endpoint_key.sign_work_offer(
+            self.store.config().store_id,
+            self.store.config().endpoint_key,
+            WorkOffer {
+                purpose: request.purpose,
+                entry_id: request.entry_id,
+                subject: request.subject,
+                body_hash: request.body_hash,
+                writer_endpoint: context.remote_endpoint,
+                expires_at: now
+                    .checked_add(WORK_OFFER_LIFETIME_MS)
+                    .ok_or(StoreError::Clock)?,
+                bits: self.work_bits(request.purpose, now)?,
+                nonce,
+                signature: Ed25519Signature::from_bytes([0; 64]),
+                ext: Default::default(),
+            },
+        )?;
+        Ok(WorkChallengeReply {
+            offer: CanonicalBytes::from_value(&offer)?,
+            ext: Default::default(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! Purpose pressure is independent and advances only on minute boundaries.
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    #[test]
+    fn utilization_enables_bounded_work_and_quiet_minutes_reduce_it() {
+        let policy = WorkPolicy::default();
+        assert_eq!(policy.bits(WorkPurpose::REQUEST, 0).unwrap(), 0);
+        policy.record(WorkPurpose::REQUEST, 0, Duration::from_millis(45_001));
+        assert_eq!(policy.bits(WorkPurpose::REQUEST, 60_000).unwrap(), 8);
+        assert_eq!(policy.bits(WorkPurpose::SIGNUP, 60_000).unwrap(), 0);
+        for minute in 1..=20 {
+            policy.record(
+                WorkPurpose::REQUEST,
+                minute * 60_000,
+                Duration::from_millis(45_001),
+            );
+            policy
+                .bits(WorkPurpose::REQUEST, (minute + 1) * 60_000)
+                .unwrap();
+        }
+        assert_eq!(policy.bits(WorkPurpose::REQUEST, 21 * 60_000).unwrap(), 20);
+        assert_eq!(policy.bits(WorkPurpose::REQUEST, 26 * 60_000).unwrap(), 19);
+    }
+}
+
+#[cfg(test)]
+mod attempt_tests;

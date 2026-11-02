@@ -920,10 +920,8 @@ fn incoming_ring(
                 && active.view.peer_account_id == peer_account_id
                 && active.view.owner.account_id > peer_account_id
         });
-        if yields_crossed_call {
-            if let Some(old) = state.call.take() {
-                let _ = old.commands.send(CallCommand::HangUp);
-            }
+        if yields_crossed_call && let Some(old) = state.call.take() {
+            let _ = old.commands.send(CallCommand::HangUp);
         }
         if state.call.is_some() {
             None

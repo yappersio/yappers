@@ -169,10 +169,10 @@ impl DesktopState {
                 .restore_backup_selections
                 .lock()
                 .map_err(|_| error("account_import_failed"))?;
-            if !registry
+            if registry
                 .pending
                 .as_ref()
-                .is_some_and(|candidate| candidate.selection_id == selection_id)
+                .is_none_or(|candidate| candidate.selection_id != selection_id)
             {
                 return if use_older {
                     Err(error("account_import_selection_changed"))

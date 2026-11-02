@@ -1517,11 +1517,11 @@ impl RepairState {
                 {
                     moved.insert(key);
                 }
-                if let RepairTarget::Lane { tip, .. } = &mut repair.target {
-                    if tip.is_none_or(|tip| (*seq, *operation_id) > tip) {
-                        *tip = Some((*seq, *operation_id));
-                        moved.insert(key);
-                    }
+                if let RepairTarget::Lane { tip, .. } = &mut repair.target
+                    && tip.is_none_or(|tip| (*seq, *operation_id) > tip)
+                {
+                    *tip = Some((*seq, *operation_id));
+                    moved.insert(key);
                 }
                 if let Some(flight) = repair.flight.as_mut().filter(|flight| flight.same_sequence) {
                     flight.landed_records = flight.landed_records.saturating_add(1);
@@ -1868,10 +1868,10 @@ impl RepairState {
             let Some(flight) = &repair.flight else {
                 continue;
             };
-            if !self
+            if self
                 .sessions
                 .get(&flight.session)
-                .is_some_and(|peer| Some(peer.peer) == origin)
+                .is_none_or(|peer| Some(peer.peer) != origin)
             {
                 continue;
             }
@@ -2698,6 +2698,10 @@ impl Repairs {
 
     /// Read-only point observations for a controlled transport regression.
     #[cfg(test)]
+    #[expect(
+        clippy::type_complexity,
+        reason = "Tests observe independent operation and chain abandonment windows together."
+    )]
     pub(super) fn abandonment_for_test(
         &self,
         room_id: RoomId,

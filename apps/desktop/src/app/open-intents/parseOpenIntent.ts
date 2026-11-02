@@ -19,7 +19,8 @@ export const SPACES_JOIN_OPEN_INTENT_MAX_URL_CHARS = 9_000;
 const SPACES_JOIN_URL_PREFIX = "yappers://spaces/join?link=";
 
 const ACCOUNT_ID = /^[0-9a-f]{64}$/u;
-const FRIEND_INVITE = /^hubfriend2:[A-Za-z0-9_-]{1,2738}$/u;
+// 2,105 discovery bytes plus family/checksum, as FRIEND_INVITE_BINARY_BYTES in hub-core.
+const FRIEND_INVITE = /^hubfriend1:[A-Za-z0-9_-]{1,2814}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 /**

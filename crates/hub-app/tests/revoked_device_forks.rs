@@ -7,7 +7,7 @@ use hub_core::{
         OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_document_id,
         derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId},
+    ids::{AccountId, IrohEndpointId, ManifestId, OperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -233,13 +233,11 @@ impl Fixture {
         let device_a = device(1);
         let device_b = device(2);
         let device_c = device(3);
-        let mailbox = MailboxInboxId::from_bytes([9; 32]);
 
         let authorize_a = root
             .authorize_device(
                 &device_a,
                 stable_endpoint(account_id, &device_a, 11),
-                mailbox,
                 governance_refs(&[]),
                 0,
             )
@@ -249,7 +247,6 @@ impl Fixture {
             .authorize_device(
                 &device_b,
                 stable_endpoint(account_id, &device_b, 12),
-                mailbox,
                 governance_refs(&[authorize_a_id]),
                 1,
             )
@@ -258,7 +255,6 @@ impl Fixture {
             .authorize_device(
                 &device_c,
                 stable_endpoint(account_id, &device_c, 13),
-                mailbox,
                 governance_refs(&[authorize_a_id]),
                 1,
             )
@@ -570,7 +566,7 @@ impl Fixture {
             expected_head = Some(
                 store
                     .local_sources()
-                    .append(&local, expected_head)
+                    .append(local, expected_head)
                     .expect("persist local source operation"),
             );
         }

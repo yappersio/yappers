@@ -92,7 +92,8 @@ pub use relationship_lane::{
     BufferedRelationshipEvent, EffectiveRelationshipFreeze, RejectedRelationshipEvent,
     RelationshipLaneBufferReason, RelationshipLaneInput, RelationshipLaneQuarantine,
     RelationshipLaneReduceError, RelationshipLaneReduction, RelationshipLaneRejectionReason,
-    RelationshipLaneSelector, reduce_relationship_lane,
+    RelationshipLaneSelector, RelationshipRequestInput, RelationshipRequestReduction,
+    RelationshipRequestStatus, reduce_relationship_lane, reduce_relationship_request,
 };
 pub use relationship_pair::{
     AcceptedPairRelationshipEvent, BufferedPairRelationshipEvent, PublicRelationshipEventKind,
@@ -125,7 +126,7 @@ pub use sender_authority::{
     ValidatedArtifactGovernance, ValidatedArtifactGovernanceError,
     ValidatedHistoricalArtifactGovernance, ValidatedHistoricalArtifactGovernanceError,
     evaluate_historical_packet_artifact_authority, evaluate_packet_artifact_authority,
-    evaluate_standalone_receipt_authorship,
+    evaluate_portable_packet_artifact_authority, evaluate_standalone_receipt_authorship,
 };
 pub use served_devices::served_devices;
 pub use source::{
@@ -138,3 +139,12 @@ pub use validated_governance::{
     ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
     ValidatedGovernanceClosureUnionError,
 };
+
+#[cfg(test)]
+mod relationship_test_support;
+
+pub mod request_anchor;
+
+#[cfg(test)]
+#[path = "../../hub-core/tests/support/mailbox_request.rs"]
+mod mailbox_request_test_support;

@@ -911,11 +911,8 @@ impl private::Sealed for StreamControl {}
 impl CanonicalBody for StreamControl {
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
-        match value {
-            Self::KeyGrant(nested_field_0) => {
-                crate::codec::validate_nested_body(nested_field_0)?;
-            }
-            _ => {}
+        if let Self::KeyGrant(nested_field_0) = value {
+            crate::codec::validate_nested_body(nested_field_0)?;
         }
         Ok(())
     }

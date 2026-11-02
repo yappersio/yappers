@@ -1,11 +1,13 @@
 //! Inbox-free authority witness backed by the same bounded governance reducer.
 
 use super::*;
-use hub_core::account_format_next::{
-    DeviceAuthorizedPayload as CurrentAuthorization, DeviceManifest as CurrentManifest,
-    GovernanceEnvelope as CurrentEnvelope,
-};
 use hub_core::codec::CanonicalWireError;
+use hub_core::{
+    governance::{
+        DeviceAuthorizedPayload as CurrentAuthorization, GovernanceEnvelope as CurrentEnvelope,
+    },
+    manifest::DeviceManifest as CurrentManifest,
+};
 
 /// Validation failures preserve unknown canonical evidence instead of treating it as permission.
 #[derive(Debug, thiserror::Error)]
@@ -62,7 +64,27 @@ impl ValidatedMailboxAuthority {
     /// Verifies exact current-format bytes before passing their semantics to the shared DAG.
     pub fn validate(
         account: AccountId,
+        operations: Vec<CurrentEnvelope>,
+    ) -> Result<Self, MailboxAuthorityError> {
+        Self::admit(account, operations, GovernanceAdmission::VerifyCrypto)
+    }
+
+    /// Reuses the existing authority owner's closed signature validation for a complete peer closure.
+    pub fn from_verified_closure(
+        closure: &crate::ValidatedGovernanceClosure,
+    ) -> Result<Self, MailboxAuthorityError> {
+        Self::admit(
+            closure.account_id(),
+            closure.operations().to_vec(),
+            GovernanceAdmission::TrustedCatalog,
+        )?
+        .with_manifest(closure.manifest().clone())
+    }
+
+    fn admit(
+        account: AccountId,
         mut operations: Vec<CurrentEnvelope>,
+        admission: GovernanceAdmission,
     ) -> Result<Self, MailboxAuthorityError> {
         enforce_governance_operation_limit(operations.len())?;
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -93,11 +115,8 @@ impl ValidatedMailboxAuthority {
             );
             fingerprint.update(&canonical);
         }
-        let (nodes, statuses) = validate_and_dedupe::<Current>(
-            account,
-            operations.iter(),
-            GovernanceAdmission::VerifyCrypto,
-        );
+        let (nodes, statuses) =
+            validate_and_dedupe::<Current>(account, operations.iter(), admission);
         let reduction = reduce_semantic_governance::<Current>(account, &nodes, statuses)?;
         if !reduction.buffered.is_empty() {
             return Err(MailboxAuthorityError::Incomplete);
@@ -105,7 +124,7 @@ impl ValidatedMailboxAuthority {
         if !reduction.rejected.is_empty() {
             return Err(MailboxAuthorityError::Rejected);
         }
-        let manifest = derive_current_manifest(
+        let manifest = derive_manifest(
             account,
             reduction.accepted.len(),
             &reduction.governance_heads,

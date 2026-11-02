@@ -9,10 +9,8 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
-    manifest::{DirectAddresses, RelayUrls},
     wire::{
-        FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
-        HubCardGovernanceBootstrapRequestNonce, WireVersion,
+        HubCardGovernanceBootstrapPurpose, HubCardGovernanceBootstrapRequestNonce, WireVersion,
     },
 };
 use hub_crypto::verify_hub_card_governance_bootstrap_evidence;
@@ -39,7 +37,6 @@ fn bulky_governance_fixture(
         second_endpoint,
         IrohEndpointSecret::from_bytes([121; 32]),
     );
-    let mailbox = fixture.bundle.manifest.id_body.mailbox_inbox_id;
     let mut governance = fixture.governance.clone();
     let mut parent = governance
         .last()
@@ -55,7 +52,6 @@ fn bulky_governance_fixture(
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([marker; 32]),
-                mailbox,
                 GovernanceRefs::new(vec![parent]).unwrap(),
                 logical_height,
             )
@@ -87,7 +83,7 @@ fn bulky_governance_fixture(
         .manifest()
         .clone();
     fixture.bundle.catch_up.governance_heads = manifest.id_body.governance_heads.clone();
-    fixture.bundle.manifest = manifest;
+    fixture.bundle.manifest = hub_core::codec::CanonicalBytes::from_value(&(manifest)).unwrap();
     fixture.governance = governance;
     fixture
 }
@@ -135,7 +131,14 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         .governance()
         .merge_closure(
             &fixture.governance,
-            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .as_slice(),
         )
         .unwrap();
     responder_app
@@ -149,13 +152,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
     let ingress = ManifestRefreshIngress::new(
         Arc::clone(&responder_app),
         Arc::clone(&responder_device),
-        ManifestRefreshRoute::new(
-            1,
-            IrohEndpointId::from_bytes([90; 32]),
-            DirectAddresses::new(Vec::new()).unwrap(),
-            RelayUrls::new(Vec::new()).unwrap(),
-            FriendSubmissionSecret::from_bytes([91; 16]),
-        ),
+        ManifestRefreshRoute::new(1),
     );
     let server = EndpointConfig::new(first_secret, EndpointMode::LocalOnly)
         .bind()
@@ -174,9 +171,8 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         .await
         .unwrap();
 
-    let responder = fixture
-        .bundle
-        .manifest
+    let responder_manifest = fixture.bundle.manifest.decode().unwrap();
+    let responder = responder_manifest
         .id_body
         .active_devices
         .as_slice()
@@ -197,14 +193,9 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
             signer_public_key: responder_device.signing_key().public_key(),
             iroh_endpoint_id: responder.iroh_endpoint_id,
             route: None,
-            manifest_id: fixture.bundle.manifest.manifest_id,
-            manifest_generation: fixture.bundle.manifest.id_body.generation,
+            manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
+            manifest_generation: fixture.bundle.manifest.decode().unwrap().id_body.generation,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: fixture.bundle.manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
         })
         .unwrap();
     let current = responder_app
@@ -212,7 +203,7 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
         .unwrap();
     let validated = current
         .catalog()
-        .validated_manifest(fixture.bundle.manifest.manifest_id)
+        .validated_manifest(fixture.bundle.manifest.decode().unwrap().manifest_id)
         .unwrap();
     responder_app
         .store()
@@ -222,18 +213,12 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
     responder_app
         .rebuild_account_view(fixture.account_id())
         .unwrap();
-    let verified_card = hub_crypto::verify_hub_card(&card, &fixture.bundle.manifest).unwrap();
-    let published_at_ms = u64::try_from(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_millis(),
-    )
-    .unwrap();
+    let verified_card =
+        hub_crypto::verify_hub_card(&card, &fixture.bundle.manifest.decode().unwrap()).unwrap();
     responder_app
         .store()
         .hub_cards()
-        .put_current_local_route(&validated, &verified_card, published_at_ms)
+        .put_current_local_route(&validated, &verified_card)
         .unwrap();
     let request_unsigned = HubCardGovernanceBootstrapRequestUnsigned {
         ext: Default::default(),
@@ -285,7 +270,10 @@ async fn proofless_hub_card_fetches_and_validates_governance_over_production_ing
     .unwrap();
     let validated = validate_hub_card_governance_bootstrap(verified).unwrap();
     assert_eq!(validated.card(), &card);
-    assert_eq!(validated.manifest(), &fixture.bundle.manifest);
+    assert_eq!(
+        validated.manifest(),
+        &fixture.bundle.manifest.decode().unwrap()
+    );
     let mut expected_governance = fixture.governance.clone();
     expected_governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
     assert_eq!(validated.governance_envelopes(), expected_governance);
@@ -341,10 +329,10 @@ fn concurrent_route_and_public_bootstrap_fixtures_have_distinct_real_accounts_an
             validate_complete_governance(fixture.account_id(), &fixture.governance).unwrap();
         assert_eq!(
             governance.authority_snapshot().unwrap().manifest(),
-            &fixture.bundle.manifest
+            &fixture.bundle.manifest.decode().unwrap()
         );
         assert_eq!(
-            fixture.bundle.manifest.id_body.account_id,
+            fixture.bundle.manifest.decode().unwrap().id_body.account_id,
             fixture.root.account_id()
         );
         fixture.bundle.validate_shape().unwrap();

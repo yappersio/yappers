@@ -336,54 +336,54 @@ impl HubApp {
                 .map_err(|_| AccountStateExportError::Incomplete)?;
         // Applied checkpoint records can be carried in a rotated account document rather
         // than accepted above the covered source head. Preserve original extracted bytes.
-        if let Some(id) = applied_checkpoint {
-            if !carry.contains_key(&id) {
-                for document in prepared
-                    .evidence
-                    .documents()
-                    .iter()
-                    .filter(|document| document.descriptor.account.is_some())
-                {
-                    let descriptor = crate::sync::AccountDocumentDescriptor::new(
-                        identity.account_id(),
-                        document.descriptor.account.clone().unwrap(),
+        if let Some(id) = applied_checkpoint
+            && !carry.contains_key(&id)
+        {
+            for document in prepared
+                .evidence
+                .documents()
+                .iter()
+                .filter(|document| document.descriptor.account.is_some())
+            {
+                let descriptor = crate::sync::AccountDocumentDescriptor::new(
+                    identity.account_id(),
+                    document.descriptor.account.clone().unwrap(),
+                )
+                .map_err(|_| AccountStateExportError::Incomplete)?;
+                let (extracted, _) =
+                    hub_viewbase::account_document::extract_saved_account_document_with_catalog(
+                        &descriptor,
+                        &document.bytes,
+                        crate::sync::DocumentLimits::production(),
+                        &catalog,
                     )
                     .map_err(|_| AccountStateExportError::Incomplete)?;
-                    let (extracted, _) =
-                        hub_viewbase::account_document::extract_saved_account_document_with_catalog(
-                            &descriptor,
-                            &document.bytes,
-                            crate::sync::DocumentLimits::production(),
-                            &catalog,
-                        )
+                if let Some(operation) = extracted
+                    .operations
+                    .into_iter()
+                    .find(|op| op.unsigned.operation_id == id)
+                {
+                    let op_body = &operation.unsigned.id_body;
+                    let manifest = prepared
+                        .evidence
+                        .manifests()
+                        .iter()
+                        .find(|manifest| manifest.manifest_id == op_body.author_manifest_id)
+                        .ok_or(AccountStateExportError::Incomplete)?;
+                    let author = manifest
+                        .id_body
+                        .active_devices
+                        .as_slice()
+                        .iter()
+                        .find(|device| {
+                            device.device_id == op_body.author_device_id
+                                && device.device_generation == op_body.author_device_generation
+                        })
+                        .ok_or(AccountStateExportError::Incomplete)?;
+                    hub_crypto::verify_device_operation(author.signing_public_key, &operation)
                         .map_err(|_| AccountStateExportError::Incomplete)?;
-                    if let Some(operation) = extracted
-                        .operations
-                        .into_iter()
-                        .find(|op| op.unsigned.operation_id == id)
-                    {
-                        let op_body = &operation.unsigned.id_body;
-                        let manifest = prepared
-                            .evidence
-                            .manifests()
-                            .iter()
-                            .find(|manifest| manifest.manifest_id == op_body.author_manifest_id)
-                            .ok_or(AccountStateExportError::Incomplete)?;
-                        let author = manifest
-                            .id_body
-                            .active_devices
-                            .as_slice()
-                            .iter()
-                            .find(|device| {
-                                device.device_id == op_body.author_device_id
-                                    && device.device_generation == op_body.author_device_generation
-                            })
-                            .ok_or(AccountStateExportError::Incomplete)?;
-                        hub_crypto::verify_device_operation(author.signing_public_key, &operation)
-                            .map_err(|_| AccountStateExportError::Incomplete)?;
-                        carry.insert(id, operation);
-                        break;
-                    }
+                    carry.insert(id, operation);
+                    break;
                 }
             }
         }
@@ -776,7 +776,7 @@ mod tests {
     }
     #[test]
     fn reachability_uses_current_authority_after_a_real_device_generation_retires() {
-        use hub_core::{governance::GovernanceRefs, ids::MailboxInboxId};
+        use hub_core::governance::GovernanceRefs;
         let mnemonic = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
         let root = mnemonic.derive_root_signing_key().unwrap();
         let old = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
@@ -787,7 +787,6 @@ mod tests {
             .authorize_device(
                 &old,
                 old_endpoint,
-                MailboxInboxId::from_bytes([12; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -796,7 +795,6 @@ mod tests {
             .authorize_device(
                 &current,
                 current_endpoint,
-                MailboxInboxId::from_bytes([12; 32]),
                 GovernanceRefs::new(vec![first.unsigned.governance_op_id]).unwrap(),
                 1,
             )

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::test_support::Fixture;
-use hub_core::{bounded::BoundedBytes, mailbox_next::ops::FrameKind, wire::Ed25519Signature};
+use hub_core::{bounded::BoundedBytes, mailbox::ops::FrameKind, wire::Ed25519Signature};
 
 pub(super) fn known(
     f: &Fixture,
@@ -13,7 +13,7 @@ pub(super) fn known(
     state: GrantState,
 ) -> CanonicalBytes<GrantUpdate, 219> {
     let grant = Grant {
-        id: hub_core::mailbox_next::allocation_binding::grant_id(f.allocation, &[id; 32]).unwrap(),
+        id: hub_core::mailbox::allocation_binding::grant_id(f.allocation, &[id; 32]).unwrap(),
         write_key: f.writer.public_key().into_bytes(),
         revision,
         max_items: 100,
@@ -27,7 +27,7 @@ pub(super) fn known(
         kind: GrantKind::WRITE,
         id: grant.id,
         payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
-        ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new([id; 32]),
+        ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new([id; 32]),
     })
     .unwrap()
 }
@@ -40,7 +40,7 @@ fn future(f: &Fixture) -> CanonicalBytes<GrantUpdate, 219> {
 
 #[test]
 fn repeated_grant_batch_reactivates_dormant_author_and_refreshes_last_seen() {
-    use hub_core::mailbox_next::{
+    use hub_core::mailbox::{
         inbox::Pending,
         storage_types::slots::{SlotRecord, SlotState},
     };
@@ -145,7 +145,7 @@ fn mixed_unknown_batch_counts_commits_and_replays_without_rights() {
                 schema::GRANTS,
                 &schema::grant_key(
                     GrantKind::from_code(77).unwrap(),
-                    hub_core::mailbox_next::allocation_binding::grant_id(f.allocation, &[78; 32])
+                    hub_core::mailbox::allocation_binding::grant_id(f.allocation, &[78; 32])
                         .unwrap(),
                 ),
             )?
@@ -229,7 +229,7 @@ fn unknown_known_kind_policy_and_revocation_fail_each_writer_authorization() {
                 tx,
                 None,
                 &f.context(0, 11),
-                hub_core::mailbox_next::allocation_binding::grant_id(f.allocation, &[grant; 32])
+                hub_core::mailbox::allocation_binding::grant_id(f.allocation, &[grant; 32])
                     .unwrap(),
                 (
                     FrameKind::PUT,

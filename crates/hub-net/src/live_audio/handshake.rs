@@ -411,7 +411,7 @@ fn validate_proof(
             .admission_secret
             .as_ref()
             .ok_or(AudioHandshakeError::InvalidProof)?;
-        if hub_core::wire::derive_audio_admission_capability_id(&secret)
+        if hub_core::wire::derive_audio_admission_capability_id(secret)
             != transcript
                 .hello_transcript
                 .initiator_hello

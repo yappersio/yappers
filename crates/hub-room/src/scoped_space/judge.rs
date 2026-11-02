@@ -1039,6 +1039,10 @@ impl PermissionOverrideLayer {
         )
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The same channel verdict updates kept, reachable and historical permissions with independent admin status."
+)]
 fn apply_channel_overrides<G: GovernanceView>(
     view: &G,
     chain: &LaneChainId,

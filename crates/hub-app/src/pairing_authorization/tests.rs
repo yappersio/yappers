@@ -4,7 +4,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{DeviceAuthorizedPayload, GovernanceEnvelope, GovernanceRefs},
-    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{GovernanceOpId, IrohEndpointId, PairingSessionId},
     limits::{ACTIVE_DEVICES, DIRECT_ADDRESS_STRING_BYTES},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     pairing::{
@@ -60,7 +60,14 @@ fn ceremony_uses_current_heads_height_and_mailbox_not_stale_pairing_proof() {
         operation.unsigned.id_body.action_payload.as_slice(),
     )
     .unwrap();
-    assert_eq!(payload.mailbox_inbox_id, fixture.mailbox_inbox_id);
+    assert_eq!(
+        payload.signing_public_key,
+        fixture.new_device.signing_key().public_key()
+    );
+    assert_eq!(
+        payload.encryption_public_key,
+        fixture.new_device.encryption_key().public_key()
+    );
     assert_eq!(payload.device_id, fixture.new_device.device_id());
     assert_eq!(prepared.session_id(), fixture.transcript.offer.session_id);
     assert_eq!(
@@ -124,6 +131,7 @@ fn wrong_root_and_expired_session_fail_before_authorization() {
             expired_ceremony,
             &store,
             Duration::ZERO,
+            |_| None,
         ),
         Err(PairingRootAuthorizationError::Expired)
     ));
@@ -147,7 +155,6 @@ fn authorize_more_devices(
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([marker; 32]),
-                fixture.mailbox_inbox_id,
                 GovernanceRefs::new(vec![head]).unwrap(),
                 height,
             )
@@ -331,7 +338,6 @@ fn durable_frontier_race_rejects_prepared_authorization() {
         .authorize_device(
             &concurrent,
             IrohEndpointId::from_bytes([61; 32]),
-            fixture.mailbox_inbox_id,
             GovernanceRefs::new(frontier.clone()).unwrap(),
             3,
         )
@@ -444,7 +450,6 @@ pub(crate) struct Fixture {
     current_operations: Vec<GovernanceEnvelope>,
     stale_head: hub_core::ids::GovernanceOpId,
     current_head: hub_core::ids::GovernanceOpId,
-    mailbox_inbox_id: MailboxInboxId,
 }
 
 impl Fixture {
@@ -453,14 +458,12 @@ impl Fixture {
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
-        let mailbox_inbox_id = MailboxInboxId::from_bytes([30; 32]);
         let approver = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap());
         let approver_endpoint = IrohEndpointId::from_bytes([11; 32]);
         let authorize_approver = root
             .authorize_device(
                 &approver,
                 approver_endpoint,
-                mailbox_inbox_id,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -475,7 +478,8 @@ impl Fixture {
         let stale_proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: stale_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(stale_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
                 .unwrap(),
             checkpoint: None,
@@ -487,7 +491,6 @@ impl Fixture {
             .authorize_device(
                 &current_source,
                 IrohEndpointId::from_bytes([21; 32]),
-                mailbox_inbox_id,
                 GovernanceRefs::new(vec![stale_head]).unwrap(),
                 1,
             )
@@ -535,6 +538,8 @@ impl Fixture {
                     hub_core::wire::Ed25519Signature::from_bytes([45; 64]),
                 )
                 .unwrap(),
+
+            ext: Default::default(),
         };
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),
@@ -555,7 +560,6 @@ impl Fixture {
             current_operations: vec![authorize_approver, authorize_current],
             stale_head,
             current_head,
-            mailbox_inbox_id,
         }
     }
 
@@ -592,10 +596,6 @@ impl Fixture {
 
     pub(crate) fn verified(&self) -> &hub_crypto::VerifiedPairingAuthorizationProposal {
         &self.verified
-    }
-
-    pub(crate) const fn mailbox_inbox_id(&self) -> MailboxInboxId {
-        self.mailbox_inbox_id
     }
 
     pub(crate) const fn current_head(&self) -> hub_core::ids::GovernanceOpId {

@@ -168,8 +168,8 @@ fn group_concurrent_at_49_converges_and_next_join_after_overshoot_is_refused() {
     let cast = group_cast();
     let mut story = Story::new_group(&cast, 805);
     let mut last = story.genesis;
-    for index in 1..=48 {
-        let invite = story.invite(0, cast[index].account, vec![last]);
+    for (index, cast_member) in cast.iter().enumerate().take(49).skip(1) {
+        let invite = story.invite(0, cast_member.account, vec![last]);
         last = story.accept(index, invite, vec![invite]);
     }
     let invite_a = story.invite(0, cast[49].account, vec![last]);
@@ -447,8 +447,8 @@ fn group_sequential_51st_admission_has_no_effect_in_both_engines() {
     let cast = group_cast();
     let mut story = Story::new_group(&cast, 803);
     let mut last = story.genesis;
-    for index in 1..=50 {
-        let invite = story.invite(0, cast[index].account, vec![last]);
+    for (index, cast_member) in cast.iter().enumerate().take(51).skip(1) {
+        let invite = story.invite(0, cast_member.account, vec![last]);
         last = story.accept(index, invite, vec![invite]);
     }
     let evaluated = evaluate(&story.inputs());
@@ -612,8 +612,8 @@ fn group_final_link_and_admin_approval_invites_share_the_50_member_cap() {
         let mut story = Story::new_group(&cast, 820);
         let mut last = story.genesis;
         let mut first_member = None;
-        for index in 1..=49 {
-            let invite = story.invite(0, cast[index].account, vec![last]);
+        for (index, cast_member) in cast.iter().enumerate().take(50).skip(1) {
+            let invite = story.invite(0, cast_member.account, vec![last]);
             last = story.accept(index, invite, vec![invite]);
             if index == 1 {
                 first_member = Some(last);
@@ -677,8 +677,8 @@ fn group_checkpoint_reconstruction_keeps_identity_slots_description_and_cap() {
     })
     .unwrap();
     let mut last = story.space_record(0, &description, vec![]);
-    for index in 1..=49 {
-        let invite = story.invite(0, cast[index].account, vec![last]);
+    for (index, cast_member) in cast.iter().enumerate().take(50).skip(1) {
+        let invite = story.invite(0, cast_member.account, vec![last]);
         last = story.accept(index, invite, vec![invite]);
     }
     for _ in 0..160 {

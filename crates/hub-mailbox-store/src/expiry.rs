@@ -1,7 +1,7 @@
 //! Bounded, restartable expiry work; unexpired replay fences are never displaced.
 use crate::transaction::WriteTransaction;
 use crate::{ClockSample, Result, Store, StoreCommit, StoreError, data, schema, tables};
-use hub_core::mailbox_next::ids::CopyId;
+use hub_core::mailbox::ids::CopyId;
 
 impl Store {
     /// Visits at most 128 expiry entries in one healthy-clock Immediate transaction.

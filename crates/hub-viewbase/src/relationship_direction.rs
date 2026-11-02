@@ -23,6 +23,8 @@ pub struct RelationshipDirectionInput<'a> {
     pub event_account: AccountId,
     pub peer_account: AccountId,
     pub lanes: &'a [RelationshipLaneReduction],
+    /// Revalidated RequestPlain nodes; they consume no lane position or slot.
+    pub requests: &'a [crate::relationship_lane::RelationshipRequestReduction],
     pub quarantine: RelationshipDirectionQuarantine,
 }
 
@@ -135,6 +137,8 @@ pub struct RelationshipDirectionReduction {
     event_account: AccountId,
     peer_account: AccountId,
     accepted: Vec<AcceptedRelationshipEvent>,
+    accepted_requests: Vec<crate::relationship_pair::AcceptedPairRelationshipEvent>,
+    historical_requests: Vec<crate::relationship_lane::HistoricalRequest>,
     heads: Vec<TrustedRelationshipLaneHead>,
     selector_overflow_witness: Option<RelationshipSelectorOverflowWitnessBody>,
     denied: bool,
@@ -146,11 +150,14 @@ impl RelationshipDirectionReduction {
         event_account: AccountId,
         peer_account: AccountId,
         accepted: Vec<AcceptedRelationshipEvent>,
+        accepted_requests: Vec<crate::relationship_pair::AcceptedPairRelationshipEvent>,
     ) -> Self {
         Self {
             event_account,
             peer_account,
             accepted,
+            accepted_requests,
+            historical_requests: Vec::new(),
             heads: Vec::new(),
             selector_overflow_witness: None,
             denied: false,
@@ -172,6 +179,14 @@ impl RelationshipDirectionReduction {
     #[must_use]
     pub fn accepted(&self) -> &[AcceptedRelationshipEvent] {
         &self.accepted
+    }
+
+    /// Authorized request nodes after this direction's lane/selector denials.
+    pub fn accepted_requests(&self) -> &[crate::relationship_pair::AcceptedPairRelationshipEvent] {
+        &self.accepted_requests
+    }
+    pub(crate) fn historical_requests(&self) -> &[crate::relationship_lane::HistoricalRequest] {
+        &self.historical_requests
     }
 
     #[must_use]
@@ -196,6 +211,9 @@ pub enum RelationshipDirectionReduceError {
     InvalidDirection,
     #[error("relationship direction exceeds lane input limit: {actual} > {limit}")]
     LaneLimit { actual: usize, limit: usize },
+    /// Request nodes remain inside the existing pair event-count bound.
+    #[error("relationship direction exceeds request input limit")]
+    RequestLimit,
     #[error("relationship lane reduction belongs to another direction")]
     WrongLaneDirection,
     #[error("relationship direction contains conflicting reductions for one lane selector")]
@@ -217,6 +235,9 @@ pub fn reduce_relationship_direction(
             actual: input.lanes.len(),
             limit: MAX_RELATIONSHIP_DIRECTION_CANDIDATE_LANES,
         });
+    }
+    if input.requests.len() > crate::relationship_pair::MAX_RELATIONSHIP_PAIR_EVENTS {
+        return Err(RelationshipDirectionReduceError::RequestLimit);
     }
 
     let mut lanes = BTreeMap::<RelationshipLaneSelector, &RelationshipLaneReduction>::new();
@@ -253,6 +274,8 @@ pub fn reduce_relationship_direction(
             event_account: input.event_account,
             peer_account: input.peer_account,
             accepted: Vec::new(),
+            accepted_requests: Vec::new(),
+            historical_requests: Vec::new(),
             heads: Vec::new(),
             selector_overflow_witness: Some(witness),
             denied: true,
@@ -267,12 +290,50 @@ pub fn reduce_relationship_direction(
             event_account: input.event_account,
             peer_account: input.peer_account,
             accepted: Vec::new(),
+            accepted_requests: Vec::new(),
+            historical_requests: Vec::new(),
             heads: Vec::new(),
             selector_overflow_witness: None,
             denied: true,
         });
     }
 
+    let mut accepted_requests = BTreeMap::new();
+    let mut historical_requests = BTreeMap::new();
+    for request in input.requests {
+        let Some(node) = request
+            .accepted()
+            .or_else(|| request.historical().map(|history| &history.node))
+        else {
+            continue;
+        };
+        if (node.event_account, node.peer_account) != (input.event_account, input.peer_account) {
+            return Err(RelationshipDirectionReduceError::WrongLaneDirection);
+        }
+        let selector = RelationshipLaneSelector {
+            event_account: node.event_account,
+            peer_account: node.peer_account,
+            device_id: node.author_device_id,
+            device_generation: node.author_device_generation,
+        };
+        if lanes.get(&selector).is_some_and(|lane| lane.overflow_witness().is_some()
+            || lane.rejected().iter().any(|event| event.reason == crate::relationship_lane::RelationshipLaneRejectionReason::LaneOverflowQuarantine)) {
+            continue;
+        }
+        if let Some(history) = request.historical() {
+            if historical_requests
+                .insert(node.event_id, history.clone())
+                .is_some_and(|prior| prior != *history)
+            {
+                return Err(RelationshipDirectionReduceError::DuplicateLaneConflict);
+            }
+        } else if accepted_requests
+            .insert(node.event_id, node.clone())
+            .is_some_and(|prior| prior != *node)
+        {
+            return Err(RelationshipDirectionReduceError::DuplicateLaneConflict);
+        }
+    }
     let mut accepted = Vec::new();
     let mut heads = Vec::new();
     for (selector, lane) in lanes {
@@ -336,6 +397,8 @@ pub fn reduce_relationship_direction(
         event_account: input.event_account,
         peer_account: input.peer_account,
         accepted,
+        accepted_requests: accepted_requests.into_values().collect(),
+        historical_requests: historical_requests.into_values().collect(),
         heads,
         selector_overflow_witness: None,
         denied: false,
@@ -349,7 +412,7 @@ mod tests {
         codec::encode_canonical_body,
         ids::{DeviceId, FriendRequestId, GovernanceOpId, ManifestId},
         relationship::{
-            RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+            RelationshipContactRemoved, RelationshipEventIdBody, RelationshipEventUnsigned,
             SignedRelationshipEvent, derive_relationship_event_id,
         },
         wire::{Ed25519Signature, RelationshipEventKind},
@@ -366,6 +429,7 @@ mod tests {
             .map(|marker| lane(account, peer, marker, true))
             .collect();
         let forward = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: account,
             peer_account: peer,
             lanes: &lanes,
@@ -375,6 +439,7 @@ mod tests {
         let mut reversed = lanes;
         reversed.reverse();
         let reverse_order = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: account,
             peer_account: peer,
             lanes: &reversed,
@@ -401,6 +466,7 @@ mod tests {
         assert_eq!(restored, quarantine);
         let allowed = vec![lane(account, peer, 1, true)];
         let quarantined = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: account,
             peer_account: peer,
             lanes: &allowed,
@@ -411,6 +477,7 @@ mod tests {
         assert!(quarantined.heads().is_empty());
         assert_eq!(
             reduce_relationship_direction(RelationshipDirectionInput {
+                requests: &[],
                 event_account: peer,
                 peer_account: account,
                 lanes: &[],
@@ -426,6 +493,7 @@ mod tests {
         let peer = AccountId::from_bytes([2; 32]);
         let lanes = vec![lane(account, peer, 2, true), lane(account, peer, 1, true)];
         let reduction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: account,
             peer_account: peer,
             lanes: &lanes,
@@ -453,6 +521,7 @@ mod tests {
         let wrong = vec![lane(peer, account, 1, true)];
         assert_eq!(
             reduce_relationship_direction(RelationshipDirectionInput {
+                requests: &[],
                 event_account: account,
                 peer_account: peer,
                 lanes: &wrong,
@@ -465,6 +534,7 @@ mod tests {
         let changed = lane_with_state(account, peer, 1, false, true);
         assert_eq!(
             reduce_relationship_direction(RelationshipDirectionInput {
+                requests: &[],
                 event_account: account,
                 peer_account: peer,
                 lanes: &[one, changed],
@@ -478,6 +548,7 @@ mod tests {
             .collect();
         assert_eq!(
             reduce_relationship_direction(RelationshipDirectionInput {
+                requests: &[],
                 event_account: account,
                 peer_account: peer,
                 lanes: &too_many,
@@ -528,13 +599,12 @@ mod tests {
         device_id: DeviceId,
         marker: u8,
     ) -> SignedRelationshipEvent {
-        let selected = RelationshipContactRequested {
+        let selected = RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: peer,
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
         };
         let id_body = RelationshipEventIdBody {
             ext: Default::default(),
@@ -546,9 +616,12 @@ mod tests {
             author_manifest_id: ManifestId::from_bytes([8; 32]),
             lane_seq: 1,
             previous_event_id: None,
-            causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+            causal_parents: BoundedVec::new(vec![hub_core::ids::RelationshipEventId::from_bytes(
+                [199; 32],
+            )])
+            .unwrap(),
             created_at_ms: u64::from(marker),
-            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
             event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();

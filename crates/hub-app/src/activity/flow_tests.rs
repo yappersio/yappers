@@ -10,9 +10,9 @@ use hub_core::{
     friend::{FriendDisplayName, FriendPacketBody},
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
-    wire::{ActivityDirection, ContentType, FriendSubmissionSecret, WireVersion},
+    ids::{AccountId, IrohEndpointId},
+    manifest::ManifestProofBytes,
+    wire::{ActivityDirection, ContentType, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -63,6 +63,7 @@ async fn friends() -> Friends {
     let alice = local_account(ALICE_WORDS, "al2-alice", 11).await;
     let bob = local_account(BOB_WORDS, "al2-bob", 41).await;
 
+    crate::friend_test_support::know_peer(&alice.app, &bob.app);
     let requested = alice
         .app
         .friend_authoring()
@@ -72,22 +73,26 @@ async fn friends() -> Friends {
             &alice.card,
             &bob.card,
             FriendDisplayName::new("Alice".to_owned()).unwrap(),
-            None,
             1_200,
             &mut PatternEntropy(90),
         )
         .unwrap();
-    let request_authority =
-        finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&bob.app),
-        Arc::clone(&bob.device),
-        bob.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &request_authority,
+    crate::friend_test_support::admit_request(
+        &bob.app,
+        &bob.device,
+        &requested.request,
+        alice
+            .app
+            .current_manifest_authority(requested.request.request.decode().unwrap().sender)
+            .unwrap()
+            .operations(),
+        requested
+            .request
+            .request
+            .decode()
+            .unwrap()
+            .created_at
+            .saturating_add(1),
     )
     .unwrap();
 
@@ -108,8 +113,11 @@ async fn friends() -> Friends {
     bob.app.rebuild_account_view(bob.account_id).unwrap();
 
     trust_peer_authority(&alice.app, alice.account_id, &bob.authority);
-    let decision = FriendControlBody::Decision(accepted.decision);
-    let decision_authority = finalized_authority(decision.authority(), &accepted.authority_plan);
+    let decision = FriendControlBody::decision(accepted.decision);
+    let decision_authority = finalized_authority(
+        decision.authority().expect("decision authority carrier"),
+        &accepted.authority_plan,
+    );
     FriendRequestIngress::new_with_authority(
         Arc::clone(&alice.app),
         Arc::clone(&alice.device),
@@ -255,6 +263,74 @@ async fn dm_send_and_receive_append_no_source_operation() {
     assert_eq!(received.peer_account, alice.account_id);
     assert_eq!(received.author_device_id, bob.device.device_id());
     assert_eq!(received.state, NetworkActivityState::Received);
+}
+
+#[tokio::test]
+async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
+    use hub_core::mailbox::{copy::InnerKind, storage_types::client_send::DeliveryProgress};
+    use hub_store::mailbox::send_intent::{SendEvidence, SendKey};
+    let Friends { alice, bob } = friends().await;
+    let delivery = exchange(&alice, &bob, 2_000);
+    let key = SendKey {
+        account: alice.account_id,
+        logical_id: delivery.envelope.delivery_id,
+        revision: delivery.envelope.delivery_revision,
+        kind: InnerKind::PACKET,
+    };
+    let progress = || {
+        alice
+            .app
+            .activity()
+            .recent(alice.account_id, 50)
+            .unwrap()
+            .into_iter()
+            .find(|item| item.delivery_id == key.logical_id)
+            .unwrap()
+            .local_delivery
+            .unwrap()
+            .progress
+    };
+    assert_eq!(progress(), Some(DeliveryProgress::SENDING));
+    let repo = alice.app.store().mailbox();
+    let row = repo.load_send(key).unwrap().unwrap().row;
+    let service = hub_core::mailbox::ids::StoreId::from_bytes([1; 16]);
+    let ticket = hub_core::mailbox::ticket::StoreTicket {
+        store_id: service,
+        grant_id: hub_core::mailbox::ids::GrantId::from_bytes([2; 16]),
+        grant_revision: 1,
+        write_seed: [3; 32],
+        outer_key: [4; 32],
+        epoch: 1,
+        copy_key: [5; 32],
+        retention_seconds: 3600,
+        ext: Default::default(),
+    };
+    repo.prepare_send(key, row.generation, &[ticket]).unwrap();
+    repo.apply_send_evidence(
+        key,
+        SendEvidence::StoreCommitted {
+            store: service,
+            observed_at_ms: 2100,
+        },
+    )
+    .unwrap();
+    assert_eq!(progress(), Some(DeliveryProgress::SENT));
+    for (read, expected) in [
+        (false, DeliveryProgress::DELIVERED),
+        (true, DeliveryProgress::READ),
+    ] {
+        repo.apply_send_evidence(
+            key,
+            SendEvidence::Device {
+                peer: bob.account_id,
+                device: bob.device.device_id(),
+                generation: bob.device.generation(),
+                read,
+            },
+        )
+        .unwrap();
+        assert_eq!(progress(), Some(expected));
+    }
 }
 
 /// Test round #33 (the owner's snapshot: row 9 of 29): a received row synced from a sibling
@@ -462,7 +538,9 @@ async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAcc
     let account_id = fixture.root.account_id();
     let device = Arc::new(fixture.device);
     let authority = app.current_manifest_authority(account_id).unwrap();
-    let card = hub_card(account_id, &device, &authority, marker);
+    let mnemonic = AccountMnemonic::import(words).unwrap();
+    crate::friend_test_support::install_local(&app, &mnemonic, &device, authority.operations());
+    let card = hub_card(account_id, &device, &authority);
     app.install_local_hub_card(&card, 1_000).unwrap();
     LocalAccount {
         _directory: temp,
@@ -478,13 +556,13 @@ fn hub_card(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     authority: &CurrentManifestAuthority,
-    marker: u8,
 ) -> hub_core::hub_card::HubCard {
     let proof = ManifestProofBytes::new(
         encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: authority.manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(authority.manifest().clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
                 authority.operations().to_vec(),
             )
@@ -494,12 +572,6 @@ fn hub_card(
         .unwrap(),
     )
     .unwrap();
-    let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(7); 32]);
-    let endpoint_id = IrohEndpointId::from_bytes(
-        *hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes())
-            .public()
-            .as_bytes(),
-    );
     device
         .sign_hub_card(HubCardUnsigned {
             ext: Default::default(),
@@ -515,11 +587,6 @@ fn hub_card(
             manifest_id: authority.manifest().manifest_id,
             manifest_generation: authority.manifest().id_body.generation,
             inline_manifest_proof: Some(proof),
-            mailbox_service_endpoint_id: endpoint_id,
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
         })
         .unwrap()
 }
@@ -548,7 +615,6 @@ impl AccountFixture {
             .authorize_device(
                 &device,
                 endpoint_id,
-                MailboxInboxId::from_bytes([marker; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

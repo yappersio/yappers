@@ -27,6 +27,10 @@ pub(crate) const CONTENT_TYPE: &str = "application/x-hub-postcard";
 /// mailbox hold more than this in memory.
 const MAX_RESPONSE_BYTES: usize = PushWakeBatchResponse::MAX_BODY_BYTES;
 
+fn system_now_ms() -> Option<u64> {
+    hub_core::time::unix_now_ms().ok()
+}
+
 /// Why a batch got no per-wake answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BatchError {
@@ -98,7 +102,7 @@ impl GatewayClient {
         let body = PushWakeBatchBody {
             version: WireVersion::new(),
             mailbox_endpoint_id: IrohEndpointId::from_bytes(*self.signer.public().as_bytes()),
-            issued_at_ms: crate::protocol::system_now_ms()?,
+            issued_at_ms: system_now_ms()?,
             nonce,
             wakes: BoundedVec::new(wakes).ok()?,
             ext: PushWakeBatchBodyExt::default(),

@@ -4,6 +4,8 @@ use hub_core::ids::{AccountId, DeviceId, IrohEndpointId};
 use hub_crypto::{VaultRecord, VaultRecordKind};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
+mod history;
+pub use history::AccountRestoreSnapshot;
 
 const KEY: &[u8] = b"pending";
 const INSTALLED_KEY: &[u8] = b"installed";
@@ -13,7 +15,10 @@ thread_local! { static FAIL_AFTER_JOURNAL: std::cell::Cell<bool> = const { std::
 #[cfg(test)]
 thread_local! { static FAIL_AFTER_INSTALL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 #[cfg(test)]
-thread_local! { static FAIL_AFTER_ABANDON_VAULTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+thread_local! {
+    static FAIL_AFTER_ABANDON_VAULTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAIL_BEFORE_ABANDON_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccountRestoreJournalPhase {
@@ -125,15 +130,18 @@ struct Journal {
 }
 
 pub struct VerifiedAccountRestoreHistory {
-    snapshot: hub_core::mailbox_recovery::RecoveryReadSnapshot,
+    snapshot: AccountRestoreSnapshot,
     governance: Vec<hub_core::governance::GovernanceEnvelope>,
     manifest: hub_viewbase::ValidatedManifest,
-    card: hub_crypto::CryptographicallyVerifiedHubCard,
+    card: Option<hub_crypto::CryptographicallyVerifiedHubCard>,
+    friend_snapshot: Option<hub_core::friend_recovery::RecoveryReadSnapshot>,
 }
 impl VerifiedAccountRestoreHistory {
-    pub fn snapshot(&self) -> &hub_core::mailbox_recovery::RecoveryReadSnapshot {
+    /// Complete local selection bound to this restore attempt, independent of transport framing.
+    pub fn snapshot(&self) -> &AccountRestoreSnapshot {
         &self.snapshot
     }
+    /// Complete root-verified operations contributing to the selected manifest.
     pub fn governance(&self) -> &[hub_core::governance::GovernanceEnvelope] {
         &self.governance
     }
@@ -150,6 +158,7 @@ pub struct FinalizedAccountRestore {
 /// after joining its restore transport. The owner must still guard its current
 /// session, network generation and unlocked state when consuming the witness.
 pub struct AccountRestoreActivationWitness {
+    owner: std::sync::Arc<()>,
     identity: crate::LocalIdentity,
     status: AccountRestoreJournalStatus,
     nonce: [u8; 32],
@@ -354,7 +363,8 @@ impl Store {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let current =
             self.revalidate_account_restore_activation(witness.status.attempt_generation, binding)?;
-        if current.identity != witness.identity
+        if !std::sync::Arc::ptr_eq(&current.owner, &witness.owner)
+            || current.identity != witness.identity
             || current.status != witness.status
             || current.nonce != witness.nonce
             || current.installed != witness.installed
@@ -456,6 +466,7 @@ impl Store {
             return Err(StoreError::IdentityInitConflict);
         }
         Ok(AccountRestoreActivationWitness {
+            owner: std::sync::Arc::clone(&self.restore_activation_owner),
             identity,
             status: pending.status,
             nonce: pending.nonce,
@@ -516,8 +527,6 @@ impl Store {
         let manifest = authority.manifest();
         if !(manifest == &history.snapshot.manifest
             || manifest.id_body.generation > history.snapshot.manifest.id_body.generation)
-            || manifest.id_body.mailbox_inbox_id
-                != history.snapshot.manifest.id_body.mailbox_inbox_id
             || !manifest
                 .id_body
                 .active_devices
@@ -533,12 +542,14 @@ impl Store {
         {
             return Err(StoreError::IdentityInitConflict);
         }
-        crate::hub_card::local_route::seed_recovery_route_floor_in_write(
-            &write,
-            &history.manifest,
-            &history.card,
-        )
-        .map_err(|_| StoreError::IdentityInitCorrupt("recovery route mailbox floor"))?;
+        if let Some(card) = &history.card {
+            crate::hub_card::local_route::seed_recovery_route_floor_in_write(
+                &write,
+                &history.manifest,
+                card,
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("recovery route floor"))?;
+        }
         write.commit()?;
         Ok(())
     }
@@ -548,11 +559,11 @@ impl Store {
     pub fn prepare_peer_account_restore_history(
         &self,
         local_account: AccountId,
-        request: &hub_core::mailbox_recovery::RecoveryReadRequest,
+        request: &hub_core::friend_recovery::RecoveryReadRequest,
         authenticated_claimant: IrohEndpointId,
         service_endpoint: IrohEndpointId,
     ) -> StoreResult<Option<VerifiedAccountRestoreHistory>> {
-        hub_crypto::verify_recovery_read(request, authenticated_claimant, service_endpoint)
+        hub_crypto::verify_friend_recovery_read(request, authenticated_claimant, service_endpoint)
             .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery root proof"))?;
         let account = request.unsigned.account_id;
         if account == local_account || request.unsigned.after.is_some() {
@@ -587,9 +598,9 @@ impl Store {
             .as_ref()
             .is_some_and(|expected| *expected != commitment)
         {
-            return Err(StoreError::IdentityInitConflict);
+            return Ok(None);
         }
-        let snapshot = hub_core::mailbox_recovery::RecoveryReadSnapshot {
+        let snapshot = hub_core::friend_recovery::RecoveryReadSnapshot {
             version: hub_core::wire::WireVersion::new(),
             request_id: request.unsigned.request_id,
             account_id: account,
@@ -599,7 +610,7 @@ impl Store {
             commitment,
             manifest: current.manifest().clone(),
             card: card.clone(),
-            routes: hub_core::mailbox_recovery::RecoveryRoutes::new(
+            routes: hub_core::friend_recovery::RecoveryRoutes::new(
                 current.device_routes().to_vec(),
             )
             .map_err(|_| StoreError::IdentityInitCorrupt("friend recovery route bound"))?,
@@ -651,7 +662,6 @@ impl Store {
             || payload.iroh_endpoint_id != identity.iroh_endpoint_id()
             || payload.signing_public_key != binding.signing_public_key()
             || payload.encryption_public_key != binding.encryption_public_key()
-            || payload.mailbox_inbox_id != history.snapshot.manifest.id_body.mailbox_inbox_id
         {
             return Err(StoreError::IdentityInitCorrupt(
                 "root reconciliation credential mismatch",
@@ -692,12 +702,12 @@ impl Store {
         let earlier = if unchanged { derived } else { Vec::new() };
         let mut union = std::collections::BTreeMap::new();
         for op in local.operations.iter().chain(history.governance.iter()) {
-            if let Some(old) = union.insert(op.unsigned.governance_op_id, op.clone()) {
-                if old != *op {
-                    return Err(StoreError::IdentityInitCorrupt(
-                        "root reconciliation history collision",
-                    ));
-                }
+            if let Some(old) = union.insert(op.unsigned.governance_op_id, op.clone())
+                && old != *op
+            {
+                return Err(StoreError::IdentityInitCorrupt(
+                    "root reconciliation history collision",
+                ));
             }
         }
         let mut operations: Vec<_> = union.into_values().collect();
@@ -784,24 +794,24 @@ impl Store {
             })?;
         }
         install_derived_manifests_in_write(&write, &earlier)?;
-        crate::hub_card::local_route::seed_recovery_route_floor_in_write(
-            &write,
-            &history.manifest,
-            &history.card,
-        )
-        .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation mailbox floor"))?;
+        if let Some(card) = &history.card {
+            crate::hub_card::local_route::seed_recovery_route_floor_in_write(
+                &write,
+                &history.manifest,
+                card,
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("root reconciliation route floor"))?;
+        }
         write.commit()?;
         Ok(manifest)
     }
 
     pub fn prepare_account_restore_history(
         &self,
-        snapshot: &hub_core::mailbox_recovery::RecoveryReadSnapshot,
+        snapshot: &hub_core::friend_recovery::RecoveryReadSnapshot,
         governance: &[hub_core::governance::GovernanceEnvelope],
     ) -> StoreResult<VerifiedAccountRestoreHistory> {
-        snapshot
-            .validate_shape()
-            .map_err(|_| StoreError::IdentityInitCorrupt("invalid restore snapshot"))?;
+        history::require_friend_snapshot(snapshot)?;
         if hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
             &snapshot.manifest,
             governance,
@@ -852,10 +862,17 @@ impl Store {
             .validated_manifest(snapshot.manifest.manifest_id)
             .ok_or(StoreError::IdentityInitCorrupt("restore manifest proof"))?;
         Ok(VerifiedAccountRestoreHistory {
-            snapshot: snapshot.clone(),
+            snapshot: AccountRestoreSnapshot {
+                account_id: snapshot.account_id,
+                claimant_endpoint_id: snapshot.claimant_endpoint_id,
+                nonce: snapshot.nonce,
+                manifest: snapshot.manifest.clone(),
+                commitment: snapshot.commitment.clone(),
+            },
             governance: governance.to_vec(),
             manifest,
-            card,
+            card: Some(card),
+            friend_snapshot: Some(snapshot.clone()),
         })
     }
 
@@ -937,7 +954,6 @@ impl Store {
         if payload.device_id != pending.status.device_id
             || payload.device_generation != pending.status.device_generation
             || payload.iroh_endpoint_id != pending.status.endpoint_id
-            || payload.mailbox_inbox_id != history.snapshot.manifest.id_body.mailbox_inbox_id
             || payload.signing_public_key != device_binding.signing_public_key()
             || payload.encryption_public_key != device_binding.encryption_public_key()
         {
@@ -1002,12 +1018,14 @@ impl Store {
                 .map_err(|_| StoreError::IdentityInitCorrupt("restored manifest commit"))?;
         }
         install_derived_manifests_in_write(&write, &earlier)?;
-        crate::hub_card::local_route::seed_restored_route_in_write(
-            &write,
-            &history.manifest,
-            &history.card,
-        )
-        .map_err(|_| StoreError::IdentityInitCorrupt("restored mailbox route seed"))?;
+        if let Some(card) = &history.card {
+            crate::hub_card::local_route::seed_restored_route_in_write(
+                &write,
+                &history.manifest,
+                card,
+            )
+            .map_err(|_| StoreError::IdentityInitCorrupt("restored route seed"))?;
+        }
         pending.status.attempt_generation = pending
             .status
             .attempt_generation
@@ -1099,6 +1117,12 @@ impl Store {
         write
             .open_table(schema::PENDING_ACCOUNT_RESTORE)?
             .insert(KEY, encode_ready(&pending)?.as_slice())?;
+        crate::mailbox::acquisition::finish_retry_in_write(
+            &write,
+            pending.status.account_id,
+            pending.status.account_id,
+            crate::mailbox::acquisition::recovery_attempt(&pending.nonce),
+        )?;
         write.commit()?;
         Ok(pending.status)
     }
@@ -1345,13 +1369,109 @@ impl Store {
         write
             .open_table(schema::ACCOUNT_BACKUP_ADOPTIONS)?
             .remove(account.as_bytes().as_slice())?;
+        crate::mailbox::abandon_in_write(&write, account)?;
+        #[cfg(test)]
+        if FAIL_BEFORE_ABANDON_COMMIT.with(|fail| fail.replace(false)) {
+            return Err(StoreError::IdentityInitCorrupt(
+                "injected abandonment commit failure",
+            ));
+        }
         write.commit()?;
         Ok(pending)
     }
 }
 
+pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
+    let Some(mut pending) = store.restore_journal()? else {
+        return Ok(());
+    };
+    if pending.status.phase == AccountRestoreJournalPhase::Ready {
+        return Ok(());
+    }
+    let read = store.database().begin_read()?;
+    let installed = read
+        .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+        .get(INSTALLED_KEY)?
+        .map(|row| {
+            postcard::from_bytes::<InstalledRestore>(row.value())
+                .map_err(|_| StoreError::IdentityInitCorrupt("installed restore decode"))
+        })
+        .transpose()?;
+    drop(read);
+    let root = ensure_restore_vault(store, &pending.root_vault)?;
+    let device = ensure_restore_vault(store, &pending.device_vault)?;
+    let mut rewrite = pending.status.retrying;
+    if root.is_some() || device.is_some() {
+        if installed.is_some() {
+            // The installed identity owns its vault: an owner reseal (the app
+            // password) replaced the sealing of the same keys. The journal
+            // follows it, so later activation compares the opened vault with
+            // the record on disk. Its keys still have to match the authorized
+            // device in current governance before anything activates.
+            if let Some(root) = root {
+                pending.root_vault = root;
+            }
+            if let Some(device) = device {
+                pending.device_vault = device;
+            }
+            rewrite = true;
+            store.note_table_health(
+                "pending_account_restore",
+                crate::store_health::StoreTableState::Repaired,
+                "restore journal adopted the resealed vault records".to_owned(),
+            );
+        } else {
+            // Nothing was installed, so no authority names these keys. The
+            // journal keeps its own copies: activation stays refused until
+            // the restore is abandoned and staged again, and the vault on
+            // disk is left as it is.
+            store.note_table_health(
+                "pending_account_restore",
+                crate::store_health::StoreTableState::Degraded,
+                "staged restore vault records differ from the journal".to_owned(),
+            );
+        }
+    }
+    if let Some(installed) = installed {
+        let identity = restored_identity(store, &pending, &installed)?;
+        crate::identity_init::marker::ensure(store, &identity)?;
+    }
+    if rewrite {
+        pending.status.retrying = false;
+        let write = store.database().begin_write()?;
+        write
+            .open_table(schema::PENDING_ACCOUNT_RESTORE)?
+            .insert(KEY, encode(&pending)?.as_slice())?;
+        write.commit()?;
+    }
+    Ok(())
+}
+
+// Unlock attempts update revision/throttle metadata while this journal remains
+// active; that metadata is not provenance. Returns the vault's own record when
+// it differs from the journal's sealed copy, and recreates a missing one.
+fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<Option<VaultRecord>> {
+    let key = crate::VaultKey::new(record.account_id(), record.kind());
+    match store.vault().load(key) {
+        Ok(existing) => {
+            if existing.record().encode().map_err(StoreError::VaultCodec)?
+                == record.encode().map_err(StoreError::VaultCodec)?
+            {
+                return Ok(None);
+            }
+            Ok(Some(existing.record().clone()))
+        }
+        Err(StoreError::VaultNotFound) => store
+            .vault()
+            .create(record, hub_crypto::UnlockThrottle::default())
+            .map(|_| None),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    mod mailbox_abandon;
     use super::*;
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -1382,7 +1502,7 @@ mod tests {
         root: &hub_crypto::RootSigningKey,
         device: &DeviceKeyBundle,
         endpoint: IrohEndpointId,
-        inbox: hub_core::ids::MailboxInboxId,
+
         parents: hub_core::governance::GovernanceRefs,
         height: u64,
     ) -> hub_core::governance::GovernanceEnvelope {
@@ -1395,7 +1515,6 @@ mod tests {
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
                 iroh_endpoint_id: endpoint,
-                mailbox_inbox_id: inbox,
             },
             parents,
             height,
@@ -1440,13 +1559,11 @@ mod tests {
 
     fn activation_fixture() -> ActivationFixture {
         use hub_core::{
-            bounded::BoundedVec,
+            friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             governance::GovernanceRefs,
             hub_card::HubCardUnsigned,
-            ids::MailboxRequestId,
-            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             manifest_authority::ManifestAuthorityCommitment,
-            wire::{FriendSubmissionSecret, WireVersion},
+            wire::WireVersion,
         };
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
@@ -1456,15 +1573,9 @@ mod tests {
         let account = root.account_id();
         let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let old_endpoint = IrohEndpointId::from_bytes([181; 32]);
-        let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
+
         let old_authorization = root
-            .authorize_device(
-                &old,
-                old_endpoint,
-                inbox,
-                GovernanceRefs::new(vec![]).unwrap(),
-                0,
-            )
+            .authorize_device(&old, old_endpoint, GovernanceRefs::new(vec![]).unwrap(), 0)
             .unwrap();
         let mut governance = vec![old_authorization];
         let complete = hub_viewbase::validate_complete_governance(account, &governance).unwrap();
@@ -1483,11 +1594,6 @@ mod tests {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([182; 32]),
-                mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
-                mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
-                mailbox_inbox_id: inbox,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([183; 16]),
             })
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
@@ -1507,9 +1613,9 @@ mod tests {
         store.stage_account_restore(&pending).unwrap();
         let snapshot = RecoveryReadSnapshot {
             version: WireVersion::new(),
-            request_id: MailboxRequestId::from_bytes([185; 16]),
+            request_id: [185; 16],
             account_id: account,
-            service_endpoint_id: card.unsigned.mailbox_service_endpoint_id,
+            service_endpoint_id: IrohEndpointId::from_bytes([182; 32]),
             claimant_endpoint_id: endpoint.endpoint_id(),
             nonce: pending.nonce(),
             commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
@@ -1537,7 +1643,6 @@ mod tests {
             &root,
             &device,
             endpoint.endpoint_id(),
-            inbox,
             manifest.id_body.governance_heads.clone(),
             1,
         );
@@ -2052,7 +2157,6 @@ mod tests {
             )
             .unwrap();
         // An old process owner cannot carry its handoff into the new session.
-        drop(witness);
         drop(fixture.store);
         let reopened = Store::open(Some(fixture._dir.path())).unwrap();
         let opened = reopened
@@ -2065,6 +2169,11 @@ mod tests {
             .unwrap();
         let status = reopened.pending_account_restore().unwrap().unwrap();
         let binding = opened.opened_binding().unwrap();
+        assert!(
+            reopened
+                .consume_account_restore_activation(witness, binding)
+                .is_err()
+        );
         let fresh = reopened
             .prepare_account_restore_activation(status.attempt_generation, binding)
             .unwrap();
@@ -2105,7 +2214,6 @@ mod tests {
             &fixture.root,
             &sibling,
             IrohEndpointId::from_bytes([231; 32]),
-            manifest.id_body.mailbox_inbox_id,
             manifest.id_body.governance_heads.clone(),
             fixture
                 .governance
@@ -2148,13 +2256,11 @@ mod tests {
     #[test]
     fn verified_history_installs_a_child_crash_recovers_and_ready_drops_old_credentials() {
         use hub_core::{
-            bounded::BoundedVec,
+            friend_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             governance::GovernanceRefs,
             hub_card::HubCardUnsigned,
-            ids::MailboxRequestId,
-            mailbox_recovery::{RecoveryReadSnapshot, RecoveryRoutes},
             manifest_authority::ManifestAuthorityCommitment,
-            wire::{FriendSubmissionSecret, WireVersion},
+            wire::WireVersion,
         };
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Some(dir.path())).unwrap();
@@ -2164,15 +2270,9 @@ mod tests {
         let account = root.account_id();
         let old = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let old_endpoint = IrohEndpointId::from_bytes([35; 32]);
-        let inbox = words.derive_recovery_material().unwrap().mailbox_inbox_id();
+
         let old_authorization = root
-            .authorize_device(
-                &old,
-                old_endpoint,
-                inbox,
-                GovernanceRefs::new(vec![]).unwrap(),
-                0,
-            )
+            .authorize_device(&old, old_endpoint, GovernanceRefs::new(vec![]).unwrap(), 0)
             .unwrap();
         let history = vec![old_authorization];
         let complete = hub_viewbase::validate_complete_governance(account, &history).unwrap();
@@ -2190,11 +2290,6 @@ mod tests {
             manifest_id: old_manifest.manifest_id,
             manifest_generation: old_manifest.id_body.generation,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
-            mailbox_service_direct_addresses: BoundedVec::new(vec![]).unwrap(),
-            mailbox_service_relay_urls: BoundedVec::new(vec![]).unwrap(),
-            mailbox_inbox_id: inbox,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([37; 16]),
         };
         let old_card = old.sign_hub_card(card_body.clone()).unwrap();
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
@@ -2217,9 +2312,9 @@ mod tests {
         store.stage_account_restore(&pending).unwrap();
         let snapshot = RecoveryReadSnapshot {
             version: WireVersion::new(),
-            request_id: MailboxRequestId::from_bytes([39; 16]),
+            request_id: [39; 16],
             account_id: account,
-            service_endpoint_id: card_body.mailbox_service_endpoint_id,
+            service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
             claimant_endpoint_id: endpoint.endpoint_id(),
             nonce: pending.nonce(),
             commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
@@ -2230,11 +2325,22 @@ mod tests {
             manifest: old_manifest.clone(),
             card: old_card.clone(),
             routes: RecoveryRoutes::new(vec![]).unwrap(),
-            ext: Default::default(),
+            ext: postcard::from_bytes(&[3, 2, 1, 7]).unwrap(),
         };
         let verified = store
             .prepare_account_restore_history(&snapshot, &history)
             .unwrap();
+        assert_eq!(verified.friend_snapshot(), Some(&snapshot));
+        let before = store.persisted_rows_fingerprint().unwrap();
+        let mut future = snapshot.clone();
+        future.ext = postcard::from_bytes(&[3, 3, 1, 7]).unwrap();
+        assert!(matches!(
+            store.prepare_account_restore_history(&future, &history),
+            Err(StoreError::UnknownBody(
+                hub_core::codec::UnknownPart::CriticalField(3)
+            ))
+        ));
+        assert_eq!(store.persisted_rows_fingerprint().unwrap(), before);
         let device_key = crate::VaultKey::new(account, VaultRecordKind::Device);
         assert!(
             store
@@ -2256,7 +2362,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )
@@ -2272,7 +2377,6 @@ mod tests {
             &root,
             &device,
             endpoint.endpoint_id(),
-            inbox,
             old_manifest.id_body.governance_heads.clone(),
             1,
         );
@@ -2341,7 +2445,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 old_manifest.id_body.governance_heads.clone(),
                 1,
             )
@@ -2401,7 +2504,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 revoked_manifest.id_body.governance_heads.clone(),
                 2,
             )
@@ -2455,7 +2557,6 @@ mod tests {
             .authorize_device(
                 &device,
                 endpoint.endpoint_id(),
-                inbox,
                 GovernanceRefs::new(union_heads.clone()).unwrap(),
                 1,
             )
@@ -2605,9 +2706,23 @@ mod tests {
         let verified_card = hub_crypto::verify_hub_card(&new_card, &manifest).unwrap();
         store
             .hub_cards()
-            .put_current_local_route(&trusted, &verified_card, 101)
+            .put_current_local_route(&trusted, &verified_card)
             .unwrap();
+        let nonce = store.pending_restore_material().unwrap().unwrap().nonce();
+        let attempt = crate::mailbox::acquisition::recovery_attempt(&nonce);
+        store
+            .mailbox()
+            .reserve_acquisition_bytes(
+                account,
+                account,
+                crate::mailbox::acquisition::AcquisitionMode::ExplicitRecovery(attempt),
+                1000,
+                1,
+            )
+            .unwrap();
+        assert!(mailbox_abandon::has_budget(&store, account, attempt));
         let ready = store.complete_account_restore(2).unwrap();
+        assert!(!mailbox_abandon::has_budget(&store, account, attempt));
         assert_eq!(ready.phase, AccountRestoreJournalPhase::Ready);
         assert_eq!(ready.attempt_generation, 3);
         assert!(store.pending_restore_material().unwrap().is_none());
@@ -2698,7 +2813,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([7; 32]),
-                hub_core::ids::MailboxInboxId::from_bytes([12; 32]),
                 hub_core::governance::GovernanceRefs::new(vec![]).unwrap(),
                 0,
             )
@@ -3102,18 +3216,10 @@ mod tests {
             .map(|operation| operation.unsigned.id_body.logical_height)
             .max()
             .unwrap();
-        let inbox = store
-            .manifests()
-            .get_trusted(status.account_id, identity.manifest_id())
-            .unwrap()
-            .unwrap()
-            .id_body
-            .mailbox_inbox_id;
         let added = root
             .authorize_device(
                 &DeviceKeyBundle::generate(1, &mut Entropy(200)).unwrap(),
                 IrohEndpointId::from_bytes([199; 32]),
-                inbox,
                 hub_core::governance::GovernanceRefs::new(frontier.clone()).unwrap(),
                 height + 1,
             )
@@ -3122,92 +3228,5 @@ mod tests {
         assert_eq!(store.local_identity().unwrap(), Some(identity));
         assert_eq!(store.local_identity().unwrap(), Some(identity));
         assert_eq!(audits(), before + 1);
-    }
-}
-pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
-    let Some(mut pending) = store.restore_journal()? else {
-        return Ok(());
-    };
-    if pending.status.phase == AccountRestoreJournalPhase::Ready {
-        return Ok(());
-    }
-    let read = store.database().begin_read()?;
-    let installed = read
-        .open_table(schema::PENDING_ACCOUNT_RESTORE)?
-        .get(INSTALLED_KEY)?
-        .map(|row| {
-            postcard::from_bytes::<InstalledRestore>(row.value())
-                .map_err(|_| StoreError::IdentityInitCorrupt("installed restore decode"))
-        })
-        .transpose()?;
-    drop(read);
-    let root = ensure_restore_vault(store, &pending.root_vault)?;
-    let device = ensure_restore_vault(store, &pending.device_vault)?;
-    let mut rewrite = pending.status.retrying;
-    if root.is_some() || device.is_some() {
-        if installed.is_some() {
-            // The installed identity owns its vault: an owner reseal (the app
-            // password) replaced the sealing of the same keys. The journal
-            // follows it, so later activation compares the opened vault with
-            // the record on disk. Its keys still have to match the authorized
-            // device in current governance before anything activates.
-            if let Some(root) = root {
-                pending.root_vault = root;
-            }
-            if let Some(device) = device {
-                pending.device_vault = device;
-            }
-            rewrite = true;
-            store.note_table_health(
-                "pending_account_restore",
-                crate::store_health::StoreTableState::Repaired,
-                "restore journal adopted the resealed vault records".to_owned(),
-            );
-        } else {
-            // Nothing was installed, so no authority names these keys. The
-            // journal keeps its own copies: activation stays refused until
-            // the restore is abandoned and staged again, and the vault on
-            // disk is left as it is.
-            store.note_table_health(
-                "pending_account_restore",
-                crate::store_health::StoreTableState::Degraded,
-                "staged restore vault records differ from the journal".to_owned(),
-            );
-        }
-    }
-    if let Some(installed) = installed {
-        let identity = restored_identity(store, &pending, &installed)?;
-        crate::identity_init::marker::ensure(store, &identity)?;
-    }
-    if rewrite {
-        pending.status.retrying = false;
-        let write = store.database().begin_write()?;
-        write
-            .open_table(schema::PENDING_ACCOUNT_RESTORE)?
-            .insert(KEY, encode(&pending)?.as_slice())?;
-        write.commit()?;
-    }
-    Ok(())
-}
-
-// Unlock attempts update revision/throttle metadata while this journal remains
-// active; that metadata is not provenance. Returns the vault's own record when
-// it differs from the journal's sealed copy, and recreates a missing one.
-fn ensure_restore_vault(store: &Store, record: &VaultRecord) -> StoreResult<Option<VaultRecord>> {
-    let key = crate::VaultKey::new(record.account_id(), record.kind());
-    match store.vault().load(key) {
-        Ok(existing) => {
-            if existing.record().encode().map_err(StoreError::VaultCodec)?
-                == record.encode().map_err(StoreError::VaultCodec)?
-            {
-                return Ok(None);
-            }
-            Ok(Some(existing.record().clone()))
-        }
-        Err(StoreError::VaultNotFound) => store
-            .vault()
-            .create(record, hub_crypto::UnlockThrottle::default())
-            .map(|_| None),
-        Err(error) => Err(error),
     }
 }

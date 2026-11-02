@@ -95,11 +95,7 @@ pub(crate) async fn run(
         }
         (generation, privacy, context) = state.push_network_context().await;
     }
-    let mut previous = (
-        generation,
-        privacy,
-        context.map(|c| c.mailbox_endpoint_id()),
-    );
+    let mut previous = (generation, privacy, context.is_some());
     if let Err(error) = registration.start(privacy, native_available(&app)) {
         tracing::warn!(%error, "push registration could not start");
         return;
@@ -110,7 +106,7 @@ pub(crate) async fn run(
         result = async {
             while changes.changed().await.is_ok() {
                 let (generation, privacy, context) = state.push_network_context().await;
-                let next = (generation, privacy, context.map(|c| c.mailbox_endpoint_id()));
+                let next = (generation, privacy, context.is_some());
                 if next != previous { registration.network_changed(privacy)?; previous = next; }
             }
             Ok::<_, std::io::Error>(())

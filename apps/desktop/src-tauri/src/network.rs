@@ -5,11 +5,10 @@ use std::sync::{
 
 use hub_app::{
     AccountContentRuntimeConfig, AccountFriendControlError, AccountFriendControlReport,
-    AccountFriendInviteReport, AccountMailboxAdoption, AccountNetworkRefresh,
-    AccountNetworkRuntimeConfig, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    AccountPacketError, AccountPairingApprovalError, AccountPairingApprovalReport,
-    AccountSyncRuntimeSnapshot, CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport,
-    DeliveryRetryRuntimeReport, HubApp, MailboxPollRuntimeConfig, RelationshipPublicationRuntime,
+    AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkRuntimeConfig,
+    AccountNetworkSupervisor, AccountNetworkSupervisorError, AccountPacketError,
+    AccountPairingApprovalError, AccountPairingApprovalReport, AccountSyncRuntimeSnapshot,
+    CleanupDisposition, DeliveryRetryRuntimeReport, HubApp, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, ScopedInviteRedemptionError,
 };
@@ -97,12 +96,6 @@ impl Default for DesktopNetworkDiagnosticSnapshot {
 #[derive(Clone)]
 pub struct DesktopNetworkConfig {
     mode: EndpointMode,
-    /// The embedded mailbox: the account's HubCard names it while it names
-    /// no other.
-    mailbox: DefaultMailboxRoute,
-    /// The mailbox the card adopts (plan slice M07i); `None` keeps the one
-    /// the card names, as on the local-only network.
-    adopted: Option<DefaultMailboxRoute>,
     /// The relays the account endpoint uses (plan slice N1).
     relays: RelayChoice,
     /// The process's relay status, which every account runtime reports to.
@@ -110,28 +103,21 @@ pub struct DesktopNetworkConfig {
 }
 
 impl DesktopNetworkConfig {
-    pub(crate) fn embedded(
+    pub(crate) fn configured(
         mode: EndpointMode,
-        mailbox: DefaultMailboxRoute,
-        adopted: Option<DefaultMailboxRoute>,
         relays: RelayChoice,
         relay_status: RelayStatusPublisher,
     ) -> Self {
         Self {
             mode,
-            mailbox,
-            adopted,
             relays,
             relay_status: Some(relay_status),
         }
     }
-
     #[cfg(test)]
-    pub(crate) fn local(mailbox: DefaultMailboxRoute) -> Self {
+    pub(crate) fn local() -> Self {
         Self {
             mode: EndpointMode::LocalOnly,
-            mailbox,
-            adopted: None,
             relays: RelayChoice::Default,
             relay_status: None,
         }
@@ -451,21 +437,6 @@ impl DesktopNetwork {
         self.config = Some(config);
     }
 
-    /// The embedded mailbox a configured network runs beside.
-    pub(crate) fn embedded_mailbox(&self) -> Option<&DefaultMailboxRoute> {
-        self.config.as_ref().map(|config| &config.mailbox)
-    }
-
-    /// Replaces the mailbox the account's HubCard adopts (plan slice M07i).
-    /// Read only when a full network starts, so it applies at the next
-    /// start; [`Self::restart`] applies it to a running one. Nothing for an
-    /// unconfigured network.
-    pub(crate) fn set_adopted_mailbox(&mut self, adopted: Option<DefaultMailboxRoute>) {
-        if let Some(config) = self.config.as_mut() {
-            config.adopted = adopted;
-        }
-    }
-
     /// Replaces the relays the account endpoint uses (plan slice N1). Read
     /// only when a full network starts, so it applies at the next start;
     /// [`Self::restart`] applies it to a running one. Nothing for an
@@ -488,12 +459,6 @@ impl DesktopNetwork {
         }
     }
 
-    pub(crate) fn set_embedded_mailbox(&mut self, mailbox: DefaultMailboxRoute) {
-        if let Some(config) = self.config.as_mut() {
-            config.mailbox = mailbox;
-        }
-    }
-
     /// Wave R3: the next full start begins with the relays of last resort in, and the
     /// starts after it as usual. Nothing for an unconfigured network.
     pub(crate) fn start_next_on_last_resort(&mut self) {
@@ -509,14 +474,6 @@ impl DesktopNetwork {
     pub(crate) fn start_next_off_preferred_relays(&mut self, space: Vec<hub_net::IrohRelayUrl>) {
         self.start_off_custom_relays = true;
         self.start_off_space_relays = space;
-    }
-
-    /// How the running network's latest start settled the account's HubCard
-    /// mailbox (plan slice M07i); `None` without a full network, or when it
-    /// adopts none.
-    pub(crate) fn mailbox_adoption(&self) -> Option<AccountMailboxAdoption> {
-        self.full_supervisor()
-            .and_then(AccountNetworkSupervisor::mailbox_adoption)
     }
 
     pub fn install_content_runtime(&mut self, content: AccountContentRuntimeConfig) {
@@ -550,12 +507,8 @@ impl DesktopNetwork {
             .map_or(EndpointMode::Public, |config| config.mode)
     }
 
-    pub(crate) fn restore_bootstrap_config(&self) -> Option<(EndpointMode, DefaultMailboxRoute)> {
-        let config = self.config.as_ref()?;
-        Some((
-            config.mode,
-            config.adopted.as_ref().unwrap_or(&config.mailbox).clone(),
-        ))
+    pub(crate) fn restore_bootstrap_config(&self) -> Option<EndpointMode> {
+        self.config.as_ref().map(|config| config.mode)
     }
 
     pub fn is_running(&self) -> bool {
@@ -902,63 +855,32 @@ impl DesktopNetwork {
                 } else {
                     hub_net::dht::uninstall();
                 }
-                // The message clock never asks this process's own mailbox for the time.
-                let mailbox_poll = MailboxPollRuntimeConfig::default()
-                    .with_local_mailbox(config.mailbox.destination().id);
                 let without_content = content.is_none();
-                // Keep supervisor lifecycle futures off every enclosing IPC future.
-                let result = match config.adopted.clone() {
-                    // Plan slice M07i: the card adopts the chosen mailbox.
-                    Some(adopted) => {
-                        Box::pin(AccountNetworkSupervisor::start_adopting_mailbox(
+                let runtime_config = AccountNetworkRuntimeConfig {
+                    relays: config.relays.clone(),
+                    relay_status: config.relay_status.clone(),
+                    start_on_last_resort,
+                    start_off_custom_relays,
+                    start_off_space_relays,
+                    ..AccountNetworkRuntimeConfig::default()
+                };
+                let result = match content {
+                    Some(content) => {
+                        Box::pin(AccountNetworkSupervisor::start_with_content(
                             app,
                             config.mode,
-                            adopted,
-                            config.mailbox.clone(),
-                            AccountNetworkRuntimeConfig {
-                                mailbox_poll,
-                                relays: config.relays.clone(),
-                                relay_status: config.relay_status.clone(),
-                                start_on_last_resort,
-                                start_off_custom_relays,
-                                start_off_space_relays,
-                                ..AccountNetworkRuntimeConfig::default()
-                            },
+                            runtime_config,
                             content,
                         ))
                         .await
                     }
                     None => {
-                        let runtime_config = AccountNetworkRuntimeConfig {
-                            mailbox_poll,
-                            relays: config.relays.clone(),
-                            relay_status: config.relay_status.clone(),
-                            start_on_last_resort,
-                            start_off_custom_relays,
-                            start_off_space_relays,
-                            ..AccountNetworkRuntimeConfig::default()
-                        };
-                        match content {
-                            Some(content) => {
-                                Box::pin(AccountNetworkSupervisor::start_with_content(
-                                    app,
-                                    config.mode,
-                                    config.mailbox.clone(),
-                                    runtime_config,
-                                    content,
-                                ))
-                                .await
-                            }
-                            None => {
-                                Box::pin(AccountNetworkSupervisor::start_with_config(
-                                    app,
-                                    config.mode,
-                                    config.mailbox.clone(),
-                                    runtime_config,
-                                ))
-                                .await
-                            }
-                        }
+                        Box::pin(AccountNetworkSupervisor::start_with_config(
+                            app,
+                            config.mode,
+                            runtime_config,
+                        ))
+                        .await
                     }
                 };
                 guard.complete_start(&result);
@@ -1174,23 +1096,6 @@ impl DesktopNetwork {
         self.full_supervisor()
             .ok_or(DesktopPacketNetworkError::Unconfigured)?
             .retry_delivery(peer_account, delivery_id, now_ms)
-            .await
-            .map_err(Into::into)
-    }
-
-    pub async fn cancel_delivery(
-        &mut self,
-        app: Arc<HubApp>,
-        peer_account: AccountId,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-    ) -> Result<DeliveryCancelReport, DesktopPacketNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopPacketNetworkError::Unconfigured);
-        }
-        self.full_supervisor()
-            .ok_or(DesktopPacketNetworkError::Unconfigured)?
-            .cancel_delivery(peer_account, delivery_id, now_ms)
             .await
             .map_err(Into::into)
     }
@@ -1657,11 +1562,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-        let endpoint = hub_net::IrohSecretKey::from_bytes(&[31; 32]).public();
-        let mailbox =
-            DefaultMailboxRoute::from_endpoint_addr(hub_net::IrohEndpointAddr::new(endpoint))
-                .unwrap();
-        let mut network = DesktopNetwork::new(Some(DesktopNetworkConfig::local(mailbox)), 0);
+        let mut network = DesktopNetwork::new(Some(DesktopNetworkConfig::local()), 0);
         let state_directory = tempfile::tempdir().unwrap();
         let state = crate::state::DesktopState::open(Some(state_directory.path())).unwrap();
         const LIFECYCLE_BUDGET: usize = 8 * 1024;

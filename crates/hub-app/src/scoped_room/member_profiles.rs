@@ -118,7 +118,6 @@ use std::{
 };
 
 use hub_core::{
-    codec::encode_canonical_body,
     domain::ProfileSmallAvatar,
     ids::{AccountId, CiphertextBlobHash, ContentId, RoomId, RoomOperationId, RoomScopeId},
     limits::{ROOM_SCOPED_SESSION_MEMBER_CARDS_WANTED, ROOM_SCOPED_SESSION_MEMBER_PROFILE_CARDS},
@@ -145,7 +144,7 @@ use hub_store::{
 };
 use tokio::{io::AsyncReadExt, time::Instant};
 
-use crate::{HubApp, StateInvalidationScope, account_friendship::friend_invite_of_card};
+use crate::{HubApp, StateInvalidationScope};
 
 use super::{
     ScopedRoomError, ScopedRoomUseCases, authoring, gossip, governance, index,
@@ -808,9 +807,13 @@ impl ScopedRoomUseCases {
         {
             return None;
         }
-        let prepared = self.app.prepared_local_hub_card(now_ms).ok().flatten()?;
-        let invite = friend_invite_of_card(prepared.card(), device).ok()?;
-        RoomScopedMemberInviteCard::new(encode_canonical_body(invite.card()).ok()?).ok()
+        let name = self
+            .app
+            .short_codes()
+            .local_label(local)
+            .unwrap_or_default();
+        let invite = self.app.current_friend_invite(device, &name).ok()?;
+        RoomScopedMemberInviteCard::new(invite.discovery_bytes().to_vec()).ok()
     }
 
     /// Backlog item 7h: whether `peer` is a current member of a Space the
@@ -1721,10 +1724,9 @@ mod tests {
                 profile_revision: revision,
                 display_name: ProfileDisplayName::new("Member".to_owned()).unwrap(),
                 issued_at_ms: 1_790_000_000_000,
-                ext: {
-                    let mut ext = MemberCardExt::default();
-                    ext.photo = photo;
-                    ext
+                ext: MemberCardExt {
+                    photo,
+                    ..Default::default()
                 },
             },
             device_signature: Ed25519Signature::from_bytes([9; 64]),

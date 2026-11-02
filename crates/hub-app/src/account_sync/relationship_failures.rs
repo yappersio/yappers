@@ -126,8 +126,28 @@ pub(crate) fn fingerprint(
     *digest.finalize().as_bytes()
 }
 
-/// A failed local read or write ends the pass; anything about the document itself is isolated.
+/// Local I/O and raced projections retry the pass; rejected peer data stays isolated.
 pub(crate) fn is_local_failure(error: &crate::sync::DeviceSyncNetworkError) -> bool {
+    use crate::sync::{
+        DeviceSyncNetworkError, RelationshipDocumentRegistryError, RelationshipSyncSessionError,
+    };
+    let registry = match error {
+        DeviceSyncNetworkError::RelationshipRegistry(error) => Some(error.as_ref()),
+        DeviceSyncNetworkError::RelationshipSession(error) => match error.as_ref() {
+            RelationshipSyncSessionError::PeerStateChanged { .. } => return true,
+            RelationshipSyncSessionError::Registry(error) => Some(error.as_ref()),
+            _ => None,
+        },
+        _ => None,
+    };
+    if matches!(
+        registry,
+        Some(RelationshipDocumentRegistryError::RelationshipStore(
+            hub_store::RelationshipStoreError::RetirementCasConflict
+        ))
+    ) {
+        return true;
+    }
     let mut cause: &(dyn std::error::Error + 'static) = error;
     loop {
         if cause.is::<std::io::Error>()
@@ -157,6 +177,27 @@ mod tests {
             1,
             DocumentId::from_bytes([document; 32]),
         )
+    }
+
+    #[test]
+    fn local_retirement_and_sync_cas_races_do_not_enter_peer_rejection_backoff() {
+        use crate::sync::{
+            DeviceSyncNetworkError, RelationshipDocumentRegistryError, RelationshipSyncSessionError,
+        };
+        let retirement = DeviceSyncNetworkError::RelationshipRegistry(Box::new(
+            RelationshipDocumentRegistryError::RelationshipStore(
+                hub_store::RelationshipStoreError::RetirementCasConflict,
+            ),
+        ));
+        assert!(is_local_failure(&retirement));
+        let peer_state = DeviceSyncNetworkError::RelationshipSession(Box::new(
+            RelationshipSyncSessionError::PeerStateChanged {
+                expected: Some(1),
+                actual: Some(2),
+            },
+        ));
+        assert!(is_local_failure(&peer_state));
+        assert!(!is_local_failure(&DeviceSyncNetworkError::InvalidTarget));
     }
 
     #[test]

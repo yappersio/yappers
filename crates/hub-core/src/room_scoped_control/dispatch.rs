@@ -35,7 +35,7 @@ pub enum DecodedRoomScopedControlAction {
     TargetInviteCancelled(RoomTargetInviteCancellationAction),
     SpaceCreated(RoomSpaceCreatedAction),
     ChannelCreated(RoomChannelCreatedAction),
-    ChannelKeyEpoch(ChannelKeyEpochAnnouncementAction),
+    ChannelKeyEpoch(Box<ChannelKeyEpochAnnouncementAction>),
     CategoryCreated(RoomCategoryCreatedAction),
     CategoryUpdated(RoomCategoryUpdatedAction),
     CategoryArchived(RoomCategoryArchivedAction),
@@ -452,6 +452,7 @@ impl RoomScopedControlAction {
             RoomScopedControlKind::CHANNEL_CREATED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ChannelCreated),
             RoomScopedControlKind::CHANNEL_KEY_EPOCH => decode_canonical_body(self.body.as_slice())
+                .map(Box::new)
                 .map(DecodedRoomScopedControlAction::ChannelKeyEpoch),
             RoomScopedControlKind::CATEGORY_CREATED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::CategoryCreated),

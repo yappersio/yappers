@@ -181,7 +181,6 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), MessageArchiveStore
     if let Some(done) = current.take() {
         finish(done)?;
     }
-    drop(finish);
     let count = |table: &redb::ReadOnlyTable<&[u8], &[u8]>| table.len().map_err(StoreError::from);
     if count(&records)? != messages
         || count(&deliveries)? != messages

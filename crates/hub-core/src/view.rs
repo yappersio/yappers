@@ -159,6 +159,16 @@ impl RelationshipEventProvenance {
 }
 
 impl ContactView {
+    /// A reduced incoming request with selected provenance; this grants no acceptance.
+    pub fn is_pending_inbound(&self) -> bool {
+        self.state == ContactState::PENDING
+            && self.request_id.is_some()
+            && self
+                .requested
+                .as_ref()
+                .is_some_and(|request| request.event_account == self.peer_account)
+    }
+
     pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
         let valid = if self.state == ContactState::PENDING {
             self.request_id.is_some()

@@ -5,7 +5,7 @@
 use crate::{Store, StoreError, counters, schema, tables, test_support::Fixture};
 use hub_core::{
     codec::{CanonicalBytes, CanonicalWireError, encode_canonical_body},
-    mailbox_next::{ops::FrameKind, provisioning::Plan, requests::ControlMutation},
+    mailbox::{ops::FrameKind, provisioning::Plan, requests::ControlMutation},
     wire::Ed25519Signature,
 };
 

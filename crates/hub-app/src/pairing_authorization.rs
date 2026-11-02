@@ -84,7 +84,10 @@ pub(crate) fn authorize_prepared_pairing_device(
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
 ) -> Result<QuarantinedDeviceAuthorization, PairingRootAuthorizationError> {
-    Ok(authorize_prepared_pairing_device_with_outcome(vault, prepared, store)?.authorization)
+    Ok(
+        authorize_prepared_pairing_device_with_outcome(vault, prepared, store, |_| None)?
+            .authorization,
+    )
 }
 
 pub(crate) struct PairingDeviceAuthorizationOutcome {
@@ -96,8 +99,9 @@ pub(crate) fn authorize_prepared_pairing_device_with_outcome(
     vault: RootVaultSession,
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
+    pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
-    authorize_prepared_with_ttl(vault, prepared, store, ROOT_AUTHORIZATION_SESSION_TTL)
+    authorize_prepared_with_ttl(vault, prepared, store, ROOT_AUTHORIZATION_SESSION_TTL, pins)
 }
 
 fn authorize_prepared_with_ttl(
@@ -105,8 +109,9 @@ fn authorize_prepared_with_ttl(
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
     ttl: Duration,
+    pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
-    let mut root = RootLockGuard::new(vault);
+    let root = RootLockGuard::new(vault);
     let result = (|| {
         let account_id = root.root().account_id();
         if account_id != prepared.proposal.proposal().requested_account_id {
@@ -116,34 +121,140 @@ fn authorize_prepared_with_ttl(
             return Err(PairingRootAuthorizationError::Expired);
         }
         let plan = plan_authorization(root.root(), &prepared.proposal, &prepared.snapshot)?;
+        let output = match &plan {
+            AuthorizationPlan::Existing(output) | AuthorizationPlan::Append(output) => output,
+        };
+        let state = match store.mailbox().current_sync_state(account_id) {
+            Ok(state) => state,
+            Err(_) => {
+                tracing::warn!(
+                    "pairing mailbox control is unavailable; device enrollment remains pending"
+                );
+                None
+            }
+        };
+        let pending = !output
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|device| {
+                device.device_id == prepared.proposal.proposal().initiator_device_id
+                    && device.device_generation
+                        == prepared.proposal.proposal().proposed_device_generation
+            });
+        let credentials = crate::mailbox::pairing::root::approve(
+            root.root(),
+            &prepared.proposal,
+            output.operation(),
+            pending,
+            state,
+            |store| root.0.mailbox_root(store),
+            &pins,
+        )?;
         if root.unlocked_elapsed() >= ttl {
             return Err(PairingRootAuthorizationError::Expired);
         }
-        Ok(plan)
+        Ok((plan, credentials))
     })();
     root.lock();
-    let plan = result?;
+    let (plan, credentials) = result?;
 
     let (output, changed) = match plan {
-        AuthorizationPlan::Existing(output) => {
-            let manifest = validated_manifest(&output, output.governance().operations())?;
-            store.put_manifest_at_governance_frontier(&prepared.snapshot.frontier, &manifest)?;
-            (output, false)
-        }
-        AuthorizationPlan::Append(output) => {
-            let manifest = validated_manifest(&output, output.governance().operations())?;
-            store.append_governance_with_manifest(
-                output.operation(),
-                &prepared.snapshot.frontier,
-                &manifest,
-            )?;
-            (output, true)
-        }
+        AuthorizationPlan::Existing(output) => (output, false),
+        AuthorizationPlan::Append(output) => (output, true),
     };
+    let manifest = validated_manifest(&output, output.governance().operations())?;
+    let incoming = hub_viewbase::ValidatedMailboxAuthority::validate(
+        output.manifest().id_body.account_id,
+        output.governance().operations().to_vec(),
+    )
+    .map_err(hub_store::mailbox::MailboxError::from)
+    .map_err(mailbox_error)?;
+    let commit = || -> Result<(), PairingRootAuthorizationError> {
+        let authority = store
+            .mailbox()
+            .prepare_control_authority(output.manifest().id_body.account_id, incoming.clone())
+            .map_err(mailbox_error)?;
+        let mailbox = credentials
+            .state
+            .clone()
+            .map(|state| {
+                store
+                    .mailbox()
+                    .prepare_control_image(state.account, state, &pins)
+            })
+            .transpose();
+        let mailbox = match mailbox {
+            Ok(image) => image,
+            Err(
+                hub_store::mailbox::MailboxError::PendingAuthority
+                | hub_store::mailbox::MailboxError::Unsupported(_)
+                | hub_store::mailbox::MailboxError::Canonical(
+                    hub_core::codec::CanonicalWireError::Unknown(_),
+                ),
+            ) => {
+                // No configured authority means no roster publication, not a failed
+                // ordinary pairing. The exact existing owner image remains untouched.
+                tracing::warn!(
+                    "pairing mailbox image unavailable; store enrollment remains pending"
+                );
+                None
+            }
+            Err(error) => return Err(mailbox_error(error)),
+        };
+        let kind = if changed {
+            hub_store::mailbox::control::PairingCommitKind::Append
+        } else {
+            hub_store::mailbox::control::PairingCommitKind::Existing
+        };
+        store
+            .commit_pairing_authority(hub_store::mailbox::control::PairingAuthorityCommitInput {
+                operation: output.operation(),
+                expected_frontier: &prepared.snapshot.frontier,
+                manifest: &manifest,
+                kind,
+                authority,
+                mailbox,
+                certificate: credentials.certificate.clone(),
+            })
+            .map(|_| ())
+            .map_err(|error| match error {
+                hub_store::mailbox::control::PairingAuthorityCommitError::Governance(error) => {
+                    PairingRootAuthorizationError::Commit(error)
+                }
+                hub_store::mailbox::control::PairingAuthorityCommitError::Mailbox(error) => {
+                    mailbox_error(error)
+                }
+                hub_store::mailbox::control::PairingAuthorityCommitError::Binding => {
+                    PairingRootAuthorizationError::AuthorizationRejected
+                }
+            })
+    };
+    let committed = commit();
+    // A refused mailbox CAS writes nothing; reprepare the same signed authorization once.
+    if matches!(&committed, Err(PairingRootAuthorizationError::Mailbox(error))
+        if matches!(error.as_ref(), hub_store::mailbox::MailboxError::StateChanged))
+    {
+        commit()?;
+    } else {
+        committed?;
+    }
+    if !credentials.skipped.is_empty() {
+        tracing::warn!(
+            pending_stores = credentials.skipped.len(),
+            "pairing completed with pending store enrollment"
+        );
+    }
     Ok(PairingDeviceAuthorizationOutcome {
         authorization: output,
         changed,
     })
+}
+
+fn mailbox_error(error: hub_store::mailbox::MailboxError) -> PairingRootAuthorizationError {
+    PairingRootAuthorizationError::Mailbox(Box::new(error))
 }
 
 fn validated_manifest(
@@ -157,37 +268,23 @@ fn validated_manifest(
         .ok_or(PairingRootAuthorizationError::AuthorizationRejected)
 }
 
-struct RootLockGuard(Option<RootVaultSession>);
+struct RootLockGuard(RootVaultSession);
 
 impl RootLockGuard {
     fn new(vault: RootVaultSession) -> Self {
-        Self(Some(vault))
+        Self(vault)
     }
 
     fn root(&self) -> &RootSigningKey {
-        self.0
-            .as_ref()
-            .expect("root lock guard is consumed once")
-            .root()
+        self.0.root()
     }
 
     fn unlocked_elapsed(&self) -> Duration {
-        self.0
-            .as_ref()
-            .expect("root lock guard is consumed once")
-            .unlocked_elapsed()
+        self.0.unlocked_elapsed()
     }
 
-    fn lock(&mut self) {
-        if let Some(vault) = self.0.take() {
-            vault.lock();
-        }
-    }
-}
-
-impl Drop for RootLockGuard {
-    fn drop(&mut self) {
-        self.lock();
+    fn lock(self) {
+        self.0.lock();
     }
 }
 
@@ -265,9 +362,6 @@ fn plan_authorization(
     let proposal = verified.proposal();
     let current_operations = snapshot.operations();
     let reduction = snapshot.complete().reduction();
-    let mailbox_inbox_id = reduction
-        .mailbox_inbox_id
-        .ok_or(PairingRootAuthorizationError::MissingMailbox)?;
     let payload = DeviceAuthorizedPayload {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -276,7 +370,6 @@ fn plan_authorization(
         signing_public_key: proposal.signing_public_key,
         encryption_public_key: proposal.encryption_public_key,
         iroh_endpoint_id: proposal.stable_device_proof.unsigned.iroh_endpoint_id,
-        mailbox_inbox_id,
     };
 
     if let Some(existing) =
@@ -576,6 +669,9 @@ fn next_logical_height(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRootAuthorizationError {
+    /// Current mailbox sources or closed credential effects refused this root ceremony.
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error("root authorization ceremony expired")]
     Expired,
     #[error("unlocked root belongs to a different account")]

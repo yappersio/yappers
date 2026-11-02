@@ -78,7 +78,7 @@ use hub_core::{
         SignedFriendCancellation, SignedFriendRejection, SignedFriendRequest,
     },
     governance::{GovernanceEnvelope, GovernanceUnsigned, SignedOp, SignedOpUnsigned},
-    hub_card::{HubCard, HubCardUnsigned},
+    hub_card::HubCard,
     hub_card_governance_bootstrap::{
         HubCardGovernanceBootstrapAnchor, HubCardGovernanceBootstrapAnchorUnsigned,
         HubCardGovernanceBootstrapPage, HubCardGovernanceBootstrapPageUnsigned,
@@ -86,7 +86,6 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_page_id,
     },
     ids::AccountId,
-    mailbox::{MailboxDeviceCommand, MailboxDeviceCommandUnsigned},
     manifest::{
         DeviceManifest, DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned,
         DeviceRouteEnvelope, DeviceRouteUnsigned,
@@ -257,12 +256,6 @@ pub fn verify_manifest_checkpoint(
 signed_body! {
     SignedOp, SignedOpUnsigned, DeviceOperation, device_signature;
     validate_integrity, InvalidProtocolBody; pub verify_device_operation;
-    [] []
-}
-
-signed_body! {
-    MailboxDeviceCommand, MailboxDeviceCommandUnsigned, MailboxCommand, device_signature;
-    validate_shape, InvalidProtocolBody; pub verify_mailbox_device_command_signature;
     [] []
 }
 
@@ -468,12 +461,6 @@ signed_body! {
 signed_body! {
     PairingStableDeviceProof, PairingStableDeviceProofUnsigned, PairingControl, device_signature;
     validate_shape, InvalidProtocolBody; pub verify_pairing_stable_device_proof;
-    [] []
-}
-
-signed_body! {
-    HubCard, HubCardUnsigned, HubCard, device_signature;
-    validate_shape, InvalidProtocolBody; ;
     [] []
 }
 
@@ -700,7 +687,6 @@ mod signed_domain_tests {
             <hub_core::pairing_recovery::PairingRecoveryInstalled as Signed>::DOMAIN,
             <hub_core::manifest::DeviceManifestCheckpoint as Signed>::DOMAIN,
             <hub_core::governance::SignedOp as Signed>::DOMAIN,
-            <hub_core::mailbox::MailboxDeviceCommand as Signed>::DOMAIN,
             <hub_core::friend_request_control::SignedFriendRequest as Signed>::DOMAIN,
             <hub_core::friend_request_control::SignedFriendRejection as Signed>::DOMAIN,
             <hub_core::friend_request_control::SignedFriendCancellation as Signed>::DOMAIN,

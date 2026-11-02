@@ -16,7 +16,7 @@
 //!
 //! The **owner** (the attachment's/avatar's provider) runs a real
 //! [`AccountProtocolServer`] with content configured
-//! (`start_with_mailbox_route_and_content`), so [`crate::content_serve`]'s
+//! (`start_with_content`), so [`crate::content_serve`]'s
 //! own serve interception -- the scoped-attachment permit-consuming Blob
 //! GET branch -- is genuinely exercised, not stubbed. The **member** (the
 //! fetcher) never serves anything in either test, so it needs no content
@@ -127,10 +127,10 @@ use iroh::SecretKey;
 
 use crate::{
     AccountContentRuntimeConfig, AccountProtocolServer, ContentResourceCondition,
-    ContentResourceSignals, ContentServePolicyRuntime, DefaultMailboxRoute, HubApp,
-    InitialVaultProtector, ScopedAttachmentFetchError, ScopedAttachmentState,
-    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedOutgoingAttachment, ScopedSessionVisibility, ScopedSyncHandle,
+    ContentResourceSignals, ContentServePolicyRuntime, HubApp, InitialVaultProtector,
+    ScopedAttachmentFetchError, ScopedAttachmentState, ScopedMessageAttachmentReference,
+    ScopedMessageContent, ScopedMessagePageRequest, ScopedOutgoingAttachment,
+    ScopedSessionVisibility, ScopedSyncHandle,
     account_network_runtime::ChannelScopedListener,
     establish_and_join_scoped_session,
     scoped_attachment_fetch::{
@@ -224,20 +224,17 @@ fn connections_opened(endpoint: &IrohEndpoint) -> u64 {
 }
 
 /// Binds a throwaway `LocalOnly` endpoint purely to derive a
-/// [`DefaultMailboxRoute`] from its own address -- neither test in this file
+/// a mailbox route from its own address -- neither test in this file
 /// actually exercises mailbox delivery, matching
 /// `account_network_runtime::publication_tests`'s own `mailbox` helper.
-async fn mailbox_route(marker: u8) -> (IrohEndpoint, DefaultMailboxRoute) {
-    let endpoint = EndpointConfig::new(
+async fn mailbox_route(marker: u8) -> IrohEndpoint {
+    EndpointConfig::new(
         SecretKey::from_bytes(&[marker; 32]),
         EndpointMode::LocalOnly,
     )
     .bind()
     .await
-    .expect("bind throwaway mailbox endpoint");
-    let route = DefaultMailboxRoute::from_endpoint_addr(endpoint.addr())
-        .expect("build a mailbox route from the throwaway endpoint's own address");
-    (endpoint, route)
+    .expect("bind throwaway mailbox endpoint")
 }
 
 /// One real, network-bound Space owner: a real account-identity endpoint,
@@ -278,7 +275,7 @@ async fn spawn_real_iroh_owner_with_seed(mailbox_marker: u8, seed: Option<&str>)
         None => app.create_account(InitialVaultProtector::WindowsUser),
     }
     .unwrap();
-    let (mailbox_endpoint, mailbox_route) = with_timeout(mailbox_route(mailbox_marker)).await;
+    let mailbox_endpoint = with_timeout(mailbox_route(mailbox_marker)).await;
     let allowed_signals = ContentResourceSignals {
         network: ContentResourceCondition::Allowed,
         battery: ContentResourceCondition::Allowed,
@@ -287,16 +284,14 @@ async fn spawn_real_iroh_owner_with_seed(mailbox_marker: u8, seed: Option<&str>)
     let blobs_dir = tempfile::tempdir().unwrap();
     let blobs = FilesystemBlobStore::load(blobs_dir.path()).await.unwrap();
     let content = AccountContentRuntimeConfig::new(blobs.clone(), signals_rx);
-    let (server, content_runtime) =
-        with_timeout(AccountProtocolServer::start_with_mailbox_route_and_content(
-            Arc::clone(&app),
-            EndpointMode::LocalOnly,
-            &hub_net::RelayChoice::Default,
-            &mailbox_route,
-            &content,
-        ))
-        .await
-        .expect("start the owner's real account protocol server with content");
+    let (server, content_runtime) = with_timeout(AccountProtocolServer::start_with_content(
+        Arc::clone(&app),
+        EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default,
+        &content,
+    ))
+    .await
+    .expect("start the owner's real account protocol server with content");
     let device = server.shared_signing_device();
     let account_id = server.identity().account_id();
     let staging_dir = tempfile::tempdir().unwrap();

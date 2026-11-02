@@ -4,7 +4,7 @@ use hub_core::{
     direct_message::DirectMessageText,
     dm_history::{DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt},
     governance::GovernanceRefs,
-    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, PacketId},
+    ids::{AccountId, DeliveryId, IrohEndpointId, PacketId},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -79,7 +79,6 @@ impl Fixture {
                 root.authorize_device(
                     &devices[i],
                     IrohEndpointId::from_bytes(*endpoints[i].id().as_bytes()),
-                    MailboxInboxId::from_bytes([70; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -444,11 +443,12 @@ async fn edit_delete_and_read_reach_registered_sibling() {
     let edited = fixture.message(1, 104, LocalMessageDirection::Outgoing);
     let deleted = fixture.message(1, 105, LocalMessageDirection::Outgoing);
     let read = fixture.message(1, 106, LocalMessageDirection::Incoming);
+    let ahead = hub_core::time::unix_now_ms_saturating() + 6 * 60 * 1000;
     let edit = DmHistoryEdit {
         target: edited,
         edit_delivery_id: DeliveryId::from_bytes([107; 16]),
         edit_packet_id: PacketId::from_bytes([107; 32]),
-        edited_at_ms: 3_000,
+        edited_at_ms: ahead,
         text: DirectMessageText::new("edited history".to_owned()).unwrap(),
         ext: DmHistoryEditExt {
             direction: Some(hub_core::wire::ActivityDirection::SENT),
@@ -463,7 +463,7 @@ async fn edit_delete_and_read_reach_registered_sibling() {
             fixture.account,
             fixture.peer,
             &edit,
-            3_000,
+            ahead,
             &mut Entropy(111),
         )
         .unwrap();
@@ -500,7 +500,9 @@ async fn edit_delete_and_read_reach_registered_sibling() {
     assert!(
         page.messages
             .iter()
-            .any(|message| message.delivery_id == edited && message.text == "edited history")
+            .any(|message| message.delivery_id == edited
+                && message.text == "edited history"
+                && message.edited_at_ms == Some(ahead))
     );
     assert!(
         !page
@@ -664,25 +666,23 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
     )
     .unwrap();
     assert!(matches!(
-        admission::apply(
+        admission::apply_entry(
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
             admission::CopySource::Session(&context),
-            &reaction,
-            None
+            &reaction
         )
         .await,
         Ok(true)
     ));
     assert!(
-        !admission::apply(
+        !admission::apply_entry(
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
             admission::CopySource::Session(&context),
-            &reaction,
-            None
+            &reaction
         )
         .await
         .unwrap()
@@ -1360,13 +1360,12 @@ async fn apply_sibling_delete(
             fixture.local.endpoint_id(1),
         )
         .unwrap();
-    admission::apply(
+    admission::apply_entry(
         &fixture.app,
         fixture.app.store().local_identity().unwrap().unwrap(),
         &fixture.local.device(0),
         admission::CopySource::Session(&context),
         wire,
-        None,
     )
     .await
 }
@@ -1485,7 +1484,9 @@ async fn sibling_delete_preserves_terminal_wrong_route_and_incoming_outboxes() {
         Some(terminal)
     );
     let unrelated = enqueue_pending_dm(&fixture, 213);
-    let incoming = DeliveryId::from_bytes([214; 16]);
+    let mut incoming_id = [214; 16];
+    incoming_id[0] = 1;
+    let incoming = DeliveryId::from_bytes(incoming_id);
     fixture
         .app
         .store()
@@ -1568,8 +1569,7 @@ async fn send_delete_from_authenticated_sibling(
                 fixture.app.store().local_identity().unwrap().unwrap(),
                 fixture.local.device(0),
                 DmHistorySessionConfig::production(),
-            )
-            .with_endpoint(author_endpoint),
+            ),
         )
         .unwrap()
         .spawn()
@@ -1836,13 +1836,12 @@ async fn reaction_winner_reaches_real_sibling_with_local_sealing_and_durable_cur
     )
     .unwrap();
     assert!(matches!(
-        admission::apply(
+        admission::apply_entry(
             &fixture.apps[0],
             fixture.identities[0],
             &fixture.devices[0],
             admission::CopySource::Session(&context),
-            &invalid,
-            None
+            &invalid
         )
         .await,
         Err(DmHistoryError::InvalidPage(_))
@@ -2671,7 +2670,6 @@ async fn parked_history_revoked_or_corrupt_oldest_does_not_block_current_sibling
             .authorize_device(
                 &sibling,
                 endpoint,
-                MailboxInboxId::from_bytes([70; 32]),
                 GovernanceRefs::new(frontier.clone()).unwrap(),
                 1,
             )

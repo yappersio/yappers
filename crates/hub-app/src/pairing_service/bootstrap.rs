@@ -156,33 +156,24 @@ where
         mut pending: Self::BootstrapPending,
         delivery: PairingBootstrapDelivery,
     ) {
-        let install_event = matches!(&delivery, PairingBootstrapDelivery::Acknowledged)
-            .then(|| {
-                pending
-                    .handoff
-                    .as_mut()
-                    .filter(|handoff| pending.installed && handoff.bootstrap_install_event_pending)
-                    .map(|handoff| {
-                        handoff.bootstrap_install_event_pending = false;
-                        PairingBootstrapInstalled {
-                            account_id: pending
-                                .opened
-                                .as_ref()
-                                .expect("installed bootstrap retains opened bundle")
-                                .bundle()
-                                .manifest
-                                .id_body
-                                .account_id,
-                            transcript: pending.transcript.clone(),
-                            authority: pending
-                                .authority
-                                .as_ref()
-                                .expect("installed bootstrap retains validated authority")
-                                .clone(),
-                        }
+        let install_event =
+            if matches!(&delivery, PairingBootstrapDelivery::Acknowledged) && pending.installed {
+                pending.handoff.as_mut().and_then(|handoff| {
+                    if !handoff.bootstrap_install_event_pending {
+                        return None;
+                    }
+                    let opened = pending.opened.as_ref()?;
+                    let authority = pending.authority.as_ref()?.clone();
+                    handoff.bootstrap_install_event_pending = false;
+                    Some(PairingBootstrapInstalled {
+                        account_id: opened.manifest().id_body.account_id,
+                        transcript: pending.transcript.clone(),
+                        authority,
                     })
-            })
-            .flatten();
+                })
+            } else {
+                None
+            };
         let restore = match delivery {
             PairingBootstrapDelivery::FailedBeforeInstall if !pending.installed => {
                 Some(pending.handoff_stage)
@@ -284,6 +275,7 @@ where
             &envelope,
         )?;
         let bundle = opened.bundle().clone();
+        let manifest = opened.manifest();
         let bootstrap_hash = derive_pairing_bootstrap_hash(&bundle)
             .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
         let request =
@@ -291,13 +283,13 @@ where
                 .sign_account_governance_request(AccountGovernanceRequestUnsigned {
                     ext: Default::default(),
                     version: WireVersion::new(),
-                    account_id: bundle.manifest.id_body.account_id,
-                    target_manifest_id: bundle.manifest.manifest_id,
+                    account_id: manifest.id_body.account_id,
+                    target_manifest_id: manifest.manifest_id,
                     target_heads: bundle.catch_up.governance_heads.clone(),
                     bootstrap_hash,
                     requester_device_id: self.initiator.device_id(),
                     requester_device_generation: self.initiator.generation(),
-                    requester_manifest_id: bundle.manifest.manifest_id,
+                    requester_manifest_id: manifest.manifest_id,
                     initiator_endpoint_id: transcript.offer.initiator_endpoint_id,
                     responder_endpoint_id: peer.endpoint_id(),
                     request_nonce: AccountGovernanceRequestNonce::from_bytes(nonce),
@@ -413,12 +405,14 @@ where
             }
             outcome => outcome?,
         };
-        let (activation, active_authority) = crate::pairing_activation::activate_installed_pairing(
-            store,
-            opened.bundle().manifest.id_body.account_id,
-            &self.initiator,
-        )
-        .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
+        let (activation, active_authority) =
+            crate::pairing_activation::activate_installed_pairing_with_pins(
+                store,
+                opened.manifest().id_body.account_id,
+                &self.initiator,
+                |store| self.mailbox_catalog.pin(store).map(|pin| pin.service_key()),
+            )
+            .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
         pending.activation = Some(activation);
         pending.authority = Some(active_authority);
         pending.installed = true;
@@ -485,18 +479,17 @@ fn verify_bootstrap_governance(
     let verified = verify_account_governance_pages(&opened, request, pages)?;
     let assembled = verified.into_assembled();
     let bundle = opened.bundle();
-    let complete = validate_complete_governance(
-        bundle.manifest.id_body.account_id,
-        assembled.envelopes.as_slice(),
-    )
-    .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
+    let manifest = opened.manifest();
+    let complete =
+        validate_complete_governance(manifest.id_body.account_id, assembled.envelopes.as_slice())
+            .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
     if !complete.reduction().rejected.is_empty()
         || complete.reduction().accepted.len() != assembled.envelopes.len()
         || complete
             .authority_snapshot()
             .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?
             .manifest()
-            != &bundle.manifest
+            != manifest
         || !assembled.envelopes.iter().any(|operation| {
             operation.unsigned.governance_op_id == bundle.authorization_operation_id
                 && operation == &bundle.authorization_operation
@@ -505,7 +498,7 @@ fn verify_bootstrap_governance(
         return Err(PairingConfirmationServiceError::InvalidBootstrap);
     }
     let authority = crate::CurrentManifestAuthority::from_validated(
-        bundle.manifest.clone(),
+        manifest.clone(),
         assembled.envelopes,
         complete,
     )
@@ -519,9 +512,13 @@ fn holds_same_authorization(
     store: &hub_store::Store,
     bundle: &hub_core::pairing_bootstrap::PairingBootstrapBundle,
 ) -> Result<bool, PairingConfirmationServiceError> {
+    let manifest = bundle
+        .manifest
+        .decode()
+        .map_err(|_| PairingConfirmationServiceError::InvalidBootstrap)?;
     Ok(store
         .pairing_bootstraps()
-        .get(bundle.manifest.id_body.account_id)?
+        .get(manifest.id_body.account_id)?
         .is_some_and(|installed| {
             installed.bundle.session_id == bundle.session_id
                 && installed.bundle.transcript_digest == bundle.transcript_digest

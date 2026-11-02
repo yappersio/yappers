@@ -1,4 +1,5 @@
-//! P1.7 (A-10): this device's route goes to the account's own resolver only.
+//! This device's live route is refreshed locally while current account authority
+//! is published through its configured mailbox sources.
 //! Contacts look a device up on demand, through iroh discovery when a
 //! delivery dials it, or from the sessions they already hold; nothing pushes
 //! the route to every device of every contact, and no timer rebuilds the
@@ -15,7 +16,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-use crate::{DefaultMailboxRoute, HubApp, LocalHubCardError, PreparedLocalHubCard};
+use crate::{HubApp, LocalHubCardError, PreparedLocalHubCard};
 
 mod scheduler;
 #[cfg(test)]
@@ -41,7 +42,9 @@ pub enum RoutePublicationTrigger {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RoutePublicationReport {
     pub route_generation: u64,
-    pub resolver_accepted: bool,
+    pub authority_published: bool,
+    /// This finite turn advanced exact pages or grant replay, with work still pending.
+    pub progressed: bool,
     pub already_current: bool,
     pub attempts: u8,
 }
@@ -68,7 +71,6 @@ impl RoutePublicationRuntime {
         endpoint: IrohEndpoint,
         identity: LocalIdentity,
         device: Arc<DeviceKeyBundle>,
-        mailbox: DefaultMailboxRoute,
     ) -> Result<Self, RoutePublicationRuntimeError> {
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
@@ -78,7 +80,6 @@ impl RoutePublicationRuntime {
             endpoint,
             identity,
             device,
-            mailbox,
             command_rx,
             snapshot_tx,
             startup_reply,
@@ -154,11 +155,13 @@ pub(super) enum RuntimeCommand {
     Shutdown { reply: oneshot::Sender<()> },
 }
 
+pub(super) type PublicationSource = (DeviceRouteEnvelopeDigest, u64, u64);
+
 #[derive(Clone)]
 pub(super) struct PreparedPublication {
     pub prepared: PreparedLocalHubCard,
     pub route: DeviceRouteEnvelope,
-    pub digest: DeviceRouteEnvelopeDigest,
+    pub source: PublicationSource,
 }
 
 #[derive(Debug, thiserror::Error)]

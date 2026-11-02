@@ -9,7 +9,7 @@ use hub_core::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody,
         SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId},
+    ids::{AccountId, IrohEndpointId, OperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -36,7 +36,7 @@ fn restart_without_governance_evidence_fails_closed() {
         assert!(matches!(
             error,
             AccountRebuildError::Account(AccountReduceError::Manifest(
-                ManifestError::MissingMailbox
+                ManifestError::ZeroActiveDevices
             ))
         ));
     }
@@ -52,12 +52,10 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
     let account_id = root.account_id();
     let device_a = device(1);
     let device_b = device(2);
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
     let authorize_a = root
         .authorize_device(
             &device_a,
             stable_endpoint(account_id, &device_a, 11),
-            mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
@@ -66,7 +64,6 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
         .authorize_device(
             &device_b,
             stable_endpoint(account_id, &device_b, 12),
-            mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize parent"),
             1,
@@ -171,13 +168,11 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
     let device_a = device(1);
     let device_b = device(2);
     let unknown_device = device(3);
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
 
     let authorize_a = root
         .authorize_device(
             &device_a,
             stable_endpoint(account_id, &device_a, 11),
-            mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
@@ -195,7 +190,6 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
         .authorize_device(
             &device_b,
             stable_endpoint(account_id, &device_b, 12),
-            mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize parent"),
             1,
@@ -301,17 +295,15 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
 
     let first = {
         let reopened = Store::open(Some(temp.path())).expect("first reopen");
-        let rebuilt =
-            rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
-                .expect("first persisted rebuild");
-        rebuilt
+
+        rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
+            .expect("first persisted rebuild")
     };
     let second = {
         let reopened = Store::open(Some(temp.path())).expect("second reopen");
-        let rebuilt =
-            rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
-                .expect("second persisted rebuild");
-        rebuilt
+
+        rebuild_account_from_store(&reopened, account_id, std::slice::from_ref(&document))
+            .expect("second persisted rebuild")
     };
 
     assert_eq!(first.account.snapshot(), direct.snapshot());

@@ -12,14 +12,14 @@ use hub_core::{
     governance::GovernanceEnvelope,
     manifest::{
         DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
-        DirectAddresses, DirectRouteAddress, RelayUrls,
+        DirectRouteAddress, RelayUrls,
     },
     manifest_refresh::{
         ManifestRefreshPage, ManifestRefreshPageEnvelopes, ManifestRefreshPageUnsigned,
         ManifestRefreshRequest, ManifestRefreshRequestUnsigned, derive_manifest_refresh_closure_id,
         derive_manifest_refresh_route_hash,
     },
-    wire::{Ed25519Signature, FriendSubmissionSecret, ManifestRefreshRequestNonce, WireVersion},
+    wire::{Ed25519Signature, ManifestRefreshRequestNonce, WireVersion},
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
@@ -104,7 +104,7 @@ impl Fixture {
     ) {
         self.signed_refresh_at_for_requester_manifest(
             governance,
-            self.bundle.manifest.manifest_id,
+            self.bundle.manifest.decode().unwrap().manifest_id,
             initiator_endpoint_id,
             responder_endpoint_id,
             route_binding,
@@ -237,13 +237,7 @@ async fn same_account_refresh_serves_exact_committed_current_route() {
     let ingress = ManifestRefreshIngress::new(
         Arc::clone(&app),
         responder_device,
-        ManifestRefreshRoute::new(
-            1,
-            IrohEndpointId::from_bytes([90; 32]),
-            DirectAddresses::new(Vec::new()).unwrap(),
-            RelayUrls::new(Vec::new()).unwrap(),
-            FriendSubmissionSecret::from_bytes([91; 16]),
-        ),
+        ManifestRefreshRoute::new(1),
     );
 
     let current_address = DirectRouteAddress::Ipv4 {
@@ -431,8 +425,14 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
         .authorize_device(
             &third,
             THIRD_ENDPOINT,
-            fixture.bundle.manifest.id_body.mailbox_inbox_id,
-            fixture.bundle.manifest.id_body.governance_heads.clone(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .clone(),
             fixture.next_governance_height(),
         )
         .unwrap();
@@ -450,7 +450,10 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
         Some(refreshed_route.clone()),
     );
 
-    assert_ne!(target.manifest_id, fixture.bundle.manifest.manifest_id);
+    assert_ne!(
+        target.manifest_id,
+        fixture.bundle.manifest.decode().unwrap().manifest_id
+    );
     assert!(
         target
             .id_body
@@ -624,7 +627,14 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
             fixture.second.generation(),
             0,
             None,
-            fixture.bundle.manifest.id_body.governance_heads.clone(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .clone(),
             fixture.next_governance_height(),
         )
         .unwrap();
@@ -634,7 +644,7 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
         fixture.signed_refresh(revoked_governance);
     assert_ne!(
         revoked_target.manifest_id,
-        fixture.bundle.manifest.manifest_id
+        fixture.bundle.manifest.decode().unwrap().manifest_id
     );
     assert!(
         revoked_target

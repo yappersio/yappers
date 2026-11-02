@@ -1,16 +1,12 @@
 #![cfg(windows)]
 
-use std::{
-    sync::{Arc, atomic::Ordering},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 use hub_net::EndpointMode;
 
 use super::{
-    AccountSnapshot, DesktopNetworkFailure, DesktopState, DesktopStateError,
-    EMBEDDED_MAILBOX_DIRECTORY, EmbeddedMailboxConfig, MailboxStatus, NetworkCondition,
-    NetworkOperationTestGate, NetworkOperationTestGates,
+    AccountSnapshot, DesktopState, DesktopStateError, NetworkOperationTestGate,
+    NetworkOperationTestGates,
     friendship::{FriendControlResponse, FriendDeliveryPathSnapshot},
 };
 
@@ -22,6 +18,7 @@ pub(super) const SHORT_WAIT: Duration = Duration::from_secs(5);
 pub(super) const COMMAND_WAIT: Duration = Duration::from_secs(15);
 
 pub(super) struct FriendPair {
+    mailbox: super::mailbox_test_support::Mailbox,
     _directory_a: tempfile::TempDir,
     _directory_b: tempfile::TempDir,
     pub(super) state_a: Arc<DesktopState>,
@@ -33,28 +30,31 @@ pub(super) struct FriendPair {
 
 impl FriendPair {
     pub(super) async fn open() -> Self {
+        let mailbox = super::mailbox_test_support::Mailbox::new().await;
         let directory_a = tempfile::tempdir().unwrap();
         let directory_b = tempfile::tempdir().unwrap();
         let state_a = Arc::new(
-            DesktopState::open_embedded_with_options(
+            DesktopState::open_runtime_with_options(
                 Some(directory_a.path()),
                 false,
                 EndpointMode::LocalOnly,
-                None,
+                Default::default(),
             )
             .await
             .unwrap(),
         );
         let state_b = Arc::new(
-            DesktopState::open_embedded_with_options(
+            DesktopState::open_runtime_with_options(
                 Some(directory_b.path()),
                 false,
                 EndpointMode::LocalOnly,
-                None,
+                Default::default(),
             )
             .await
             .unwrap(),
         );
+        mailbox.configure(&state_a).await;
+        mailbox.configure(&state_b).await;
         let imported_a = state_a
             .create_seeded_account_fixture(ACCOUNT_A_MNEMONIC.to_owned())
             .await
@@ -68,12 +68,25 @@ impl FriendPair {
             .unwrap();
         state_a.start_network().await.unwrap();
         state_b.start_network().await.unwrap();
-        let published_b = state_b.prepare_friend_invite().await.unwrap();
+        let published_b = tokio::time::timeout(COMMAND_WAIT, async {
+            loop {
+                match state_b.prepare_friend_invite().await {
+                    Ok(published) => break published,
+                    Err(DesktopStateError::FriendInvitePreparation) => {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                    Err(error) => panic!("initial friend invite failed: {error:?}"),
+                }
+            }
+        })
+        .await
+        .expect("initial current mailbox publication must finish");
         let AccountSnapshot::Ready(account_b) = published_b.account else {
             panic!("account B should be ready");
         };
 
         Self {
+            mailbox,
             _directory_a: directory_a,
             _directory_b: directory_b,
             state_a,
@@ -99,6 +112,7 @@ impl FriendPair {
                 .expect("account B network shutdown must finish")
                 .is_clean()
         );
+        self.mailbox.shutdown().await;
     }
 }
 
@@ -130,18 +144,6 @@ pub(super) async fn assert_operations_queries_progress(
     .await
     .expect("conversation query must not wait for friend network work")
     .unwrap();
-}
-
-fn pending_request_id(state: &DesktopState) -> String {
-    let AccountSnapshot::Ready(account) = state.snapshot().unwrap().account else {
-        panic!("recipient account should remain ready");
-    };
-    let account = serde_json::to_value(account).unwrap();
-    assert_eq!(account["contacts"][0]["state"], "pending");
-    account["contacts"][0]["requestId"]
-        .as_str()
-        .unwrap()
-        .to_owned()
 }
 
 pub(super) fn assert_contact_state(state: &DesktopState, expected: &str) {
@@ -220,7 +222,18 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
             .expect("friend request must finish after gate release")
             .unwrap()
             .unwrap();
-        assert_direct_response(&requested, &pair.account_a_id);
+        assert!(matches!(
+            requested.delivery_path,
+            FriendDeliveryPathSnapshot::MailboxSubmitted | FriendDeliveryPathSnapshot::Deferred
+        ));
+        assert!(!requested.receipt_verified);
+        assert!(requested.outbox_pending);
+        assert!(requested.delivery_id.is_none());
+        assert!(requested.packet_id.is_none());
+        assert_eq!(
+            super::mailbox_test_support::wait_pending_request(&pair.state_b).await,
+            requested.request_id
+        );
         assert_contact_state(&pair.state_b, "pending");
 
         let accept_gate = NetworkOperationTestGate::default();
@@ -292,7 +305,7 @@ async fn stale_friend_request_and_accept_results_do_not_publish_state() {
             pair.state_a.network_diagnostic_condition(),
             request_condition
         );
-        let request_id = pending_request_id(&pair.state_b);
+        let request_id = super::mailbox_test_support::wait_pending_request(&pair.state_b).await;
         let accept_gate = NetworkOperationTestGate::default();
         *pair.state_b.friend_control_gates.lock().await = NetworkOperationTestGates {
             before_network: None,
@@ -328,64 +341,4 @@ async fn stale_friend_request_and_accept_results_do_not_publish_state() {
     })
     .await
     .expect("friend control stale-result test must not hang");
-}
-
-#[tokio::test]
-async fn stale_embedded_mailbox_startup_retains_newer_network_condition() {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let directory = tempfile::tempdir().unwrap();
-        let mut state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
-        state.connection_privacy.mode_override = Some(EndpointMode::LocalOnly);
-        state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
-            data_dir: directory.path().join(EMBEDDED_MAILBOX_DIRECTORY),
-        });
-        let state = Arc::new(state);
-        let startup_generation = state.network_generation_value.load(Ordering::Acquire);
-        let gate = NetworkOperationTestGate::default();
-        *state.embedded_mailbox_publication_gate.lock().await = Some(gate.clone());
-        let startup_state = Arc::clone(&state);
-        let startup = tokio::spawn(async move {
-            startup_state
-                .ensure_embedded_mailbox_for_generation(startup_generation)
-                .await
-        });
-        tokio::time::timeout(COMMAND_WAIT, gate.wait_until_entered())
-            .await
-            .expect("embedded mailbox startup must reach its publication gate");
-        assert!(!startup.is_finished());
-
-        let operation = state.operations.lock().await;
-        let current_generation = state.begin_network_generation();
-        let newer_condition = NetworkCondition::failed(DesktopNetworkFailure::RuntimeUnavailable);
-        assert_ne!(state.network_condition(), newer_condition);
-        assert!(
-            state
-                .set_network_condition_for_generation(current_generation, newer_condition)
-                .is_some()
-        );
-        let revision = state.revision();
-        let condition = state.network_diagnostic_condition();
-        gate.release();
-        drop(operation);
-
-        tokio::time::timeout(COMMAND_WAIT, startup)
-            .await
-            .expect("stale embedded mailbox startup must finish")
-            .unwrap()
-            .unwrap();
-        assert_eq!(state.revision(), revision);
-        assert_eq!(state.network_diagnostic_condition(), condition);
-        assert!(state.embedded_mailbox.lock().await.is_some());
-        assert_eq!(state.mailbox_status(), MailboxStatus::Ready);
-
-        *state.embedded_mailbox_publication_gate.lock().await = None;
-        assert!(
-            tokio::time::timeout(COMMAND_WAIT, state.shutdown_network())
-                .await
-                .expect("mailbox startup test shutdown must finish")
-                .is_clean()
-        );
-    })
-    .await
-    .expect("embedded mailbox generation test must not hang");
 }

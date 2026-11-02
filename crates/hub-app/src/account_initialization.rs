@@ -144,6 +144,7 @@ impl HubApp {
         protector: InitialVaultProtector<'_>,
     ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let mut entropy = OsEntropy;
+
         self.create_account_with_entropy(protector, &mut entropy)
     }
 
@@ -723,7 +724,6 @@ fn prepare_account_material(
     entropy: &mut impl EntropySource,
 ) -> Result<InitialAccountMaterial, AccountInitializationError> {
     let root = mnemonic.derive_root_signing_key()?;
-    let recovery = mnemonic.derive_recovery_material()?;
     let RestoreAccountMaterial {
         account_id,
         device,
@@ -733,7 +733,6 @@ fn prepare_account_material(
     let authorization = root.authorize_device(
         &device,
         endpoint_id,
-        recovery.mailbox_inbox_id(),
         GovernanceRefs::new(Vec::new()).expect("an empty governance frontier is bounded"),
         0,
     )?;

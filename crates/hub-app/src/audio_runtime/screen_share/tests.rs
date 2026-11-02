@@ -2570,6 +2570,10 @@ async fn a_sound_frame_its_sharer_did_not_sign_is_never_played() {
 /// What a viewer's mix played of a share's sound, tick by tick: the frame
 /// each 20 ms tick played and how, or nothing.
 struct PlayoutTrace {
+    #[expect(
+        clippy::type_complexity,
+        reason = "The playback recorder retains optional timestamp/source pairs under its shared lock."
+    )]
     ticks: Arc<Mutex<Vec<Option<(u64, PlayoutSource)>>>>,
     _task: JoinHandle<()>,
 }

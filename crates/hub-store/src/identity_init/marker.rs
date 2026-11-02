@@ -53,7 +53,9 @@ impl LocalIdentity {
         let payload = hub_core::codec::decode_canonical_body::<
             hub_core::governance::DeviceAuthorizedPayload,
         >(authorization.unsigned.id_body.action_payload.as_slice())
-        .map_err(|_| StoreError::IdentityInitCorrupt("restored device authorization payload"))?;
+        .map_err(|error| {
+            super::canonical_identity_error(error, "restored device authorization payload")
+        })?;
         let device = manifest
             .id_body
             .active_devices
@@ -123,7 +125,15 @@ impl LocalIdentity {
         bootstrap: &crate::PairingBootstrapSnapshot,
         manifest: &DeviceManifest,
     ) -> StoreResult<Self> {
-        let account_id = bootstrap.bundle.manifest.id_body.account_id;
+        let account_id = bootstrap
+            .bundle
+            .manifest
+            .decode()
+            .map_err(|error| {
+                super::canonical_identity_error(error, "paired bootstrap manifest is invalid")
+            })?
+            .id_body
+            .account_id;
         let ready = bootstrap.ready.ok_or(StoreError::IdentityInitCorrupt(
             "paired local identity bootstrap is not ready",
         ))?;

@@ -4,6 +4,8 @@
 mod admission;
 mod attachments;
 mod audit;
+mod blocked;
+pub(crate) use blocked::remove_blocked_items_in_write;
 pub(crate) mod carrier;
 mod changes;
 mod codec;
@@ -23,6 +25,7 @@ mod pending_cleanup;
 // Inactive until complete pending/history and audit/repair wiring is reviewed.
 #[allow(dead_code)]
 mod reactions;
+mod read_receipts;
 mod repair;
 mod repository;
 mod sibling_changes;

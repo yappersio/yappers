@@ -322,7 +322,6 @@ function PeopleContext({
         <ContextCard
           network={{
             network: backend.network.state,
-            mailbox: backend.mailbox.state,
             storageDegraded: backend.contentStorageDegraded,
           }}
           voiceLinks={null}

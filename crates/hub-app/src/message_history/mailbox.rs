@@ -39,7 +39,7 @@ pub(super) fn placeholders(
         .mailbox_placeholders(local_account, peer)
     {
         Ok(rows) => rows,
-        Err(hub_store::mailbox_next::MailboxError::Store(error)) => {
+        Err(hub_store::mailbox::MailboxError::Store(error)) => {
             return Err(MessageArchiveStoreError::Store(error).into());
         }
         Err(_) => Vec::new(),

@@ -185,7 +185,7 @@ async fn mod_send(bot: &Bot, args: &Value) -> CmdResult {
     let before = screen(bot, &space, &text).await;
     match bot
         .state
-        .scoped_send_text(space.clone(), channel, text.clone(), None, Vec::new())
+        .scoped_send_text_for_request(space.clone(), channel, text.clone(), None, Vec::new(), None)
         .await
     {
         Ok(sent) => {

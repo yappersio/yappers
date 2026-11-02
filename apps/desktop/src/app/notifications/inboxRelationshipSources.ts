@@ -123,7 +123,7 @@ export function createInboxRelationshipSources(
 
   function readNetworkSource(snapshot: AppSnapshot, now: number) {
     if (diff.changedSource(changed, snapshot)) {
-      const next = snapshot.backend.mailbox.state === "degraded";
+      const next = snapshot.backend.network.state === "error";
       for (const event of diff.diffDegraded(degraded, next, now)) emit(event, firstSnapshot);
       degraded = next;
       firstSnapshot = false;

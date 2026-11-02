@@ -135,7 +135,7 @@ pub(crate) enum WaitAdmission {
     Waits,
     /// It waits now in the place of this automatic download, the one that waited longest, which
     /// waits no more: its projection is read again.
-    Displaced(RetryRequest),
+    Displaced(Box<RetryRequest>),
     /// [`RETRY_BOUND`] wait already, and none of them is an automatic one it may displace.
     Refused,
 }
@@ -293,7 +293,7 @@ impl AttachmentRetryBook {
             Some(entry) => {
                 entry.cancel.cancel();
                 bump(&self.counters.displaced, 1);
-                WaitAdmission::Displaced(entry.request)
+                WaitAdmission::Displaced(Box::new(entry.request))
             }
             None => WaitAdmission::Waits,
         }

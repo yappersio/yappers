@@ -40,6 +40,10 @@ pub(super) fn fixture() -> (
     (dir, store, device, account, peer, packet.delivery_id)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The signed reaction fixture binds account, peer, target, reactor, emoji, presence and timestamp to exact keys."
+)]
 pub(super) fn prepared(
     store: &Store,
     device: &DeviceKeyBundle,
@@ -701,7 +705,7 @@ fn known_reaction_preserves_a_valid_full_1024_byte_opaque_extension_region() {
     assert_eq!(open_reaction(&device, &kept).unwrap().ext, body.ext);
 }
 
-fn pending_bytes(store: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+fn pending_bytes(store: &Store) -> Vec<crate::OwnedRow> {
     let read = store.database().begin_read().unwrap();
     read.open_table(schema::MESSAGE_ARCHIVE_PENDING)
         .unwrap()
@@ -1908,8 +1912,8 @@ fn decoded_native_and_copied_suppression_skip_bad_reaction_aead_and_revalidate_e
                     schema::MESSAGE_ARCHIVE_TOMBSTONES
                 })
                 .unwrap();
-            let bytes = table.get(key.as_slice()).unwrap().unwrap().value().to_vec();
-            bytes
+
+            table.get(key.as_slice()).unwrap().unwrap().value().to_vec()
         };
         let write = store.database().begin_write().unwrap();
         if copied {

@@ -1,6 +1,6 @@
 use hub_core::{
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
+    ids::{GovernanceOpId, IrohEndpointId},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::GovernanceAuthoritySnapshot;
@@ -45,13 +45,12 @@ impl Fixture {
         let second = device(11);
         let third = device(21);
         let fourth = device(31);
-        let mailbox = MailboxInboxId::from_bytes([31; 32]);
-        let authorize_a = authorize(&root, &first, 41, mailbox, Vec::new(), 0);
+
+        let authorize_a = authorize(&root, &first, 41, Vec::new(), 0);
         let authorize_b = authorize(
             &root,
             &second,
             42,
-            mailbox,
             vec![authorize_a.unsigned.governance_op_id],
             1,
         );
@@ -59,7 +58,6 @@ impl Fixture {
             &root,
             &third,
             43,
-            mailbox,
             vec![authorize_a.unsigned.governance_op_id],
             2,
         );
@@ -67,7 +65,6 @@ impl Fixture {
             &root,
             &fourth,
             44,
-            mailbox,
             vec![wrong_height.unsigned.governance_op_id],
             3,
         );
@@ -108,14 +105,13 @@ fn authorize(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
     endpoint: u8,
-    mailbox: MailboxInboxId,
+
     parents: Vec<GovernanceOpId>,
     logical_height: u64,
 ) -> GovernanceEnvelope {
     root.authorize_device(
         device,
         IrohEndpointId::from_bytes([endpoint; 32]),
-        mailbox,
         GovernanceRefs::new(parents).unwrap(),
         logical_height,
     )

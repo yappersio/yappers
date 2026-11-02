@@ -9,7 +9,7 @@ use hub_core::{
 };
 
 use crate::governance::MAX_GOVERNANCE_OPERATIONS;
-use crate::governance::legacy::validate_complete_trusted_governance;
+use crate::governance::reduce::validate_complete_trusted_governance;
 use crate::{
     CompleteGovernance, CompleteGovernanceError, GovernanceCasSnapshot, ManifestCatalog,
     ManifestCatalogError, ManifestError, TrustedManifestAnchor, ValidatedManifest,
@@ -367,7 +367,7 @@ mod tests {
 
     use hub_core::{
         governance::GovernanceRefs,
-        ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
+        ids::{DeviceId, GovernanceOpId, IrohEndpointId},
         wire::Ed25519Signature,
     };
     use hub_crypto::{
@@ -793,7 +793,6 @@ mod tests {
 
     struct Fixture {
         root: RootSigningKey,
-        mailbox: MailboxInboxId,
     }
 
     impl Fixture {
@@ -807,7 +806,6 @@ mod tests {
                     .unwrap()
                     .derive_root_signing_key()
                     .unwrap(),
-                mailbox: MailboxInboxId::from_bytes([8; 32]),
             }
         }
 
@@ -826,7 +824,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     IrohEndpointId::from_bytes(device_id(marker).into_bytes()),
-                    self.mailbox,
                     parents,
                     logical_height,
                 )

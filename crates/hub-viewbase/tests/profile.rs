@@ -8,7 +8,7 @@ mod domain {
     #[allow(dead_code)]
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub enum DecodedDomainBody {
-        ProfileSet(ProfileSet),
+        ProfileSet(Box<ProfileSet>),
         Other,
     }
 
@@ -534,7 +534,7 @@ fn operation(
         source_seq,
         previous,
         payload,
-        DecodedDomainBody::ProfileSet(profile),
+        DecodedDomainBody::ProfileSet(Box::new(profile)),
     )
 }
 

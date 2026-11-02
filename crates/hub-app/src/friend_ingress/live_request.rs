@@ -1,0 +1,64 @@
+//! Live requests stage signed local evidence and never create contact/UI state.
+#![deny(missing_docs, warnings)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+use super::*;
+impl FriendRequestIngress {
+    /// Keeps bounded responder admission until fsync completes, before transport EOF.
+    pub(super) async fn stage_live_request(
+        &self,
+        body: hub_core::friend::FriendRequestBody,
+    ) -> Result<(), FriendRequestServiceError> {
+        let _work = self
+            .app
+            .responder_work
+            .admit(crate::responder_work::ResponderProtocol::FriendRequest)
+            .await
+            .ok_or(FriendRequestServiceError::Rejected("responder is closing"))?;
+        crate::run_store_work(|| -> Result<(), hub_store::mailbox::MailboxError> {
+            let mut attempts = 0;
+            loop {
+                let result = self.stage_current_request(&body);
+                attempts += 1;
+                if !matches!(&result, Err(hub_store::mailbox::MailboxError::StateChanged))
+                    || attempts == 3
+                {
+                    return result;
+                }
+                tracing::debug!("live request state changed before commit; rechecking");
+            }
+        })
+        .map_err(|error| {
+            tracing::debug!(?error, "live request staging could not commit");
+            FriendRequestServiceError::Rejected("invalid live request")
+        })
+    }
+
+    fn stage_current_request(
+        &self,
+        body: &hub_core::friend::FriendRequestBody,
+    ) -> Result<(), hub_store::mailbox::MailboxError> {
+        let now = self.app.message_clock().now_ms((self.clock)());
+        let request = body.request.decode()?;
+        let account = self.recipient_manifest.id_body.account_id;
+        let repo = self.app.store().mailbox();
+        let prepared = repo.prepare_live_request(account, &self.recipient, &request, now)?;
+        let known = self
+            .app
+            .store()
+            .account_views()
+            .accepted_contact_since_published(account, request.sender)?;
+        let admit = known
+            || self.admits_request_source(account, request.sender, body.ext.work.as_ref(), now);
+        let staged = repo.stage_live_request(prepared, admit)?;
+        if admit && staged == hub_store::mailbox::requests::LiveRequestStage::Staged {
+            self.app.signal_mailbox_work(account);
+        }
+        // Foreground latest-authority admission produces the document node; EOF does not.
+        Ok(())
+    }
+}

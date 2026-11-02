@@ -434,6 +434,7 @@ mod tests {
 
 #[cfg(test)]
 thread_local! {
+    #[expect(clippy::type_complexity, reason = "The thread-local fixture hook changes store state at the exact preparation boundary.")]
     static PARKED_PREPARE_HOOK:std::cell::RefCell<Option<Box<dyn FnMut(&Store)>>> = std::cell::RefCell::new(None);
 }
 #[cfg(test)]

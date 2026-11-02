@@ -18,9 +18,7 @@ use hub_core::{
         OperationIdBody, ScopeIdBody, SignedOp, SignedOpUnsigned, derive_operation_id,
         derive_scope_id,
     },
-    ids::{
-        AccountId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, RoomId, RoomOperationId,
-    },
+    ids::{AccountId, IrohEndpointId, ManifestId, OperationId, RoomId, RoomOperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -51,12 +49,10 @@ fn three_devices_converge_profile_and_space_directory_after_empty_multi_peer_cat
     let device_a = device(1);
     let device_b = device(2);
     let device_c = device(3);
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
     let authorize_a = root
         .authorize_device(
             &device_a,
             stable_endpoint(account_id, &device_a, 11),
-            mailbox,
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -65,7 +61,6 @@ fn three_devices_converge_profile_and_space_directory_after_empty_multi_peer_cat
         .authorize_device(
             &device_b,
             stable_endpoint(account_id, &device_b, 12),
-            mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -74,7 +69,6 @@ fn three_devices_converge_profile_and_space_directory_after_empty_multi_peer_cat
         .authorize_device(
             &device_c,
             stable_endpoint(account_id, &device_c, 13),
-            mailbox,
             GovernanceRefs::new(vec![authorize_b.unsigned.governance_op_id]).unwrap(),
             2,
         )
@@ -385,8 +379,8 @@ fn exchange(
     );
 }
 
-fn open_session<'a>(
-    app: &'a HubApp,
+fn open_session(
+    app: &HubApp,
     local_device: &DeviceKeyBundle,
     peer_app: &HubApp,
     peer_device: &DeviceKeyBundle,

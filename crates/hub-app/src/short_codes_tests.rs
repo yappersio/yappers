@@ -17,19 +17,19 @@ use hub_core::{
     friend_invite::FriendInvite,
     governance::GovernanceRefs,
     hub_card::{HubCard, HubCardUnsigned},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, RoomId},
+    ids::{AccountId, IrohEndpointId, RoomId},
     limits::QR_HUB_CARD_PAYLOAD_BYTES,
-    manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
-    wire::{FriendSubmissionSecret, WireVersion},
+    manifest::{ManifestProofBytes, RelayUrls},
+    wire::WireVersion,
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     PermanentCode, RootSigningKey, SHORT_CODE_CHUNK_BYTES, SHORT_CODE_MAX_CHUNKS, ShortCode,
     ShortCodePublisher, ShortTicket, ShortTicketKind, VaultPassword, VaultRecord,
-    generate_code_secret, seal_short_ticket, verify_hub_card,
+    generate_code_secret, seal_short_ticket,
 };
 use hub_net::{
-    FriendControlBody, IrohEndpointAddr,
+    IrohEndpointAddr,
     short_code_registry::{
         MemoryShortCodeRegistry, ShortCodePublishReport, ShortCodeRegistry, ShortCodeRegistryError,
         ShortCodeRegistryFuture,
@@ -41,8 +41,7 @@ use tempfile::TempDir;
 
 use super::{ResolvedShortCode, ShortCodeUseError, ticket_binary};
 use crate::{
-    AccountContactState, CurrentManifestAuthority, FriendRequestIngress, HubApp,
-    ScopedEndpointHint, ScopedJoinLink,
+    AccountContactState, CurrentManifestAuthority, HubApp, ScopedEndpointHint, ScopedJoinLink,
 };
 
 const ALICE_WORDS: &str =
@@ -118,17 +117,25 @@ impl RetryRegistry {
     }
 
     async fn wait_for_seed(&self, seed: [u8; 32], count: usize) {
-        while self
-            .seeds
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|seen| **seen == seed)
-            .count()
-            < count
-        {
-            self.changed.notified().await;
-        }
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let notified = self.changed.notified();
+                if self
+                    .seeds
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|seen| **seen == seed)
+                    .count()
+                    >= count
+                {
+                    return;
+                }
+                notified.await;
+            }
+        })
+        .await
+        .expect("the expected publication attempt must be finite");
     }
 
     fn seed_times(&self, seed: [u8; 32]) -> Vec<tokio::time::Instant> {
@@ -311,7 +318,7 @@ async fn a_failed_republish_retries_only_the_failed_code() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn failed_friend_card_updates_do_not_age_or_starve_a_space_retry() {
+async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
     let alice = local_account(ALICE_WORDS, "retry-friend-card", 83).await;
     let registry = retry_registry(0, false);
     let now = super::republish_now_ms().unwrap();
@@ -343,11 +350,13 @@ async fn failed_friend_card_updates_do_not_age_or_starve_a_space_retry() {
     let started = registry.seed_times(space_seed)[0];
     registry.unreachable_seeds.lock().unwrap().push(friend_seed);
     for index in 0..6 {
-        let card = relay_refreshed_card(&alice, index + 2);
-        alice
-            .app
-            .install_local_hub_card(&card, 2_000 + u64::from(index))
-            .unwrap();
+        crate::friend_test_support::advance_epoch(
+            &alice.app,
+            &alice.mnemonic,
+            &alice.device,
+            alice.authority.operations(),
+            index + 2,
+        );
         sender.send(Arc::clone(&alice.device)).unwrap();
         registry
             .wait_for_seed(friend_seed, index as usize + 2)
@@ -361,11 +370,13 @@ async fn failed_friend_card_updates_do_not_age_or_starve_a_space_retry() {
         std::time::Duration::from_secs(1)
     );
     for index in 0..6 {
-        let card = relay_refreshed_card(&alice, index + 8);
-        alice
-            .app
-            .install_local_hub_card(&card, 3_000 + u64::from(index))
-            .unwrap();
+        crate::friend_test_support::advance_epoch(
+            &alice.app,
+            &alice.mnemonic,
+            &alice.device,
+            alice.authority.operations(),
+            index + 8,
+        );
         sender.send(Arc::clone(&alice.device)).unwrap();
         registry
             .wait_for_seed(friend_seed, index as usize + 9)
@@ -436,6 +447,7 @@ impl EntropySource for PatternEntropy {
 }
 
 struct LocalAccount {
+    mnemonic: AccountMnemonic,
     directory: TempDir,
     app: Arc<HubApp>,
     account_id: AccountId,
@@ -446,13 +458,15 @@ struct LocalAccount {
 
 impl LocalAccount {
     fn invite(&self) -> FriendInvite {
-        FriendInvite::new(self.card.clone()).expect("the card fits a friend invite")
+        let label = self.app.short_codes().local_label(self.account_id);
+        self.app
+            .current_friend_invite(&self.device, label.as_deref().unwrap_or(""))
+            .unwrap()
     }
 
-    /// The invite the friend codes stand for, as the account network makes
-    /// it: the card without its device route.
+    /// Exact current discovery shared by permanent and temporary friend codes.
     fn code_invite(&self) -> FriendInvite {
-        crate::account_friendship::code_invite_of_card(&self.card, &self.device).unwrap()
+        self.invite()
     }
 }
 
@@ -485,7 +499,7 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     name_profile(&alice, "Alice");
 
     let invite = alice.invite();
-    let text = invite.encode().unwrap();
+    let text = invite.encode();
     let binary = ticket_binary(ShortTicketKind::FriendInvite, &text).unwrap();
     let code = alice
         .app
@@ -529,7 +543,7 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     assert_eq!(display_name.as_deref(), Some("Alice"));
     assert_eq!(request_work_bits, 0, "a calm account asks no work");
 
-    request_through_mailbox(&bob, &alice, resolved.card(), 90);
+    request_from_discovery(&bob, &alice, &resolved, 90);
     assert_eq!(
         contact_state(&alice, bob.account_id),
         Some(AccountContactState::Pending)
@@ -556,7 +570,7 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
     // Bob's own invite, sealed under Alice's code with Bob's own key, as
     // anyone holding the code can.
     let attacker = ShortCodePublisher::generate(&mut PatternEntropy(0x61)).unwrap();
-    let bob_text = bob.invite().encode().unwrap();
+    let bob_text = bob.invite().encode();
     let bob_ticket = ticket_binary(ShortTicketKind::FriendInvite, &bob_text).unwrap();
     let forge = |secret| {
         seal_short_ticket(
@@ -961,131 +975,101 @@ async fn a_request_by_an_invite_resolved_before_a_rotation_still_arrives() {
         Err(ShortCodeUseError::NotFound)
     );
 
-    request_through_mailbox(&bob, &alice, resolved.card(), 91);
+    request_from_discovery(&bob, &alice, &resolved, 91);
     assert_eq!(
         contact_state(&alice, bob.account_id),
         Some(AccountContactState::Pending)
     );
 }
 
-/// Test round 1, T33: the friend code follows the account's HubCard. Once
-/// the card moves to another mailbox, a republishing pass has the kept code
-/// stand for the new card's invite, so a sender resolving the code reaches
-/// the new mailbox without the owner opening the code again. A pass over an
-/// unchanged card, or with a device that signed no card, changes nothing.
+/// A retained short code follows fresh root-verified discovery without reopening the code.
 #[tokio::test]
-async fn the_friend_code_follows_the_card_to_a_new_mailbox() {
+async fn the_friend_code_follows_current_discovery_components() {
     let alice = local_account(ALICE_WORDS, "t33-follow-alice", 29).await;
     let bob = local_account(BOB_WORDS, "t33-follow-bob", 59).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
+    let initial = alice.invite();
     let code = codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .friend_code(&registry, &initial, NOW_MS)
         .await
         .unwrap();
-    assert!(
-        !codes.follow_current_card(&alice.device, NOW_MS).unwrap(),
-        "the kept code already stands for the current card"
+    assert!(!codes.follow_current_card(&alice.device, NOW_MS).unwrap());
+    crate::friend_test_support::advance_epoch(
+        &alice.app,
+        &alice.mnemonic,
+        &alice.device,
+        alice.authority.operations(),
+        2,
     );
-
-    let moved = rotated_card(&alice, 2, 0x5c, Vec::new());
-    alice.app.install_local_hub_card(&moved, 2_000).unwrap();
     let stranger = DeviceKeyBundle::generate(1, &mut PatternEntropy(0x71)).unwrap();
-    assert!(
-        !codes.follow_current_card(&stranger, NOW_MS).unwrap(),
-        "only the card's signer makes its invite"
-    );
+    assert!(codes.follow_current_card(&stranger, NOW_MS).is_err());
     assert!(codes.follow_current_card(&alice.device, NOW_MS).unwrap());
-    assert!(
-        !codes.follow_current_card(&alice.device, NOW_MS).unwrap(),
-        "an unchanged card changes nothing"
-    );
+    assert!(!codes.follow_current_card(&alice.device, NOW_MS).unwrap());
     codes.republish(&registry, NOW_MS).await.unwrap();
-
-    let resolved = bob
+    let ResolvedShortCode::FriendInvite {
+        invite: resolved, ..
+    } = bob
         .app
         .short_codes()
         .resolve(&registry, &code.display(), NOW_MS)
         .await
-        .unwrap();
-    let ResolvedShortCode::FriendInvite {
-        invite: resolved, ..
-    } = resolved
+        .unwrap()
     else {
-        panic!("a friend code stands for a friend invite");
+        panic!("expected friend discovery");
     };
-    assert_eq!(resolved.card(), &moved);
-    assert_ne!(
-        resolved.card().unsigned.mailbox_service_endpoint_id,
-        alice.card.unsigned.mailbox_service_endpoint_id
+    let current = alice.invite();
+    assert_eq!(resolved.discovery_bytes(), current.discovery_bytes());
+    assert_ne!(resolved.discovery_bytes(), initial.discovery_bytes());
+    assert_eq!(
+        resolved
+            .discovery()
+            .unwrap()
+            .bootstrap
+            .decode()
+            .unwrap()
+            .epoch,
+        2
     );
 }
 
-/// Test round 1, T33: a card past the 2 KB an invite holds is shared without
-/// its inline proof and its route -- the very card its device answers a
-/// governance bootstrap for -- and a sender holding the governance such a
-/// bootstrap fetched sends its request to that card. Before, the request
-/// insisted on the proof the invite had dropped and always failed
-/// `ManifestResolutionRequired`, whether the owner was online or not.
+/// A large supported live card never enlarges or replaces public friend discovery.
 #[tokio::test]
-async fn a_card_past_two_kilobytes_is_shared_without_its_proof_and_still_befriended() {
+async fn a_large_live_card_keeps_discovery_bounded_and_can_still_be_befriended() {
     let alice = local_account(ALICE_WORDS, "t33-large-alice", 31).await;
     let bob = local_account(BOB_WORDS, "t33-large-bob", 61).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    let code = codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
-        .await
-        .unwrap();
-
-    let large = rotated_card(&alice, 2, 0x5d, padding_relay_urls(&alice));
+    let before = alice.invite();
+    let code = codes.friend_code(&registry, &before, NOW_MS).await.unwrap();
+    let large = rotated_card(&alice, 2, padding_relay_urls(&alice));
     assert!(encode_canonical_body(&large).unwrap().len() > QR_HUB_CARD_PAYLOAD_BYTES);
     alice.app.install_local_hub_card(&large, 2_000).unwrap();
-    assert!(codes.follow_current_card(&alice.device, NOW_MS).unwrap());
+    assert!(!codes.follow_current_card(&alice.device, NOW_MS).unwrap());
     codes.republish(&registry, NOW_MS).await.unwrap();
-
-    let resolved = bob
+    let ResolvedShortCode::FriendInvite {
+        invite: resolved, ..
+    } = bob
         .app
         .short_codes()
         .resolve(&registry, &code.display(), NOW_MS)
         .await
-        .unwrap();
-    let ResolvedShortCode::FriendInvite {
-        invite: resolved, ..
-    } = resolved
+        .unwrap()
     else {
-        panic!("a friend code stands for a friend invite");
+        panic!("expected friend discovery");
     };
-    let shared = resolved.card();
-    assert!(shared.unsigned.inline_manifest_proof.is_none());
-    assert!(shared.unsigned.route.is_none());
-    assert_eq!(
-        shared.unsigned.mailbox_service_relay_urls,
-        large.unsigned.mailbox_service_relay_urls
+    assert_eq!(resolved.discovery_bytes(), before.discovery_bytes());
+    assert!(resolved.discovery_bytes().len() <= 2105);
+    assert!(
+        resolved
+            .discovery()
+            .unwrap()
+            .authority
+            .decode()
+            .unwrap()
+            .is_latest()
     );
-    assert_eq!(shared.unsigned.rotation_epoch, 2);
-
-    // What `HubApp::import_hub_card_via_bootstrap` stores once alice's
-    // device answered with her governance.
-    let manifest = alice.authority.manifest();
-    let mut catalog = hub_viewbase::ManifestCatalog::new();
-    catalog
-        .validate_and_insert(manifest, alice.authority.operations())
-        .unwrap();
-    let validated = catalog.validated_manifest(manifest.manifest_id).unwrap();
-    let verified = verify_hub_card(shared, manifest).unwrap();
-    bob.app
-        .store()
-        .hub_cards()
-        .put_bootstrap_contact(
-            bob.account_id,
-            &validated,
-            &verified,
-            alice.authority.operations(),
-        )
-        .unwrap();
-
-    request_through_mailbox(&bob, &alice, shared, 92);
+    request_from_discovery(&bob, &alice, &resolved, 92);
     assert_eq!(
         contact_state(&alice, bob.account_id),
         Some(AccountContactState::Pending)
@@ -1196,75 +1180,94 @@ fn name_profile(local: &LocalAccount, name: &str) {
         .unwrap();
 }
 
-/// `from` sends `to` a friend request by `card`, `to`'s card as `from` holds
-/// it, and `to` takes it in from its mailbox.
-fn request_through_mailbox(from: &LocalAccount, to: &LocalAccount, card: &HubCard, marker: u8) {
+/// Resolved discovery composes signed R, then the fixture admits its exact requested node.
+/// Real service transport is exercised separately; this fixture creates no request receipt.
+fn request_from_discovery(
+    from: &LocalAccount,
+    to: &LocalAccount,
+    invite: &FriendInvite,
+    marker: u8,
+) {
+    crate::friend_test_support::know_peer(&from.app, &to.app);
+    crate::friend_test_support::know_peer(&to.app, &from.app);
+    let discovery = invite.discovery().unwrap();
+    assert_eq!(discovery.account_id, to.account_id);
+    from.app
+        .store()
+        .mailbox()
+        .cache_request_discovery(
+            from.account_id,
+            &hub_core::codec::CanonicalBytes::from_value(&discovery).unwrap(),
+            |_| Some(hub_store::mailbox::test_support::owner_service().public_key()),
+        )
+        .unwrap();
     let requested = from
         .app
         .friend_authoring()
         .request(
             &*from.device,
             from.authority.clone(),
-            &from.card,
-            card,
+            &from
+                .app
+                .store()
+                .hub_cards()
+                .local_route_card(from.account_id)
+                .unwrap()
+                .unwrap(),
+            &to.app
+                .store()
+                .hub_cards()
+                .local_route_card(to.account_id)
+                .unwrap()
+                .unwrap(),
             FriendDisplayName::new("Bob".to_owned()).unwrap(),
-            None,
             NOW_MS,
             &mut PatternEntropy(marker),
         )
         .unwrap();
-    let authority = finalized_authority(&requested.request.authority, &requested.authority_plan);
-    FriendRequestIngress::new_with_authority(
-        Arc::clone(&to.app),
-        Arc::clone(&to.device),
-        to.authority.clone(),
-    )
-    .unwrap()
-    .receive_from_mailbox_with_finalized_authority(
-        FriendControlBody::Request(requested.request),
-        &authority,
+    let _ = crate::friend_test_support::admit_request(
+        &to.app,
+        &to.device,
+        &requested.request,
+        from.authority.operations(),
+        NOW_MS + 1,
+    );
+}
+
+/// A signed live card with current supported relay hints, independent of mailbox configuration.
+fn rotated_card(local: &LocalAccount, rotation_epoch: u32, relay_urls: Vec<String>) -> HubCard {
+    let relay_urls = RelayUrls::new(
+        relay_urls
+            .into_iter()
+            .map(|url| BoundedString::new(url).unwrap())
+            .collect(),
     )
     .unwrap();
-}
-
-/// `local`'s card at `rotation_epoch`, naming the mailbox the key
-/// `[mailbox; 32]` stands for, reached through `relay_urls`.
-fn rotated_card(
-    local: &LocalAccount,
-    rotation_epoch: u32,
-    mailbox: u8,
-    relay_urls: Vec<String>,
-) -> HubCard {
-    let mailbox_service_endpoint_id = IrohEndpointId::from_bytes(
-        *hub_net::IrohSecretKey::from_bytes(&[mailbox; 32])
-            .public()
-            .as_bytes(),
-    );
-    let relay_urls = relay_urls
-        .into_iter()
-        .map(|url| BoundedString::new(url).unwrap())
-        .collect();
-    local
+    let route = local
         .device
-        .sign_hub_card(HubCardUnsigned {
-            rotation_epoch,
-            mailbox_service_endpoint_id,
-            mailbox_service_relay_urls: RelayUrls::new(relay_urls).unwrap(),
-            ..local.card.unsigned.clone()
+        .sign_device_route(hub_core::manifest::DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: local.account_id,
+            device_id: local.device.device_id(),
+            device_generation: local.device.generation(),
+            route_generation: u64::from(rotation_epoch),
+            issued_at_ms: 1000,
+            expires_at_ms: 1000 + 600_000,
+            hint_mode: if relay_urls.is_empty() {
+                hub_core::manifest::DeviceRouteHintMode::ENDPOINT_ONLY
+            } else {
+                hub_core::manifest::DeviceRouteHintMode::RELAY_ONLY
+            },
+            direct_addresses: hub_core::bounded::BoundedVec::new(Vec::new()).unwrap(),
+            relay_urls,
+            ext: Default::default(),
         })
-        .unwrap()
-}
-
-/// Changes the current card without moving mailbox service during its grace.
-fn relay_refreshed_card(local: &LocalAccount, rotation_epoch: u32) -> HubCard {
+        .unwrap();
     local
         .device
         .sign_hub_card(HubCardUnsigned {
             rotation_epoch,
-            mailbox_service_relay_urls: RelayUrls::new(vec![
-                BoundedString::new(format!("https://relay-{rotation_epoch}.example")).unwrap(),
-            ])
-            .unwrap(),
+            route: Some(route),
             ..local.card.unsigned.clone()
         })
         .unwrap()
@@ -1303,18 +1306,6 @@ fn contact_state(local: &LocalAccount, peer: AccountId) -> Option<AccountContact
         .map(|contact| contact.state)
 }
 
-fn finalized_authority(
-    carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
-    plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
-) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
-    let mut sequence =
-        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
-    plan.for_each_page(|page| sequence.accept_page(page).unwrap())
-        .unwrap();
-    sequence.accept_eof().unwrap();
-    sequence.finalize().unwrap()
-}
-
 async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAccount {
     let fixture = AccountFixture::new(words, marker);
     let directory = tempfile::tempdir().unwrap();
@@ -1323,9 +1314,12 @@ async fn local_account(words: &str, password_text: &str, marker: u8) -> LocalAcc
     let account_id = fixture.root.account_id();
     let device = Arc::new(fixture.device);
     let authority = app.current_manifest_authority(account_id).unwrap();
-    let card = hub_card(account_id, &device, &authority, marker);
+    let mnemonic = AccountMnemonic::import(words).unwrap();
+    crate::friend_test_support::install_local(&app, &mnemonic, &device, authority.operations());
+    let card = hub_card(account_id, &device, &authority);
     app.install_local_hub_card(&card, 1_000).unwrap();
     LocalAccount {
+        mnemonic,
         directory,
         app,
         account_id,
@@ -1339,13 +1333,13 @@ fn hub_card(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     authority: &CurrentManifestAuthority,
-    marker: u8,
 ) -> hub_core::hub_card::HubCard {
     let proof = ManifestProofBytes::new(
         encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: authority.manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(authority.manifest().clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
                 authority.operations().to_vec(),
             )
@@ -1355,12 +1349,6 @@ fn hub_card(
         .unwrap(),
     )
     .unwrap();
-    let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(7); 32]);
-    let endpoint_id = IrohEndpointId::from_bytes(
-        *hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes())
-            .public()
-            .as_bytes(),
-    );
     device
         .sign_hub_card(HubCardUnsigned {
             ext: Default::default(),
@@ -1376,11 +1364,6 @@ fn hub_card(
             manifest_id: authority.manifest().manifest_id,
             manifest_generation: authority.manifest().id_body.generation,
             inline_manifest_proof: Some(proof),
-            mailbox_service_endpoint_id: endpoint_id,
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
         })
         .unwrap()
 }
@@ -1409,7 +1392,6 @@ impl AccountFixture {
             .authorize_device(
                 &device,
                 endpoint_id,
-                MailboxInboxId::from_bytes([marker; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -1505,7 +1487,6 @@ fn running_card(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     authority: &CurrentManifestAuthority,
-    marker: u8,
     route_issued_at_ms: u64,
 ) -> HubCard {
     use hub_core::manifest::{
@@ -1554,16 +1535,10 @@ fn running_card(
             relay_urls: relays(),
         })
         .unwrap();
-    let card = hub_card(account_id, device, authority, marker);
+    let card = hub_card(account_id, device, authority);
     device
         .sign_hub_card(HubCardUnsigned {
             route: Some(route),
-            mailbox_service_direct_addresses: DirectAddresses::new(vec![
-                BoundedString::new("203.0.113.10:7843".to_owned()).unwrap(),
-                BoundedString::new("[2a0a:4cc0:1:1c7::1]:7843".to_owned()).unwrap(),
-            ])
-            .unwrap(),
-            mailbox_service_relay_urls: relays(),
             ..card.unsigned
         })
         .unwrap()
@@ -1578,9 +1553,12 @@ async fn running_account(words: &str, password_text: &str, marker: u8) -> LocalA
     let account_id = fixture.root.account_id();
     let device = Arc::new(fixture.device);
     let authority = app.current_manifest_authority(account_id).unwrap();
-    let card = running_card(account_id, &device, &authority, marker, NOW_MS - 1_000);
+    let mnemonic = AccountMnemonic::import(words).unwrap();
+    crate::friend_test_support::install_local(&app, &mnemonic, &device, authority.operations());
+    let card = running_card(account_id, &device, &authority, NOW_MS - 1_000);
     app.install_local_hub_card(&card, NOW_MS).unwrap();
     LocalAccount {
+        mnemonic,
         directory,
         app,
         account_id,
@@ -1725,17 +1703,22 @@ async fn the_asked_for_friend_code_goes_out_first_and_alone() {
         alice.account_id,
         &alice.device,
         &alice.authority,
-        104,
         NOW_MS + 240_000,
     );
     assert_ne!(renewed, alice.card);
+    let before_renewal = alice.invite();
+    alice
+        .app
+        .install_local_hub_card(&renewed, NOW_MS + 240_000)
+        .unwrap();
+    let after_renewal = alice.invite();
+    assert_eq!(
+        before_renewal.discovery_bytes(),
+        after_renewal.discovery_bytes()
+    );
     assert_eq!(
         codes
-            .friend_code(
-                &registry,
-                &FriendInvite::new(renewed).unwrap(),
-                NOW_MS + 240_000
-            )
+            .friend_code(&registry, &after_renewal, NOW_MS + 240_000)
             .await,
         Ok(short)
     );

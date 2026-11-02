@@ -11,7 +11,7 @@ use std::{
 
 use hub_app::{
     AccountNetworkRefresh, AccountNetworkRuntimeConfig, AccountNetworkSupervisor,
-    AccountProtocolServer, DefaultMailboxRoute, DevicePairingError, DevicePairingProgress, HubApp,
+    AccountProtocolServer, DevicePairingError, DevicePairingProgress, HubApp,
     InitialVaultProtector, ManifestRefreshRetryRuntimeConfig, PairingApproverServer,
     PendingDevicePairing, PendingPairingRecovery, ProfileAvatarUpdate, ProfileUpdate,
     StateInvalidation, StateInvalidationScope,
@@ -21,7 +21,7 @@ use hub_core::{
     codec::encode_canonical_body,
     domain::ProfileDisplayName,
     governance::GovernanceRefs,
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, DeviceId, IrohEndpointId},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     wire::WireVersion,
 };
@@ -731,14 +731,10 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
                 .bind()
                 .await
                 .unwrap();
-        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-        let mut supervisor = AccountNetworkSupervisor::start(
-            Arc::clone(&approver),
-            EndpointMode::LocalOnly,
-            mailbox_route,
-        )
-        .await
-        .unwrap();
+        let mut supervisor =
+            AccountNetworkSupervisor::start(Arc::clone(&approver), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
         let endpoint_before = supervisor.endpoint_addr().unwrap().id;
 
         let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
@@ -773,7 +769,7 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
             .unwrap()
             .unwrap();
         assert_eq!(
-            installed.bundle.manifest.manifest_id,
+            installed.bundle.manifest.decode().unwrap().manifest_id,
             approved.bootstrap.manifest_id
         );
         assert_eq!(
@@ -793,6 +789,8 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
             installed
                 .bundle
                 .manifest
+                .decode()
+                .unwrap()
                 .id_body
                 .active_devices
                 .as_slice()
@@ -920,14 +918,10 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
                 .bind()
                 .await
                 .unwrap();
-        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-        let mut approver_network = AccountNetworkSupervisor::start(
-            Arc::clone(&approver),
-            EndpointMode::LocalOnly,
-            mailbox_route,
-        )
-        .await
-        .unwrap();
+        let mut approver_network =
+            AccountNetworkSupervisor::start(Arc::clone(&approver), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
 
         let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
         let pending = PendingDevicePairing::start(
@@ -1079,7 +1073,6 @@ async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
                 .bind()
                 .await
                 .unwrap();
-        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
         let config = AccountNetworkRuntimeConfig {
             manifest_refresh: ManifestRefreshRetryRuntimeConfig::new(Duration::from_millis(100))
                 .unwrap(),
@@ -1088,7 +1081,6 @@ async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
         let mut approver_network = AccountNetworkSupervisor::start_with_config(
             Arc::clone(&approver),
             EndpointMode::LocalOnly,
-            mailbox_route.clone(),
             config.clone(),
         )
         .await
@@ -1114,7 +1106,6 @@ async fn paired_devices_settle_without_network_refresh_loops_or_restarts() {
         let mut joiner_network = AccountNetworkSupervisor::start_with_config(
             Arc::clone(&joiner),
             EndpointMode::LocalOnly,
-            mailbox_route,
             config,
         )
         .await
@@ -1182,7 +1173,6 @@ fn grow_governance_to_operation_count(app: &HubApp, root: &RootSigningKey, targe
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes(endpoint_bytes),
-                MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(frontier.clone()).unwrap(),
                 logical_height,
             )
@@ -1261,7 +1251,10 @@ fn grow_governance_to_inline_operation_count(app: &HubApp, root: &RootSigningKey
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: governance.authority_snapshot().unwrap().manifest().clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(
+                &(governance.authority_snapshot().unwrap().manifest().clone()),
+            )
+            .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(candidate).unwrap(),
             checkpoint: None,
         };

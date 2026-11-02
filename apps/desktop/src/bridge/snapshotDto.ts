@@ -135,7 +135,7 @@ export function parseAppSnapshot(value: unknown): AppSnapshot {
 function parseBackend(value: unknown): void {
   const backend = record(value, "Snapshot backend");
   exactKeys(backend, ["storeOpen", "schemaVersion", "supportedSchemaVersion",
-    "contentStorageDegraded", "network", "mailbox"], "Snapshot backend");
+    "contentStorageDegraded", "network"], "Snapshot backend");
   for (const key of ["storeOpen", "contentStorageDegraded"]) assertBoolean(backend[key], key);
   for (const key of ["schemaVersion", "supportedSchemaVersion"]) {
     assertSafeCount(backend[key], key);
@@ -145,10 +145,6 @@ function parseBackend(value: unknown): void {
   assertClosedValue(network.state,
     ["unconfigured", "waiting_for_account", "starting", "ready", "error", "stopped"],
     "Network state");
-  const mailbox = record(backend.mailbox, "Snapshot mailbox");
-  exactKeys(mailbox, ["state"], "Snapshot mailbox");
-  assertClosedValue(mailbox.state,
-    ["disabled", "starting", "ready", "degraded", "stopped"], "Mailbox state");
 }
 
 function parsePairing(value: unknown): void {

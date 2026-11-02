@@ -139,21 +139,13 @@ export async function readServerLinkText(
 /** The hosts a link names, for the question before it applies: its relays, then its mailbox's. */
 export function serverLinkHosts(link: ServerLink): { relays: string[]; mailbox: string[] } {
   const unique = (hosts: string[]) => [...new Set(hosts)];
-  const mailboxRelays = unique(link.mailbox.relay_urls.map(relayHost));
   return {
     relays: unique(link.relays.map(relayHost)),
-    mailbox:
-      mailboxRelays.length > 0
-        ? mailboxRelays
-        : unique(link.mailbox.direct_addresses.map(addressHost)),
+    mailbox: [link.mailbox.storeId.map((byte) => byte.toString(16).padStart(2, "0")).join("")],
   };
 }
 
-/** The host of a `host:port` or `[v6]:port` direct address. */
-function addressHost(address: string): string {
-  const port = address.lastIndexOf(":");
-  return port > 0 ? address.slice(0, port) : address;
-}
+
 
 /**
  * What applying a link came to: applied, the link refused, its relay at `entry` silent, or

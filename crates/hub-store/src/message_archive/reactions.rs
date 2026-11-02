@@ -80,7 +80,7 @@ pub(crate) struct PreparedReaction {
     admitted_at_ms: u64,
     present: bool,
     sealed: SealedLocalMessage,
-    observed_group: Vec<(Vec<u8>, Vec<u8>)>,
+    observed_group: Vec<crate::OwnedRow>,
     decision: ReactionOutcome,
 }
 
@@ -263,7 +263,7 @@ pub(super) fn apply_reaction_in_write(
 fn group_rows(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     prefix: &[u8],
-) -> Result<Vec<(Vec<u8>, Vec<u8>)>, MessageArchiveStoreError> {
+) -> Result<Vec<crate::OwnedRow>, MessageArchiveStoreError> {
     let mut rows = Vec::new();
     for item in table.range(prefix..)? {
         let (key, value) = item?;
@@ -683,6 +683,7 @@ pub(super) struct PendingReaction {
     pub(super) reactor: AccountId,
     pub(super) delivery: DeliveryId,
     pub(super) admitted_at_ms: u64,
+    pub(super) reacted_at_ms: u64,
     encoded: Vec<u8>,
 }
 
@@ -718,6 +719,7 @@ impl PendingReaction {
             reactor,
             delivery: row.delivery,
             admitted_at_ms: row.admitted_at_ms,
+            reacted_at_ms: row.reacted_at_ms,
             encoded: encoded.to_vec(),
         })
     }
@@ -757,7 +759,7 @@ pub(super) fn queue_reaction_in_write(
 
 struct PreparedReactionGroup {
     prefix: Vec<u8>,
-    observed: Vec<(Vec<u8>, Vec<u8>)>,
+    observed: Vec<crate::OwnedRow>,
     winners: Vec<PreparedReaction>,
 }
 

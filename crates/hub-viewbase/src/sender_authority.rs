@@ -324,6 +324,27 @@ pub fn evaluate_packet_artifact_authority(
     evaluate_packet_ingress(packet, validated, durable_governance, policy)
 }
 
+/// Portable mailbox evidence authenticates the immutable packet without a live carriage transcript.
+/// Current membership is checked against the complete captured/merged governance, including revocations.
+pub fn evaluate_portable_packet_artifact_authority(
+    artifact: &hub_crypto::mailbox::VerifiedPacketArtifact,
+    historical: &ValidatedGovernanceClosure,
+    current: &ValidatedGovernanceClosure,
+    durable: Option<&ValidatedGovernanceClosure>,
+) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
+    let packet = artifact.packet();
+    if current.account_id() != packet.from_account {
+        return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
+    }
+    let historical = evaluate_historical_packet_ingress(
+        packet,
+        ArtifactSubject::packet(packet.packet_id),
+        historical,
+    )?;
+    stable_packet_signer(packet, &historical, current)?;
+    prepare_evaluation(historical, current.clone(), durable)
+}
+
 /// Validates immutable packet authorship under the selected historical authority only.
 pub fn evaluate_historical_packet_artifact_authority(
     packet: &PacketEnvelope,
@@ -353,21 +374,7 @@ fn evaluate_packet_ingress(
         return Err(ArtifactAuthorityEvaluationError::CurrentCommitmentMismatch);
     }
     let current = current_closure.clone();
-    let historical_signer = active_device(
-        historical.manifest(),
-        packet.from_device,
-        packet.from_device_generation,
-    )
-    .expect("historical packet evaluator retained signer");
-    let current_signer = active_device(
-        current.manifest(),
-        packet.from_device,
-        packet.from_device_generation,
-    )
-    .ok_or(ArtifactAuthorityEvaluationError::CurrentSignerMissing)?;
-    if !stable_device_authority_eq(historical_signer, current_signer) {
-        return Err(ArtifactAuthorityEvaluationError::SignerAuthorityChanged);
-    }
+    let current_signer = stable_packet_signer(packet, &historical, &current)?;
     if current_proof.unsigned.signer_device_id != packet.from_device
         || current_proof.unsigned.signer_device_generation != packet.from_device_generation
     {
@@ -377,6 +384,29 @@ fn evaluate_packet_ingress(
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)?;
     validate_packet_carriage_endpoint(policy, current_signer.iroh_endpoint_id)?;
     prepare_evaluation(historical, current, durable_governance)
+}
+
+fn stable_packet_signer<'a>(
+    packet: &PacketEnvelope,
+    historical: &ValidatedGovernanceClosure,
+    current: &'a ValidatedGovernanceClosure,
+) -> Result<&'a hub_core::manifest::ActiveDeviceEntry, ArtifactAuthorityEvaluationError> {
+    let old = active_device(
+        historical.manifest(),
+        packet.from_device,
+        packet.from_device_generation,
+    )
+    .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)?;
+    let current = active_device(
+        current.manifest(),
+        packet.from_device,
+        packet.from_device_generation,
+    )
+    .ok_or(ArtifactAuthorityEvaluationError::CurrentSignerMissing)?;
+    if !stable_device_authority_eq(old, current) {
+        return Err(ArtifactAuthorityEvaluationError::SignerAuthorityChanged);
+    }
+    Ok(current)
 }
 
 fn evaluate_historical_packet_ingress(
@@ -545,7 +575,7 @@ mod tests {
         bounded::BoundedVec,
         codec::encode_canonical_body,
         governance::{GovernanceEnvelope, GovernanceRefs},
-        ids::{AccountId, DeliveryId, GovernanceOpId, MailboxInboxId, PacketId},
+        ids::{AccountId, DeliveryId, GovernanceOpId, PacketId},
         manifest::{ManifestGovernanceProof, ManifestProofBytes, derive_manifest_id},
         packet::derive_packet_id,
         sender_authority::{
@@ -1011,7 +1041,6 @@ mod tests {
 
     struct Fixture {
         root: RootSigningKey,
-        mailbox: MailboxInboxId,
     }
 
     impl Fixture {
@@ -1021,7 +1050,6 @@ mod tests {
                     .unwrap()
                     .derive_root_signing_key()
                     .unwrap(),
-                mailbox: MailboxInboxId::from_bytes([8; 32]),
             }
         }
 
@@ -1040,7 +1068,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     hub_core::ids::IrohEndpointId::from_bytes(device_id(marker).into_bytes()),
-                    self.mailbox,
                     parents,
                     logical_height,
                 )
@@ -1096,7 +1123,8 @@ mod tests {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: BoundedVec::new(operations.clone()).unwrap(),
             checkpoint: None,
         };

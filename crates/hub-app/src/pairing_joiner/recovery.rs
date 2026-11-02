@@ -221,6 +221,7 @@ impl PendingPairingRecovery {
                 Err(error) => Err(error.into()),
             },
         };
+        self.app.mailbox_resources.close_from(self.endpoint.id());
         self.endpoint.close().await;
         if matches!(&result, Err(PairingRecoveryError::Cancelled)) {
             self.app.store().finish_pairing_discard(session_id).await?;
@@ -260,9 +261,12 @@ impl PendingPairingRecovery {
         let mut unavailable = None;
         on_progress(DevicePairingProgress::CatchingUp);
 
-        let mut sources = bootstrap
+        let bootstrap_manifest = bootstrap
             .bundle
             .manifest
+            .decode()
+            .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+        let mut sources = bootstrap_manifest
             .id_body
             .active_devices
             .as_slice()
@@ -353,6 +357,10 @@ impl PendingPairingRecovery {
     }
 
     pub(super) async fn recover_bootstrap(&self) -> Result<(), PairingRecoveryError> {
+        let catalog = self
+            .app
+            .mailbox_catalog()
+            .map_err(|error| PairingRecoveryError::Mailbox(Box::new(error)))?;
         let mut already_installed = self
             .app
             .store()
@@ -360,19 +368,29 @@ impl PendingPairingRecovery {
             .get(self.account_id)?
             .is_some();
         let mut activation = if already_installed {
-            let (activation, authority) = crate::pairing_activation::activate_installed_pairing(
-                self.app.store(),
-                self.account_id,
-                &self.device,
-            )
-            .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+            let (activation, authority) =
+                crate::pairing_activation::activate_installed_pairing_with_pins(
+                    self.app.store(),
+                    self.account_id,
+                    &self.device,
+                    |store| catalog.pin(store).map(|pin| pin.service_key()),
+                )
+                .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
             self.app
                 .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
+            crate::mailbox::pairing::setup::installed_slots(
+                &self.app,
+                self.account_id,
+                Arc::clone(&self.device),
+                &self.endpoint,
+            )
+            .await;
             Some(activation)
         } else {
             None
         };
+        let mut mailbox_attempted = already_installed;
         let manifest = self
             .verified_approver_manifest
             .as_ref()
@@ -477,10 +495,11 @@ impl PendingPairingRecovery {
                 PairingBootstrapInstallOutcome::Installed
                 | PairingBootstrapInstallOutcome::AlreadyInstalled => {
                     let (installed_activation, authority) =
-                        crate::pairing_activation::activate_installed_pairing(
+                        crate::pairing_activation::activate_installed_pairing_with_pins(
                             self.app.store(),
                             self.account_id,
                             &self.device,
+                            |store| catalog.pin(store).map(|pin| pin.service_key()),
                         )
                         .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
                     self.app
@@ -488,15 +507,20 @@ impl PendingPairingRecovery {
                         .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
                     already_installed = true;
                     activation = Some(installed_activation);
-                    match session
-                        .acknowledge(
-                            &self.device,
-                            activation
-                                .as_ref()
-                                .expect("durable installation holds activation"),
+                    if !mailbox_attempted {
+                        crate::mailbox::pairing::setup::installed_slots(
+                            &self.app,
+                            self.account_id,
+                            Arc::clone(&self.device),
+                            &self.endpoint,
                         )
-                        .await
-                    {
+                        .await;
+                        mailbox_attempted = true;
+                    }
+                    let accepted_activation = activation
+                        .as_ref()
+                        .ok_or(PairingRecoveryError::BootstrapMissing)?;
+                    match session.acknowledge(&self.device, accepted_activation).await {
                         Ok(_) => return Ok(()),
                         Err(error) => {
                             unavailable =
@@ -552,6 +576,9 @@ fn require_resumable_attempt(
 
 #[derive(Debug, thiserror::Error)]
 pub enum PairingRecoveryError {
+    /// Explicit local service trust could not be captured for this recovery.
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error("the network is not ready for pairing recovery yet")]
     NetworkNotReady,
     #[error(transparent)]

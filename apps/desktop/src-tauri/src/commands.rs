@@ -158,6 +158,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ContactNotBlocked => "contact_not_blocked",
             DesktopStateError::ContactNotFriend => "contact_not_friend",
             DesktopStateError::CodeMalformed => "code_malformed",
+            DesktopStateError::CodeUnsupported => "code_unsupported",
             DesktopStateError::CodeNotFound => "code_not_found",
             DesktopStateError::CodeExpired => "code_expired",
             DesktopStateError::CodeUnreachable => "code_unreachable",
@@ -209,11 +210,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentStagingUnavailable => {
                 "space_attachment_staging_unavailable"
             }
-            DesktopStateError::MailboxRouteInvalid => "mailbox_route_invalid",
-            DesktopStateError::MailboxRotationInGrace => "mailbox_rotation_in_grace",
-            DesktopStateError::MailboxUnreachable => "mailbox_unreachable",
-            DesktopStateError::MailboxNotAMailbox => "mailbox_not_a_mailbox",
             DesktopStateError::MailboxSettingsUnavailable => "mailbox_settings_unavailable",
+            DesktopStateError::MailboxSettingsInUse => "mailbox_settings_in_use",
             DesktopStateError::RelayUrlsInvalid(error) => relay_urls_code(error),
             DesktopStateError::RelaySettingsUnavailable => "relay_settings_unavailable",
             DesktopStateError::ServerLinkInvalid(error) => error.code(),
@@ -2154,24 +2152,6 @@ mod tests {
             .unwrap(),
             serde_json::json!({ "code": "relay_unreachable", "entry": 2 })
         );
-    }
-
-    /// Test round 1, T39: a custom mailbox route the probe refuses names why
-    /// by its own code.
-    #[test]
-    fn mailbox_probe_refusals_have_their_codes() {
-        for (error, code) in [
-            (DesktopStateError::MailboxUnreachable, "mailbox_unreachable"),
-            (
-                DesktopStateError::MailboxNotAMailbox,
-                "mailbox_not_a_mailbox",
-            ),
-        ] {
-            assert_eq!(
-                serde_json::to_value(CommandError::from(error)).unwrap(),
-                serde_json::json!({ "code": code })
-            );
-        }
     }
 }
 

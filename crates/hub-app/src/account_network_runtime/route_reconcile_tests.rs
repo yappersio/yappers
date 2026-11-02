@@ -6,16 +6,14 @@ use hub_core::{
     ids::{FriendRequestId, ManifestId},
     manifest::{
         DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned,
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes, RelayUrls,
     },
     relationship::{
-        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRequested,
-        RelationshipEventIdBody, RelationshipEventUnsigned, SignedRelationshipEvent,
-        derive_relationship_event_id,
+        RelationshipCausalParents, RelationshipContactAccepted, RelationshipEventIdBody,
+        RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_publication::RelationshipDocumentRecord,
-    wire::{FriendSubmissionSecret, RelationshipEventKind, WireVersion},
+    wire::{RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::{
@@ -41,7 +39,11 @@ impl EntropySource for Entropy {
     }
 }
 
+#[path = "route_reconcile_tests/request.rs"]
+mod request;
+
 struct Peer {
+    mnemonic: AccountMnemonic,
     root: RootSigningKey,
     device: DeviceKeyBundle,
     governance: hub_viewbase::CompleteGovernance,
@@ -56,10 +58,8 @@ impl Peer {
             seed: index + 1000,
             turn: 0,
         };
-        let root = AccountMnemonic::generate(&mut entropy)
-            .unwrap()
-            .derive_root_signing_key()
-            .unwrap();
+        let mnemonic = AccountMnemonic::generate(&mut entropy).unwrap();
+        let root = mnemonic.derive_root_signing_key().unwrap();
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let endpoint = IrohEndpointId::from_bytes(
             *iroh::SecretKey::from_bytes(blake3::hash(&index.to_be_bytes()).as_bytes())
@@ -67,13 +67,7 @@ impl Peer {
                 .as_bytes(),
         );
         let authorization = root
-            .authorize_device(
-                &device,
-                endpoint,
-                MailboxInboxId::from_bytes([7; 32]),
-                GovernanceRefs::new(vec![]).unwrap(),
-                0,
-            )
+            .authorize_device(&device, endpoint, GovernanceRefs::new(vec![]).unwrap(), 0)
             .unwrap();
         let governance =
             validate_complete_governance(root.account_id(), std::slice::from_ref(&authorization))
@@ -82,7 +76,8 @@ impl Peer {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorization.clone()])
                 .unwrap(),
             checkpoint: None,
@@ -92,6 +87,7 @@ impl Peer {
             .validate_and_insert(&manifest, &[authorization])
             .unwrap();
         Self {
+            mnemonic,
             root,
             device,
             governance,
@@ -155,11 +151,6 @@ impl Peer {
                 inline_manifest_proof: Some(
                     ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap(),
                 ),
-                mailbox_service_endpoint_id: self.endpoint,
-                mailbox_service_direct_addresses: DirectAddresses::new(vec![]).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(vec![]).unwrap(),
-                mailbox_inbox_id: self.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([9; 16]),
             })
             .unwrap()
     }
@@ -238,29 +229,18 @@ impl Fixture {
                 .import_hub_card(&peer.card_with_route(1, issued_at))
                 .unwrap();
             let request_id = FriendRequestId::from_bytes([1; 16]);
-            let request_body = RelationshipContactRequested {
-                ext: Default::default(),
-                version: WireVersion::new(),
-                request_id,
-                peer_account: local,
-                display_name: BoundedString::new("Peer".to_owned()).unwrap(),
-                avatar_included: false,
-            };
-            let request = event(
-                &peer.device,
-                peer.root.account_id(),
-                local,
-                peer.manifest.manifest_id,
-                RelationshipEventKind::CONTACT_REQUESTED,
-                encode_canonical_body(&request_body).unwrap(),
-                vec![],
-            );
+            let request = request::signed(&peer, local, request_id);
+            let requested_id =
+                hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                    &request,
+                )
+                .unwrap();
             let accepted_body = RelationshipContactAccepted {
                 ext: Default::default(),
                 version: WireVersion::new(),
                 request_id,
                 peer_account: peer.root.account_id(),
-                requested_event_id: request.unsigned.event_id,
+                requested_event_id: requested_id,
             };
             let accepted = event(
                 &self.device,
@@ -269,23 +249,8 @@ impl Fixture {
                 authority.manifest().manifest_id,
                 RelationshipEventKind::CONTACT_ACCEPTED,
                 encode_canonical_body(&accepted_body).unwrap(),
-                vec![request.unsigned.event_id],
+                vec![requested_id],
             );
-            let foreign = reduce_relationship_lane(RelationshipLaneInput {
-                selector: RelationshipLaneSelector {
-                    event_account: peer.root.account_id(),
-                    peer_account: local,
-                    device_id: peer.device.device_id(),
-                    device_generation: 1,
-                },
-                governance: &peer.governance,
-                events: std::slice::from_ref(&request),
-                freeze_openings: &[],
-                manifests: &peer.catalog,
-                quarantine: Default::default(),
-            })
-            .unwrap();
-            assert_eq!(foreign.accepted().len(), 1);
             let own = reduce_relationship_lane(RelationshipLaneInput {
                 selector: RelationshipLaneSelector {
                     event_account: local,
@@ -314,7 +279,7 @@ impl Fixture {
                 hub_viewbase::RelationshipDocument::new(descriptor.id_body.clone()).unwrap();
             document
                 .apply_records(&[
-                    RelationshipDocumentRecord::relationship_event(&request).unwrap(),
+                    RelationshipDocumentRecord::mailbox_request(&request).unwrap(),
                     RelationshipDocumentRecord::relationship_event(&accepted).unwrap(),
                 ])
                 .unwrap();
@@ -337,7 +302,7 @@ impl Fixture {
                 .relationships()
                 .prepare_sync_usage_guard(local)
                 .unwrap();
-            let mut reductions = vec![foreign, own];
+            let mut reductions = vec![own];
             reductions.sort_by_key(|reduction| reduction.selector());
             self.app
                 .store()
@@ -444,11 +409,9 @@ async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches
         .bind()
         .await
         .unwrap();
-        let mailbox_route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
         let mut runtime = AccountNetworkRuntime::start(
             Arc::clone(&fixture.app),
             hub_net::EndpointMode::LocalOnly,
-            &mailbox_route,
         )
         .await
         .unwrap();
@@ -467,7 +430,7 @@ async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches
         runtime.reconcile_routes().await.unwrap();
         let work = runtime.route_reconcile.work;
         assert_eq!(work.contacts, 1);
-        assert_eq!(work.cards, 2);
+        assert_eq!(work.cards, 1);
         assert_eq!(work.builds, 1);
         assert_eq!(work.checkpoint_bytes, 0);
         assert!(runtime.delivery_peers.contains(&target));
@@ -574,7 +537,6 @@ fn production_seed_counts_a_shared_sibling_endpoint_independently_of_the_peer() 
         .authorize_device(
             &extra,
             shared,
-            before.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(parents.clone()).unwrap(),
             1,
         )
@@ -679,7 +641,6 @@ fn own_device_relays_come_from_the_accounts_own_signed_routes_alone() {
         .authorize_device(
             &laptop,
             laptop_endpoint,
-            before.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(parents.clone()).unwrap(),
             1,
         )
@@ -786,14 +747,10 @@ async fn start_fixture(fixture: &Fixture) -> (AccountNetworkRuntime, hub_net::Ir
     .bind()
     .await
     .unwrap();
-    let route = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let mut runtime = AccountNetworkRuntime::start(
-        Arc::clone(&fixture.app),
-        hub_net::EndpointMode::LocalOnly,
-        &route,
-    )
-    .await
-    .unwrap();
+    let mut runtime =
+        AccountNetworkRuntime::start(Arc::clone(&fixture.app), hub_net::EndpointMode::LocalOnly)
+            .await
+            .unwrap();
     for _ in 0..20 {
         runtime.reconcile_routes().await.unwrap();
         if !fixture
@@ -914,7 +871,8 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(authority.operations().to_vec())
             .unwrap(),
         checkpoint: None,
@@ -936,11 +894,6 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
             inline_manifest_proof: Some(
                 ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
             ),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes(*mailbox.id().as_bytes()),
-            mailbox_service_direct_addresses: DirectAddresses::new(vec![]).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(vec![]).unwrap(),
-            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([13; 16]),
         })
         .unwrap();
     hub_crypto::verify_hub_card(&local_card, manifest).unwrap();
@@ -1252,7 +1205,6 @@ fn revoked_primary_history(peer: &Peer) -> Vec<hub_core::governance::GovernanceE
             IrohEndpointId::from_bytes(
                 *iroh::SecretKey::from_bytes(&[233; 32]).public().as_bytes(),
             ),
-            peer.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(peer.manifest.id_body.governance_heads.as_slice().to_vec())
                 .unwrap(),
             1,
@@ -1446,7 +1398,6 @@ fn a_sibling_with_an_unusable_endpoint_does_not_fail_the_route_build() {
         .authorize_device(
             &extra,
             unusable,
-            before.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(parents.clone()).unwrap(),
             1,
         )

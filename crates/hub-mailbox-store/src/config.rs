@@ -1,7 +1,7 @@
 //! Explicit reference-host budgets; no ceiling reserves physical storage by itself.
 
 use hub_core::{
-    mailbox_next::{ids::StoreId, provisioning::Plan},
+    mailbox::{ids::StoreId, provisioning::Plan},
     wire::Ed25519PublicKey,
 };
 

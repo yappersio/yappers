@@ -716,7 +716,7 @@ enum Candidate {
         created_at_ms: u64,
     },
     Readable {
-        readable: ReadableCachedMirror,
+        readable: Box<ReadableCachedMirror>,
         observed: Option<MirrorInterestObservation>,
         binding: MirrorContentBinding,
         created_at_ms: u64,
@@ -1399,7 +1399,7 @@ async fn keep_candidate(
         )?;
         match readable {
             Some(readable) => Ok(Candidate::Readable {
-                readable,
+                readable: Box::new(readable),
                 observed,
                 binding,
                 created_at_ms,
@@ -1442,6 +1442,7 @@ async fn keep_candidate(
     let local = match reused {
         Ok(local) => local,
         Err(readable) => {
+            let readable = *readable;
             #[cfg(test)]
             app.scoped_room_runtime
                 .cached_mirrors()
@@ -1559,13 +1560,12 @@ async fn cleanup_pass(app: &Arc<HubApp>, pass: &CompletedPass) {
                 let Some(_gate) = control.admission(&app, room) else {
                     return Ok(());
                 };
-                if let Some(state) = state {
-                    if !governance::mirror_actor_read_held(&app, &held, source.clone())?
+                if let Some(state) = state
+                    && !governance::mirror_actor_read_held(&app, &held, source.clone())?
                         .as_ref()
                         .is_some_and(|current| Arc::ptr_eq(current.state(), &state))
-                    {
-                        return Ok(());
-                    }
+                {
+                    return Ok(());
                 }
                 let store = app.store();
                 if release {

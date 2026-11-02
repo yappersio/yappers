@@ -495,64 +495,6 @@ pub fn record_rotation(
     });
 }
 
-#[cfg(test)]
-mod counter_tests {
-    use super::*;
-    #[test]
-    fn rotation_live_traffic_and_drains_are_isolated_per_device_and_room() {
-        let first = AccountId::from_bytes([0xc1; 32]);
-        let second = AccountId::from_bytes([0xc2; 32]);
-        let room = RoomId::from_bytes([0xc3; 32]);
-        let other_room = RoomId::from_bytes([0xc4; 32]);
-        let at = Instant::now();
-        note_room_admission(first, room, at);
-        record_rotation(
-            first,
-            None,
-            room,
-            LabRotationSide::Local,
-            LabRotationReason::RotateSessions,
-            at,
-        );
-        record_rotation(
-            second,
-            None,
-            room,
-            LabRotationSide::Peer,
-            LabRotationReason::EndedByPeer,
-            at,
-        );
-        record_rotation(
-            first,
-            None,
-            other_room,
-            LabRotationSide::Local,
-            LabRotationReason::Idle,
-            at,
-        );
-        let first_events = drain_counters_for(&BTreeSet::from([first]));
-        let flags: Vec<_> = first_events
-            .iter()
-            .filter_map(|event| match event {
-                LabCounterEvent::Rotation {
-                    carried_live_traffic,
-                    ..
-                } => Some(*carried_live_traffic),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(flags, vec![true, false]);
-        let second_events = drain_counters_for(&BTreeSet::from([second]));
-        assert!(matches!(
-            second_events.as_slice(),
-            [LabCounterEvent::Rotation {
-                carried_live_traffic: false,
-                ..
-            }]
-        ));
-    }
-}
-
 /// Selects an actual connected/readable peer for a controlled nonempty graft fixture.
 pub fn graft_probe_peers(
     app: &Arc<HubApp>,
@@ -617,5 +559,63 @@ pub fn record_operation_ingress<'a>(
             frame,
             at,
         });
+    }
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::*;
+    #[test]
+    fn rotation_live_traffic_and_drains_are_isolated_per_device_and_room() {
+        let first = AccountId::from_bytes([0xc1; 32]);
+        let second = AccountId::from_bytes([0xc2; 32]);
+        let room = RoomId::from_bytes([0xc3; 32]);
+        let other_room = RoomId::from_bytes([0xc4; 32]);
+        let at = Instant::now();
+        note_room_admission(first, room, at);
+        record_rotation(
+            first,
+            None,
+            room,
+            LabRotationSide::Local,
+            LabRotationReason::RotateSessions,
+            at,
+        );
+        record_rotation(
+            second,
+            None,
+            room,
+            LabRotationSide::Peer,
+            LabRotationReason::EndedByPeer,
+            at,
+        );
+        record_rotation(
+            first,
+            None,
+            other_room,
+            LabRotationSide::Local,
+            LabRotationReason::Idle,
+            at,
+        );
+        let first_events = drain_counters_for(&BTreeSet::from([first]));
+        let flags: Vec<_> = first_events
+            .iter()
+            .filter_map(|event| match event {
+                LabCounterEvent::Rotation {
+                    carried_live_traffic,
+                    ..
+                } => Some(*carried_live_traffic),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(flags, vec![true, false]);
+        let second_events = drain_counters_for(&BTreeSet::from([second]));
+        assert!(matches!(
+            second_events.as_slice(),
+            [LabCounterEvent::Rotation {
+                carried_live_traffic: false,
+                ..
+            }]
+        ));
     }
 }

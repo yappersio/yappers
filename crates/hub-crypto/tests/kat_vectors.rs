@@ -6,7 +6,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::decode_canonical_body,
     governance::{DeviceActivatedPayload, GovernanceEnvelope, GovernanceRefs, GovernanceSigner},
-    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, DeliveryId, IrohEndpointId},
     limits::RELAY_URL_BYTES,
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned,
@@ -203,12 +203,11 @@ fn build_vectors() -> HubVectorFixture {
     let endpoint_a = IrohEndpointId::from_bytes([0x30; 32]);
     let endpoint_b = IrohEndpointId::from_bytes([0x40; 32]);
     let route_a = route(&root_a, &device_a);
-    let mailbox_a = MailboxInboxId::from_bytes([0x31; 32]);
+
     let authorize_a = root_a
         .authorize_device(
             &device_a,
             endpoint_a,
-            mailbox_a,
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -217,7 +216,6 @@ fn build_vectors() -> HubVectorFixture {
         root_a.account_id(),
         &device_a,
         endpoint_a,
-        mailbox_a,
         GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
     );
     let checkpoint_a = root_a
@@ -234,7 +232,6 @@ fn build_vectors() -> HubVectorFixture {
         root_b.account_id(),
         &device_b,
         endpoint_b,
-        MailboxInboxId::from_bytes([0x41; 32]),
         GovernanceRefs::new(Vec::new()).unwrap(),
     );
     let packet = encrypt_packet(
@@ -263,7 +260,6 @@ fn build_vectors() -> HubVectorFixture {
         .authorize_pending_device(
             &device_c,
             IrohEndpointId::from_bytes([0x51; 32]),
-            mailbox_a,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -470,10 +466,11 @@ fn manifest(
     account_id: AccountId,
     device: &DeviceKeyBundle,
     iroh_endpoint_id: IrohEndpointId,
-    mailbox_inbox_id: MailboxInboxId,
+
     governance_heads: GovernanceRefs,
 ) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -486,7 +483,6 @@ fn manifest(
             iroh_endpoint_id,
         }])
         .unwrap(),
-        mailbox_inbox_id,
     };
     DeviceManifest {
         version: WireVersion::new(),

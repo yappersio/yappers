@@ -4,7 +4,7 @@ use crate::{
     Result, StoreError, schema,
     tables::{self, ReadTables},
 };
-use hub_core::mailbox_next::ids::{AllocationId, CopyId};
+use hub_core::mailbox::ids::{AllocationId, CopyId};
 
 pub(crate) struct OrderRow {
     pub(crate) sequence: u64,

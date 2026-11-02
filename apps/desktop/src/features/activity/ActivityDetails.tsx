@@ -174,8 +174,7 @@ export function ActivityDetails({
       if (confirmed.status !== "confirmed" || confirmed.value === undefined || !scope.isCurrent()) {
         return;
       }
-      remember({ kind: "cancel", state: confirmed.value.state,
-        mailboxDelete: confirmed.value.mailboxDelete, completedAtMs: Date.now() });
+      remember({ kind: "cancel", state: confirmed.value.state, completedAtMs: Date.now() });
       onChanged();
     } finally {
       abandon(owner, scope);
@@ -328,8 +327,8 @@ function subscribeActivityAccount(listener: () => void): () => void {
 export function activityActionFeedback(result: ActivityActionResult,
   text: ReturnType<typeof useI18n>["messages"]["activity"]): { tone: ActionTone; message: string } {
   if (result.kind === "error") return { tone: "error", message: text.actionError(result.code) };
-  if (result.kind === "cancel") return { tone: result.mailboxDelete === "failed" ? "warning" : "success",
-    message: text.cancelResult(result.state, result.mailboxDelete) };
+  if (result.kind === "cancel") return { tone: result.state === "cancelled" ? "success" : "pending",
+    message: text.cancelResult(result.state) };
   return { tone: result.outcome?.outcome === "delivered" ? "success" : "pending",
     message: text.retryOutcome(result.outcome?.outcome ?? null) };
 }

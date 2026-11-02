@@ -1,4 +1,5 @@
 use std::time::Duration;
+mod relationship_freezes;
 
 use hub_core::{
     governance::GovernanceRefs,
@@ -248,60 +249,12 @@ impl<'app> DeviceManagementUseCases<'app> {
             });
         let (frozen_seq, frozen_head) =
             source_head.map_or((0, None), |head| (head.source_seq, Some(head.operation_id)));
-        let lane_heads = checkpoint
-            .snapshot
-            .id_body
-            .relationship_heads
-            .as_slice()
-            .iter()
-            .filter(|head| {
-                head.event_account == account_id
-                    && head.device_id == target_device_id
-                    && head.device_generation == target_device_generation
-            })
-            .map(|head| RelationshipLaneHead {
-                version: WireVersion::new(),
-                account_id,
-                device_id: head.device_id,
-                device_generation: head.device_generation,
-                peer_account: head.peer_account,
-                lane_seq: head.lane_seq,
-                event_id: head.event_id,
-            })
-            .collect::<Vec<_>>();
-        let relationship_freezes = lane_heads
-            .into_iter()
-            .map(|lane_head| {
-                let frontier = checkpoint
-                    .frontier
-                    .documents
-                    .as_slice()
-                    .iter()
-                    .find(|frontier| {
-                        frontier
-                            .descriptor
-                            .relationship
-                            .as_ref()
-                            .is_some_and(|descriptor| {
-                                descriptor.owner_account == account_id
-                                    && descriptor.peer_account == lane_head.peer_account
-                            })
-                    })
-                    .ok_or(DeviceManagementError::StaleAccountView)?;
-                let descriptor = RelationshipDocumentDescriptor::new(
-                    frontier
-                        .descriptor
-                        .relationship
-                        .clone()
-                        .ok_or(DeviceManagementError::StaleAccountView)?,
-                )?;
-                Ok(PreparedRelationshipFreeze {
-                    lane_head,
-                    descriptor,
-                    expected_revision: frontier.revision,
-                })
-            })
-            .collect::<Result<Vec<_>, DeviceManagementError>>()?;
+        let relationship_freezes = relationship_freezes::prepare(
+            self.app,
+            checkpoint,
+            target_device_id,
+            target_device_generation,
+        )?;
         let account_documents = checkpoint
             .frontier
             .documents
@@ -560,6 +513,8 @@ pub enum DeviceManagementError {
     #[error(transparent)]
     AccountView(Box<AccountViewPublicationError>),
     #[error(transparent)]
+    Relationship(Box<hub_store::RelationshipStoreError>),
+    #[error(transparent)]
     RelationshipMap(#[from] hub_core::relationship_smt::RelationshipSmtError),
     #[error(transparent)]
     Document(#[from] hub_store::DocumentStoreError),
@@ -576,6 +531,12 @@ pub enum DeviceManagementError {
 impl From<AccountViewPublicationError> for DeviceManagementError {
     fn from(error: AccountViewPublicationError) -> Self {
         Self::AccountView(Box::new(error))
+    }
+}
+
+impl From<hub_store::RelationshipStoreError> for DeviceManagementError {
+    fn from(error: hub_store::RelationshipStoreError) -> Self {
+        Self::Relationship(Box::new(error))
     }
 }
 

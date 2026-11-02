@@ -6,7 +6,7 @@ use crate::{Actor, ClockSample, RequestContext, Store, StoreConfig, signup::Sign
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBytes, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         grants::{Grant, GrantKind, GrantState, GrantUpdate},
         ids::{AllocationId, GrantId, SlotId, StoreId},
         ops::FrameKind,
@@ -15,7 +15,7 @@ use hub_core::{
     },
     wire::Ed25519Signature,
 };
-use hub_crypto::mailbox_next::{MailboxRootSecrets, MailboxSigningKey, slot_id};
+use hub_crypto::mailbox::{MailboxRootSecrets, MailboxSigningKey, slot_id};
 use std::path::PathBuf;
 use tempfile::TempDir;
 
@@ -218,7 +218,7 @@ impl Fixture {
             })
             .collect::<Vec<_>>();
         let grant_id =
-            hub_core::mailbox_next::allocation_binding::grant_id(allocation, &[77; 32]).unwrap();
+            hub_core::mailbox::allocation_binding::grant_id(allocation, &[77; 32]).unwrap();
         if plan.max_grants > 0 {
             let grant = Grant {
                 id: grant_id,
@@ -235,7 +235,7 @@ impl Fixture {
                 kind: GrantKind::WRITE,
                 id: grant_id,
                 payload: BoundedBytes::new(encode_canonical_body(&grant).unwrap()).unwrap(),
-                ext: hub_core::mailbox_next::allocation_binding::AllocationBindingExtensions::new(
+                ext: hub_core::mailbox::allocation_binding::AllocationBindingExtensions::new(
                     [77; 32],
                 ),
             };

@@ -5,7 +5,7 @@ use crate::{
     put::tests::{copy_request, meta, submit},
     test_support::Fixture,
 };
-use hub_core::mailbox_next::{copy::Wake, inbox::Pending};
+use hub_core::mailbox::{copy::Wake, inbox::Pending};
 
 #[test]
 fn deterministic_last_slot_survives_and_returning_slot_recovers_old_and_new_bodies() {

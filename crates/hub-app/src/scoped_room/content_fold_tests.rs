@@ -110,7 +110,6 @@ fn authorize_device(account: &TestAccount, device: &DeviceKeyBundle) {
         signing_public_key: device.signing_key().public_key(),
         encryption_public_key: device.encryption_key().public_key(),
         iroh_endpoint_id: IrohEndpointId::from_bytes([70; 32]),
-        mailbox_inbox_id: reduction.mailbox_inbox_id.expect("account mailbox"),
     };
     let highest = reduction
         .accepted

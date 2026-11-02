@@ -4,13 +4,13 @@ use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    bounded::{BoundedBytes, BoundedString, BoundedVec},
+    bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
     limits::{
-        DISPLAY_NAME_BYTES, RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_EVENT_BODY_BYTES,
-        RELATIONSHIP_LANE_EVENTS, RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
+        RELATIONSHIP_CAUSAL_PARENTS, RELATIONSHIP_EVENT_BODY_BYTES, RELATIONSHIP_LANE_EVENTS,
+        RELATIONSHIP_LANE_PROOF_BYTES, SIGNED_RELATIONSHIP_EVENT_BYTES,
     },
     wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
@@ -18,16 +18,6 @@ use crate::{
 pub type RelationshipCausalParents = BoundedVec<RelationshipEventId, RELATIONSHIP_CAUSAL_PARENTS>;
 pub type RelationshipEventBody = BoundedBytes<RELATIONSHIP_EVENT_BODY_BYTES>;
 pub type RelationshipLaneEvents = BoundedVec<SignedRelationshipEvent, RELATIONSHIP_LANE_EVENTS>;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelationshipContactRequested {
-    pub version: WireVersion,
-    pub request_id: FriendRequestId,
-    pub peer_account: AccountId,
-    pub display_name: BoundedString<DISPLAY_NAME_BYTES>,
-    pub avatar_included: bool,
-    pub ext: crate::codec::OpaqueExtensions,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelationshipContactAccepted {
@@ -116,10 +106,7 @@ impl RelationshipEventIdBody {
     }
 
     fn validate_selected_body(&self) -> Result<(), RelationshipShapeError> {
-        if self.event_kind == RelationshipEventKind::CONTACT_REQUESTED {
-            let body = decode_selected::<RelationshipContactRequested>(&self.event_body)?;
-            self.validate_nested_peer(body.peer_account)
-        } else if self.event_kind == RelationshipEventKind::CONTACT_ACCEPTED {
+        if self.event_kind == RelationshipEventKind::CONTACT_ACCEPTED {
             let body = decode_selected::<RelationshipContactAccepted>(&self.event_body)?;
             self.validate_nested_peer(body.peer_account)?;
             self.validate_parent_reference(body.requested_event_id)
@@ -301,12 +288,6 @@ pub enum RelationshipShapeError {
 }
 
 canonical_body!(
-    RelationshipContactRequested,
-    "relationship-contact-requested-v1",
-    RELATIONSHIP_EVENT_BODY_BYTES;
-    ext = crate::limits::SMALL_EXTENSION_BYTES
-);
-canonical_body!(
     RelationshipContactAccepted,
     "relationship-contact-accepted-v1",
     RELATIONSHIP_EVENT_BODY_BYTES;
@@ -351,7 +332,7 @@ canonical_body!(
     RELATIONSHIP_LANE_PROOF_BYTES,
     RelationshipLaneProof::validate_shape;
     nested = |value: &RelationshipLaneProof| {
-for nested_0 in (&value.events).as_slice() {
+for nested_0 in value.events.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }
 Ok(())

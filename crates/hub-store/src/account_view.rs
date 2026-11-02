@@ -2373,7 +2373,7 @@ mod audit_tests {
         },
         bounded::BoundedVec,
         governance::{GovernanceEnvelope, GovernanceRefs},
-        ids::{AccountId, IrohEndpointId, MailboxInboxId},
+        ids::{AccountId, IrohEndpointId},
         relationship_store::RelationshipQuarantineFrontier,
         view::SpaceDirectoryViews,
         wire::WireVersion,
@@ -2407,7 +2407,6 @@ mod audit_tests {
                 root.authorize_device(
                     &device,
                     IrohEndpointId::from_bytes([31; 32]),
-                    MailboxInboxId::from_bytes([30; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )

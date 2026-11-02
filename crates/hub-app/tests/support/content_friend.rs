@@ -1,36 +1,37 @@
-use std::sync::Arc;
-
-use hub_app::{FriendRequestIngress, HubApp};
+//! Content/history fixtures establish consent through current signed R and decision gates.
+//! Shared control setup uses real root/device credentials and never fabricates a receipt.
+use super::{LocalAccount, PatternEntropy, SECOND_MNEMONIC};
+use hub_app::HubApp;
 use hub_core::{
-    bounded::BoundedBytes,
-    codec::encode_canonical_body,
-    friend::{
-        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
-    },
+    friend::FriendDisplayName,
     hub_card::HubCardUnsigned,
-    ids::{DeliveryId, FriendRequestId, IrohEndpointId},
-    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
-    relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
-        RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
-        derive_relationship_event_id,
-    },
-    relationship_proof::RelationshipLaneProofCarrier,
+    ids::FriendRequestId,
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
         ArtifactAuthorityPageSequence, ArtifactSubject, CurrentCarriageProofUnsigned,
         FinalizedArtifactAuthorityEvidence, prepare_packet_authority,
     },
-    wire::{
-        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, RelationshipEventKind,
-        WireVersion,
-    },
+    wire::WireVersion,
 };
-use hub_crypto::{PacketMetadata, encrypt_packet};
-use hub_net::FriendControlBody;
+use std::sync::Arc;
+#[path = "request_admission.rs"]
+mod admission;
+#[path = "../../src/friend_test_support/setup.rs"]
+#[allow(dead_code, reason = "shared fixture also serves discovery-epoch tests")]
+mod setup;
 
-use super::{LocalAccount, PatternEntropy, SECOND_MNEMONIC, support};
+/// Installs current signed own control for exactly the stored fixture credentials.
+pub(super) fn install_current(app: &HubApp, account: &LocalAccount) {
+    setup::install_local(
+        app,
+        &account.mnemonic,
+        &account.device,
+        std::slice::from_ref(&account.authorization),
+    );
+    app.install_local_hub_card(&card(account), 1000).unwrap();
+}
 
+/// Creates the standard content peer through real request admission and local consent.
 pub(super) async fn establish_accepted_peer_account(
     app: &Arc<HubApp>,
     local: &LocalAccount,
@@ -38,6 +39,7 @@ pub(super) async fn establish_accepted_peer_account(
     establish_accepted_peer_account_with(app, local, SECOND_MNEMONIC, 70, 41).await
 }
 
+/// Creates an independently keyed peer without substituting the local account's credentials.
 pub(super) async fn establish_accepted_peer_account_with(
     app: &Arc<HubApp>,
     local: &LocalAccount,
@@ -46,127 +48,70 @@ pub(super) async fn establish_accepted_peer_account_with(
     request_marker: u8,
 ) -> LocalAccount {
     let peer = LocalAccount::new_with(mnemonic, device_marker);
-    let live = support::live_authenticated_peer(peer.endpoint_secret.clone()).await;
-    let request_id = FriendRequestId::from_bytes([request_marker; 16]);
-    let recipient_authority = app
-        .current_manifest_authority(local.root.account_id())
+    let directory = tempfile::tempdir().unwrap();
+    let peer_app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    peer.install(&peer_app);
+    setup::install_peer(
+        app,
+        &peer.mnemonic,
+        &peer.device,
+        std::slice::from_ref(&peer.authorization),
+    );
+    setup::install_peer_card(app, &card(&peer), std::slice::from_ref(&peer.authorization));
+    setup::install_peer(
+        &peer_app,
+        &local.mnemonic,
+        &local.device,
+        std::slice::from_ref(&local.authorization),
+    );
+    setup::install_peer_card(
+        &peer_app,
+        &card(local),
+        std::slice::from_ref(&local.authorization),
+    );
+    let requested = peer_app
+        .friend_authoring()
+        .request(
+            peer.device.as_ref(),
+            peer_app
+                .current_manifest_authority(peer.root.account_id())
+                .unwrap(),
+            &card(&peer),
+            &card(local),
+            FriendDisplayName::new("Content peer".to_owned()).unwrap(),
+            1000,
+            &mut PatternEntropy(request_marker),
+        )
         .unwrap();
-    let request = request_body(&peer, local, request_id, request_marker);
-    let sender_authority = finalize_authority(&request.body.authority, &request.authority_plan);
-
-    FriendRequestIngress::new_with_authority(
+    assert_eq!(
+        requested.request_id,
+        FriendRequestId::from_bytes([request_marker; 16])
+    );
+    admission::admit(
         Arc::clone(app),
-        Arc::clone(&local.device),
-        recipient_authority,
+        &local.device,
+        &requested.request,
+        std::slice::from_ref(&peer.authorization),
+        1500,
     )
-    .unwrap()
-    .receive_with_finalized_authority(
-        live.peer(),
-        FriendControlBody::Request(request.body),
-        &sender_authority,
-    )
+    .await
     .unwrap();
     app.friend_authoring()
         .accept(
-            Arc::clone(&local.device),
-            proof_bytes(local),
+            local.device.as_ref(),
+            app.current_manifest_authority(local.root.account_id())
+                .unwrap(),
             &card(local),
             peer.root.account_id(),
-            request_id,
-            2_500,
-            &mut PatternEntropy(97),
+            requested.request_id,
+            2500,
+            &mut PatternEntropy(request_marker.wrapping_add(56)),
         )
         .unwrap();
     peer
 }
 
-fn request_body(
-    sender: &LocalAccount,
-    receiver: &LocalAccount,
-    request_id: FriendRequestId,
-    marker: u8,
-) -> PreparedFriendRequest {
-    let event_body = RelationshipContactRequested {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        request_id,
-        peer_account: receiver.root.account_id(),
-        display_name: FriendDisplayName::new("Content peer".to_owned()).unwrap(),
-        avatar_included: false,
-    };
-    let id_body = RelationshipEventIdBody {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        account_id: sender.root.account_id(),
-        peer_account: receiver.root.account_id(),
-        author_device_id: sender.device.device_id(),
-        author_device_generation: sender.device.generation(),
-        author_manifest_id: sender.manifest.manifest_id,
-        lane_seq: 1,
-        previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
-        created_at_ms: 1_000,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
-        event_body: BoundedBytes::new(encode_canonical_body(&event_body).unwrap()).unwrap(),
-    };
-    let event = sender
-        .device
-        .sign_relationship_event(RelationshipEventUnsigned {
-            version: WireVersion::new(),
-            event_id: derive_relationship_event_id(&id_body).unwrap(),
-            id_body,
-        })
-        .unwrap();
-    let payload = FriendRequestPayload {
-        version: WireVersion::new(),
-        request_id,
-        proof: RelationshipLaneProofCarrier::active(RelationshipLaneProof {
-            version: WireVersion::new(),
-            target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEvents::new(vec![event]).unwrap(),
-        }),
-        return_hub_card: card(sender),
-        display_name: FriendDisplayName::new("Content peer".to_owned()).unwrap(),
-        small_avatar: None,
-        ext: Default::default(),
-    };
-    let plaintext = encode_canonical_body(&payload).unwrap();
-    let packet = encrypt_packet(
-        &sender.device,
-        &sender.manifest,
-        &receiver.manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([marker.wrapping_add(1); 16]),
-            delivery_revision: 0,
-            packet_seq: 1,
-            created_at_ms: 1_000,
-            expires_at_ms: None,
-            kind: PacketKind::FRIEND_REQUEST,
-            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &plaintext,
-        &mut PatternEntropy(marker.wrapping_add(2)),
-    )
-    .unwrap();
-    let (authority, authority_plan) = packet_authority(sender, &packet);
-    PreparedFriendRequest {
-        body: FriendRequestBody {
-            ext: Default::default(),
-            version: WireVersion::new(),
-            authority,
-            packet,
-        },
-        authority_plan,
-    }
-}
-
-struct PreparedFriendRequest {
-    body: FriendRequestBody,
-    authority_plan: ArtifactAuthorityPagePlan,
-}
-
+/// Builds exact current authority pages for an already signed ordinary packet.
 pub(super) fn packet_authority(
     account: &LocalAccount,
     packet: &hub_core::packet::PacketEnvelope,
@@ -193,6 +138,7 @@ pub(super) fn packet_authority(
         .into_parts()
 }
 
+/// Completes the actual page sequence before passing evidence to packet ingress.
 pub(super) fn finalize_authority(
     carrier: &ArtifactAuthorityCarrier,
     plan: &ArtifactAuthorityPagePlan,
@@ -207,23 +153,7 @@ pub(super) fn finalize_authority(
     sequence.finalize().unwrap()
 }
 
-fn proof(account: &LocalAccount) -> ManifestGovernanceProof {
-    ManifestGovernanceProof {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        manifest: account.manifest.clone(),
-        governance_operations: GovernanceProofOperations::new(vec![account.authorization.clone()])
-            .unwrap(),
-        checkpoint: None,
-    }
-}
-
-fn proof_bytes(account: &LocalAccount) -> ManifestProofBytes {
-    ManifestProofBytes::new(encode_canonical_body(&proof(account)).unwrap()).unwrap()
-}
-
 fn card(account: &LocalAccount) -> hub_core::hub_card::HubCard {
-    let entry = account.manifest.id_body.active_devices.as_slice()[0].clone();
     account
         .device
         .sign_hub_card(HubCardUnsigned {
@@ -234,17 +164,13 @@ fn card(account: &LocalAccount) -> hub_core::hub_card::HubCard {
             signer_device_id: account.device.device_id(),
             signer_device_generation: account.device.generation(),
             signer_public_key: account.device.signing_key().public_key(),
-            iroh_endpoint_id: entry.iroh_endpoint_id,
+            iroh_endpoint_id: hub_core::ids::IrohEndpointId::from_bytes(
+                *account.endpoint_secret.public().as_bytes(),
+            ),
             route: None,
             manifest_id: account.manifest.manifest_id,
             manifest_generation: account.manifest.id_body.generation,
-            inline_manifest_proof: Some(proof_bytes(account)),
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-            mailbox_service_direct_addresses: hub_core::manifest::DirectAddresses::new(Vec::new())
-                .unwrap(),
-            mailbox_service_relay_urls: hub_core::manifest::RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: account.manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
+            inline_manifest_proof: None,
         })
         .unwrap()
 }

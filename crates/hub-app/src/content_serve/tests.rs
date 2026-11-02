@@ -1107,7 +1107,6 @@ fn revoke_member_endpoint(fixture: &ScopedAttachmentFixture, member: &AdmittedMe
                 signing_public_key: replacement.signing_key().public_key(),
                 encryption_public_key: replacement.encryption_key().public_key(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes([0xf4; 32]),
-                mailbox_inbox_id: authority.governance().reduction().mailbox_inbox_id.unwrap(),
             },
             authority
                 .current_manifest()

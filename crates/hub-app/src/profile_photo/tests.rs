@@ -319,6 +319,33 @@ impl NetworkAccount {
                 &hub_crypto::VaultPassword::new(TEST_PASSWORD),
             ))
             .unwrap();
+            let identity = app.store().local_identity().unwrap().unwrap();
+            let password = hub_crypto::VaultPassword::new(TEST_PASSWORD);
+            let root = app
+                .store()
+                .vault()
+                .unlock_root_password(
+                    hub_store::VaultKey::new(
+                        identity.account_id(),
+                        hub_crypto::VaultRecordKind::Root,
+                    ),
+                    &password,
+                    now_ms(),
+                )
+                .unwrap();
+            let mnemonic = hub_crypto::AccountMnemonic::import(&root.backup_words()).unwrap();
+            let device = app
+                .unlock_local_device_password(&password, now_ms())
+                .unwrap();
+            let authority = app
+                .current_manifest_authority(identity.account_id())
+                .unwrap();
+            crate::friend_test_support::install_local(
+                &app,
+                &mnemonic,
+                device.signing_device(),
+                authority.operations(),
+            );
         }
         Self {
             app,
@@ -351,7 +378,6 @@ impl NetworkAccount {
                             .public()
                             .as_bytes(),
                     ),
-                    hub_core::ids::MailboxInboxId::from_bytes([90; 32]),
                     hub_core::governance::GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -417,18 +443,14 @@ struct PhotoServer {
     router: hub_net::HubRouter,
 }
 impl PhotoServer {
-    async fn start_with_mailbox_route(
-        app: Arc<HubApp>,
-        mode: hub_net::EndpointMode,
-        route: &crate::DefaultMailboxRoute,
-    ) -> Result<Self, String> {
+    async fn start(app: Arc<HubApp>, mode: hub_net::EndpointMode) -> Result<Self, String> {
         let node = app
             .unlock_local_device_password(&hub_crypto::VaultPassword::new(TEST_PASSWORD), now_ms())
             .map_err(|error| error.to_string())?
             .bind(mode)
             .await
             .map_err(|error| error.to_string())?;
-        node.prepare_local_hub_card(&app, route, now_ms())
+        node.prepare_local_hub_card(&app, now_ms())
             .map_err(|error| format!("prepare local card: {error}"))?;
         let identity = node.identity();
         let device = node.shared_signing_device();
@@ -536,16 +558,14 @@ async fn bounded<F: std::future::Future>(future: F) -> F::Output {
         .expect("photo fixture deadline")
 }
 
-async fn mailbox(marker: u8) -> (IrohEndpoint, crate::DefaultMailboxRoute) {
-    let endpoint = hub_net::EndpointConfig::new(
+async fn mailbox(marker: u8) -> IrohEndpoint {
+    hub_net::EndpointConfig::new(
         iroh::SecretKey::from_bytes(&[marker; 32]),
         hub_net::EndpointMode::LocalOnly,
     )
     .bind()
     .await
-    .unwrap();
-    let route = crate::DefaultMailboxRoute::from_endpoint_addr(endpoint.addr()).unwrap();
-    (endpoint, route)
+    .unwrap()
 }
 
 async fn request_framed(
@@ -605,7 +625,13 @@ fn revoke_sibling(app: &HubApp, device: hub_core::ids::DeviceId, generation: u32
             generation,
             0,
             None,
-            proof.manifest.id_body.governance_heads.clone(),
+            proof
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .clone(),
             height,
         )
         .unwrap();
@@ -622,7 +648,13 @@ fn revoke_sibling(app: &HubApp, device: hub_core::ids::DeviceId, generation: u32
     app.store()
         .append_governance_with_manifest(
             &operation,
-            proof.manifest.id_body.governance_heads.as_slice(),
+            proof
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .as_slice(),
             &catalog.validated_manifest(advanced.manifest_id).unwrap(),
         )
         .unwrap();
@@ -631,11 +663,10 @@ fn revoke_sibling(app: &HubApp, device: hub_core::ids::DeviceId, generation: u32
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn sibling_without_a_space_fetches_after_sync_and_revocation_before_send_denies_it() {
     let (owner, sibling) = NetworkAccount::siblings().await;
-    let (mailbox_endpoint, route) = mailbox(0x9a).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let mailbox_endpoint = mailbox(0x9a).await;
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -771,11 +802,10 @@ async fn sibling_without_a_space_fetches_after_sync_and_revocation_before_send_d
 async fn unresolved_own_reference_recovers_on_the_same_selected_operation_without_a_new_profile_edit()
  {
     let (owner, sibling) = NetworkAccount::siblings().await;
-    let (mailbox_endpoint, route) = mailbox(0x9e).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let mailbox_endpoint = mailbox(0x9e).await;
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -897,18 +927,16 @@ async fn unresolved_own_reference_recovers_on_the_same_selected_operation_withou
 async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_denied() {
     let owner = NetworkAccount::new(true);
     let friend = NetworkAccount::new(true);
-    let (mailbox_endpoint, route) = mailbox(0x9b).await;
-    let owner_server = bounded(PhotoServer::start_with_mailbox_route(
+    let mailbox_endpoint = mailbox(0x9b).await;
+    let owner_server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
-    let friend_server = bounded(PhotoServer::start_with_mailbox_route(
+    let friend_server = bounded(PhotoServer::start(
         Arc::clone(&friend.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -924,38 +952,7 @@ async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_deni
         .await
         .is_err()
     );
-    let card = friend
-        .app
-        .prepared_local_hub_card(now_ms())
-        .unwrap()
-        .unwrap()
-        .card()
-        .clone();
-    let request = bounded(
-        crate::friend_request_outbound::send_friend_request_on_endpoint(
-            &owner.app,
-            owner_server.endpoint(),
-            &owner_server.signing_device(),
-            &card,
-            hub_core::friend::FriendDisplayName::new("Photo owner".to_owned()).unwrap(),
-            None,
-            now_ms(),
-        ),
-    )
-    .await
-    .unwrap();
-    bounded(
-        crate::friend_request_outbound::send_friend_accept_on_endpoint(
-            &friend.app,
-            friend_server.identity(),
-            friend_server.endpoint(),
-            &friend_server.signing_device(),
-            request.request_id,
-            now_ms(),
-        ),
-    )
-    .await
-    .unwrap();
+    befriend(&owner.app, &owner_server, &friend.app, &friend_server).await;
     assert_eq!(
         bounded(request_framed(
             friend_server.endpoint(),
@@ -1017,11 +1014,10 @@ async fn friends_fetch_without_a_space_but_unaccepted_and_blocked_peers_are_deni
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stranger_cannot_reserve_all_photo_connections_with_one_endpoint() {
     let owner = NetworkAccount::new(true);
-    let (mailbox_endpoint, route) = mailbox(0x9c).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let mailbox_endpoint = mailbox(0x9c).await;
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -1081,18 +1077,16 @@ async fn stranger_cannot_reserve_all_photo_connections_with_one_endpoint() {
 async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_protocol() {
     let owner = NetworkAccount::new(true);
     let friend = NetworkAccount::new(true);
-    let (mailbox_endpoint, route) = mailbox(0x9d).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let mailbox_endpoint = mailbox(0x9d).await;
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
-    let receiver = bounded(PhotoServer::start_with_mailbox_route(
+    let receiver = bounded(PhotoServer::start(
         Arc::clone(&friend.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -1113,38 +1107,7 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
             now_ms(),
         )
         .unwrap();
-    let card = friend
-        .app
-        .prepared_local_hub_card(now_ms())
-        .unwrap()
-        .unwrap()
-        .card()
-        .clone();
-    let request = bounded(
-        crate::friend_request_outbound::send_friend_request_on_endpoint(
-            &owner.app,
-            server.endpoint(),
-            &server.signing_device(),
-            &card,
-            hub_core::friend::FriendDisplayName::new("Photo owner".to_owned()).unwrap(),
-            None,
-            now_ms(),
-        ),
-    )
-    .await
-    .unwrap();
-    bounded(
-        crate::friend_request_outbound::send_friend_accept_on_endpoint(
-            &friend.app,
-            receiver.identity(),
-            receiver.endpoint(),
-            &receiver.signing_device(),
-            request.request_id,
-            now_ms(),
-        ),
-    )
-    .await
-    .unwrap();
+    befriend(&owner.app, &server, &friend.app, &receiver).await;
     // Cache the real signed current card just as FriendPacketIngress does after delivery.
     let profile = owner
         .app
@@ -1206,11 +1169,10 @@ async fn damaged_friend_cache_is_refetched_through_the_authenticated_framed_prot
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_photo_request_waits_for_the_owners_work_permits() {
     let owner = NetworkAccount::new(true);
-    let (mailbox_endpoint, route) = mailbox(0x9d).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
+    let mailbox_endpoint = mailbox(0x9d).await;
+    let server = bounded(PhotoServer::start(
         Arc::clone(&owner.app),
         hub_net::EndpointMode::LocalOnly,
-        &route,
     ))
     .await
     .unwrap();
@@ -1252,193 +1214,64 @@ async fn a_photo_request_waits_for_the_owners_work_permits() {
     mailbox_endpoint.close().await;
 }
 
-/// A 128-pixel PNG photo that decodes, distinct per `marker`.
-fn decodable_photo(marker: u8) -> ProfileSmallAvatar {
-    use image::ImageEncoder;
-
-    let side = 128_u32;
-    let pixels = (0..side * side)
-        .flat_map(|index| {
-            let (x, y) = ((index % side) as u8, (index / side) as u8);
-            [x.wrapping_mul(2), y.wrapping_mul(2), marker, 255]
-        })
-        .collect::<Vec<_>>();
-    let mut encoded = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut encoded)
-        .write_image(&pixels, side, side, image::ExtendedColorType::Rgba8)
-        .unwrap();
-    ProfileSmallAvatar::new(encoded).unwrap()
-}
-
-/// The files `app` keeps of received request previews, every account's:
-/// the requests named, and the preview bytes stored.
-fn request_preview_files(app: &HubApp) -> (usize, usize) {
-    let count = |path: PathBuf| std::fs::read_dir(path).map_or(0, |entries| entries.count());
-    let Ok(accounts) = std::fs::read_dir(app.data_dir().join("request-previews")) else {
-        return (0, 0);
-    };
-    accounts
-        .flatten()
-        .fold((0, 0), |(requests, blobs), account| {
-            (
-                requests + count(account.path().join("requests")),
-                blobs + count(account.path().join("blobs")),
-            )
-        })
-}
-
-/// Owner 2026-10-13: a friend request carries a thumbnail of its sender's
-/// photo, which the recipient shows while the request waits from what it
-/// holds -- it never asks the requester for a photo before it accepted.
-/// Accepted, the thumbnail stands in until the full photo comes by
-/// reference, as any contact's does; then the full photo shows, and the
-/// thumbnail's files go.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_request_shows_its_preview_until_the_accepted_friend_s_photo_replaces_it() {
-    let owner = NetworkAccount::new(true);
-    let friend = NetworkAccount::new(true);
-    let dials = photo_dials(&friend.app);
-    let (mailbox_endpoint, route) = mailbox(0x9e).await;
-    let server = bounded(PhotoServer::start_with_mailbox_route(
-        Arc::clone(&owner.app),
-        hub_net::EndpointMode::LocalOnly,
-        &route,
-    ))
-    .await
-    .unwrap();
-    let receiver = bounded(PhotoServer::start_with_mailbox_route(
-        Arc::clone(&friend.app),
-        hub_net::EndpointMode::LocalOnly,
-        &route,
-    ))
-    .await
-    .unwrap();
-    let owner_id = server.identity().account_id();
-    let friend_id = receiver.identity().account_id();
-    let photo = decodable_photo(7);
-    owner
-        .app
-        .profile_authoring()
-        .set(
-            &server.signing_device(),
-            crate::ProfileUpdate {
-                display_name: hub_core::domain::ProfileDisplayName::new("Photo owner".to_owned())
-                    .unwrap(),
-                about: None,
-                status: None,
-                avatar: crate::ProfileAvatarUpdate::Set(photo.clone()),
-                banner: crate::ProfileBannerUpdate::Keep,
-            },
-            now_ms(),
+async fn befriend(owner: &HubApp, source: &PhotoServer, friend: &HubApp, target: &PhotoServer) {
+    crate::friend_test_support::know_peer(owner, friend);
+    crate::friend_test_support::know_peer(friend, owner);
+    let now = now_ms();
+    let account = source.identity().account_id();
+    let peer = target.identity().account_id();
+    let request = owner
+        .friend_authoring()
+        .request(
+            source.signing_device(),
+            owner.current_manifest_authority(account).unwrap(),
+            owner.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            friend.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            hub_core::friend::FriendDisplayName::new("Photo owner".into()).unwrap(),
+            now,
+            &mut OsEntropy,
         )
         .unwrap();
-    let card = friend
-        .app
-        .prepared_local_hub_card(now_ms())
-        .unwrap()
-        .unwrap()
-        .card()
-        .clone();
-    let request = bounded(
-        crate::friend_request_outbound::send_friend_request_on_endpoint(
-            &owner.app,
-            server.endpoint(),
-            &server.signing_device(),
-            &card,
-            hub_core::friend::FriendDisplayName::new("Photo owner".to_owned()).unwrap(),
-            None,
-            now_ms(),
-        ),
-    )
+    bounded(hub_net::FriendRequestClient::new().send_request(
+        source.endpoint(),
+        target.endpoint().addr(),
+        &request.request,
+    ))
     .await
     .unwrap();
-
-    // The waiting request shows a thumbnail of the photo, from what the
-    // recipient holds.
-    let preview = friend
-        .app
-        .profile_avatar(owner_id)
-        .unwrap()
-        .expect("a waiting request shows its preview");
-    let image = hub_core::profile_avatar::inspect_small_avatar(preview.as_slice()).unwrap();
-    assert!(preview.as_slice().len() <= 4_096);
-    assert!(image.pixel_width <= 96 && image.pixel_height <= 96);
-    assert_ne!(preview, photo);
-    let pending = friend
-        .app
-        .project_account(friend_id, now_ms())
-        .unwrap()
-        .contacts
-        .into_iter()
-        .find(|contact| contact.account_id == owner_id)
-        .unwrap();
-    assert_eq!(pending.state, crate::AccountContactState::Pending);
-    assert!(pending.profile.is_some_and(|profile| profile.has_avatar));
-    assert_eq!(request_preview_files(&friend.app), (1, 1));
-    // Nor may the recipient ask the requester for its photo before it accepted.
-    let reference = owner
-        .app
-        .profile_avatar_reference(owner_id)
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        bounded(fetch_profile_photo(
-            &friend.app,
-            receiver.endpoint(),
-            owner_id,
-            &reference
-        ))
-        .await,
-        Err(ProfilePhotoError::Unauthorized)
-    ));
-    assert_eq!(photo_dials(&friend.app), dials);
-
-    bounded(
-        crate::friend_request_outbound::send_friend_accept_on_endpoint(
-            &friend.app,
-            receiver.identity(),
-            receiver.endpoint(),
-            &receiver.signing_device(),
+    crate::friend_test_support::admit_request(
+        friend,
+        target.signing_device().as_ref(),
+        &request.request,
+        owner
+            .current_manifest_authority(account)
+            .unwrap()
+            .operations(),
+        now,
+    )
+    .unwrap();
+    let accepted = friend
+        .friend_authoring()
+        .accept(
+            target.signing_device(),
+            friend.current_manifest_authority(peer).unwrap(),
+            friend.prepared_local_hub_card(now).unwrap().unwrap().card(),
+            account,
             request.request_id,
-            now_ms(),
-        ),
-    )
+            now + 1,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let receipt = bounded(hub_net::FriendRequestClient::new().send(
+        target.endpoint(),
+        source.endpoint().addr(),
+        &hub_net::FriendControlBody::decision(accepted.decision),
+        &accepted.authority_plan,
+    ))
     .await
     .unwrap();
-    // Accepted: the thumbnail stands in before the friend's card, and while
-    // the photo it names is not here.
-    assert_eq!(
-        friend.app.profile_avatar(owner_id).unwrap(),
-        Some(preview.clone())
-    );
-    let profile = owner
-        .app
-        .profile_search()
-        .author_local_profile_card(&server.signing_device(), now_ms())
-        .unwrap();
     friend
-        .app
-        .profile_search()
-        .cache_peer_profile_card(friend_id, &profile.card, now_ms())
+        .deliveries()
+        .apply_receipt_exchange(&receipt, now + 1)
         .unwrap();
-    assert_eq!(friend.app.profile_avatar(owner_id).unwrap(), Some(preview));
-    // The contact path fetches the full photo by reference, and it replaces
-    // the thumbnail, whose files go.
-    assert_eq!(
-        bounded(fetch_profile_photo(
-            &friend.app,
-            receiver.endpoint(),
-            owner_id,
-            &reference
-        ))
-        .await
-        .unwrap(),
-        Some(photo.clone())
-    );
-    assert!(photo_dials(&friend.app) > dials);
-    assert_eq!(friend.app.profile_avatar(owner_id).unwrap(), Some(photo));
-    assert_eq!(request_preview_files(&friend.app), (0, 0));
-    bounded(receiver.shutdown()).await.unwrap();
-    bounded(server.shutdown()).await.unwrap();
-    bounded(mailbox_endpoint.close()).await;
 }

@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::{control::tests::signed_mutation, test_support::Fixture};
-use hub_core::mailbox_next::{ops::FrameKind, replies::ControlState};
+use hub_core::mailbox::{ops::FrameKind, replies::ControlState};
 use std::{io, sync::Arc};
 
 #[test]

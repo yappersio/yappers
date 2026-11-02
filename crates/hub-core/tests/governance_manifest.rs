@@ -62,8 +62,8 @@ use hub_core::{
         derive_scope_id,
     },
     ids::{
-        AccountId, DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestId, OperationId, ScopeId,
+        AccountId, DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, ManifestId, OperationId,
+        ScopeId,
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint,
@@ -94,7 +94,6 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> GovernanceEnvelo
         signing_public_key: Ed25519PublicKey::from_bytes(bytes32(5)),
         encryption_public_key: X25519PublicKey::from_bytes(bytes32(6)),
         iroh_endpoint_id: endpoint(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes(bytes32(14)),
     };
     let id_body = GovernanceOpIdBody {
         ext: Default::default(),
@@ -154,6 +153,7 @@ fn manifest(account_id: AccountId, device_id: DeviceId) -> DeviceManifest {
         iroh_endpoint_id: endpoint(),
     };
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id,
         generation: 1,
@@ -163,7 +163,6 @@ fn manifest(account_id: AccountId, device_id: DeviceId) -> DeviceManifest {
         ])
         .unwrap(),
         active_devices: BoundedVec::new(vec![entry]).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes(bytes32(10)),
     };
     DeviceManifest {
         version: WireVersion::new(),
@@ -309,7 +308,9 @@ fn governance_required_identifiers_reject_zero() {
     zero_account.unsigned.id_body.account_id = AccountId::from_bytes([0; 32]);
     assert_eq!(
         zero_account.unsigned.id_body.validate_shape(),
-        Err(hub_core::governance::GovernanceShapeError::ZeroAccountId)
+        Err(hub_core::codec::CanonicalShapeError::new(
+            "zero governance account"
+        ))
     );
 
     let mut zero_parent = root_envelope(
@@ -321,7 +322,9 @@ fn governance_required_identifiers_reject_zero() {
     zero_parent.unsigned.id_body.logical_height = 1;
     assert_eq!(
         zero_parent.unsigned.id_body.validate_shape(),
-        Err(hub_core::governance::GovernanceShapeError::ZeroGovernanceParentId)
+        Err(hub_core::codec::CanonicalShapeError::new(
+            "invalid governance parents"
+        ))
     );
 
     let zero_device = DeviceRevokedWithLanesPayload {
@@ -414,17 +417,20 @@ fn manifest_id_body_rejects_zero_generation() {
 }
 
 #[test]
-fn manifest_id_body_rejects_zero_mailbox_inbox_id() {
+fn manifest_id_commits_to_the_required_extension_region() {
     let mut id_body = manifest(
         AccountId::from_bytes(bytes32(1)),
         DeviceId::from_bytes(bytes32(2)),
     )
     .id_body;
-    id_body.mailbox_inbox_id = MailboxInboxId::from_bytes([0; 32]);
-    assert_manifest_id_body_rejected(
-        id_body,
-        hub_core::manifest::ManifestShapeError::ZeroMailboxInboxId,
-    );
+    let original = derive_manifest_id(&id_body).unwrap();
+    id_body.ext = postcard::from_bytes(&[3, 2, 1, 7]).unwrap();
+    let changed = derive_manifest_id(&id_body).unwrap();
+    assert_ne!(original, changed);
+    let encoded = encode_canonical_body(&id_body).unwrap();
+    let decoded = decode_canonical_body::<ManifestIdBody>(&encoded).unwrap();
+    assert_eq!(decoded, id_body);
+    assert_eq!(derive_manifest_id(&decoded).unwrap(), changed);
 }
 
 #[test]
@@ -575,7 +581,8 @@ fn manifest_proof_is_bounded_and_rejects_duplicate_operations() {
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest(account_id, device_id),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest(account_id, device_id)))
+            .expect("canonical manifest fixture"),
         governance_operations: BoundedVec::new(vec![root.clone()]).unwrap(),
         checkpoint: None,
     };
@@ -590,7 +597,8 @@ fn manifest_proof_is_bounded_and_rejects_duplicate_operations() {
     let duplicate = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest(account_id, device_id),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest(account_id, device_id)))
+            .expect("canonical manifest fixture"),
         governance_operations: BoundedVec::new(vec![root.clone(), root]).unwrap(),
         checkpoint: None,
     };

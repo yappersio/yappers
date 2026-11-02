@@ -100,7 +100,6 @@ fn authorize(account: &Identity, device: &DeviceKeyBundle, marker: u8) -> Govern
         .authorize_device(
             device,
             IrohEndpointId::from_bytes([marker; 32]),
-            manifest.mailbox_inbox_id,
             GovernanceRefs::new(manifest.governance_heads.as_slice().to_vec()).unwrap(),
             1,
         )

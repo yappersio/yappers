@@ -503,7 +503,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         )?;
         let local = &operation;
         match self.app.local_documents().publish_at_governance_frontier(
-            &local,
+            local,
             expected_head,
             manifest.id_body.governance_heads.as_slice(),
             target.descriptor().clone(),
@@ -671,7 +671,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
         )?;
         let local = &operation;
         match self.app.local_documents().publish_rotation(
-            &local,
+            local,
             expected_head,
             manifest.id_body.governance_heads.as_slice(),
             &mut container,

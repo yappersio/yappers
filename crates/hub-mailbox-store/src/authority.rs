@@ -7,10 +7,10 @@ use crate::{
     Actor, RequestContext, Result, Store, StoreError, schema,
     tables::{self, ReadTables},
 };
+use hub_core::governance::GovernanceEnvelope;
 use hub_core::{
     codec::{CanonicalBody, CanonicalBytes, decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
-        authority::ActivationEnvelope,
+    mailbox::{
         grants::{AuthorityReadGrant, Grant, GrantKind, GrantState},
         ids::{AllocationId, GrantId, SlotId},
         ops::FrameKind,
@@ -24,7 +24,7 @@ use hub_core::{
     },
     wire::{Ed25519PublicKey, Ed25519Signature},
 };
-use hub_crypto::mailbox_next::{verify_command, verify_record_get};
+use hub_crypto::mailbox::{verify_command, verify_record_get};
 use redb::ReadableDatabase;
 
 pub(crate) struct SlotAccess {
@@ -64,10 +64,8 @@ impl Store {
             tables::get(&ledger, schema::ADMISSION_LEDGER, allocation.as_bytes())?
                 .ok_or(StoreError::LedgerMissing)?;
         match floor.check_roster(&control.roster) {
-            Ok(hub_core::mailbox_next::storage_types::ledger::FloorDecision::Current) => {
-                Ok(control)
-            }
-            Err(hub_core::mailbox_next::storage_types::ledger::FloorError::Canonical(error)) => {
+            Ok(hub_core::mailbox::storage_types::ledger::FloorDecision::Current) => Ok(control),
+            Err(hub_core::mailbox::storage_types::ledger::FloorError::Canonical(error)) => {
                 Err(error.into())
             }
             _ => Err(StoreError::Rebuild),
@@ -143,7 +141,7 @@ impl Store {
         if binding.pending {
             // Both publishing boundaries verify DEVICE_ACTIVATED before storing.
             // A root binding change removes this row in the same transaction.
-            let _: ActivationEnvelope =
+            let _: GovernanceEnvelope =
                 tables::get(tx, schema::ACTIVATIONS, &schema::slot_key(allocation, slot))?
                     .ok_or(StoreError::Auth)?;
         }

@@ -1,6 +1,6 @@
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId},
     manifest::{
         DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
         DirectRouteAddress, RelayUrls,
@@ -50,7 +50,6 @@ impl Fixture {
             .authorize_device(
                 &device,
                 endpoint_id,
-                MailboxInboxId::from_bytes([marker.wrapping_add(80); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -391,7 +390,6 @@ fn route_token_survives_an_unrelated_principal_conflict() {
         .authorize_device(
             &other,
             other_endpoint,
-            fixture.authority.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![fixture.authorization.unsigned.governance_op_id]).unwrap(),
             1,
         )
@@ -501,7 +499,6 @@ fn rejected_candidates_and_stale_authority_have_zero_route_effect() {
         .authorize_device(
             &other,
             IrohEndpointId::from_bytes([71; 32]),
-            fixture.authority.manifest().id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![fixture.authorization.unsigned.governance_op_id]).unwrap(),
             1,
         )

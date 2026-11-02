@@ -138,7 +138,7 @@ fn provider_failure_has_bounded_retries_and_never_changes_custody() {
 
 #[test]
 fn unknown_optional_r5_registration_never_blocks_the_inbox_or_produces_a_wake() {
-    use hub_core::mailbox_next::inbox::Pending;
+    use hub_core::mailbox::inbox::Pending;
     let mut f = Fixture::new(1);
     register(&f, 1);
     // First create eligible dirty work, then simulate a newer writer's canonical token.

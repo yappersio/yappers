@@ -43,6 +43,8 @@ pub(crate) enum Keyed {
     StoreRecoveryPageFails,
     /// A generic friend packet is about to be enqueued (keyed by app).
     BeforeGenericEnqueue,
+    /// A signed relationship decision is prepared, before its atomic writer.
+    BeforeDecisionEnqueue,
     /// A friend packet ingress is about to hand the packet to the store (keyed by app).
     BeforeStoreReceive,
 }
@@ -54,6 +56,10 @@ thread_local! {
     static HERE: RefCell<BTreeMap<Here, HereHook>> = const { RefCell::new(BTreeMap::new()) };
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "Fixture hooks are isolated by hook kind and exact account fingerprint."
+)]
 static KEYED: OnceLock<Mutex<BTreeMap<(Keyed, [u8; 32]), KeyedHook>>> = OnceLock::new();
 
 /// Arms `hook` to run once when this thread next reaches `point`.

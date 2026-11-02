@@ -2,10 +2,12 @@ mod artifact_authority;
 mod connection_pool;
 mod device_catalog;
 mod friend_packet;
+/// Independent root-authorized history protocol on the retained friend ALPN.
+pub mod friend_recovery;
 mod friend_request;
-mod mailbox;
-/// Current mailbox adapters, compiled separately until product integration.
-pub mod mailbox_next;
+pub(crate) mod hub_link;
+/// Current bounded mailbox service/client on the shared Hub transport.
+pub mod mailbox;
 mod manifest_refresh;
 mod pairing;
 mod pairing_dispatch;
@@ -25,16 +27,7 @@ pub use friend_request::{
     FriendControlBody, FriendReceipt, FriendRequestClient, FriendRequestClientError,
     FriendRequestHandler, FriendRequestService, FriendRequestServiceError, PreparedFriendReceipt,
 };
-pub use mailbox::{
-    FetchedRecoveryClosure, MAX_MAILBOX_FETCH_RESPONSE_BYTES, MailboxClient, MailboxClientError,
-    MailboxFetchFrame, MailboxFetchFrames, MailboxFetchItemBody, MailboxFetchResponseFrames,
-    MailboxItemFrame, MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest,
-    MailboxProtocolResponse, MailboxProtocolService, MailboxProtocolServiceError,
-    RecoveryReadError, RecoveryReadPageSource, RecoveryReadPages, UnverifiedMailboxFetchFrame,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
-    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components,
-};
+pub use mailbox::{MailboxClient, MailboxHandler, MailboxService, MailboxSession};
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,
     HubCardGovernanceBootstrapResponseBuilder, MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_SESSION_BYTES,

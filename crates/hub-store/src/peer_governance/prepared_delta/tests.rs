@@ -6,7 +6,7 @@ use hub_core::{
     },
     bounded::BoundedVec,
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId},
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     relationship_store::RelationshipQuarantineFrontier,
     wire::WireVersion,
@@ -53,13 +53,12 @@ impl Fixture {
         let device_b = device(11);
         let device_c = device(21);
         let device_d = device(31);
-        let mailbox = MailboxInboxId::from_bytes([41; 32]);
-        let authorize_a = authorize(&root, &device_a, 51, mailbox, Vec::new(), 0);
+
+        let authorize_a = authorize(&root, &device_a, 51, Vec::new(), 0);
         let authorize_b = authorize(
             &root,
             &device_b,
             52,
-            mailbox,
             vec![authorize_a.unsigned.governance_op_id],
             1,
         );
@@ -67,7 +66,6 @@ impl Fixture {
             &root,
             &device_c,
             53,
-            mailbox,
             vec![authorize_a.unsigned.governance_op_id],
             1,
         );
@@ -75,7 +73,6 @@ impl Fixture {
             &root,
             &device_d,
             54,
-            mailbox,
             vec![authorize_b.unsigned.governance_op_id],
             2,
         );
@@ -132,7 +129,6 @@ impl Fixture {
                     .authorize_device(
                         &device,
                         IrohEndpointId::from_bytes(device.device_id().into_bytes()),
-                        MailboxInboxId::from_bytes([41; 32]),
                         parents,
                         u64::try_from(index).unwrap(),
                     )
@@ -180,14 +176,13 @@ fn authorize(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
     endpoint: u8,
-    mailbox: MailboxInboxId,
+
     parents: Vec<hub_core::ids::GovernanceOpId>,
     logical_height: u64,
 ) -> GovernanceEnvelope {
     root.authorize_device(
         device,
         IrohEndpointId::from_bytes([endpoint; 32]),
-        mailbox,
         GovernanceRefs::new(parents).unwrap(),
         logical_height,
     )
@@ -334,12 +329,12 @@ fn install_current_checkpoint(
 
 fn empty_manifest(account: AccountId) -> DeviceManifest {
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: account,
         generation: 1,
         governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
         active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([40; 32]),
     };
     DeviceManifest {
         version: WireVersion::new(),

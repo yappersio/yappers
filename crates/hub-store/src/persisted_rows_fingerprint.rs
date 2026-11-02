@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // Explicit byte-family inventory. Schema additions/type changes must update this
 // diagnostic, and cannot be silently treated as absent or skipped tables.
-const BYTE_TABLE_NAMES: [&str; 194] = [
+const BYTE_TABLE_NAMES: &[&str] = &[
     "account_backup_adoptions",
     "account_block_intervals",
     "account_blocks",
@@ -48,19 +48,12 @@ const BYTE_TABLE_NAMES: [&str; 194] = [
     "inbox_usage",
     "local_diagnostic_allocators",
     "local_diagnostics",
-    "local_mailbox_route_grace",
-    "local_mailbox_routes",
+    "local_hub_cards",
     "local_packet_activity",
     "local_source_heads",
     "local_source_log",
     "local_source_prune_cursors",
     "local_source_usage",
-    "mailbox_receipt_obligation_due",
-    "mailbox_receipt_obligation_expiry",
-    "mailbox_receipt_obligation_senders",
-    "mailbox_receipt_obligation_usage",
-    "mailbox_receipt_obligations",
-    "mailbox_terminal",
     "manifest_candidate_state",
     "manifest_candidates",
     "manifest_state",
@@ -130,6 +123,7 @@ const BYTE_TABLE_NAMES: [&str; 194] = [
     "relationship_peer_reservations",
     "relationship_publication",
     "relationship_quarantine_frontier",
+    "relationship_request_nodes",
     "relationship_retirement_usage",
     "relationship_retirements",
     "relationship_selector_quarantine",
@@ -247,7 +241,7 @@ impl Store {
                 }
                 known
                     if BYTE_TABLE_NAMES.contains(&known)
-                        || crate::mailbox_next::schema::TABLES
+                        || crate::mailbox::schema::TABLES
                             .iter()
                             .any(|table| table.name() == known) =>
                 {
@@ -316,7 +310,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            209 + crate::mailbox_next::schema::TABLES.len()
+            203 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();
@@ -340,7 +334,7 @@ mod tests {
             .unwrap()
             .insert(b"test".as_slice(), b"value".as_slice())
             .unwrap();
-        for table in crate::mailbox_next::schema::TABLES {
+        for table in crate::mailbox::schema::TABLES {
             write
                 .open_table(table)
                 .unwrap()
@@ -352,7 +346,7 @@ mod tests {
         assert_ne!(changed.digest, first.digest);
         assert_eq!(
             changed.row_count,
-            first.row_count + 4 + crate::mailbox_next::schema::TABLES.len() as u64
+            first.row_count + 4 + crate::mailbox::schema::TABLES.len() as u64
         );
     }
     #[test]

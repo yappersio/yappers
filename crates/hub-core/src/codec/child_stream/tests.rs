@@ -5,7 +5,7 @@ use super::*;
 use crate::{
     bounded::BoundedVec,
     codec::encode_canonical_body,
-    mailbox_next::{
+    mailbox::{
         authority::{AccountAuthorityStart, GovernancePage},
         records::RecoveryStart,
     },

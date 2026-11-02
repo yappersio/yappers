@@ -3,9 +3,13 @@ use std::sync::{Arc, atomic::Ordering};
 use hub_app::{
     AccountFriendControlError, FriendControlDelivery, FriendDeliveryPath, FriendRequestSources,
     LocalHubCardError,
+    mailbox::{authority::AuthorityPublishError, fetch::FetchError},
 };
-use hub_core::{friend::FriendDisplayName, friend_invite::FriendInvite};
-use hub_net::MailboxClientError;
+use hub_core::{
+    friend::FriendDisplayName,
+    friend_invite::{FriendInvite, FriendInviteError},
+};
+use hub_net::protocols::mailbox::ClientError;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -19,6 +23,19 @@ use super::{
 };
 
 pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize = 4 * 1024;
+
+/// Reads the claimed account for preview/work selection; request import verifies its authority.
+pub(super) fn friend_invite_account(
+    invite: &FriendInvite,
+) -> Result<hub_core::ids::AccountId, DesktopStateError> {
+    invite
+        .discovery()
+        .map(|discovery| discovery.account_id)
+        .map_err(|error| match error {
+            hub_core::codec::CanonicalWireError::Unknown(_) => DesktopStateError::CodeUnsupported,
+            _ => DesktopStateError::InvalidFriendInvite,
+        })
+}
 
 /// Backlog item 7h: who may send this account a friend request, as Settings > Privacy shows
 /// and sets it (`hub_app::FriendRequestSources`).
@@ -75,8 +92,8 @@ pub(super) fn normalize_friend_invite_input(input: &str) -> Zeroizing<String> {
 pub struct FriendControlResponse {
     pub(super) snapshot: AppSnapshot,
     pub(super) request_id: String,
-    pub(super) delivery_id: String,
-    pub(super) packet_id: String,
+    pub(super) delivery_id: Option<String>,
+    pub(super) packet_id: Option<String>,
     pub(super) delivery_path: FriendDeliveryPathSnapshot,
     pub(super) receipt_verified: bool,
     pub(super) outbox_pending: bool,
@@ -177,10 +194,6 @@ impl DesktopState {
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
-            self.ensure_embedded_mailbox().await?;
-            if !self.network_operation_is_current(context) {
-                return Err(DesktopStateError::FriendNetworkUnavailable);
-            }
             #[cfg(test)]
             if let Some(gate) = self
                 .friend_invite_publication_gates
@@ -269,10 +282,7 @@ impl DesktopState {
             }
             return Ok(None);
         };
-        let encoded = report
-            .friend_invite
-            .encode()
-            .map_err(|_| DesktopStateError::FriendInvitePreparation)?;
+        let encoded = report.friend_invite.encode();
         *self
             .friend_invite
             .lock()
@@ -296,8 +306,14 @@ impl DesktopState {
         if normalized_invite.len() > hub_core::friend_invite::FRIEND_INVITE_VISIBLE_CHARS {
             return Err(DesktopStateError::FriendInviteTooLong);
         }
-        let friend_invite = FriendInvite::parse(&normalized_invite)
-            .map_err(|_| DesktopStateError::InvalidFriendInvite)?;
+        let friend_invite =
+            FriendInvite::parse(&normalized_invite).map_err(|error| match error {
+                FriendInviteError::UnsupportedFamily(_)
+                | FriendInviteError::Canonical(hub_core::codec::CanonicalWireError::Unknown(_)) => {
+                    DesktopStateError::CodeUnsupported
+                }
+                _ => DesktopStateError::InvalidFriendInvite,
+            })?;
         // A long invite carries no published difficulty: it asks no work.
         self.request_friend_with_invite(friend_invite, display_name, 0)
             .await
@@ -323,7 +339,7 @@ impl DesktopState {
             .await?;
         let work = hub_app::solve_friend_request_work(
             context.identity.account_id(),
-            friend_invite.card().unsigned.account_id,
+            friend_invite_account(&friend_invite)?,
             work_bits,
         )
         .await
@@ -335,8 +351,6 @@ impl DesktopState {
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
-            self.ensure_embedded_mailbox_for_generation(context.network_generation)
-                .await?;
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
@@ -395,7 +409,7 @@ impl DesktopState {
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
             report.delivery,
-            report.local_friend_code_published,
+            report.local_authority_published,
             report.network_refresh.failure().is_some(),
         )
     }
@@ -418,8 +432,6 @@ impl DesktopState {
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
-            self.ensure_embedded_mailbox_for_generation(context.network_generation)
-                .await?;
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::FriendNetworkUnavailable);
             }
@@ -472,7 +484,7 @@ impl DesktopState {
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
             report.delivery,
-            report.local_friend_code_published,
+            report.local_authority_published,
             report.network_refresh.failure().is_some(),
         )
     }
@@ -490,6 +502,7 @@ impl DesktopState {
     }
 
     fn map_friend_network_error(&self, error: DesktopFriendNetworkError) -> DesktopStateError {
+        tracing::debug!(%error, "friend operation failed");
         if let DesktopFriendNetworkError::Friend(ref error) = error
             && friend_card_not_synced(error)
         {
@@ -519,8 +532,8 @@ impl DesktopState {
         Ok(FriendControlResponse {
             snapshot: self.build_snapshot(account, revision)?,
             request_id: encode_id(delivery.request_id.as_bytes()),
-            delivery_id: encode_id(delivery.delivery_id.as_bytes()),
-            packet_id: encode_id(delivery.packet_id.as_bytes()),
+            delivery_id: delivery.delivery_id.map(|id| encode_id(id.as_bytes())),
+            packet_id: delivery.packet_id.map(|id| encode_id(id.as_bytes())),
             delivery_path: delivery.path.into(),
             receipt_verified: delivery.path == FriendDeliveryPath::DirectReceipt,
             outbox_pending: delivery.path != FriendDeliveryPath::DirectReceipt,
@@ -574,6 +587,7 @@ fn friend_network_failure(
 }
 
 fn friend_invite_preparation_error(error: &DesktopFriendNetworkError) -> DesktopStateError {
+    tracing::debug!(%error, "friend invitation preparation failed");
     match error {
         DesktopFriendNetworkError::Unconfigured => DesktopStateError::FriendNetworkUnavailable,
         DesktopFriendNetworkError::Friend(error) => account_friend_invite_error(error),
@@ -586,15 +600,35 @@ fn account_friend_invite_error(error: &AccountFriendControlError) -> DesktopStat
         AccountFriendControlError::OperationAndRefreshFailed { operation, .. } => {
             account_friend_invite_error(operation)
         }
-        AccountFriendControlError::LocalHubCard(LocalHubCardError::ResolverRejected(_)) => {
-            DesktopStateError::FriendInviteRegistrationRejected
+        AccountFriendControlError::LocalHubCard(LocalHubCardError::Publication(error)) => {
+            match error.as_ref() {
+                AuthorityPublishError::Fetch(error) => match error.as_ref() {
+                    FetchError::Client(ClientError::Refused { code, .. })
+                        if matches!(
+                            *code,
+                            hub_core::mailbox::error::ErrorCode::RETRY_LATER
+                                | hub_core::mailbox::error::ErrorCode::QUOTA
+                        ) =>
+                    {
+                        DesktopStateError::FriendInviteServiceUnreachable
+                    }
+                    FetchError::Client(ClientError::Refused { .. }) => {
+                        DesktopStateError::FriendInviteRegistrationRejected
+                    }
+                    FetchError::Deadline
+                    | FetchError::Client(
+                        ClientError::Connect(_)
+                        | ClientError::Transport(_)
+                        | ClientError::Io(_)
+                        | ClientError::Frame(_)
+                        | ClientError::Timeout
+                        | ClientError::Progress,
+                    ) => DesktopStateError::FriendInviteServiceUnreachable,
+                    _ => DesktopStateError::FriendInvitePreparation,
+                },
+                _ => DesktopStateError::FriendInvitePreparation,
+            }
         }
-        AccountFriendControlError::LocalHubCard(LocalHubCardError::MailboxClient(
-            MailboxClientError::Connect(_)
-            | MailboxClientError::Stream(_)
-            | MailboxClientError::Frame(_)
-            | MailboxClientError::Timeout,
-        )) => DesktopStateError::FriendInviteServiceUnreachable,
         _ => DesktopStateError::FriendInvitePreparation,
     }
 }
@@ -633,7 +667,10 @@ mod publication_error_tests {
     #[test]
     fn mailbox_timeout_maps_to_service_unreachable() {
         let error = DesktopFriendNetworkError::Friend(
-            LocalHubCardError::MailboxClient(MailboxClientError::Timeout).into(),
+            LocalHubCardError::Publication(Box::new(AuthorityPublishError::from(
+                FetchError::Client(ClientError::Timeout),
+            )))
+            .into(),
         );
         assert!(matches!(
             friend_invite_preparation_error(&error),
@@ -642,14 +679,46 @@ mod publication_error_tests {
     }
 
     #[test]
-    fn resolver_rejection_maps_to_publication_rejected() {
+    fn current_store_refusal_maps_to_publication_rejected() {
         let error = DesktopFriendNetworkError::Friend(
-            LocalHubCardError::ResolverRejected(hub_core::wire::MailboxOutcome::RETRY_LATER).into(),
+            LocalHubCardError::Publication(Box::new(AuthorityPublishError::from(
+                FetchError::Client(ClientError::Refused {
+                    code: hub_core::mailbox::error::ErrorCode::ADMISSION_DENIED,
+                    retry_after_ms: 0,
+                    current_revision: 0,
+                    unsupported_kind: hub_core::mailbox::ops::FrameKind::NONE,
+                }),
+            )))
+            .into(),
         );
         assert!(matches!(
             friend_invite_preparation_error(&error),
             DesktopStateError::FriendInviteRegistrationRejected
         ));
+    }
+
+    #[test]
+    fn transient_mailbox_refusals_remain_retryable_service_failures() {
+        for code in [
+            hub_core::mailbox::error::ErrorCode::RETRY_LATER,
+            hub_core::mailbox::error::ErrorCode::QUOTA,
+        ] {
+            let error = DesktopFriendNetworkError::Friend(
+                LocalHubCardError::Publication(Box::new(AuthorityPublishError::from(
+                    FetchError::Client(ClientError::Refused {
+                        code,
+                        retry_after_ms: 1000,
+                        current_revision: 0,
+                        unsupported_kind: hub_core::mailbox::ops::FrameKind::NONE,
+                    }),
+                )))
+                .into(),
+            );
+            assert!(matches!(
+                friend_invite_preparation_error(&error),
+                DesktopStateError::FriendInviteServiceUnreachable
+            ));
+        }
     }
 
     #[test]

@@ -169,6 +169,9 @@ impl DeviceSyncHandler {
                     )?)
                 }
             };
+            session
+                .prepare_mailbox(&self.app, &self.local_device)
+                .await?;
             let rebuild = rebuild_view.then_some((self.app.as_ref(), account_id));
             // Code review app-sync-dm #5: the view this session rebuilt, which finalize reuses.
             let mut rebuilt = None;
@@ -193,6 +196,7 @@ impl DeviceSyncHandler {
                 invalidation.finalize(self.app.as_ref(), account_id, rebuilt, report);
             if result.is_ok() {
                 finalization?;
+                session.finish_mailbox().await?;
             }
             result
         }
@@ -498,6 +502,8 @@ pub struct DeviceSyncReport {
     pub sent_messages: u32,
     pub received_messages: u32,
     pub applied_changes: u32,
+    /// A fully validated mailbox image committed through this account-core session.
+    pub mailbox_changed: bool,
     pub applied_document: Option<DeviceSyncAppliedDocument>,
     pub turns: u32,
     pub sent_bytes: u64,
@@ -591,7 +597,9 @@ async fn run_initiator(
             )?)
         }
     };
-    run_initiator_turns(&mut stream, &mut session, limits, report).await
+    session.prepare_mailbox(app, local_device).await?;
+    run_initiator_turns(&mut stream, &mut session, limits, report).await?;
+    session.finish_mailbox().await
 }
 
 async fn run_initiator_turns(
@@ -660,13 +668,16 @@ async fn next_turn_record(
             report.sent_messages = report.sent_messages.saturating_add(1);
             (DeviceSyncRecord::from_automerge_message(&message)?, false)
         }
-        None => (
-            DeviceSyncRecord::from_session_close(&SyncSessionClose {
-                ext: Default::default(),
-                version: WireVersion::new(),
-            })?,
-            true,
-        ),
+        None => match session.next_mailbox_record().await? {
+            Some(record) => (record, false),
+            None => (
+                DeviceSyncRecord::from_session_close(&SyncSessionClose {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                })?,
+                true,
+            ),
+        },
     };
     Ok((record, close))
 }
@@ -705,6 +716,13 @@ async fn receive_turn(
             .await?;
         report.received_messages = report.received_messages.saturating_add(1);
         report.applied_changes = report.applied_changes.saturating_add(applied_changes);
+        return Ok(false);
+    }
+    if matches!(
+        record.record_kind,
+        DeviceSyncRecordKind::MAILBOX_STATE | DeviceSyncRecordKind::SLOT_PROPOSALS
+    ) {
+        report.mailbox_changed |= session.receive_mailbox_record(record).await?;
         return Ok(false);
     }
     if record.record_kind == DeviceSyncRecordKind::SESSION_CLOSE {
@@ -860,6 +878,7 @@ fn document_session_error(
         Error::DocumentOwnerUnavailable
         | Error::InvalidPersistedPeerState
         | Error::Registry(_)
+        | Error::Mailbox(_)
         | Error::Store(_) => (Code::PROTOCOL, Detail::Rejected),
     }
 }
@@ -902,6 +921,10 @@ fn relationship_registry_error(
                 DeviceSyncErrorDetail::PeerAuthorityMissing,
             )
         }
+        Error::RelationshipStore(hub_store::RelationshipStoreError::MissingPeerReservation) => (
+            DeviceSyncErrorCode::PROTOCOL,
+            DeviceSyncErrorDetail::PeerAuthorityMissing,
+        ),
         Error::Authority(_) => (
             DeviceSyncErrorCode::UNAUTHORIZED,
             DeviceSyncErrorDetail::Rejected,
@@ -1013,6 +1036,7 @@ fn document_session_outcome(error: &DocumentSyncSessionError) -> LocalDiagnostic
         | DocumentSyncSessionError::Authority(_)
         | DocumentSyncSessionError::Registry(_)
         | DocumentSyncSessionError::Document(_)
+        | DocumentSyncSessionError::Mailbox(_)
         | DocumentSyncSessionError::Store(_) => LocalDiagnosticOutcome::Rejected,
     }
 }
@@ -1148,6 +1172,14 @@ impl SyncInvalidationBaseline {
         rebuilt: Option<hub_core::account_view::AccountViewCheckpoint>,
         report: &mut DeviceSyncReport,
     ) -> Result<(), DeviceSyncNetworkError> {
+        if report.mailbox_changed {
+            app.signal_mailbox_work(account_id);
+            app.wake_account_sync_from_sibling(account_id);
+            let _ = app.publish_state_invalidation(
+                account_id,
+                [crate::StateInvalidationScope::NetworkRoutes],
+            );
+        }
         if report.applied_changes == 0 {
             return Ok(());
         }
@@ -1263,6 +1295,50 @@ enum ActiveSyncSession {
 }
 
 impl ActiveSyncSession {
+    async fn finish_mailbox(&mut self) -> Result<(), DeviceSyncNetworkError> {
+        if let Self::Account(session) = self {
+            session.finish_mailbox_on_cpu().await?;
+        }
+        Ok(())
+    }
+    async fn prepare_mailbox(
+        &mut self,
+        app: &HubApp,
+        device: &DeviceKeyBundle,
+    ) -> Result<(), DeviceSyncNetworkError> {
+        if let Self::Account(session) = self {
+            let catalog = app
+                .mailbox_catalog()
+                .map_err(DocumentSyncSessionError::from)?;
+            if let Some(account) = session
+                .prepare_mailbox_on_cpu(catalog, device.mailbox_enrollment_signer())
+                .await?
+            {
+                app.signal_mailbox_work(account);
+                app.wake_account_sync_from_sibling(account);
+            }
+        }
+        Ok(())
+    }
+    async fn next_mailbox_record(
+        &mut self,
+    ) -> Result<Option<DeviceSyncRecord>, DeviceSyncNetworkError> {
+        match self {
+            Self::Account(session) => Ok(session.next_mailbox_record_on_cpu().await?),
+            Self::Relationship(_) => Ok(None),
+        }
+    }
+    async fn receive_mailbox_record(
+        &mut self,
+        record: DeviceSyncRecord,
+    ) -> Result<bool, DeviceSyncNetworkError> {
+        match self {
+            Self::Account(session) => Ok(session.receive_mailbox_record_on_cpu(record).await?),
+            Self::Relationship(_) => Err(DeviceSyncNetworkError::UnexpectedRecordKind(
+                DeviceSyncRecordKind::MAILBOX_STATE,
+            )),
+        }
+    }
     async fn next_message(
         &mut self,
     ) -> Result<Option<hub_core::device_sync::AutomergeSyncMessage>, DeviceSyncNetworkError> {
@@ -1623,6 +1699,17 @@ mod tests {
         assert!(!relationship_needs_local_pull(&refused(
             crate::AccountViewPublicationError::EvidenceMismatch.into()
         )));
+
+        let unreserved = refused(hub_store::RelationshipStoreError::MissingPeerReservation.into());
+        assert!(relationship_needs_local_pull(&unreserved));
+        let (code, detail) = session_error_for(&unreserved).unwrap();
+        assert!(
+            DeviceSyncNetworkError::RemoteError {
+                code,
+                detail: DeviceSyncErrorDetail::from_wire(detail.wire_name())
+            }
+            .sibling_pulls_refused_relationship()
+        );
 
         // The opener reads that refusal as the sibling's own pull to come.
         let (code, detail) = session_error_for(&missing_authority).unwrap();

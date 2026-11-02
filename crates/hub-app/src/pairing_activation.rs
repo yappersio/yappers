@@ -18,10 +18,22 @@ use crate::{
     pairing_authorization::{PairingRootAuthorizationError, load_current_governance},
 };
 
+#[cfg(test)]
 pub(crate) fn activate_installed_pairing(
     store: &Store,
     account_id: AccountId,
     device: &DeviceKeyBundle,
+) -> Result<(GovernanceEnvelope, CurrentManifestAuthority), PairingRootAuthorizationError> {
+    activate_installed_pairing_with_pins(store, account_id, device, |_| None)
+}
+
+/// Installs known pinned credentials before activation; unavailable mailbox semantics
+/// remain durably retained in the bootstrap while ordinary pairing can finish.
+pub(crate) fn activate_installed_pairing_with_pins(
+    store: &Store,
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<(GovernanceEnvelope, CurrentManifestAuthority), PairingRootAuthorizationError> {
     let installed = store
         .pairing_bootstraps()
@@ -67,6 +79,39 @@ pub(crate) fn activate_installed_pairing(
     }
     let installed_hash = derive_pairing_bootstrap_hash(&installed.bundle)
         .map_err(|_| PairingRootAuthorizationError::AuthorizationRejected)?;
+    let image = installed
+        .bundle
+        .account_route
+        .as_ref()
+        .map(|route| {
+            crate::mailbox::pairing::install::prepare(
+                store,
+                account_id,
+                device,
+                installed.bundle.authorization_operation_id,
+                route,
+                &pins,
+            )
+        })
+        .transpose();
+    let image = match image {
+        Ok(image) => image,
+        Err(
+            hub_store::mailbox::MailboxError::PendingAuthority
+            | hub_store::mailbox::MailboxError::Unsupported(_)
+            | hub_store::mailbox::MailboxError::Canonical(
+                hub_core::codec::CanonicalWireError::Unknown(_),
+            ),
+        ) => {
+            tracing::warn!("pairing seed retained; mailbox enrollment remains pending");
+            None
+        }
+        Err(error) => return Err(PairingRootAuthorizationError::Mailbox(Box::new(error))),
+    };
+    let prepared = prepare_authority(store, account_id, snapshot.operations())?;
+    store
+        .install_pairing_mailbox(prepared, image)
+        .map_err(mailbox_error)?;
     if let Some(id) = generation.activation_id {
         let activation = snapshot
             .operations()
@@ -179,7 +224,10 @@ pub(crate) fn adopt_recovered_governance(
     {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
-    store.merge_governance_with_manifest(authority.operations(), &validated)?;
+    let prepared = prepare_authority(store, account_id, authority.operations())?;
+    store
+        .merge_pairing_governance(&validated, prepared)
+        .map_err(commit_error)?;
     Ok(Some(authority))
 }
 
@@ -231,8 +279,45 @@ pub(crate) fn accept_pairing_activation(
     let authority = CurrentManifestAuthority::from_validated(manifest, candidate, complete)
         .map_err(|_| PairingRootAuthorizationError::InvalidCurrentGovernance)?;
     ensure_active_pairing_authorization(&authority, &payload)?;
-    store.append_governance_with_manifest(activation, snapshot.frontier(), &validated)?;
+    let prepared = prepare_authority(store, payload.account_id, authority.operations())?;
+    store
+        .commit_pairing_activation(activation, snapshot.frontier(), &validated, prepared)
+        .map_err(commit_error)?;
     Ok(authority)
+}
+
+fn prepare_authority(
+    store: &Store,
+    account: AccountId,
+    operations: &[GovernanceEnvelope],
+) -> Result<hub_store::mailbox::control::PreparedAuthority, PairingRootAuthorizationError> {
+    let incoming = hub_viewbase::ValidatedMailboxAuthority::validate(account, operations.to_vec())
+        .map_err(hub_store::mailbox::MailboxError::from)
+        .map_err(mailbox_error)?;
+    store
+        .mailbox()
+        .prepare_control_authority(account, incoming)
+        .map_err(mailbox_error)
+}
+
+fn mailbox_error(error: hub_store::mailbox::MailboxError) -> PairingRootAuthorizationError {
+    PairingRootAuthorizationError::Mailbox(Box::new(error))
+}
+
+fn commit_error(
+    error: hub_store::mailbox::control::PairingAuthorityCommitError,
+) -> PairingRootAuthorizationError {
+    match error {
+        hub_store::mailbox::control::PairingAuthorityCommitError::Governance(error) => {
+            PairingRootAuthorizationError::Commit(error)
+        }
+        hub_store::mailbox::control::PairingAuthorityCommitError::Mailbox(error) => {
+            mailbox_error(error)
+        }
+        hub_store::mailbox::control::PairingAuthorityCommitError::Binding => {
+            PairingRootAuthorizationError::AuthorizationRejected
+        }
+    }
 }
 
 fn authority(

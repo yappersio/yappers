@@ -218,8 +218,7 @@ async fn run(
                         }
                         let last_resort = last_resort_relay_map();
                         for url in managed {
-                            if !incoming.contains(&url) && !(engaged && last_resort.contains(&url))
-                            {
+                            if !(incoming.contains(&url) || engaged && last_resort.contains(&url)) {
                                 endpoint.remove_relay(&url).await;
                             }
                         }

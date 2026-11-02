@@ -46,14 +46,13 @@ fn catalog_documents(
 ) -> Result<std::collections::BTreeSet<hub_core::ids::DocumentId>, RelationshipStoreError> {
     let mut documents = std::collections::BTreeSet::new();
     for entry in entries {
-        if let Some(body) = &entry.descriptor.relationship {
-            if body.owner_account != local
+        if let Some(body) = &entry.descriptor.relationship
+            && (body.owner_account != local
                 || hub_core::document::derive_relationship_document_id(body).ok()
                     != Some(entry.document_id)
-                || !documents.insert(entry.document_id)
-            {
-                return Err(RelationshipStoreError::PairingCatalogMismatch);
-            }
+                || !documents.insert(entry.document_id))
+        {
+            return Err(RelationshipStoreError::PairingCatalogMismatch);
         }
     }
     Ok(documents)
@@ -260,7 +259,7 @@ pub(super) struct CheckedRelationshipGrowthAdmission {
     pub(super) ended_pair: bool,
 }
 
-/// The unchanged legacy envelope is independently safe at1024 retained pairs.
+/// Up to 1024 retained pairs fit the fixed snapshot envelope without a wider growth proof.
 /// Wider growth requires a current local proof; a remote size claim never
 /// substitutes for it. Existing selectors remain syncable above the soft cap.
 pub(super) fn require_growth_in_write(

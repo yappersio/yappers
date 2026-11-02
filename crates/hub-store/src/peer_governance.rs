@@ -23,7 +23,20 @@ use redb::{ReadTransaction, ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, repository_usage, schema};
 
+/// Future cached account semantics stay read-only; malformed known bytes remain damage.
+fn canonical_peer_error(error: hub_core::codec::CanonicalWireError) -> PeerGovernanceStoreError {
+    match error {
+        hub_core::codec::CanonicalWireError::Unknown(part) => {
+            PeerGovernanceStoreError::Store(StoreError::UnknownBody(part))
+        }
+        _ => PeerGovernanceStoreError::Corrupt,
+    }
+}
+
 mod artifact_authority;
+#[cfg(test)]
+mod future_tests;
+mod mailbox;
 pub(crate) mod prepared_delta;
 
 pub use artifact_authority::{
@@ -348,7 +361,11 @@ impl<'store> PeerGovernanceRepository<'store> {
     ) -> Result<PeerGovernanceFrontier, PeerGovernanceStoreError> {
         verify_manifest_governance_proof(proof)
             .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
-        let peer_account = proof.manifest.id_body.account_id;
+        let manifest = proof
+            .manifest
+            .decode()
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+        let peer_account = manifest.id_body.account_id;
         let governance = proof.governance_operations.as_slice();
         validate_closure(local_account, peer_account, governance)?;
         let complete = validate_complete_governance(peer_account, governance)
@@ -356,21 +373,21 @@ impl<'store> PeerGovernanceRepository<'store> {
         let derived = complete
             .authority_snapshot()
             .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
-        if derived.manifest() != &proof.manifest {
+        if derived.manifest() != &manifest {
             return Err(PeerGovernanceStoreError::InvalidEvidence);
         }
         let mut manifests = ManifestCatalog::new();
         if let Some(checkpoint) = &proof.checkpoint {
             manifests
-                .validate_and_insert_with_checkpoint(&proof.manifest, governance, checkpoint)
+                .validate_and_insert_with_checkpoint(&manifest, governance, checkpoint)
                 .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
         } else {
             manifests
-                .validate_and_insert(&proof.manifest, governance)
+                .validate_and_insert(&manifest, governance)
                 .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
         }
         let _manifest = manifests
-            .validated_manifest(proof.manifest.manifest_id)
+            .validated_manifest(manifest.manifest_id)
             .ok_or(PeerGovernanceStoreError::InvalidEvidence)?;
 
         let prepared = self
@@ -564,7 +581,7 @@ where
         .get(frontier_key(local_account, peer_account).as_slice())?
         .map(|value| decode_canonical_body::<PeerGovernanceFrontier>(value.value()))
         .transpose()
-        .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+        .map_err(canonical_peer_error)?;
     match (frontier, operations.is_empty()) {
         (None, true) => Ok(None),
         (Some(frontier), false) => {
@@ -659,7 +676,7 @@ fn evict_room_overflow_within(
                 continue;
             }
             let frontier = decode_canonical_body::<PeerGovernanceFrontier>(value.value())
-                .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+                .map_err(canonical_peer_error)?;
             records = records
                 .checked_add(frontier.record_count)
                 .ok_or(PeerGovernanceStoreError::Corrupt)?;
@@ -772,7 +789,7 @@ pub(crate) fn frontier_in_read(
         .get(frontier_key(local_account, peer_account).as_slice())?
         .map(|value| decode_canonical_body::<PeerGovernanceFrontier>(value.value()))
         .transpose()
-        .map_err(|_| PeerGovernanceStoreError::Corrupt)
+        .map_err(canonical_peer_error)
 }
 
 pub(crate) fn frontier_matches_evidence(
@@ -901,7 +918,7 @@ where
         #[cfg(test)]
         record_prepared_writer_closure_decode();
         let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
-            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+            .map_err(canonical_peer_error)?;
         if envelope.unsigned.governance_op_id != operation_id
             || result.insert(operation_id, envelope).is_some()
         {
@@ -921,7 +938,7 @@ fn load_frontier_in_write(
         .get(frontier_key(local_account, peer_account).as_slice())?
         .map(|value| decode_canonical_body::<PeerGovernanceFrontier>(value.value()))
         .transpose()
-        .map_err(|_| PeerGovernanceStoreError::Corrupt)
+        .map_err(canonical_peer_error)
 }
 
 #[cfg(test)]
@@ -943,7 +960,7 @@ pub(crate) fn get_in_read(
         .get(key.as_slice())?
         .map(|value| {
             let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
-                .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+                .map_err(canonical_peer_error)?;
             if envelope.unsigned.governance_op_id != operation_id
                 || envelope.unsigned.id_body.account_id != peer_account
             {
@@ -969,7 +986,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
         let (key, value) = entry?;
         let (local, peer, operation_id) = decode_evidence_key(key.value())?;
         let envelope = decode_canonical_body::<GovernanceEnvelope>(value.value())
-            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+            .map_err(canonical_peer_error)?;
         if envelope.unsigned.governance_op_id != operation_id
             || envelope.unsigned.id_body.account_id != peer
             || pairs
@@ -1005,7 +1022,7 @@ fn audit_inner(database: &redb::Database) -> Result<(), PeerGovernanceStoreError
             .get(frontier_key(*local, *peer).as_slice())?
             .ok_or(PeerGovernanceStoreError::Corrupt)?;
         let stored = decode_canonical_body::<PeerGovernanceFrontier>(stored.value())
-            .map_err(|_| PeerGovernanceStoreError::Corrupt)?;
+            .map_err(canonical_peer_error)?;
         if stored
             != build_frontier(
                 *local,
@@ -1100,10 +1117,7 @@ fn add_audited_usage(
 
 #[cfg(test)]
 mod tests {
-    use hub_core::{
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-    };
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
     use super::*;
@@ -1132,7 +1146,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([7; 32]),
-                MailboxInboxId::from_bytes([8; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )

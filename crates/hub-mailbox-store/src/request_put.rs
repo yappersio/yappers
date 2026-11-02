@@ -7,7 +7,7 @@ use crate::{
 };
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
-    mailbox_next::{
+    mailbox::{
         ids::AllocationId,
         provisioning::Plan,
         records::RecoveryEnabled,
@@ -17,7 +17,7 @@ use hub_core::{
         work::{AdmissionKind, WorkProof},
     },
 };
-use hub_crypto::mailbox_next::request_work_binding;
+use hub_crypto::mailbox::request_work_binding;
 
 impl Store {
     /// Admits a fixed-class request; invoke from a bounded work executor.

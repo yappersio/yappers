@@ -295,7 +295,8 @@ async fn concurrent_large_closures_stay_within_the_budget_and_a_small_one_still_
         (60 * MIB..60 * MIB + AUTHORITY_SMALL_CLOSURE_BYTES).contains(&peak),
         "peak {peak}"
     );
-    assert!(60 * MIB <= AUTHORITY_RECEPTION_BUDGET_BYTES - AUTHORITY_SMALL_LANE_BYTES);
+    const _: () =
+        assert!(60 * MIB <= AUTHORITY_RECEPTION_BUDGET_BYTES - AUTHORITY_SMALL_LANE_BYTES);
     assert_eq!(budget.held(), 0, "every reservation was given back");
 }
 

@@ -1,3 +1,12 @@
+//! Checked current bootstrap snapshots; future bodies stay read-only without discarding their bytes.
+#![deny(missing_docs)]
+#![deny(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     ids::AccountId,
@@ -10,10 +19,12 @@ use super::{
 };
 
 const VALUE_VERSION: u16 = 1;
-const VALUE_HEADER_BYTES: usize = 12;
+const VALUE_HEADER_BYTES: usize = 2 * size_of::<u16>() + 2 * size_of::<u32>();
+/// Largest current snapshot, including the fixed stage prefix and optional ready state.
 pub(super) const MAX_PAIRING_BOOTSTRAP_VALUE_BYTES: usize =
     VALUE_HEADER_BYTES + hub_core::limits::PAIRING_BOOTSTRAP_BUNDLE_BYTES + READY_STATE_BYTES;
 
+/// Encodes a coherent current snapshot after checking its stage and bounded canonical body.
 pub(crate) fn encode_value(
     snapshot: &PairingBootstrapSnapshot,
 ) -> Result<Vec<u8>, PairingBootstrapStoreError> {
@@ -24,8 +35,7 @@ pub(crate) fn encode_value(
         }
         _ => return Err(PairingBootstrapStoreError::InvalidBootstrap),
     }
-    let bundle = encode_canonical_body(&snapshot.bundle)
-        .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
+    let bundle = encode_canonical_body(&snapshot.bundle).map_err(canonical_error)?;
     let bundle_length =
         u32::try_from(bundle.len()).map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
     let ready_length = if snapshot.ready.is_some() {
@@ -45,6 +55,33 @@ pub(crate) fn encode_value(
     Ok(encoded)
 }
 
+fn canonical_error(error: hub_core::codec::CanonicalWireError) -> PairingBootstrapStoreError {
+    match error {
+        hub_core::codec::CanonicalWireError::Unknown(part) => {
+            PairingBootstrapStoreError::Store(crate::StoreError::UnknownBody(part))
+        }
+        _ => PairingBootstrapStoreError::Corrupt("pairing bootstrap body is invalid"),
+    }
+}
+
+fn take<'a>(input: &mut &'a [u8], count: usize) -> Result<&'a [u8], PairingBootstrapStoreError> {
+    let (value, rest) =
+        input
+            .split_at_checked(count)
+            .ok_or(PairingBootstrapStoreError::Corrupt(
+                "pairing bootstrap value layout is invalid",
+            ))?;
+    *input = rest;
+    Ok(value)
+}
+
+fn array<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], PairingBootstrapStoreError> {
+    take(input, N)?.try_into().map_err(|_| {
+        PairingBootstrapStoreError::Corrupt("pairing bootstrap field length is invalid")
+    })
+}
+
+/// Decodes one exact account-bound snapshot; unsupported fields never become damaged data.
 pub(super) fn decode_value(
     encoded: &[u8],
     account_id: AccountId,
@@ -54,12 +91,13 @@ pub(super) fn decode_value(
             "pairing bootstrap value length is invalid",
         ));
     }
-    let version = u16::from_be_bytes(encoded[0..2].try_into().expect("fixed version"));
-    let stage = u16::from_be_bytes(encoded[2..4].try_into().expect("fixed stage"));
-    let bundle_length =
-        u32::from_be_bytes(encoded[4..8].try_into().expect("fixed bundle length")) as usize;
-    let ready_length =
-        u32::from_be_bytes(encoded[8..12].try_into().expect("fixed ready length")) as usize;
+    let mut input = encoded;
+    let version = u16::from_be_bytes(array(&mut input)?);
+    let stage = u16::from_be_bytes(array(&mut input)?);
+    let bundle_length = usize::try_from(u32::from_be_bytes(array(&mut input)?))
+        .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
+    let ready_length = usize::try_from(u32::from_be_bytes(array(&mut input)?))
+        .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?;
     if version != VALUE_VERSION
         || VALUE_HEADER_BYTES
             .checked_add(bundle_length)
@@ -71,11 +109,9 @@ pub(super) fn decode_value(
             "pairing bootstrap value layout is invalid",
         ));
     }
-    let bundle_end = VALUE_HEADER_BYTES + bundle_length;
-    let bundle =
-        decode_canonical_body::<PairingBootstrapBundle>(&encoded[VALUE_HEADER_BYTES..bundle_end])
-            .map_err(|_| PairingBootstrapStoreError::Corrupt("pairing bootstrap body is invalid"))?;
-    if bundle.manifest.id_body.account_id != account_id {
+    let bundle = decode_canonical_body::<PairingBootstrapBundle>(take(&mut input, bundle_length)?)
+        .map_err(canonical_error)?;
+    if super::decoded_manifest(&bundle)?.id_body.account_id != account_id {
         return Err(PairingBootstrapStoreError::Corrupt(
             "pairing bootstrap account key mismatches body",
         ));
@@ -83,8 +119,12 @@ pub(super) fn decode_value(
     let stage = PairingBootstrapStage::from_u16(stage)?;
     let ready = match ready_length {
         0 => None,
-        READY_STATE_BYTES => Some(decode_ready_state(&encoded[bundle_end..])?),
-        _ => unreachable!("ready length checked above"),
+        READY_STATE_BYTES => Some(decode_ready_state(input)?),
+        _ => {
+            return Err(PairingBootstrapStoreError::Corrupt(
+                "pairing ready state length is invalid",
+            ));
+        }
     };
     match (stage, ready.as_ref()) {
         (PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable, None) => {}

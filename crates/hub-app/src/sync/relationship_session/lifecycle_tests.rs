@@ -1,3 +1,4 @@
+use crate::paired_account_test_support as paired;
 use std::sync::Arc;
 
 use hub_core::{
@@ -22,8 +23,82 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
         .get(queued.envelope.delivery_id)
         .unwrap()
         .unwrap();
-    let (_replica_directory, replica) = fixture.install_second_device_accepted_app();
-    let replica_device = fixture.local.device(1);
+    let (_replica_directory, replica, replica_device) = paired::join(
+        &fixture.app,
+        &hub_crypto::VaultPassword::new("relationship-lifecycle-test"),
+    )
+    .await;
+    // A real paired author reaffirms the accepted request: the document changes
+    // while the public friendship remains accepted after rebuilding the view.
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    let view = replica.current_account_view(account).unwrap();
+    let selected = view
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == peer)
+        .unwrap()
+        .accepted
+        .as_ref()
+        .unwrap();
+    let accepted = replica
+        .store()
+        .relationships()
+        .load_event(account, selected.event_id)
+        .unwrap()
+        .unwrap();
+    let accepted: hub_core::relationship::RelationshipContactAccepted =
+        hub_core::codec::decode_canonical_body(accepted.unsigned.id_body.event_body.as_slice())
+            .unwrap();
+    let request = replica
+        .store()
+        .relationships()
+        .requested_node(account, peer, accepted.requested_event_id)
+        .unwrap()
+        .expect("authenticated document catch-up retains its request nodes")
+        .decode()
+        .unwrap();
+    let node = replica
+        .unlock_local_device_platform_user()
+        .await
+        .unwrap()
+        .bind(hub_net::EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let card = node.prepare_local_hub_card(&replica, 4_000).unwrap();
+    node.shutdown().await;
+    assert!(
+        replica
+            .store()
+            .mailbox()
+            .load_control_authority(account, peer)
+            .unwrap()
+            .is_some(),
+        "paired relationship governance supplies its mailbox authority index"
+    );
+    crate::friend_test_support::publish_own_authority(
+        &replica,
+        &replica_device,
+        card.card(),
+        4_000,
+    );
+    replica
+        .friend_authoring()
+        .accept_resync(
+            &replica_device,
+            replica.current_manifest_authority(account).unwrap(),
+            card.card(),
+            peer,
+            hub_core::ids::FriendRequestId::from_bytes(request.request_id),
+            request,
+            None,
+            4_000,
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
     let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: fixture.local.account_id(),
@@ -41,7 +116,12 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
             fixture.local.account_id(),
             replica_device.device_id(),
             replica_device.generation(),
-            fixture.local.endpoint_id(1),
+            replica
+                .store()
+                .local_identity()
+                .unwrap()
+                .unwrap()
+                .iroh_endpoint_id(),
         )
         .unwrap();
     let mut local_session = fixture
@@ -192,8 +272,11 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
 #[tokio::test]
 async fn relationship_turns_run_in_the_document_cpu_lane() {
     let fixture = Arc::new(AcceptedFixture::new());
-    let (_replica_directory, replica) = fixture.install_second_device_accepted_app();
-    let replica_device = fixture.local.device(1);
+    let (_replica_directory, replica, replica_device) = paired::join(
+        &fixture.app,
+        &hub_crypto::VaultPassword::new("relationship-lifecycle-test"),
+    )
+    .await;
     let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: fixture.local.account_id(),
@@ -210,7 +293,12 @@ async fn relationship_turns_run_in_the_document_cpu_lane() {
             fixture.local.account_id(),
             replica_device.device_id(),
             replica_device.generation(),
-            fixture.local.endpoint_id(1),
+            replica
+                .store()
+                .local_identity()
+                .unwrap()
+                .unwrap()
+                .iroh_endpoint_id(),
         )
         .unwrap();
     let mut session = fixture

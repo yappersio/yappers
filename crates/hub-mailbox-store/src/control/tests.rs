@@ -6,7 +6,7 @@ use super::*;
 use crate::test_support::Fixture;
 use hub_core::{
     bounded::BoundedVec,
-    mailbox_next::{
+    mailbox::{
         grants::{GrantKind, GrantUpdate},
         requests::GrantBatch,
     },
@@ -84,7 +84,7 @@ fn removal_revokes_existing_actor_on_every_operation_and_old_roster_never_return
         f.store.allocate(&f.context(1, 30), &conflict, f.clock),
         Err(StoreError::Conflict)
     ));
-    let row: hub_core::mailbox_next::storage_types::control_rows::StoredGrant = f
+    let row: hub_core::mailbox::storage_types::control_rows::StoredGrant = f
         .store
         .read(|tx| {
             Ok(tables::get(

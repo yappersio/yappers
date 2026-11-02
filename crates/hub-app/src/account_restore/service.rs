@@ -1,8 +1,7 @@
 //! One account-network-owned mailbox completion child, sharing its normal endpoint.
 use super::*;
-use hub_core::ids::MailboxRequestId;
 use hub_core::time::unix_now_ms_saturating;
-use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
+use hub_crypto::DeviceKeyBundle;
 use hub_net::IrohEndpoint;
 use hub_store::{AccountRestoreJournalPhase as Phase, AccountRestoreJournalReason as Reason};
 use tokio::{sync::watch, task::JoinHandle};
@@ -12,7 +11,6 @@ pub(crate) struct AccountRestoreServiceRuntime {
     cancel: CancellationToken,
     task: Option<JoinHandle<()>>,
     status: watch::Receiver<AccountRestoreStatus>,
-    mailbox: crate::DefaultMailboxRoute,
 }
 
 impl AccountRestoreServiceRuntime {
@@ -21,7 +19,6 @@ impl AccountRestoreServiceRuntime {
         endpoint: IrohEndpoint,
         identity: hub_store::LocalIdentity,
         device: Arc<DeviceKeyBundle>,
-        mailbox: crate::DefaultMailboxRoute,
     ) -> Result<Option<Self>, AccountRestoreError> {
         let slot = app
             .account_restore
@@ -96,7 +93,6 @@ impl AccountRestoreServiceRuntime {
             endpoint,
             identity,
             device,
-            mailbox.clone(),
             keys,
             owner,
             cancel.clone(),
@@ -107,16 +103,11 @@ impl AccountRestoreServiceRuntime {
             cancel,
             task: Some(task),
             status,
-            mailbox,
         }))
     }
 
     pub(crate) fn is_ready(&self) -> bool {
         self.status.borrow().phase == AccountRestorePhase::Ready
-    }
-
-    pub(crate) fn mailbox(&self) -> &crate::DefaultMailboxRoute {
-        &self.mailbox
     }
 
     pub(crate) async fn join_ready(&mut self) -> Result<(), AccountRestoreError> {
@@ -207,7 +198,6 @@ async fn run(
     endpoint: IrohEndpoint,
     identity: hub_store::LocalIdentity,
     device: Arc<DeviceKeyBundle>,
-    mailbox: crate::DefaultMailboxRoute,
     keys: Arc<RestoreCredentials>,
     owner: u64,
     cancel: CancellationToken,
@@ -220,7 +210,7 @@ async fn run(
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
-            result = attempt(&app, &endpoint, identity, &device, &mailbox, &keys,
+            result = attempt(&app, &endpoint, identity, &device, &keys,
                 owner, &cancel, &mut status) => result,
         };
         match result {
@@ -230,7 +220,8 @@ async fn run(
                 let delay = super::restore_retry_delay(failures);
                 let retry_at = unix_now_ms_saturating()
                     .saturating_add(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX));
-                let permanent = super::permanent_reason(reason);
+                let permanent =
+                    super::permanent_reason(reason) || failures >= MAX_AUTOMATIC_RESTORE_ATTEMPTS;
                 match with_current(&app, owner, identity, keys.nonce, &cancel, || {
                     app.store().update_account_restore(
                         status.attempt_generation,
@@ -308,7 +299,6 @@ async fn attempt(
     endpoint: &IrohEndpoint,
     identity: hub_store::LocalIdentity,
     device: &Arc<DeviceKeyBundle>,
-    mailbox: &crate::DefaultMailboxRoute,
     keys: &Arc<RestoreCredentials>,
     owner: u64,
     cancel: &CancellationToken,
@@ -336,65 +326,57 @@ async fn attempt(
             true,
         )
     })?;
+    if app
+        .store()
+        .mailbox()
+        .current_control_image(identity.account_id())
+        .map_err(|_| Reason::InvalidHistory)?
+        .is_none()
+    {
+        super::root_reconcile::refresh_initialized_history(
+            app, keys, identity, endpoint, owner, cancel,
+        )
+        .await?;
+    }
+    {
+        let _guard = app
+            .account_restore
+            .cancel
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !current(app, owner, identity, keys.nonce, cancel) {
+            return Err(Reason::ActivationFailed);
+        }
+        super::root_reconcile::slot::admit(app, &keys.root, keys.device.device())
+            .map_err(|_| Reason::ActivationFailed)?;
+    }
     let prepared = app
         .prepare_local_hub_card_for_active_device(
             identity,
             endpoint,
             device,
-            mailbox,
             unix_now_ms_saturating(),
-            &mut OsEntropy,
         )
         .map_err(|_| Reason::ActivationFailed)?;
-    if let Err(error) = app
-        .publish_local_hub_card_for_active_device(
-            identity,
-            endpoint,
-            device,
-            mailbox,
-            &prepared,
-            unix_now_ms_saturating(),
-        )
-        .await
+    if let Err(error) = super::mailbox::publish_ready(
+        app,
+        endpoint,
+        identity,
+        device,
+        &prepared,
+        unix_now_ms_saturating(),
+    )
+    .await
     {
-        if matches!(
-            error,
-            crate::LocalHubCardError::ResolverRejected(hub_core::wire::MailboxOutcome::REJECTED)
-        ) {
+        if error.authority_refresh_required() {
             super::root_reconcile::refresh_initialized_history(
-                app, keys, identity, endpoint, mailbox, owner, cancel,
+                app, keys, identity, endpoint, owner, cancel,
             )
             .await?;
         }
         return Err(Reason::MailboxUnavailable);
     }
-    let authority = app
-        .current_manifest_authority(identity.account_id())
-        .map_err(|_| Reason::ActivationFailed)?;
-    let inbox =
-        crate::MailboxInbox::new_with_authority(Arc::clone(app), Arc::clone(device), authority)
-            .map_err(|_| Reason::ActivationFailed)?;
-    let mut fetch = [0; 16];
-    let mut ack = [0; 16];
-    OsEntropy
-        .fill(&mut fetch)
-        .map_err(|_| Reason::ActivationFailed)?;
-    OsEntropy
-        .fill(&mut ack)
-        .map_err(|_| Reason::ActivationFailed)?;
-    inbox
-        .poll(
-            endpoint,
-            mailbox.destination(),
-            crate::MailboxPollRequestIds {
-                fetch: MailboxRequestId::from_bytes(fetch),
-                lease_ack: MailboxRequestId::from_bytes(ack),
-            },
-            unix_now_ms_saturating(),
-            1,
-        )
-        .await
-        .map_err(|_| Reason::MailboxUnavailable)?;
+    super::mailbox::fetch_ready(app, endpoint, identity.account_id(), Arc::clone(device)).await?;
     *status = with_current(app, owner, identity, keys.nonce, cancel, || {
         let witness = app
             .store()

@@ -282,10 +282,7 @@ fn system_now_ms() -> u64 {
 /// The existing rate/custody integration test now proves both transport endpoints belong to one real account.
 /// Opaque blob/policy/timing/lease assertions remain unchanged; no additional endpoint or hosted traffic.
 fn initialize_serving_account(app: &HubApp) -> (AccountId, Arc<hub_crypto::DeviceKeyBundle>) {
-    use hub_core::{
-        governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId},
-    };
+    use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, OsEntropy, VaultPassword, VaultRecord,
     };
@@ -298,7 +295,6 @@ fn initialize_serving_account(app: &HubApp) -> (AccountId, Arc<hub_crypto::Devic
         .authorize_device(
             &provider,
             IrohEndpointId::from_bytes(*SecretKey::from_bytes(&[0xc5; 32]).public().as_bytes()),
-            MailboxInboxId::from_bytes([0xc0; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -322,7 +318,6 @@ fn initialize_serving_account(app: &HubApp) -> (AccountId, Arc<hub_crypto::Devic
         .authorize_device(
             &requester,
             IrohEndpointId::from_bytes(*SecretKey::from_bytes(&[0xc6; 32]).public().as_bytes()),
-            MailboxInboxId::from_bytes([0xc0; 32]),
             GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
             1,
         )

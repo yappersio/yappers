@@ -83,14 +83,13 @@ impl LocalSourceAuthor {
             schema_version: 1,
             payload: BoundedBytes::new(vec![marker; payload_bytes]).expect("payload"),
         };
-        let signed = self
-            .keys
+
+        self.keys
             .sign_operation(SignedOpUnsigned {
                 version: WireVersion::new(),
                 operation_id: derive_operation_id(&id_body).expect("operation id"),
                 id_body,
             })
-            .expect("signed operation");
-        signed
+            .expect("signed operation")
     }
 }

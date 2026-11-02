@@ -7,7 +7,7 @@ use region_growth::encode_canonical_body;
 #[test]
 fn relationship_region_is_forwarded_and_committed_to_the_event_id() {
     forward_region::check!(
-        requested_event(account(1), account(2), device(3), manifest(4)).unsigned,
+        removed_event(account(1), account(2), device(3), manifest(4)).unsigned,
         event_id,
         derive_relationship_event_id
     );
@@ -19,10 +19,10 @@ use hub_core::{
     domains::IdentifierDomain,
     ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
     relationship::{
-        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipContactRequested,
-        RelationshipEventBody, RelationshipEventIdBody, RelationshipEventUnsigned,
-        RelationshipLaneEvents, RelationshipLaneProof, RelationshipRequestWithdrawn,
-        RelationshipShapeError, SignedRelationshipEvent, derive_relationship_event_id,
+        RelationshipContactAccepted, RelationshipContactRemoved, RelationshipEventBody,
+        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
+        RelationshipLaneProof, RelationshipRequestWithdrawn, RelationshipShapeError,
+        SignedRelationshipEvent, derive_relationship_event_id,
     },
     wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
 };
@@ -59,14 +59,13 @@ fn thirty_two_causal_parents_fit_signed_event_cap() {
         1,
         None,
         parents,
-        RelationshipEventKind::CONTACT_REQUESTED,
-        selected_body(&RelationshipContactRequested {
+        RelationshipEventKind::CONTACT_REMOVED,
+        selected_body(&RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: account(2),
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: event_id(1),
         }),
     );
     let encoded = encode_canonical_body(&event).unwrap();
@@ -118,7 +117,7 @@ fn signed_event(
     }
 }
 
-fn requested_event(
+fn removed_event(
     owner: AccountId,
     peer: AccountId,
     author: DeviceId,
@@ -132,15 +131,14 @@ fn requested_event(
         author_manifest,
         1,
         None,
-        Vec::new(),
-        RelationshipEventKind::CONTACT_REQUESTED,
-        selected_body(&RelationshipContactRequested {
+        vec![event_id(1)],
+        RelationshipEventKind::CONTACT_REMOVED,
+        selected_body(&RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: request(1),
             peer_account: peer,
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: event_id(1),
         }),
     )
 }
@@ -183,17 +181,9 @@ fn proof(
 }
 
 #[test]
-fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
+fn all_three_selected_bodies_are_canonical_and_wire_ordered() {
     let peer = account(2);
     let reference = event_id(3);
-    let requested = RelationshipContactRequested {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        request_id: request(4),
-        peer_account: peer,
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
-    };
     let accepted = RelationshipContactAccepted {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -216,15 +206,6 @@ fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
         accepted_event_id: reference,
     };
 
-    let requested_bytes = encode_canonical_body(&requested).unwrap();
-    assert_eq!(requested_bytes[0], 1);
-    assert_eq!(&requested_bytes[1..17], &[4; 16]);
-    assert_eq!(&requested_bytes[17..49], &[2; 32]);
-    assert_eq!(&requested_bytes[49..], &[4, b'P', b'e', b'e', b'r', 0]);
-    assert_eq!(
-        decode_canonical_body::<RelationshipContactRequested>(&requested_bytes).unwrap(),
-        requested
-    );
     assert_eq!(
         decode_canonical_body::<RelationshipContactAccepted>(
             &encode_canonical_body(&accepted).unwrap()
@@ -250,7 +231,7 @@ fn all_four_selected_bodies_are_canonical_and_wire_ordered() {
 
 #[test]
 fn event_id_uses_exact_canonical_body_and_domain() {
-    let event = requested_event(account(1), account(2), device(3), manifest(4));
+    let event = removed_event(account(1), account(2), device(3), manifest(4));
     let canonical = encode_canonical_body(&event.unsigned.id_body).unwrap();
     let expected = blake3::derive_key(IdentifierDomain::RelationshipEvent.as_str(), &canonical);
     assert_eq!(event.unsigned.event_id.into_bytes(), expected);
@@ -264,14 +245,14 @@ fn event_id_uses_exact_canonical_body_and_domain() {
 
 #[test]
 fn event_shape_rejects_invalid_selector_sequence_and_parent_order() {
-    let mut event = requested_event(account(1), account(2), device(3), manifest(4));
+    let mut event = removed_event(account(1), account(2), device(3), manifest(4));
     event.unsigned.id_body.peer_account = account(1);
     assert_eq!(
         event.unsigned.id_body.validate_shape(),
         Err(RelationshipShapeError::OwnerEqualsPeer)
     );
 
-    event = requested_event(account(1), account(2), device(3), manifest(4));
+    event = removed_event(account(1), account(2), device(3), manifest(4));
     event.unsigned.id_body.author_device_generation = 0;
     assert_eq!(
         event.unsigned.id_body.validate_shape(),
@@ -311,18 +292,11 @@ fn selected_body_must_match_kind_peer_and_typed_parent() {
     let peer = account(2);
     let author = device(3);
     let author_manifest = manifest(4);
-    let first = requested_event(owner, peer, author, author_manifest);
+    let first = removed_event(owner, peer, author, author_manifest);
     let first_id = first.unsigned.event_id;
 
     let mut wrong_kind = accepted_event(&first, author_manifest);
-    wrong_kind.unsigned.id_body.event_body = selected_body(&RelationshipContactRequested {
-        ext: Default::default(),
-        version: WireVersion::new(),
-        request_id: request(1),
-        peer_account: peer,
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
-    });
+    wrong_kind.unsigned.id_body.event_body = BoundedBytes::new(vec![1, 0]).unwrap();
     assert_eq!(
         wrong_kind.unsigned.id_body.validate_shape(),
         Err(RelationshipShapeError::InvalidEventBody)
@@ -352,7 +326,7 @@ fn selected_body_must_match_kind_peer_and_typed_parent() {
 
 #[test]
 fn unsigned_and_signed_wrappers_reject_identifier_mismatch() {
-    let mut event = requested_event(account(1), account(2), device(3), manifest(4));
+    let mut event = removed_event(account(1), account(2), device(3), manifest(4));
     event.unsigned.event_id = event_id(99);
     assert_eq!(
         event.unsigned.validate_integrity(),
@@ -368,7 +342,7 @@ fn unsigned_and_signed_wrappers_reject_identifier_mismatch() {
 #[test]
 fn active_proof_accepts_sorted_predecessor_complete_lane() {
     let author_manifest = manifest(4);
-    let first = requested_event(account(1), account(2), device(3), author_manifest);
+    let first = removed_event(account(1), account(2), device(3), author_manifest);
     let second = accepted_event(&first, author_manifest);
     let target = second.unsigned.event_id;
     let value = proof(target, vec![first, second]);
@@ -384,7 +358,7 @@ fn active_proof_accepts_sorted_predecessor_complete_lane() {
 #[test]
 fn active_proof_rejects_sort_target_selector_and_anchor_violations() {
     let author_manifest = manifest(4);
-    let first = requested_event(account(1), account(2), device(3), author_manifest);
+    let first = removed_event(account(1), account(2), device(3), author_manifest);
     let second = accepted_event(&first, author_manifest);
 
     let unsorted = proof(
@@ -402,7 +376,7 @@ fn active_proof_rejects_sort_target_selector_and_anchor_violations() {
         Err(RelationshipShapeError::TargetEventMissing)
     );
 
-    let other_lane = requested_event(account(1), account(9), device(3), author_manifest);
+    let other_lane = removed_event(account(1), account(9), device(3), author_manifest);
     let mut mixed = vec![first.clone(), other_lane];
     mixed.sort_by_key(|event| (event.unsigned.id_body.lane_seq, event.unsigned.event_id));
     let mixed = proof(first.unsigned.event_id, mixed);
@@ -425,7 +399,7 @@ fn active_proof_rejects_sort_target_selector_and_anchor_violations() {
 #[test]
 fn active_proof_requires_every_named_predecessor_at_adjacent_sequence() {
     let author_manifest = manifest(4);
-    let first = requested_event(account(1), account(2), device(3), author_manifest);
+    let first = removed_event(account(1), account(2), device(3), author_manifest);
     let second = accepted_event(&first, author_manifest);
     let only_second = proof(second.unsigned.event_id, vec![second]);
     assert_eq!(

@@ -1,77 +1,39 @@
-// The account's mailbox choice (`mailboxSettingsBridge.ts`): which mailbox
-// the HubCard names, falling back to this device while the operator's
-// mailbox is unreachable, and a route test that answers in 312 ms (or not at
-// all offline). A custom route is probed before it is adopted, as the
-// backend does, so applying one offline is refused as unreachable.
-
-import { LOCAL_ENDPOINT_ID } from "./fixtures/people.mjs";
+// Preview-only configuration and effect-free probe outcomes use the current bridge shape.
 import { hexId } from "./ids.mjs";
 import { refuse } from "./scoped-context.mjs";
-
-/** The endpoint id of the operator's hosted mailbox, the default choice. */
-export const OPERATOR_MAILBOX_ENDPOINT_ID = hexId("endpoint:operator-mailbox");
-
-function validRoute(route) {
-  const hints = (value) =>
-    Array.isArray(value) && value.every((hint) => typeof hint === "string" && hint.length > 0);
-  return (
-    typeof route === "object" &&
-    route !== null &&
-    typeof route.endpoint_id === "string" &&
-    /^[0-9a-f]{64}$/u.test(route.endpoint_id) &&
-    hints(route.direct_addresses) &&
-    hints(route.relay_urls) &&
-    route.direct_addresses.length + route.relay_urls.length > 0
-  );
+export const OPERATOR_MAILBOX_STORE_ID = hexId("store:operator-mailbox").slice(0,32);
+export const PREVIEW_MAILBOX_SOURCE = {storeId:Array(16).fill(5),serviceKey:Array(32).fill(6),catalogEntry:[0]};
+export function validSource(source) {
+  const bytes = (value, count, exact) => Array.isArray(value) && value.length <= count && (!exact || value.length===count) && value.every((byte)=>Number.isInteger(byte)&&byte>=0&&byte<=255);
+  return source && typeof source === "object" && Object.keys(source).sort().join(",")==="catalogEntry,serviceKey,storeId" && bytes(source.storeId,16,true) && bytes(source.serviceKey,32,true) && bytes(source.catalogEntry,2362,false);
 }
-
+export function sourceId(source) {return source.storeId.map((byte)=>byte.toString(16).padStart(2,"0")).join("");}
+export function mailboxConfiguration(operatorAvailable, sources = []) {
+  const configuredStores = [...new Set([
+    ...(operatorAvailable ? [OPERATOR_MAILBOX_STORE_ID] : []), ...sources.map(sourceId),
+  ])].sort();
+  return { status: configuredStores.length ? "configured" : "missing_catalog", deliveryHealth: "unknown", configuredStores, unavailableStores: [] };
+}
 export function mailboxHandlers(context) {
-  const { state } = context;
-
+  const {state} = context;
   return {
-    mailbox_settings() {
-      return structuredClone(state.mailbox);
-    },
-    set_mailbox_settings(args) {
-      const input = args.settings ?? {};
+    mailbox_settings() {return structuredClone(state.mailbox);},
+    set_mailbox_settings({settings}) {
       const mailbox = state.mailbox;
-      switch (input.choice) {
-        case "custom":
-          if (!validRoute(input.route)) refuse("mailbox_route_invalid");
-          if (context.offline) refuse("mailbox_unreachable");
-          mailbox.choice = "custom";
-          mailbox.customRoute = structuredClone(input.route);
-          mailbox.effective = "custom";
-          mailbox.effectiveEndpointId = input.route.endpoint_id;
-          mailbox.fallbackReason = null;
-          break;
-        case "this_device":
-          mailbox.choice = "this_device";
-          mailbox.customRoute = null;
-          mailbox.effective = "this_device";
-          mailbox.effectiveEndpointId = LOCAL_ENDPOINT_ID;
-          mailbox.fallbackReason = null;
-          break;
-        case "operator":
-          mailbox.choice = "operator";
-          mailbox.customRoute = null;
-          mailbox.effective = mailbox.operatorAvailable ? "operator" : "this_device";
-          mailbox.effectiveEndpointId = mailbox.operatorAvailable
-            ? OPERATOR_MAILBOX_ENDPOINT_ID
-            : LOCAL_ENDPOINT_ID;
-          mailbox.fallbackReason = mailbox.operatorAvailable ? null : "operator_unavailable";
-          break;
-        default:
-          refuse("mailbox_route_invalid");
-      }
+      if(settings.choice === "operator") {
+        mailbox.choice="operator";mailbox.customSources=null;
+        Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable));
+      } else if(settings.choice === "custom" && Array.isArray(settings.sources) && settings.sources.length<=64 && settings.sources.every(validSource)) {
+        mailbox.choice="custom";mailbox.customSources=structuredClone(settings.sources);
+        Object.assign(mailbox, mailboxConfiguration(mailbox.operatorAvailable, settings.sources));
+      } else {refuse("mailbox_route_invalid");}
+      mailbox.unavailableStores=[];
       return structuredClone(mailbox);
     },
-    test_mailbox(args) {
-      if (!validRoute(args.route)) return { ok: false, connectMs: null, error: "invalid_route" };
-      if (context.offline || context.world.serverDown) {
-        return { ok: false, connectMs: null, error: "unreachable" };
-      }
-      return { ok: true, connectMs: 312, error: null };
+    test_mailbox({source}) {
+      if(!validSource(source)) return {ok:false,connectMs:null,error:"invalid_catalog"};
+      if(context.offline || context.world.serverDown) return {ok:false,connectMs:null,error:"unreachable"};
+      return {ok:true,connectMs:312,error:null};
     },
   };
 }

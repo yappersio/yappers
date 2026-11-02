@@ -3,7 +3,7 @@ use crate::{
     ClockSample, Result, Store, StoreCommit, StoreError, counters, data, schema, tables,
     transaction::WriteTransaction,
 };
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     ids::{AllocationId, SlotId},
     storage_types::{data_rows::SlotAuditRow, slots::SlotRecord},
 };

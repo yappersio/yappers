@@ -147,7 +147,6 @@ pub fn validate_hub_card_governance_bootstrap(
         || manifest.manifest_id != anchor.unsigned.target_manifest_id
         || manifest.id_body.generation != candidate.manifest_generation
         || manifest.id_body.generation != anchor.unsigned.target_manifest_generation
-        || manifest.id_body.mailbox_inbox_id != candidate.mailbox_inbox_id
     {
         return Err(HubCardGovernanceBootstrapAuthorityError::ManifestSelectorMismatch);
     }

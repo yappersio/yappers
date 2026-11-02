@@ -1,5 +1,8 @@
 use std::time::Duration;
 
+mod generic_authority;
+pub(crate) use generic_authority::{AuthorityFrameIoError, read_authority_frame_generic};
+
 use hub_core::{
     codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
     frame::{FRAME_HEADER_LEN, FrameError, FrameHeader},
@@ -9,19 +12,18 @@ use iroh::endpoint::{ReadExactError, RecvStream, SendStream, VarInt, WriteError}
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
-use crate::{AuthorityExchangeDeadline, AuthorityTransferPermit, ProtocolResourceError};
+use crate::{
+    AuthorityExchangeDeadline, AuthorityTransferPermit, FrameByteBudget, ProtocolResourceError,
+};
 
-/// Per-exchange declared-frame byte admission.
-///
-/// The owner keeps this local to one response exchange. Reservations are not
-/// released because received bytes remain part of that exchange's response.
+/// Per-direction framed-byte admission for one authority exchange.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MailboxFetchResponseFrameBudget {
+pub struct AuthorityExchangeFrameBudget {
     limit: usize,
     used: usize,
 }
 
-impl MailboxFetchResponseFrameBudget {
+impl AuthorityExchangeFrameBudget {
     #[must_use]
     pub const fn new(limit: usize) -> Self {
         Self { limit, used: 0 }
@@ -33,76 +35,12 @@ impl MailboxFetchResponseFrameBudget {
     }
 
     pub fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
-        self.used = self
-            .used
-            .checked_add(bytes)
-            .filter(|total| *total <= self.limit)
-            .ok_or(ProtocolResourceError::MailboxFetchResponseByteLimit)?;
-        Ok(())
-    }
-}
-
-/// Per-direction framed-byte admission for one authority exchange.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FrameBudgetKind {
-    AuthorityExchange,
-    MailboxFetchResponse,
-}
-
-impl FrameBudgetKind {
-    const fn arithmetic_error(self) -> ProtocolResourceError {
-        match self {
-            Self::AuthorityExchange => ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
-            Self::MailboxFetchResponse => ProtocolResourceError::MailboxFetchResponseByteLimit,
-        }
-    }
-
-    const fn byte_limit_error(self) -> ProtocolResourceError {
-        match self {
-            Self::AuthorityExchange => ProtocolResourceError::AuthorityExchangeByteLimit,
-            Self::MailboxFetchResponse => ProtocolResourceError::MailboxFetchResponseByteLimit,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AuthorityExchangeFrameBudget {
-    kind: FrameBudgetKind,
-    limit: usize,
-    used: usize,
-}
-
-impl AuthorityExchangeFrameBudget {
-    #[must_use]
-    pub const fn new(limit: usize) -> Self {
-        Self {
-            kind: FrameBudgetKind::AuthorityExchange,
-            limit,
-            used: 0,
-        }
-    }
-
-    #[must_use]
-    pub const fn for_mailbox_fetch_response(limit: usize) -> Self {
-        Self {
-            kind: FrameBudgetKind::MailboxFetchResponse,
-            limit,
-            used: 0,
-        }
-    }
-
-    #[must_use]
-    pub const fn used_bytes(self) -> usize {
-        self.used
-    }
-
-    pub fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
         let used = self
             .used
             .checked_add(bytes)
-            .ok_or(self.kind.arithmetic_error())?;
+            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
         if used > self.limit {
-            return Err(self.kind.byte_limit_error());
+            return Err(ProtocolResourceError::AuthorityExchangeByteLimit);
         }
         self.used = used;
         Ok(())
@@ -153,7 +91,7 @@ pub async fn read_frame_with_byte_budget(
     recv: &mut RecvStream,
     allowed: &[MessageType],
     deadline: Duration,
-    budget: &mut MailboxFetchResponseFrameBudget,
+    budget: &mut FrameByteBudget,
 ) -> Result<OwnedFrame, FrameIoError> {
     read_frame_inner(recv, allowed, deadline, false, Some(budget))
         .await?
@@ -285,19 +223,22 @@ fn prepare_authority_frame(
     budget: &mut AuthorityExchangeFrameBudget,
     admission: Option<&mut AuthorityTransferPermit>,
 ) -> Result<(usize, Instant), ProtocolResourceError> {
-    let body_len =
-        usize::try_from(header.body_len()).map_err(|_| budget.kind.byte_limit_error())?;
+    let body_len = usize::try_from(header.body_len())
+        .map_err(|_| ProtocolResourceError::AuthorityExchangeByteLimit)?;
     let frame_bytes = FRAME_HEADER_LEN
         .checked_add(body_len)
-        .ok_or(budget.kind.arithmetic_error())?;
+        .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
     budget.reserve_frame_bytes(frame_bytes)?;
     if let Some(admission) = admission {
         admission.reserve_frame_bytes(frame_bytes)?;
     }
-    let frame_bytes = u64::try_from(frame_bytes).map_err(|_| budget.kind.arithmetic_error())?;
-    let byte_limit = u64::try_from(budget.limit).map_err(|_| budget.kind.arithmetic_error())?;
+    let frame_bytes = u64::try_from(frame_bytes)
+        .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+    let byte_limit = u64::try_from(budget.limit)
+        .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
     let admitted_phase_deadline = exchange_deadline.cumulative_deadline(
-        u64::try_from(budget.used_bytes()).map_err(|_| budget.kind.arithmetic_error())?,
+        u64::try_from(budget.used_bytes())
+            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?,
         byte_limit,
     )?;
     let body_deadline = exchange_deadline.frame_deadline(
@@ -324,7 +265,7 @@ async fn read_frame_inner(
     allowed: &[MessageType],
     deadline: Duration,
     allow_eof: bool,
-    mut budget: Option<&mut MailboxFetchResponseFrameBudget>,
+    mut budget: Option<&mut FrameByteBudget>,
 ) -> Result<Option<OwnedFrame>, FrameIoError> {
     let result = timeout(deadline, async {
         let mut header_bytes = [0_u8; FRAME_HEADER_LEN];
@@ -340,7 +281,7 @@ async fn read_frame_inner(
             });
         }
 
-        let byte_limit_error = ProtocolResourceError::MailboxFetchResponseByteLimit;
+        let byte_limit_error = ProtocolResourceError::FrameByteLimit;
         let body_len = usize::try_from(header.body_len()).map_err(|_| byte_limit_error)?;
         if let Some(budget) = budget.as_mut() {
             budget.reserve_frame_bytes(

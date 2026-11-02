@@ -15,7 +15,6 @@ function readySnapshot(
       contentStorageDegraded: false,
       network: { state: "starting" },
       ...overrides,
-      mailbox: overrides.mailbox ?? { state: "ready" },
     },
     account: {
       state: "ready",

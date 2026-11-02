@@ -6,7 +6,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
-    ids::{DeviceId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{DeviceId, IrohEndpointId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
@@ -67,7 +67,6 @@ impl ApproverFixture {
             .authorize_device(
                 &device,
                 endpoint,
-                MailboxInboxId::from_bytes([31; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -83,7 +82,8 @@ impl ApproverFixture {
             proof: ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest,
+                manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                    .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
                 checkpoint: None,
             },
@@ -96,7 +96,8 @@ impl ApproverFixture {
     }
 
     fn transcript(&self, proof: &ManifestGovernanceProof) -> PairingPreAuthorizationTranscript {
-        let entry = &proof.manifest.id_body.active_devices.as_slice()[0];
+        let manifest = proof.manifest.decode().unwrap();
+        let entry = &manifest.id_body.active_devices.as_slice()[0];
         PairingPreAuthorizationTranscript {
             version: WireVersion::new(),
             offer: offer(),
@@ -108,11 +109,13 @@ impl ApproverFixture {
                 approver_endpoint_id: self.endpoint,
                 approver_device_id: self.device.device_id(),
                 approver_device_generation: self.device.generation(),
-                approver_manifest_id: proof.manifest.manifest_id,
+                approver_manifest_id: proof.manifest.decode().unwrap().manifest_id,
                 approver_encryption_public_key: entry.encryption_public_key,
                 approver_route: None,
                 approver_nonce: PairingNonce::from_bytes([44; 32]),
                 manifest_authority: self.manifest_authority(proof),
+
+                ext: Default::default(),
             },
         }
     }
@@ -120,7 +123,7 @@ impl ApproverFixture {
     /// The approver device signs the pairing binding over the proof's exact closure.
     fn manifest_authority(&self, proof: &ManifestGovernanceProof) -> ManifestAuthorityCarrier {
         let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &proof.manifest,
+            &proof.manifest.decode().unwrap(),
             proof.governance_operations.as_slice(),
         )
         .unwrap();
@@ -153,7 +156,6 @@ impl ApproverFixture {
             .authorize_device(
                 &newer,
                 endpoint,
-                proof.manifest.id_body.mailbox_inbox_id,
                 GovernanceRefs::new(vec![first]).unwrap(),
                 1,
             )
@@ -199,7 +201,10 @@ fn reserved_peer_with_complete_root_proof_is_admitted() {
 
     let verified = admit(&mut registry, &transcript, token, fixture.peer(), 0).unwrap();
 
-    assert_eq!(verified.manifest(), &fixture.proof.manifest);
+    assert_eq!(
+        verified.manifest(),
+        &fixture.proof.manifest.decode().unwrap()
+    );
     assert_eq!(verified.device().device_id, fixture.device.device_id());
     assert_eq!(verified.device().iroh_endpoint_id, fixture.endpoint);
     assert!(matches!(

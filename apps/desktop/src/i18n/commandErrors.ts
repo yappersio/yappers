@@ -5,6 +5,7 @@ import type { Locale } from "./locale";
 // One explicit IPC-code → EN/TR contract. Keep the rows together so a backend code cannot
 // acquire different meanings in different features. Group only codes with the same remedy.
 const rows: readonly (readonly [string, string, string])[] = [
+  ["mailbox_settings_in_use", "These mailbox services are used by your account. Keep their configuration.", "Bu posta kutusu hizmetlerini hesabın kullanıyor. Yapılandırmalarını koru."],
   ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
   ["connection_privacy_unavailable", "The connection choice could not be read or saved. Try again.", "Bağlantı tercihi okunamadı veya kaydedilemedi. Tekrar dene."],
   ["connection_privacy_restart", "Your choice was saved, but the network could not restart. Restart Yappers to reconnect.", "Tercihin kaydedildi ama ağ yeniden başlatılamadı. Bağlanmak için Yappers’ı yeniden başlat."],
@@ -74,6 +75,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["deadhand_wiping", "A device wipe is running. Wait for Yappers to restart.", "Cihaz siliniyor. Yappers yeniden açılana kadar bekle."],
   ["code_malformed", "That code is invalid. Enter its 10 letters and digits, such as 4XH2K-9MQ7R.", "Bu kod geçersiz. 4XH2K-9MQ7R gibi 10 harf ve rakamı gir."],
   ["code_not_found", "No one shares this code. Check it and try again.", "Bu kodu paylaşan kimse yok. Kontrol edip tekrar dene."],
+  ["code_unsupported", "This code needs a newer version of Yappers. Update the app and try again.", "Bu kod için Yappers'ın daha yeni bir sürümü gerekiyor. Uygulamayı güncelleyip tekrar dene."],
   ["code_expired", "This code has expired. Ask for a new one.", "Bu kodun süresi doldu. Yeni bir kod iste."],
   ["code_unreachable", "The code service cannot be reached. Check your connection and try again.", "Kod hizmetine ulaşılamıyor. Bağlantını kontrol edip tekrar dene."],
   ["code_wrong_kind", "This code is for something else. Use friend codes in Add person, Space codes in Join.", "Bu kod başka bir şey için. Arkadaş kodu “Arkadaş ekle”de, Space kodu “Kodla katıl”da."],
@@ -176,10 +178,8 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["relay_url_scheme", "Unsupported relay address. Use HTTPS; HTTP only works for a local relay.", "Bu adres türü desteklenmiyor. HTTPS kullan; HTTP yalnızca yerel sunucu için olur."],
   ["relay_url_too_long", "That relay URL is too long. Use a shorter URL.", "Bu sunucu adresi çok uzun. Daha kısa bir adres kullan."],
   ["relay_url_duplicate", "That relay is listed twice. Remove the duplicate URL.", "Bu sunucu iki kez eklenmiş. Fazlasını kaldır."],
-  ["mailbox_route_invalid mailbox_test_invalid_route", "That mailbox route is invalid. Check what you pasted.", "Bu posta kutusu rotası geçersiz. Yapıştırdığını kontrol et."],
-  ["mailbox_rotation_in_grace", "A mailbox change is still settling. Wait for the grace period to end.", "Posta kutusu değişikliği sürüyor. Geçiş süresinin bitmesini bekle."],
-  ["mailbox_unreachable mailbox_test_unreachable account_restore_mailbox_unavailable", "The mailbox cannot be reached. Check its address and connection, then retry.", "Posta kutusuna ulaşılamıyor. Adresini ve bağlantını kontrol edip tekrar dene."],
-  ["mailbox_not_a_mailbox mailbox_test_not_a_mailbox", "That server is not a usable mailbox. Choose a mailbox server.", "Bu sunucu bir posta kutusu değil. Bir posta kutusu sunucusu seç."],
+  ["mailbox_test_unreachable account_restore_mailbox_unavailable", "The mailbox cannot be reached. Check its address and connection, then retry.", "Posta kutusuna ulaşılamıyor. Adresini ve bağlantını kontrol edip tekrar dene."],
+  ["mailbox_test_not_a_mailbox", "That server is not a usable mailbox. Choose a mailbox server.", "Bu sunucu bir posta kutusu değil. Bir posta kutusu sunucusu seç."],
   ["relay_test_unreachable", "The relay did not answer. Check its address and connection, then retry.", "Sunucu yanıt vermedi. Adresini ve bağlantını kontrol edip tekrar dene."],
   ["relay_unreachable", "A relay didn't answer, so nothing was saved. Check its address and try again.", "Bir sunucu yanıt vermedi; hiçbir şey kaydedilmedi. Adresi kontrol edip tekrar dene."],
   ["server_link_relay_unreachable","The server relay did not answer. Check the address and connection, then try again.", "Aktarma sunucusu yanıt vermedi. Adresi ve bağlantını kontrol edip tekrar dene."],

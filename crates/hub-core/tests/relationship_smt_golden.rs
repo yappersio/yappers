@@ -8,7 +8,7 @@ use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     ids::{AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId},
     relationship::{
-        RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+        RelationshipContactRemoved, RelationshipEventIdBody, RelationshipEventUnsigned,
         RelationshipLaneEvents, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_smt::{
@@ -121,13 +121,12 @@ fn event(
     previous_event_id: Option<RelationshipEventId>,
     created_at_ms: u64,
 ) -> SignedRelationshipEvent {
-    let selected = RelationshipContactRequested {
+    let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([6; 16]),
         peer_account: AccountId::from_bytes([2; 32]),
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -139,9 +138,12 @@ fn event(
         author_manifest_id: ManifestId::from_bytes([5; 32]),
         lane_seq,
         previous_event_id,
-        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        causal_parents: BoundedVec::new(vec![hub_core::ids::RelationshipEventId::from_bytes(
+            [99; 32],
+        )])
+        .unwrap(),
         created_at_ms,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();

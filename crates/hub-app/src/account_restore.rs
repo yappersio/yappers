@@ -8,6 +8,7 @@ use hub_crypto::{
 use hub_store::VaultKey;
 pub(crate) mod backup_search;
 pub(crate) mod friends;
+mod mailbox;
 mod root_reconcile;
 mod runtime;
 pub(crate) mod service;
@@ -18,6 +19,8 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
+const MAX_AUTOMATIC_RESTORE_ATTEMPTS: u32 = 12;
+
 pub(crate) struct RestoreCredentials {
     pub(crate) root: RootVaultSession,
     pub(crate) device: DeviceVaultSession,
@@ -27,7 +30,6 @@ pub(crate) struct RestoreCredentials {
 fn authorize_restored_device(
     keys: &RestoreCredentials,
     endpoint_id: IrohEndpointId,
-    inbox: hub_core::ids::MailboxInboxId,
     parents: hub_core::governance::GovernanceRefs,
     height: u64,
     history: &hub_core::manifest_authority::ManifestAuthorityCommitment,
@@ -49,7 +51,6 @@ fn authorize_restored_device(
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
             iroh_endpoint_id: endpoint_id,
-            mailbox_inbox_id: inbox,
         },
         parents,
         height,
@@ -86,6 +87,9 @@ pub(crate) struct AccountRestoreServiceOwner {
 
 #[derive(Default)]
 pub(crate) struct AccountRestoreState {
+    freshness_uncertain: AtomicBool,
+    #[cfg(test)]
+    pub(crate) fail_slot_admissions: AtomicU64,
     credentials: Mutex<Option<Arc<RestoreCredentials>>>,
     root_reconcile_requested: AtomicBool,
     pub(crate) owner: AtomicU64,
@@ -461,28 +465,35 @@ impl From<hub_store::AccountRestoreJournalStatus> for AccountRestoreStatus {
 }
 
 impl crate::HubApp {
-    /// Resolver rejection is a repair trigger, never evidence of recovered authority.
     /// Exact registration epoch, including after its owned task has joined.
     pub fn account_restore_owner_is_current(&self, owner: u64) -> bool {
         self.account_restore.owner.load(Ordering::Acquire) == owner
+    }
+    /// A reached recovery source was incomplete in the latest initialized refresh.
+    /// False is not proof that an unavailable store has no newer history (I26).
+    pub fn account_restore_freshness_uncertain(&self) -> bool {
+        self.account_restore
+            .freshness_uncertain
+            .load(Ordering::Acquire)
     }
     pub fn root_reconcile_restore_requested(&self) -> bool {
         self.account_restore
             .root_reconcile_requested
             .load(Ordering::Acquire)
     }
+    /// Requests existing root recovery after an authenticated control fence.
+    /// The hint grants no authority; the recovery owner verifies gathered evidence independently.
     pub(crate) fn request_root_reconcile_restore(&self, identity: hub_store::LocalIdentity) {
-        if identity.kind() == hub_store::LocalIdentityKind::Root {
-            if !self
+        if identity.kind() == hub_store::LocalIdentityKind::Root
+            && !self
                 .account_restore
                 .root_reconcile_requested
                 .swap(true, Ordering::AcqRel)
-            {
-                let _ = self.publish_state_invalidation(
-                    identity.account_id(),
-                    [crate::StateInvalidationScope::NetworkRoutes],
-                );
-            }
+        {
+            let _ = self.publish_state_invalidation(
+                identity.account_id(),
+                [crate::StateInvalidationScope::NetworkRoutes],
+            );
         }
     }
     pub fn account_restore_status(&self) -> hub_store::StoreResult<Option<AccountRestoreStatus>> {

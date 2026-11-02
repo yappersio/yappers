@@ -967,18 +967,17 @@ impl Book {
     }
     pub(super) fn settled(&self, room_id: RoomId, id: u64, nonce: [u8; 16], complete: bool) {
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(room) = rooms.get_mut(&room_id) {
-            if room
+        if let Some(room) = rooms.get_mut(&room_id)
+            && room
                 .selected
                 .as_ref()
                 .is_some_and(|selected| selected.session == id && selected.nonce == nonce)
-            {
-                let selected = room.selected.take().expect("matched request");
-                room.held = None;
-                room.waiting_source = None;
-                if complete {
-                    room.topics.remove(&selected.topic);
-                }
+        {
+            let selected = room.selected.take().expect("matched request");
+            room.held = None;
+            room.waiting_source = None;
+            if complete {
+                room.topics.remove(&selected.topic);
             }
         }
         drop(rooms);
@@ -1233,14 +1232,13 @@ impl Book {
             .revision();
         let mut rooms = self.rooms.lock().unwrap_or_else(PoisonError::into_inner);
         let mut changed = false;
-        if let Some(room) = rooms.get_mut(&room_id) {
-            if room
+        if let Some(room) = rooms.get_mut(&room_id)
+            && room
                 .waiting_source
                 .is_some_and(|(fence, _)| fence != (revision, authority))
-            {
-                room.waiting_source = None;
-                changed = true;
-            }
+        {
+            room.waiting_source = None;
+            changed = true;
         }
         drop(rooms);
         if changed {

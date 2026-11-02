@@ -263,6 +263,71 @@ impl Store {
     }
 }
 
+/// A channel's cursor once the window becomes `window`: under `All` a
+/// window's cursor becomes an unstarted pass to the start (`full`), a
+/// mirror's pass going on keeps its place and a finished one goes, since
+/// under `All` no cursor means nothing is left below a floor; under a window
+/// every cursor restarts as that window's pass.
+fn restarted(
+    cursor: Option<RoomScopedBackfillCursor>,
+    window: RoomScopedHistoryWindow,
+) -> Option<RoomScopedBackfillCursor> {
+    if window.windowed() {
+        return Some(RoomScopedBackfillCursor {
+            before: None,
+            done: false,
+            full: false,
+        });
+    }
+    match cursor {
+        Some(cursor) if cursor.full && cursor.done => None,
+        Some(cursor) if cursor.full => Some(cursor),
+        _ => Some(RoomScopedBackfillCursor {
+            before: None,
+            done: false,
+            full: true,
+        }),
+    }
+}
+
+/// The cursor CAS; under `All` a finished pass to the start leaves no row.
+pub(crate) fn compare_cursor_in_write(
+    write: &redb::WriteTransaction,
+    room: RoomId,
+    channel: RoomChannelId,
+    expected_window: RoomScopedHistoryWindow,
+    expected_cursor: Option<RoomScopedBackfillCursor>,
+    next: RoomScopedBackfillCursor,
+) -> StoreResult<bool> {
+    let Some(value) = next.encode() else {
+        return Ok(false);
+    };
+    {
+        let windows = write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
+        let current = windows
+            .get(room.as_bytes().as_slice())?
+            .and_then(|row| RoomScopedHistoryWindow::decode(row.value()))
+            .unwrap_or_default();
+        if current != expected_window {
+            return Ok(false);
+        }
+        let mut cursors = write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
+        let key = cursor_key(room, channel);
+        let current = cursors
+            .get(key.as_slice())?
+            .and_then(|row| RoomScopedBackfillCursor::decode(row.value()));
+        if current != expected_cursor {
+            return Ok(false);
+        }
+        if next.done && next.full && !expected_window.windowed() {
+            cursors.remove(key.as_slice())?;
+        } else {
+            cursors.insert(key.as_slice(), value.as_slice())?;
+        }
+    }
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,69 +578,4 @@ mod tests {
         );
         assert_eq!(store.room_scoped_history_window(other).unwrap(), window);
     }
-}
-
-/// A channel's cursor once the window becomes `window`: under `All` a
-/// window's cursor becomes an unstarted pass to the start (`full`), a
-/// mirror's pass going on keeps its place and a finished one goes, since
-/// under `All` no cursor means nothing is left below a floor; under a window
-/// every cursor restarts as that window's pass.
-fn restarted(
-    cursor: Option<RoomScopedBackfillCursor>,
-    window: RoomScopedHistoryWindow,
-) -> Option<RoomScopedBackfillCursor> {
-    if window.windowed() {
-        return Some(RoomScopedBackfillCursor {
-            before: None,
-            done: false,
-            full: false,
-        });
-    }
-    match cursor {
-        Some(cursor) if cursor.full && cursor.done => None,
-        Some(cursor) if cursor.full => Some(cursor),
-        _ => Some(RoomScopedBackfillCursor {
-            before: None,
-            done: false,
-            full: true,
-        }),
-    }
-}
-
-/// The cursor CAS; under `All` a finished pass to the start leaves no row.
-pub(crate) fn compare_cursor_in_write(
-    write: &redb::WriteTransaction,
-    room: RoomId,
-    channel: RoomChannelId,
-    expected_window: RoomScopedHistoryWindow,
-    expected_cursor: Option<RoomScopedBackfillCursor>,
-    next: RoomScopedBackfillCursor,
-) -> StoreResult<bool> {
-    let Some(value) = next.encode() else {
-        return Ok(false);
-    };
-    {
-        let windows = write.open_table(schema::ROOM_SCOPED_HISTORY_WINDOW)?;
-        let current = windows
-            .get(room.as_bytes().as_slice())?
-            .and_then(|row| RoomScopedHistoryWindow::decode(row.value()))
-            .unwrap_or_default();
-        if current != expected_window {
-            return Ok(false);
-        }
-        let mut cursors = write.open_table(schema::ROOM_SCOPED_BACKFILL_CURSORS)?;
-        let key = cursor_key(room, channel);
-        let current = cursors
-            .get(key.as_slice())?
-            .and_then(|row| RoomScopedBackfillCursor::decode(row.value()));
-        if current != expected_cursor {
-            return Ok(false);
-        }
-        if next.done && next.full && !expected_window.windowed() {
-            cursors.remove(key.as_slice())?;
-        } else {
-            cursors.insert(key.as_slice(), value.as_slice())?;
-        }
-    }
-    Ok(true)
 }

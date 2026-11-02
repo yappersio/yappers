@@ -46,10 +46,10 @@ pub(crate) fn get_startup_phase() -> Option<&'static str> {
 }
 
 pub(crate) fn set_startup_phase(active: bool) {
-    if OPTIMIZING.swap(active, Ordering::AcqRel) != active {
-        if let Some(app) = PHASE_APP.get() {
-            let _ = app.emit("startup-phase", get_startup_phase());
-        }
+    if OPTIMIZING.swap(active, Ordering::AcqRel) != active
+        && let Some(app) = PHASE_APP.get()
+    {
+        let _ = app.emit("startup-phase", get_startup_phase());
     }
 }
 
@@ -120,7 +120,7 @@ impl DesktopStartup {
                     );
                 }
             }
-            let open = DesktopState::open_embedded(data_dir.as_deref(), resource_dir.as_deref());
+            let open = DesktopState::open_runtime(data_dir.as_deref(), resource_dir.as_deref());
             tauri::async_runtime::block_on(open).map_err(|error| {
                 let failure = DesktopStartupFailure::from_open_error(&error);
                 tracing::error!(

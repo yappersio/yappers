@@ -7,6 +7,7 @@ use std::{
 use hub_core::codec::{CanonicalBody, CanonicalWireError, UnknownPart, decode_canonical_body};
 
 const UNKNOWN_OPTIONAL_FIELD: usize = 60_000;
+const UNKNOWN_CRITICAL_FIELD: usize = 60_001;
 
 fn varint(mut value: usize, out: &mut Vec<u8>) {
     while value >= 128 {
@@ -72,10 +73,16 @@ pub fn encode_canonical_body<T: CanonicalBody>(value: &T) -> Result<Vec<u8>, Can
         );
         assert!(extended.len() <= T::MAX_BODY_BYTES);
     }
-    let critical = [bytes.as_slice(), region(3, 1).as_slice()].concat();
+    let critical = [
+        bytes.as_slice(),
+        region(UNKNOWN_CRITICAL_FIELD, 1).as_slice(),
+    ]
+    .concat();
     assert!(matches!(
         decode_canonical_body::<T>(&critical),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(
+            60_001
+        )))
     ));
     let too_large = [
         bytes.as_slice(),
@@ -122,9 +129,9 @@ fn inspect_envelope(name: &str, raw: &[u8]) {
                 envelope.unsigned.ext = postcard::from_bytes(&full).unwrap();
                 envelope.validate_nested_regions().unwrap();
                 assert!(postcard::to_allocvec(&envelope).unwrap().len() <= <$ty>::MAX_BODY_BYTES);
-                envelope.unsigned.ext = postcard::from_bytes(&region(3, 1)).unwrap();
+                envelope.unsigned.ext = postcard::from_bytes(&region(UNKNOWN_CRITICAL_FIELD, 1)).unwrap();
                 assert!(matches!(envelope.validate_nested_regions(),
-                    Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))));
+                    Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(60_001)))));
             }
         )+};
     }
@@ -198,24 +205,6 @@ const OWNERS: &[&str] = &[
     "HubCardGovernanceBootstrapPageUnsigned",
     "HubCardGovernanceBootstrapRequestUnsigned",
     "HubCardUnsigned",
-    "MailboxAuthorizedRequest",
-    "MailboxBlockIntent",
-    "MailboxCommand",
-    "MailboxDeleteIntent",
-    "MailboxDeviceCommandUnsigned",
-    "MailboxFetchComplete",
-    "MailboxFetchIntent",
-    "MailboxFetchItem",
-    "MailboxLeaseAckIntent",
-    "MailboxRecord",
-    "MailboxRefreshIntent",
-    "MailboxRequestPolicyIntent",
-    "MailboxResolveRequest",
-    "MailboxResolveResponse",
-    "MailboxResolverGovernancePage",
-    "MailboxResolverUpdateIntent",
-    "MailboxTimeAnswer",
-    "MailboxTimeRequest",
     "ManifestAuthorityBindingUnsigned",
     "ManifestAuthorityPage",
     "ManifestGovernanceProof",
@@ -248,10 +237,8 @@ const OWNERS: &[&str] = &[
     "RecoveryClaimPageBody",
     "RecoveryHolderHint",
     "RecoveryProbeBody",
-    "RecoveryReadOutcomeResponse",
     "RelationshipContactAccepted",
     "RelationshipContactRemoved",
-    "RelationshipContactRequested",
     "RelationshipEventIdBody",
     "RelationshipLaneOverflowed",
     "RelationshipRequestWithdrawn",

@@ -126,6 +126,10 @@ struct AdmittedWriter {
     admission: SharedAdmission,
     // The provider borrows StreamPair across awaits and requires a Sync writer.
     // Exclusive polling uses get_mut; no mutex guard is held across an await.
+    #[expect(
+        clippy::type_complexity,
+        reason = "The Send admission future is held behind a Sync writer without holding a guard across await."
+    )]
     pending: std::sync::Mutex<Option<Pin<Box<dyn Future<Output = io::Result<()>> + Send>>>>,
     admitted: Arc<AtomicBool>,
     ready: bool,
@@ -233,10 +237,12 @@ impl BlobProtocol {
             address_connections: SourceAddressBudget::new(
                 MAX_BLOB_CONNECTIONS_PER_ADDRESS,
                 MAX_BLOB_CONNECTIONS_RELAYED,
+                usize::MAX,
             ),
             address_preauth: SourceAddressBudget::new(
                 MAX_BLOB_PREAUTH_PER_ADDRESS,
                 MAX_BLOB_PREAUTH_RELAYED,
+                usize::MAX,
             ),
         }
     }
@@ -415,8 +421,11 @@ mod tests {
 
     #[test]
     fn one_address_or_all_relayed_sources_leave_pre_auth_streams_for_others() {
-        let budget =
-            SourceAddressBudget::new(MAX_BLOB_PREAUTH_PER_ADDRESS, MAX_BLOB_PREAUTH_RELAYED);
+        let budget = SourceAddressBudget::new(
+            MAX_BLOB_PREAUTH_PER_ADDRESS,
+            MAX_BLOB_PREAUTH_RELAYED,
+            usize::MAX,
+        );
         let one_address = Some(IpAddr::from([198, 51, 100, 7]));
         // However many endpoint ids it mints, one address gets only its share.
         let from_one_address = (0..MAX_BLOB_PREAUTH_STREAMS)

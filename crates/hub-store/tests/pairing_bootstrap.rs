@@ -7,7 +7,7 @@ use hub_core::{
         DocumentIdBody, GovernanceEnvelope, GovernanceRefs, OperationIdBody, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
         DeviceRouteUnsigned, GovernanceProofOperations, ManifestGovernanceProof,
@@ -70,12 +70,11 @@ impl Fixture {
         let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
         let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let endpoint_secret = IrohEndpointSecret::from_bytes([30; 32]);
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
+
         let first_authorization = root
             .authorize_device(
                 &first,
                 IrohEndpointId::from_bytes([31; 32]),
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -90,7 +89,8 @@ impl Fixture {
         let proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: first_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(first_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(first_governance).unwrap(),
             checkpoint: None,
         };
@@ -141,6 +141,8 @@ impl Fixture {
                         hub_core::wire::Ed25519Signature::from_bytes([35; 64]),
                     )
                     .unwrap(),
+
+                ext: Default::default(),
             },
         };
         let proposal = create_pairing_authorization_proposal(&second, &transcript, None).unwrap();
@@ -148,7 +150,6 @@ impl Fixture {
             .authorize_pending_device(
                 &second,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
-                mailbox,
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -179,7 +180,8 @@ impl Fixture {
                 require_complete_governance: true,
                 require_complete_document_catalog: true,
             },
-            manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                .expect("canonical manifest fixture"),
             document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
         };
         Self {
@@ -275,14 +277,24 @@ fn atomic_install_survives_restart_and_exact_replay() {
             .governance()
             .persisted_frontier_token(fixture.account_id())
             .unwrap(),
-        fixture.bundle.manifest.id_body.governance_heads.as_slice()
+        fixture
+            .bundle
+            .manifest
+            .decode()
+            .unwrap()
+            .id_body
+            .governance_heads
+            .as_slice()
     );
     assert_eq!(
         store
             .manifests()
-            .get_trusted(fixture.account_id(), fixture.bundle.manifest.manifest_id)
+            .get_trusted(
+                fixture.account_id(),
+                fixture.bundle.manifest.decode().unwrap().manifest_id
+            )
             .unwrap(),
-        Some(fixture.bundle.manifest.clone())
+        Some(fixture.bundle.manifest.decode().unwrap())
     );
     for device in [&fixture.first, &fixture.second] {
         let state = store
@@ -383,7 +395,14 @@ fn atomic_install_survives_restart_and_exact_replay() {
         .governance()
         .append(
             &activation,
-            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .as_slice(),
         )
         .unwrap();
     let mut activated_governance = fixture.governance.clone();
@@ -418,7 +437,6 @@ fn atomic_install_survives_restart_and_exact_replay() {
         .authorize_device(
             &third,
             IrohEndpointId::from_bytes([51; 32]),
-            fixture.bundle.manifest.id_body.mailbox_inbox_id,
             authority.manifest().id_body.governance_heads.clone(),
             activation
                 .unsigned
@@ -524,7 +542,15 @@ fn missing_trusted_manifest_is_reported_by_the_bootstrap_cross_audit() {
     let write = database.begin_write().unwrap();
     let mut key = Vec::new();
     key.extend_from_slice(fixture.account_id().as_bytes());
-    key.extend_from_slice(fixture.bundle.manifest.manifest_id.as_bytes());
+    key.extend_from_slice(
+        fixture
+            .bundle
+            .manifest
+            .decode()
+            .unwrap()
+            .manifest_id
+            .as_bytes(),
+    );
     assert!(
         write
             .open_table(TableDefinition::<&[u8], &[u8]>::new("manifests"))
@@ -646,7 +672,14 @@ fn preexisting_account_governance_is_preserved_when_pairing_merges_compatible_cl
     }
     assert_eq!(
         store.governance().frontier(fixture.account_id()).unwrap(),
-        fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+        fixture
+            .bundle
+            .manifest
+            .decode()
+            .unwrap()
+            .id_body
+            .governance_heads
+            .as_slice(),
     );
     let installed = store
         .pairing_bootstraps()
@@ -684,7 +717,7 @@ fn catching_up_blocks_source_and_outbox_before_mutation() {
         document_id,
         author_device_id: fixture.second.device_id(),
         author_device_generation: fixture.second.generation(),
-        author_manifest_id: fixture.bundle.manifest.manifest_id,
+        author_manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
         source_seq: 1,
         previous_operation_id: None,
         created_at_ms: 1,

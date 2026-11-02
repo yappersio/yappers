@@ -39,13 +39,7 @@ impl Fixture {
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
         let endpoint_secret = IrohEndpointSecret::from_bytes([8; 32]);
         let authorize = root
-            .authorize_device(
-                &device,
-                endpoint_secret.endpoint_id(),
-                MailboxInboxId::from_bytes([9; 32]),
-                refs([]),
-                0,
-            )
+            .authorize_device(&device, endpoint_secret.endpoint_id(), refs([]), 0)
             .unwrap();
         let initial_governance =
             validate_complete_governance(root.account_id(), std::slice::from_ref(&authorize))
@@ -65,7 +59,6 @@ impl Fixture {
             .authorize_device(
                 &alternate,
                 IrohEndpointId::from_bytes([18; 32]),
-                MailboxInboxId::from_bytes([19; 32]),
                 refs([authorize.unsigned.governance_op_id]),
                 1,
             )
@@ -94,7 +87,6 @@ impl Fixture {
             .authorize_device(
                 &peer_device,
                 IrohEndpointId::from_bytes([28; 32]),
-                MailboxInboxId::from_bytes([29; 32]),
                 refs([]),
                 0,
             )
@@ -139,11 +131,28 @@ impl Fixture {
         self.root.account_id()
     }
 
+    pub(super) fn open_store(&self, path: &std::path::Path) -> Store {
+        let store = Store::open(Some(path)).unwrap();
+        store
+            .peer_governance()
+            .merge_verified_closure(self.peer, self.account(), self.sender_governance.as_slice())
+            .unwrap();
+        store
+    }
+
     pub(super) fn prepare_recovered_publication(
         &self,
         store: &Store,
         marker: u8,
     ) -> RecoveredPublicationFixture {
+        store
+            .peer_governance()
+            .merge_verified_closure(
+                self.peer,
+                self.account(),
+                self.initial_sender_governance.as_slice(),
+            )
+            .unwrap();
         let event = self.event(1, None, marker);
         let staged_lane =
             self.reduce_with_governance(&self.initial_governance, std::slice::from_ref(&event));
@@ -209,13 +218,7 @@ impl Fixture {
         .unwrap();
         let authorization = self
             .root
-            .authorize_device(
-                &device,
-                IrohEndpointId::from_bytes([75; 32]),
-                self.sender_manifest.id_body.mailbox_inbox_id,
-                references,
-                2,
-            )
+            .authorize_device(&device, IrohEndpointId::from_bytes([75; 32]), references, 2)
             .unwrap();
         let mut operations = self.sender_governance.as_slice().to_vec();
         operations.push(authorization);
@@ -245,7 +248,6 @@ impl Fixture {
             .authorize_device(
                 &replacement,
                 IrohEndpointId::from_bytes([64; 32]),
-                self.peer_manifest.id_body.mailbox_inbox_id,
                 refs([self.peer_authorize.unsigned.governance_op_id]),
                 1,
             )
@@ -289,13 +291,12 @@ impl Fixture {
         previous: Option<RelationshipEventId>,
         marker: u8,
     ) -> SignedRelationshipEvent {
-        let payload = RelationshipContactRequested {
+        let payload = RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([marker; 16]),
             peer_account: self.peer,
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: RelationshipEventId::from_bytes([marker; 32]),
         };
         let id_body = RelationshipEventIdBody {
             ext: Default::default(),
@@ -307,9 +308,10 @@ impl Fixture {
             author_manifest_id: manifest_id,
             lane_seq: sequence,
             previous_event_id: previous,
-            causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+            causal_parents: RelationshipCausalParents::new(vec![payload.accepted_event_id])
+                .unwrap(),
             created_at_ms: u64::from(marker),
-            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
             event_body: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
@@ -327,7 +329,7 @@ impl Fixture {
         request: &SignedRelationshipEvent,
         marker: u8,
     ) -> SignedRelationshipEvent {
-        let requested = decode_canonical_body::<RelationshipContactRequested>(
+        let requested = decode_canonical_body::<RelationshipContactRemoved>(
             request.unsigned.id_body.event_body.as_slice(),
         )
         .unwrap();
@@ -442,7 +444,7 @@ impl Fixture {
         events: &[SignedRelationshipEvent],
         trailing_plaintext: &[u8],
     ) -> (VerifiedPacket, Vec<u8>) {
-        let selected = decode_canonical_body::<RelationshipContactRequested>(
+        let selected = decode_canonical_body::<RelationshipContactRemoved>(
             event.unsigned.id_body.event_body.as_slice(),
         )
         .unwrap();
@@ -468,14 +470,9 @@ impl Fixture {
                 manifest_id: sender_manifest.manifest_id,
                 manifest_generation: sender_manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([50; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: sender_manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
             })
             .unwrap();
-        let payload = FriendRequestPayload {
+        let payload = FriendDecisionPayload {
             version: WireVersion::new(),
             request_id: selected.request_id,
             proof: RelationshipLaneProofCarrier::active(
@@ -487,8 +484,7 @@ impl Fixture {
                 },
             ),
             return_hub_card: card,
-            display_name: selected.display_name,
-            small_avatar: None,
+            decision_kind: FriendDecisionKind::REMOVED,
             ext: Default::default(),
         };
         let mut plaintext = encode_canonical_body(&payload).unwrap();
@@ -503,8 +499,8 @@ impl Fixture {
                 packet_seq: sequence,
                 created_at_ms: 1_000 + sequence,
                 expires_at_ms: None,
-                kind: PacketKind::FRIEND_REQUEST,
-                content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
+                kind: PacketKind::FRIEND_DECISION,
+                content_type: ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
@@ -533,7 +529,7 @@ impl Fixture {
         sequence: u64,
         marker: u8,
     ) -> (VerifiedPacket, Vec<u8>) {
-        let requested = decode_canonical_body::<RelationshipContactRequested>(
+        let requested = decode_canonical_body::<RelationshipContactRemoved>(
             request.unsigned.id_body.event_body.as_slice(),
         )
         .unwrap();
@@ -560,11 +556,6 @@ impl Fixture {
                 manifest_id: self.peer_manifest.manifest_id,
                 manifest_generation: self.peer_manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([65; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.peer_manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([marker; 16]),
             })
             .unwrap();
         let payload = FriendDecisionPayload {
@@ -792,6 +783,10 @@ impl Fixture {
         RelationshipLaneReduction,
         hub_core::ids::PacketId,
     ) {
+        store
+            .peer_governance()
+            .merge_verified_closure(self.peer, self.account(), self.sender_governance.as_slice())
+            .unwrap();
         let event = self.event(1, None, marker);
         let reduction = self.reduce(std::slice::from_ref(&event));
         let (packet, _plaintext) = self.relationship_packet(&event, 1, marker);
@@ -828,6 +823,14 @@ impl Fixture {
         store: &Store,
         marker: u8,
     ) -> (RelationshipLaneReduction, hub_core::ids::PacketId) {
+        store
+            .peer_governance()
+            .merge_verified_closure(
+                self.peer,
+                self.account(),
+                self.initial_sender_governance.as_slice(),
+            )
+            .unwrap();
         let event = self.event(1, None, marker);
         let reduction =
             self.reduce_with_governance(&self.initial_governance, std::slice::from_ref(&event));
@@ -869,6 +872,10 @@ impl Fixture {
         store: &Store,
         marker: u8,
     ) -> hub_core::relationship_publication::RelationshipPublication {
+        store
+            .peer_governance()
+            .merge_verified_closure(self.peer, self.account(), self.sender_governance.as_slice())
+            .unwrap();
         let event = self.event(1, None, marker);
         let reduction = self.reduce(std::slice::from_ref(&event));
         let (packet, _plaintext) = self.relationship_packet(&event, u64::from(marker), marker);
@@ -913,6 +920,7 @@ impl Fixture {
         .unwrap();
 
         let local_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: candidate.account_id(),
             peer_account: self.account(),
             lanes: &[],
@@ -920,6 +928,7 @@ impl Fixture {
         })
         .unwrap();
         let peer_direction = reduce_relationship_direction(RelationshipDirectionInput {
+            requests: &[],
             event_account: self.account(),
             peer_account: candidate.account_id(),
             lanes: std::slice::from_ref(peer_lane),

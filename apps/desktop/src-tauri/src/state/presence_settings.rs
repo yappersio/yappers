@@ -890,6 +890,7 @@ mod contact_observation_tests {
                 next_retry_at_ms: None,
                 terminal_at_ms: Some(200),
                 mailbox_stored: false,
+                progress: None,
             }),
         }
     }

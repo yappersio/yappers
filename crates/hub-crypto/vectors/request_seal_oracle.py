@@ -106,9 +106,19 @@ def hpke_seal(recipient, seed, info, aad, plaintext):
     return encapsulation, ciphertext
 
 
-def signed(seed_byte, domain, context, unsigned):
-    signature = signing_key(seed_byte).sign(transcript(domain, [*context, unsigned]))
-    return unsigned + signature
+def signed(seed_byte, domain, context, unsigned, region=b""):
+    signature = signing_key(seed_byte).sign(transcript(domain, [*context, unsigned + region]))
+    return unsigned + signature + region
+
+
+def request_anchor():
+    """Hash the independent current-manifest fixture, including its empty region."""
+    sender = public_bytes(signing_key(9))
+    body = (postcard_uint(1) + sender + postcard_uint(1) + postcard_uint(0)
+            + postcard_uint(1) + bytes([7]) * 32 + postcard_uint(1)
+            + public_bytes(signing_key(7))
+            + public_bytes(recipient_key(bytes([7]) * 32)) + bytes([11]) * 32)
+    return blake3(body, derive_key_context="hub.manifest-id.v1").digest()
 
 
 def request_fixture(store):
@@ -157,6 +167,7 @@ def request_fixture(store):
         + canonical_bytes(certificate) + canonical_bytes(ticket)
         + canonical_bytes(bootstrap) + canonical_bytes(locator)
         + canonical_bytes(b"hello") + postcard_uint(5000),
+        region=bytes([34, 1, 32]) + request_anchor(),
     )
 
 

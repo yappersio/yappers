@@ -1,6 +1,6 @@
 //! Portable mailbox author evidence reuses the house recipient-slot and receipt primitives.
 
-use crate::mailbox_next::VerifiedPacketArtifact;
+use crate::mailbox::VerifiedPacketArtifact;
 use crate::{CryptoError, DeviceKeyBundle, VerifiedPacket, VerifiedReceipt};
 use hub_core::{
     ids::AccountId,

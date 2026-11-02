@@ -6,7 +6,7 @@ use super::*;
 use crate::test_support::Fixture;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    mailbox_next::{
+    mailbox::{
         copy::{Copy, CopyHeader, SizeClass, Wake},
         ids::CopyId,
         provisioning::RosterSlot,
@@ -14,7 +14,7 @@ use hub_core::{
         storage_types::slots::SlotRecord,
     },
 };
-use hub_crypto::mailbox_next::{MailboxSigningKey, slot_id};
+use hub_crypto::mailbox::{MailboxSigningKey, slot_id};
 use std::{
     collections::BTreeSet,
     sync::{
@@ -225,7 +225,7 @@ fn all_positions_wait_for_bounded_clear_and_maintenance_installs_without_client_
 #[test]
 fn replacement_reader_backfills_a_sole_resident_copy_before_removed_slot_clearing() {
     use crate::put::tests::{copy_request, meta, submit};
-    use hub_core::mailbox_next::{
+    use hub_core::mailbox::{
         inbox::{Get, Pending},
         replies::GetState,
         requests::{Auth, AuthRole},

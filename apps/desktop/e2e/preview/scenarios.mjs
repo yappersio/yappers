@@ -28,7 +28,7 @@ import { MOCKUP_EXPERIENCES } from "./fixtures/mockups.mjs";
 import { MAILBOX_RECOVERY_SCENARIOS, mailboxRecoveryFieldsFor } from "./fixtures/mailbox-recovery.mjs";
 import { BOOK_CLUB, DEFAULT_SPACES, SUNDAY_HIKES } from "./fixtures/spaces.mjs";
 import { accountId, channelId, minutesAgo, spaceId } from "./ids.mjs";
-import { OPERATOR_MAILBOX_ENDPOINT_ID } from "./mailbox-backend.mjs";
+import { PREVIEW_MAILBOX_SOURCE, mailboxConfiguration } from "./mailbox-backend.mjs";
 import { GALLERY_SCENARIOS } from "./scenarios/gallery.mjs";
 import { MOCKUPS_SCENARIOS } from "./scenarios/mockups.mjs";
 import { SHELL_SCENARIOS } from "./scenarios/shell.mjs";
@@ -186,7 +186,6 @@ function readySnapshot({
       network: {
         state: offline ? "error" : networkColdStart ? "stopped" : networkStarting ? "starting" : "ready",
       },
-      mailbox: { state: offline ? "degraded" : "ready" },
     },
     account: {
       state: "ready",
@@ -237,7 +236,6 @@ function onboardingSnapshot() {
       supportedSchemaVersion: 20,
       contentStorageDegraded: false,
       network: { state: "waiting_for_account" },
-      mailbox: { state: "disabled" },
     },
     account: { state: "uninitialized", pairing: null },
   };
@@ -247,45 +245,12 @@ function onboardingSnapshot() {
 const PREVIEW_SERVER = {
   relay: "https://relay.example.org/",
   pkarr: "https://relay.example.org:8443/pkarr",
-  route: {
-    endpoint_id: "5".repeat(64),
-    direct_addresses: ["203.0.113.7:7843"],
-    relay_urls: ["https://relay.example.org/"],
-  },
 };
 
-function mailboxFor({ offline, onboarding, server }) {
-  if (server) {
-    return {
-      choice: "custom",
-      customRoute: structuredClone(PREVIEW_SERVER.route),
-      operatorAvailable: true,
-      effective: "custom",
-      effectiveEndpointId: PREVIEW_SERVER.route.endpoint_id,
-      fallbackReason: null,
-      graceEndsAtMs: null,
-    };
-  }
-  if (onboarding) {
-    return {
-      choice: "operator",
-      customRoute: null,
-      operatorAvailable: false,
-      effective: null,
-      effectiveEndpointId: null,
-      fallbackReason: null,
-      graceEndsAtMs: null,
-    };
-  }
-  return {
-    choice: "operator",
-    customRoute: null,
-    operatorAvailable: !offline,
-    effective: offline ? "this_device" : "operator",
-    effectiveEndpointId: offline ? LOCAL_ENDPOINT_ID : OPERATOR_MAILBOX_ENDPOINT_ID,
-    fallbackReason: offline ? "operator_unavailable" : null,
-    graceEndsAtMs: null,
-  };
+function mailboxFor({ onboarding, server, offline, serverDown }) {
+  return {choice:server?"custom":"operator",customSources:server?[structuredClone(PREVIEW_MAILBOX_SOURCE)]:null,
+    operatorAvailable:!onboarding,...mailboxConfiguration(!onboarding, server?[PREVIEW_MAILBOX_SOURCE]:[]),
+    deliveryHealth: offline || serverDown ? "unavailable" : onboarding ? "unknown" : "healthy"};
 }
 
 /** The relay settings: the default relays, in use unless the network is down; a server's, up or down. */

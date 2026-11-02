@@ -386,6 +386,9 @@ async fn resolve_code(
 
 fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
     match error {
+        ShortCodeUseError::UnsupportedCodeFamily | ShortCodeUseError::UnsupportedDiscovery => {
+            ScopedJoinPreviewStatus::NeedsUpdate
+        }
         ShortCodeUseError::Malformed
         | ShortCodeUseError::NotFound
         | ShortCodeUseError::Unreadable

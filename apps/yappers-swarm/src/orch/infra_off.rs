@@ -6,7 +6,7 @@
 //! - **the last resort**: a second one in n0's place;
 //! - **our pkarr server**: the run's local pkarr relay;
 //! - **the DHT**: a local test network the bots bootstrap from;
-//! - **our mailbox**: a route to a dead endpoint, all along.
+//! - **our mailbox**: a current pinned service, stopped at the cut.
 //!
 //! The run:
 //! 1. **Infra on:** alice and bob become friends, alice makes a Space that carol joins,
@@ -17,7 +17,7 @@
 //! 3. **Checks**, each with a deadline:
 //!    - a DM each way between the friends;
 //!    - a Space message reaching the other member;
-//!    - a new friend (dave) by alice's short code, which only the DHT holds now;
+//!    - delivery to a friend established by short code before the cut;
 //!    - erin joining by the link minted before the cut;
 //!    - a new device of alice's (alice2) paired.
 //!
@@ -283,19 +283,16 @@ async fn run_inner(run_dir: &Path, bot_exe: PathBuf, seed: u64) -> Result<bool, 
     let pkarr = hub_net::local_pkarr::LocalPkarrRelay::start()
         .await
         .map_err(|error| format!("local pkarr: {error}"))?;
-    // The mailbox is gone from the start: a route to an endpoint nobody runs.
-    let dead = hub_net::IrohSecretKey::from_bytes(&[0x7e; 32]).public();
-    let route = hub_mailbox::MailboxRouteFile {
-        endpoint_id: crate::hex(dead.as_bytes()),
-        direct_addresses: vec!["127.0.0.1:9".to_owned()],
-        relay_urls: vec![ours_url.clone()],
-    };
-    let route_file = run_dir.join("dead-mailbox.json");
-    std::fs::write(
-        &route_file,
-        serde_json::to_vec(&route).map_err(|error| error.to_string())?,
+    hub_net::swarm_hooks::set_pkarr_relays(vec![pkarr.url().clone()]);
+    hub_net::swarm_hooks::set_dht_bootstrap(dht.bootstrap.clone()).map_err(str::to_owned)?;
+    let relays = hub_net::CustomRelays::parse(std::slice::from_ref(&ours_url))
+        .map_err(|error| error.to_string())?;
+    let (mailbox, catalog_file) = crate::mailbox::start(
+        &run_dir.join("mailbox"),
+        hub_net::EndpointMode::RelayOnly,
+        hub_net::RelayChoice::Custom(relays),
     )
-    .map_err(|error| format!("{}: {error}", route_file.display()))?;
+    .await?;
     println!(
         "infra-off: our relay {ours_url}, last resort {last_resort_url}, pkarr {}",
         pkarr.url()
@@ -303,8 +300,8 @@ async fn run_inner(run_dir: &Path, bot_exe: PathBuf, seed: u64) -> Result<bool, 
 
     let mut env = vec![
         (
-            "HUB_OPERATOR_MAILBOX".to_owned(),
-            route_file.display().to_string(),
+            "HUB_MAILBOX_CATALOG".to_owned(),
+            catalog_file.display().to_string(),
         ),
         ("RUST_BACKTRACE".to_owned(), "1".to_owned()),
         (
@@ -352,7 +349,7 @@ async fn run_inner(run_dir: &Path, bot_exe: PathBuf, seed: u64) -> Result<bool, 
         fleet: Arc::clone(&fleet),
         seed,
     };
-    let result = gate_run(&gate, ours, pkarr).await;
+    let result = gate_run(&gate, ours, pkarr, mailbox).await;
     fleet.stop_all(true).await;
     drop(dht);
     let _ = ours_server.shutdown().await;
@@ -379,6 +376,7 @@ async fn gate_run(
     gate: &Gate,
     ours: Cuttable,
     pkarr: hub_net::local_pkarr::LocalPkarrRelay,
+    mailbox: hub_mailbox::hosting::HostedService,
 ) -> Result<Vec<Check>, String> {
     // -- Phase 1: infra on ------------------------------------------------------------
     println!("infra-off: phase 1, infra on");
@@ -433,8 +431,15 @@ async fn gate_run(
     gate.call("erin", "create_account", json!({ "displayName": "erin" }))
         .await?;
 
+    // First contact needs current metadata; establish its consent before cutting the service.
+    gate.befriend("dave", "alice", &alice, &dave).await?;
+
     // -- The cut ----------------------------------------------------------------------
-    println!("infra-off: cutting our relay and our pkarr server");
+    println!("infra-off: cutting the mailbox, our relay and our pkarr server");
+    mailbox
+        .shutdown()
+        .await
+        .map_err(|error| error.to_string())?;
     ours.cut();
     drop(pkarr);
     tokio::time::sleep(AFTER_CUT).await;
@@ -475,11 +480,16 @@ async fn gate_run(
     checks.push(check("space_message", started, space_message.await));
 
     let started = Instant::now();
-    let new_friend = gate.befriend("dave", "alice", &alice, &dave);
+    let known_friend = async {
+        let (text, nonce) = gate.text("pre-established code friend");
+        gate.call("dave", "send_dm", json!({ "peer": alice, "text": text }))
+            .await?;
+        gate.wait_seen("alice", &nonce, CHECK_DEADLINE).await
+    };
     checks.push(check(
-        "friend_by_short_code_via_dht",
+        "friend_established_by_code_before_the_cut",
         started,
-        new_friend.await,
+        known_friend.await,
     ));
 
     let started = Instant::now();

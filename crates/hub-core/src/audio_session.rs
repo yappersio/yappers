@@ -367,7 +367,7 @@ impl AudioSessionProof {
             return Err(AudioSessionShapeError::SigningKeyMismatch);
         }
         if let Some(secret) = self.unsigned.admission_secret.as_ref()
-            && derive_audio_admission_capability_id(&secret)
+            && derive_audio_admission_capability_id(secret)
                 != transcript
                     .hello_transcript
                     .initiator_hello

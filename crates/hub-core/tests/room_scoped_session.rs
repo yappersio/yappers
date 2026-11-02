@@ -18,8 +18,8 @@ use hub_core::{
     },
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, GovernanceOpId, IrohEndpointId,
-        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId,
-        RoomOperationId, RoomScopeId,
+        ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     limits::{
         MAX_JS_SAFE_INTEGER, PRESENCE_STATE_EXTENSION_BYTES,
@@ -484,7 +484,6 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> Gover
         signing_public_key: Ed25519PublicKey::from_bytes([nonce; 32]),
         encryption_public_key: X25519PublicKey::from_bytes([nonce; 32]),
         iroh_endpoint_id: IrohEndpointId::from_bytes([nonce; 32]),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([nonce; 32]),
     };
     let id_body = GovernanceOpIdBody {
         ext: Default::default(),
@@ -1592,9 +1591,11 @@ fn authority_page_round_trips_and_rejects_malformed_pages() {
     let device_id = DeviceId::from_bytes([36; 32]);
     let first = root_envelope(commitment.account_id, device_id, 37);
     let second = root_envelope(commitment.account_id, device_id, 38);
+    let mut envelopes = vec![first.clone(), second.clone()];
+    envelopes.sort_by_key(|value| std::cmp::Reverse(value.unsigned.governance_op_id));
     let unsorted = RoomScopedFrameKind::AuthorityPage {
         commitment: commitment.clone(),
-        envelopes: RoomScopedAuthorityEnvelopes::new(vec![second.clone(), first.clone()]).unwrap(),
+        envelopes: RoomScopedAuthorityEnvelopes::new(envelopes).unwrap(),
         page_index: 0,
         last: true,
     };
@@ -4016,13 +4017,13 @@ const FRAME_KIND_GOLDEN: &[(u16, usize, &str)] = &[
     (8, 295, "4474d09bcd3e266391e26c4c4e01568159655e03dfa70794551adf4c5cd26e82"),
     (9, 1083, "c7caf3dddbb57ea31ee19c9ae50ab2d9acabd202608894fe66c5e9361ece5acf"),
     (10, 5, "aea8ca5890ceee6355c9c820b2a005419b4b686f52445774bc2bb2ba4b896030"),
-    (11, 437, "803a6253d320581de9a7a0ae094d8eb4fbd2bc1652b3515410d215baeb019aee"),
+    (11, 405, "5662413eafdd933dc74189cda48adcfd0783e670932503ca441a674c599ca105"),
     (12, 71, "992e4bb2bdd8db461ff2ec4a9754167024b8e0eb43b58ecc4a6ae6c47adca59c"),
     (13, 132, "7112ae62b5ba8b1a5c4090bde708cc654b0d9a1559fbe91c85302db39bcd7d91"),
     (14, 41, "6c64670e629e15f3b74ff46c4daf4f5c3cdd6104b2b57513221e84105c8d50bf"),
     (15, 1084, "b3b896b5c9578313ba5781662f7039970fa16dc67cf3112fb970c51fee0e7c90"),
     (16, 65, "d875963cbedc2e070e4430f2f6b53cfb9263e0774c4b5064ff6a92c9ebabae9a"),
-    (17, 501, "daf0f71829fec64a9e4964318baed4a58df6400390dfa6870d94a216f9c9d2a9"),
+    (17, 469, "1afce2d1fb27e166545794e45129998bf8ee527db08929fcf5eefd6a01f2c0b4"),
     (18, 65, "ee800caa2c6b77c1906473aaab62c410b05de6733fafff499749f7bc3a115aef"),
     (19, 3429, "2b7474f2a59c17b8021bbf5cb1db2d51755cfdcbc7859c744a6b34d0a49c40d5"),
     (20, 101, "baf6090cb654c7721b1d1bd4b9657087f0073c6aab9cd41fd63a31d11e1849ca"),

@@ -188,7 +188,18 @@ fn validate_evidence(
         assemble_catalog_peer_governance_summaries(unsigned.account_id, &evidence.pages)
             .map_err(|_| PairingCatchUpStoreError::InvalidPagination)?;
     let target = target_device(bootstrap)?;
-    let account_id = bootstrap.bundle.manifest.id_body.account_id;
+    let account_id = bootstrap
+        .bundle
+        .manifest
+        .decode()
+        .map_err(|error| match error {
+            hub_core::codec::CanonicalWireError::Unknown(part) => {
+                PairingCatchUpStoreError::Store(StoreError::UnknownBody(part))
+            }
+            _ => PairingCatchUpStoreError::InvalidEvidence,
+        })?
+        .id_body
+        .account_id;
     if unsigned.account_id != account_id
         || unsigned.requester_device_id != target.device_id
         || unsigned.requester_device_generation != target.device_generation
@@ -777,7 +788,7 @@ impl From<crate::PeerGovernanceStoreError> for PairingCatchUpStoreError {
 mod tests {
     use hub_core::{
         governance::GovernanceRefs,
-        ids::{IrohEndpointId, MailboxInboxId, PeerGovernanceEvidenceSetHash},
+        ids::{IrohEndpointId, PeerGovernanceEvidenceSetHash},
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
@@ -806,7 +817,6 @@ mod tests {
             .authorize_device(
                 &device,
                 IrohEndpointId::from_bytes([51; 32]),
-                MailboxInboxId::from_bytes([52; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -849,7 +859,6 @@ mod tests {
             .authorize_device(
                 &first,
                 IrohEndpointId::from_bytes([61; 32]),
-                MailboxInboxId::from_bytes([62; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -887,7 +896,6 @@ mod tests {
             .authorize_device(
                 &second,
                 IrohEndpointId::from_bytes([71; 32]),
-                MailboxInboxId::from_bytes([62; 32]),
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
             )

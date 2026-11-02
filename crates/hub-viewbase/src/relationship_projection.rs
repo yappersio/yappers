@@ -43,6 +43,7 @@ pub struct RelationshipContactProjection {
     local_account: AccountId,
     peer_account: AccountId,
     contact: Option<ContactView>,
+    pending_inbound: bool,
     denied_lanes: Vec<DeniedRelationshipLane>,
     denied_directions: Vec<DeniedRelationshipDirection>,
 }
@@ -61,6 +62,12 @@ impl RelationshipContactProjection {
     #[must_use]
     pub fn contact(&self) -> Option<&ContactView> {
         self.contact.as_ref()
+    }
+
+    /// Whether an unresolved inbound request survives the same projection, even when an outgoing request wins the display.
+    #[must_use]
+    pub fn pending_inbound(&self) -> bool {
+        self.pending_inbound
     }
 
     #[must_use]
@@ -179,25 +186,29 @@ pub fn project_relationship_contact(
     propagate_inert(&parents, &private, &mut inert);
 
     let mut traversal_steps = 0_usize;
-    let contact = match winning_active_block(&private, &parents, &inert, &mut traversal_steps)? {
-        Some(block) => Some(ContactView {
-            version: WireVersion::new(),
-            peer_account,
-            state: ContactState::BLOCKED,
-            request_id: None,
-            requested: None,
-            accepted: None,
-            private_policy_operation_id: Some(block),
-        }),
-        None => project_request_contact(
-            peer_account,
-            &public,
-            &private,
-            &parents,
-            &inert,
-            &mut traversal_steps,
-        )?,
-    };
+    let (contact, pending_inbound) =
+        match winning_active_block(&private, &parents, &inert, &mut traversal_steps)? {
+            Some(block) => (
+                Some(ContactView {
+                    version: WireVersion::new(),
+                    peer_account,
+                    state: ContactState::BLOCKED,
+                    request_id: None,
+                    requested: None,
+                    accepted: None,
+                    private_policy_operation_id: Some(block),
+                }),
+                false,
+            ),
+            None => project_request_contact(
+                peer_account,
+                &public,
+                &private,
+                &parents,
+                &inert,
+                &mut traversal_steps,
+            )?,
+        };
     if let Some(view) = &contact {
         view.validate_shape()
             .map_err(|_| RelationshipContactProjectionError::InvalidContactView)?;
@@ -207,6 +218,7 @@ pub fn project_relationship_contact(
         local_account,
         peer_account,
         contact,
+        pending_inbound,
         denied_lanes,
         denied_directions,
     })
@@ -469,7 +481,7 @@ fn project_request_contact(
     parents: &BTreeMap<NodeId, Vec<NodeId>>,
     inert: &BTreeSet<NodeId>,
     traversal_steps: &mut usize,
-) -> Result<Option<ContactView>, RelationshipContactProjectionError> {
+) -> Result<(Option<ContactView>, bool), RelationshipContactProjectionError> {
     let mut requests = BTreeMap::<RequestKey, Vec<RequestEvent>>::new();
     for event in public.values() {
         if inert.contains(&NodeId::Public(event.event_id)) {
@@ -597,7 +609,7 @@ fn project_request_contact(
         }
     }
 
-    let mut winner: Option<(u8, [u8; 32], RelationshipEventId, RequestKey, ContactView)> = None;
+    let mut candidates = Vec::new();
     for (key, events) in requests {
         let frontier = frontier_nodes(
             events.iter().map(|event| event.node()),
@@ -629,14 +641,31 @@ fn project_request_contact(
             selected.requested(),
             key,
         );
-        if winner
-            .as_ref()
-            .is_none_or(|current| tuple > (current.0, current.1, current.2, current.3))
-        {
-            winner = Some((tuple.0, tuple.1, tuple.2, tuple.3, view));
-        }
+        candidates.push((tuple, selected.node(), view));
     }
-    Ok(winner.map(|entry| entry.4))
+    let precedence = candidates.iter().map(|(tuple, _, _)| tuple.0).max();
+    candidates.retain(|(tuple, _, _)| Some(tuple.0) == precedence);
+    let frontier = frontier_nodes(
+        candidates.iter().map(|(_, node, _)| *node),
+        parents,
+        traversal_steps,
+    )?;
+    let candidates = candidates
+        .into_iter()
+        .filter(|(_, node, _)| frontier.contains(node))
+        .collect::<Vec<_>>();
+    let pending_inbound = candidates.iter().any(|(_, _, view)| {
+        view.state == ContactState::PENDING
+            && view
+                .requested
+                .as_ref()
+                .is_some_and(|requested| requested.event_account == peer_account)
+    });
+    let contact = candidates
+        .into_iter()
+        .max_by_key(|(tuple, _, _)| *tuple)
+        .map(|(_, _, view)| view);
+    Ok((contact, pending_inbound))
 }
 
 fn request_event_tuple(

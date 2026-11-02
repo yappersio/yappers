@@ -898,7 +898,7 @@ impl ShareHub {
                     return;
                 }
                 self.announced.insert(from, info.clone());
-                self.to_viewers(from, |hub| hub.viewer_info(from, info.clone()));
+                self.for_viewers(from, |hub| hub.viewer_info(from, info.clone()));
             }
             StreamControl::Ended { generation } => {
                 if self
@@ -908,7 +908,7 @@ impl ShareHub {
                 {
                     self.announced.remove(&from);
                 }
-                self.to_viewers(from, |hub| hub.viewer_ended(from, generation));
+                self.for_viewers(from, |hub| hub.viewer_ended(from, generation));
             }
             StreamControl::Watch(watch) => self.sharer_watch(from, watch),
             StreamControl::Stop => self.sharer_stop(from),
@@ -932,26 +932,26 @@ impl ShareHub {
                 {
                     self.sharer_child_refused(from, child);
                 } else {
-                    self.to_viewers(from, |hub| hub.viewer_child(from, child));
+                    self.for_viewers(from, |hub| hub.viewer_child(from, child));
                 }
             }
             StreamControl::Refused(reason) => {
-                self.to_viewers(from, |hub| hub.viewer_refused(from, reason));
+                self.for_viewers(from, |hub| hub.viewer_refused(from, reason));
             }
             StreamControl::Parent(parent) => {
-                self.to_viewers(from, |hub| hub.viewer_parent(from, parent));
+                self.for_viewers(from, |hub| hub.viewer_parent(from, parent));
             }
             StreamControl::CatchingUp { generation } => {
-                self.to_viewers(from, |hub| hub.viewer_catching_up(generation));
+                self.for_viewers(from, |hub| hub.viewer_catching_up(generation));
             }
             StreamControl::Progress(progress) => {
-                self.to_viewers(from, |hub| hub.viewer_progress(from, progress));
+                self.for_viewers(from, |hub| hub.viewer_progress(from, progress));
             }
         }
     }
 
     /// Hands a control from `from` to the screen watch, then to its camera watch.
-    fn to_viewers(&mut self, from: StreamPeer, action: impl Fn(&mut Self)) {
+    fn for_viewers(&mut self, from: StreamPeer, action: impl Fn(&mut Self)) {
         action(self);
         self.camera_from(from, &action);
     }

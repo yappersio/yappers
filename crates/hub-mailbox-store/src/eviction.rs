@@ -7,7 +7,7 @@ use crate::{
     quota::{self, Scope},
     schema, tables,
 };
-use hub_core::mailbox_next::{ids::CopyId, storage_types::data_rows::CopyMetaRow};
+use hub_core::mailbox::{ids::CopyId, storage_types::data_rows::CopyMetaRow};
 
 pub(crate) struct Budget {
     victims: usize,

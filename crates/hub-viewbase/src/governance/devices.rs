@@ -4,36 +4,13 @@ use super::*;
 
 type AuthorizationGroups<A> = BTreeMap<(DeviceId, u32), Vec<(GovernanceOpId, A)>>;
 
-pub(super) fn establish_mailbox<F: Family>(
-    accepted_ids: &[GovernanceOpId],
-    nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
-) -> Option<MailboxInboxId> {
-    accepted_ids
-        .iter()
-        .filter_map(|id| {
-            let node = nodes.get(id)?;
-            match &node.action {
-                Action::Authorize(payload) if node.body().logical_height == 0 => {
-                    payload.mailbox().map(|mailbox| (*id, mailbox))
-                }
-                _ => None,
-            }
-        })
-        .min_by_key(|(id, _)| *id)
-        .map(|(_, mailbox)| mailbox)
-}
-
 pub(super) fn reduce_devices<F: Family>(
     accepted_ids: &[GovernanceOpId],
     nodes: &BTreeMap<GovernanceOpId, Node<'_, F>>,
-    mailbox: Option<MailboxInboxId>,
     max_ancestry_steps: usize,
     work: &mut usize,
     only_device: Option<DeviceId>,
 ) -> Result<Vec<DeviceGovernanceState<F::Authorization>>, GovernanceReduceError> {
-    if F::REQUIRES_MAILBOX && mailbox.is_none() {
-        return Ok(Vec::new());
-    }
     let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
     let mut reachability = Reachability::<F>::new(nodes, &accepted, max_ancestry_steps);
     reachability.steps = *work;
@@ -43,8 +20,7 @@ pub(super) fn reduce_devices<F: Family>(
     for id in accepted_ids {
         match &node(nodes, id)?.action {
             Action::Authorize(payload)
-                if (!F::REQUIRES_MAILBOX || payload.mailbox() == mailbox)
-                    && only_device.is_none_or(|device| device == payload.device_id()) =>
+                if only_device.is_none_or(|device| device == payload.device_id()) =>
             {
                 authorizations
                     .entry((payload.device_id(), payload.generation()))

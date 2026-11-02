@@ -1,0 +1,209 @@
+//! Finite source/allocation counters cover executing work until outcome frames exist.
+
+use super::super::policy;
+use hub_core::mailbox::{
+    grants::GrantKind,
+    ids::{AllocationId, GrantId},
+};
+use hub_mailbox_store::StoreError;
+pub(crate) use hub_net::SourceAddress as Source;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Class {
+    Control,
+    Public,
+    Invitation,
+    Signup,
+    Ordinary,
+}
+impl Class {
+    pub(super) const fn stranger(self) -> bool {
+        matches!(self, Self::Public | Self::Invitation | Self::Signup)
+    }
+    const fn cap(self) -> usize {
+        match self {
+            Self::Ordinary => policy::MAX_ORDINARY_OPERATIONS,
+            Self::Control => policy::MAX_CONTROL_OPERATIONS,
+            Self::Public => policy::MAX_PUBLIC_OPERATIONS,
+            Self::Invitation => policy::MAX_INVITATION_OPERATIONS,
+            Self::Signup => policy::MAX_SIGNUP_OPERATIONS,
+        }
+    }
+    pub(super) const fn rank(self) -> u8 {
+        match self {
+            Self::Control => 0,
+            Self::Public | Self::Invitation | Self::Signup => 1,
+            Self::Ordinary => 2,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    total: usize,
+    control: usize,
+    public: usize,
+    invitation: usize,
+    signup: usize,
+    ordinary: usize,
+    sources: BTreeMap<hub_net::SourceAddress, usize>,
+    stranger_classes: BTreeSet<(hub_net::SourceAddress, Class)>,
+    allocations: BTreeMap<AllocationId, usize>,
+    strangers: BTreeMap<AllocationId, usize>,
+    grants: BTreeMap<(GrantKind, GrantId), usize>,
+}
+impl Counts {
+    fn count(&mut self, class: Class) -> &mut usize {
+        match class {
+            Class::Control => &mut self.control,
+            Class::Public => &mut self.public,
+            Class::Invitation => &mut self.invitation,
+            Class::Signup => &mut self.signup,
+            Class::Ordinary => &mut self.ordinary,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Admission(Arc<Mutex<Counts>>);
+impl Admission {
+    /// An authenticated session is bound by its allocation and grant caps, not by its source: every
+    /// relayed session shares one source, so a per-source count there would let one stranger
+    /// starve all relayed accounts.
+    pub(super) fn acquire(
+        &self,
+        source: Source,
+        class: Class,
+        authenticated: bool,
+    ) -> Result<Lease, StoreError> {
+        let mut counts = self.0.lock().map_err(|_| StoreError::Poisoned)?;
+        let cap = class.cap();
+        if counts.total >= policy::MAX_OPERATIONS
+            || *counts.count(class) >= cap
+            || (!authenticated
+                && counts.sources.get(&source).copied().unwrap_or(0)
+                    >= policy::MAX_SOURCE_OPERATIONS)
+            || (class.stranger() && counts.stranger_classes.contains(&(source, class)))
+        {
+            return Err(StoreError::RetryLater);
+        }
+        counts.total += 1;
+        *counts.count(class) += 1;
+        if !authenticated {
+            *counts.sources.entry(source).or_default() += 1;
+        }
+        if class.stranger() {
+            counts.stranger_classes.insert((source, class));
+        }
+        Ok(Lease {
+            admission: self.clone(),
+            source,
+            counted: !authenticated,
+            class,
+            allocation: None,
+            grant: None,
+        })
+    }
+}
+
+pub(crate) struct Lease {
+    admission: Admission,
+    source: hub_net::SourceAddress,
+    counted: bool,
+    pub(super) class: Class,
+    pub(super) allocation: Option<AllocationId>,
+    grant: Option<(GrantKind, GrantId)>,
+}
+impl Lease {
+    pub(super) fn bind_grant(
+        mut self,
+        grant: Option<(GrantKind, GrantId)>,
+    ) -> Result<Self, StoreError> {
+        if let Some(grant) = grant {
+            let mut counts = self.admission.0.lock().map_err(|_| StoreError::Poisoned)?;
+            if counts.grants.contains_key(&grant) {
+                return Err(StoreError::RetryLater);
+            }
+            counts.grants.insert(grant, 1);
+            self.grant = Some(grant);
+        }
+        Ok(self)
+    }
+    pub(super) fn bind(mut self, allocation: Option<AllocationId>) -> Result<Self, StoreError> {
+        if let Some(allocation) = allocation {
+            let mut counts = self.admission.0.lock().map_err(|_| StoreError::Poisoned)?;
+            if counts.allocations.get(&allocation).copied().unwrap_or(0)
+                >= policy::MAX_ALLOCATION_OPERATIONS
+                || (self.class.stranger()
+                    && counts.strangers.get(&allocation).copied().unwrap_or(0)
+                        >= policy::MAX_ALLOCATION_STRANGERS)
+            {
+                return Err(StoreError::RetryLater);
+            }
+            *counts.allocations.entry(allocation).or_default() += 1;
+            if self.class.stranger() {
+                *counts.strangers.entry(allocation).or_default() += 1;
+            }
+            self.allocation = Some(allocation);
+        }
+        Ok(self)
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if let Ok(mut counts) = self.admission.0.lock() {
+            counts.total = counts.total.saturating_sub(1);
+            let class = counts.count(self.class);
+            *class = class.saturating_sub(1);
+            if self.class.stranger() {
+                counts.stranger_classes.remove(&(self.source, self.class));
+            }
+            if self.counted
+                && let Some(count) = counts.sources.get_mut(&self.source)
+            {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    counts.sources.remove(&self.source);
+                }
+            }
+            release_namespace(
+                &mut counts,
+                self.allocation.take(),
+                self.grant.take(),
+                self.class,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+fn release_namespace(
+    counts: &mut Counts,
+    allocation: Option<AllocationId>,
+    grant: Option<(GrantKind, GrantId)>,
+    class: Class,
+) {
+    if let Some(grant) = grant {
+        counts.grants.remove(&grant);
+    }
+    if let Some(id) = allocation {
+        if class.stranger() {
+            decrement(&mut counts.strangers, &id);
+        }
+        decrement(&mut counts.allocations, &id);
+    }
+}
+fn decrement<K: Ord>(counts: &mut BTreeMap<K, usize>, key: &K) {
+    if let Some(count) = counts.get_mut(key) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            counts.remove(key);
+        }
+    }
+}

@@ -232,8 +232,6 @@ pub fn restore_holder_proof(
     .as_bytes()
 }
 
-/// The bytes the account root signs for `grant`.
-
 /// The owner's account root signed this grant. The owner's account id is its root public key.
 pub fn verify_restore_rendezvous_grant(
     signed: &SignedRestoreRendezvousGrant,

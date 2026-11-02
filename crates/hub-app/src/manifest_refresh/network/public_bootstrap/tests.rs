@@ -6,15 +6,9 @@ use hub_core::{
         HubCardGovernanceBootstrapRequestUnsigned, derive_hub_card_governance_bootstrap_request_id,
         derive_hub_card_hash,
     },
-    ids::{IrohEndpointId, MailboxInboxId},
-    manifest::{
-        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-        RelayUrls,
-    },
-    wire::{
-        FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
-        HubCardGovernanceBootstrapRequestNonce,
-    },
+    ids::IrohEndpointId,
+    manifest::{DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, RelayUrls},
+    wire::{HubCardGovernanceBootstrapPurpose, HubCardGovernanceBootstrapRequestNonce},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -50,12 +44,10 @@ impl Fixture {
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut entropy).unwrap());
         let endpoint_secret = iroh::SecretKey::from_bytes(&[19; 32]);
         let endpoint = IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes());
-        let mailbox = MailboxInboxId::from_bytes([20; 32]);
         let initial = root
             .authorize_device(
                 &device,
                 endpoint,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -87,7 +79,6 @@ impl Fixture {
                 .authorize_device(
                     &temporary,
                     IrohEndpointId::from_bytes([23; 32]),
-                    mailbox,
                     GovernanceRefs::new(frontier.clone()).unwrap(),
                     height,
                 )
@@ -154,11 +145,6 @@ impl Fixture {
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([24; 32]),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: mailbox,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([25; 16]),
             })
             .unwrap();
         let verified = hub_crypto::verify_hub_card(&published, &manifest).unwrap();
@@ -203,13 +189,7 @@ impl Fixture {
         ManifestRefreshIngress::new(
             Arc::clone(&self.app),
             Arc::clone(&self.device),
-            super::super::ManifestRefreshRoute::new(
-                card.rotation_epoch,
-                card.mailbox_service_endpoint_id,
-                card.mailbox_service_direct_addresses.clone(),
-                card.mailbox_service_relay_urls.clone(),
-                card.friend_submission_secret.clone(),
-            ),
+            super::super::ManifestRefreshRoute::new(card.rotation_epoch),
         )
     }
 }

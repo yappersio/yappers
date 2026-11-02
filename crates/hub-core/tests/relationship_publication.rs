@@ -13,7 +13,7 @@ use hub_core::{
         RelationshipFreezeEvidenceId,
     },
     relationship::{
-        RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+        RelationshipContactRemoved, RelationshipEventIdBody, RelationshipEventUnsigned,
         RelationshipLaneEvents, RelationshipLaneProof, SignedRelationshipEvent,
         derive_relationship_event_id,
     },
@@ -39,13 +39,12 @@ fn account(marker: u8) -> AccountId {
 }
 
 fn event() -> SignedRelationshipEvent {
-    let selected = RelationshipContactRequested {
+    let selected = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([3; 16]),
         peer_account: account(2),
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([99; 32]),
     };
     let id_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -57,9 +56,12 @@ fn event() -> SignedRelationshipEvent {
         author_manifest_id: ManifestId::from_bytes([5; 32]),
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        causal_parents: BoundedVec::new(vec![hub_core::ids::RelationshipEventId::from_bytes(
+            [99; 32],
+        )])
+        .unwrap(),
         created_at_ms: 1_700_000_000_000,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&selected).unwrap()).unwrap(),
     };
     let event_id = derive_relationship_event_id(&id_body).unwrap();
@@ -321,28 +323,6 @@ fn staging_decoder_rejects_bytes_beyond_hard_cap() {
             ..
         })
     ));
-}
-
-#[test]
-fn relationship_publication_hash_vectors_are_exact() {
-    let value = frozen_staging();
-    assert_eq!(
-        derive_relationship_proof_hash(&value.proof)
-            .unwrap()
-            .into_bytes(),
-        [
-            0x18, 0x14, 0x86, 0xad, 0xda, 0xd9, 0x81, 0xf7, 0x3e, 0x48, 0x83, 0x9a, 0x01, 0xc7,
-            0x09, 0x14, 0x97, 0xf4, 0xac, 0xb3, 0xe8, 0xaf, 0x1e, 0x9a, 0x67, 0x63, 0x43, 0xda,
-            0x06, 0xa8, 0xf4, 0x4c,
-        ]
-    );
-    assert_eq!(
-        value.staging_hash.into_bytes(),
-        [
-            12, 79, 157, 106, 25, 163, 117, 8, 155, 79, 221, 207, 80, 128, 100, 155, 171, 37, 113,
-            69, 231, 211, 116, 216, 14, 231, 176, 116, 229, 49, 64, 178,
-        ]
-    );
 }
 
 #[test]

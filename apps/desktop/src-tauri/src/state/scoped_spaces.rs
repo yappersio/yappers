@@ -1319,8 +1319,8 @@ impl DesktopState {
         let device = self
             .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
             .await?;
-        let result = self.author_channels_in_order(&device, room_id, &access, channels);
-        result
+
+        self.author_channels_in_order(&device, room_id, &access, channels)
     }
 
     /// Authors `channels`, stopping at the first that fails. Every new
@@ -2641,8 +2641,6 @@ mod tests {
     #[tokio::test]
     async fn invite_and_join_links_carry_the_running_endpoints_address() {
         use hub_app::{ScopedEndpointHint, ScopedJoinLink};
-        use hub_mailbox::{MailboxService, MailboxServiceConfig};
-        use hub_net::EndpointMode;
 
         use crate::network::DesktopNetworkConfig;
 
@@ -2658,22 +2656,10 @@ mod tests {
             );
         }
 
-        let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox = MailboxService::start(
-            MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
-        )
-        .await
-        .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let state = DesktopState::open_with_network(
             Some(directory.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            Some(DesktopNetworkConfig::local()),
         )
         .unwrap();
         state.create_account().await.unwrap();
@@ -2726,7 +2712,6 @@ mod tests {
         );
 
         state.shutdown_network().await;
-        mailbox.shutdown().await.unwrap();
     }
 
     /// ADR 0055 plan slice S17b: a device with no shareable address -- here

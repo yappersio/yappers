@@ -313,7 +313,7 @@ impl Store {
             }
             deleted
         };
-        if !(deleted == 0) {
+        if deleted != 0 {
             write.commit()?;
         }
         Ok(deleted)

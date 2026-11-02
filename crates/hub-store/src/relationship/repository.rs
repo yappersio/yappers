@@ -211,7 +211,13 @@ pub(super) fn append_verified_lane_in_write(
     let (document_count, document_bytes) = {
         let index = write.open_table(schema::RELATIONSHIP_LANE_INDEX)?;
         let events = write.open_table(schema::RELATIONSHIP_EVENTS)?;
-        document_usage(local_account, descriptor.peer_account, &index, &events)?
+        super::request_nodes::document_usage(
+            write,
+            local_account,
+            descriptor.peer_account,
+            &index,
+            &events,
+        )?
     };
     enforce_document_quota(document_count, document_bytes, new_ids.len(), new_bytes)?;
     {

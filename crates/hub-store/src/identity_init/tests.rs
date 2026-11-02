@@ -2,7 +2,7 @@ use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
@@ -35,6 +35,46 @@ impl EntropySource for PatternEntropy {
         destination.fill(self.0);
         self.0 = self.0.wrapping_add(1);
         Ok(())
+    }
+}
+
+#[test]
+fn future_authorization_journal_is_read_only_and_retained_across_restart() {
+    use hub_core::codec::UnknownPart;
+    let directory = tempfile::tempdir().unwrap();
+    let (mut identity, _) = identity(10);
+    identity.authorization.unsigned.id_body.ext = postcard::from_bytes(&[3, 3, 1, 0xa5]).unwrap();
+    identity.authorization.unsigned.governance_op_id =
+        hub_core::governance::derive_governance_op_id(&identity.authorization.unsigned.id_body)
+            .unwrap();
+    let wire = JournalWire {
+        version: 1,
+        root_vault: identity.root_vault.encode().unwrap(),
+        device_vault: identity.device_vault.encode().unwrap(),
+        authorization: postcard::to_allocvec(&identity.authorization).unwrap(),
+    };
+    let mut encoded = JOURNAL_MAGIC.to_vec();
+    encoded.extend_from_slice(&postcard::to_allocvec(&wire).unwrap());
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        stage_journal(store.data_dir(), &encoded).unwrap();
+    }
+    for _ in 0..2 {
+        let error = Store::open(Some(directory.path()))
+            .err()
+            .expect("future journal is unavailable");
+        assert!(
+            matches!(
+                error,
+                StoreError::UnknownBody(UnknownPart::CriticalField(3))
+            ),
+            "{error:?}"
+        );
+        assert_eq!(error.failure_kind(), crate::StoreFailureKind::Other);
+        assert_eq!(
+            std::fs::read(directory.path().join(JOURNAL_FILE)).unwrap(),
+            encoded
+        );
     }
 }
 
@@ -757,7 +797,8 @@ fn status_reads_during_staging_never_unlink_the_writers_temp_journal() {
     assert!(store.current_pairing_attempt().unwrap().is_none());
 }
 
-fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
+/// Existing deterministic transcript shared with the adjacent actual-journal attack tests.
+pub(super) fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
     pairing_transcript_for_session(initiator, PairingSessionId::from_bytes([40; 16]))
 }
 
@@ -776,7 +817,6 @@ fn pairing_transcript_for_session(
         .authorize_device(
             &approver,
             approver_endpoint_id,
-            MailboxInboxId::from_bytes([33; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )
@@ -791,13 +831,14 @@ fn pairing_transcript_for_session(
     let proof = ManifestGovernanceProof {
         ext: Default::default(),
         version: WireVersion::new(),
-        manifest: manifest.clone(),
+        manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest.clone()))
+            .expect("canonical manifest fixture"),
         governance_operations: GovernanceProofOperations::new(governance_operations).unwrap(),
         checkpoint: None,
     };
     let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-        &proof.manifest,
+        &proof.manifest.decode().unwrap(),
         proof.governance_operations.as_slice(),
     )
     .unwrap();
@@ -848,6 +889,8 @@ fn pairing_transcript_for_session(
             approver_route: None,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_authority,
+
+            ext: Default::default(),
         },
     }
 }
@@ -863,7 +906,6 @@ fn identity_with_mnemonic(seed: u8, words: &str) -> (InitialIdentity, AccountId)
         .authorize_device(
             &device,
             endpoint_secret.endpoint_id(),
-            MailboxInboxId::from_bytes([seed.wrapping_add(3); 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
         )

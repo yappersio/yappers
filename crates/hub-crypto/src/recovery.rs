@@ -10,27 +10,6 @@ use crate::CryptoError;
 
 const RECOVERY_PROBE_PROOF_DOMAIN: &[u8] = b"hub.account-recovery-probe-proof.v1";
 
-pub fn verify_recovery_read(
-    request: &hub_core::mailbox_recovery::RecoveryReadRequest,
-    authenticated_claimant: hub_core::ids::IrohEndpointId,
-    service: hub_core::ids::IrohEndpointId,
-) -> Result<(), CryptoError> {
-    request
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    if request.unsigned.claimant_endpoint_id != authenticated_claimant
-        || request.unsigned.service_endpoint_id != service
-    {
-        return Err(CryptoError::SigningIdentityMismatch);
-    }
-    crate::signing::verify_canonical(
-        hub_core::wire::Ed25519PublicKey::from_bytes(*request.unsigned.account_id.as_bytes()),
-        hub_core::domains::SignatureDomain::RecoveryRead,
-        &request.unsigned,
-        request.root_signature,
-    )
-}
-
 pub fn create_recovery_probe_proof(
     capability: RecoveryCapability,
     body: &RecoveryProbeBody,
@@ -129,20 +108,19 @@ paging_proof!(
 #[cfg(test)]
 mod hosted_read_tests {
     use super::*;
+    use crate::verify_friend_recovery_read;
     #[test]
     fn words_root_read_proof_is_bound_to_account_endpoints_nonce_and_request() {
         use hub_core::{
-            ids::{IrohEndpointId, MailboxRequestId},
-            mailbox_recovery::RecoveryReadUnsigned,
-            wire::WireVersion,
+            friend_recovery::RecoveryReadUnsigned, ids::IrohEndpointId, wire::WireVersion,
         };
         let root=crate::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
         let claimant = IrohEndpointId::from_bytes([2; 32]);
         let service = IrohEndpointId::from_bytes([3; 32]);
         let request = root
-            .sign_recovery_read(RecoveryReadUnsigned {
+            .sign_friend_recovery_read(RecoveryReadUnsigned {
                 version: WireVersion::new(),
-                request_id: MailboxRequestId::from_bytes([4; 16]),
+                request_id: [4; 16],
                 account_id: root.account_id(),
                 service_endpoint_id: service,
                 claimant_endpoint_id: claimant,
@@ -153,20 +131,40 @@ mod hosted_read_tests {
                 ext: Default::default(),
             })
             .unwrap();
-        verify_recovery_read(&request, claimant, service).unwrap();
-        for change in 0..5 {
+        verify_friend_recovery_read(&request, claimant, service).unwrap();
+        for change in 0..8 {
             let mut altered = request.clone();
             match change {
                 0 => altered.unsigned.nonce[0] ^= 1,
                 1 => altered.unsigned.account_id = hub_core::ids::AccountId::from_bytes([99; 32]),
                 2 => altered.unsigned.service_endpoint_id = claimant,
                 3 => altered.unsigned.claimant_endpoint_id = service,
-                _ => altered.unsigned.limit = 1,
+                4 => altered.unsigned.limit = 1,
+                5 => altered.unsigned.request_id = [6; 16],
+                6 => {
+                    altered.unsigned.expected = Some(
+                        hub_core::manifest_authority::ManifestAuthorityCommitment {
+                            version: WireVersion::new(),
+                            account_id: root.account_id(),
+                            target_manifest_id: hub_core::ids::ManifestId::from_bytes([7; 32]),
+                            target_manifest_generation: 1,
+                            target_governance_heads: hub_core::governance::GovernanceRefs::new(
+                                vec![hub_core::ids::GovernanceOpId::from_bytes([8; 32])],
+                            )
+                            .unwrap(),
+                            evidence_set_hash:
+                                hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([9; 32]),
+                            operation_count: 1,
+                            aggregate_closure_byte_count: 100,
+                        },
+                    )
+                }
+                _ => altered.unsigned.ext = postcard::from_bytes(&[3, 2, 1, 0xaa]).unwrap(),
             }
-            assert!(verify_recovery_read(&altered, claimant, service).is_err());
+            assert!(verify_friend_recovery_read(&altered, claimant, service).is_err());
         }
-        assert!(verify_recovery_read(&request, service, service).is_err());
-        assert!(verify_recovery_read(&request, claimant, claimant).is_err());
+        assert!(verify_friend_recovery_read(&request, service, service).is_err());
+        assert!(verify_friend_recovery_read(&request, claimant, claimant).is_err());
         // Claim fragments cannot be replayed as their separately fetched
         // ancestry, even though the bounded header layouts are shared.
         let capability = hub_core::wire::RecoveryCapability::from_bytes([12; 32]);

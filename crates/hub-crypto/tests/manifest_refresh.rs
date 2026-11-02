@@ -1,16 +1,13 @@
 use hub_core::{
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{
-        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-        RelayUrls,
-    },
+    ids::{AccountId, DeviceId, IrohEndpointId, ManifestId},
+    manifest::{DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, RelayUrls},
     manifest_refresh::{
         ManifestRefreshPageEnvelopes, ManifestRefreshPageUnsigned, ManifestRefreshRequestUnsigned,
         derive_manifest_refresh_page_id, derive_manifest_refresh_request_id,
     },
-    wire::{FriendSubmissionSecret, ManifestRefreshRequestNonce, WireVersion},
+    wire::{ManifestRefreshRequestNonce, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
@@ -104,11 +101,6 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
             manifest_id: target_manifest_id,
             manifest_generation: 2,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([37; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([38; 16]),
         })
         .unwrap();
     let envelope = root
@@ -154,17 +146,17 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
             0x27, 0x67, 0xf3, 0xe2, 0x5a, 0xe7, 0x38, 0x18, 0x36, 0x2b, 0xd3, 0x8d, 0x1b, 0x11,
             0xd2, 0x19, 0xbd, 0xbc, 0x08, 0x73, 0xe8, 0xa5, 0xda, 0x00, 0x67, 0x6d, 0x69, 0x27,
             0xe1, 0x93, 0xb3, 0x35, 0xa4, 0xe9, 0x66, 0x67, 0x86, 0x1e, 0x63, 0x45, 0x3d, 0x49,
-            0x24, 0xda, 0xc2, 0x9f, 0xca, 0xbd, 0x0a, 0x02,
+            0x24, 0xda, 0xc2, 0x9f, 0xca, 0xbd, 0x0a, 0x02
         ]
     );
     assert_eq!(
         page.responder_signature.as_bytes(),
         &[
-            0xe0, 0x88, 0xbb, 0x1f, 0x22, 0xe3, 0x6e, 0x6c, 0x2c, 0x6e, 0x3a, 0x75, 0xef, 0x2c,
-            0xa9, 0xa6, 0xf6, 0xb0, 0x03, 0xf6, 0x96, 0x87, 0x88, 0xd2, 0xb6, 0xe8, 0x69, 0xf5,
-            0x78, 0x84, 0xde, 0x3a, 0x9b, 0x25, 0xfb, 0xa6, 0xd0, 0x6d, 0x8c, 0xfb, 0xa6, 0xc5,
-            0xf4, 0xd3, 0x3c, 0xc2, 0x8f, 0xee, 0x4c, 0x43, 0x52, 0xde, 0x69, 0xf7, 0x9b, 0x4c,
-            0xc6, 0x6d, 0xee, 0x35, 0xf5, 0x96, 0x07, 0x08,
+            0xc3, 0x99, 0xb4, 0x9d, 0x2e, 0x2a, 0x0c, 0x47, 0xcd, 0x81, 0x1c, 0x03, 0x37, 0x37,
+            0xa0, 0x65, 0xb4, 0xf3, 0x95, 0x9f, 0xd3, 0x0b, 0x7a, 0x92, 0x68, 0xf9, 0x1f, 0xdd,
+            0x0d, 0xb5, 0xfd, 0x1e, 0x3a, 0x21, 0xa1, 0x43, 0x57, 0x71, 0xb2, 0xb2, 0xdf, 0x22,
+            0x9e, 0xb0, 0xde, 0xc3, 0xdc, 0x96, 0xb0, 0xe4, 0x77, 0x7e, 0x1d, 0x75, 0x08, 0xdd,
+            0x93, 0x4a, 0xe7, 0x4d, 0xac, 0xae, 0x43, 0x03
         ]
     );
     let mut wrong_page_selector = page.unsigned.clone();
@@ -255,11 +247,6 @@ fn emit_manifest_refresh_signature_vectors() {
             manifest_id: target_manifest_id,
             manifest_generation: 2,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
-            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([37; 32]),
-            friend_submission_secret: FriendSubmissionSecret::from_bytes([38; 16]),
         })
         .unwrap();
     let envelope = root
@@ -298,9 +285,15 @@ fn emit_manifest_refresh_signature_vectors() {
         })
         .unwrap();
     let output = format!(
-        "REQUEST_SIGNATURE={}\nPAGE_SIGNATURE={}",
+        "REQUEST_SIGNATURE={}\nPAGE_SIGNATURE={}\nREQUEST_PUBLIC_KEY={}\nPAGE_PUBLIC_KEY={}\nREQUEST_UNSIGNED={}\nPAGE_UNSIGNED={}",
         data_encoding::HEXLOWER.encode(request.requester_signature.as_bytes()),
         data_encoding::HEXLOWER.encode(page.responder_signature.as_bytes()),
+        data_encoding::HEXLOWER.encode(requester.signing_key().public_key().as_bytes()),
+        data_encoding::HEXLOWER.encode(responder.signing_key().public_key().as_bytes()),
+        data_encoding::HEXLOWER
+            .encode(&hub_core::codec::encode_canonical_body(&request.unsigned).unwrap()),
+        data_encoding::HEXLOWER
+            .encode(&hub_core::codec::encode_canonical_body(&page.unsigned).unwrap()),
     );
     if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
         std::fs::write(path, format!("{output}\n")).unwrap();

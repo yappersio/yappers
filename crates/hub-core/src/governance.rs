@@ -1,5 +1,13 @@
 //! Explicit V1 governance and device source-chain wire bodies.
 
+mod authorization;
+pub use authorization::{AuthorizationExtensions, DeviceAuthorizedPayload};
+mod current;
+pub use current::{
+    GovernanceActionKind, GovernanceEnvelope, GovernanceOpIdBody, GovernanceUnsigned,
+    derive_governance_op_id,
+};
+
 use crate::codec::canonical_body;
 use serde::{Deserialize, Serialize};
 
@@ -7,37 +15,22 @@ use crate::{
     bounded::{BoundedBytes, BoundedVec},
     codec::{CanonicalWireError, WireBody},
     domains::IdentifierDomain,
-    ids::{
-        AccountId, DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
-        ManifestId, OperationId, ScopeId,
-    },
+    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, ManifestId, OperationId, ScopeId},
     limits::{
         GOVERNANCE_ACTION_PAYLOAD_BYTES, GOVERNANCE_HEADS_PARENTS, GOVERNANCE_SIGNED_OP_BODY_BYTES,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
     message::MessageType,
-    validation::{StableDeviceAuthorityIssue, require_nonzero, validate_stable_device_authority},
+    validation::require_nonzero,
     wire::{
-        DeviceOperationKind, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, ScopeKind,
-        SparseMerkleRoot, WireVersion, X25519PublicKey,
+        DeviceOperationKind, Ed25519PublicKey, Ed25519Signature, ScopeKind, SparseMerkleRoot,
+        WireVersion,
     },
 };
 
 pub type GovernanceRefs = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type DomainOperationPayload = BoundedBytes<SIGNED_OP_DOMAIN_PAYLOAD_BYTES>;
 pub type GovernanceActionPayload = BoundedBytes<GOVERNANCE_ACTION_PAYLOAD_BYTES>;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceAuthorizedPayload {
-    pub version: WireVersion,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-    pub signing_public_key: Ed25519PublicKey,
-    pub encryption_public_key: X25519PublicKey,
-    pub iroh_endpoint_id: IrohEndpointId,
-    pub mailbox_inbox_id: MailboxInboxId,
-    pub ext: crate::codec::OpaqueExtensions,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRevokedWithLanesPayload {
@@ -51,25 +44,6 @@ pub struct DeviceRevokedWithLanesPayload {
     pub ext: crate::codec::OpaqueExtensions,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GovernanceOpIdBody {
-    pub version: WireVersion,
-    pub account_id: AccountId,
-    pub parents: GovernanceRefs,
-    pub logical_height: u64,
-    pub action_kind: GovernanceActionKind,
-    pub action_schema_version: u16,
-    pub action_payload: GovernanceActionPayload,
-    pub ext: crate::codec::OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GovernanceUnsigned {
-    pub version: WireVersion,
-    pub governance_op_id: GovernanceOpId,
-    pub id_body: GovernanceOpIdBody,
-}
-
 /// The explicit v1 governance signer tag. Device=0 and Root=1 are frozen wire codes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GovernanceSigner {
@@ -77,16 +51,6 @@ pub enum GovernanceSigner {
         signing_public_key: Ed25519PublicKey,
     },
     Root,
-}
-
-/// Root and device authority share one unsigned operation body, but signature
-/// domains and accepted actions remain distinct. The reducer binds a device
-/// signer to its exact selected root authorization.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GovernanceEnvelope {
-    pub signer: GovernanceSigner,
-    pub unsigned: GovernanceUnsigned,
-    pub signature: Ed25519Signature,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,89 +160,6 @@ fn validate_revoke_shape(
     }
 }
 
-impl DeviceAuthorizedPayload {
-    pub fn validate_shape_without_account(&self) -> Result<(), GovernanceShapeError> {
-        validate_stable_device_authority(
-            self.device_id,
-            self.device_generation,
-            self.signing_public_key,
-            self.encryption_public_key,
-            self.iroh_endpoint_id,
-        )
-        .map_err(|issue| match issue {
-            StableDeviceAuthorityIssue::DeviceId => GovernanceShapeError::ZeroDeviceId,
-            StableDeviceAuthorityIssue::DeviceGeneration => {
-                GovernanceShapeError::InvalidDeviceGeneration
-            }
-            StableDeviceAuthorityIssue::SigningPublicKey => GovernanceShapeError::ZeroSigningKey,
-            StableDeviceAuthorityIssue::EncryptionPublicKey => {
-                GovernanceShapeError::ZeroEncryptionKey
-            }
-            StableDeviceAuthorityIssue::IrohEndpointId => GovernanceShapeError::ZeroEndpointId,
-        })?;
-        if !require_nonzero(self.mailbox_inbox_id.as_bytes()) {
-            return Err(GovernanceShapeError::ZeroMailboxInboxId);
-        }
-        Ok(())
-    }
-}
-
-impl GovernanceOpIdBody {
-    pub fn validate_shape(&self) -> Result<(), GovernanceShapeError> {
-        if !require_nonzero(self.account_id.as_bytes()) {
-            return Err(GovernanceShapeError::ZeroAccountId);
-        }
-        if self
-            .parents
-            .as_slice()
-            .iter()
-            .any(|parent| !require_nonzero(parent.as_bytes()))
-        {
-            return Err(GovernanceShapeError::ZeroGovernanceParentId);
-        }
-        if !is_strictly_sorted(self.parents.as_slice()) {
-            return Err(GovernanceShapeError::GovernanceParentsNotSortedUnique);
-        }
-        if self.action_schema_version != 1
-            && !(self.action_kind == GovernanceActionKind::AUTHORIZE
-                && self.action_schema_version == 2)
-        {
-            return Err(GovernanceShapeError::UnsupportedActionSchema);
-        }
-        if (self.parents.is_empty() && self.logical_height != 0)
-            || (!self.parents.is_empty() && self.logical_height == 0)
-        {
-            return Err(GovernanceShapeError::InvalidLogicalHeight);
-        }
-        match self.action_kind {
-            GovernanceActionKind::AUTHORIZE => {
-                let payload = crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
-                    self.action_payload.as_slice(),
-                )
-                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
-                payload.validate_shape_without_account()?;
-            }
-            GovernanceActionKind::REVOKE_WITH_LANES => {
-                crate::codec::decode_canonical_body::<DeviceRevokedWithLanesPayload>(
-                    self.action_payload.as_slice(),
-                )
-                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
-            }
-            GovernanceActionKind::DEVICE_ACTIVATED => {
-                let payload = crate::codec::decode_canonical_body::<DeviceActivatedPayload>(
-                    self.action_payload.as_slice(),
-                )
-                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
-                if payload.account_id != self.account_id || self.parents.is_empty() {
-                    return Err(GovernanceShapeError::InvalidActionPayload);
-                }
-            }
-            _ => return Err(GovernanceShapeError::InvalidActionPayload),
-        }
-        Ok(())
-    }
-}
-
 impl ScopeIdBody {
     #[must_use]
     pub fn account(account_id: AccountId) -> Self {
@@ -310,30 +191,6 @@ impl OperationIdBody {
     }
 }
 
-impl GovernanceUnsigned {
-    pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
-        self.id_body.validate_shape()?;
-        let derived = derive_governance_op_id(&self.id_body)
-            .map_err(|_| GovernanceShapeError::IdentifierEncodingFailed)?;
-        if derived != self.governance_op_id {
-            return Err(GovernanceShapeError::IdentifierMismatch);
-        }
-        Ok(())
-    }
-}
-
-impl GovernanceEnvelope {
-    pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
-        self.unsigned.validate_integrity()?;
-        if matches!(self.signer, GovernanceSigner::Device { .. })
-            != (self.unsigned.id_body.action_kind == GovernanceActionKind::DEVICE_ACTIVATED)
-        {
-            return Err(GovernanceShapeError::InvalidActionPayload);
-        }
-        Ok(())
-    }
-}
-
 impl SignedOpUnsigned {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.id_body.validate_source_link()?;
@@ -350,10 +207,6 @@ impl SignedOp {
     pub fn validate_integrity(&self) -> Result<(), GovernanceShapeError> {
         self.unsigned.validate_integrity()
     }
-}
-
-fn is_strictly_sorted<T: Ord>(values: &[T]) -> bool {
-    values.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -376,8 +229,6 @@ pub enum GovernanceShapeError {
     ZeroEncryptionKey,
     #[error("device EndpointId must not be zero")]
     ZeroEndpointId,
-    #[error("mailbox inbox id must not be zero")]
-    ZeroMailboxInboxId,
     #[error("V1 governance action schema version must be one")]
     UnsupportedActionSchema,
     #[error("governance genesis height must be zero and non-genesis height must be nonzero")]
@@ -396,16 +247,6 @@ pub enum GovernanceShapeError {
     IdentifierMismatch,
     #[error("canonical identifier body could not be encoded")]
     IdentifierEncodingFailed,
-}
-
-pub fn derive_governance_op_id(
-    body: &GovernanceOpIdBody,
-) -> Result<GovernanceOpId, CanonicalWireError> {
-    let canonical = crate::codec::encode_canonical_body(body)?;
-    Ok(GovernanceOpId::from_bytes(blake3::derive_key(
-        IdentifierDomain::GovernanceOperation.as_str(),
-        &canonical,
-    )))
 }
 
 /// A word restore has no pairing bootstrap. Bind its self-activation to the
@@ -459,39 +300,11 @@ canonical_body!(
     ext = crate::limits::SMALL_EXTENSION_BYTES
 );
 canonical_body!(
-    DeviceAuthorizedPayload,
-    "device-authorized-v1",
-    GOVERNANCE_ACTION_PAYLOAD_BYTES,
-    DeviceAuthorizedPayload::validate_shape_without_account;
-    ext = crate::limits::SMALL_EXTENSION_BYTES
-);
-canonical_body!(
     DeviceRevokedWithLanesPayload,
     "device-revoked-with-lanes-v1",
     GOVERNANCE_ACTION_PAYLOAD_BYTES,
     DeviceRevokedWithLanesPayload::validate_freeze_point;
     ext = crate::limits::SMALL_EXTENSION_BYTES
-);
-canonical_body!(
-    GovernanceOpIdBody,
-    "governance-op-id-body-v1",
-    GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    GovernanceOpIdBody::validate_shape;
-    ext = crate::limits::SMALL_EXTENSION_BYTES
-);
-canonical_body!(
-    GovernanceUnsigned,
-    "root-governance-unsigned-v1",
-    GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    GovernanceUnsigned::validate_integrity;
-    forward_ext = id_body, crate::limits::SMALL_EXTENSION_BYTES
-);
-canonical_body!(
-    GovernanceEnvelope,
-    "root-governance-v1",
-    GOVERNANCE_SIGNED_OP_BODY_BYTES,
-    GovernanceEnvelope::validate_integrity;
-    nested = |value: &GovernanceEnvelope| crate::codec::validate_nested_body(&value.unsigned)
 );
 canonical_body!(
     ScopeIdBody,

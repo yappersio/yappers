@@ -7,11 +7,6 @@ const rows = [...securityErrorCopy, ...communicationErrorCopy];
 
 const copy = new Map(rows.map(([context, code, en, tr]) => [context + ":" + code, [en, tr] as const]));
 export function contextualErrorCopy(locale: Locale, context: string, code: string, date?: string | null): string | null {
-  if (context === "mailbox.refusal" && code === "mailbox_rotation_in_grace" && date != null) {
-    return locale === "tr"
-      ? `Posta kutun yeni değişti. ${date} sonrası başkasına geçebilirsin; öncekine şimdi dönebilirsin.`
-      : `Your mailbox just changed. Switch to another after ${date}; going back works now.`;
-  }
   const parents: Readonly<Record<string, string>> = {
     "dmFiles.errorMessage": "scopedSpaces.errorMessage",
     "dmFiles.sendFailed": "messages.sendFailed",

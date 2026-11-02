@@ -114,24 +114,6 @@ fn a_corrupt_authoritative_row_opens_degraded_and_is_kept() {
     assert!(table.get([9_u8; 3].as_slice()).unwrap().is_some());
 }
 
-/// A check that stays in the open reports its table there, before any pass
-/// after open, and the open succeeds.
-#[test]
-fn a_corrupt_bounded_table_is_reported_by_the_open_itself() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    insert_raw(&store, schema::MAILBOX_RECEIPT_OBLIGATIONS, &[9; 3]);
-    drop(store);
-
-    let store = Store::open(Some(directory.path())).unwrap();
-
-    assert_eq!(
-        store.table_state("mailbox_receipt_obligations"),
-        Some(StoreTableState::Degraded)
-    );
-    assert_eq!(store.store_health.deferred_runs.load(Ordering::Relaxed), 0);
-}
-
 #[test]
 fn a_corrupt_identity_marker_still_fails_the_open() {
     let directory = tempfile::tempdir().unwrap();

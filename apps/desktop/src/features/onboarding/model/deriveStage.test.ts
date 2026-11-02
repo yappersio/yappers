@@ -227,8 +227,7 @@ function readySnapshot(
       supportedSchemaVersion: 1,
       contentStorageDegraded: false,
       network: { state: networkState },
-      mailbox: { state: "ready" },
-    },
+      },
     account: {
       state: "ready",
       accountId: "account-id",

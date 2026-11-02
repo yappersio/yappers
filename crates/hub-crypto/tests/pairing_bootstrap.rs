@@ -19,7 +19,7 @@ use hub_core::{
     governance::{
         DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_document_id, derive_scope_id,
     },
-    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{GovernanceOpId, IrohEndpointId, PairingSessionId},
     limits::{
         DEVICE_SYNC_CONTROL_BODY_BYTES, DIRECT_ADDRESS_STRING_BYTES,
         PAIRING_BOOTSTRAP_BUNDLE_BYTES, PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES,
@@ -407,7 +407,7 @@ fn bootstrap_requires_complete_bounded_catch_up_scans() {
     oversized.catch_up.governance_page_records = 513;
     assert!(oversized.validate_shape().is_err());
 
-    let account = fixture.bundle.manifest.id_body.account_id;
+    let account = fixture.bundle.manifest.decode().unwrap().id_body.account_id;
     let id_body = DocumentIdBody {
         version: WireVersion::new(),
         scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
@@ -494,13 +494,13 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
         .sign_account_governance_request(AccountGovernanceRequestUnsigned {
             ext: Default::default(),
             version: WireVersion::new(),
-            account_id: fixture.bundle.manifest.id_body.account_id,
-            target_manifest_id: fixture.bundle.manifest.manifest_id,
+            account_id: fixture.bundle.manifest.decode().unwrap().id_body.account_id,
+            target_manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
             target_heads: heads.clone(),
             bootstrap_hash: envelope.bootstrap_hash,
             requester_device_id: fixture.initiator.device_id(),
             requester_device_generation: fixture.initiator.generation(),
-            requester_manifest_id: fixture.bundle.manifest.manifest_id,
+            requester_manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
             initiator_endpoint_id: fixture.transcript.offer.initiator_endpoint_id,
             responder_endpoint_id: fixture.transcript.challenge.approver_endpoint_id,
             request_nonce: AccountGovernanceRequestNonce::from_bytes([81; 32]),
@@ -580,7 +580,7 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     let mut governance = fixture.governance.clone();
     governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
     let evidence = AccountGovernanceEvidenceSetBody::from_envelopes(
-        fixture.bundle.manifest.id_body.account_id,
+        fixture.bundle.manifest.decode().unwrap().id_body.account_id,
         &governance,
     )
     .unwrap();
@@ -605,7 +605,7 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
             bootstrap_hash: request.unsigned.bootstrap_hash,
             responder_device_id: fixture.approver.device_id(),
             responder_device_generation: fixture.approver.generation(),
-            responder_manifest_id: fixture.bundle.manifest.manifest_id,
+            responder_manifest_id: fixture.bundle.manifest.decode().unwrap().manifest_id,
             initiator_endpoint_id: request.unsigned.initiator_endpoint_id,
             responder_endpoint_id: request.unsigned.responder_endpoint_id,
             closure_id: derive_account_governance_closure_id(&closure).unwrap(),
@@ -679,7 +679,9 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     // serve it. Its selector comes from the selected authorization, not membership.
     assert_eq!(
         wrong_source_bundle.validate_shape(),
-        Err(hub_core::pairing_bootstrap::PairingBootstrapShapeError::InvalidSourceBinding)
+        Err(hub_core::codec::CanonicalShapeError::new(
+            "pairing source is not active"
+        ))
     );
     assert!(derive_pairing_bootstrap_hash(&wrong_source_bundle).is_err());
     assert!(
@@ -764,7 +766,7 @@ fn print_pairing_bootstrap_vectors() {
     let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
     let (envelope, confirmation) = bootstrap_vector_fixture(&fixture, &secret, &exporter);
     let output = format!(
-        "bootstrap-hash={}\nbootstrap-encapsulation={}\nbootstrap-ciphertext-hash={}\nbootstrap-envelope-hash={}\nconfirmation-encapsulation={}\nconfirmation-ciphertext={}\nconfirmation-body-hash={}",
+        "bootstrap-hash={}\nbootstrap-encapsulation={}\nbootstrap-ciphertext-hash={}\nbootstrap-envelope-hash={}\nconfirmation-encapsulation={}\nconfirmation-ciphertext={}\nconfirmation-body-hash={}\ncanonical-bundle={}\nbootstrap-ciphertext={}\ncanonical-envelope={}\ncanonical-confirmation={}",
         hex(envelope.bootstrap_hash.as_bytes()),
         hex(envelope.encapsulation.as_bytes()),
         hex(blake3::hash(envelope.ciphertext.as_slice()).as_bytes()),
@@ -772,6 +774,10 @@ fn print_pairing_bootstrap_vectors() {
         hex(confirmation.encapsulation.as_bytes()),
         hex(confirmation.ciphertext.as_bytes()),
         hex(blake3::hash(&encode_canonical_body(&confirmation).unwrap()).as_bytes()),
+        hex(&encode_canonical_body(&fixture.bundle).unwrap()),
+        hex(envelope.ciphertext.as_slice()),
+        hex(&encode_canonical_body(&envelope).unwrap()),
+        hex(&encode_canonical_body(&confirmation).unwrap()),
     );
     if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
         std::fs::write(path, format!("{output}\n")).unwrap();
@@ -846,7 +852,7 @@ impl Fixture {
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
+
         let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
         let initiator = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let approver_endpoint = IrohEndpointId::from_bytes([31; 32]);
@@ -856,14 +862,12 @@ impl Fixture {
             .authorize_device(
                 &approver,
                 approver_endpoint,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
         let stale_manifest = manifest(
             &root,
-            mailbox,
             1,
             authorize_approver.unsigned.governance_op_id,
             vec![entry(&approver, approver_endpoint)],
@@ -871,7 +875,8 @@ impl Fixture {
         let stale_proof = ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: stale_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(stale_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: GovernanceProofOperations::new(vec![authorize_approver.clone()])
                 .unwrap(),
             checkpoint: None,
@@ -912,6 +917,8 @@ impl Fixture {
                     &approver,
                     offer.session_id,
                 ),
+
+                ext: Default::default(),
             },
             offer,
         };
@@ -919,14 +926,12 @@ impl Fixture {
             .authorize_pending_device(
                 &initiator,
                 initiator_endpoint,
-                mailbox,
                 GovernanceRefs::new(vec![authorize_approver.unsigned.governance_op_id]).unwrap(),
                 1,
             )
             .unwrap();
         let current_manifest = manifest(
             &root,
-            mailbox,
             2,
             authorization.unsigned.governance_op_id,
             vec![entry(&approver, approver_endpoint)],
@@ -940,7 +945,8 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization,
-            manifest: current_manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(current_manifest))
+                .expect("canonical manifest fixture"),
             source_device_id: approver.device_id(),
             source_device_generation: approver.generation(),
             source_endpoint_id: approver_endpoint,
@@ -971,7 +977,7 @@ fn pairing_manifest_authority(
     session_id: PairingSessionId,
 ) -> ManifestAuthorityCarrier {
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-        &proof.manifest,
+        &proof.manifest.decode().unwrap(),
         proof.governance_operations.as_slice(),
     )
     .unwrap();
@@ -1026,19 +1032,19 @@ fn entry(device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId) -> ActiveDe
 
 fn manifest(
     root: &RootSigningKey,
-    mailbox: MailboxInboxId,
+
     generation: u32,
     head: GovernanceOpId,
     mut entries: Vec<ActiveDeviceEntry>,
 ) -> DeviceManifest {
     entries.sort_by_key(|value| value.device_id);
     let id_body = ManifestIdBody {
+        ext: Default::default(),
         version: WireVersion::new(),
         account_id: root.account_id(),
         generation,
         governance_heads: GovernanceRefs::new(vec![head]).unwrap(),
         active_devices: ActiveDevices::new(entries).unwrap(),
-        mailbox_inbox_id: mailbox,
     };
     DeviceManifest {
         version: WireVersion::new(),

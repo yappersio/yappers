@@ -14,7 +14,7 @@
 //! does that.
 //!
 //! Owner 2026-10-13: a friend request's preview of its sender's photo
-//! (`crate::friend::FriendSmallAvatar`) is a small avatar of at most
+//! (the bounded thumbnail bytes) is a small avatar of at most
 //! [`FRIEND_SMALL_AVATAR_BYTES`] bytes and
 //! [`FRIEND_SMALL_AVATAR_MAX_DIMENSION`] pixels a side, which
 //! [`inspect_request_preview`] checks the same way.

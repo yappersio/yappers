@@ -8,7 +8,7 @@ use hub_core::{
     bounded::BoundedVec,
     governance::{DeviceActivatedPayload, GovernanceRefs},
     ids::GovernanceOpId,
-    mailbox_next::{
+    mailbox::{
         provisioning::ActivationRule,
         requests::{Auth, AuthRole},
     },

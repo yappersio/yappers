@@ -37,7 +37,6 @@ mimalloc = { workspace = true, features = ["extended"], optional = true }
 hub-app.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
-hub-mailbox = { path = "../../hub-mailbox" }
 hub-net.workspace = true
 hub-store.workspace = true
 # Test round 1, T16: the link image fetch (`link_image.rs`), at the version
@@ -206,6 +205,9 @@ objc2-core-audio-types = { version = "=0.3.2", default-features = false, feature
     "CoreAudioBaseTypes",
 ] }
 [dev-dependencies]
+hub-mailbox = { path = "../../hub-mailbox" }
+# Local service fixtures route only through explicit loopback hints.
+hub-net = { workspace = true, features = ["swarm-hooks"] }
 redb.workspace = true
 # Tests stand for another writer's route commit during the network start
 # (`hub_store::local_route_install_hooks`), which only this feature compiles.

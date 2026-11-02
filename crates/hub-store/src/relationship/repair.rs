@@ -71,6 +71,11 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
                         );
                     }
                 }
+                records.extend(super::request_nodes::rows::records(
+                    *account,
+                    summary.descriptor.id_body.peer_account,
+                    &read.open_table(schema::RELATIONSHIP_REQUEST_NODES)?,
+                )?);
                 if records.is_empty() {
                     // Nothing to rebuild from: the document stays for the sibling re-fetch.
                     continue;
@@ -93,7 +98,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
     if rebuilt.is_empty() {
         return Ok(false);
     }
-    let write = crate::durable_write(&database)?;
+    let write = crate::durable_write(database)?;
     let accounts = rebuilt
         .iter()
         .map(|(descriptor, _, _)| descriptor.account_id())
@@ -131,7 +136,7 @@ fn rebuild_unloadable_documents(database: &redb::Database) -> Result<bool, Relat
 }
 
 fn rebuild_inner(database: &redb::Database) -> Result<bool, RelationshipStoreError> {
-    let write = crate::durable_write(&database)?;
+    let write = crate::durable_write(database)?;
     let mut lanes = BTreeMap::<
         (AccountId, RelationshipLaneSelector),
         BTreeMap<RelationshipEventId, SignedRelationshipEvent>,

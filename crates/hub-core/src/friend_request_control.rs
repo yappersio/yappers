@@ -143,7 +143,7 @@ canonical_body!(
     FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
     FriendRequestUnsigned::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
-    nested = |value: &FriendRequestUnsigned| (&value.target).validate_nested_regions()
+    nested = |value: &FriendRequestUnsigned| value.target.validate_nested_regions()
 );
 canonical_body!(
     FriendRejectionUnsigned,
@@ -151,7 +151,7 @@ canonical_body!(
     FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
     FriendRejectionUnsigned::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
-    nested = |value: &FriendRejectionUnsigned| (&value.target).validate_nested_regions()
+    nested = |value: &FriendRejectionUnsigned| value.target.validate_nested_regions()
 );
 canonical_body!(
     FriendCancellationUnsigned,
@@ -159,7 +159,7 @@ canonical_body!(
     FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES,
     FriendCancellationUnsigned::validate_shape;
     ext = crate::limits::SMALL_EXTENSION_BYTES;
-    nested = |value: &FriendCancellationUnsigned| (&value.target).validate_nested_regions()
+    nested = |value: &FriendCancellationUnsigned| value.target.validate_nested_regions()
 );
 canonical_body!(
     SignedFriendRequest,

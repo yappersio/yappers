@@ -359,6 +359,10 @@ pub(crate) fn forget_refused_delivery_in_write(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The frontier guard is checked against the packet account, manifest and exact device generation."
+)]
 pub(crate) fn require_sender_authority_guard(
     write: &WriteTransaction,
     authority_guard: &crate::PeerGovernanceFrontierGuard,
@@ -1784,7 +1788,6 @@ fn compact_in_write(
     keep: Option<PacketId>,
 ) -> Result<u64, InboxStoreError> {
     {
-        let write = write;
         // Index rows that do not lead to a compactable record: dropped from the (derived) index
         // in this write, the record itself kept, so one bad row never stops compaction.
         let mut unreadable = Vec::new();
@@ -1861,7 +1864,7 @@ fn compact_in_write(
             }
         }
         for (_, _, _, _, envelope, receipt) in &candidates {
-            repair_receipt_index(&write, envelope, receipt, InboxCapacityClass::Typed)?;
+            repair_receipt_index(write, envelope, receipt, InboxCapacityClass::Typed)?;
         }
         let removed =
             u64::try_from(candidates.len()).map_err(|_| InboxStoreError::CountQuotaExceeded)?;
@@ -1876,7 +1879,7 @@ fn compact_in_write(
                         )
                         .ok_or(InboxStoreError::ByteQuotaExceeded)
                 })?;
-        let usage = apply_usage_delta(load_usage_in_write(&write)?, 0, removed, 0, removed_bytes)?;
+        let usage = apply_usage_delta(load_usage_in_write(write)?, 0, removed, 0, removed_bytes)?;
         {
             let mut inbox = write.open_table(schema::INBOX)?;
             for (_, packet_key, _, _, _, _) in &candidates {
@@ -1888,7 +1891,7 @@ fn compact_in_write(
             }
         }
         for (_, _, _, _, envelope, _) in &candidates {
-            prune_compacted_binding_in_write(&write, envelope)?;
+            prune_compacted_binding_in_write(write, envelope)?;
         }
         {
             let mut index = write.open_table(schema::INBOX_COMPACTION)?;

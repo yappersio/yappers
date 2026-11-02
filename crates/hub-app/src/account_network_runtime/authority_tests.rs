@@ -13,13 +13,7 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::SecretKey;
 
 use super::*;
-use crate::{
-    InitialVaultProtector,
-    friend_request_outbound::{
-        FriendDeliveryPath, send_friend_accept_on_endpoint, send_friend_request_on_endpoint,
-    },
-    rebuild::load_governance,
-};
+use crate::{InitialVaultProtector, rebuild::load_governance};
 
 struct TestAccount {
     app: Arc<HubApp>,
@@ -32,6 +26,7 @@ impl TestAccount {
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         app.create_account(InitialVaultProtector::WindowsUser)
             .unwrap();
+        crate::friend_test_support::install_windows(&app);
         Self {
             app,
             _directory: directory,
@@ -59,6 +54,16 @@ fn append_governance(app: &HubApp, account: AccountId, operation: GovernanceEnve
         )
         .unwrap();
     app.rebuild_current_account_authority(account).unwrap();
+    let authority = hub_viewbase::ValidatedMailboxAuthority::validate(account, operations).unwrap();
+    let prepared = app
+        .store()
+        .mailbox()
+        .prepare_control_authority(account, authority)
+        .unwrap();
+    app.store()
+        .mailbox()
+        .install_control_authority(prepared)
+        .unwrap();
     app.rebuild_account_view(account).unwrap();
 }
 
@@ -357,19 +362,12 @@ fn authorize_secondary(account: &TestAccount, device: &DeviceKeyBundle, endpoint
         .unwrap()
         .account_id();
     let root = account.app.unlock_local_root_windows().unwrap();
-    let mailbox = account
-        .app
-        .current_manifest_authority(local)
-        .unwrap()
-        .manifest()
-        .id_body
-        .mailbox_inbox_id;
     let (parents, height) = next_governance(&account.app, local);
     append_governance(
         &account.app,
         local,
         root.root()
-            .authorize_device(device, endpoint, mailbox, parents, height)
+            .authorize_device(device, endpoint, parents, height)
             .unwrap(),
     );
     root.lock();
@@ -459,48 +457,45 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
         .bind()
         .await
         .unwrap();
-    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let old_a_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&a.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
-    let old_b_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&b.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
+
+    let old_a_server = AccountProtocolServer::start(Arc::clone(&a.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let old_b_server = AccountProtocolServer::start(Arc::clone(&b.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let a_id = old_a_server.identity().account_id();
     let b_id = old_b_server.identity().account_id();
-    let request = send_friend_request_on_endpoint(
-        &a.app,
-        old_a_server.endpoint(),
-        &old_a_server.signing_device(),
-        b.app
-            .prepared_local_hub_card(now_ms().unwrap())
-            .unwrap()
-            .unwrap()
-            .card(),
-        hub_core::friend::FriendDisplayName::new("Mutual".to_owned()).unwrap(),
-        None,
-        now_ms().unwrap(),
+    let request = super::publication_tests::authored_request(&a.app, &old_a_server, &b.app, 231);
+    super::publication_tests::send_request(&a.app, &b.app, &old_a_server, &old_b_server, &request)
+        .await;
+    let accepted = b
+        .app
+        .friend_authoring()
+        .accept(
+            old_b_server.signing_device(),
+            b.app.current_manifest_authority(b_id).unwrap(),
+            b.app
+                .prepared_local_hub_card(now_ms().unwrap())
+                .unwrap()
+                .unwrap()
+                .card(),
+            a_id,
+            request.request_id,
+            now_ms().unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let receipt = super::publication_tests::send_decision(
+        &old_b_server,
+        old_a_server.endpoint_addr(),
+        &accepted,
     )
-    .await
-    .unwrap();
-    send_friend_accept_on_endpoint(
-        &b.app,
-        old_b_server.identity(),
-        old_b_server.endpoint(),
-        &old_b_server.signing_device(),
-        request.request_id,
-        now_ms().unwrap(),
-    )
-    .await
-    .unwrap();
+    .await;
+    b.app
+        .deliveries()
+        .apply_receipt_exchange(&receipt, now_ms().unwrap())
+        .unwrap();
     a.app.rebuild_account_view(a_id).unwrap();
     let queued = a
         .app
@@ -550,10 +545,10 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
         .await
         .unwrap();
     let a_card = a_node
-        .prepare_local_hub_card(&a.app, &mailbox_route, now_ms().unwrap())
+        .prepare_local_hub_card(&a.app, now_ms().unwrap())
         .unwrap();
     let b_card = b_node
-        .prepare_local_hub_card(&b.app, &mailbox_route, now_ms().unwrap())
+        .prepare_local_hub_card(&b.app, now_ms().unwrap())
         .unwrap();
     cache_card_without_peer_governance(&a, &b);
     cache_card_without_peer_governance(&b, &a);
@@ -596,13 +591,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
     );
     let served = Arc::new(tokio::sync::Barrier::new(2));
     let route = |card: &hub_core::hub_card::HubCard| {
-        crate::ManifestRefreshRoute::new(
-            card.unsigned.rotation_epoch,
-            card.unsigned.mailbox_service_endpoint_id,
-            card.unsigned.mailbox_service_direct_addresses.clone(),
-            card.unsigned.mailbox_service_relay_urls.clone(),
-            card.unsigned.friend_submission_secret.clone(),
-        )
+        crate::ManifestRefreshRoute::new(card.unsigned.rotation_epoch)
     };
     let a_router = HubRouterBuilder::new(a_node.endpoint().clone())
         .accept_handler(
@@ -729,6 +718,7 @@ async fn mutually_stale_contacts_admit_a_new_requester_and_resume_delivery() {
     let mut delivery = DeliveryRetryRuntime::spawn(
         Arc::clone(&a.app),
         a_node.endpoint().clone(),
+        a_node.shared_signing_device(),
         vec![route],
         DeliveryRetryRuntimeConfig::default(),
     )
@@ -784,13 +774,6 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
         .account_id();
     let root = peer.app.unlock_local_root_windows().unwrap();
     let revoked = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
-    let mailbox_id = peer
-        .app
-        .current_manifest_authority(peer_account)
-        .unwrap()
-        .manifest()
-        .id_body
-        .mailbox_inbox_id;
     let (parents, height) = next_governance(&peer.app, peer_account);
     append_governance(
         &peer.app,
@@ -799,7 +782,6 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             .authorize_device(
                 &revoked,
                 IrohEndpointId::from_bytes([210; 32]),
-                mailbox_id,
                 parents,
                 height,
             )
@@ -809,52 +791,54 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
         .bind()
         .await
         .unwrap();
-    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
-    let observer_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&observer.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
-    let peer_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&peer.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
+
+    let observer_server =
+        AccountProtocolServer::start(Arc::clone(&observer.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    let peer_server = AccountProtocolServer::start(Arc::clone(&peer.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let observer_account = observer_server.identity().account_id();
     let observer_device = observer_server.signing_device();
     let observed_now_ms = now_ms().unwrap();
-    let peer_card = peer
-        .app
-        .prepared_local_hub_card(observed_now_ms)
-        .unwrap()
-        .unwrap();
-    let request = send_friend_request_on_endpoint(
+    let request =
+        super::publication_tests::authored_request(&observer.app, &observer_server, &peer.app, 213);
+    super::publication_tests::send_request(
         &observer.app,
-        observer_server.endpoint(),
-        &observer_device,
-        peer_card.card(),
-        hub_core::friend::FriendDisplayName::new("Observer".to_owned()).unwrap(),
-        None,
-        observed_now_ms,
-    )
-    .await
-    .unwrap();
-    assert_eq!(request.path, FriendDeliveryPath::DirectReceipt);
-    let accepted = send_friend_accept_on_endpoint(
         &peer.app,
-        peer_server.identity(),
-        peer_server.endpoint(),
-        &peer_server.signing_device(),
-        request.request_id,
-        observed_now_ms + 1,
+        &observer_server,
+        &peer_server,
+        &request,
     )
-    .await
-    .unwrap();
-    assert_eq!(accepted.path, FriendDeliveryPath::DirectReceipt);
+    .await;
+    let accepted = peer
+        .app
+        .friend_authoring()
+        .accept(
+            peer_server.signing_device(),
+            peer.app.current_manifest_authority(peer_account).unwrap(),
+            peer.app
+                .prepared_local_hub_card(observed_now_ms)
+                .unwrap()
+                .unwrap()
+                .card(),
+            observer_account,
+            request.request_id,
+            observed_now_ms + 1,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let receipt = super::publication_tests::send_decision(
+        &peer_server,
+        observer_server.endpoint_addr(),
+        &accepted,
+    )
+    .await;
+    peer.app
+        .deliveries()
+        .apply_receipt_exchange(&receipt, observed_now_ms + 1)
+        .unwrap();
     observer.app.rebuild_account_view(observer_account).unwrap();
     let old_peer_governance = observer
         .app
@@ -906,20 +890,15 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
             .authorize_device(
                 &paired,
                 IrohEndpointId::from_bytes([212; 32]),
-                mailbox_id,
                 parents,
                 height,
             )
             .unwrap(),
     );
     root.lock();
-    let peer_server = AccountProtocolServer::start_with_mailbox_route(
-        Arc::clone(&peer.app),
-        EndpointMode::LocalOnly,
-        &mailbox_route,
-    )
-    .await
-    .unwrap();
+    let peer_server = AccountProtocolServer::start(Arc::clone(&peer.app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
     let newer = peer
         .app
         .prepared_local_hub_card(now_ms().unwrap())
@@ -977,7 +956,6 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
     let mut runtime = AccountNetworkRuntime::start_with_config(
         Arc::clone(&observer.app),
         EndpointMode::LocalOnly,
-        &mailbox_route,
         config,
     )
     .await

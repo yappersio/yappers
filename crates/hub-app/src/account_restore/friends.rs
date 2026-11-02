@@ -33,21 +33,16 @@ use super::*;
 use hub_core::time::unix_now_ms_saturating;
 use hub_core::{
     codec::encode_canonical_body,
-    mailbox::MailboxOutcomeResponse,
     restore_locator::{
         RESTORE_LOCATOR_LIFETIME_MS, RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE, RecoveryHolderHint,
         RestoreLocatorBody, RestoreRendezvousGrant, SignedRestoreRendezvousGrant,
     },
-    wire::{
-        ContactState, ContentType, MailboxOperation, MailboxOutcome, PayloadClass, WireVersion,
-    },
+    wire::{ContactState, ContentType, PayloadClass, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy, RestoreRendezvousSecrets};
 use hub_net::{
     EndpointMode, HubConnection, HubDialer, HubProtocol, HubProtocolHandler, IrohEndpoint,
-    IrohEndpointAddr, MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest,
-    MailboxProtocolResponse, MailboxProtocolService, MailboxProtocolServiceError,
-    ProtocolAcceptError, ProtocolLimits, read_wire_body,
+    IrohEndpointAddr, ProtocolAcceptError, ProtocolLimits, read_wire_body,
     short_code_registry::{
         PkarrShortCodeRegistry, ShortCodeRegistry, ShortCodeRegistryError, restore_locator_record,
     },
@@ -175,72 +170,8 @@ impl crate::HubApp {
     }
 }
 
-pub(crate) struct FriendHistoryService {
-    app: Arc<crate::HubApp>,
-    local: AccountId,
-    endpoint: IrohEndpointId,
-}
-impl std::fmt::Debug for FriendHistoryService {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FriendHistoryService")
-            .field("local", &self.local)
-            .finish()
-    }
-}
-impl MailboxProtocolService for FriendHistoryService {
-    async fn handle(
-        &self,
-        peer: MailboxPeer,
-        request: MailboxProtocolRequest,
-    ) -> Result<MailboxProtocolResponse, MailboxProtocolServiceError> {
-        let MailboxProtocolRequest::RecoveryRead {
-            request_id,
-            request,
-        } = request
-        else {
-            return Err(MailboxProtocolServiceError::InvalidRequest);
-        };
-        let app = Arc::clone(&self.app);
-        let local = self.local;
-        let endpoint = self.endpoint;
-        let claimant = peer.transport().endpoint_id();
-        let limit = request.unsigned.limit;
-        let history = tokio::task::spawn_blocking(move || {
-            app.store()
-                .prepare_peer_account_restore_history(local, &request, claimant, endpoint)
-        })
-        .await
-        .map_err(|_| MailboxProtocolServiceError::Rejected("recovery worker stopped"))?
-        .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?;
-        match history {
-            Some(history) => MailboxProtocolResponse::from_recovery_history(
-                history.snapshot().clone(),
-                history.governance(),
-                limit,
-            ),
-            None => Ok(MailboxProtocolResponse::Outcome {
-                operation: MailboxOperation::RECOVERY_READ,
-                request_id,
-                response: MailboxOutcomeResponse {
-                    version: WireVersion::new(),
-                    outcome: MailboxOutcome::NOT_FOUND,
-                    ext: Default::default(),
-                },
-            }),
-        }
-    }
-}
-pub(crate) fn history_handler(
-    app: Arc<crate::HubApp>,
-    local: AccountId,
-    endpoint: IrohEndpointId,
-) -> MailboxProtocolHandler<FriendHistoryService> {
-    MailboxProtocolHandler::new_friend_recovery(FriendHistoryService {
-        app,
-        local,
-        endpoint,
-    })
-}
+mod history;
+pub(crate) use history::history_handler;
 
 /// The friend accounts one restore attempt takes candidates from.
 pub(crate) const MAX_RENDEZVOUS_HOLDERS: usize = 64;

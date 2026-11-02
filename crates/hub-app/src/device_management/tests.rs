@@ -9,7 +9,7 @@ use hub_core::{
     },
     ids::{FriendRequestId, IrohEndpointId},
     relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
+        RelationshipCausalParents, RelationshipContactRemoved, RelationshipEventIdBody,
         RelationshipEventUnsigned, derive_relationship_event_id,
     },
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
@@ -71,7 +71,6 @@ fn revoke_empty_generation(pending: bool) {
     let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
 
     let current = load_current_governance(app.store(), account_id).unwrap();
-    let complete = validate_complete_governance(account_id, current.operations()).unwrap();
     let payload = DeviceAuthorizedPayload {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -80,7 +79,6 @@ fn revoke_empty_generation(pending: bool) {
         signing_public_key: target.signing_key().public_key(),
         encryption_public_key: target.encryption_key().public_key(),
         iroh_endpoint_id: IrohEndpointId::from_bytes([70; 32]),
-        mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
     };
     let root = unlock_root(&app, account_id, &password);
     let authorization = if pending {
@@ -182,7 +180,6 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
     let account_id = initialized.identity().account_id();
     let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(120)).unwrap();
     let current = load_current_governance(app.store(), account_id).unwrap();
-    let complete = validate_complete_governance(account_id, current.operations()).unwrap();
     let root = unlock_root(&app, account_id, &password);
     let authorization = root
         .root()
@@ -195,7 +192,6 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
                 signing_public_key: target.signing_key().public_key(),
                 encryption_public_key: target.encryption_key().public_key(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes([121; 32]),
-                mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
             },
             GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
             1,
@@ -423,7 +419,6 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
     let account_id = initialized.identity().account_id();
     let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap();
     let current = load_current_governance(app.store(), account_id).unwrap();
-    let complete = validate_complete_governance(account_id, current.operations()).unwrap();
     let authorization = unlock_root(&app, account_id, &password)
         .root()
         .authorize_device_payload(
@@ -435,7 +430,6 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
                 signing_public_key: target.signing_key().public_key(),
                 encryption_public_key: target.encryption_key().public_key(),
                 iroh_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-                mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
             },
             GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
             1,
@@ -458,13 +452,12 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         .unwrap();
 
     let peer_account = AccountId::from_bytes([201; 32]);
-    let requested = RelationshipContactRequested {
+    let requested = RelationshipContactRemoved {
         ext: Default::default(),
         version: WireVersion::new(),
         request_id: FriendRequestId::from_bytes([7; 16]),
         peer_account,
-        display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
+        accepted_event_id: hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
     };
     let event_body = RelationshipEventIdBody {
         ext: Default::default(),
@@ -476,9 +469,12 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         author_manifest_id: manifest.manifest_id,
         lane_seq: 1,
         previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
+        causal_parents: RelationshipCausalParents::new(vec![
+            hub_core::ids::RelationshipEventId::from_bytes([199; 32]),
+        ])
+        .unwrap(),
         created_at_ms: 1,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+        event_kind: RelationshipEventKind::CONTACT_REMOVED,
         event_body: BoundedBytes::new(encode_canonical_body(&requested).unwrap()).unwrap(),
     };
     let event = target

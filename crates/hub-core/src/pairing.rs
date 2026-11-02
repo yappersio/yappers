@@ -1,5 +1,13 @@
 //! Bounded pairing offer, QR payload, approver challenge, and public transcript bodies.
 
+mod proposal;
+mod targets;
+pub use proposal::{
+    PAIRING_PROPOSAL_MAX_BYTES, PairingAuthorizationProposal, PairingProposalExtensions,
+    PairingSlotProposals,
+};
+pub use targets::{PairingChallengeExtensions, PairingSlotTargets};
+
 use std::net::SocketAddr;
 
 use serde::{Deserialize, Serialize};
@@ -93,6 +101,8 @@ pub struct PairingApproverChallenge {
     pub approver_route: Option<DeviceRouteEnvelope>,
     pub approver_nonce: PairingNonce,
     pub manifest_authority: ManifestAuthorityCarrier,
+    /// Trailing E512 advisory allocation targets, bound into the existing transcript.
+    pub ext: PairingChallengeExtensions,
 }
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,20 +127,6 @@ pub struct PairingCompletion {
     pub session_id: PairingSessionId,
     pub initiator_confirmation_digest: PairingConfirmationDigest,
     pub ext: crate::codec::OpaqueExtensions,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairingAuthorizationProposal {
-    pub version: WireVersion,
-    pub session_id: PairingSessionId,
-    pub requested_account_id: AccountId,
-    pub initiator_device_id: DeviceId,
-    pub proposed_device_generation: u32,
-    pub signing_public_key: Ed25519PublicKey,
-    pub encryption_public_key: X25519PublicKey,
-    pub transcript_digest: PairingTranscriptDigest,
-    pub stable_device_proof: PairingStableDeviceProof,
-    pub initial_route: Option<DeviceRouteEnvelope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +185,14 @@ impl std::fmt::Debug for PairingApproverChallenge {
         formatter
             .debug_struct("PairingApproverChallenge")
             .field("mode", &self.mode)
+            .field(
+                "slot_target_count",
+                &self
+                    .ext
+                    .slot_targets
+                    .as_ref()
+                    .map_or(0, PairingSlotTargets::len),
+            )
             .field(
                 "manifest_authority_pages_required",
                 &self.manifest_authority.requires_pages(),
@@ -282,7 +286,12 @@ impl PairingApproverChallenge {
         if let Some(proof_bytes) = &self.manifest_authority.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
-            self.validate_for_derived_manifest(&proof.manifest)?;
+            self.validate_for_derived_manifest(
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?,
+            )?;
         }
         Ok(())
     }
@@ -329,6 +338,8 @@ impl PairingApproverChallenge {
     }
 
     fn validate_shape_without_authority(&self) -> Result<(), PairingShapeError> {
+        self.known_slot_targets()
+            .map_err(|_| PairingShapeError::AuthorizationTranscriptMismatch)?;
         if self.mode != PairingMode::QR {
             return Err(PairingShapeError::UnsupportedMode);
         }
@@ -387,7 +398,12 @@ impl PairingPreAuthorizationTranscript {
         if let Some(proof_bytes) = &self.challenge.manifest_authority.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
                 .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?;
-            self.validate_for_derived_manifest(&proof.manifest)?;
+            self.validate_for_derived_manifest(
+                &proof
+                    .manifest
+                    .decode()
+                    .map_err(|_| PairingShapeError::InvalidApproverManifestProof)?,
+            )?;
         }
         Ok(())
     }
@@ -515,93 +531,6 @@ impl PairingAuthorizationRequest {
         if self.session_id != transcript.offer.session_id
             || self.expires_at_ms != transcript.offer.expires_at_ms
             || self.transcript_digest != digest
-        {
-            return Err(PairingShapeError::AuthorizationTranscriptMismatch);
-        }
-        Ok(())
-    }
-}
-
-impl PairingAuthorizationProposal {
-    /// Validates optional route evidence for independent cache admission.
-    pub fn validate_initial_route_shape(&self) -> Result<(), PairingShapeError> {
-        if let Some(route) = &self.initial_route {
-            route
-                .validate_shape()
-                .map_err(|_| PairingShapeError::InvalidInitialRoute)?;
-            if route.unsigned.account_id != self.requested_account_id
-                || route.unsigned.device_id != self.initiator_device_id
-                || route.unsigned.device_generation != self.proposed_device_generation
-                || all_zero(route.device_signature.as_bytes())
-            {
-                return Err(PairingShapeError::InvalidInitialRoute);
-            }
-        }
-        Ok(())
-    }
-    pub fn validate_shape(&self) -> Result<(), PairingShapeError> {
-        if all_zero(self.session_id.as_bytes()) {
-            return Err(PairingShapeError::ZeroSessionId);
-        }
-        if all_zero(self.requested_account_id.as_bytes()) {
-            return Err(PairingShapeError::ZeroRequestedAccountId);
-        }
-        if all_zero(self.initiator_device_id.as_bytes()) {
-            return Err(PairingShapeError::ZeroDeviceId);
-        }
-        if self.proposed_device_generation == 0 {
-            return Err(PairingShapeError::ZeroDeviceGeneration);
-        }
-        if all_zero(self.signing_public_key.as_bytes()) {
-            return Err(PairingShapeError::ZeroSigningKey);
-        }
-        if all_zero(self.encryption_public_key.as_bytes()) {
-            return Err(PairingShapeError::ZeroEncryptionKey);
-        }
-        if all_zero(self.transcript_digest.as_bytes()) {
-            return Err(PairingShapeError::ZeroTranscriptDigest);
-        }
-        self.stable_device_proof.validate_shape()?;
-        let proof = &self.stable_device_proof.unsigned;
-        if proof.device_id != self.initiator_device_id
-            || proof.device_generation != self.proposed_device_generation
-            || proof.signing_public_key != self.signing_public_key
-            || proof.encryption_public_key != self.encryption_public_key
-            || proof.requested_account_id != self.requested_account_id
-        {
-            return Err(PairingShapeError::InvalidStableDeviceProof);
-        }
-        if self.initial_route.as_ref().is_some_and(|route| {
-            route.unsigned.account_id != self.requested_account_id
-                || route.unsigned.device_id != self.initiator_device_id
-                || route.unsigned.device_generation != self.proposed_device_generation
-                || route.validate_shape().is_err()
-        }) {
-            return Err(PairingShapeError::InvalidInitialRoute);
-        }
-        Ok(())
-    }
-
-    pub fn validate_for_transcript(
-        &self,
-        transcript: &PairingPreAuthorizationTranscript,
-    ) -> Result<(), PairingShapeError> {
-        self.validate_shape()?;
-        transcript.validate_shape()?;
-        let offer = &transcript.offer;
-        let proof = &self.stable_device_proof.unsigned;
-        let digest = derive_pairing_transcript_digest(transcript)
-            .map_err(|_| PairingShapeError::AuthorizationTranscriptMismatch)?;
-        if self.session_id != offer.session_id
-            || self.requested_account_id != transcript.challenge.requested_account_id
-            || self.initiator_device_id != offer.initiator_device_id
-            || self.proposed_device_generation != offer.proposed_device_generation
-            || self.signing_public_key != offer.signing_public_key
-            || self.encryption_public_key != offer.encryption_public_key
-            || self.transcript_digest != digest
-            || proof.session_id != offer.session_id
-            || proof.transcript_digest != digest
-            || proof.iroh_endpoint_id != offer.initiator_endpoint_id
         {
             return Err(PairingShapeError::AuthorizationTranscriptMismatch);
         }
@@ -785,12 +714,17 @@ impl CanonicalBody for PairingQrPayload {
 impl private::Sealed for PairingApproverChallenge {}
 
 impl CanonicalBody for PairingApproverChallenge {
+    const MAX_EXTENSION_BYTES: usize = 512;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.ext)
+    }
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
         if let Some(nested_0) = &value.approver_route {
             crate::codec::validate_nested_body(nested_0)?;
         }
         crate::codec::validate_nested_body(&value.manifest_authority)?;
+        self.known_slot_targets()?;
         Ok(())
     }
 
@@ -806,6 +740,10 @@ impl CanonicalBody for PairingApproverChallenge {
 impl private::Sealed for PairingPreAuthorizationTranscript {}
 
 impl CanonicalBody for PairingPreAuthorizationTranscript {
+    const MAX_EXTENSION_BYTES: usize = 512;
+    fn extensions(&self) -> Option<&dyn crate::codec::ExtensionRegion> {
+        Some(&self.challenge.ext)
+    }
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
         crate::codec::validate_nested_body(&value.challenge)?;
@@ -852,27 +790,6 @@ impl CanonicalBody for PairingCompletion {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid pairing completion"))
-    }
-}
-
-impl private::Sealed for PairingAuthorizationProposal {}
-
-impl CanonicalBody for PairingAuthorizationProposal {
-    fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
-        let value = self;
-        (&value.stable_device_proof).validate_nested_regions()?;
-        if let Some(nested_0) = &value.initial_route {
-            crate::codec::validate_nested_body(nested_0)?;
-        }
-        Ok(())
-    }
-
-    const BODY_NAME: &'static str = "pairing-authorization-proposal-v1";
-    const MAX_BODY_BYTES: usize = PAIRING_AUTHORIZATION_PROPOSAL_BYTES;
-
-    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        self.validate_shape()
-            .map_err(|_| CanonicalShapeError::new("invalid pairing authorization proposal"))
     }
 }
 
@@ -933,6 +850,14 @@ impl CanonicalBody for PairingAuthorizationRequest {
     }
 }
 
+impl PairingStableDeviceProof {
+    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
+        let value = self;
+        crate::codec::validate_nested_body(&value.unsigned)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod relay_url_tests {
     use super::canonical_relay_url;
@@ -948,13 +873,5 @@ mod relay_url_tests {
         assert!(!canonical_relay_url("http://relay.example.org/"));
         assert!(!canonical_relay_url("http://192.168.1.2:3340/"));
         assert!(!canonical_relay_url("https://relay.example.org"));
-    }
-}
-
-impl PairingStableDeviceProof {
-    pub(crate) fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
-        let value = self;
-        crate::codec::validate_nested_body(&value.unsigned)?;
-        Ok(())
     }
 }

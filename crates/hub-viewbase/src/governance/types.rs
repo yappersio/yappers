@@ -61,7 +61,6 @@ pub struct GovernanceReduction {
     pub buffered: Vec<BufferedGovernanceNode>,
     pub rejected: Vec<RejectedGovernanceNode>,
     pub governance_heads: Vec<GovernanceOpId>,
-    pub mailbox_inbox_id: Option<MailboxInboxId>,
     pub devices: Vec<DeviceGovernanceState>,
     pub manifest: Result<DeviceManifest, ManifestError>,
 }
@@ -104,7 +103,6 @@ impl CompleteGovernance {
                 buffered: Vec::new(),
                 rejected: Vec::new(),
                 governance_heads: Vec::new(),
-                mailbox_inbox_id: Some(manifest.id_body.mailbox_inbox_id),
                 devices: Vec::new(),
                 manifest: Ok(manifest),
             },

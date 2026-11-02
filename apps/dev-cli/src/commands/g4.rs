@@ -181,7 +181,7 @@ pub async fn run(command: G4Command) -> Result<(), G4Error> {
             invite_file,
         } => {
             let link = read_invite(invite.as_deref(), invite_file.as_deref())?;
-            run_node(node, Role::Join(link)).await
+            run_node(node, Role::Join(Box::new(link))).await
         }
         G4Command::Relay { bind, duration } => {
             relay::run_relay(bind, Duration::from_secs(duration.clamp(1, MAX_RELAY_SECS))).await
@@ -195,7 +195,7 @@ pub async fn run(command: G4Command) -> Result<(), G4Error> {
 
 enum Role {
     Host,
-    Join(ScopedJoinLink),
+    Join(Box<ScopedJoinLink>),
 }
 
 impl Role {

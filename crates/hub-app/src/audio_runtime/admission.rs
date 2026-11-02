@@ -293,7 +293,7 @@ pub(super) fn recover_admission_secret(
         now_ms,
     )?;
     let plaintext = decrypted_packet.plaintext();
-    let accept = decode_canonical_body::<AudioAccept>(&plaintext)?;
+    let accept = decode_canonical_body::<AudioAccept>(plaintext)?;
     if !accept_matches_record(&accept, snapshot.record) {
         return Err(AudioRuntimeError::AcceptedPacketMismatch);
     }

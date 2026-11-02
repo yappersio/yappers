@@ -6,10 +6,10 @@ use crate::{
     dormancy, schema,
     tables::{self, ReadTables},
 };
+use hub_core::governance::GovernanceEnvelope;
 use hub_core::{
     codec::CanonicalBytes,
-    mailbox_next::{
-        authority::ActivationEnvelope,
+    mailbox::{
         ops::FrameKind,
         provisioning::AllocationCertificate,
         replies::{AuthReply, AuthState},
@@ -21,7 +21,7 @@ use hub_core::{
     },
     wire::Ed25519PublicKey,
 };
-use hub_crypto::mailbox_next::{verify_activation, verify_command};
+use hub_crypto::mailbox::{verify_activation, verify_command};
 use redb::ReadableDatabase;
 
 impl Store {
@@ -82,7 +82,7 @@ impl Store {
         context: &RequestContext,
         request: &Auth,
         sample: ClockSample,
-    ) -> Result<(Actor, AuthReply, Option<ActivationEnvelope>)> {
+    ) -> Result<(Actor, AuthReply, Option<GovernanceEnvelope>)> {
         let mut verified_activation = None;
         let ledger = self.ledger.begin_read()?;
         let floor: AdmissionLedger = tables::get(

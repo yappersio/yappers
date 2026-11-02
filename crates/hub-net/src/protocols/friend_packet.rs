@@ -10,6 +10,7 @@ use hub_core::{
         ArtifactAuthorityCarrier, ArtifactAuthorityPage, ArtifactAuthorityPagePlan,
         FinalizedArtifactAuthorityEvidence, proofless_artifact_authority_page_wire_allowance,
     },
+    wire::ReceiptStatus,
 };
 use iroh::protocol::AcceptError;
 use n0_future::{FuturesUnordered, StreamExt};
@@ -32,6 +33,7 @@ use super::{
     connection_pool::{CONNECTION_IDLE_TIMEOUT, ConnectionPool, PooledRequest},
     friend_request::{FriendReceipt, PreparedFriendReceipt},
 };
+mod receipt_privacy;
 
 use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
 const MAX_PACKET_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + PACKET_BODY_BYTES as u64;
@@ -140,7 +142,8 @@ impl FriendPacketClient {
         };
         drop(authority_admission);
         // Every request on a pooled connection settles, so the pool can close it once idle.
-        connection.finish(result.is_ok());
+        connection
+            .finish(result.is_ok() || matches!(&result, Err(FriendPacketClientError::NoReceipt)));
         result
     }
 
@@ -263,7 +266,8 @@ async fn exchange_friend_packet(
         deadline,
         &mut response_budget,
     )
-    .await?
+    .await
+    .map_err(receipt_privacy::receipt_frame_error)?
     .decode()?;
     let receipt_frame_bytes = u64::try_from(response_budget.used_bytes())
         .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
@@ -297,6 +301,9 @@ async fn exchange_friend_packet(
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketClientError {
+    /// A clean response EOF conveys no application persistence/read evidence.
+    #[error("friend packet returned no application receipt")]
+    NoReceipt,
     #[error(transparent)]
     Connect(#[from] HubConnectError),
     #[error(transparent)]
@@ -310,6 +317,11 @@ pub enum FriendPacketClientError {
 }
 
 pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
+    /// Rechecks current application signal consent immediately before a positive
+    /// response starts. Services without a user preference retain enabled signals.
+    fn allow_positive_receipt(&self) -> bool {
+        true
+    }
     /// Optional live-only one-way service. Never called for mailbox packets.
     fn handle_typing(
         &self,
@@ -547,8 +559,33 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         )
         .await
         .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
-        .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
-        .map_err(AcceptError::from_err)?;
+        .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?;
+        let receipt = match receipt {
+            Ok(receipt)
+                if receipt.body.receipt.unsigned.status == ReceiptStatus::RECEIVED
+                    && !self.service.allow_positive_receipt() =>
+            {
+                Err(FriendPacketServiceError::ReceiptSuppressed)
+            }
+            result => result,
+        };
+        let receipt = match receipt {
+            Ok(receipt) => receipt,
+            Err(FriendPacketServiceError::ReceiptSuppressed) => {
+                let remaining = service_deadline.saturating_duration_since(Instant::now());
+                let result = timeout_at(service_deadline, stream.finish_response(remaining))
+                    .await
+                    .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
+                    .map_err(AcceptError::from_err);
+                if result.is_ok() {
+                    typing
+                        .ready
+                        .store(true, std::sync::atomic::Ordering::Release);
+                }
+                return result;
+            }
+            Err(error) => return Err(AcceptError::from_err(error)),
+        };
         let mut outbound =
             OutboundArtifactAuthority::new(&receipt.body.authority, &receipt.authority_plan)
                 .map_err(AcceptError::from_err)?;
@@ -588,6 +625,9 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketServiceError {
+    /// The application admitted the packet and suppresses its positive signal.
+    #[error("friend packet application receipt is suppressed")]
+    ReceiptSuppressed,
     #[error("friend packet application rejected the packet: {0}")]
     Rejected(&'static str),
     #[error("friend packet exchange deadline elapsed")]

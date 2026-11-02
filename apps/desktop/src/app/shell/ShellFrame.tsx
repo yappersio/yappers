@@ -120,7 +120,6 @@ export type ShellRegion = "nav" | "stage" | "context" | "chrome";
 /** The network facts a context card may show (only what the backend reports). */
 export interface NetworkSummary {
   network: AppSnapshot["backend"]["network"]["state"];
-  mailbox: AppSnapshot["backend"]["mailbox"]["state"];
   storageDegraded: boolean;
 }
 

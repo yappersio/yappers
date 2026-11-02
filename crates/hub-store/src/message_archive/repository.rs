@@ -422,7 +422,7 @@ impl MessageArchiveRepository<'_> {
         archive_seq: u64,
         now_ms: u64,
         carry_to_siblings: bool,
-        own_author: Option<&crate::mailbox_next::send_intent::OwnHistoryAuthor<'_>>,
+        own_author: Option<&crate::mailbox::send_intent::OwnHistoryAuthor<'_>>,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         if archive_seq == 0 {
@@ -470,6 +470,17 @@ impl MessageArchiveRepository<'_> {
         }
         cursors.insert(key.as_slice(), next)?;
         drop(cursors);
+        crate::mailbox::receipt_intent::note_read_in_write(
+            &write,
+            account_id,
+            peer_account_id,
+            current,
+            next,
+        )
+        .map_err(|error| match error {
+            crate::mailbox::MailboxError::Store(error) => MessageArchiveStoreError::Store(error),
+            _ => MessageArchiveStoreError::InvalidRecord,
+        })?;
         // The conversation's incoming tip (schema 98) answers a mark that covers every admitted
         // incoming message without decoding one: no admitted incoming can exist past the tip's
         // sequence, since admissions and this mark serialize on the write lock. A missing or
@@ -565,7 +576,7 @@ impl MessageArchiveRepository<'_> {
         peer_account_id: AccountId,
         now_ms: u64,
         carry_to_siblings: bool,
-        own_author: Option<&crate::mailbox_next::send_intent::OwnHistoryAuthor<'_>>,
+        own_author: Option<&crate::mailbox::send_intent::OwnHistoryAuthor<'_>>,
     ) -> Result<(u64, bool), MessageArchiveStoreError> {
         validate_conversation(account_id, peer_account_id)?;
         let write = crate::durable_write(&self.store.database())?;

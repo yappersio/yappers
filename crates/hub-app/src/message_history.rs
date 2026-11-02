@@ -793,6 +793,7 @@ impl<'app> MessageHistoryUseCases<'app> {
             )?;
         if changed {
             self.app.notify_dm_history_changed(local_account);
+            self.app.signal_mailbox_work(local_account);
         }
         tracing::info!(
             local = %crate::latency_trace::Short(local_account.as_bytes()),

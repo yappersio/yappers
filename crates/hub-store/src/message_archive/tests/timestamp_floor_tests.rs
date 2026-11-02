@@ -2,6 +2,10 @@ use super::super::{CopiedArchiveMessage, MessageArchiveHistoryEntry, keys::conve
 use super::*;
 use hub_core::{dm_history::DmHistoryDelete, limits::ALLOWED_CLOCK_SKEW_MS};
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The copied-history fixture independently selects author, direction, marker, creation and admission time."
+)]
 fn copied(
     store: &Store,
     device: &DeviceKeyBundle,

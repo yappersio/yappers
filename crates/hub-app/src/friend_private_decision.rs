@@ -1,25 +1,18 @@
-use std::collections::BTreeMap;
-
 use hub_core::{
     bounded::LimitError,
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::{DomainOperationPayload, OperationIdBody, SignedOpUnsigned, derive_operation_id},
     ids::{AccountId, FriendRequestId, OperationId, RelationshipEventId},
     limits::RELATIONSHIP_CAUSAL_PARENTS,
-    relationship::SignedRelationshipEvent,
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
         RequestIgnored,
     },
-    wire::{
-        ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, RelationshipEventKind,
-        WireVersion,
-    },
+    wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, OsEntropy};
 use hub_store::{RelationshipStoreError, SourceHead, SourceSelector, SourceStoreError, StoreError};
-use hub_viewbase::RelationshipLaneSelector;
 
 use crate::{
     AcceptFriendRequestError, EndedFriendship, HubApp, LocalHubCardError, RebuildAccountViewError,
@@ -173,6 +166,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             created_at_ms,
             SettleWait::Wait,
         )?;
+        self.retire_peer_ticket(device, peer_account)?;
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(outcome)
     }
@@ -215,11 +209,34 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         created_at_ms: u64,
     ) -> Result<Vec<EndedFriendship>, FriendPrivateDecisionError> {
         let ended = self.end_standing_friendships(device, peer_account, created_at_ms)?;
+        self.retire_peer_ticket(device, peer_account)?;
         if ended.is_empty() {
             return Err(FriendPrivateDecisionError::NotFriends);
         }
         self.retire_ended_best_effort(device, peer_account, created_at_ms);
         Ok(ended)
+    }
+
+    fn retire_peer_ticket(
+        &self,
+        device: &DeviceKeyBundle,
+        peer: AccountId,
+    ) -> Result<(), FriendPrivateDecisionError> {
+        let identity = self
+            .app
+            .store()
+            .local_identity()?
+            .ok_or(FriendPrivateDecisionError::AccountNotInitialized)?;
+        if identity.device_id() != device.device_id()
+            || identity.device_generation() != device.generation()
+        {
+            return Err(FriendPrivateDecisionError::LocalDeviceMismatch);
+        }
+        self.app
+            .store()
+            .mailbox()
+            .retire_ticket(identity.account_id(), peer)
+            .map_err(|error| FriendPrivateDecisionError::Mailbox(Box::new(error)))
     }
 
     /// CF2-lite keeps every event, source chain and document. A standing
@@ -328,23 +345,10 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             if !eligible {
                 return Ok(None);
             }
-            let mut heads = checkpoint
-                .snapshot
-                .id_body
-                .relationship_heads
-                .as_slice()
-                .iter()
-                .filter(|head| {
-                    (head.event_account == account && head.peer_account == peer)
-                        || (head.event_account == peer && head.peer_account == account)
-                })
-                .map(|head| head.event_id)
-                .collect::<Vec<_>>();
-            heads.sort();
-            heads.dedup();
-            if heads.is_empty() || heads.len() > 32 {
+            let Some(heads) = view.retirement_frontier(peer) else {
                 return Ok(None);
-            }
+            };
+            let heads = heads.to_vec();
             let manifest = &checkpoint.snapshot.id_body.manifest;
             let target = prepared.core_authoring_target()?;
             let descriptor = target.descriptor().clone();
@@ -381,9 +385,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                 .app
                 .store()
                 .relationships()
-                .prepare_authored_retirement(&prepared.evidence, view, &local, peer)?;
+                .prepare_authored_retirement(&prepared.evidence, view, local, peer)?;
             match self.app.local_documents().publish_retirement(
-                &local,
+                local,
                 head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor,
@@ -477,9 +481,9 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             // document has no local arrival row. The separate page lists
             // such reservations in reservation order; it never fabricates a
             // local arrival time or sequence.
-            let legacy = self.app.store().relationships().legacy_inbound_order(
+            let legacy = self.app.store().relationships().synced_inbound_order(
                 account,
-                self.app.action_slots.legacy_eviction_cursor(account),
+                self.app.action_slots.synced_eviction_cursor(account),
                 128,
             )?;
             if legacy.evidence_revision != receipt.revision() {
@@ -488,7 +492,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             oldest = legacy.peer_accounts.iter().find_map(|peer| select(*peer));
             self.app
                 .action_slots
-                .set_legacy_eviction_cursor(account, legacy.next_document_id);
+                .set_synced_eviction_cursor(account, legacy.next_document_id);
         }
         let Some((peer, request)) = oldest else {
             self.app
@@ -510,7 +514,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
         self.app.action_slots.eviction_cursor(account, None);
         self.app
             .action_slots
-            .set_legacy_eviction_cursor(account, None);
+            .set_synced_eviction_cursor(account, None);
         Ok(self
             .retire_ended_settled(device, peer, now_ms, wait)?
             .is_some())
@@ -673,7 +677,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             )?;
             let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
-                &local,
+                local,
                 expected_head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor,
@@ -743,7 +747,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     write: FriendPrivateDecisionWrite::AlreadyApplied,
                 });
             }
-            let context = decision_context(&checkpoint, peer_account, request_id, kind)?;
+            let context = decision_context(checkpoint, peer_account, request_id, kind)?;
             if context
                 .state
                 .is_some_and(|state| state_matches(state, kind))
@@ -782,7 +786,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                     self.app,
                     account_id,
                     peer_account,
-                    &checkpoint,
+                    checkpoint,
                     context.request.map(|(_, requested)| requested),
                 )?,
             };
@@ -798,7 +802,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             )?;
             let local = &operation;
             match self.app.local_documents().publish_at_governance_frontier(
-                &local,
+                local,
                 expected_head,
                 manifest.id_body.governance_heads.as_slice(),
                 descriptor,
@@ -852,15 +856,8 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
     }
 }
 
-/// Plan slice S40b: the request events a block of `peer_account` names as
-/// its relationship parents, so the contact reducer closes each of them:
-/// `winner`, the contact's current request if any, and every `CONTACT_REQUESTED`
-/// event on a lane of the pair in either direction, walked from each lane's
-/// trusted head back through its predecessors -- crossing requests, and one
-/// the peer accepted concurrently, included. Every one is an event this
-/// device holds on an accepted chain -- the view's trusted head and its
-/// stored predecessors -- so a sibling device can fetch it too. Chosen by
-/// [`block_request_parents`].
+/// A block names the winning requested node and authorized requests from both directions.
+/// Nodes share the account-view authorizer and are grouped newest-first by their author.
 fn pair_request_events(
     app: &HubApp,
     local_account: AccountId,
@@ -868,62 +865,31 @@ fn pair_request_events(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     winner: Option<RelationshipEventId>,
 ) -> Result<Vec<RelationshipEventId>, FriendPrivateDecisionError> {
-    let mut lanes: Vec<Vec<RelationshipEventId>> = Vec::new();
-    for head in checkpoint.snapshot.id_body.relationship_heads.as_slice() {
-        let direction = (head.event_account, head.peer_account);
-        if direction != (local_account, peer_account) && direction != (peer_account, local_account)
-        {
-            continue;
-        }
-        let selector = RelationshipLaneSelector {
-            event_account: head.event_account,
-            peer_account: head.peer_account,
-            device_id: head.device_id,
-            device_generation: head.device_generation,
-        };
-        let Some(lane) = app
-            .store()
-            .relationships()
-            .load_lane(local_account, selector)?
-        else {
-            continue;
-        };
-        let events: BTreeMap<RelationshipEventId, &SignedRelationshipEvent> = lane
-            .events
-            .iter()
-            .map(|event| (event.unsigned.event_id, event))
-            .collect();
-        let mut requests = Vec::new();
-        let mut cursor = Some(head.event_id);
-        for _ in 0..events.len() {
-            let Some(event) = cursor.and_then(|event_id| events.get(&event_id)) else {
-                break;
-            };
-            if event.unsigned.id_body.event_kind == RelationshipEventKind::CONTACT_REQUESTED {
-                requests.push(event.unsigned.event_id);
-            }
-            cursor = event.unsigned.id_body.previous_event_id;
-        }
-        lanes.push(requests);
-    }
-    Ok(block_request_parents(winner, &lanes))
+    let authors = crate::account_view_publication::requested_parents(
+        app.store(),
+        local_account,
+        peer_account,
+        checkpoint,
+    )
+    .map_err(crate::RebuildAccountViewError::from)?;
+    Ok(block_request_parents(winner, &authors))
 }
 
 /// The relationship parents of a block (plan slice S40b), from `winner` and
-/// `lanes`, each lane's requests latest first, in the view's head order:
+/// `authors`, each author's requests newest first, in deterministic author order:
 /// `winner` first, if any, then round by round the next latest request of
-/// every lane, up to [`RELATIONSHIP_CAUSAL_PARENTS`] -- so however many
-/// requests one lane holds, every lane keeps its latest ones, the crossing
-/// request on the other lane included. Sorted, as a policy's parents are;
+/// every author, up to [`RELATIONSHIP_CAUSAL_PARENTS`], so one author's requests
+/// cannot crowd out the latest crossing request of another author.
+/// The result is sorted, as a policy's parents are;
 /// empty for a pair that never held a request (plan slice S40c).
 fn block_request_parents(
     winner: Option<RelationshipEventId>,
-    lanes: &[Vec<RelationshipEventId>],
+    authors: &[Vec<RelationshipEventId>],
 ) -> Vec<RelationshipEventId> {
     let mut named: Vec<RelationshipEventId> = winner.into_iter().collect();
-    let deepest = lanes.iter().map(Vec::len).max().unwrap_or(0);
+    let deepest = authors.iter().map(Vec::len).max().unwrap_or(0);
     'rounds: for round in 0..deepest {
-        for request in lanes.iter().filter_map(|lane| lane.get(round)) {
+        for request in authors.iter().filter_map(|author| author.get(round)) {
             if named.len() == RELATIONSHIP_CAUSAL_PARENTS {
                 break 'rounds;
             }
@@ -1167,6 +1133,8 @@ pub enum FriendPrivateDecisionError {
     Crypto(#[from] CryptoError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    Mailbox(Box<hub_store::mailbox::MailboxError>),
     #[error(transparent)]
     Source(#[from] SourceStoreError),
     #[error(transparent)]

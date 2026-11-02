@@ -21,19 +21,17 @@ use hub_core::{
         DM_SIBLING_COPY_CONTENT_TYPE, DecodedDmHistoryEntry, DmHistoryEntryKind, DmSiblingCopy,
     },
     governance::{GovernanceEnvelope, GovernanceRefs},
-    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, PacketId},
-    limits::{DEFAULT_MAILBOX_COPY_TTL_MS, DM_HISTORY_PAGE_BODY_BYTES},
+    ids::{AccountId, DeliveryId, DeviceId, IrohEndpointId, PacketId},
+    limits::DM_HISTORY_PAGE_BODY_BYTES,
     manifest::DeviceManifest,
-    push::PushWakeClass,
-    wire::{ContentType, MailboxOutcome, PacketKind, PayloadClass, WireVersion},
+    wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     LocalMessageDirection, RootSigningKey, VaultPassword, VaultRecord, decrypt_packet,
 };
 use hub_net::{
-    EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
-    IrohSecretKey,
+    EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohEndpoint, IrohSecretKey,
 };
 use hub_store::{
     CopiedArchiveMessage, DM_SIBLING_CARRIER_MAX_INTENTS, DmSiblingCarrierIntent, InitialIdentity,
@@ -46,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     carrier::{
         CARRIER_GRACE_MS, CarrierClock, CarrierTestConfig, PACE_SUBMITS, PACE_WINDOW,
-        SHUTDOWN_FLUSH, SubmitHook, SubmittedCopy, configure_for_test,
+        SHUTDOWN_FLUSH, SubmitHook, SubmitOutcome, SubmittedCopy, configure_for_test,
     },
     *,
 };
@@ -57,7 +55,6 @@ use crate::{
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
-const INBOX: [u8; 32] = [70; 32];
 const PEER: AccountId = AccountId::from_bytes([99; 32]);
 const GRACE: Duration = Duration::from_millis(CARRIER_GRACE_MS);
 
@@ -132,7 +129,6 @@ impl Account {
                 root.authorize_device(
                     device,
                     endpoint_id(index),
-                    MailboxInboxId::from_bytes(INBOX),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -235,22 +231,121 @@ fn govern(app: &HubApp, account: AccountId, operation: &GovernanceEnvelope) {
     refresh(app, account);
 }
 
-fn mailbox_destination() -> IrohEndpointAddr {
-    IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[90; 32]).public())
-}
-
-/// Gives `app` its own card: the account's own mailbox route.
+/// Installs real root/service control, the author slot and completed current publications.
 fn install_own_route(app: &HubApp, endpoint: &IrohEndpoint, device: &DeviceKeyBundle) {
+    use hub_core::{bounded::BoundedVec, codec::CanonicalBytes, mailbox::provisioning::RosterSlot};
+    use hub_store::mailbox::test_support::{
+        certificate, owner_publication_image_for, owner_service,
+    };
     let identity = app.store().local_identity().unwrap().unwrap();
-    app.prepare_local_hub_card_for_active_device(
-        identity,
-        endpoint,
-        device,
-        &crate::DefaultMailboxRoute::from_endpoint_addr(mailbox_destination()).unwrap(),
-        wall_now_ms(),
-        &mut Entropy(150),
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let root = mnemonic.derive_root_signing_key().unwrap();
+    assert_eq!(root.account_id(), identity.account_id());
+    let authority = app
+        .current_manifest_authority(identity.account_id())
+        .unwrap();
+    let current = hub_viewbase::ValidatedMailboxAuthority::validate(
+        identity.account_id(),
+        authority.operations().to_vec(),
     )
     .unwrap();
+    let author = authority
+        .operations()
+        .iter()
+        .find(|operation| {
+            operation.unsigned.id_body.action_kind
+                == hub_core::wire::GovernanceActionKind::AUTHORIZE
+                && hub_core::codec::decode_canonical_body::<
+                    hub_core::governance::DeviceAuthorizedPayload,
+                >(operation.unsigned.id_body.action_payload.as_slice())
+                .is_ok_and(|payload| payload.device_id == device.device_id())
+        })
+        .unwrap();
+    let certificate = certificate(&root, device, author.unsigned.governance_op_id.into_bytes());
+    let prepared = app
+        .store()
+        .mailbox()
+        .prepare_control_authority(identity.account_id(), current)
+        .unwrap();
+    app.store()
+        .mailbox()
+        .install_control_authority(prepared)
+        .unwrap();
+    let mut image = owner_publication_image_for(&mnemonic, &root, &certificate, 1, 1, 1);
+    image.rosters = BoundedVec::new(
+        image
+            .rosters
+            .as_slice()
+            .iter()
+            .map(|exact| {
+                let mut roster = exact.decode().unwrap();
+                let slot = device
+                    .derive_mailbox_slot(roster.store_id, roster.allocation)
+                    .unwrap();
+                roster.slots = BoundedVec::new(vec![
+                    CanonicalBytes::from_value(&RosterSlot {
+                        slot: hub_crypto::mailbox::slot_id(slot.public_key(), roster.store_id)
+                            .unwrap(),
+                        slot_key: slot.public_key().into_bytes(),
+                        pending: false,
+                        activation_rule: None,
+                        ext: Default::default(),
+                    })
+                    .unwrap(),
+                ])
+                .unwrap();
+                let root = mnemonic.derive_mailbox_root(roster.store_id).unwrap();
+                CanonicalBytes::from_value(
+                    &root
+                        .recovery_signing()
+                        .sign_root_slot_roster(owner_service().public_key(), roster)
+                        .unwrap(),
+                )
+                .unwrap()
+            })
+            .collect(),
+    )
+    .unwrap();
+    let prepared = app
+        .store()
+        .mailbox()
+        .prepare_control_image(identity.account_id(), image, |_| {
+            Some(owner_service().public_key())
+        })
+        .unwrap();
+    app.store()
+        .mailbox()
+        .install_control_image(prepared)
+        .unwrap();
+    let card = app
+        .prepare_local_hub_card_for_active_device(identity, endpoint, device, wall_now_ms())
+        .unwrap();
+    let publications = crate::mailbox::authority::current::prepare_for_test(
+        app.store(),
+        device,
+        card.card(),
+        wall_now_ms(),
+    )
+    .unwrap();
+    for publication in &publications {
+        if publication.published() {
+            continue;
+        }
+        let count = publication.head().decode().unwrap().page_count;
+        for index in 0..count {
+            app.store()
+                .mailbox()
+                .record_publication_result(publication, index, index + 1 == count)
+                .unwrap();
+        }
+    }
+    app.store()
+        .mailbox()
+        .select_authority_publications(
+            card.card().unsigned.account_id,
+            &publications.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
 }
 
 fn intents(app: &HubApp, account: AccountId) -> Vec<DmSiblingCarrierIntent> {
@@ -258,6 +353,22 @@ fn intents(app: &HubApp, account: AccountId) -> Vec<DmSiblingCarrierIntent> {
         .message_archive()
         .carrier_intents(account, 0, DM_SIBLING_CARRIER_MAX_INTENTS)
         .unwrap()
+}
+
+fn own_sends(
+    app: &HubApp,
+    account: AccountId,
+) -> Vec<hub_core::mailbox::storage_types::client_send::ClientSendRow> {
+    let page = app
+        .store()
+        .mailbox()
+        .due_sends(account, u64::MAX, None, 64)
+        .unwrap();
+    assert!(!page.more, "the fixture fits one bounded index page");
+    page.rows
+        .into_iter()
+        .filter(|row| row.kind == hub_core::mailbox::copy::InnerKind::OWN_HISTORY)
+        .collect()
 }
 
 /// A DM `peer` sent the account, copied into `app`'s archive; its archive sequence.
@@ -308,15 +419,15 @@ fn read(app: &HubApp, account: AccountId, peer: AccountId, archive_seq: u64, now
     app.notify_dm_history_changed(account);
 }
 
-/// The copies a test's mailbox took, each answered from `outcomes` in turn, then `ACCEPTED`.
+/// Exact copy observations with scripted custody outcomes and default committed replies.
 #[derive(Clone, Default)]
 struct Mailbox {
     copies: Arc<Mutex<Vec<(Instant, SubmittedCopy)>>>,
-    outcomes: Arc<Mutex<VecDeque<Option<MailboxOutcome>>>>,
+    outcomes: Arc<Mutex<VecDeque<SubmitOutcome>>>,
 }
 
 impl Mailbox {
-    fn answering(outcomes: impl IntoIterator<Item = Option<MailboxOutcome>>) -> Self {
+    fn answering(outcomes: impl IntoIterator<Item = SubmitOutcome>) -> Self {
         let mailbox = Self::default();
         mailbox.outcomes.lock().unwrap().extend(outcomes);
         mailbox
@@ -331,7 +442,7 @@ impl Mailbox {
                 .lock()
                 .unwrap()
                 .pop_front()
-                .unwrap_or(Some(MailboxOutcome::ACCEPTED));
+                .unwrap_or(SubmitOutcome::Committed);
             Box::pin(async move { outcome })
         })
     }
@@ -383,6 +494,10 @@ impl Worker {
         clock: CarrierClock,
         hook: SubmitHook,
     ) -> Self {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(std::env::var("CARRIER_TEST_LOG").unwrap_or_else(|_| "error".into()))
+            .with_test_writer()
+            .try_init();
         configure_for_test(app, CarrierTestConfig { clock, hook });
         let cancel = CancellationToken::new();
         let join = super::carrier::spawn(
@@ -598,7 +713,10 @@ async fn unconfirmed_sibling_gets_one_copy_after_the_grace_slotted_to_it_alone()
     router.shutdown().await.unwrap();
 
     tokio::time::pause();
-    let clock = test_clock();
+    let clock = CarrierClock::Tokio {
+        wall_ms: intent.created_at_ms,
+        at: Instant::now(),
+    };
     let mailbox = Mailbox::default();
     let worker = Worker::start(
         &author,
@@ -610,6 +728,7 @@ async fn unconfirmed_sibling_gets_one_copy_after_the_grace_slotted_to_it_alone()
     tokio::time::sleep(GRACE - Duration::from_millis(100)).await;
     assert_eq!(mailbox.count(), 0, "nothing goes out within the grace");
     tokio::time::sleep(Duration::from_millis(200)).await;
+    mailbox.wait_for(1).await;
     assert_eq!(mailbox.count(), 1);
     let copy = mailbox.copies().remove(0);
     let current = manifest(&author, account.id());
@@ -627,18 +746,23 @@ async fn unconfirmed_sibling_gets_one_copy_after_the_grace_slotted_to_it_alone()
     assert_eq!(envelope.delivery_id, intent.delivery_id);
     assert_eq!(envelope.delivery_revision, intent.revision);
     assert_eq!(envelope.packet_seq, u64::from(intent.revision));
-    assert_eq!(slots(&copy), vec![account.key(2)]);
-    assert_eq!(copy.inbox_id, MailboxInboxId::from_bytes(INBOX));
-    assert_eq!(copy.destination.id, mailbox_destination().id);
+    assert_eq!(slots(&copy), vec![account.key(1), account.key(2)]);
     assert_eq!(
-        copy.wake,
-        Some(PushWakeClass::NONE),
-        "an own-device copy wakes no sibling"
+        copy.store,
+        hub_store::mailbox::test_support::Fixture::stores()[0]
     );
-    let now_ms = clock.now_ms().unwrap();
+    assert!(copy.header.grant_id.is_zero());
+    assert_eq!(
+        copy.header.wake,
+        hub_core::mailbox::copy::Wake::NONE,
+        "own history never wakes a sibling"
+    );
+    let now_ms = clock.now_ms(&author).unwrap();
+    assert!(copy.header.not_after > now_ms);
     assert!(
-        copy.requested_copy_expires_at_ms <= now_ms + DEFAULT_MAILBOX_COPY_TTL_MS
-            && copy.requested_copy_expires_at_ms + 1_000 >= now_ms + DEFAULT_MAILBOX_COPY_TTL_MS
+        copy.header.not_after
+            <= now_ms + hub_core::mailbox::provisioning::MAX_RETENTION_MS
+                - hub_core::limits::ALLOWED_CLOCK_SKEW_MS
     );
     let opened = open(&copy, &account.devices[2], &current);
     assert_eq!(opened.version, WireVersion::new());
@@ -648,8 +772,8 @@ async fn unconfirmed_sibling_gets_one_copy_after_the_grace_slotted_to_it_alone()
         DecodedDmHistoryEntry::Read(read) if read.through_created_at_ms == 1_021
     ));
     assert!(
-        decrypt_packet(&account.devices[1], &current, &current, envelope).is_err(),
-        "the confirmed sibling holds no slot"
+        decrypt_packet(&account.devices[1], &current, &current, envelope).is_ok(),
+        "the exact staged snapshot keeps every non-author slot even after live confirmation"
     );
     assert!(
         intents(&author, account.id()).is_empty(),
@@ -657,7 +781,7 @@ async fn unconfirmed_sibling_gets_one_copy_after_the_grace_slotted_to_it_alone()
     );
     tokio::time::sleep(PACE_WINDOW).await;
     worker.stop().await;
-    assert_eq!(mailbox.count(), 1, "one copy");
+    assert_eq!(mailbox.count(), 1, "the primary copy");
 }
 
 /// On a one-device account no local change notes an intent, and the worker submits nothing; an
@@ -687,9 +811,12 @@ async fn single_device_account_writes_and_submits_nothing() {
     };
     // With the sibling still active, a sent DM notes its intent.
     send(MESSAGE_ARCHIVE_CONTENT_TYPE, b"two devices", 3_000, 1);
-    let carried = intents(&fixture.app, account);
+    let carried = own_sends(&fixture.app, account);
     assert_eq!(carried.len(), 1);
-    assert_eq!(carried[0].subject.kind(), DmHistoryEntryKind::MESSAGE);
+    assert_eq!(
+        carried[0].kind,
+        hub_core::mailbox::copy::InnerKind::OWN_HISTORY
+    );
 
     let revoked = fixture
         .local
@@ -751,7 +878,10 @@ async fn single_device_account_writes_and_submits_nothing() {
         .message_history()
         .clear_conversation(account, other)
         .unwrap();
-    assert_eq!(intents(&fixture.app, account), carried, "nothing new noted");
+    assert!(
+        own_sends(&fixture.app, account) == carried,
+        "no new own copies after device removal"
+    );
 
     let endpoint = bind(fixture.local.endpoint_secrets[0].clone()).await;
     install_own_route(&fixture.app, &endpoint, &device);
@@ -802,7 +932,6 @@ async fn revoked_sibling_is_never_slotted_and_a_newly_paired_one_is() {
         .authorize_device(
             &paired,
             endpoint_id(7),
-            MailboxInboxId::from_bytes(INBOX),
             GovernanceRefs::new(heads(&author, account.id())).unwrap(),
             2,
         )
@@ -814,7 +943,6 @@ async fn revoked_sibling_is_never_slotted_and_a_newly_paired_one_is() {
         .authorize_pending_device(
             &pending,
             endpoint_id(8),
-            MailboxInboxId::from_bytes(INBOX),
             GovernanceRefs::new(heads(&author, account.id())).unwrap(),
             3,
         )
@@ -861,7 +989,7 @@ async fn revoked_sibling_is_never_slotted_and_a_newly_paired_one_is() {
 }
 
 /// A copy the mailbox does not take stays owed: no own route, `RETRY_LATER` or a transport error
-/// back off from 1 s doubling (with 20% jitter); a new route ends the backoff, an unchanged one
+/// retain their exact copy with the current 30-second retry; newly installed control wakes deferred source work, an unchanged route
 /// does not; `ACCEPTED` settles the intent and nothing more goes out.
 #[tokio::test]
 async fn retry_later_backs_off_and_accept_settles_the_intent() {
@@ -872,12 +1000,18 @@ async fn retry_later_backs_off_and_accept_settles_the_intent() {
     tokio::time::pause();
     let clock = test_clock();
     let seq = incoming(&author, &account.devices[0], account.id(), PEER, 51);
-    read(&author, account.id(), PEER, seq, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        seq,
+        clock.now_ms(&author).unwrap(),
+    );
     let mailbox = Mailbox::answering([
-        Some(MailboxOutcome::RETRY_LATER),
-        Some(MailboxOutcome::RETRY_LATER),
-        None,
-        Some(MailboxOutcome::ACCEPTED),
+        SubmitOutcome::RetryLater,
+        SubmitOutcome::RetryLater,
+        SubmitOutcome::Uncertain,
+        SubmitOutcome::Committed,
     ]);
     let worker = Worker::start(
         &author,
@@ -905,22 +1039,28 @@ async fn retry_later_backs_off_and_accept_settles_the_intent() {
     let first = times[1] - times[0];
     let second = times[2] - times[1];
     assert!(
-        (Duration::from_millis(800)..=Duration::from_millis(1_200)).contains(&first),
+        (Duration::from_millis(30_000)..=Duration::from_millis(30_100)).contains(&first),
         "{first:?}"
     );
     assert!(
-        (Duration::from_millis(1_600)..=Duration::from_millis(2_400)).contains(&second),
+        (Duration::from_millis(30_000)..=Duration::from_millis(30_100)).contains(&second),
         "{second:?}"
     );
-    assert_eq!(intents(&author, account.id()).len(), 1, "not settled");
+    assert!(
+        own_sends(&author, account.id())
+            .iter()
+            .any(|row| row.soft_pending != 0),
+        "custody remains owed after a lost reply"
+    );
     // The same route again does not end the backoff the transport error began.
     author
         .publish_state_invalidation(account.id(), [StateInvalidationScope::NetworkRoutes])
         .unwrap();
     mailbox.wait_for(4).await;
-    let third = mailbox.times()[3] - times[2];
+    let later = mailbox.times();
+    let third = later[3] - times[2];
     assert!(
-        (Duration::from_millis(3_200)..=Duration::from_millis(4_800)).contains(&third),
+        (Duration::from_millis(30_000)..=Duration::from_millis(30_100)).contains(&third),
         "{third:?}"
     );
     assert!(
@@ -950,7 +1090,13 @@ async fn a_newer_local_event_during_submission_is_not_settled_away() {
     let clock = test_clock();
     let first = incoming(&author, &account.devices[0], account.id(), PEER, 61);
     let second = incoming(&author, &account.devices[0], account.id(), PEER, 62);
-    read(&author, account.id(), PEER, first, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        first,
+        clock.now_ms(&author).unwrap(),
+    );
     let [older] = intents(&author, account.id())[..] else {
         panic!("one read intent");
     };
@@ -971,7 +1117,7 @@ async fn a_newer_local_event_during_submission_is_not_settled_away() {
                     entered.send(()).unwrap();
                     release.notified().await;
                 }
-                Some(MailboxOutcome::ACCEPTED)
+                SubmitOutcome::Committed
             })
         })
     };
@@ -980,27 +1126,43 @@ async fn a_newer_local_event_during_submission_is_not_settled_away() {
         .await
         .expect("the first copy went out after the grace")
         .unwrap();
-    read(&author, account.id(), PEER, second, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        second,
+        clock.now_ms(&author).unwrap(),
+    );
     let [newer] = intents(&author, account.id())[..] else {
         panic!("one read intent");
     };
     assert_eq!(newer.subject, older.subject);
     assert!(newer.revision > older.revision);
     release.notify_one();
-    tokio::time::sleep(Duration::from_millis(10)).await;
-    assert_eq!(
-        intents(&author, account.id()),
-        vec![newer],
-        "accepting the older revision leaves the newer intent"
-    );
     mailbox.wait_for(2).await;
     let copies = mailbox.copies();
+    assert_eq!(
+        copies
+            .iter()
+            .map(|copy| copy.envelope.delivery_revision)
+            .collect::<Vec<_>>(),
+        vec![older.revision, newer.revision],
+        "both exact revisions survive the older commitment"
+    );
     assert_eq!(copies[0].envelope.delivery_revision, older.revision);
-    assert_eq!(copies[1].envelope.delivery_revision, newer.revision);
-    assert_eq!(copies[1].envelope.delivery_id, older.delivery_id);
+    let latest = copies
+        .iter()
+        .filter(|copy| copy.envelope.delivery_revision == newer.revision)
+        .collect::<Vec<_>>();
+    assert_eq!(latest.len(), 1);
+    assert!(
+        latest
+            .iter()
+            .all(|copy| copy.envelope.delivery_id == older.delivery_id)
+    );
     let current = manifest(&author, account.id());
     assert!(matches!(
-        open(&copies[1], &account.devices[1], &current).entry.decode().unwrap(),
+        open(latest[0], &account.devices[1], &current).entry.decode().unwrap(),
         DecodedDmHistoryEntry::Read(read) if read.through_created_at_ms == 1_062
     ));
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1027,7 +1189,13 @@ async fn submissions_are_paced_to_thirty_per_minute() {
             peer,
             100 + index,
         );
-        read(&author, account.id(), peer, seq, clock.now_ms().unwrap());
+        read(
+            &author,
+            account.id(),
+            peer,
+            seq,
+            clock.now_ms(&author).unwrap(),
+        );
     }
     assert_eq!(intents(&author, account.id()).len(), 40);
     let started = Instant::now();
@@ -1040,7 +1208,13 @@ async fn submissions_are_paced_to_thirty_per_minute() {
         mailbox.hook(),
     );
     tokio::time::sleep(GRACE + Duration::from_secs(1)).await;
-    assert_eq!(mailbox.count(), PACE_SUBMITS);
+    assert_eq!(
+        mailbox.count(),
+        PACE_SUBMITS,
+        "frozen={}, source={}",
+        own_sends(&author, account.id()).len(),
+        intents(&author, account.id()).len()
+    );
     tokio::time::sleep_until(started + GRACE + PACE_WINDOW - Duration::from_millis(100)).await;
     assert_eq!(mailbox.count(), PACE_SUBMITS, "the window is still full");
     tokio::time::sleep_until(started + GRACE + PACE_WINDOW + Duration::from_millis(100)).await;
@@ -1079,24 +1253,28 @@ async fn restart_between_commit_and_submit_submits_once_after_the_grace() {
         &author,
         &endpoint,
         &account.devices[0],
-        test_clock(),
+        CarrierClock::Tokio {
+            wall_ms: before.created_at_ms,
+            at: Instant::now(),
+        },
         mailbox.hook(),
     );
     tokio::time::sleep(GRACE - Duration::from_millis(100)).await;
-    assert_eq!(mailbox.count(), 0, "the grace runs from the restart");
+    assert_eq!(mailbox.count(), 0, "the original grace is still pending");
     tokio::time::sleep(Duration::from_millis(200)).await;
+    mailbox.wait_for(1).await;
     assert_eq!(mailbox.count(), 1);
     tokio::time::sleep(PACE_WINDOW).await;
     worker.stop().await;
     let copies = mailbox.copies();
-    assert_eq!(copies.len(), 1, "once");
+    assert_eq!(copies.len(), 1, "the primary copy");
     assert_eq!(copies[0].envelope.delivery_id, before.delivery_id);
     assert_eq!(copies[0].envelope.delivery_revision, before.revision);
     assert!(intents(&author, account.id()).is_empty());
 }
 
-/// Stopping the DM history runtime flushes: the carrier submits every intent a sibling still
-/// lacks, due or not, and drops one it holds; a mailbox that does not answer cannot hold the
+/// Stopping the DM history runtime flushes due work a sibling still lacks and drops work
+/// already held. Young intents retain their five-second grace; a silent mailbox cannot hold the
 /// stop past three seconds.
 #[tokio::test]
 async fn graceful_shutdown_flushes_pending_intents_within_three_seconds() {
@@ -1106,7 +1284,7 @@ async fn graceful_shutdown_flushes_pending_intents_within_three_seconds() {
     let endpoint = bind(IrohSecretKey::from_bytes(&endpoint_secret(0))).await;
     install_own_route(&author, &endpoint, &account.devices[0]);
     let identity = author.store().local_identity().unwrap().unwrap();
-    let written_ms = wall_now_ms();
+    let written_ms = wall_now_ms().saturating_sub(CARRIER_GRACE_MS + 1_000);
     for (index, marker) in [81_u8, 82, 83].into_iter().enumerate() {
         let peer = AccountId::from_bytes([marker; 32]);
         let seq = incoming(&author, &account.devices[0], account.id(), peer, marker);
@@ -1145,39 +1323,38 @@ async fn graceful_shutdown_flushes_pending_intents_within_three_seconds() {
             .map(|copy| copy.envelope.delivery_id)
             .collect::<Vec<_>>(),
         vec![written[1].delivery_id, written[2].delivery_id],
-        "the unconfirmed ones, before their grace"
+        "the primary copy for each due unconfirmed source"
     );
-    assert!(wall_now_ms() < written_ms + CARRIER_GRACE_MS);
     assert!(intents(&author, account.id()).is_empty());
 
     // A mailbox that never answers.
     let peer = AccountId::from_bytes([84; 32]);
     let seq = incoming(&author, &account.devices[0], account.id(), peer, 84);
-    read(&author, account.id(), peer, seq, wall_now_ms());
+    read(
+        &author,
+        account.id(),
+        peer,
+        seq,
+        wall_now_ms().saturating_sub(CARRIER_GRACE_MS + 1_000),
+    );
     let entered = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let hook: SubmitHook = {
         let entered = Arc::clone(&entered);
         Arc::new(move |_| {
             entered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(std::future::pending::<Option<MailboxOutcome>>())
+            Box::pin(std::future::pending::<SubmitOutcome>())
         })
     };
-    configure_for_test(
+    // Cancel before the background turn so the stalled attempt belongs to the shutdown flush.
+    let worker = Worker::start(
         &author,
-        CarrierTestConfig {
-            clock: CarrierClock::System,
-            hook,
-        },
-    );
-    let runtime = DmHistoryRuntime::spawn(
-        Arc::clone(&author),
-        endpoint.clone(),
-        identity,
-        Arc::clone(&account.devices[0]),
-        DmHistorySessionConfig::production(),
+        &endpoint,
+        &account.devices[0],
+        CarrierClock::System,
+        hook,
     );
     let stopping = std::time::Instant::now();
-    runtime.shutdown().await.unwrap();
+    worker.stop().await;
     let elapsed = stopping.elapsed();
     assert_eq!(entered.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert!(
@@ -1188,7 +1365,12 @@ async fn graceful_shutdown_flushes_pending_intents_within_three_seconds() {
         elapsed < SHUTDOWN_FLUSH + Duration::from_secs(2),
         "{elapsed:?}"
     );
-    assert_eq!(intents(&author, account.id()).len(), 1, "still owed");
+    assert!(
+        own_sends(&author, account.id())
+            .iter()
+            .any(|row| row.soft_pending != 0),
+        "the exact frozen copy is still owed"
+    );
 }
 
 /// The session writes the confirmation map: each Want names the sibling's durable cursor in this
@@ -1299,16 +1481,22 @@ async fn a_refused_copy_is_dropped_and_the_next_intent_goes_out_in_the_same_roun
     let other = AccountId::from_bytes([98; 32]);
     let first = incoming(&author, &account.devices[0], account.id(), PEER, 71);
     let second = incoming(&author, &account.devices[0], account.id(), other, 72);
-    read(&author, account.id(), PEER, first, clock.now_ms().unwrap());
+    read(
+        &author,
+        account.id(),
+        PEER,
+        first,
+        clock.now_ms(&author).unwrap(),
+    );
     read(
         &author,
         account.id(),
         other,
         second,
-        clock.now_ms().unwrap(),
+        clock.now_ms(&author).unwrap(),
     );
     assert_eq!(intents(&author, account.id()).len(), 2);
-    let mailbox = Mailbox::answering([Some(MailboxOutcome::REJECTED)]);
+    let mailbox = Mailbox::answering([SubmitOutcome::Refused]);
     let worker = Worker::start(
         &author,
         &endpoint,
@@ -1352,7 +1540,7 @@ async fn an_intent_past_the_copy_lifetime_is_dropped_without_a_submit() {
         &endpoint,
         &account.devices[0],
         CarrierClock::Tokio {
-            wall_ms: written_ms + hub_core::limits::DEFAULT_MAILBOX_COPY_TTL_MS + 1,
+            wall_ms: written_ms + hub_store::mailbox::send_intent::MAX_UNFROZEN_AGE_MS + 1,
             at: Instant::now(),
         },
         mailbox.hook(),
@@ -1362,3 +1550,97 @@ async fn an_intent_past_the_copy_lifetime_is_dropped_without_a_submit() {
     assert_eq!(mailbox.count(), 0);
     assert!(intents(&author, account.id()).is_empty());
 }
+
+#[path = "carrier_tests/fairness.rs"]
+mod fairness;
+
+#[tokio::test]
+async fn a_future_own_marker_remains_pending_until_the_carrier_clock_catches_up() {
+    let account = Account::new(2);
+    let dir = tempfile::tempdir().unwrap();
+    let author = account.install(0, dir.path());
+    let endpoint = bind(IrohSecretKey::from_bytes(&endpoint_secret(0))).await;
+    install_own_route(&author, &endpoint, &account.devices[0]);
+    let marker_at = 600_000;
+    let archive_seq = match author
+        .store()
+        .message_archive()
+        .admit_copied(
+            &account.devices[0],
+            account.id(),
+            CopiedArchiveMessage {
+                sibling_device_id: account.devices[0].device_id(),
+                sibling_device_generation: 1,
+                peer_account_id: PEER,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: DeliveryId::from_bytes([213; 16]),
+                packet_id: PacketId::from_bytes([213; 32]),
+                created_at_ms: marker_at,
+                content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
+                body: b"future marker",
+            },
+            marker_at,
+            &mut Entropy(213),
+        )
+        .unwrap()
+    {
+        MessageArchiveInsertOutcome::Inserted { archive_seq } => archive_seq,
+        other => panic!("expected a new message: {other:?}"),
+    };
+    read(&author, account.id(), PEER, archive_seq, marker_at);
+    tokio::time::pause();
+    let clock = CarrierClock::Tokio {
+        wall_ms: 100_000,
+        at: Instant::now(),
+    };
+    let mailbox = Mailbox::default();
+    let worker = Worker::start(
+        &author,
+        &endpoint,
+        &account.devices[0],
+        clock,
+        mailbox.hook(),
+    );
+    for _ in 0..5 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(mailbox.count(), 0);
+    assert_eq!(intents(&author, account.id()).len(), 1);
+    mailbox.wait_for(1).await;
+    assert!(clock.now_ms(&author).unwrap() >= marker_at - hub_core::limits::ALLOWED_CLOCK_SKEW_MS);
+    worker.stop().await;
+    endpoint.close().await;
+}
+
+#[tokio::test]
+async fn the_running_carrier_freezes_deadlines_with_the_agreed_message_clock_offset() {
+    let account = Account::new(2);
+    let dir = tempfile::tempdir().unwrap();
+    let author = account.install(0, dir.path());
+    let endpoint = bind(IrohSecretKey::from_bytes(&endpoint_secret(0))).await;
+    install_own_route(&author, &endpoint, &account.devices[0]);
+    let raw = hub_core::time::unix_now_ms_saturating();
+    author.message_clock().set_for_test(-600_000, raw);
+    let stamp = author.message_clock().now_ms(raw);
+    let seq = incoming(&author, &account.devices[0], account.id(), PEER, 214);
+    read(&author, account.id(), PEER, seq, stamp);
+    let mailbox = Mailbox::default();
+    let worker = Worker::start(
+        &author,
+        &endpoint,
+        &account.devices[0],
+        CarrierClock::System,
+        mailbox.hook(),
+    );
+    mailbox.wait_for(1).await;
+    let copy = mailbox.copies().remove(0);
+    let retention =
+        hub_core::mailbox::provisioning::MAX_RETENTION_MS - hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    assert!(copy.header.not_after <= raw - 590_000 + retention);
+    assert!(copy.header.not_after >= stamp + retention);
+    worker.stop().await;
+    endpoint.close().await;
+}
+
+#[path = "carrier_tests/shutdown.rs"]
+mod shutdown;

@@ -33,7 +33,7 @@ enum Opening {
     /// A member's opening naming a head nobody has, which it then never delivers.
     FakeHead,
     /// A member's opening naming this operation's id, which it pushes when asked for it.
-    Push(SignedRoomScopedOperation),
+    Push(Box<SignedRoomScopedOperation>),
 }
 
 /// What dialing `target` for `room` shows `prober` past the handshake: every frame `target`
@@ -111,7 +111,7 @@ async fn probe(
                 if let Some(op) = pushing
                     .take_if(|op| operation_ids.as_slice().contains(&op.unsigned.operation_id))
                 {
-                    write(&mut send, push(vec![op])).await.unwrap();
+                    write(&mut send, push(vec![*op])).await.unwrap();
                 }
             }
             _ => {}
@@ -262,7 +262,7 @@ async fn a_hidden_space_answers_its_own_governance_as_a_device_that_never_held_i
     assert!(before.contains(&genesis.unsigned.operation_id));
     let member_runtime = spawn_runtime(&member, &network);
     let fresh_runtime = spawn_runtime(&fresh, &network);
-    let opening = Opening::Push(genesis);
+    let opening = Opening::Push(Box::new(genesis));
     let hidden = probe(&owner, &member, &network, room, &opening).await;
     let never_held = probe(&owner, &fresh, &network, room, &opening).await;
     assert_eq!(hidden, never_held);

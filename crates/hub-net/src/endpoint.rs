@@ -292,6 +292,8 @@ impl EndpointConfig {
         #[cfg(feature = "swarm-hooks")]
         let builder = builder.hooks(crate::swarm_hooks::DenyHook);
         let endpoint = builder.bind().await?;
+        #[cfg(feature = "swarm-hooks")]
+        crate::swarm_hooks::install_endpoint_hints(&endpoint, self.mode);
         observer.register(endpoint.id());
         // A fresh bind is a restart of this endpoint: it keeps no refusals (D7).
         crate::peer_protocol::forget_local_endpoint(endpoint.id());

@@ -4,7 +4,7 @@
 use crate::transaction::WriteTransaction;
 use hub_core::{
     limits::ALLOWED_CLOCK_SKEW_MS,
-    mailbox_next::{
+    mailbox::{
         ids::{AllocationId, CopyId},
         storage_types::data_rows::{CopyMetaRow, PoolKind, UsageRow},
     },

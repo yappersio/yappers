@@ -1,8 +1,5 @@
 use std::{fmt::Debug, time::Duration};
 
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
-use hub_net::EndpointMode;
-
 use super::*;
 use crate::commands::CommandError;
 use crate::network::DesktopNetworkConfig;
@@ -13,12 +10,6 @@ fn assert_refused<T: Debug>(result: Result<T, DesktopStateError>, kind: AppLockE
         Err(DesktopStateError::AppLock(actual)) if actual == kind => {}
         other => panic!("expected {kind:?}, got {other:?}"),
     }
-}
-
-fn local_config(mailbox: &MailboxService) -> DesktopNetworkConfig {
-    DesktopNetworkConfig::local(
-        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap(),
-    )
 }
 
 async fn assert_device_opens(state: &DesktopState) {
@@ -63,19 +54,9 @@ async fn without_a_password_the_app_has_no_lock() {
 
 #[tokio::test]
 async fn a_start_with_the_password_set_stays_offline_until_unlocked() {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
     let directory = tempfile::tempdir().unwrap();
     {
-        let config = Some(local_config(&mailbox));
+        let config = Some(DesktopNetworkConfig::local());
         let state = DesktopState::open_with_network(Some(directory.path()), config).unwrap();
         state
             .create_account_with_password(Some("start password".to_owned()))
@@ -87,7 +68,7 @@ async fn a_start_with_the_password_set_stays_offline_until_unlocked() {
         assert_device_opens(&state).await;
     }
 
-    let config = Some(local_config(&mailbox));
+    let config = Some(DesktopNetworkConfig::local());
     let state = DesktopState::open_with_network(Some(directory.path()), config).unwrap();
     assert!(matches!(
         *state.account.lock().unwrap(),
@@ -141,7 +122,6 @@ async fn a_start_with_the_password_set_stays_offline_until_unlocked() {
     assert_eq!(state.network_condition().status, NetworkStatus::Ready);
     assert!(state.network.lock().await.is_running());
     state.shutdown_network().await;
-    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]

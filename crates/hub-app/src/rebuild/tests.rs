@@ -6,7 +6,7 @@ use hub_core::{
         DomainOperationPayload, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
         derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{IrohEndpointId, MailboxInboxId, OperationId},
+    ids::{IrohEndpointId, OperationId},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -359,13 +359,11 @@ fn fixture() -> RebuildFixture {
     let device_a = device(1);
     let device_b = device(2);
     let device_c = device(3);
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
 
     let authorize_a = root
         .authorize_device(
             &device_a,
             endpoint_id(11),
-            mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
         )
@@ -382,7 +380,6 @@ fn fixture() -> RebuildFixture {
         .authorize_device(
             &device_b,
             endpoint_id(12),
-            mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize B parent"),
             1,
@@ -401,7 +398,6 @@ fn fixture() -> RebuildFixture {
         .authorize_device(
             &device_c,
             endpoint_id(13),
-            mailbox,
             GovernanceRefs::new(vec![authorize_b.unsigned.governance_op_id])
                 .expect("authorize C parent"),
             2,

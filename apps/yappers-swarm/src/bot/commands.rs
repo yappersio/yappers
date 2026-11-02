@@ -705,12 +705,13 @@ async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
 async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
     to_json(
         &bot.state
-            .scoped_send_text(
+            .scoped_send_text_for_request(
                 a.str("spaceId")?,
                 a.str("channelId")?,
                 a.str("text")?,
                 None,
                 Vec::new(),
+                None,
             )
             .await?,
     )

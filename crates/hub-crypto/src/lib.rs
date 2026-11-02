@@ -15,6 +15,7 @@ pub mod channel_object;
 pub mod channel_object_grant;
 pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_object_key_grant};
 pub use signing::verify_channel_object_key_grant_signature;
+mod canonical;
 pub mod content;
 mod provider;
 
@@ -27,12 +28,14 @@ pub mod endpoint_secret;
 pub mod entropy;
 pub mod envelope;
 pub mod error;
+/// Root authorization for friend-assisted history on its independent carrier.
+pub mod friend_recovery;
 pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
 pub mod local_history;
 pub mod local_message;
-pub mod mailbox_next;
+pub mod mailbox;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
@@ -40,6 +43,7 @@ pub mod pairing_recovery;
 pub mod profile_card;
 pub mod push;
 pub mod recovery;
+pub use friend_recovery::verify_friend_recovery_read;
 pub mod reporting;
 pub mod restore_rendezvous;
 pub mod room_join_link;
@@ -118,9 +122,11 @@ pub use outbox_payload::{
 };
 pub use pairing::{
     PAIRING_EXPORTER_LABEL, PairingExporterSecret, VerifiedPairingAuthorizationProposal,
-    create_pairing_authorization_proposal, open_pairing_confirmation, pairing_exporter_context,
-    seal_pairing_confirmation, verify_pairing_approver_route_for_manifest,
-    verify_pairing_authorization_proposal, verify_pairing_initial_route_for_manifest,
+    create_pairing_authorization_proposal,
+    create_pairing_authorization_proposal_with_slot_proposals, open_pairing_confirmation,
+    pairing_exporter_context, seal_pairing_confirmation,
+    verify_pairing_approver_route_for_manifest, verify_pairing_authorization_proposal,
+    verify_pairing_initial_route_for_manifest,
 };
 pub use pairing_bootstrap::{
     OpenedPairingBootstrap, open_pairing_bootstrap, open_pairing_bootstrap_confirmation,
@@ -141,7 +147,7 @@ pub use recovery::{
     create_recovery_claim_page_proof, create_recovery_probe_proof,
     verify_recovery_ancestry_header_proof, verify_recovery_ancestry_page_proof,
     verify_recovery_ancestry_request_proof, verify_recovery_claim_header_proof,
-    verify_recovery_claim_page_proof, verify_recovery_probe_proof, verify_recovery_read,
+    verify_recovery_claim_page_proof, verify_recovery_probe_proof,
 };
 pub use restore_rendezvous::{
     RestoreRendezvousSecrets, SealedRendezvousGrant, open_rendezvous_grant, open_restore_locator,
@@ -175,7 +181,7 @@ pub use signing::{
     verify_device_operation, verify_device_route_signature, verify_friend_cancellation_signature,
     verify_friend_rejection_signature, verify_friend_request_signature,
     verify_hub_card_governance_bootstrap_anchor_signature,
-    verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,
+    verify_hub_card_governance_bootstrap_page_signature,
     verify_manifest_authority_binding_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
     verify_media_admission_lease_signature, verify_media_key_grant_signature,
@@ -213,5 +219,5 @@ pub use voice_link::{
 };
 pub use work::{
     WorkChallenge, WorkError, WorkEvaluator, WorkParams, friend_request_work_challenge,
-    join_link_work_challenge, mailbox_submit_work_challenge, solve_work, verify_work,
+    join_link_work_challenge, solve_work, verify_work,
 };

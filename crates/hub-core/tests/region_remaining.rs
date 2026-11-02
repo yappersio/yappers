@@ -7,7 +7,6 @@ use hub_core::{
     governance::GovernanceEnvelope,
     governance_checkpoint::*,
     ids::*,
-    mailbox::{MailboxTimeAnswer, MailboxTimeRequest},
     manifest::{DirectAddresses, RelayUrls},
     recovery::*,
     restore_locator::RestoreLocatorBody,
@@ -41,17 +40,6 @@ fn small_recovery_backup_and_clock_regions_fit_their_carriers() {
         root_signature: Ed25519Signature::from_bytes([7; 64]),
     };
     encode_canonical_body(&backup).unwrap();
-    encode_canonical_body(&MailboxTimeRequest {
-        version,
-        ext: Default::default(),
-    })
-    .unwrap();
-    encode_canonical_body(&MailboxTimeAnswer {
-        version,
-        server_utc_ms: Some(123),
-        ext: Default::default(),
-    })
-    .unwrap();
     encode_canonical_body(&RecoveryProbeBody {
         version,
         topic_id: topic,

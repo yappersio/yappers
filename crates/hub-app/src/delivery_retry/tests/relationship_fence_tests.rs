@@ -1,5 +1,3 @@
-mod mailbox_authority_tests;
-
 use std::{
     future,
     sync::{
@@ -10,28 +8,25 @@ use std::{
 
 use super::super::{
     DeliveryMailboxTarget, DeliveryRetryBatch, DeliveryRetryError, DeliveryRetryReport,
-    DeliveryRetryTarget, MAILBOX_MAINTENANCE_INTERVAL_MS, MailboxTransportHook,
+    DeliveryRetryTarget, MailboxTransportHook,
 };
 use super::{DeliveryFixture, PatternEntropy, counting_send_hook, stalled_send_hook};
-use crate::{FriendRequestIngress, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
+use crate::{HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 use hub_core::{
     audio::AUDIO_STOP_CONTENT_TYPE,
     codec::encode_canonical_body,
     friend::FriendDisplayName,
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls,
-    },
-    wire::{ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, WireVersion},
+    ids::{AccountId, IrohEndpointId},
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof},
+    wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, PacketMetadata, RootSigningKey, encrypt_packet_with_nonce,
 };
-use hub_net::{EndpointConfig, EndpointMode, FriendControlBody, IrohEndpointAddr, IrohSecretKey};
-use hub_store::{OutboxMailboxCopyState, OutboxState, SenderSelector};
+use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
+use hub_store::{OutboxState, SenderSelector};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use tokio::sync::{Semaphore, oneshot};
 
@@ -41,6 +36,7 @@ pub(super) const PEER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
 pub(super) struct RelationshipAccountFixture {
+    pub(super) mnemonic: AccountMnemonic,
     pub(super) root: RootSigningKey,
     pub(super) device: Arc<DeviceKeyBundle>,
     pub(super) proof: ManifestGovernanceProof,
@@ -49,17 +45,14 @@ pub(super) struct RelationshipAccountFixture {
 
 impl RelationshipAccountFixture {
     pub(super) fn new(mnemonic: &str, marker: u8) -> Self {
-        let root = AccountMnemonic::import(mnemonic)
-            .unwrap()
-            .derive_root_signing_key()
-            .unwrap();
+        let mnemonic = AccountMnemonic::import(mnemonic).unwrap();
+        let root = mnemonic.derive_root_signing_key().unwrap();
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap());
         let endpoint_secret = IrohSecretKey::from_bytes(&[marker.wrapping_add(20); 32]);
         let authorize = root
             .authorize_device(
                 device.as_ref(),
                 IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
-                MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -69,21 +62,19 @@ impl RelationshipAccountFixture {
                 .unwrap();
         let manifest = governance.authority_snapshot().unwrap().manifest().clone();
         Self {
+            mnemonic,
             root,
             device,
             proof: ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest,
+                manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                    .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(vec![authorize]).unwrap(),
                 checkpoint: None,
             },
             endpoint_secret,
         }
-    }
-
-    pub(super) fn proof_bytes(&self) -> ManifestProofBytes {
-        ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
     }
 
     /// This account's HubCard, signed by its device, proving its current
@@ -92,6 +83,8 @@ impl RelationshipAccountFixture {
         let entry = self
             .proof
             .manifest
+            .decode()
+            .unwrap()
             .id_body
             .active_devices
             .as_slice()
@@ -110,16 +103,14 @@ impl RelationshipAccountFixture {
                 signer_public_key: self.device.signing_key().public_key(),
                 iroh_endpoint_id: entry.iroh_endpoint_id,
                 route: None,
-                manifest_id: self.proof.manifest.manifest_id,
-                manifest_generation: self.proof.manifest.id_body.generation,
-                inline_manifest_proof: Some(self.proof_bytes()),
-                mailbox_service_endpoint_id: IrohEndpointId::from_bytes(
-                    *IrohSecretKey::from_bytes(&[90; 32]).public().as_bytes(),
+                manifest_id: self.proof.manifest.decode().unwrap().manifest_id,
+                manifest_generation: self.proof.manifest.decode().unwrap().id_body.generation,
+                inline_manifest_proof: Some(
+                    hub_core::manifest::ManifestProofBytes::new(
+                        encode_canonical_body(&self.proof).unwrap(),
+                    )
+                    .unwrap(),
                 ),
-                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
-                friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
             })
             .unwrap()
     }
@@ -158,7 +149,30 @@ impl AcceptedDeliveryFixture {
         let peer_directory = tempfile::tempdir().unwrap();
         let peer_app = Arc::new(HubApp::open(Some(peer_directory.path())).unwrap());
         install_local_account(&peer_app, &peer);
+        crate::friend_test_support::install_peer(
+            &peer_app,
+            &local.mnemonic,
+            &local.device,
+            local.proof.governance_operations.as_slice(),
+        );
+        crate::friend_test_support::install_peer(
+            &app,
+            &peer.mnemonic,
+            &peer.device,
+            peer.proof.governance_operations.as_slice(),
+        );
+        crate::friend_test_support::install_peer_card(
+            &peer_app,
+            &local.card(),
+            local.proof.governance_operations.as_slice(),
+        );
+        crate::friend_test_support::install_peer_card(
+            &app,
+            &peer.card(),
+            peer.proof.governance_operations.as_slice(),
+        );
         let local_device = Arc::clone(&local.device);
+        crate::friend_test_support::know_peer(&peer_app, &app);
         let requested = peer_app
             .friend_authoring()
             .request(
@@ -167,26 +181,18 @@ impl AcceptedDeliveryFixture {
                 &peer.card(),
                 &local.card(),
                 FriendDisplayName::new("Peer".to_owned()).unwrap(),
-                None,
                 1_000,
                 &mut PatternEntropy(151),
             )
             .unwrap();
         let request_id = requested.request_id;
-        let request_authority =
-            finalized_authority(&requested.request.authority, &requested.authority_plan);
-        FriendRequestIngress::with_clock(
-            Arc::clone(&app),
-            Arc::clone(&local_device),
-            local.proof_bytes(),
-            retry_test_time,
-        )
-        .unwrap()
-        .receive_from_mailbox_with_finalized_authority(
-            FriendControlBody::Request(requested.request),
-            &request_authority,
-        )
-        .unwrap();
+        let _ = crate::friend_test_support::admit_request(
+            &app,
+            &local_device,
+            &requested.request,
+            peer.proof.governance_operations.as_slice(),
+            retry_test_time(),
+        );
         let authority = app.current_manifest_authority(local_account).unwrap();
         let accepted = app
             .friend_authoring()
@@ -204,6 +210,13 @@ impl AcceptedDeliveryFixture {
             .outbox()
             .cancel(accepted.delivery.envelope.delivery_id, 2_501)
             .unwrap();
+        app.install_local_hub_card(&local.card(), 2_502).unwrap();
+        crate::friend_test_support::publish_own_authority(
+            &app,
+            &local_device,
+            &local.card(),
+            2_503,
+        );
         Self {
             app,
             _directory: directory,
@@ -354,7 +367,7 @@ impl AcceptedDeliveryFixture {
                             packet_seq: allocation.packet_seq,
                             created_at_ms: 3_001,
                             expires_at_ms: None,
-                            kind: PacketKind::FRIEND_REQUEST,
+                            kind: PacketKind::FRIEND_DECISION,
                             content_type: ContentType::new("application/octet-stream".to_owned())
                                 .unwrap(),
                             schema_version: 1,
@@ -381,38 +394,9 @@ impl AcceptedDeliveryFixture {
             &self.app,
             self.local_account,
             self.peer_account,
-            IrohEndpointAddr::new(IrohSecretKey::from_bytes(&[90; 32]).public()),
             Arc::clone(&self.local_device),
         )
         .unwrap()
-    }
-
-    fn record_renewable_mailbox_copy(
-        &self,
-        delivery: &hub_store::OutboxDelivery,
-        target: &DeliveryMailboxTarget,
-        now_ms: u64,
-    ) {
-        self.app
-            .store()
-            .outbox()
-            .record_mailbox_acknowledgement(
-                delivery.envelope.delivery_id,
-                OutboxMailboxCopyState {
-                    delivery_revision: delivery.envelope.delivery_revision,
-                    mailbox_endpoint_id: IrohEndpointId::from_bytes(
-                        *target.destination.id.as_bytes(),
-                    ),
-                    mailbox_inbox_id: target.inbox_id,
-                    submission_capability_id:
-                        hub_core::mailbox::derive_friend_submission_capability_id(
-                            target.submission_secret.clone(),
-                        ),
-                    acknowledged_at_ms: 0,
-                    requested_copy_expires_at_ms: now_ms.saturating_add(60_000),
-                },
-            )
-            .unwrap();
     }
 }
 
@@ -421,18 +405,62 @@ pub(super) fn retry_test_time() -> u64 {
 }
 
 pub(super) fn install_local_account(app: &HubApp, account: &RelationshipAccountFixture) {
-    let authorize = account.proof.governance_operations.as_slice()[0].clone();
-    app.store().governance().append(&authorize, &[]).unwrap();
+    let authorize = account
+        .proof
+        .governance_operations
+        .as_slice()
+        .iter()
+        .find(|operation| {
+            operation.unsigned.id_body.parents.is_empty()
+                && operation.unsigned.id_body.logical_height == 0
+        })
+        .unwrap()
+        .clone();
+    let password = hub_crypto::VaultPassword::new("current-relationship-retry-fixture");
+    let mut entropy = PatternEntropy(244);
+    let root_vault =
+        hub_crypto::VaultRecord::seal_root_password(&account.mnemonic, &password, &mut entropy)
+            .unwrap();
+    let device_vault = hub_crypto::VaultRecord::seal_device_password(
+        account.root.account_id(),
+        &account.device,
+        &hub_crypto::IrohEndpointSecret::from_bytes(account.endpoint_secret.to_bytes()),
+        &password,
+        &mut entropy,
+    )
+    .unwrap();
+    app.store()
+        .install_initial_identity(
+            &hub_store::InitialIdentity::new(root_vault, device_vault, authorize).unwrap(),
+        )
+        .unwrap();
+    let manifest = account.proof.manifest.decode().unwrap();
+    app.store()
+        .governance()
+        .merge_closure(
+            account.proof.governance_operations.as_slice(),
+            manifest.id_body.governance_heads.as_slice(),
+        )
+        .unwrap();
     let mut catalog = ManifestCatalog::new();
     catalog
         .validate_and_insert(
-            &account.proof.manifest,
+            &account.proof.manifest.decode().unwrap(),
             account.proof.governance_operations.as_slice(),
         )
         .unwrap();
-    app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
-        .unwrap();
+    app.persist_validated_manifest(
+        &catalog,
+        account.proof.manifest.decode().unwrap().manifest_id,
+    )
+    .unwrap();
     app.rebuild_account_view(account.root.account_id()).unwrap();
+    crate::friend_test_support::install_local(
+        app,
+        &account.mnemonic,
+        &account.device,
+        account.proof.governance_operations.as_slice(),
+    );
 }
 
 fn generic_attempt_envelope(
@@ -462,14 +490,13 @@ fn assert_retry_metadata_unchanged(
     assert_eq!(after.state, OutboxState::Pending);
     assert_eq!(after.attempt_count, before.attempt_count);
     assert_eq!(after.next_retry_at_ms, before.next_retry_at_ms);
-    assert_eq!(after.mailbox_copy, before.mailbox_copy);
     assert_eq!(after.envelope, before.envelope);
 }
 
 #[tokio::test]
 async fn generic_close_before_direct_start_never_polls_transport() {
     let fixture = DeliveryFixture::new();
-    let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 60);
+    let queued = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 60);
     let envelope = generic_attempt_envelope(&queued, fixture.recipient_account);
     let key = RelationshipDeliveryKey::new(fixture.sender_account, fixture.recipient_account);
     let _close = fixture.app.relationship_delivery().begin_close(key);
@@ -497,7 +524,7 @@ async fn generic_close_before_direct_start_never_polls_transport() {
 #[tokio::test]
 async fn generic_close_after_direct_failure_prevents_mailbox_poll() {
     let fixture = DeliveryFixture::new();
-    let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 61);
+    let queued = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 61);
     let envelope = generic_attempt_envelope(&queued, fixture.recipient_account);
     let key = RelationshipDeliveryKey::new(fixture.sender_account, fixture.recipient_account);
     let retry = fixture
@@ -531,7 +558,7 @@ async fn generic_close_after_direct_failure_prevents_mailbox_poll() {
 #[tokio::test]
 async fn generic_close_during_started_direct_keeps_pending_retry_unchanged() {
     let fixture = DeliveryFixture::new();
-    let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 62);
+    let queued = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 62);
     let envelope = generic_attempt_envelope(&queued, fixture.recipient_account);
     let key = RelationshipDeliveryKey::new(fixture.sender_account, fixture.recipient_account);
     let retry = fixture
@@ -568,14 +595,13 @@ async fn generic_close_during_started_direct_keeps_pending_retry_unchanged() {
     assert_eq!(after.state, OutboxState::Pending);
     assert_eq!(after.attempt_count, before.attempt_count);
     assert_eq!(after.next_retry_at_ms, before.next_retry_at_ms);
-    assert_eq!(after.mailbox_copy, before.mailbox_copy);
     assert_eq!(after.envelope, before.envelope);
 }
 
 #[tokio::test]
 async fn generic_relationship_fence_is_peer_scoped() {
     let fixture = DeliveryFixture::new();
-    let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 63);
+    let queued = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 63);
     let blocked_peer = fixture.recipient_account;
     let open_peer = AccountId::from_bytes([3; 32]);
     let blocked = generic_attempt_envelope(&queued, blocked_peer);
@@ -618,7 +644,7 @@ async fn generic_relationship_fence_is_peer_scoped() {
 #[tokio::test]
 async fn generic_attempt_rechecks_contact_before_every_network_poll() {
     let fixture = DeliveryFixture::new();
-    let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 64);
+    let queued = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 64);
     let envelope = generic_attempt_envelope(&queued, fixture.recipient_account);
     let checks = Arc::new(AtomicUsize::new(0));
     let observed_checks = Arc::clone(&checks);
@@ -659,7 +685,7 @@ async fn generic_attempt_rechecks_contact_before_every_network_poll() {
 #[tokio::test]
 async fn generic_attempt_with_unbuildable_view_fails_before_poll() {
     let fixture = DeliveryFixture::new();
-    let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 66);
+    let queued = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 66);
     let envelope = generic_attempt_envelope(&queued, fixture.recipient_account);
     let polled = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&polled);
@@ -686,7 +712,7 @@ async fn generic_attempt_with_unbuildable_view_fails_before_poll() {
 #[tokio::test]
 async fn non_generic_attempt_keeps_existing_unfenced_semantics() {
     let fixture = DeliveryFixture::new();
-    let queued = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 65);
+    let queued = fixture.enqueue(PacketKind::FRIEND_DECISION, PayloadClass::INLINE, None, 65);
     let key = RelationshipDeliveryKey::new(fixture.sender_account, fixture.recipient_account);
     let _close = fixture.app.relationship_delivery().begin_close(key);
     let acceptance_checks = Arc::new(AtomicUsize::new(0));
@@ -821,162 +847,6 @@ async fn flush_close_after_direct_failure_suppresses_mailbox_poll() {
     assert_eq!(report.mailbox_failed, 0);
     assert_eq!(direct_polls.load(Ordering::Acquire), 1);
     assert_eq!(mailbox_polls.load(Ordering::Acquire), 0);
-    assert_retry_metadata_unchanged(&before, &after);
-    drop(close_slot.lock().unwrap().take());
-    endpoint.close().await;
-}
-
-#[tokio::test]
-async fn flush_close_before_mailbox_refresh_never_polls_refresh_boundary() {
-    let fixture = AcceptedDeliveryFixture::new();
-    let queued = fixture.enqueue_generic(72);
-    let endpoint = fixture.endpoint().await;
-    let destination = endpoint.addr();
-    let mailbox = fixture.mailbox_target();
-    let now_ms = MAILBOX_MAINTENANCE_INTERVAL_MS + 1;
-    fixture.record_renewable_mailbox_copy(&queued, &mailbox, now_ms);
-    let before = fixture
-        .app
-        .store()
-        .outbox()
-        .get(queued.envelope.delivery_id)
-        .unwrap()
-        .unwrap();
-    let refresh_polls = Arc::new(AtomicUsize::new(0));
-    let submit_polls = Arc::new(AtomicUsize::new(0));
-    let close_slot = Arc::new(Mutex::new(None::<crate::RelationshipCloseIntent>));
-    let close_app = Arc::clone(&fixture.app);
-    let close_slot_hook = Arc::clone(&close_slot);
-    let key = RelationshipDeliveryKey::new(fixture.local_account, fixture.peer_account);
-    let refresh_observed = Arc::clone(&refresh_polls);
-    let submit_observed = Arc::clone(&submit_polls);
-
-    let report = fixture
-        .app
-        .delivery_retry()
-        .with_direct_send_hook(counting_send_hook(Arc::new(AtomicUsize::new(0))))
-        .with_after_direct_hook(Arc::new(move |_| {
-            *close_slot_hook.lock().unwrap() =
-                Some(close_app.relationship_delivery().begin_close(key));
-        }))
-        .with_mailbox_refresh_hook(Arc::new(move || {
-            let refresh_observed = Arc::clone(&refresh_observed);
-            Box::pin(async move {
-                refresh_observed.fetch_add(1, Ordering::AcqRel);
-                false
-            })
-        }))
-        .with_mailbox_submit_hook(Arc::new(move || {
-            let submit_observed = Arc::clone(&submit_observed);
-            Box::pin(async move {
-                submit_observed.fetch_add(1, Ordering::AcqRel);
-                false
-            })
-        }))
-        .flush_route_configured(
-            &endpoint,
-            DeliveryRetryTarget {
-                destination: &destination,
-                mailbox: Some(&mailbox),
-                local_device: fixture.local_device.as_ref(),
-                local_account: fixture.local_account,
-                peer_account: fixture.peer_account,
-            },
-            None,
-            DeliveryRetryBatch::route(now_ms, 100, true),
-        )
-        .await
-        .unwrap();
-
-    let after = fixture
-        .app
-        .store()
-        .outbox()
-        .get(queued.envelope.delivery_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(report.attempted, 1);
-    assert_eq!(report.deferred, 0);
-    assert_eq!(refresh_polls.load(Ordering::Acquire), 0);
-    assert_eq!(submit_polls.load(Ordering::Acquire), 0);
-    assert_retry_metadata_unchanged(&before, &after);
-    drop(close_slot.lock().unwrap().take());
-    endpoint.close().await;
-}
-
-#[tokio::test]
-async fn flush_close_after_mailbox_refresh_blocks_fallback_resubmit() {
-    let fixture = AcceptedDeliveryFixture::new();
-    let queued = fixture.enqueue_generic(73);
-    let endpoint = fixture.endpoint().await;
-    let destination = endpoint.addr();
-    let mailbox = fixture.mailbox_target();
-    let now_ms = MAILBOX_MAINTENANCE_INTERVAL_MS + 1;
-    fixture.record_renewable_mailbox_copy(&queued, &mailbox, now_ms);
-    let before = fixture
-        .app
-        .store()
-        .outbox()
-        .get(queued.envelope.delivery_id)
-        .unwrap()
-        .unwrap();
-    let refresh_polls = Arc::new(AtomicUsize::new(0));
-    let submit_polls = Arc::new(AtomicUsize::new(0));
-    let close_slot = Arc::new(Mutex::new(None::<crate::RelationshipCloseIntent>));
-    let close_app = Arc::clone(&fixture.app);
-    let close_slot_hook = Arc::clone(&close_slot);
-    let key = RelationshipDeliveryKey::new(fixture.local_account, fixture.peer_account);
-    let refresh_observed = Arc::clone(&refresh_polls);
-    let submit_observed = Arc::clone(&submit_polls);
-
-    let report = fixture
-        .app
-        .delivery_retry()
-        .with_direct_send_hook(counting_send_hook(Arc::new(AtomicUsize::new(0))))
-        .with_mailbox_refresh_hook(Arc::new(move || {
-            let refresh_observed = Arc::clone(&refresh_observed);
-            Box::pin(async move {
-                refresh_observed.fetch_add(1, Ordering::AcqRel);
-                false
-            })
-        }))
-        .with_after_mailbox_refresh_hook(Arc::new(move |_| {
-            *close_slot_hook.lock().unwrap() =
-                Some(close_app.relationship_delivery().begin_close(key));
-        }))
-        .with_mailbox_submit_hook(Arc::new(move || {
-            let submit_observed = Arc::clone(&submit_observed);
-            Box::pin(async move {
-                submit_observed.fetch_add(1, Ordering::AcqRel);
-                false
-            })
-        }))
-        .flush_route_configured(
-            &endpoint,
-            DeliveryRetryTarget {
-                destination: &destination,
-                mailbox: Some(&mailbox),
-                local_device: fixture.local_device.as_ref(),
-                local_account: fixture.local_account,
-                peer_account: fixture.peer_account,
-            },
-            None,
-            DeliveryRetryBatch::route(now_ms, 100, true),
-        )
-        .await
-        .unwrap();
-
-    let after = fixture
-        .app
-        .store()
-        .outbox()
-        .get(queued.envelope.delivery_id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(report.attempted, 1);
-    assert_eq!(report.deferred, 0);
-    assert_eq!(refresh_polls.load(Ordering::Acquire), 1);
-    assert_eq!(submit_polls.load(Ordering::Acquire), 0);
     assert_retry_metadata_unchanged(&before, &after);
     drop(close_slot.lock().unwrap().take());
     endpoint.close().await;

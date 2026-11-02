@@ -37,7 +37,6 @@ PKARR_DATA=/var/lib/iroh-dns-server
 PKARR_HTTP_PORT=8444
 PKARR_METRICS=127.0.0.1:9091
 MAILBOX_DATA=/var/lib/hub-mailbox
-MAILBOX_POLICY=/etc/hub-mailbox/policy.toml
 MAILBOX_DROPIN=$UNIT_DIR/$MAILBOX_UNIT.d/policy.conf
 NGINX_LIMITS=/etc/nginx/conf.d/yappers-pkarr-limits.conf
 NGINX_SITE=/etc/nginx/sites-available/yappers-pkarr
@@ -72,7 +71,6 @@ BINARIES=release
 SOURCE_REPO="https://github.com/$RELEASES_REPO.git"
 STAMP=""
 STAGE_DIR=""
-POLICY_EXAMPLE=""
 NODE_IPV4=""
 
 node_usage() {
@@ -86,15 +84,14 @@ Sets up or upgrades a Yappers relay node (relay, pkarr behind nginx, optional ma
   --alias NAME           Another name on the same certificate and nginx (repeatable).
   --email ADDRESS        Contact address for Let's Encrypt (optional).
   --ip ADDRESS           This server's public IPv4 address, when it sits behind NAT.
-  --with-mailbox         Also run hub-mailbox (UDP 7843) with /etc/hub-mailbox/policy.toml.
+  --with-mailbox         Also run hub-mailbox (UDP 7843, fixed 8 GiB reserve).
   --no-mailbox           Stop running the mailbox; its data stays.
-  --mailbox-budget SIZE  The mailbox queue's disk budget, such as 16G (max 64G).
   --binaries MODE        release (default): this repository's release (or --version);
                          build: the relay and pkarr server from crates.io, built here;
                          build:<git-ref> or build:<source.tar.gz>: those and, with
                          --with-mailbox, hub-mailbox from the Yappers source;
                          dir:<folder>: ready binaries (iroh-relay, iroh-dns-server,
-                         hub-mailbox, hub-mailbox.example.toml), e.g. from a node of the same OS.
+                         hub-mailbox), e.g. from a node of the same OS.
   --version TAG          The release to install in release mode.
   --source-repo URL      The git repository build:<git-ref> clones.
   --harden               Also lock the host down: SSH by key only (when root has a key)
@@ -379,7 +376,6 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 LimitNOFILE=65536
-Environment=RUST_LOG=info
 
 [Install]
 WantedBy=multi-user.target
@@ -405,7 +401,6 @@ ProtectHome=true
 ReadWritePaths=$PKARR_DATA
 PrivateTmp=true
 LimitNOFILE=65536
-Environment=RUST_LOG=info
 
 [Install]
 WantedBy=multi-user.target
@@ -413,7 +408,7 @@ EOF
 }
 
 # The mailbox's base unit (as on the EU node) and its drop-in with this node's flags: homed on
-# this node's relay, with the policy file.
+# this node's relay, with a stable StoreId.
 node_mailbox_unit() {
     cat <<EOF
 [Unit]
@@ -424,16 +419,20 @@ Wants=network-online.target
 [Service]
 User=$MAILBOX_USER
 Group=$MAILBOX_USER
-ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --write-client-config $MAILBOX_DATA/mailbox-client.json --bind-port $MAILBOX_PORT
+Environment=RUST_LOG=warn
+EnvironmentFile=$MAILBOX_DATA/store.env
+ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --store-id \${HUB_MAILBOX_STORE_ID} --bind-port $MAILBOX_PORT
 Restart=always
 RestartSec=2
+KillSignal=SIGINT
+TimeoutStopSec=15s
+UMask=0077
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=$MAILBOX_DATA
 PrivateTmp=true
 LimitNOFILE=65536
-Environment=RUST_LOG=info
 
 [Install]
 WantedBy=multi-user.target
@@ -445,7 +444,9 @@ node_mailbox_dropin() {
 # Written by deploy/selfhost/relay-node.sh: this node's mailbox flags.
 [Service]
 ExecStart=
-ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --write-client-config $MAILBOX_DATA/mailbox-client.json --bind-port $MAILBOX_PORT --config $MAILBOX_POLICY --relay-url https://$1
+Environment=RUST_LOG=warn
+EnvironmentFile=$MAILBOX_DATA/store.env
+ExecStart=$BIN_DIR/hub-mailbox --data-dir $MAILBOX_DATA --store-id \${HUB_MAILBOX_STORE_ID} --bind-port $MAILBOX_PORT --relay-url https://$1
 EOF
 }
 
@@ -456,7 +457,7 @@ node_port_specs() {
         "tcp:$PKARR_HTTP_PORT:$PKARR_UNIT" "tcp:${PKARR_METRICS##*:}:$PKARR_UNIT" \
         "tcp:$PKARR_DNS_PORT:$PKARR_UNIT" "udp:$PKARR_DNS_PORT:$PKARR_UNIT"
     if [[ $WITH_MAILBOX == 1 ]]; then
-        printf '%s\n' "udp:$MAILBOX_PORT:$MAILBOX_UNIT" "tcp:${MAILBOX_HEALTH##*:}:$MAILBOX_UNIT"
+        printf '%s\n' "udp:$MAILBOX_PORT:$MAILBOX_UNIT"
     fi
 }
 
@@ -475,8 +476,6 @@ node_parse_args() {
             --ip=*) OPT_IP=${1#*=} ;;
             --with-mailbox) OPT_MAILBOX=1 ;;
             --no-mailbox) OPT_MAILBOX=0 ;;
-            --mailbox-budget) OPT_BUDGET=${2:?--mailbox-budget needs a size}; shift ;;
-            --mailbox-budget=*) OPT_BUDGET=${1#*=} ;;
             --binaries) OPT_BINARIES=${2:?--binaries needs release, build, build:<ref> or dir:<path>}; shift ;;
             --binaries=*) OPT_BINARIES=${1#*=} ;;
             --version) OPT_VERSION=${2:?--version needs a release tag}; shift ;;
@@ -504,7 +503,6 @@ node_load_state() {
             EMAIL) EMAIL=$value ;;
             PUBLIC_IP) PUBLIC_IP=$value ;;
             WITH_MAILBOX) WITH_MAILBOX=$value ;;
-            MAILBOX_BUDGET) MAILBOX_BUDGET=$value ;;
             BINARIES) BINARIES=$value ;;
             RELEASES_REPO) RELEASES_REPO=$value ;;
             SOURCE_REPO) SOURCE_REPO=$value ;;
@@ -523,7 +521,6 @@ ALIASES=$ALIASES
 EMAIL=$EMAIL
 PUBLIC_IP=$PUBLIC_IP
 WITH_MAILBOX=$WITH_MAILBOX
-MAILBOX_BUDGET=$MAILBOX_BUDGET
 BINARIES=$BINARIES
 RELEASES_REPO=$RELEASES_REPO
 SOURCE_REPO=$SOURCE_REPO
@@ -555,12 +552,6 @@ node_merge_options() {
         die "--binaries takes release, build, build:<git-ref>, build:<tarball> or dir:<folder>"
     [[ $BINARIES == build && $WITH_MAILBOX == 1 ]] &&
         die "hub-mailbox comes from the Yappers source: use --binaries build:<git-ref> or build:<source.tar.gz>"
-    if [[ -n $OPT_BUDGET ]]; then
-        MAILBOX_BUDGET=$(parse_size "$OPT_BUDGET") ||
-            die "--mailbox-budget '$OPT_BUDGET' is no size such as 16G"
-        ((MAILBOX_BUDGET >= 1 && MAILBOX_BUDGET <= MAX_MAILBOX_BUDGET)) ||
-            die "--mailbox-budget must be at most 64G"
-    fi
     if [[ -n $PUBLIC_IP ]]; then
         valid_ipv4 "$PUBLIC_IP" && ! private_ipv4 "$PUBLIC_IP" ||
             die "--ip '$PUBLIC_IP' is no public IPv4 address"
@@ -583,9 +574,6 @@ release_binaries() {
         binary=$(release_file "$RELEASE_TAG" "$name-linux-$ARCH")
         install -m 0755 "$binary" "$STAGE_DIR/$name"
     done
-    if [[ $WITH_MAILBOX == 1 ]]; then
-        POLICY_EXAMPLE=$(release_file "$RELEASE_TAG" hub-mailbox.example.toml)
-    fi
 }
 
 # Ready binaries from a folder, such as the ones another node of the same OS runs.
@@ -596,10 +584,6 @@ dir_binaries() {
         [[ -x $dir/$name ]] || die "$dir/$name is missing or not executable"
         install -m 0755 "$dir/$name" "$STAGE_DIR/$name"
     done
-    if [[ $WITH_MAILBOX == 1 ]]; then
-        POLICY_EXAMPLE=$dir/hub-mailbox.example.toml
-        [[ -r $POLICY_EXAMPLE ]] || die "$POLICY_EXAMPLE is missing"
-    fi
 }
 
 # rustup into /root/.rustup and /root/.cargo, with TOOLCHAIN.
@@ -667,7 +651,6 @@ build_binaries() {
         say "Building hub-mailbox from $spec"
         (cd "$src" && CARGO_TARGET_DIR=$BUILD_ROOT/target cargo build --release --locked -p hub-mailbox)
         install -m 0755 "$BUILD_ROOT/target/release/hub-mailbox" "$STAGE_DIR/"
-        POLICY_EXAMPLE=$src/deploy/hub-mailbox/config.example.toml
     fi
     for name in "$STAGE_DIR"/*; do
         strip "$name" 2>/dev/null || true
@@ -778,7 +761,6 @@ node_accounts() {
     install -d -m 0755 "$HOOKS/pre" "$HOOKS/post" "$HOOKS/deploy"
     if [[ $WITH_MAILBOX == 1 ]]; then
         ensure_user "$MAILBOX_USER" "$MAILBOX_DATA"
-        install -d -m 0755 -o root -g root "${MAILBOX_POLICY%/*}"
         install -d -m 0700 -o "$MAILBOX_USER" -g "$MAILBOX_USER" "$MAILBOX_DATA"
     fi
 }
@@ -822,20 +804,7 @@ write_node_configs() {
 }
 
 write_node_mailbox() {
-    local policy=""
-    # A new policy takes the example with this node's budgets; an existing one keeps the
-    # operator's edits, and its budgets change only with --mailbox-budget.
-    if [[ ! -f $MAILBOX_POLICY ]]; then
-        policy=$(budget_policy "$POLICY_EXAMPLE" "$MAILBOX_BUDGET") ||
-            die "the mailbox policy example lacks a budget line"
-    elif [[ -n $OPT_BUDGET ]]; then
-        policy=$(budget_policy "$MAILBOX_POLICY" "$MAILBOX_BUDGET") ||
-            die "$MAILBOX_POLICY lacks a budget line; restore it from the example"
-    fi
-    if [[ -n $policy ]] &&
-        printf '%s\n' "$policy" | write_file "$MAILBOX_POLICY" 0640 root "$MAILBOX_USER"; then
-        CHANGED_UNITS+=("$MAILBOX_UNIT")
-    fi
+    mailbox_identity
     write_unit "$MAILBOX_UNIT" < <(node_mailbox_unit)
     node_mailbox_dropin "$DOMAIN" | write_file "$MAILBOX_DROPIN" 0644 root root &&
         CHANGED_UNITS+=("$MAILBOX_UNIT")
@@ -886,23 +855,12 @@ start_pkarr_node() {
     systemctl reload-or-restart "$NGINX_UNIT"
 }
 
-# Starts the mailbox; a new binary that refuses the store (no migrations before v1) is
-# swapped back for the one before, and the store is never touched.
+# A refusal leaves all service identity and store files untouched for inspection.
 start_mailbox_node() {
-    local previous=$BIN_DIR/hub-mailbox.prev-$STAMP
     start_unit "$MAILBOX_UNIT"
     wait_for 120 mailbox_ready && return 0
-    if journalctl -u "$MAILBOX_UNIT" -n 50 --no-pager 2>/dev/null |
-        grep -q 'unsupported mailbox schema' && [[ -x $previous ]]; then
-        install -m 0755 "$previous" "$BIN_DIR/hub-mailbox"
-        systemctl restart "$MAILBOX_UNIT" || true
-        die "the new hub-mailbox cannot open this store (no store migrations before v1); the
-       previous binary runs again. To upgrade anyway, give up the queued messages:
-         systemctl stop $MAILBOX_UNIT; mv $MAILBOX_DATA/mailbox.redb $MAILBOX_DATA/mailbox.redb.old
-       keep endpoint.key and service.mode, and run relay-node.sh again."
-    fi
     journalctl -u "$MAILBOX_UNIT" -n 30 --no-pager >&2 || true
-    die "the mailbox is not ready (http://$MAILBOX_HEALTH/health/ready)"
+    die "the mailbox did not finish startup; inspect the unit journal"
 }
 
 # -- Health -----------------------------------------------------------------------------------
@@ -944,9 +902,7 @@ node_health() {
         openssl x509 -checkend 1209600 -noout -in "$LIVE/$DOMAIN/cert.pem"
     if [[ $WITH_MAILBOX == 1 ]]; then
         check "listening on $MAILBOX_PORT/udp" port_listens udp "$MAILBOX_PORT"
-        check "mailbox http://$MAILBOX_HEALTH/health/ready" mailbox_ready
-        metrics=$(curl -fsS --max-time 5 "http://$MAILBOX_HEALTH/metrics" 2>/dev/null || true)
-        check "mailbox metrics" grep -q '^hub_mailbox_store_budget_bytes ' <<<"$metrics"
+        check "mailbox current startup and catalog" mailbox_ready
     fi
     unset -f check
     return "$failed"
@@ -961,7 +917,7 @@ node_summary() {
     if [[ $WITH_MAILBOX == 1 && -r $MAILBOX_DATA/mailbox-client.json ]]; then
         route=$(tr -d ' \t\r\n' <"$MAILBOX_DATA/mailbox-client.json")
         note "Mailbox route (operator-mailbox.json): $route"
-        note "Back up $MAILBOX_DATA/endpoint.key: it is the mailbox's identity."
+        note "Back up $MAILBOX_DATA: it holds the StoreId, endpoint and service signing keys."
     fi
     note "Changed files were kept as <file>.bak-$STAMP, replaced binaries as <binary>.prev-$STAMP."
     note "Check from another machine: curl -I https://$DOMAIN/ and UDP $QUIC_PORT in the provider firewall."
@@ -1002,7 +958,7 @@ node_main() {
     note "relay (iroh-relay $IROH_SERVERS_VERSION): TCP 80, 443 and UDP $QUIC_PORT"
     note "pkarr (iroh-dns-server) behind nginx: TCP $PKARR_PORT"
     [[ $WITH_MAILBOX == 1 ]] &&
-        note "mailbox (hub-mailbox): UDP $MAILBOX_PORT, budget $(format_size "$MAILBOX_BUDGET")"
+        note "mailbox (hub-mailbox): UDP $MAILBOX_PORT, fixed 8 GiB reserve"
     if [[ $BINARIES == build* ]]; then
         note "build: $(build_jobs "$(memory_kib)") cargo jobs$( ((swap_gib > 0)) && printf ', a %sG swap file %s' "$swap_gib" "$SWAP_FILE")"
     fi

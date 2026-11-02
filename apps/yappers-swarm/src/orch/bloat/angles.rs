@@ -418,6 +418,10 @@ pub struct Inputs<'a> {
     pub startups: &'a BTreeMap<String, StartupRecord>,
     pub spikes: &'a [SpikeRecord],
     /// The burst's size and delivery latency (`None` without a burst).
+    #[expect(
+        clippy::type_complexity,
+        reason = "Burst input retains count, elapsed time, optional latency endpoints and observed deliveries."
+    )]
     pub burst: Option<(u32, u64, Option<u64>, Option<u64>, usize)>,
     pub members: u64,
     pub messages: u64,

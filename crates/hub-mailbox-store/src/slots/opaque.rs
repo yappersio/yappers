@@ -2,7 +2,7 @@
 use super::*;
 use hub_core::{
     codec::decode_canonical_body_preserving_unknown,
-    mailbox_next::{ids::SlotId, provisioning::RosterSlot},
+    mailbox::{ids::SlotId, provisioning::RosterSlot},
 };
 
 pub(super) fn envelope(

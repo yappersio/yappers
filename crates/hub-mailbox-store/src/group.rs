@@ -4,7 +4,7 @@
 use hub_core::{
     bounded::BoundedBytes,
     codec::{encode_canonical_body, encode_wire_frame},
-    mailbox_next::{
+    mailbox::{
         inbox::Ack,
         ops::{FrameKind, MailboxFrame},
         replies::{AckReply, GrantBatchReply, PushWakeReply, PutReply, RecordPutReply},

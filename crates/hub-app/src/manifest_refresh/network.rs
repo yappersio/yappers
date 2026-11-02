@@ -1,3 +1,6 @@
+//! Live manifest refresh uses the current shared account/governance authority.
+//! Responder metadata carries the live-card epoch; mailbox policy has its own owner.
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
@@ -8,9 +11,7 @@ use hub_core::{
     governance::GovernanceEnvelope,
     hub_card::{HubCard, HubCardUnsigned},
     ids::{DeviceId, GovernanceOpId, IrohEndpointId},
-    manifest::{
-        ActiveDeviceEntry, DeviceManifest, DeviceRouteEnvelope, DirectAddresses, RelayUrls,
-    },
+    manifest::{ActiveDeviceEntry, DeviceManifest, DeviceRouteEnvelope},
     manifest_refresh::{
         MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES, ManifestRefreshBody,
         ManifestRefreshClosureIdBody, ManifestRefreshEvidenceEntry,
@@ -20,7 +21,7 @@ use hub_core::{
         derive_manifest_refresh_route_hash,
     },
     view::ContactView,
-    wire::{ContactState, FriendSubmissionSecret, WireVersion},
+    wire::{ContactState, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, verify_manifest_refresh_request_signature};
 use hub_net::{
@@ -63,31 +64,17 @@ mod use_cases;
 
 pub use use_cases::ManifestRefreshUseCases;
 
+/// Current live-card discovery epoch used by this manifest-refresh responder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestRefreshRoute {
     rotation_epoch: u32,
-    mailbox_service_endpoint_id: IrohEndpointId,
-    mailbox_service_direct_addresses: DirectAddresses,
-    mailbox_service_relay_urls: RelayUrls,
-    friend_submission_secret: FriendSubmissionSecret,
 }
 
 impl ManifestRefreshRoute {
     #[must_use]
-    pub const fn new(
-        rotation_epoch: u32,
-        mailbox_service_endpoint_id: IrohEndpointId,
-        mailbox_service_direct_addresses: DirectAddresses,
-        mailbox_service_relay_urls: RelayUrls,
-        friend_submission_secret: FriendSubmissionSecret,
-    ) -> Self {
-        Self {
-            rotation_epoch,
-            mailbox_service_endpoint_id,
-            mailbox_service_direct_addresses,
-            mailbox_service_relay_urls,
-            friend_submission_secret,
-        }
+    /// Selects an epoch; live endpoint routes are read from current validated publication.
+    pub const fn new(rotation_epoch: u32) -> Self {
+        Self { rotation_epoch }
     }
 }
 
@@ -484,11 +471,6 @@ impl ManifestRefreshIngress {
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             inline_manifest_proof: None,
-            mailbox_service_endpoint_id: self.route.mailbox_service_endpoint_id,
-            mailbox_service_direct_addresses: self.route.mailbox_service_direct_addresses.clone(),
-            mailbox_service_relay_urls: self.route.mailbox_service_relay_urls.clone(),
-            mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            friend_submission_secret: self.route.friend_submission_secret.clone(),
         })?)
     }
 }
@@ -1005,7 +987,6 @@ mod tests {
         fn with_cached_new_authority(cached_new: bool) -> Self {
             use hub_core::{
                 governance::GovernanceRefs,
-                ids::MailboxInboxId,
                 manifest::{
                     GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
                 },
@@ -1021,7 +1002,6 @@ mod tests {
                 .unwrap();
             let revoked = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
             let device = DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap();
-            let mailbox = MailboxInboxId::from_bytes([170; 32]);
             let old_endpoint = IrohEndpointId::from_bytes(
                 *iroh::SecretKey::from_bytes(&[171; 32]).public().as_bytes(),
             );
@@ -1032,7 +1012,6 @@ mod tests {
                 .authorize_device(
                     &revoked,
                     old_endpoint,
-                    mailbox,
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
                 )
@@ -1051,7 +1030,6 @@ mod tests {
                 .authorize_device(
                     &device,
                     endpoint,
-                    mailbox,
                     GovernanceRefs::new(vec![revoke.unsigned.governance_op_id]).unwrap(),
                     2,
                 )
@@ -1064,7 +1042,10 @@ mod tests {
             let proof = ManifestGovernanceProof {
                 ext: Default::default(),
                 version: WireVersion::new(),
-                manifest: closure.manifest().clone(),
+                manifest: hub_core::codec::CanonicalBytes::from_value(
+                    &(closure.manifest().clone()),
+                )
+                .expect("canonical manifest fixture"),
                 governance_operations: GovernanceProofOperations::new(
                     closure.operations().to_vec(),
                 )
@@ -1087,11 +1068,6 @@ mod tests {
                     inline_manifest_proof: Some(
                         ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
                     ),
-                    mailbox_service_endpoint_id: old_endpoint,
-                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    mailbox_inbox_id: mailbox,
-                    friend_submission_secret: FriendSubmissionSecret::from_bytes([173; 16]),
                 })
                 .unwrap();
             let local = app.store().local_identity().unwrap().unwrap().account_id();
@@ -1116,7 +1092,10 @@ mod tests {
                 let historical_proof = ManifestGovernanceProof {
                     ext: Default::default(),
                     version: WireVersion::new(),
-                    manifest: historical.manifest().clone(),
+                    manifest: hub_core::codec::CanonicalBytes::from_value(
+                        &(historical.manifest().clone()),
+                    )
+                    .expect("canonical manifest fixture"),
                     governance_operations: GovernanceProofOperations::new(
                         historical.operations().to_vec(),
                     )
@@ -1188,13 +1167,7 @@ mod tests {
             ManifestRefreshIngress::new(
                 Arc::clone(&self.app),
                 Arc::new(DeviceKeyBundle::generate(1, &mut hub_crypto::OsEntropy).unwrap()),
-                ManifestRefreshRoute::new(
-                    1,
-                    self.card.unsigned.mailbox_service_endpoint_id,
-                    DirectAddresses::new(Vec::new()).unwrap(),
-                    RelayUrls::new(Vec::new()).unwrap(),
-                    self.card.unsigned.friend_submission_secret.clone(),
-                ),
+                ManifestRefreshRoute::new(1),
             )
         }
 
@@ -1443,7 +1416,6 @@ mod tests {
                 IrohEndpointId::from_bytes(
                     *iroh::SecretKey::from_bytes(&[180; 32]).public().as_bytes(),
                 ),
-                fixture.closure.manifest().id_body.mailbox_inbox_id,
                 hub_core::governance::GovernanceRefs::new(
                     fixture
                         .closure

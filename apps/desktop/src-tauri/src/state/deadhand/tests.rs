@@ -1,6 +1,5 @@
 use std::fmt::Debug;
 
-use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::EndpointMode;
 
 use super::*;
@@ -50,9 +49,14 @@ async fn words_proof(state: &DesktopState) -> DeadhandProofInput {
 
 /// Reopens `directory` as a new process start does, with the network off.
 async fn restart(directory: &Path) -> DesktopState {
-    DesktopState::open_embedded_with_options(Some(directory), true, EndpointMode::LocalOnly, None)
-        .await
-        .unwrap()
+    DesktopState::open_runtime_with_options(
+        Some(directory),
+        true,
+        EndpointMode::LocalOnly,
+        Default::default(),
+    )
+    .await
+    .unwrap()
 }
 
 fn assert_fresh_install(state: &DesktopState) {
@@ -459,20 +463,8 @@ async fn removing_the_app_password_turns_every_trigger_off() {
 
 #[tokio::test]
 async fn a_wipe_ends_the_running_network() {
-    let mailbox_directory = tempfile::tempdir().unwrap();
-    let mailbox = MailboxService::start(
-        MailboxServiceConfig::load_or_create(
-            Some(mailbox_directory.path()),
-            EndpointMode::LocalOnly,
-        )
-        .unwrap(),
-    )
-    .await
-    .unwrap();
     let directory = tempfile::tempdir().unwrap();
-    let config = DesktopNetworkConfig::local(
-        hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap(),
-    );
+    let config = DesktopNetworkConfig::local();
     let state = DesktopState::open_with_network(Some(directory.path()), Some(config)).unwrap();
     state
         .create_account_with_password(Some(PASSWORD.to_owned()))
@@ -484,7 +476,6 @@ async fn a_wipe_ends_the_running_network() {
     state.deadhand_wipe().await.unwrap();
     assert!(!state.network.lock().await.is_running());
     assert!(!directory.path().join("vault").exists());
-    mailbox.shutdown().await.unwrap();
 }
 
 #[test]

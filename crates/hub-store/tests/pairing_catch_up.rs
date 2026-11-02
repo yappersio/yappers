@@ -13,7 +13,7 @@ use hub_core::{
     governance::{
         DocumentIdBody, GovernanceEnvelope, GovernanceRefs, ScopeIdBody, derive_scope_id,
     },
-    ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::DeviceRouteUnsigned,
     pairing::{
@@ -77,12 +77,11 @@ impl Fixture {
         let endpoint_secret = IrohEndpointSecret::from_bytes([30; 32]);
         let first_endpoint = FIRST_ENDPOINT;
         let second_endpoint = endpoint_secret.endpoint_id();
-        let mailbox = MailboxInboxId::from_bytes([30; 32]);
+
         let first_authorization = root
             .authorize_device(
                 &first,
                 first_endpoint,
-                mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
@@ -97,7 +96,8 @@ impl Fixture {
         let proof = hub_core::manifest::ManifestGovernanceProof {
             ext: Default::default(),
             version: WireVersion::new(),
-            manifest: first_manifest.clone(),
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(first_manifest.clone()))
+                .expect("canonical manifest fixture"),
             governance_operations: hub_core::manifest::GovernanceProofOperations::new(
                 first_governance,
             )
@@ -149,6 +149,8 @@ impl Fixture {
                         hub_core::wire::Ed25519Signature::from_bytes([35; 64]),
                     )
                     .unwrap(),
+
+                ext: Default::default(),
             },
         };
         let proposal = create_pairing_authorization_proposal(&second, &transcript, None).unwrap();
@@ -156,7 +158,6 @@ impl Fixture {
             .authorize_pending_device(
                 &second,
                 proposal.stable_device_proof.unsigned.iroh_endpoint_id,
-                mailbox,
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
             )
@@ -209,7 +210,8 @@ impl Fixture {
                 require_complete_governance: true,
                 require_complete_document_catalog: true,
             },
-            manifest,
+            manifest: hub_core::codec::CanonicalBytes::from_value(&(manifest))
+                .expect("canonical manifest fixture"),
             document_hints: PairingBootstrapDocuments::new(Vec::new()).unwrap(),
         };
         Self {
@@ -261,7 +263,7 @@ impl Fixture {
                 account_id: self.account_id(),
                 requester_device_id: self.second.device_id(),
                 requester_device_generation: self.second.generation(),
-                requester_manifest_id: self.bundle.manifest.manifest_id,
+                requester_manifest_id: self.bundle.manifest.decode().unwrap().manifest_id,
                 initiator_endpoint_id: self.second_endpoint,
                 responder_endpoint_id: self.first_endpoint,
                 request_nonce: CatalogRequestNonce::from_bytes([41; 32]),
@@ -294,7 +296,7 @@ impl Fixture {
                         account_id: self.account_id(),
                         responder_device_id: self.first.device_id(),
                         responder_device_generation: self.first.generation(),
-                        responder_manifest_id: self.bundle.manifest.manifest_id,
+                        responder_manifest_id: self.bundle.manifest.decode().unwrap().manifest_id,
                         initiator_endpoint_id: self.second_endpoint,
                         responder_endpoint_id: self.first_endpoint,
                         catalog_id,
@@ -799,6 +801,8 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
                 fixture
                     .bundle
                     .manifest
+                    .decode()
+                    .unwrap()
                     .id_body
                     .governance_heads
                     .as_slice()
@@ -819,7 +823,14 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
         .governance()
         .append(
             &revoke,
-            fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+            fixture
+                .bundle
+                .manifest
+                .decode()
+                .unwrap()
+                .id_body
+                .governance_heads
+                .as_slice(),
         )
         .unwrap();
     assert!(matches!(

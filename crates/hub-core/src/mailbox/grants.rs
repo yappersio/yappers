@@ -1,0 +1,195 @@
+//! Exact grant policies and bounded ledgers preserved during synchronization.
+
+use crate::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{
+        CanonicalShapeError, CanonicalWireError, decode_canonical_body,
+        decode_canonical_body_preserving_unknown,
+    },
+};
+
+use super::ids::GrantId;
+use super::ids::StoreId;
+use super::mailbox_body;
+use crate::codec::CanonicalBytes;
+
+/// Maximum active write and authority-read grants in one store allocation.
+pub const MAX_ACTIVE_GRANTS: usize = 4_128;
+/// Maximum retained revoked or opaque grant decisions in one store allocation.
+pub const MAX_RETIRED_GRANTS: usize = 65_536;
+/// Combined bounded grant ledger count, including opaque no-rights decisions.
+pub const MAX_GRANT_DECISIONS: usize = MAX_ACTIVE_GRANTS + MAX_RETIRED_GRANTS;
+
+crate::wire::open_u16_registry!(
+    /// Store grant families; future kinds grant no rights in this build.
+    GrantKind { WRITE = 0, AUTHORITY_READ = 1 }
+);
+crate::wire::open_u16_registry!(
+    /// Permission decision state; future states grant no rights in this build.
+    GrantState { ACTIVE = 0, REVOKED = 1 }
+);
+impl crate::codec::ValidateField for GrantKind {}
+impl crate::codec::ValidateField for GrantState {}
+
+mailbox_body! {
+    /// Contact write permission including its complete resource policy.
+    Grant, max = 134, ext = 64, {
+        /// Nonzero grant identity; zero is implicit slot-authorized history.
+        id: GrantId,
+        /// Ed25519 verification key for the contact's write proof.
+        write_key: [u8; 32],
+        /// Monotonic revision used for exact-byte convergence.
+        revision: u32,
+        /// Maximum resident copies charged to this grant.
+        max_items: u16,
+        /// Maximum resident bytes charged to this grant.
+        max_bytes: u32,
+        /// Additional store-side hourly message wake allowance.
+        message_wakes_per_hour: u16,
+        /// Additional store-side hourly call wake allowance.
+        call_wakes_per_hour: u16,
+        /// Open state code: 0 active, 1 revoked.
+        state: GrantState,
+    }; validate = validate_grant
+}
+
+mailbox_body! {
+    /// Read permission restricted to account-authority records.
+    AuthorityReadGrant, max = 120, ext = 64, {
+        /// Authority-read permission identity.
+        id: GrantId,
+        /// Ed25519 verification key for record read possession.
+        read_key: [u8; 32],
+        /// Monotonic revision preserved with the exact policy bytes.
+        revision: u32,
+        /// Open state code: 0 active, 1 revoked.
+        state: GrantState,
+    }; validate = validate_read_grant
+}
+
+mailbox_body! {
+    /// Open grant carrier; its canonical payload is never rebuilt from defaults.
+    GrantUpdate, max = 219, ext = 64, ext_type=super::allocation_binding::AllocationBindingExtensions, {
+        /// Open kind: 0 write Grant, 1 AuthorityReadGrant.
+        kind: GrantKind,
+        /// Identity that must equal the contained grant's identity.
+        id: GrantId,
+        /// Complete canonical grant, including its extension region.
+        payload: BoundedBytes<134>,
+    }; validate = validate_update; retain_unknown = true
+}
+
+mailbox_body! {
+    /// Store-scoped current and retired exact grant decisions.
+    StoreGrantState, max = 15395827, ext = 64, {
+        /// Stable store identity for the enclosed grant namespace.
+        store_id: StoreId,
+        /// At most 4,128 active plus 65,536 retired grant decisions.
+        updates: BoundedVec<CanonicalBytes<GrantUpdate, 219>, MAX_GRANT_DECISIONS>,
+    }; validate = validate_store_state
+}
+
+fn validate_state(state: GrantState) -> Result<(), CanonicalShapeError> {
+    if !state.is_known() {
+        return Err(CanonicalShapeError::unknown(state.code()));
+    }
+    Ok(())
+}
+
+fn validate_store_state(state: &StoreGrantState) -> Result<(), CanonicalShapeError> {
+    let mut identities = std::collections::BTreeSet::new();
+    let (mut active, mut retired) = (0, 0);
+    for bytes in state.updates.as_slice() {
+        let (update, decision) = inspect_decision(bytes).map_err(super::validation::child_error)?;
+        if !identities.insert((update.kind, update.id)) {
+            return Err(CanonicalShapeError::new(
+                "grant ledger contains duplicate decisions",
+            ));
+        }
+        if decision.is_some_and(|(_, state)| state == GrantState::ACTIVE) {
+            active += 1;
+        } else {
+            retired += 1;
+        }
+    }
+    if active > MAX_ACTIVE_GRANTS || retired > MAX_RETIRED_GRANTS {
+        return Err(CanonicalShapeError::new(
+            "grant ledger exceeds active or retired limit",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_grant(grant: &Grant) -> Result<(), CanonicalShapeError> {
+    if grant.id.as_bytes() == &[0; 16] {
+        return Err(CanonicalShapeError::new(
+            "grant zero is implicit slot authority",
+        ));
+    }
+    validate_state(grant.state)
+}
+
+fn validate_read_grant(grant: &AuthorityReadGrant) -> Result<(), CanonicalShapeError> {
+    if grant.id.is_zero() {
+        return Err(CanonicalShapeError::new(
+            "grant zero is reserved for authenticated own-history",
+        ));
+    }
+    validate_state(grant.state)
+}
+
+fn validate_update(update: &GrantUpdate) -> Result<(), CanonicalShapeError> {
+    if update.id.is_zero() {
+        return Err(CanonicalShapeError::new(
+            "grant zero is implicit slot authority",
+        ));
+    }
+    let (inner_id, unknown) = match update.kind {
+        GrantKind::WRITE => {
+            let (grant, unknown) =
+                decode_canonical_body_preserving_unknown::<Grant>(update.payload.as_slice())
+                    .map_err(super::validation::child_error)?;
+            (grant.id, unknown)
+        }
+        GrantKind::AUTHORITY_READ => {
+            let (grant, unknown) = decode_canonical_body_preserving_unknown::<AuthorityReadGrant>(
+                update.payload.as_slice(),
+            )
+            .map_err(super::validation::child_error)?;
+            (grant.id, unknown)
+        }
+        unknown => return Err(CanonicalShapeError::unknown(unknown.code())),
+    };
+    if update.id != inner_id {
+        return Err(CanonicalShapeError::new(
+            "grant carrier identity differs from payload",
+        ));
+    }
+    match unknown {
+        Some(part) => Err(CanonicalShapeError::from_unknown(part)),
+        None => Ok(()),
+    }
+}
+
+/// Reads the visible identity and only a fully understood policy decision.
+/// Unknown kinds, states and critical fields remain opaque and grant no rights.
+pub fn inspect_decision(
+    bytes: &CanonicalBytes<GrantUpdate, 219>,
+) -> Result<(GrantUpdate, Option<(u32, GrantState)>), CanonicalWireError> {
+    let (update, unknown) = bytes.decode_preserving_unknown()?;
+    if unknown.is_some() {
+        return Ok((update, None));
+    }
+    let decision = match update.kind {
+        GrantKind::WRITE => {
+            let grant = decode_canonical_body::<Grant>(update.payload.as_slice())?;
+            Some((grant.revision, grant.state))
+        }
+        GrantKind::AUTHORITY_READ => {
+            let grant = decode_canonical_body::<AuthorityReadGrant>(update.payload.as_slice())?;
+            Some((grant.revision, grant.state))
+        }
+        _ => None,
+    };
+    Ok((update, decision))
+}

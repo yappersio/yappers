@@ -1,6 +1,6 @@
 //! One physical table registry; ordered integer keys are fixed big endian.
 
-use hub_core::mailbox_next::{
+use hub_core::mailbox::{
     grants::GrantKind,
     ids::{AllocationId, CopyId, GrantId, SlotId},
     records::RecordKind,

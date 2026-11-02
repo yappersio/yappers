@@ -2,14 +2,14 @@ use hub_core::{
     ids::{AccountId, DeliveryId, PacketId},
     wire::{ContentType, PayloadClass},
 };
-use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
-use hub_net::{IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_hints};
+use hub_crypto::{DeviceKeyBundle, EntropyError, OsEntropy};
+use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use hub_store::{LocalIdentity, OutboxState};
 
 use crate::{
-    DefaultMailboxRoute, DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetryError,
-    DeliveryRetryReport, DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError,
-    HubApp, LocalDeviceNode, LocalHubCardError,
+    DeliveryCancelReport, DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryReport,
+    DeliveryRetryTarget, FriendDeliveryPath, FriendPacketAuthoringError, HubApp, LocalDeviceNode,
+    LocalHubCardError,
     delivery_retry::{DeliveryManifestRefreshContext, DeliveryRetryBatch},
 };
 
@@ -118,7 +118,7 @@ pub fn enqueue_friend_packet_completing_send(
     ) {
         Err(FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::PendingSend(
             hub_store::PendingSendError::AlreadySent(receipt),
-        ))) => return delivered_by_receipt(receipt, peer_account),
+        ))) => return delivered_by_receipt(*receipt, peer_account),
         result => result?,
     };
     app.signal_delivery_retry_for_new_work(local_account, peer_account);
@@ -178,52 +178,19 @@ async fn send_friend_packet_with_payload_class(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn cancel_friend_delivery_on_endpoint(
+/// Stops this local delivery; uncertain store copies keep their original Status work.
+pub(crate) async fn cancel_friend_delivery_locally(
     app: &std::sync::Arc<HubApp>,
     identity: LocalIdentity,
-    endpoint: &IrohEndpoint,
-    device: std::sync::Arc<DeviceKeyBundle>,
-    mailbox: &DefaultMailboxRoute,
     peer_account: AccountId,
     delivery_id: DeliveryId,
     now_ms: u64,
 ) -> Result<DeliveryCancelReport, FriendPacketOutboundError> {
     let local_account = identity.account_id();
-    let (mut report, mailbox_copy) = app
-        .delivery_retry()
-        .cancel_local_capture(local_account, peer_account, delivery_id, now_ms)
-        .await?;
-    let Some((envelope, copy)) = mailbox_copy else {
-        return Ok(report);
-    };
-    let mut entropy = OsEntropy;
-    let Ok(route) = FriendPacketRoute::prepare_for_active_device(
-        app,
-        identity,
-        endpoint,
-        &device,
-        mailbox,
-        peer_account,
-        now_ms,
-        &mut entropy,
-    ) else {
-        return Ok(report);
-    };
-    if app
-        .delivery_retry()
-        .delete_cancelled_mailbox_copy(
-            endpoint,
-            &route.mailbox.delete_target(),
-            &envelope,
-            copy,
-            now_ms,
-        )
+    app.delivery_retry()
+        .cancel_local(local_account, peer_account, delivery_id, now_ms)
         .await
-    {
-        report.mailbox_delete = crate::MailboxDeleteResult::Deleted;
-    }
-    Ok(report)
+        .map_err(Into::into)
 }
 
 async fn send_friend_packet_with_route(
@@ -284,10 +251,21 @@ fn delivery_path(app: &HubApp, delivery_id: DeliveryId) -> (FriendDeliveryPath, 
         }
         Ok(Some(status)) if status.state == OutboxState::Pending => {
             match app.store().outbox().get(delivery_id) {
-                Ok(Some(current)) if current.mailbox_copy.is_some() => {
-                    (FriendDeliveryPath::MailboxSubmitted, false)
+                Ok(Some(current)) => {
+                    let key = hub_store::mailbox::send_intent::SendKey {
+                        account: current.envelope.from_account,
+                        logical_id: delivery_id,
+                        revision: current.envelope.delivery_revision,
+                        kind: hub_core::mailbox::copy::InnerKind::PACKET,
+                    };
+                    match app.store().mailbox().send_observation(key) {
+                        Ok(Some(observation)) if observation.ever_committed => {
+                            (FriendDeliveryPath::MailboxSubmitted, false)
+                        }
+                        Ok(_) => (FriendDeliveryPath::Deferred, false),
+                        Err(_) => (FriendDeliveryPath::Deferred, true),
+                    }
                 }
-                Ok(Some(_)) => (FriendDeliveryPath::Deferred, false),
                 Ok(None) | Err(_) => (FriendDeliveryPath::Deferred, true),
             }
         }
@@ -322,29 +300,6 @@ impl FriendPacketRoute {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn prepare_for_active_device(
-        app: &std::sync::Arc<HubApp>,
-        identity: LocalIdentity,
-        endpoint: &IrohEndpoint,
-        device: &std::sync::Arc<DeviceKeyBundle>,
-        mailbox: &DefaultMailboxRoute,
-        peer_account: AccountId,
-        now_ms: u64,
-        entropy: &mut impl EntropySource,
-    ) -> Result<Self, FriendPacketOutboundError> {
-        app.prepare_local_hub_card_for_active_device(
-            identity, endpoint, device, mailbox, now_ms, entropy,
-        )?;
-        Self::from_current_authority(
-            app,
-            identity.account_id(),
-            peer_account,
-            std::sync::Arc::clone(device),
-            Some(std::sync::Arc::clone(app)),
-        )
-    }
-
     fn from_current_authority(
         app: &HubApp,
         local_account: AccountId,
@@ -361,11 +316,6 @@ impl FriendPacketRoute {
             .cards()
             .first()
             .ok_or(FriendPacketOutboundError::PeerHubCardUnavailable)?;
-        let mailbox_destination = endpoint_addr_from_hints(
-            card.unsigned.mailbox_service_endpoint_id,
-            &card.unsigned.mailbox_service_direct_addresses,
-            &card.unsigned.mailbox_service_relay_urls,
-        )?;
         let direct = hub_net::endpoint_addr_from_device_route(
             card.unsigned.iroh_endpoint_id,
             card.unsigned.route.as_ref(),
@@ -374,7 +324,6 @@ impl FriendPacketRoute {
             app,
             local_account,
             peer_account,
-            mailbox_destination,
             std::sync::Arc::clone(&device),
         )?;
         let retry_target = DeliveryRetryTarget {

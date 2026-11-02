@@ -10,7 +10,7 @@ use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
 
 use super::*;
 use crate::account_initialization::set_after_relationship_publication_preflight_hook;
-use crate::{AccountInitializationOutcome, DefaultMailboxRoute, InitialVaultProtector};
+use crate::{AccountInitializationOutcome, InitialVaultProtector};
 
 /// How long past now the routes these tests refresh must stay selected.
 const SELECTION_LIFETIME_MS: u64 = 5 * 60_000;
@@ -282,7 +282,6 @@ async fn refresh_and_hub_card_publication_serialize_route_generation_and_admissi
     .bind()
     .await
     .unwrap();
-    let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
     let app = Arc::new(app);
     let now_ms = unix_time_ms().unwrap();
     let (prepared_tx, prepared_rx) = sync_channel(0);
@@ -323,9 +322,7 @@ async fn refresh_and_hub_card_publication_serialize_route_generation_and_admissi
             identity,
             &second_endpoint,
             &second_device,
-            &mailbox,
             now_ms + DEVICE_ROUTE_LIFETIME_MS,
-            &mut OsEntropy,
         );
         second_done_tx.send(result).unwrap();
     });

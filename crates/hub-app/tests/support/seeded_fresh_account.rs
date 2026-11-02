@@ -4,7 +4,9 @@ use hub_app::{HubApp, InitialVaultProtector};
 use hub_core::{governance::GovernanceRefs, ids::IrohEndpointId};
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, IrohEndpointSecret, OsEntropy, VaultRecord};
 
+/// Installs known-root fixture identities through the current public account primitives.
 pub trait SeededFreshAccountFixture {
+    /// Uses the supplied words and vault protector only in an isolated test account.
     fn create_seeded_account_fixture(
         &self,
         words: &str,
@@ -20,7 +22,6 @@ impl SeededFreshAccountFixture for HubApp {
     ) -> Result<hub_store::LocalIdentity, Box<dyn std::error::Error>> {
         let mnemonic = AccountMnemonic::import(words)?;
         let root = mnemonic.derive_root_signing_key()?;
-        let material = mnemonic.derive_recovery_material()?;
         let mut entropy = OsEntropy;
         let device = DeviceKeyBundle::generate(1, &mut entropy)?;
         let endpoint = IrohEndpointSecret::generate(&mut entropy)?;
@@ -29,13 +30,8 @@ impl SeededFreshAccountFixture for HubApp {
                 .public()
                 .as_bytes(),
         );
-        let authorization = root.authorize_device(
-            &device,
-            endpoint_id,
-            material.mailbox_inbox_id(),
-            GovernanceRefs::new(vec![])?,
-            0,
-        )?;
+        let authorization =
+            root.authorize_device(&device, endpoint_id, GovernanceRefs::new(vec![])?, 0)?;
         let (root_vault, device_vault) = match protector {
             InitialVaultProtector::Password(password) => (
                 VaultRecord::seal_root_password(&mnemonic, password, &mut entropy)?,

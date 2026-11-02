@@ -555,7 +555,9 @@ pub fn decode_canonical_body<T: CanonicalBody>(bytes: &[u8]) -> Result<T, Canoni
 }
 
 mod retained;
-pub use retained::decode_canonical_body_preserving_unknown;
+pub use retained::{
+    decode_canonical_body_preserving_unknown, encode_canonical_body_preserving_unknown,
+};
 
 /// Reads a body that ends where its extension region would begin: the canonical encoding of an
 /// empty region, which the region read must be, and the bytes exactly the canonical encoding of the
@@ -772,7 +774,7 @@ mod tests {
     use crate::{
         bounded::{BoundedBytes, BoundedString, BoundedVec},
         governance::GovernanceRefs,
-        ids::{AccountId, MailboxInboxId},
+        ids::AccountId,
         limits::{ACCOUNT_VIEW_SNAPSHOT_BYTES, RECEIPT_BODY_BYTES},
         manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
         message::MessageType,
@@ -923,12 +925,12 @@ mod tests {
     fn account_view_snapshot_full_encoder_enforces_injected_limit_and_public_constant() {
         let account_id = AccountId::from_bytes([1; 32]);
         let manifest_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
             governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
             active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
         };
         let id_body = AccountReductionIdBody {
             version: WireVersion::new(),

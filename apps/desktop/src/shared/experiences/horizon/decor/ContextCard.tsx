@@ -84,12 +84,6 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
     stopped: text.offline,
     error: text.error,
   }[network.network];
-  const mailbox =
-    network.mailbox === "ready"
-      ? text.mailboxReady
-      : network.mailbox === "disabled"
-        ? null
-        : text.mailboxDown;
   return (
     <section
       data-scope="horizon-network"
@@ -110,14 +104,6 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
         <Line icon={<Laptop size={12} aria-hidden="true" />}>
           {others.length === 0 ? text.thisDevice : text.devices(current.length)}
         </Line>
-        {mailbox !== null && (
-          <Line
-            tone={network.mailbox === "ready" ? undefined : "warn"}
-            icon={<RefreshCw size={12} aria-hidden="true" />}
-          >
-            {mailbox}
-          </Line>
-        )}
         {network.storageDegraded && (
           <Line tone="warn" icon={<TriangleAlert size={12} aria-hidden="true" />}>
             {text.storage}

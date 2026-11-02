@@ -79,7 +79,7 @@ mod tests {
         codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
         domain::{ProfileBannerKey, ProfileDisplayName, ProfileText},
         governance::GovernanceRefs,
-        ids::{AccountId, IrohEndpointId, MailboxInboxId},
+        ids::{AccountId, IrohEndpointId},
         manifest::{
             ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
@@ -201,6 +201,7 @@ mod tests {
 
     fn build_manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
         let id_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
@@ -213,7 +214,6 @@ mod tests {
                 iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             }])
             .unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
         };
         DeviceManifest {
             version: WireVersion::new(),

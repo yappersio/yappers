@@ -133,7 +133,7 @@ pub(super) fn epoch_original(
     }
     let body = &operation.unsigned.id_body;
     Ok(Some((
-        action,
+        *action,
         KeyGrantor {
             account_id: body.author_account_id,
             device_id: body.author_device_id,
@@ -330,7 +330,7 @@ pub(super) type Headers = BTreeMap<[u8; 32], Pending>;
 pub(super) enum DeviceExposureMemo {
     Clear,
     RoomLoss(hub_core::ids::RoomOperationId),
-    AccountRevocation(AccountRevocationExposure),
+    AccountRevocation(std::sync::Arc<AccountRevocationExposure>),
     Unavailable(u64),
 }
 
@@ -577,7 +577,9 @@ pub(super) fn current_device_exposure(
                     {
                         return unavailable();
                     }
-                    return Ok(Some(DeviceExposureProof::AccountRevocation(proof.clone())));
+                    return Ok(Some(DeviceExposureProof::AccountRevocation(
+                        std::sync::Arc::new(proof.clone()),
+                    )));
                 }
             }
             DeviceExposureMemo::RoomLoss(id) => {
@@ -591,7 +593,7 @@ pub(super) fn current_device_exposure(
                     .as_ref()
                     .ok()
                     .and_then(|proof| proof.as_ref())
-                    == Some(&proof)
+                    == Some(proof.as_ref())
                 {
                     if !confirm_current_account_exposure(app, &fresh, channel, epoch, &proof)? {
                         return unavailable();
@@ -612,15 +614,17 @@ pub(super) fn current_device_exposure(
     if matches!(&result, Err(ScopedRoomError::Pending { .. })) {
         governance::remember_unavailable_device_exposure(app, &fresh, epoch.epoch_id)?;
     }
-    if matches!(&result, Ok(None) | Err(ScopedRoomError::Pending { .. })) {
-        if let Some(proof) = account_exposure_result? {
-            if !confirm_current_account_exposure(app, &fresh, channel, epoch, &proof)?
-                || !governance::remember_account_revocation_exposure(app, &fresh, proof.clone())?
-            {
-                return unavailable();
-            }
-            return Ok(Some(DeviceExposureProof::AccountRevocation(proof)));
+    if matches!(&result, Ok(None) | Err(ScopedRoomError::Pending { .. }))
+        && let Some(proof) = account_exposure_result?
+    {
+        if !confirm_current_account_exposure(app, &fresh, channel, epoch, &proof)?
+            || !governance::remember_account_revocation_exposure(app, &fresh, proof.clone())?
+        {
+            return unavailable();
         }
+        return Ok(Some(DeviceExposureProof::AccountRevocation(
+            std::sync::Arc::new(proof),
+        )));
     }
     result
 }
@@ -701,7 +705,7 @@ pub(super) fn note_verified_own_chunk(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum DeviceExposureProof {
     RoomLoss(hub_core::ids::RoomOperationId),
-    AccountRevocation(AccountRevocationExposure),
+    AccountRevocation(std::sync::Arc<AccountRevocationExposure>),
 }
 
 /// A Root-account revocation is independent of a Space DEVICE_REVOKED

@@ -1,0 +1,204 @@
+//! Isolated model fixtures keep admitted request nodes distinct from signed lane decisions.
+#![allow(clippy::unwrap_used)]
+use crate::{
+    relationship_direction::{AcceptedRelationshipEvent, RelationshipDirectionReduction},
+    relationship_pair::{AcceptedPairRelationshipEvent, PublicRelationshipEventKind},
+};
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, FriendRequestId, ManifestId, RelationshipEventId},
+    relationship::{
+        RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRemoved,
+        RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipRequestWithdrawn,
+        SignedRelationshipEvent, derive_relationship_event_id,
+    },
+    view::RelationshipEventProvenance,
+    wire::{Ed25519Signature, RelationshipEventKind, WireVersion},
+};
+#[derive(Clone)]
+pub(crate) enum TestEvent {
+    Request(AcceptedPairRelationshipEvent),
+    Lane(SignedRelationshipEvent),
+}
+pub(crate) fn direction(
+    event_account: AccountId,
+    peer_account: AccountId,
+    events: Vec<TestEvent>,
+) -> RelationshipDirectionReduction {
+    let mut accepted = Vec::new();
+    let mut requests = Vec::new();
+    for event in events {
+        match event {
+            TestEvent::Request(request) => requests.push(request),
+            TestEvent::Lane(event) => {
+                let provenance = provenance(
+                    event.unsigned.event_id,
+                    event_account,
+                    event.unsigned.id_body.author_manifest_id,
+                );
+                accepted.push(AcceptedRelationshipEvent::from_test(event, provenance));
+            }
+        }
+    }
+    RelationshipDirectionReduction::from_test(event_account, peer_account, accepted, requests)
+}
+fn provenance(
+    id: RelationshipEventId,
+    account: AccountId,
+    manifest: ManifestId,
+) -> RelationshipEventProvenance {
+    RelationshipEventProvenance {
+        version: WireVersion::new(),
+        event_id: id,
+        event_account: account,
+        author_manifest_id: manifest,
+        governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+        freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
+    }
+}
+pub(crate) fn requested(author: AccountId, peer: AccountId, marker: u8) -> TestEvent {
+    let id = RelationshipEventId::from_bytes([marker; 32]);
+    TestEvent::Request(AcceptedPairRelationshipEvent {
+        event_id: id,
+        event_account: author,
+        peer_account: peer,
+        author_device_id: DeviceId::from_bytes([marker; 32]),
+        author_device_generation: 1,
+        kind: PublicRelationshipEventKind::Requested,
+        request_id: FriendRequestId::from_bytes([marker; 16]),
+        referenced_event_id: None,
+        causal_parents: Vec::new(),
+        provenance: provenance(
+            id,
+            author,
+            ManifestId::from_bytes([marker.wrapping_add(10); 32]),
+        ),
+    })
+}
+
+pub(crate) fn accepted(
+    author: AccountId,
+    peer: AccountId,
+    request: &TestEvent,
+    marker: u8,
+) -> TestEvent {
+    let selected = RelationshipContactAccepted {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        request_id: request_id(request),
+        peer_account: peer,
+        requested_event_id: event_id(request),
+    };
+    event(
+        author,
+        peer,
+        marker,
+        RelationshipEventKind::CONTACT_ACCEPTED,
+        encode_canonical_body(&selected).unwrap(),
+        vec![event_id(request)],
+    )
+}
+
+pub(crate) fn withdrawn(
+    author: AccountId,
+    peer: AccountId,
+    request: &TestEvent,
+    marker: u8,
+) -> TestEvent {
+    let selected = RelationshipRequestWithdrawn {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        request_id: request_id(request),
+        peer_account: peer,
+        requested_event_id: event_id(request),
+    };
+    event(
+        author,
+        peer,
+        marker,
+        RelationshipEventKind::REQUEST_WITHDRAWN,
+        encode_canonical_body(&selected).unwrap(),
+        vec![event_id(request)],
+    )
+}
+
+pub(crate) fn removed(
+    author: AccountId,
+    peer: AccountId,
+    acceptance: &TestEvent,
+    marker: u8,
+) -> TestEvent {
+    let selected = RelationshipContactRemoved {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        request_id: request_id(acceptance),
+        peer_account: peer,
+        accepted_event_id: event_id(acceptance),
+    };
+    event(
+        author,
+        peer,
+        marker,
+        RelationshipEventKind::CONTACT_REMOVED,
+        encode_canonical_body(&selected).unwrap(),
+        vec![event_id(acceptance)],
+    )
+}
+
+fn event(
+    author: AccountId,
+    peer: AccountId,
+    marker: u8,
+    kind: RelationshipEventKind,
+    body: Vec<u8>,
+    parents: Vec<RelationshipEventId>,
+) -> TestEvent {
+    let id_body = RelationshipEventIdBody {
+        ext: Default::default(),
+        version: WireVersion::new(),
+        account_id: author,
+        peer_account: peer,
+        author_device_id: DeviceId::from_bytes([marker; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([marker.wrapping_add(10); 32]),
+        lane_seq: 1,
+        previous_event_id: None,
+        causal_parents: RelationshipCausalParents::new(parents).unwrap(),
+        created_at_ms: u64::from(marker),
+        event_kind: kind,
+        event_body: BoundedBytes::new(body).unwrap(),
+    };
+    let event_id = derive_relationship_event_id(&id_body).unwrap();
+    TestEvent::Lane(SignedRelationshipEvent {
+        version: WireVersion::new(),
+        unsigned: RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id,
+            id_body,
+        },
+        device_signature: Ed25519Signature::from_bytes([marker; 64]),
+    })
+}
+pub(crate) fn request_id(event: &TestEvent) -> FriendRequestId {
+    match event {
+        TestEvent::Request(request) => request.request_id,
+        TestEvent::Lane(event) => {
+            decode_canonical_body::<RelationshipContactAccepted>(
+                event.unsigned.id_body.event_body.as_slice(),
+            )
+            .unwrap()
+            .request_id
+        }
+    }
+}
+pub(crate) fn event_id(event: &TestEvent) -> RelationshipEventId {
+    match event {
+        TestEvent::Request(request) => request.event_id,
+        TestEvent::Lane(event) => event.unsigned.event_id,
+    }
+}
+
+pub(crate) fn account(marker: u8) -> AccountId {
+    AccountId::from_bytes([marker; 32])
+}

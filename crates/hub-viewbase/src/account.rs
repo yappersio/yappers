@@ -6,7 +6,7 @@ use hub_core::{
         ContactViews, TrustedRelationshipLaneHeads, derive_account_view_id,
     },
     bounded::LimitError,
-    ids::{AccountId, OperationId},
+    ids::{AccountId, OperationId, RelationshipEventId},
     limits::{MAX_RELATIONSHIP_PEERS, TRUSTED_RELATIONSHIP_LANE_HEADS},
     view::{ContactView, TrustedRelationshipLaneHead},
     wire::{ContactState, WireVersion},
@@ -28,8 +28,9 @@ pub struct BuiltAccountView {
     snapshot: AccountViewSnapshot,
     evidence_token: [u8; 32],
     retirements: BTreeMap<AccountId, OperationId>,
+    retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
-    pending_inbound_slots: usize,
+    pending_inbound_peers: BTreeSet<AccountId>,
     retired_blocks: BTreeMap<AccountId, OperationId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
 }
@@ -39,7 +40,7 @@ impl BuiltAccountView {
         self.live_friend_slots
     }
     pub fn pending_inbound_slots(&self) -> usize {
-        self.pending_inbound_slots
+        self.pending_inbound_peers.len()
     }
     #[must_use]
     pub fn snapshot(&self) -> &AccountViewSnapshot {
@@ -60,13 +61,22 @@ pub struct ValidatedAccountViewCheckpoint {
     blocks: BTreeMap<AccountId, OperationId>,
     block_intervals: BTreeMap<AccountId, Vec<BlockInterval>>,
     retirements: BTreeMap<AccountId, OperationId>,
+    retirement_frontiers: BTreeMap<AccountId, Vec<RelationshipEventId>>,
     live_friend_slots: usize,
-    pending_inbound_slots: usize,
+    pending_inbound_peers: BTreeSet<AccountId>,
 }
 
 impl ValidatedAccountViewCheckpoint {
+    /// Complete bounded public frontier for a new retirement; absence grants no retirement.
+    pub fn retirement_frontier(&self, peer: AccountId) -> Option<&[RelationshipEventId]> {
+        self.retirement_frontiers.get(&peer).map(Vec::as_slice)
+    }
     pub fn pending_inbound_slots(&self) -> usize {
-        self.pending_inbound_slots
+        self.pending_inbound_peers.len()
+    }
+    /// Includes inbound pending requests hidden by another pending request's display ordering.
+    pub fn has_pending_inbound(&self, peer: AccountId) -> bool {
+        self.pending_inbound_peers.contains(&peer)
     }
     pub fn live_friend_slots(&self) -> usize {
         self.live_friend_slots
@@ -108,7 +118,9 @@ pub struct AccountRelationshipView {
     local_account: AccountId,
     peer_account: AccountId,
     relationship_heads: Vec<TrustedRelationshipLaneHead>,
+    retirement_frontier: Vec<RelationshipEventId>,
     contact: Option<ContactView>,
+    pending_inbound: bool,
     retired: Option<OperationId>,
     block_intervals: Vec<BlockInterval>,
 }
@@ -146,7 +158,9 @@ pub fn project_account_relationship(
         local_account: public_pair.local_account(),
         peer_account: public_pair.peer_account(),
         relationship_heads: public_pair.relationship_heads().to_vec(),
+        retirement_frontier: public_pair.retirement_frontier(),
         contact: projection.contact().cloned(),
+        pending_inbound: projection.pending_inbound(),
         retired: retirement.retired(),
         block_intervals: private_policies.block_intervals(),
     })
@@ -166,8 +180,9 @@ pub fn build_account_view(
     let mut contacts = Vec::new();
     let mut retirements = BTreeMap::new();
     let mut live_friend_slots = 0;
-    let mut pending_inbound_slots = 0;
+    let mut pending_inbound_peers = BTreeSet::new();
     let mut retired_blocks = BTreeMap::new();
+    let mut retirement_frontiers = BTreeMap::new();
     let mut block_intervals = BTreeMap::new();
     let live_pairs = relationships
         .iter()
@@ -210,6 +225,14 @@ pub fn build_account_view(
             // pairs contribute no live contact or live lane-head snapshot.
             continue;
         }
+        if !relationship.retirement_frontier.is_empty()
+            && relationship.retirement_frontier.len() <= 32
+        {
+            retirement_frontiers.insert(
+                relationship.peer_account,
+                relationship.retirement_frontier.clone(),
+            );
+        }
         let next_head_count = relationship_heads
             .len()
             .saturating_add(relationship.relationship_heads.len());
@@ -220,15 +243,10 @@ pub fn build_account_view(
             });
         }
         relationship_heads.extend_from_slice(&relationship.relationship_heads);
+        if relationship.pending_inbound {
+            pending_inbound_peers.insert(relationship.peer_account);
+        }
         if let Some(contact) = &relationship.contact {
-            if contact.state == ContactState::PENDING
-                && contact
-                    .requested
-                    .as_ref()
-                    .is_some_and(|requested| requested.event_account != account_id)
-            {
-                pending_inbound_slots += 1;
-            }
             if contact.state == ContactState::ACCEPTED
                 || (contact.state == ContactState::PENDING
                     && contact
@@ -300,8 +318,9 @@ pub fn build_account_view(
         snapshot,
         evidence_token,
         retirements,
+        retirement_frontiers,
         live_friend_slots,
-        pending_inbound_slots,
+        pending_inbound_peers,
         retired_blocks,
         block_intervals,
     })
@@ -381,8 +400,9 @@ pub fn prepare_account_view_checkpoint_with_intervals(
         blocks,
         block_intervals,
         retirements: built.retirements.clone(),
+        retirement_frontiers: built.retirement_frontiers.clone(),
         live_friend_slots: built.live_friend_slots,
-        pending_inbound_slots: built.pending_inbound_slots,
+        pending_inbound_peers: built.pending_inbound_peers.clone(),
     })
 }
 
@@ -416,7 +436,7 @@ pub enum AccountViewBuildError {
 mod tests {
     use hub_core::{
         governance::GovernanceRefs,
-        ids::{AccountId, MailboxInboxId},
+        ids::AccountId,
         manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
         wire::WireVersion,
     };
@@ -428,12 +448,12 @@ mod tests {
     fn empty_relationship_aggregate_preserves_trusted_base_fields() {
         let account_id = AccountId::from_bytes([1; 32]);
         let manifest_body = ManifestIdBody {
+            ext: Default::default(),
             version: WireVersion::new(),
             account_id,
             generation: 1,
             governance_heads: GovernanceRefs::new(Vec::new()).unwrap(),
             active_devices: ActiveDevices::new(Vec::new()).unwrap(),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
         };
         let manifest = DeviceManifest {
             version: WireVersion::new(),
@@ -524,9 +544,11 @@ mod tests {
                     .unwrap(),
                 };
                 relationships.push(AccountRelationshipView {
+                    retirement_frontier: Vec::new(),
                     local_account: account_id,
                     peer_account: peer,
                     relationship_heads: heads,
+                    pending_inbound: false,
                     contact: Some(ContactView {
                         version: WireVersion::new(),
                         peer_account: peer,

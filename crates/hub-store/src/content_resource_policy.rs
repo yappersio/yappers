@@ -10,7 +10,7 @@ use crate::{MAX_CONTENT_LEASES_PER_CONTENT, Store, StoreError, schema};
 
 const VALUE_VERSION: u16 = 1;
 const POLICY_KEY: &str = "local";
-const BODY_BYTES: usize = 44;
+const BODY_BYTES: usize = 36;
 const CHECKSUM_BYTES: usize = 32;
 const RECORD_BYTES: usize = BODY_BYTES + CHECKSUM_BYTES;
 const CHECKSUM_CONTEXT: &str = "hub.content-resource-policy-store.v1";
@@ -206,7 +206,6 @@ fn encode(record: ContentResourcePolicyRecord) -> [u8; RECORD_BYTES] {
     encoded[26..34].copy_from_slice(&record.policy.max_upload_bytes_per_second.to_be_bytes());
     encoded[34] = record.policy.network_condition.code();
     encoded[35] = record.policy.battery_condition.code();
-    // Bytes 36..44 held the retired age limit; written 0, never read.
     let checksum = blake3::derive_key(CHECKSUM_CONTEXT, &encoded[..BODY_BYTES]);
     encoded[BODY_BYTES..].copy_from_slice(&checksum);
     encoded

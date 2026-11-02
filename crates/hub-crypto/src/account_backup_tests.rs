@@ -152,7 +152,7 @@ fn tampering_and_wrong_signature_domain_fail_public_verification() {
     let altered = encode_account_backup(&envelope, parts.ciphertext).unwrap();
     assert!(verify_account_backup(&altered, owner).is_err());
     let wrong_domain = signature_preimage(
-        SignatureDomain::RecoveryRead,
+        SignatureDomain::FriendRecoveryRead,
         &encode_canonical_body(&parts.envelope.unsigned).unwrap(),
     )
     .unwrap();

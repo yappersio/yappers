@@ -1,133 +1,121 @@
-use hub_core::{
-    friend_code::{FriendCode, FriendCodeError},
-    limits::{FRIEND_CODE_BINARY_BYTES, FRIEND_CODE_VISIBLE_CHARS, FRIEND_CODE_ZBASE32_CHARS},
-    wire::FriendSubmissionSecret,
+//! Current permanent-code vectors retain spelling, mutation and canonical trailing-bit checks.
+
+use hub_core::friend_code::{
+    FriendCode, FriendCodeError, PERMANENT_CODE_BINARY_BYTES, PERMANENT_CODE_PREFIX,
+    PERMANENT_CODE_TEXT_BYTES,
 };
 
-const ZBASE32_ALPHABET: &[u8; 32] = b"ybndrfg8ejkmcpqxot1uwisza345h769";
-
+const BASE64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const GOLDEN: &str =
+    "yapcode1:ASIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiEREREREREREREREREREREa_VzGA";
 fn code() -> FriendCode {
-    FriendCode::new(FriendSubmissionSecret::from_bytes([0x11; 16]))
+    FriendCode::new([0x22; 32], [0x11; 16])
 }
 
 #[test]
 fn fixed_friend_code_vector_and_binary_shape() {
     let value = code();
-    let encoded = value.encode();
     let binary = value.binary();
-
-    assert_eq!(encoded, "hub1-yret-nret-nret-nret-nret-nret-nre1-1da");
-    assert_eq!(
-        binary,
-        [
-            0x01, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x11,
-            0x11, 0x11, 0x11, 0x29, 0x0f,
-        ]
-    );
-    assert_eq!(encoded.len(), FRIEND_CODE_VISIBLE_CHARS);
-    assert_eq!(binary.len(), FRIEND_CODE_BINARY_BYTES);
+    // Independently computed with Python BLAKE3 derive_key and scalar Base64URL.
+    assert_eq!(value.encode(), GOLDEN);
+    assert_eq!(binary.len(), PERMANENT_CODE_BINARY_BYTES);
+    assert_eq!(value.encode().len(), PERMANENT_CODE_TEXT_BYTES);
     assert_eq!(binary[0], 1);
-    assert_eq!(&binary[1..17], &[0x11; 16]);
-    assert_eq!(FriendCode::parse(&encoded).unwrap(), value);
-    assert_eq!(FriendCode::from_binary(&binary).unwrap(), value);
+    assert_eq!(&binary[1..33], &[0x22; 32]);
+    assert_eq!(&binary[33..49], &[0x11; 16]);
+    assert_eq!(&binary[49..], &[0xaf, 0xd5, 0xcc, 0x60]);
+    assert!(FriendCode::parse(GOLDEN).unwrap() == value);
+    assert!(FriendCode::from_binary(&binary).unwrap() == value);
+    assert!(GOLDEN.parse::<FriendCode>().unwrap() == value);
+    assert_eq!(value.to_string(), GOLDEN);
 }
 
 #[test]
-fn display_grouping_and_normalization_are_exact() {
+fn display_spelling_is_exact_and_has_no_retired_normalization() {
     let encoded = code().encode();
-    let groups: Vec<&str> = encoded[5..].split('-').collect();
-    assert_eq!(groups.len(), 8);
-    assert!(groups[..7].iter().all(|group| group.len() == 4));
-    assert_eq!(groups[7].len(), 3);
-    assert_eq!(groups.concat().len(), FRIEND_CODE_ZBASE32_CHARS);
-
+    assert_eq!(encoded.len(), 80);
     assert_eq!(
-        FriendCode::parse(&encoded.to_ascii_uppercase()).unwrap(),
-        code()
+        encoded.strip_prefix(PERMANENT_CODE_PREFIX).unwrap().len(),
+        71
     );
-    assert_eq!(
-        FriendCode::parse(&encoded.replace('-', " - ")).unwrap(),
-        code()
-    );
-    assert_eq!(
-        FriendCode::parse(&encoded.replace('-', "")).unwrap(),
-        code()
-    );
+    for changed in [
+        encoded.to_ascii_uppercase(),
+        format!(" {encoded}"),
+        format!("{encoded} "),
+        encoded.replace(':', ": "),
+        format!("{encoded}="),
+    ] {
+        assert!(FriendCode::parse(&changed).is_err());
+    }
+    assert!(FriendCode::parse("hub1-yret-nret-nret-nret-nret-nret-nre1-1da").is_err());
 }
 
 #[test]
 fn every_single_payload_symbol_mutation_is_rejected() {
     let encoded = code().encode();
-    for index in 5..encoded.len() {
-        let current = encoded.as_bytes()[index];
-        let Some(position) = ZBASE32_ALPHABET.iter().position(|byte| *byte == current) else {
-            continue;
-        };
-        let mut mutated = encoded.clone().into_bytes();
-        mutated[index] = ZBASE32_ALPHABET[(position + 1) % ZBASE32_ALPHABET.len()];
-        let mutated = String::from_utf8(mutated).unwrap();
-        assert!(FriendCode::parse(&mutated).is_err(), "mutation at {index}");
+    for index in PERMANENT_CODE_PREFIX.len()..encoded.len() {
+        let position = BASE64URL_ALPHABET
+            .iter()
+            .position(|byte| *byte == encoded.as_bytes()[index])
+            .unwrap();
+        let mut changed = encoded.as_bytes().to_vec();
+        changed[index] = BASE64URL_ALPHABET[(position + 1) % BASE64URL_ALPHABET.len()];
+        assert!(
+            FriendCode::parse(std::str::from_utf8(&changed).unwrap()).is_err(),
+            "mutation at {index}"
+        );
     }
 }
 
 #[test]
-fn parser_rejects_prefix_alphabet_version_checksum_and_lengths() {
+fn parser_rejects_prefix_alphabet_family_checksum_and_lengths() {
     let encoded = code().encode();
-    let mut wrong_prefix = encoded.clone();
-    wrong_prefix.replace_range(..4, "nope");
-    assert_eq!(
-        FriendCode::parse(&wrong_prefix),
+    assert!(matches!(
+        FriendCode::parse(&encoded.replace("yapcode1:", "yapcode2:")),
         Err(FriendCodeError::InvalidPrefix)
-    );
-
+    ));
     let mut invalid_alphabet = encoded.clone();
-    invalid_alphabet.replace_range(encoded.len() - 1.., "0");
-    assert_eq!(
+    invalid_alphabet.replace_range(encoded.len() - 1.., "*");
+    assert!(matches!(
         FriendCode::parse(&invalid_alphabet),
-        Err(FriendCodeError::InvalidAlphabet)
-    );
-
-    let mut wrong_version = code().binary();
-    wrong_version[0] = 2;
-    assert_eq!(
-        FriendCode::from_binary(&wrong_version),
-        Err(FriendCodeError::UnsupportedVersion(2))
-    );
-
+        Err(FriendCodeError::InvalidEncoding)
+    ));
+    let mut wrong_family = code().binary();
+    wrong_family[0] = 2;
+    assert!(matches!(
+        FriendCode::from_binary(&wrong_family),
+        Err(FriendCodeError::UnsupportedFamily)
+    ));
     let mut wrong_checksum = code().binary();
-    wrong_checksum[18] ^= 1;
-    assert_eq!(
+    wrong_checksum[52] ^= 1;
+    assert!(matches!(
         FriendCode::from_binary(&wrong_checksum),
         Err(FriendCodeError::ChecksumMismatch)
-    );
-    assert!(FriendCode::from_binary(&wrong_checksum[..18]).is_err());
-    assert!(FriendCode::parse("hub1-short").is_err());
-    assert!(FriendCode::parse(&format!("{}x", encoded)).is_err());
-    assert_eq!(
-        FriendCode::parse(&" ".repeat(FRIEND_CODE_VISIBLE_CHARS * 4 + 1)),
-        Err(FriendCodeError::InputTooLong)
-    );
-    assert_eq!(
-        FriendCode::parse("hub1-bad-code-\u{20ac}"),
-        Err(FriendCodeError::NonAscii)
-    );
+    ));
+    assert!(FriendCode::from_binary(&wrong_checksum[..52]).is_err());
+    assert!(FriendCode::parse("yapcode1:short").is_err());
+    assert!(FriendCode::parse(&(encoded + "x")).is_err());
+    assert!(FriendCode::parse(&" ".repeat(PERMANENT_CODE_TEXT_BYTES * 4 + 1)).is_err());
+    assert!(matches!(
+        FriendCode::parse("yapcode1:\u{20ac}"),
+        Err(FriendCodeError::InvalidEncoding)
+    ));
 }
 
 #[test]
 fn parser_rejects_nonzero_unused_trailing_bits() {
     let encoded = code().encode();
-    let last = encoded.as_bytes()[encoded.len() - 1];
-    let position = ZBASE32_ALPHABET
+    let last = *encoded.as_bytes().last().unwrap();
+    let position = BASE64URL_ALPHABET
         .iter()
         .position(|byte| *byte == last)
         .unwrap();
-    assert_eq!(position % 8, 0);
-
-    let mut noncanonical = encoded.into_bytes();
-    let last_index = noncanonical.len() - 1;
-    noncanonical[last_index] = ZBASE32_ALPHABET[position + 1];
-    assert_eq!(
-        FriendCode::parse(&String::from_utf8(noncanonical).unwrap()),
-        Err(FriendCodeError::NonCanonicalEncoding)
-    );
+    assert_eq!(position % 4, 0);
+    let mut changed = encoded.into_bytes();
+    *changed.last_mut().unwrap() = BASE64URL_ALPHABET[position + 1];
+    assert!(matches!(
+        FriendCode::parse(std::str::from_utf8(&changed).unwrap()),
+        Err(FriendCodeError::InvalidEncoding)
+    ));
 }

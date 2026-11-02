@@ -18,6 +18,9 @@ const EVENT_KEY_PREFIX: &str = "v1/rel/";
 const FREEZE_KEY_PREFIX: &str = "v1/freeze/";
 const RECORD_ID_HEX_LEN: usize = 64;
 const RECORD_ACTOR_CONTEXT: &str = "hub.relationship-record-actor.v1";
+mod request;
+#[cfg(test)]
+mod request_tests;
 
 pub const MAX_RELATIONSHIP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_RELATIONSHIP_EVENTS: usize = 4_096;
@@ -139,7 +142,9 @@ impl RelationshipDocument {
         validate_descriptor(&descriptor)?;
         limits.validate()?;
         ensure_document_bytes(bytes.len(), limits)?;
-        let mut document = AutoCommit::load(bytes).map_err(RelationshipDocumentError::Automerge)?;
+        let mut document = AutoCommit::load(bytes)
+            .map_err(Box::new)
+            .map_err(RelationshipDocumentError::Automerge)?;
         let metrics = validate_history(&mut document, &descriptor, limits, bytes.len())?;
         Ok(Self {
             descriptor,
@@ -172,6 +177,7 @@ impl RelationshipDocument {
         let visible = self
             .document
             .get_all(ROOT, key.as_str())
+            .map_err(Box::new)
             .map_err(RelationshipDocumentError::Automerge)?;
         if visible
             .iter()
@@ -187,6 +193,7 @@ impl RelationshipDocument {
         let mut candidate = self.document.fork();
         candidate
             .apply_changes([change])
+            .map_err(Box::new)
             .map_err(RelationshipDocumentError::Automerge)?;
         let bytes = candidate.save_nocompress();
         ensure_document_bytes(bytes.len(), self.limits)?;
@@ -249,7 +256,7 @@ impl RelationshipDocument {
         if let Err(error) = received {
             return Err(RelationshipSyncReceiveError {
                 processed_changes,
-                error: Box::new(RelationshipDocumentError::Automerge(error)),
+                error: Box::new(RelationshipDocumentError::Automerge(Box::new(error))),
             });
         }
         let bytes = candidate.save_nocompress();
@@ -499,7 +506,7 @@ pub enum RelationshipDocumentError {
     #[error("relationship document publication binding could not be encoded")]
     BindingEncoding,
     #[error("Automerge document error: {0}")]
-    Automerge(automerge::AutomergeError),
+    Automerge(Box<automerge::AutomergeError>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -510,7 +517,9 @@ struct RecordIdentity {
 
 impl RecordIdentity {
     fn from_record(record: &RelationshipDocumentRecord) -> Result<Self, RelationshipDocumentError> {
-        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+        {
             Ok(Self {
                 namespace: 1,
                 id: record
@@ -532,7 +541,9 @@ impl RecordIdentity {
     }
 
     fn sort_key(record: &RelationshipDocumentRecord) -> (u8, [u8; 32]) {
-        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+        if record.record_kind == RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+            || record.record_kind == RelationshipDocumentRecordKind::MAILBOX_REQUEST
+        {
             (1, record.event_id.map_or([0; 32], |id| id.into_bytes()))
         } else {
             (
@@ -573,6 +584,7 @@ fn standalone_change(
     standalone.set_actor(identity.actor());
     standalone
         .put(ROOT, key.as_str(), ScalarValue::Bytes(value.to_vec()))
+        .map_err(Box::new)
         .map_err(RelationshipDocumentError::Automerge)?;
     let hash = standalone
         .commit()
@@ -702,6 +714,9 @@ fn record_from_identity(
     };
 
     if identity.namespace == 1 {
+        if let Some(record) = request::record(bytes, identity.id, descriptor) {
+            return record;
+        }
         let event = decode_canonical_body::<SignedRelationshipEvent>(bytes)
             .map_err(|_| RelationshipDocumentError::InvalidChange)?;
         let record = RelationshipDocumentRecord::relationship_event(&event)
@@ -805,7 +820,7 @@ mod tests {
             AccountId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId, RelationshipEventId,
         },
         relationship::{
-            RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
+            RelationshipContactRemoved, RelationshipEventIdBody, RelationshipEventUnsigned,
             SignedRelationshipEvent, derive_relationship_event_id,
         },
         relationship_publication::RelationshipDocumentRecord,
@@ -860,13 +875,20 @@ mod tests {
 
     fn event_with_parents(sequence: u16, parent_count: usize) -> SignedRelationshipEvent {
         let descriptor = descriptor();
-        let body = RelationshipContactRequested {
+        let parents: Vec<_> = (0..parent_count.max(1))
+            .map(|index| {
+                let mut bytes = [0_u8; 32];
+                bytes[..2].copy_from_slice(&sequence.to_be_bytes());
+                bytes[2..4].copy_from_slice(&(index as u16).to_be_bytes());
+                RelationshipEventId::from_bytes(bytes)
+            })
+            .collect();
+        let body = RelationshipContactRemoved {
             ext: Default::default(),
             version: WireVersion::new(),
             request_id: FriendRequestId::from_bytes([sequence as u8; 16]),
             peer_account: descriptor.peer_account,
-            display_name: hub_core::bounded::BoundedString::new("Peer".to_owned()).unwrap(),
-            avatar_included: false,
+            accepted_event_id: parents[0],
         };
         let id_body = RelationshipEventIdBody {
             ext: Default::default(),
@@ -878,19 +900,9 @@ mod tests {
             author_manifest_id: ManifestId::from_bytes([4; 32]),
             lane_seq: 1,
             previous_event_id: None,
-            causal_parents: BoundedVec::new(
-                (0..parent_count)
-                    .map(|index| {
-                        let mut bytes = [0_u8; 32];
-                        bytes[..2].copy_from_slice(&sequence.to_be_bytes());
-                        bytes[2..4].copy_from_slice(&(index as u16).to_be_bytes());
-                        RelationshipEventId::from_bytes(bytes)
-                    })
-                    .collect(),
-            )
-            .unwrap(),
+            causal_parents: BoundedVec::new(parents).unwrap(),
             created_at_ms: u64::from(sequence),
-            event_kind: RelationshipEventKind::CONTACT_REQUESTED,
+            event_kind: RelationshipEventKind::CONTACT_REMOVED,
             event_body: BoundedBytes::new(encode_canonical_body(&body).unwrap()).unwrap(),
         };
         let event_id = derive_relationship_event_id(&id_body).unwrap();
@@ -952,17 +964,15 @@ mod tests {
                 .actor()
                 .to_bytes(),
             [
-                0x03, 0x17, 0x69, 0x7a, 0x64, 0xa8, 0xa4, 0xfe, 0xd2, 0x8a, 0xbd, 0x27, 0x78, 0xe7,
-                0x47, 0x4a, 0x6a, 0x53, 0x6c, 0x16, 0x90, 0x13, 0xbd, 0x18, 0x97, 0x3b, 0x80, 0x3d,
-                0x06, 0xd5, 0x8c, 0x56,
+                170, 227, 50, 155, 0, 162, 69, 243, 192, 65, 94, 163, 238, 24, 220, 244, 83, 80,
+                100, 191, 141, 120, 103, 198, 125, 158, 131, 29, 118, 214, 241, 165
             ]
         );
         assert_eq!(
             change.change_hash,
             [
-                0xae, 0xf9, 0x26, 0x65, 0x9f, 0x8a, 0x5b, 0x0e, 0x45, 0x3a, 0xeb, 0xe5, 0x50, 0x8d,
-                0xca, 0xf5, 0x95, 0x05, 0x66, 0x48, 0x24, 0x66, 0xae, 0x18, 0xff, 0xaf, 0x0f, 0x4a,
-                0x73, 0x9f, 0x8a, 0xe6,
+                209, 239, 246, 4, 120, 135, 153, 254, 174, 77, 196, 116, 78, 173, 57, 121, 83, 16,
+                57, 170, 130, 209, 255, 59, 0, 204, 209, 101, 16, 22, 91, 45
             ]
         );
         assert!(change.key.starts_with(EVENT_KEY_PREFIX));

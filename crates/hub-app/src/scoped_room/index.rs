@@ -1580,6 +1580,10 @@ impl<'a> Rows<'a> {
     /// Highest row under this batch's puts/deletes. One reverse point read
     /// in the ordinary case; a deleted top refills rather than hiding the
     /// next committed anchor. Never reads the whole lane-anchor history.
+    #[expect(
+        clippy::type_complexity,
+        reason = "The optional index entry returns owned key/value bytes."
+    )]
     pub(super) fn last(
         &self,
         table: Table,
@@ -2272,7 +2276,7 @@ impl<'a> IndexBatch<'a> {
             .transpose()?;
         let accepted = if let Some(earlier) = earlier
             && !governance::anchor_covers(
-                &self.app,
+                self.app,
                 self.room_id,
                 &anchor_heads(anchor),
                 &anchor_heads(&earlier),
@@ -2342,12 +2346,8 @@ impl<'a> IndexBatch<'a> {
             holds_from: BTreeMap::new(),
         };
         for loss in lane_losses(state, &chain.lane) {
-            if !governance::anchor_holds(
-                &self.app,
-                self.room_id,
-                &anchor_heads(&last_anchor),
-                loss,
-            )? {
+            if !governance::anchor_holds(self.app, self.room_id, &anchor_heads(&last_anchor), loss)?
+            {
                 continue;
             }
             let (mut low, mut high) = (first, last);
@@ -2357,7 +2357,7 @@ impl<'a> IndexBatch<'a> {
                 let previous = self.rows.last(Table::LaneAnchors, &start, &ceiling)?;
                 let holds = if let Some((_, value)) = previous {
                     let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
-                    governance::anchor_holds(&self.app, self.room_id, &anchor_heads(&anchor), loss)?
+                    governance::anchor_holds(self.app, self.room_id, &anchor_heads(&anchor), loss)?
                 } else {
                     false
                 };
@@ -2630,6 +2630,10 @@ impl<'a> IndexBatch<'a> {
         Ok(bound)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Index judgment binds one chain and epoch to its exact sequence, operation, original anchor and creation time."
+    )]
     fn standing(
         &mut self,
         state: &GovernanceState,
@@ -2664,7 +2668,7 @@ impl<'a> IndexBatch<'a> {
             let mut anchors = self.chain_anchors(&chain, state)?;
             anchors.anchored_from = Some(anchors.anchored_from.map_or(seq, |first| first.min(seq)));
             for loss in lane_losses(state, &chain.lane) {
-                if governance::anchor_holds(&self.app, self.room_id, &anchor_heads(anchor), loss)? {
+                if governance::anchor_holds(self.app, self.room_id, &anchor_heads(anchor), loss)? {
                     anchors
                         .holds_from
                         .entry(loss)
@@ -2750,7 +2754,7 @@ impl<'a> IndexBatch<'a> {
         seq: u64,
     ) -> Result<RoomChannelId, ScopedRoomError> {
         governance::channel_line_at(
-            &self.app,
+            self.app,
             self.room_id,
             chain.lane.channel_id,
             state.space_line(),
@@ -2774,12 +2778,12 @@ impl<'a> IndexBatch<'a> {
             return Ok(true);
         };
         let Some(required) =
-            governance::record_anchor_heads(&self.app, self.room_id, epoch.operation_id)?
+            governance::record_anchor_heads(self.app, self.room_id, epoch.operation_id)?
         else {
             return Ok(true);
         };
         let heads = self.anchor_for(chain.lane.at(seq))?;
-        governance::anchor_covers(&self.app, self.room_id, &heads, &required)
+        governance::anchor_covers(self.app, self.room_id, &heads, &required)
     }
 
     /// Whether `operation`'s previous operation and causal parents are
@@ -6259,6 +6263,10 @@ pub(super) fn mirror_grant_source(
 
 /// Reuses the exact canonical seal decoder and corroborates EVERY raw selector.
 /// The operation is subsequently signature-verified against captured authority.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The retained grant is checked against its current account, device generation, channel, epoch and signed source."
+)]
 pub(super) fn mirror_grant_from_source(
     row: &hub_store::MirrorKeyGrantRow,
     state: &GovernanceState,
@@ -6479,9 +6487,7 @@ pub(super) fn counted_account_device_holds(
     device: DeviceId,
     generation: u32,
 ) -> Result<bool, ScopedRoomError> {
-    Ok(counted_key_holders(store, state, epoch)?
-        .iter()
-        .any(|held| *held == (account, device, generation)))
+    Ok(counted_key_holders(store, state, epoch)?.contains(&(account, device, generation)))
 }
 
 /// Every grant of `epoch_id` that counts in `state`, the room's governance
@@ -8398,6 +8404,10 @@ fn upgrade_opened_key(room: RoomId, chain: &IndexChain) -> Vec<u8> {
 }
 // This reads only the fixed header, behind the current profile prefix: a row
 // without it is corrupt, never read as another layout.
+#[expect(
+    clippy::type_complexity,
+    reason = "The decoded row restores chain identity, freeze state and optional source boundaries."
+)]
 fn upgrade_chain_header(
     key: &[u8],
     raw: &[u8],

@@ -2775,6 +2775,10 @@ impl ScopedRoomUseCases {
     /// -- relayed, not waiting for the disk, unless `immediate`, for a join
     /// acceptance (see the module doc) -- returning the room revision it
     /// reached.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The atomic writer commits verified operations, objects and index work under the captured history admission."
+    )]
     fn commit_admitted(
         &self,
         room_id: RoomId,

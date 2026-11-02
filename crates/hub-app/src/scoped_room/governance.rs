@@ -920,16 +920,16 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         let (rows, next, scanned) =
             store.room_scoped_member_count_cache_page(room_id, cursor, remaining)?;
         for (id, bytes) in rows {
-            if retained.contains(&id) {
-                if let Some(candidate) = MemberCountCache::decode_candidate(
+            if retained.contains(&id)
+                && let Some(candidate) = MemberCountCache::decode_candidate(
                     room_id,
                     id,
                     &bytes,
                     hub_core::limits::MAX_SPACE_MEMBERS as u32,
                     u32::MAX,
-                ) {
-                    counts.insert(id, candidate);
-                }
+                )
+            {
+                counts.insert(id, candidate);
             }
         }
         remaining = remaining.saturating_sub(scanned);
@@ -1342,6 +1342,10 @@ pub(super) fn sign(
     sign_with_pending(app, device, scope, author, control, batch, now_ms, false)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The signature binds account authority and scope to an exact pending batch and creation time."
+)]
 fn sign_with_pending(
     app: &HubApp,
     device: &DeviceKeyBundle,
@@ -2550,7 +2554,7 @@ pub(super) fn remember_account_revocation_exposure(
         }
         governance.bundle_device_exposure.insert(
             proof.epoch,
-            super::key_bundle::DeviceExposureMemo::AccountRevocation(proof),
+            super::key_bundle::DeviceExposureMemo::AccountRevocation(Arc::new(proof)),
         );
         Ok(true)
     })
