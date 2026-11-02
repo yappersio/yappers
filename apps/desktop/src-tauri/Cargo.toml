@@ -19,7 +19,7 @@ runtime-e2e = []
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
-swarm-hooks = ["hub-app/swarm-hooks"]
+swarm-hooks = ["hub-app/swarm-hooks", "dep:sha2"]
 # mimalloc as the global allocator (main.rs, and lib.rs on mobile), tuned to hand freed memory
 # back to the OS at once (`tune_mimalloc`); off unless a build asks for it, for the memory A/B.
 mimalloc = ["dep:mimalloc", "dep:libmimalloc-sys"]
@@ -30,6 +30,8 @@ sha2.workspace = true
 tauri-build = { version = "=2.6.3", features = [] }
 
 [dependencies]
+# Only the headless push capability guard hashes its run-owned catalog.
+sha2 = { workspace = true, optional = true }
 data-encoding.workspace = true
 # `mimalloc` only: the allocator, and its sys crate for `mi_option_set` (`extended`).
 libmimalloc-sys = { workspace = true, features = ["extended"], optional = true }
