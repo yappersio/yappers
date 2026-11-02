@@ -469,7 +469,17 @@ mod tests {
             assert_eq!(restored.revision(), before);
             assert!(restored.shutdown_network().await.is_clean());
             drop(restored);
-            let reopened = DesktopState::open(Some(restored_dir.path())).unwrap();
+            let reopened = timeout(hub_app::MAILBOX_FETCH_SHUTDOWN, async {
+                loop {
+                    match DesktopState::open(Some(restored_dir.path())) {
+                        Ok(state) => break state,
+                        Err(DesktopOpenError::Store(StoreError::DataDirLocked(_))) => {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        Err(error) => panic!("restored store could not reopen: {error}"),
+                    }
+                }
+            }).await.expect("fenced local jobs must release the store before reopening");
             assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Ready(active) if active == identity));
 
         }).await.expect("real native restore must not stay silently pending");

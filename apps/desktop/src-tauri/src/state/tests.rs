@@ -4087,8 +4087,10 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             .unwrap();
         assert!(matches!(
             accepted.delivery_path,
-            FriendDeliveryPathSnapshot::Deferred
+            FriendDeliveryPathSnapshot::DirectReceipt
         ));
+        assert!(accepted.receipt_verified);
+        assert!(!accepted.outbox_pending);
 
         super::mailbox_test_support::wait_accepted(&state_a).await;
         let accepted_a = state_a.snapshot().unwrap();
