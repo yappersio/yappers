@@ -180,6 +180,7 @@ pub async fn push_test_register(
             Arc::new(Storage(state.app.store().data_dir().join("swarm-push.bin"))),
             true,
             false,
+            Some(true),
         )
         .map_err(|e| e.to_string())?,
     );
