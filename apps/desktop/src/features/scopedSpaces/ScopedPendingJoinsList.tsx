@@ -54,6 +54,7 @@ function PendingJoinRow({ join }: { join: ScopedPendingJoin }) {
       await cancelScopedPendingJoin(join.spaceId);
     } catch (error) {
       toast.show({ tone: "danger", title: text.errorMessage(commandErrorCode(error)), dedupeKey: `pending-join:${join.spaceId}` });
+    } finally {
       setBusy(false);
     }
   }

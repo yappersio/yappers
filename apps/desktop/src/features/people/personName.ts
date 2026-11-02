@@ -27,17 +27,24 @@ export function selectMemberEntries(
   );
 }
 
+// Query entries may change on every message; only member/voice array identities invalidate names.
+let lastPeople: readonly (readonly { accountId: string; displayName: string | null }[])[] = [];
+let lastNames: ReadonlyMap<string, string> = new Map();
+
 export function memberNamesFromEntries(
   entries: readonly MemberNameEntry[],
 ): ReadonlyMap<string, string> {
+  const lists = entries.map(entry => entry.kind === "members" ? entry.members : entry.participants);
+  if (lists.length === lastPeople.length && lists.every((list, i) => list === lastPeople[i])) return lastNames;
   const names = new Map<string, string>();
-  for (const entry of entries) {
-    const people = entry.kind === "members" ? entry.members : entry.participants;
+  for (const people of lists) {
     for (const person of people) {
       const name = person.displayName?.trim() ?? "";
       if (name && !names.has(person.accountId)) names.set(person.accountId, name);
     }
   }
+  lastPeople = lists;
+  lastNames = names;
   return names;
 }
 

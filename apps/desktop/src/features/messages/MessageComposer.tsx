@@ -107,7 +107,7 @@ export function MessageComposer({
   const key = directSendKey(accountId, peerAccountId);
   const target = useMemo(() => ({ accountId, peerAccountId }), [accountId, peerAccountId]);
   const tray = useDmTray(target);
-  const [draft, setDraft] = useState(() => drafts.get(key) ?? "");
+  const [draft, setDraftValue] = useState(() => drafts.get(key) ?? "");
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
@@ -116,13 +116,25 @@ export function MessageComposer({
   // The question about a photo's location data is open; another submit waits for it.
   const asking = useRef(false);
   const confirm = useConfirm();
+  const draftGenerations = useRef(new Map<string, number>());
+  const currentKey = useRef(key);
+  currentKey.current = key;
+  function setDraft(value: string) {
+    draftGenerations.current.set(key, (draftGenerations.current.get(key) ?? 0) + 1);
+    keepDraft(key, value);
+    setDraftValue(value);
+  }
+  function clearSubmitted(generation: number) {
+    if ((draftGenerations.current.get(key) ?? 0) !== generation) return;
+    keepDraft(key, "");
+    if (currentKey.current === key) setDraft("");
+  }
   // Another conversation brings its own draft back.
   if (draftKey !== key) {
     setDraftKey(key);
-    setDraft(drafts.get(key) ?? "");
+    setDraftValue(drafts.get(key) ?? "");
     setNotice(null);
   }
-  useEffect(() => keepDraft(draftKey, draft), [draft, draftKey]);
   useEffect(() => setNotice(null), [tray.selection]);
 
   const input = useRef<HTMLTextAreaElement | null>(null);
@@ -203,6 +215,7 @@ export function MessageComposer({
   }
 
   function submit() {
+    const generation = draftGenerations.current.get(key) ?? 0;
     // The answer this message carries; the strip closes with the send.
     const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {
@@ -226,7 +239,7 @@ export function MessageComposer({
           directSendQueue.enqueue({ accountId, peerAccountId, files, ...answered }, submitted.trim());
           if (reply !== null) composerReplies.clear(key);
           // Only what was sent is cleared: text typed while the question was open stays.
-          setDraft((current) => (current === submitted ? "" : current));
+          clearSubmitted(generation);
           typing.stop();
           if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true, files: true });
         })
@@ -248,12 +261,13 @@ export function MessageComposer({
             composerReplies.clear(key);
           }
           // Only what was sent is cleared: text typed meanwhile stays, and so does another draft.
-          if (latestDraft.current === submitted) setDraft("");
-          if (drafts.get(key) === submitted) keepDraft(key, "");
+          clearSubmitted(generation);
           typing.stop();
           if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true });
         },
-        (error: unknown) => setNotice(text.sendFailed(commandErrorCode(error))),
+        (error: unknown) => {
+          if (currentKey.current === key) setNotice(text.sendFailed(commandErrorCode(error)));
+        },
       )
       .finally(() => {
         keeping.current = false;

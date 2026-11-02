@@ -28,6 +28,12 @@ export interface BackgroundCopy {
 const MAX_ENTRIES = 2_048;
 let lastSnapshot: string | null = null;
 
+const localNames = new WeakMap<readonly { isLocal: boolean; displayName: string | null }[], string | null>();
+function localName(members: readonly { isLocal: boolean; displayName: string | null }[]): string | null {
+  if (!localNames.has(members)) localNames.set(members, members.find(member => member.isLocal)?.displayName ?? null);
+  return localNames.get(members) ?? null;
+}
+
 export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   const preferences = notificationPreferencesStore.getState().preferences;
   const account = readReadyAccount(canonicalStore, accountId);
@@ -49,8 +55,8 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
     for (const channel of known?.kind === "channels" ? known.channels.slice(0, MAX_ENTRIES) : []) channels[channel.channelId] = channel.name;
     spaces[space.spaceId] = { name: space.name, group: false, channels };
     const members = entries[scopedMembersKey(space.spaceId)];
-    const local = members?.kind === "members" ? members.members.find((member) => member.isLocal) : undefined;
-    if (local?.displayName) ownNames.add(local.displayName);
+    const name = members?.kind === "members" ? localName(members.members) : null;
+    if (name) ownNames.add(name);
   }
   const groups = groupDataSnapshot();
   if (groups.accountId === accountId) {

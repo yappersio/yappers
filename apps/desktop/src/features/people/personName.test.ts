@@ -115,3 +115,32 @@ it("member-entry selection ignores message changes without walking member arrays
   expect(shallow(before, after)).toBe(true);
   expect(shallow(before, selectMemberEntries({ member: members({}) }))).toBe(false);
 });
+
+
+it("reuses the 5,000-member index across message and member-status updates", () => {
+  let reads = 0;
+  const entry = members({});
+  if (entry.kind !== "members") throw new Error("fixture");
+  const template = members({ a: "A" });
+  if (template.kind !== "members") throw new Error("fixture");
+  entry.members = Array.from({ length: 5_000 }, (_, i) => ({
+    ...template.members[0]!, accountId: String(i),
+    get displayName() { reads++; return `Person ${i}`; },
+  }));
+  const index = knownMemberNames({ member: entry });
+  expect(reads).toBe(5_000);
+  for (let i = 0; i < 20; i++) {
+    expect(knownMemberNames({ member: { ...entry, requestGeneration: i } })).toBe(index);
+  }
+  expect(reads).toBe(5_000);
+  expect(knownMemberNames({ member: members({ "0": "Renamed" }) }).get("0")).toBe("Renamed");
+  expect(knownMemberNames({}).size).toBe(0);
+});
+
+it("invalidates on member-list order and removal, preserving first nonblank name", () => {
+  const first = members({ a: " First " });
+  const second = members({ a: "Second", b: "B" });
+  expect(knownMemberNames({ first, second }).get("a")).toBe("First");
+  expect(knownMemberNames({ second, first }).get("a")).toBe("Second");
+  expect([...knownMemberNames({ first })]).toEqual([["a", "First"]]);
+});

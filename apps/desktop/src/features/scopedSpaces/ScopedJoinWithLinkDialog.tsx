@@ -29,7 +29,7 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { keepShortCodeCaret } from "../shortCodes/keepShortCodeCaret";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
-import { formatShortCodeInput, isInlineCodeError } from "../shortCodes/shortCode";
+import { formatShortCodeInput, isInlineCodeError, parseInviteInput } from "../shortCodes/shortCode";
 
 import { redeemScopedLinkAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
@@ -401,6 +401,9 @@ export function ScopedJoinDialogView({
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
+  const [validatedLink, setValidatedLink] = useState<string | null>(null);
+  const pasted = useRef(false);
+  const malformed = validatedLink === state.link && parseInviteInput(state.link).kind === "malformed";
   return (
     <HubFormDialog
       open={open}
@@ -421,7 +424,7 @@ export function ScopedJoinDialogView({
           <HubField
             label={messages.shortCodes.spaceFieldLabel}
             description={messages.shortCodes.spaceFieldHint}
-            error={state.linkError}
+            error={state.linkError ?? (malformed ? text.errorMessage("code_malformed") : null)}
             required
           >
             <HubTextArea
@@ -431,7 +434,11 @@ export function ScopedJoinDialogView({
               rowsMax={6}
               spellCheck={false}
               autoCapitalize="characters"
+              onBlur={() => setValidatedLink(state.link)}
+              onPaste={() => { pasted.current = true; }}
               onChange={(event) => {
+                setValidatedLink(pasted.current ? formatShortCodeInput(event.target.value) : null);
+                pasted.current = false;
                 onLinkChange(event.target.value);
                 // The reformatted code would put the caret at its end.
                 keepShortCodeCaret(event.target);

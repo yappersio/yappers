@@ -418,3 +418,19 @@ describe("time labels", () => {
     expect(scopedTimeFormat("tr").format(evening)).toBe("18:02");
   });
 });
+
+
+it("indexes each immutable member array once, including empty and duplicate names", () => {
+  let reads = 0;
+  const people = Array.from({ length: 5_000 }, (_, i) => ({
+    accountId: String(i), get displayName() { reads++; return `Person ${i}`; },
+  }));
+  const names = scopedMemberNames(people);
+  expect(reads).toBe(5_000);
+  expect(scopedMemberNames(people)).toBe(names);
+  expect(reads).toBe(5_000);
+  expect([...scopedMemberNames([
+    { accountId: "a", displayName: " " }, { accountId: "a", displayName: " New " },
+    { accountId: "a", displayName: "Later" },
+  ])]).toEqual([["a", "New"]]);
+});
