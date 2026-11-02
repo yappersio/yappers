@@ -119,7 +119,11 @@ pub fn push_target(registration: &PushRegistrationPlain, class: PushWakeClass) -
     };
     PushTarget {
         platform: registration.platform,
-        environment: registration.environment,
+        environment: if registration.platform == PushPlatform::APNS && is_sandbox(registration) {
+            PushEnvironment::SANDBOX
+        } else {
+            PushEnvironment::PRODUCTION
+        },
         class,
         token,
     }
@@ -170,7 +174,6 @@ mod tests {
     /// S4: FCM ignores the environment, so the same token under another one
     /// is the same recipient and shares its rate.
     #[test]
-    #[ignore = "open bug: the recipient rate key includes the environment FCM ignores"]
     fn fcm_environment_cannot_reset_the_same_recipient_spacing() {
         let production = registration(PushPlatform::FCM, PushEnvironment::PRODUCTION);
         let sandbox = registration(PushPlatform::FCM, PushEnvironment::SANDBOX);
@@ -189,7 +192,6 @@ mod tests {
     /// S4: APNs sends every environment but Sandbox to production, so an
     /// unknown environment is the production recipient and shares its rate.
     #[test]
-    #[ignore = "open bug: an unknown APNs environment gets its own recipient rate key"]
     fn unknown_apns_environment_cannot_reset_the_production_recipient_spacing() {
         let production = registration(PushPlatform::APNS, PushEnvironment::PRODUCTION);
         let other = registration(PushPlatform::APNS, PushEnvironment(42));

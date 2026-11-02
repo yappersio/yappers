@@ -1,5 +1,5 @@
 use automerge::{
-    ActorId, AutoCommit, Change, ChangeHash, ROOT, ReadDoc, ScalarValue,
+    ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc, ScalarValue,
     legacy::{Key, ObjectId, OpType},
     sync::{Message, State, SyncDoc},
     transaction::Transactable,
@@ -333,6 +333,25 @@ impl SignedOpDocument {
         persisted_bytes: Option<usize>,
         allow_state_only: bool,
     ) -> Result<CandidateReceive, CandidateReceiveError> {
+        self.receive_sync_message_checked(state, message, persisted_bytes, allow_state_only, || {
+            Ok(())
+        })
+    }
+
+    pub(super) fn receive_sync_message_checked(
+        &mut self,
+        state: &mut State,
+        mut message: Message,
+        persisted_bytes: Option<usize>,
+        allow_state_only: bool,
+        check_work: impl Fn() -> Result<(), DocumentError>,
+    ) -> Result<CandidateReceive, CandidateReceiveError> {
+        let preflight_error = |error| CandidateReceiveError {
+            processed_changes: 0,
+            validation_work: AccountDocumentValidationWork::default(),
+            error: Box::new(error),
+        };
+        check_work().map_err(preflight_error)?;
         self.last_validation_work = AccountDocumentValidationWork::default();
         // Pinned Automerge V1 applies document changes only when the change
         // list is nonempty. Head advertisements alone update peer state, not
@@ -356,21 +375,24 @@ impl SignedOpDocument {
                 validation_work: AccountDocumentValidationWork::default(),
             });
         }
-        // Automerge loads a chunk only when it parses with a valid checksum
-        // and drops the rest of the message at the first one that does not:
-        // the queued orphans are then unknown. Stored chunks pass the same
-        // checks, so an appended payload always reloads.
-        let wire = message
-            .changes
-            .iter()
-            .map(|bytes| {
-                Change::from_bytes(bytes.to_vec())
-                    .ok()
-                    .filter(|change| change.raw_bytes().get(4..8) == Some(&change.hash().0[..4]))
-            })
-            .collect::<Option<Vec<_>>>();
+        let wire = super::change_chunks::decode_changes(
+            &mut message,
+            self.limits.max_document_bytes(),
+            &check_work,
+        )
+        .map_err(preflight_error)?;
+        hub_viewbase::account_document::validate_account_document_changes(
+            &wire,
+            &self.descriptor,
+            self.limits,
+            self.origin_catalog.as_ref(),
+            &check_work,
+        )
+        .map_err(preflight_error)?;
+        check_work().map_err(preflight_error)?;
         let before_heads = self.document.get_heads();
         let received = self.document.sync().receive_sync_message(state, message);
+        check_work().map_err(preflight_error)?;
         let processed_changes = self.document.get_changes_meta(&before_heads).len();
         if let Err(error) = received {
             return Err(CandidateReceiveError {
@@ -409,22 +431,21 @@ impl SignedOpDocument {
             error: Box::new(error),
         };
         let validated = validated.map_err(receive_error)?;
+        check_work().map_err(receive_error)?;
         // Changes the store already holds as applied or orphan chunks may be
         // appended again; loading deduplicates them and compaction drops them.
-        let orphans = wire.map(|wire| {
-            wire.into_iter()
-                .filter(|change| {
-                    self.document
-                        .get_change_meta_by_hash(&change.hash())
-                        .is_none()
-                })
-                .collect::<Vec<_>>()
-        });
-        let document_changed = self.document.get_heads() != before_heads
-            || orphans.as_ref().is_none_or(|orphans| !orphans.is_empty());
+        let orphans = wire
+            .into_iter()
+            .filter(|change| {
+                self.document
+                    .get_change_meta_by_hash(&change.hash())
+                    .is_none()
+            })
+            .collect::<Vec<_>>();
+        let document_changed = self.document.get_heads() != before_heads || !orphans.is_empty();
         // A document not stored yet is created even by a message without changes.
         let persist = if document_changed || persisted_bytes.is_none() {
-            let appended = validated.applied.zip(orphans).map(|(applied, orphans)| {
+            let appended = validated.applied.map(|applied| {
                 applied
                     .iter()
                     .chain(&orphans)
@@ -1327,6 +1348,55 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_change_limits_and_deadline_are_checked_before_apply() {
+        let (mut receiver, _) = seed_schema(1);
+        let heads = receiver.heads();
+        let mut sender = receiver.fork_document();
+        let mut changes = Vec::new();
+        for marker in [90, 91] {
+            let signed = schema_operation(&descriptor(), marker, 5_000);
+            sender
+                .put(
+                    ROOT,
+                    operation_key(signed.unsigned.operation_id),
+                    ScalarValue::Bytes(encode_canonical_body(&signed).unwrap()),
+                )
+                .unwrap();
+            sender.commit();
+            changes.push(sender.get_last_local_change().unwrap());
+        }
+        let message = schema_message(&mut sender, changes);
+        let error = receiver
+            .receive_sync_message_checked(&mut State::new(), message.clone(), None, false, || {
+                Err(DocumentError::WorkDeadline)
+            })
+            .err()
+            .unwrap();
+        assert!(matches!(*error.error, DocumentError::WorkDeadline));
+        receiver.limits = DocumentLimits::bounded(
+            MAX_DOCUMENT_BYTES,
+            MAX_CHANGES,
+            1,
+            MAX_CANONICAL_BYTES,
+            MAX_REJECTED_OPERATIONS,
+        )
+        .unwrap();
+        let error = receiver
+            .receive_sync_message(&mut State::new(), message, None, false)
+            .err()
+            .unwrap();
+        assert!(matches!(
+            *error.error,
+            DocumentError::OperationsLimit {
+                actual: 2,
+                limit: 1
+            }
+        ));
+        assert_eq!(error.processed_changes, 0);
+        assert_eq!(receiver.heads(), heads);
+    }
+
+    #[test]
     fn new_dependency_validates_previously_queued_malicious_orphan() {
         let (mut receiver, _) = seed_schema(32);
         let original_actors = receiver.cache_actor_metadata().unwrap();
@@ -1353,19 +1423,30 @@ mod tests {
         let malicious_bytes = malicious.raw_bytes().to_vec();
         let orphan = schema_message(&mut sender, vec![malicious]);
         let persisted = receiver.save().unwrap();
-        let queued = receiver
-            .receive_sync_message(&mut State::new(), orphan, Some(persisted.len()), true)
-            .map_err(|error| error.error)
+        let before = receiver.heads();
+        let error = receiver
+            .receive_sync_message(
+                &mut State::new(),
+                orphan.clone(),
+                Some(persisted.len()),
+                true,
+            )
+            .err()
             .unwrap();
-        assert_eq!(queued.processed_changes, 0);
-        assert_eq!(queued.validation_work.decoded_operations, 0);
-        assert!(queued.document_changed);
-        // The queued orphan is stored like a full save retains it; a reload
-        // queues it again without validating or applying it.
-        let Some(DocumentPersist::Append(chunk)) = queued.persist else {
-            panic!("a queued orphan appends its chunk");
-        };
-        assert_eq!(chunk, malicious_bytes);
+        assert!(matches!(
+            *error.error,
+            DocumentError::SchemaViolations { .. }
+        ));
+        assert_eq!(error.processed_changes, 0);
+        assert_eq!(receiver.heads(), before);
+        // Simulate an orphan persisted by an older build. Post-apply validation
+        // must still reject it when its missing dependency arrives.
+        receiver
+            .document
+            .sync()
+            .receive_sync_message(&mut State::new(), orphan)
+            .unwrap();
+        let chunk = malicious_bytes;
         let mut stored = persisted;
         stored.extend_from_slice(&chunk);
         let mut reloaded =
@@ -1555,43 +1636,31 @@ mod tests {
     }
 
     #[test]
-    fn unknown_or_unstored_delta_saves_the_whole_document() {
+    fn malformed_delta_is_rejected_before_apply_and_unstored_document_is_saved() {
         let (mut receiver, _) = seed_schema(4);
         let baseline = receiver.save().unwrap();
         let mut sender =
             SignedOpDocument::load(descriptor(), actor(72), &baseline, Default::default()).unwrap();
         let (mut message, delta) = sender_delta(&mut sender, 72, 9_000);
-        // Automerge ignores an unparsable chunk, so the queue is not known.
+        let before = receiver.heads();
         let mut chunks = vec![delta];
         chunks.push(vec![0xff; 8]);
         message.changes = chunks.into();
-        let received = receiver
-            .receive_sync_message(&mut State::new(), message, Some(baseline.len()), true)
-            .map_err(|error| error.error)
-            .unwrap();
-        assert!(matches!(
-            received.persist,
-            Some(DocumentPersist::Replace(_))
-        ));
-        cold_oracle(&mut receiver);
-        // A chunk with a bad checksum parses, but Automerge never loads it, and
-        // appending it would make the stored payload fail to reload.
-        let (mut message, delta) = sender_delta(&mut sender, 72, 9_001);
-        let mut corrupt = delta;
+        assert!(
+            receiver
+                .receive_sync_message(&mut State::new(), message, Some(baseline.len()), true)
+                .is_err()
+        );
+        assert_eq!(receiver.heads(), before);
+        let (mut message, mut corrupt) = sender_delta(&mut sender, 72, 9_001);
         corrupt[4] ^= 0xff;
         message.changes = vec![corrupt].into();
-        let persisted = receiver.metrics().document_bytes;
-        let received = receiver
-            .receive_sync_message(&mut State::new(), message, Some(persisted), true)
-            .map_err(|error| error.error)
-            .unwrap();
-        assert_eq!(received.processed_changes, 0);
-        let Some(DocumentPersist::Replace(full)) = received.persist else {
-            panic!("an unloadable chunk is never appended");
-        };
-        let mut reloaded =
-            SignedOpDocument::load(descriptor(), actor(3), &full, Default::default()).unwrap();
-        assert_eq!(reloaded.heads(), receiver.heads());
+        assert!(
+            receiver
+                .receive_sync_message(&mut State::new(), message, Some(baseline.len()), true)
+                .is_err()
+        );
+        assert_eq!(receiver.heads(), before);
 
         let mut fresh = document(73);
         let empty = schema_message(&mut fresh.document, Vec::new());

@@ -245,7 +245,15 @@ async fn one_peer_holding_its_streams_never_blocks_another_peers_stream() {
         .await
         .expect("bind server");
         let (held_sender, mut held) = tokio::sync::mpsc::unbounded_channel();
+        // The unknown holder must leave stream capacity for this known peer,
+        // including protocols that admit only one stranger connection.
+        let known = hub_net::KnownPeerEndpoints::default();
+        known.replace(
+            hub_net::KnownPeerGroup::Account,
+            [SecretKey::from_bytes(&[marker + 2; 32]).public()],
+        );
         let router = HubRouterBuilder::new(server)
+            .with_known_peers(known)
             .accept_handler(protocol, HoldOrServe { held: held_sender })
             .expect("register handler")
             .spawn()

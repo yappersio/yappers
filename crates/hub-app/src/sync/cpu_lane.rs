@@ -171,6 +171,9 @@ impl CpuAdmission {
         job: impl FnOnce() -> R + Send + 'static,
     ) -> Result<R, CpuLaneError> {
         let handle = tokio::task::spawn_blocking(move || {
+            if Instant::now() >= deadline {
+                return Err(CpuLaneError::Deadline);
+            }
             let active = self.lane.active.fetch_add(1, Ordering::AcqRel) + 1;
             self.lane.peak.fetch_max(active, Ordering::AcqRel);
             let guard = RunningGuard {
@@ -182,12 +185,12 @@ impl CpuAdmission {
             drop(guard);
             // Explicitly after ALL job work, even if the async caller vanished.
             drop(self.permit);
-            result
+            Ok(result)
         });
         tokio::time::timeout_at(deadline.into(), handle)
             .await
             .map_err(|_| CpuLaneError::Deadline)?
-            .map_err(|_| CpuLaneError::Join)
+            .map_err(|_| CpuLaneError::Join)?
     }
 }
 

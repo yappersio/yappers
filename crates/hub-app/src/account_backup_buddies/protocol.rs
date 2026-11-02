@@ -430,6 +430,9 @@ async fn meet_device(
     if proves(response.held, held, local, peer, &nonce, file) {
         return Ok(MeetOutcome::Verified);
     }
+    // The peer's OK is not local consent. Reload trust after its response,
+    // and use the current statement in the offer.
+    let own = current_offer_trust(app, local, peer)?;
     let nonce = fresh_nonce()?;
     let offer = request(
         BackupBuddyRequestKind::OFFER,
@@ -443,7 +446,18 @@ async fn meet_device(
     let offered = crate::swarm_hooks::backup_offer(file);
     #[cfg(not(feature = "swarm-hooks"))]
     let offered = std::borrow::Cow::Borrowed(file.as_slice());
-    let (response, _) = exchange(endpoint, address, &offer, Some(offered.as_ref())).await?;
+    let (response, _) = exchange(
+        endpoint,
+        address,
+        &offer,
+        Some(BackupOffer {
+            bytes: offered.as_ref(),
+            app,
+            local,
+            peer,
+        }),
+    )
+    .await?;
     // An installation is followed by a fresh challenge over the stored copy.
     Ok(
         if response.outcome == BackupBuddyOutcome::OK
@@ -538,19 +552,59 @@ fn request(
     }
 }
 
+struct BackupOffer<'a> {
+    bytes: &'a [u8],
+    app: &'a HubApp,
+    local: AccountId,
+    peer: AccountId,
+}
+
+fn current_offer_trust(
+    app: &HubApp,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<SignedBackupTrust, BackupExchangeError> {
+    let standing = app
+        .store()
+        .backup_buddies()
+        .trust(local, peer)
+        .map_err(|_| BackupExchangeError::State)?;
+    if !standing.mutual() {
+        return Err(BackupExchangeError::Unauthorized);
+    }
+    standing.own.ok_or(BackupExchangeError::Unauthorized)
+}
+
 async fn exchange(
     endpoint: &IrohEndpoint,
     address: IrohEndpointAddr,
     request: &BackupBuddyRequest,
-    file: Option<&[u8]>,
+    file: Option<BackupOffer<'_>>,
 ) -> Result<(BackupBuddyResponse, Option<Vec<u8>>), BackupExchangeError> {
     let connection = HubDialer::new(HubProtocol::AccountBackup)
         .connect(endpoint, address)
         .await?;
     let mut stream = connection.open_bi().await?;
+    let authorize = || {
+        if let Some(offer) = &file {
+            current_offer_trust(offer.app, offer.local, offer.peer)?;
+            crate::profile_photo::authorize(
+                offer.app,
+                offer.local,
+                IrohEndpointId::from_bytes(*endpoint.id().as_bytes()),
+                offer.peer,
+                IrohEndpointId::from_bytes(*connection.remote_id().as_bytes()),
+            )
+            .map_err(|_| BackupExchangeError::Unauthorized)?;
+        }
+        Ok(())
+    };
+    // Dialing and writing can yield: recheck immediately before transmission
+    // and each bounded file chunk, so a revoked in-flight meeting stops too.
+    authorize()?;
     write_wire_body(stream.send_mut(), request, CONTROL_TIMEOUT).await?;
-    if let Some(file) = file {
-        write_file(&mut stream, file).await?;
+    if let Some(offer) = &file {
+        write_file_checked(&mut stream, offer.bytes, authorize).await?;
     }
     stream.finish_request()?;
     let response: BackupBuddyResponse = read_wire_body(stream.recv_mut(), CHUNK_TIMEOUT).await?;
@@ -563,7 +617,16 @@ async fn exchange(
 }
 
 async fn write_file(stream: &mut HubBiStream, file: &[u8]) -> Result<(), BackupExchangeError> {
+    write_file_checked(stream, file, || Ok(())).await
+}
+
+async fn write_file_checked(
+    stream: &mut HubBiStream,
+    file: &[u8],
+    authorize: impl Fn() -> Result<(), BackupExchangeError>,
+) -> Result<(), BackupExchangeError> {
     for piece in file.chunks(BACKUP_FILE_CHUNK_BYTES) {
+        authorize()?;
         let chunk = BackupFileChunk {
             version: WireVersion::new(),
             bytes: BoundedBytes::new(piece.to_vec()).map_err(|_| BackupExchangeError::Invalid)?,
@@ -606,4 +669,149 @@ fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
+#[cfg(test)]
+mod trust_tests {
+    use super::*;
+    use hub_core::account_backup_buddy::BackupTrustUnsigned;
+
+    #[derive(Debug)]
+    struct AlwaysOk(Arc<std::sync::atomic::AtomicUsize>);
+    impl HubProtocolHandler for AlwaysOk {
+        async fn accept(&self, connection: HubConnection) -> Result<(), ProtocolAcceptError> {
+            let mut stream = connection
+                .accept_bi()
+                .await
+                .map_err(ProtocolAcceptError::from_err)?;
+            let request: BackupBuddyRequest = read_wire_body(stream.recv_mut(), CONTROL_TIMEOUT)
+                .await
+                .map_err(ProtocolAcceptError::from_err)?;
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if request.file_len != 0 {
+                read_file(&mut stream, request.file_len)
+                    .await
+                    .map_err(ProtocolAcceptError::from_err)?;
+            }
+            stream
+                .require_request_end(CONTROL_TIMEOUT)
+                .await
+                .map_err(ProtocolAcceptError::from_err)?;
+            write_wire_body(
+                stream.send_mut(),
+                &response(BackupBuddyOutcome::OK, None, None, 0),
+                CONTROL_TIMEOUT,
+            )
+            .await
+            .map_err(ProtocolAcceptError::from_err)?;
+            stream
+                .finish_response(CONTROL_TIMEOUT)
+                .await
+                .map_err(ProtocolAcceptError::from_err)
+        }
+    }
+
+    #[tokio::test]
+    async fn peer_ok_cannot_authorize_an_offer_after_local_revocation() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let owner = hub_crypto::AccountMnemonic::generate(&mut OsEntropy)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let peer = hub_crypto::AccountMnemonic::generate(&mut OsEntropy)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let local = owner.account_id();
+        let buddy = peer.account_id();
+        let statement = |root: &RootSigningKey, grantee, sequence, granted| {
+            root.sign_backup_trust(BackupTrustUnsigned {
+                version: WireVersion::new(),
+                grantor: root.account_id(),
+                grantee,
+                sequence,
+                granted,
+                ext: OpaqueExtensions::default(),
+            })
+            .unwrap()
+        };
+        let buddies = app.store().backup_buddies();
+        buddies
+            .record_trust(local, &statement(&owner, buddy, 1, true))
+            .unwrap();
+        buddies
+            .record_trust(local, &statement(&peer, local, 1, true))
+            .unwrap();
+        assert!(current_offer_trust(&app, local, buddy).is_ok());
+        buddies
+            .record_trust(local, &statement(&owner, buddy, 2, false))
+            .unwrap();
+        // A remote OK (including a fresh remote grant) never overrides this.
+        buddies
+            .record_trust(local, &statement(&peer, local, 2, true))
+            .unwrap();
+        assert!(matches!(
+            current_offer_trust(&app, local, buddy),
+            Err(BackupExchangeError::Unauthorized)
+        ));
+        let source = hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[75; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let remote = hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[76; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let router = hub_net::HubRouterBuilder::new(remote.clone())
+            .accept_handler(HubProtocol::AccountBackup, AlwaysOk(Arc::clone(&requests)))
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let revoked = buddies.trust(local, buddy).unwrap().own.unwrap();
+        let copy = (
+            HeldBackupMeta {
+                owner: local,
+                backup_version: hub_core::account_backup::AccountBackupVersion {
+                    counter: 2,
+                    author_device_id: hub_core::ids::DeviceId::from_bytes([1; 32]),
+                },
+                ciphertext_hash: [2; 32],
+                file_len: 32,
+                received_at_ms: 1,
+                challenged_at_ms: 0,
+            },
+            vec![3; 32],
+        );
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            meet_device(
+                &app,
+                &source,
+                remote.addr(),
+                local,
+                buddy,
+                &revoked,
+                Some(&copy),
+            ),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(BackupExchangeError::Unauthorized)));
+        assert_eq!(
+            requests.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "revocation-only MEET must not be followed by OFFER"
+        );
+        router.shutdown().await.unwrap();
+        remote.close().await;
+        source.close().await;
+    }
 }

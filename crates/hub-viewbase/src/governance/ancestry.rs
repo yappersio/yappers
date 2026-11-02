@@ -6,19 +6,26 @@ pub(super) fn generation_roots<F: Family>(
     candidates: &[(GovernanceOpId, F::Authorization)],
     reachability: &mut Reachability<'_, '_, F>,
 ) -> Result<Vec<(GovernanceOpId, F::Authorization)>, GovernanceReduceError> {
-    let candidate_ids: BTreeSet<_> = candidates.iter().map(|(id, _)| *id).collect();
+    let query = reachability.query(candidates.iter().map(|(id, _)| *id).collect());
     let mut roots = Vec::new();
     for candidate in candidates {
-        if !reachability.has_any_ancestor_in(candidate.0, &candidate_ids)? {
+        if !reachability.has_ancestor_matching_query(candidate.0, query)? {
             roots.push(candidate.clone());
         }
     }
     Ok(roots)
 }
 
+struct AncestorQuery {
+    candidates: BTreeSet<GovernanceOpId>,
+    memo: BTreeMap<GovernanceOpId, bool>,
+}
+
 pub(super) struct Reachability<'nodes, 'operation, F: Family = Current> {
     pub(super) nodes: &'nodes BTreeMap<GovernanceOpId, Node<'operation, F>>,
-    pub(super) accepted: &'nodes BTreeSet<GovernanceOpId>,
+    query_ids: BTreeMap<Vec<GovernanceOpId>, usize>,
+    queries: Vec<AncestorQuery>,
+    all_memo: BTreeMap<(GovernanceOpId, Vec<GovernanceOpId>), bool>,
     pub(super) steps: usize,
     pub(super) max_steps: usize,
 }
@@ -26,12 +33,13 @@ pub(super) struct Reachability<'nodes, 'operation, F: Family = Current> {
 impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
     pub(super) fn new(
         nodes: &'nodes BTreeMap<GovernanceOpId, Node<'operation, F>>,
-        accepted: &'nodes BTreeSet<GovernanceOpId>,
         max_steps: usize,
     ) -> Self {
         Self {
             nodes,
-            accepted,
+            query_ids: BTreeMap::new(),
+            queries: Vec::new(),
+            all_memo: BTreeMap::new(),
             steps: 0,
             max_steps,
         }
@@ -42,18 +50,64 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
         ancestor: GovernanceOpId,
         descendant: GovernanceOpId,
     ) -> Result<bool, GovernanceReduceError> {
-        if ancestor == descendant {
+        if node(self.nodes, &ancestor)?.body().logical_height
+            >= node(self.nodes, &descendant)?.body().logical_height
+        {
             return Ok(false);
         }
-        self.walk_ancestors(descendant, |parent| parent == ancestor)
+        let query = self.query(vec![ancestor]);
+        self.has_ancestor_matching_query(descendant, query)
     }
 
-    pub(super) fn has_any_ancestor_in(
+    fn query(&mut self, mut candidates: Vec<GovernanceOpId>) -> usize {
+        candidates.sort_unstable();
+        candidates.dedup();
+        if let Some(index) = self.query_ids.get(&candidates) {
+            return *index;
+        }
+        let index = self.queries.len();
+        self.queries.push(AncestorQuery {
+            candidates: candidates.iter().copied().collect(),
+            memo: BTreeMap::new(),
+        });
+        self.query_ids.insert(candidates, index);
+        index
+    }
+
+    fn has_ancestor_matching_query(
         &mut self,
         descendant: GovernanceOpId,
-        candidates: &BTreeSet<GovernanceOpId>,
+        query: usize,
     ) -> Result<bool, GovernanceReduceError> {
-        self.walk_ancestors(descendant, |parent| candidates.contains(&parent))
+        let AncestorQuery { candidates, memo } = &mut self.queries[query];
+        if memo.contains_key(&descendant) {
+            return Ok(memo.get(&descendant) == Some(&true));
+        }
+        consume_ancestry_step(&mut self.steps, self.max_steps)?;
+        let mut pending = vec![descendant];
+        while let Some(id) = pending.last().copied() {
+            let parents = node(self.nodes, &id)?.body().parents.as_slice();
+            if parents
+                .iter()
+                .any(|parent| candidates.contains(parent) || memo.get(parent) == Some(&true))
+            {
+                memo.insert(id, true);
+                pending.pop();
+            } else if let Some(parent) = parents
+                .iter()
+                .rev()
+                .find(|parent| !memo.contains_key(parent))
+            {
+                // Root-only causal projections omit activation nodes from the
+                // reducer input, but those nodes still connect root ancestors.
+                consume_ancestry_step(&mut self.steps, self.max_steps)?;
+                pending.push(*parent);
+            } else {
+                memo.insert(id, false);
+                pending.pop();
+            }
+        }
+        Ok(memo.get(&descendant) == Some(&true))
     }
 
     pub(super) fn contains_all_ancestors(
@@ -65,21 +119,11 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
             return Ok(true);
         }
         let required: BTreeSet<_> = required.iter().copied().collect();
+        let key = (descendant, required.iter().copied().collect());
+        if let Some(found) = self.all_memo.get(&key) {
+            return Ok(*found);
+        }
         let mut found = BTreeSet::new();
-        self.walk_ancestors(descendant, |parent| {
-            if required.contains(&parent) {
-                found.insert(parent);
-            }
-            found.len() == required.len()
-        })?;
-        Ok(found.len() == required.len())
-    }
-
-    fn walk_ancestors(
-        &mut self,
-        descendant: GovernanceOpId,
-        mut visit: impl FnMut(GovernanceOpId) -> bool,
-    ) -> Result<bool, GovernanceReduceError> {
         let mut pending = vec![descendant];
         let mut visited = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -88,14 +132,17 @@ impl<'nodes, 'operation, F: Family> Reachability<'nodes, 'operation, F> {
             }
             consume_ancestry_step(&mut self.steps, self.max_steps)?;
             for parent in node(self.nodes, &id)?.body().parents.as_slice() {
-                if visit(*parent) {
+                if required.contains(parent) {
+                    found.insert(*parent);
+                }
+                if found.len() == required.len() {
+                    self.all_memo.insert(key, true);
                     return Ok(true);
                 }
-                if self.accepted.contains(parent) {
-                    pending.push(*parent);
-                }
+                pending.push(*parent);
             }
         }
+        self.all_memo.insert(key, false);
         Ok(false)
     }
 }

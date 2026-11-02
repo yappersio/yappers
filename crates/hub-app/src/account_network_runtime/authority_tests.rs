@@ -1146,17 +1146,22 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
     peer_server.shutdown().await.unwrap();
     mailbox.close().await;
     let data_dir = observer._directory.path().to_path_buf();
-    let closing_store = Arc::downgrade(&observer.app.shared_store());
     drop(observer.app);
-    // Optional owners may leave a cancelled local blocking job finishing its fenced write.
-    tokio::time::timeout(crate::MAILBOX_FETCH_SHUTDOWN, async {
-        while closing_store.strong_count() != 0 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    // A zero strong count precedes Store::drop's flush and lock release.
+    // Wait for the actual resource, not the reference-count transition.
+    let reopened = tokio::time::timeout(crate::MAILBOX_FETCH_SHUTDOWN, async {
+        loop {
+            match HubApp::open(Some(&data_dir)) {
+                Ok(app) => break app,
+                Err(hub_store::StoreError::DataDirLocked(_)) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("store reopen after shutdown failed: {error}"),
+            }
         }
     })
     .await
-    .expect("cancelled local jobs release the store before reopening");
-    let reopened = HubApp::open(Some(&data_dir)).unwrap();
+    .expect("store close releases its directory lock before reopening");
     assert_eq!(
         reopened
             .store()

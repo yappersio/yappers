@@ -92,6 +92,11 @@ pub(super) fn validate_device_activations<F: Family>(
     steps: &mut usize,
 ) -> Result<(), GovernanceReduceError> {
     let ordered = ordered_ids::<F>(nodes);
+    // Activations cannot change authorizations or freezes. Collapse their
+    // ancestry to root frontiers and validate each distinct root past/device
+    // once. Never scan unrelated root branches to validate an activation.
+    let mut root_frontiers = BTreeMap::<GovernanceOpId, Arc<Vec<GovernanceOpId>>>::new();
+    let mut selected_cache = BTreeMap::new();
     for id in ordered {
         if !matches!(statuses.get(&id), Some(DagStatus::Accepted)) {
             continue;
@@ -110,6 +115,7 @@ pub(super) fn validate_device_activations<F: Family>(
             continue;
         }
         let Action::Activate(payload) = &node(nodes, &id)?.action else {
+            root_frontiers.insert(id, Arc::new(vec![id]));
             continue;
         };
         let hub_core::governance::GovernanceSigner::Device { signing_public_key } =
@@ -121,27 +127,77 @@ pub(super) fn validate_device_activations<F: Family>(
             );
             continue;
         };
-        let mut causal = BTreeSet::new();
-        let mut pending = node(nodes, &id)?.body().parents.as_slice().to_vec();
-        while let Some(parent) = pending.pop() {
-            if !causal.insert(parent) {
-                continue;
-            }
-            consume_ancestry_step(steps, max_ancestry_steps)?;
-            pending.extend(node(nodes, &parent)?.body().parents.as_slice());
-        }
-        let causal_ids: Vec<_> = causal.into_iter().collect();
-        let devices = reduce_devices::<F>(
-            &causal_ids,
-            nodes,
-            max_ancestry_steps,
-            steps,
-            Some(payload.device_id),
-        )?;
-        let selected = devices
+        let parents = node(nodes, &id)?.body().parents.as_slice();
+        let parent_frontiers = parents
             .iter()
-            .find(|device| device.device_id == payload.device_id)
-            .and_then(|device| device.generations.last());
+            .map(|parent| {
+                root_frontiers
+                    .get(parent)
+                    .ok_or(GovernanceReduceError::InternalInvariant)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let frontier = match parent_frontiers.first() {
+            Some(first)
+                if parent_frontiers
+                    .iter()
+                    .all(|other| Arc::ptr_eq(first, other)) =>
+            {
+                Arc::clone(first)
+            }
+            _ => {
+                let roots: BTreeSet<_> = parent_frontiers
+                    .iter()
+                    .flat_map(|frontier| frontier.iter().copied())
+                    .collect();
+                Arc::new(roots.into_iter().collect())
+            }
+        };
+        let selected = match selected_cache.entry((frontier, payload.device_id)) {
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                // Reuse the canonical frontier even when different parent lists
+                // reached it, so redundant activation parents need no set union.
+                root_frontiers.insert(id, Arc::clone(&entry.key().0));
+                // Cache lookup/union work is bounded by the root frontier,
+                // never the number of repeated activations below it.
+                for _ in entry.key().0.iter() {
+                    consume_ancestry_step(steps, max_ancestry_steps)?;
+                }
+                entry.into_mut()
+            }
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                root_frontiers.insert(id, Arc::clone(&entry.key().0));
+                let mut causal = BTreeSet::new();
+                let mut pending = entry.key().0.as_ref().clone();
+                while let Some(root) = pending.pop() {
+                    if !causal.insert(root) {
+                        continue;
+                    }
+                    consume_ancestry_step(steps, max_ancestry_steps)?;
+                    for parent in node(nodes, &root)?.body().parents.as_slice() {
+                        pending.extend(
+                            root_frontiers
+                                .get(parent)
+                                .ok_or(GovernanceReduceError::InternalInvariant)?
+                                .iter()
+                                .copied(),
+                        );
+                    }
+                }
+                let devices = reduce_devices::<F>(
+                    &causal.into_iter().collect::<Vec<_>>(),
+                    nodes,
+                    max_ancestry_steps,
+                    steps,
+                    Some(payload.device_id),
+                )?;
+                let selected = devices
+                    .into_iter()
+                    .find(|device| device.device_id == payload.device_id)
+                    .and_then(|device| device.generations.into_iter().last());
+                entry.insert(selected)
+            }
+        }
+        .as_ref();
         let valid = selected.is_some_and(|generation| {
             generation.device_generation == payload.device_generation
                 && !generation.conflicting_authorizations

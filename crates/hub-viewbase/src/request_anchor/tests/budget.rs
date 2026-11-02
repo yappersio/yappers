@@ -100,6 +100,14 @@ fn receiver_accepts_first_anchor_without_reducing_a_later_over_budget_closure() 
         .unwrap()
         .manifest()
         .manifest_id;
+    // Leave room for collecting/admitting this closure, but no ancestry work.
+    // The fixture must not rely on repeated activations doing quadratic work.
+    let remaining = 2 * expensive_closure.len();
+    assert!(
+        receiver
+            .work
+            .spend(MAX_MANIFEST_GOVERNANCE_OPERATIONS - remaining - receiver.work.steps())
+    );
     assert_eq!(
         receiver.matching(&operations, expensive_manifest),
         Err(RequestAnchorError::MissingManifest)
