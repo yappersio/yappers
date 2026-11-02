@@ -27,11 +27,11 @@ beforeEach(() => {
 });
 
 describe("Your friend code", () => {
-  it("reads the code once per account, however often People opens", async () => {
+  it("revalidates the code whenever People opens", async () => {
     vi.mocked(friendShortCode).mockResolvedValue({ code: "4XH2K-9MQ7R" });
     await loadFriendCode(AYLA);
     await loadFriendCode(AYLA);
-    expect(friendShortCode).toHaveBeenCalledTimes(1);
+    expect(friendShortCode).toHaveBeenCalledTimes(2);
     expect(friendCodeStore.getState().entry).toEqual({
       accountId: AYLA,
       phase: "ready",
@@ -69,7 +69,7 @@ describe("Your friend code", () => {
 });
 
 describe("the day's code (R-FRIEND-1)", () => {
-  it("reads a shown code again without a loader, and keeps it when the read fails", async () => {
+  it("refreshes quietly and hides a code it can no longer verify", async () => {
     friendCodeStore.setState({ entry: { accountId: AYLA, phase: "ready", code: "4XH2K-9MQ7R" } });
     let resolve: (value: { code: string }) => void = () => {};
     vi.mocked(friendShortCode).mockReturnValueOnce(new Promise((done) => (resolve = done)));
@@ -80,7 +80,7 @@ describe("the day's code (R-FRIEND-1)", () => {
     expect(friendCodeStore.getState().entry).toMatchObject({ phase: "ready", code: "9ZZZZ-00000" });
     vi.mocked(friendShortCode).mockRejectedValueOnce({ code: "code_unreachable" });
     await refreshFriendCode(AYLA);
-    expect(friendCodeStore.getState().entry).toMatchObject({ phase: "ready", code: "9ZZZZ-00000" });
+    expect(friendCodeStore.getState().entry).toMatchObject({ phase: "failed", errorCode: "code_unreachable" });
   });
 
   it("reads nothing for a code that is not shown", async () => {

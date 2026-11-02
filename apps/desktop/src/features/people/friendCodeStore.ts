@@ -1,7 +1,7 @@
 // The friend codes (plan slice FF1, R-FRIEND-1) for the account on screen.
 // The short code: the first read makes it and publishes the friend invite
 // behind it, after which this device's Space member cards carry it, so
-// People asks once per account and session rather than on every visit, and
+// People revalidates on entry, and
 // reads it again quietly every `FRIEND_CODE_REFRESH_MS` (it changes every
 // day); Change code replaces it. The permanent code (QR, link): read when
 // first shown; Change link replaces it. An answer for an account no longer
@@ -44,10 +44,13 @@ export function adoptFriendCode(accountId: string, code: string): void {
   friendCodeStore.setState({ entry: { accountId, phase: "ready", code } });
 }
 
-/** Reads the code for `accountId` unless it is already read or on its way; `retry` reads again. */
+/** Screen entry revalidates a ready code; concurrent initial reads share their pending request. */
 export async function loadFriendCode(accountId: string, retry = false): Promise<void> {
   const entry = friendCodeStore.getState().entry;
-  if (!retry && entry !== null && entry.accountId === accountId && entry.phase !== "failed") return;
+  if (!retry && entry?.accountId === accountId) {
+    if (entry.phase === "loading") return;
+    if (entry.phase === "ready") return refreshFriendCode(accountId);
+  }
   friendCodeStore.setState({ entry: { accountId, phase: "loading" } });
   const generation = ++requestGeneration;
   try {
@@ -82,7 +85,7 @@ export async function rotateFriendCode(accountId: string): Promise<string | null
 
 /**
  * Reads a shown code again without a loader, as its day runs out (see the
- * top of this file); a failure keeps the shown code until the next read.
+ * top of this file); an unverifiable code is hidden after a failed refresh.
  */
 export async function refreshFriendCode(accountId: string): Promise<void> {
   const entry = friendCodeStore.getState().entry;
@@ -92,8 +95,10 @@ export async function refreshFriendCode(accountId: string): Promise<void> {
   try {
     const { code } = await friendShortCode();
     if (isCurrent(accountId, generation)) adoptFriendCode(accountId, code);
-  } catch {
-    // The shown code stays; the next refresh, or a reopening, reads again.
+  } catch (error) {
+    if (isCurrent(accountId, generation)) friendCodeStore.setState({
+      entry: { accountId, phase: "failed", errorCode: commandErrorCode(error) },
+    });
   }
 }
 

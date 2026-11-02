@@ -144,3 +144,17 @@ describe("the explicit Get a friend code action", () => {
     expect(cache.store.getState().entry).toMatchObject({ accountId: MERT, code: "7777M-MMMMM" });
   });
 });
+
+it("revalidates a shown code after expiry or native renewal without publishing", async () => {
+  const peek = vi.fn().mockResolvedValueOnce({ accountId: AYLA, code: CODE })
+    .mockResolvedValueOnce({ accountId: AYLA, code: null })
+    .mockResolvedValueOnce({ accountId: AYLA, code: "9ZZZZ-00000" });
+  const create = vi.fn();
+  const cache = createCurrentFriendCodeCache({ peek, create });
+  await cache.read(AYLA);
+  await cache.read(AYLA, true);
+  expect(cache.store.getState().entry).toMatchObject({ phase: "ready", code: null });
+  await cache.read(AYLA, true);
+  expect(cache.store.getState().entry).toMatchObject({ phase: "ready", code: "9ZZZZ-00000" });
+  expect(create).not.toHaveBeenCalled();
+});
