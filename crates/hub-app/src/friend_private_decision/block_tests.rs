@@ -764,7 +764,17 @@ fn hub_card(
             signer_device_id: device.device_id(),
             signer_device_generation: device.generation(),
             signer_public_key: device.signing_key().public_key(),
-            iroh_endpoint_id: authority.manifest().id_body.active_devices.as_slice()[0]
+            iroh_endpoint_id: authority
+                .manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|entry| {
+                    entry.device_id == device.device_id()
+                        && entry.device_generation == device.generation()
+                })
+                .unwrap()
                 .iroh_endpoint_id,
             route: None,
             manifest_id: authority.manifest().manifest_id,
@@ -1408,6 +1418,83 @@ async fn an_expired_pending_request_can_be_explicitly_sent_again() {
     assert_eq!(
         contact_state(&alice, bob.account_id),
         Some(AccountContactState::Pending)
+    );
+}
+
+#[tokio::test]
+async fn a_sibling_renews_a_synced_expired_request_without_the_creators_intent() {
+    let alice = local_account(ALICE_WORDS, "sibling-renew", 17).await;
+    let bob = local_account(BOB_WORDS, "sibling-renew-peer", 47).await;
+    let first = request(&alice, &bob, 1_100, 61);
+    let (_directory, app, device) =
+        crate::paired_account_test_support::join(&alice.app, &VaultPassword::new("sibling-renew"))
+            .await;
+    let authority = app.current_manifest_authority(alice.account_id).unwrap();
+    crate::friend_test_support::install_local(
+        &app,
+        &alice.mnemonic,
+        &device,
+        authority.operations(),
+    );
+    crate::friend_test_support::install_peer(
+        &app,
+        &bob.mnemonic,
+        &bob.device,
+        bob.authority.operations(),
+    );
+    let card = hub_card(alice.account_id, &device, &authority);
+    assert!(
+        app.store()
+            .mailbox()
+            .request_intent(alice.account_id, first.intent.request_id)
+            .unwrap()
+            .is_none()
+    );
+    let send = |at, seed| {
+        app.friend_authoring().request(
+            device.as_ref(),
+            authority.clone(),
+            &card,
+            &bob.card,
+            FriendDisplayName::new("Friend".to_owned()).unwrap(),
+            at,
+            &mut PatternEntropy(seed),
+        )
+    };
+    assert!(matches!(
+        send(first.intent.not_after - 1, 71),
+        Err(crate::AcceptFriendRequestError::RequestOwnedBySibling)
+    ));
+    let renewed = send(first.intent.not_after, 72).unwrap();
+    assert_ne!(renewed.request_id, first.request_id);
+    assert_ne!(renewed.node, first.node);
+    assert_eq!(
+        renewed.intent.not_after - renewed.request.request.decode().unwrap().created_at,
+        hub_crypto::mailbox::REQUEST_LIFETIME_MS
+    );
+    let (view, _) = app
+        .friend_view(alice.account_id, crate::SettleWait::Wait)
+        .unwrap();
+    let contact = view
+        .checkpoint()
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .find(|contact| contact.peer_account == bob.account_id)
+        .unwrap();
+    assert_eq!(contact.requested.as_ref().unwrap().event_id, renewed.node);
+    assert!(
+        alice
+            .app
+            .store()
+            .mailbox()
+            .request_intent(alice.account_id, first.intent.request_id)
+            .unwrap()
+            .unwrap()
+            .request
+            == first.intent.request
     );
 }
 
