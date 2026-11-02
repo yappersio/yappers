@@ -378,6 +378,12 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .scoped_create_group(a.str("name")?, a.strings("members"))
                 .await?,
         )?),
+        "groups" => Ok(to_json(&bot.state.scoped_list_groups().await?)?),
+        "group_action" => Ok(to_json(
+            &bot.state
+                .scoped_group_action(a.str("groupId")?, a.str("action")?, a.opt_str("accountId"))
+                .await?,
+        )?),
         "group_info" => Ok(to_json(
             &bot.state.scoped_group_info(a.str("groupId")?).await?,
         )?),
