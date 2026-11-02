@@ -86,8 +86,20 @@ pub fn write_kind(path: &Path, kind: &str, seed: u64, size: u64) -> std::io::Res
             file.sync_all()?;
             Ok(written(digest_hex(hasher), size))
         }
-        "jpg" => {
-            let bytes = jpeg(seed, size)?;
+        "jpg" | "jpg_exif" => {
+            let mut bytes = jpeg(seed, size)?;
+            if kind == "jpg_exif" {
+                // APP1 with TIFF ImageDescription and an independent privacy canary.
+                let mut exif =
+                    b"Exif\0\0II*\0\x08\0\0\0\x01\0\x0e\x01\x02\0\x12\0\0\0\x1a\0\0\0\0\0\0\0"
+                        .to_vec();
+                exif.extend_from_slice(b"SWARM-GPS-PRIVATE\0");
+                let length = u16::try_from(exif.len() + 2).map_err(std::io::Error::other)?;
+                let mut segment = vec![0xff, 0xe1];
+                segment.extend_from_slice(&length.to_be_bytes());
+                segment.extend(exif);
+                bytes.splice(2..2, segment);
+            }
             let mut file = File::create(path)?;
             file.write_all(&bytes)?;
             file.sync_all()?;
@@ -471,5 +483,25 @@ mod tests {
             }
             assert_eq!(&out[at..], &[0xff, 0xd9], "gap {gap}");
         }
+    }
+}
+
+/// Independent received-file oracle: decode pixels and reject the seeded private metadata.
+pub fn sanitized_photo(bytes: &[u8]) -> bool {
+    image::load_from_memory(bytes).is_ok()
+        && !bytes.windows(6).any(|w| w == b"Exif\0\0")
+        && !bytes.windows(17).any(|w| w == b"SWARM-GPS-PRIVATE")
+}
+#[cfg(test)]
+mod privacy_fixture_tests {
+    use super::*;
+    #[test]
+    fn photo_oracle_rejects_private_metadata_and_corrupt_images() {
+        assert!(!sanitized_photo(b"not an image"));
+        let clean = jpeg(7, 4096).unwrap();
+        assert!(sanitized_photo(&clean));
+        let mut leaking = clean;
+        leaking.extend_from_slice(b"Exif\0\0SWARM-GPS-PRIVATE");
+        assert!(!sanitized_photo(&leaking));
     }
 }

@@ -418,6 +418,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "dump" => dump(bot, &a).await,
+        "file_safety_probe" => file_safety_probe(bot, &args).await,
         "fetch_verify" => fetch_verify(bot, &a).await,
         "seen" => Ok(json!({ "seen": bot.watcher.seen() })),
         "rescan" => {
@@ -1565,6 +1566,15 @@ async fn verify_inner(
     };
     set_stage("hash");
     let path = PathBuf::from(destination);
+    if a.bool_or("sanitizedPhoto", false) {
+        let bytes = std::fs::read(&path).map_err(|e| CmdError::new("photo_read", e.to_string()))?;
+        if !files::kinds::sanitized_photo(&bytes) {
+            return Err(CmdError::new(
+                "photo_privacy",
+                "received image is undecodable or retains private metadata",
+            ));
+        }
+    }
     let (hashed, spent) =
         tokio::task::spawn_blocking(super::busy::timing(move || files::sha256_file(&path)))
             .await
@@ -1598,4 +1608,46 @@ async fn mailbox_catalog(bot: &Bot) -> CmdResult {
         stores.push(json!({"endpoints": endpoints, "probe": probe}));
     }
     Ok(json!({"stores": stores}))
+}
+
+async fn file_safety_probe(bot: &Bot, args: &Value) -> CmdResult {
+    let a = Args(args);
+    if a.bool_or("oversized", false) {
+        let message = view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await?;
+        let attachment = message["attachments"]
+            .as_array()
+            .and_then(|v| v.first())
+            .ok_or_else(|| CmdError::bad_args("attachment missing"))?;
+        let result = bot
+            .state
+            .dm_fetch_attachment(
+                a.str("peer")?,
+                str_field(&message, "deliveryId").unwrap_or_default().into(),
+                str_field(attachment, "contentId")
+                    .unwrap_or_default()
+                    .into(),
+                ReceivedAttachmentFetchPurpose::Automatic,
+                expected_metadata(attachment)?,
+            )
+            .await;
+        match result {
+            Err(error) => {
+                if CmdError::from(error).code != "attachment_automatic_download_limit" {
+                    return Err(CmdError::new(
+                        "automatic_policy",
+                        "unexpected fetch refusal",
+                    ));
+                }
+            }
+            _ => {
+                return Err(CmdError::new(
+                    "automatic_policy",
+                    "oversized automatic fetch was not refused by size policy",
+                ));
+            }
+        }
+    }
+    let folder = bot.work_dir.join("safety-export");
+    let (hash, size, _) = verify_inner(bot, args, &folder, &std::sync::Mutex::new("begin")).await?;
+    Ok(json!({"sha256":hash,"size":size}))
 }
