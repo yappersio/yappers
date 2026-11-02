@@ -25,6 +25,22 @@ mod tests {
     use tokio::time::{Duration, timeout};
     const SEED: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+    async fn reopen(open: impl Fn() -> Result<DesktopState, DesktopOpenError>) -> DesktopState {
+        timeout(hub_app::MAILBOX_FETCH_SHUTDOWN, async {
+            loop {
+                match open() {
+                    Ok(state) => break state,
+                    Err(DesktopOpenError::Store(StoreError::DataDirLocked(_))) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("restored store could not reopen: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("fenced local jobs must release the store before reopening")
+    }
+
     // Native-boundary fixture: real signed history/Store verification and
     // installed device credentials; friend transport itself is covered in App.
     async fn installed_offline_restore() -> (tempfile::TempDir, Arc<DesktopState>) {
@@ -223,8 +239,8 @@ mod tests {
             assert!(state.shutdown_network().await.is_clean());
 
             drop(state);
-            let reopened = Arc::new(DesktopState::open_with_network(Some(directory.path()),
-                Some(DesktopNetworkConfig::local())).unwrap());
+            let reopened = Arc::new(reopen(|| DesktopState::open_with_network(Some(directory.path()),
+                Some(DesktopNetworkConfig::local()))).await);
             assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Restoring(_)));
             assert_ne!(reopened.app.account_restore_status().unwrap().unwrap().phase, AccountRestorePhase::Ready);
             // The historical marker alone stays Restoring. Unlock/start creates
@@ -469,17 +485,7 @@ mod tests {
             assert_eq!(restored.revision(), before);
             assert!(restored.shutdown_network().await.is_clean());
             drop(restored);
-            let reopened = timeout(hub_app::MAILBOX_FETCH_SHUTDOWN, async {
-                loop {
-                    match DesktopState::open(Some(restored_dir.path())) {
-                        Ok(state) => break state,
-                        Err(DesktopOpenError::Store(StoreError::DataDirLocked(_))) => {
-                            tokio::time::sleep(Duration::from_millis(10)).await;
-                        }
-                        Err(error) => panic!("restored store could not reopen: {error}"),
-                    }
-                }
-            }).await.expect("fenced local jobs must release the store before reopening");
+            let reopened = reopen(|| DesktopState::open(Some(restored_dir.path()))).await;
             assert!(matches!(*reopened.account.lock().unwrap(), StartupAccount::Ready(active) if active == identity));
 
         }).await.expect("real native restore must not stay silently pending");
