@@ -29,6 +29,27 @@ pub fn receipt_preference(state: &DesktopState, enabled: Option<bool>) -> Result
     Ok(previous)
 }
 
+/// Test-only targeted session demand, without copying the hidden-Space policy.
+pub async fn ensure_space_session(
+    state: &DesktopState,
+    room: String,
+    peer: String,
+) -> Result<bool, String> {
+    let room = super::scoped_spaces::parse_scoped_room_id(&room).map_err(|e| e.to_string())?;
+    let peer = super::parse_account_id(&peer).map_err(|e| e.to_string())?;
+    let sessions = state
+        .network
+        .lock()
+        .await
+        .scoped_sessions(
+            state.app.clone(),
+            hub_app::AccountNetworkSupervisorError::Stopped,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(sessions.swarm_ensure_session(room, peer).await)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

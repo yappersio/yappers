@@ -145,6 +145,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "edit_dm" => edit_dm(bot, &a).await,
         "delete_dm" => delete_dm(bot, &a).await,
         "react_dm" => react_dm(bot, &a).await,
+        "space_session" => Ok(
+            json!({"connected":swarm_hooks::ensure_space_session(&bot.state,a.str("spaceId")?,a.str("peer")?).await.map_err(|e|CmdError::new("space_session",e))?}),
+        ),
         "space_find" => {
             view::find_space_message(
                 bot,
@@ -194,6 +197,70 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "delete_space" => delete_space(bot, &a).await,
         "react_space" => react_space(bot, &a).await,
         "pin_space" => pin_space(bot, &a).await,
+        "unpin_space" => {
+            let message = view::find_space_message(
+                bot,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("nonce")?,
+            )
+            .await?;
+            Ok(to_json(
+                &bot.state
+                    .scoped_unpin_message(
+                        a.str("spaceId")?,
+                        a.str("channelId")?,
+                        str_field(&message, "messageId")
+                            .ok_or_else(|| CmdError::bad_args("messageId"))?
+                            .to_owned(),
+                    )
+                    .await?,
+            )?)
+        }
+        "pins" => Ok(to_json(
+            &bot.state
+                .scoped_pinned_messages(a.str("spaceId")?, a.str("channelId")?, None)
+                .await?,
+        )?),
+        "prune" => Ok(to_json(
+            &bot.state
+                .scoped_prune_content(
+                    a.str("spaceId")?,
+                    Some(a.strings("channelIds")),
+                    a.u64_or("beforeMs", 0),
+                    a.bool_or("keepPinned", true),
+                )
+                .await?,
+        )?),
+        "unban" => Ok(to_json(
+            &bot.state
+                .scoped_unban_member(a.str("spaceId")?, a.str("accountId")?)
+                .await?,
+        )?),
+        "space_moderation" => Ok(to_json(
+            &bot.state.scoped_space_moderation(a.str("spaceId")?).await?,
+        )?),
+        "transfer_owner" => Ok(to_json(
+            &bot.state
+                .scoped_transfer_ownership(a.str("spaceId")?, a.str("accountId")?)
+                .await?,
+        )?),
+        "report_submit" => {
+            let input = serde_json::from_value(args.clone())
+                .map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(&bot.state.submit_private_report(input).await?)?)
+        }
+        "reports" => Ok(to_json(
+            &bot.state.private_reports(a.str("spaceId")?, None).await?,
+        )?),
+        "report_resolve" => {
+            let state = serde_json::from_value(args["state"].clone())
+                .map_err(|e| CmdError::bad_args(e.to_string()))?;
+            bot.state
+                .resolve_private_report(a.str("spaceId")?, a.str("reportId")?, state)
+                .await?;
+            Ok(json!({}))
+        }
         "define_role" => define_role(bot, &a).await,
         "assign_role" => Ok(to_json(
             &bot.state
