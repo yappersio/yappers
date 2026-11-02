@@ -85,11 +85,13 @@ pub(super) fn targets(
         }
         if let Some(previous) = owner
             .row()
-            .authority_epoch
+            .ext
+            .key_epoch(owner.row().authority_epoch)
             .checked_sub(1)
             .filter(|epoch| *epoch > 0)
         {
-            let current = hub_crypto::mailbox::MailboxSecret::from_bytes(owner.row().mrs.into());
+            let current =
+                hub_crypto::mailbox::MailboxSecret::from_bytes(owner.row().authority_mrs.into());
             let key = *current.authority_seal_key(previous)?;
             if !read_keys.contains(&key) {
                 read_keys.push(key);

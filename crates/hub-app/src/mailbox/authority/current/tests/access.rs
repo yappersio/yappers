@@ -24,13 +24,16 @@ pub(super) fn rotate(app: &HubApp, root: &hub_crypto::RootVaultSession) {
             }
         })
         .collect();
+    state.ext.key_epoch = Some(state.ext.key_epoch(state.authority_epoch) + 1);
     state.authority_epoch += 1;
     state.request_epoch += 1;
     state.publisher_revision += 1;
     let secret = hub_crypto::mailbox::MailboxSecret::from_bytes(state.mrs.into());
     let binding = crate::mailbox::discovery_binding::compose(
         &secret,
+        &secret,
         state.authority_epoch,
+        state.ext.key_epoch(state.authority_epoch),
         state.request_epoch,
         state.rosters.as_slice(),
         sources,
@@ -291,4 +294,36 @@ async fn a_newer_roster_does_not_block_local_adoption_of_fully_validated_current
     sibling.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     host.shutdown().await;
+}
+
+pub(super) async fn assert_rotated_page(
+    host: &Host,
+    app: &HubApp,
+    node: &LocalDeviceNode,
+    old_key: [u8; 32],
+) {
+    let response = host.current(app, node).await;
+    let head = response.head.decode().unwrap();
+    let context = hub_crypto::mailbox::RecordPageContext {
+        store: host.service.store_id(),
+        record_id: &head.record_id,
+        index: 0,
+        count: head.page_count,
+        plaintext_hash: &head.plaintext_hash,
+    };
+    let new_key = locator(app).decode().unwrap().seal_key;
+    assert!(
+        hub_crypto::mailbox::open_authority_page(&new_key, &context, response.page.as_slice())
+            .is_ok()
+    );
+    assert!(matches!(
+        hub_crypto::mailbox::open_authority_page(&old_key, &context, response.page.as_slice()),
+        Err(hub_crypto::CryptoError::MailboxOpenFailed)
+    ));
+    let mut tampered = response.page.as_slice().to_vec();
+    tampered[24] ^= 1;
+    assert!(matches!(
+        hub_crypto::mailbox::open_authority_page(&new_key, &context, &tampered),
+        Err(hub_crypto::CryptoError::MailboxOpenFailed)
+    ));
 }

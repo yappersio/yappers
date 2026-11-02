@@ -58,8 +58,8 @@ pub(super) fn retain(tx: &redb::WriteTransaction, state: &MailboxSyncState) -> M
     };
     if let Some(old) = old {
         if header.ext.unknown.is_empty() {
-            header.ext = old.ext;
-        } else if !old.ext.unknown.is_empty() && old.ext != header.ext {
+            header.ext.unknown = old.ext.unknown;
+        } else if !old.ext.unknown.is_empty() && old.ext.unknown != header.ext.unknown {
             // This reader cannot decide precedence between unknown envelope policies.
             return Err(MailboxError::Conflict);
         }

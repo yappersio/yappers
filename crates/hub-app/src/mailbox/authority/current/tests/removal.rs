@@ -7,6 +7,7 @@ enum Content {
     Stale,
 }
 async fn case(content: Content) {
+    let rotate = matches!(content, Content::Unreadable);
     let unknown = matches!(content, Content::Unknown);
     let stale = matches!(content, Content::Stale);
     let host = Host::pair().await;
@@ -15,6 +16,7 @@ async fn case(content: Content) {
     let (_sibling_directory, sibling, _) =
         crate::paired_account_test_support::join(&app, &password).await;
     settle(&app, &node).await;
+    let old_key = locator(&app).decode().unwrap().seal_key;
     host.configure(&sibling);
     let stolen = sibling
         .unlock_local_device_platform_user()
@@ -162,6 +164,9 @@ async fn case(content: Content) {
                 .unwrap()
         );
     }
+    if rotate {
+        super::access::rotate(&app, &root);
+    }
     if unknown {
         let mut forged = host.current(&app, &node).await;
         let mut head = forged.head.decode().unwrap();
@@ -205,6 +210,10 @@ async fn case(content: Content) {
         );
     }
     assert_eq!(turn(&app, &node).await.authority_pages, 0);
+    if rotate {
+        super::access::assert_rotated_page(&host, &app, &node, old_key).await;
+    }
+
     if let Some(stale_reply) = stale_reply {
         let (_reader_directory, reader, reader_node) = host.account().await;
         let current_locator = locator(&app).decode().unwrap();
@@ -232,7 +241,7 @@ async fn case(content: Content) {
 }
 
 #[tokio::test]
-async fn removed_stolen_slot_cannot_strand_an_unreadable_current_record() {
+async fn device_removal_rotation_invalidates_old_key_and_clears_unreadable_record() {
     case(Content::Unreadable).await;
 }
 #[tokio::test]

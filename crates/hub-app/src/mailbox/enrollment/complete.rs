@@ -15,8 +15,7 @@ use hub_crypto::mailbox::{
 use hub_store::mailbox::MailboxError;
 
 /// Completes one attended enrollment; a missing/offline device stays pending without a roster write.
-/// Existing secret and individual grant decisions remain unchanged; discovery access rotates only
-/// when this adds a new source to the account's current pair.
+/// Adding a source preserves authority access; the root-signed discovery version still advances.
 pub fn complete_store_enrollment(
     app: &HubApp,
     root: &RootVaultSession,
@@ -91,7 +90,13 @@ pub fn complete_store_enrollment(
         .publisher_revision
         .checked_add(1)
         .ok_or(InitialSetupError::Binding)?;
-    add_discovery_source(root, &mut state, &pending)?;
+    let owner = app
+        .store()
+        .mailbox()
+        .current_control_image(account)?
+        .ok_or(MailboxError::PendingAuthority)?;
+    let authority_secret = MailboxSecret::from_bytes(owner.row().authority_mrs.into());
+    add_discovery_source(root, &mut state, &pending, &authority_secret)?;
     let prepared_authority = app
         .store()
         .mailbox()
@@ -113,6 +118,7 @@ fn add_discovery_source(
     root: &RootVaultSession,
     state: &mut hub_core::mailbox::sync_types::MailboxSyncState,
     pending: &ClientPendingEnrollment,
+    authority_secret: &MailboxSecret,
 ) -> Result<(), InitialSetupError> {
     let locator = state.own_authority.decode()?;
     let old_bootstrap = state.root_bootstrap.decode()?;
@@ -131,6 +137,7 @@ fn add_discovery_source(
         introduction: pending.introduction.clone(),
         ext: Default::default(),
     });
+    state.ext.key_epoch = Some(state.ext.key_epoch(state.authority_epoch));
     state.authority_epoch = state
         .authority_epoch
         .checked_add(1)
@@ -141,15 +148,17 @@ fn add_discovery_source(
         .ok_or(InitialSetupError::Binding)?;
     let secret = MailboxSecret::from_bytes(state.mrs.into());
     let mut binding = super::super::discovery_binding::compose(
+        authority_secret,
         &secret,
         state.authority_epoch,
+        state.ext.key_epoch(state.authority_epoch),
         state.request_epoch,
         state.rosters.as_slice(),
         sources,
         state.grants.as_slice().to_vec(),
     )?;
     binding.authority.ext = locator.ext;
-    binding.bootstrap.ext = old_bootstrap.ext;
+    binding.bootstrap.ext.unknown = old_bootstrap.ext.unknown;
     state.own_authority = CanonicalBytes::from_value(&binding.authority)?;
     state.root_bootstrap = CanonicalBytes::from_value(
         &root

@@ -47,7 +47,7 @@ fn bootstrap_and_first_contact_refuse_critical_fields_after_valid_raw_signatures
     let root = RootSigningKey::from_seed(Zeroizing::new([9; 32]));
     let mut bootstrap = request.sender_bootstrap.decode().unwrap();
     let locator = request.authority.decode().unwrap();
-    bootstrap.ext = critical();
+    bootstrap.ext.unknown = critical().unknown;
     let unsigned = bootstrap.unsigned_bytes().unwrap();
     bootstrap.root_signature = root.sign_mailbox_bytes(
         &tx(

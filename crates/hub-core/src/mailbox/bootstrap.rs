@@ -74,12 +74,12 @@ mailbox_body! {
 
 mailbox_body! {
     /// Small durable seed installed before root-free device activation.
-    MailboxBootstrapSeed, max = 34637, ext = 64, {
+    MailboxBootstrapSeed, max = 34637, ext = 64, ext_type=super::sync_types::AuthorityKeyGeneration, {
         /// Current mailbox root secret; excludes root signing seeds.
         mrs: [u8; 32],
         /// Current outer encryption epoch.
         epoch: u32,
-        /// Current authority-read derivation epoch.
+        /// Current authority-access content version.
         authority_epoch: u32,
         /// Current request-key derivation epoch.
         request_epoch: u32,

@@ -1,9 +1,9 @@
 //! Attended enrollment adds a real second source while re-sealing the original signed stream.
 use super::scripted::Host;
 use super::*;
+mod acceptance;
 #[tokio::test]
-async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishes_the_new_route_once()
- {
+async fn enrollment_preserves_existing_access_and_publishes_only_the_added_route() {
     let host = Host::pair().await;
     let (_directory, app, node, root) = single_source_account(&host).await;
     let now = hub_core::time::unix_now_ms_saturating();
@@ -53,8 +53,8 @@ async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishe
     assert_eq!(after.routes.len(), 2);
     assert_eq!(before.plaintext_hash, after.plaintext_hash);
     assert_eq!(before.manifest_id, after.manifest_id);
-    assert_ne!(before.seal_key, after.seal_key);
-    assert_eq!(host.script.lock().unwrap().puts.len(), 1);
+    assert_eq!(before.seal_key, after.seal_key);
+    assert!(host.script.lock().unwrap().puts.is_empty());
     assert!(
         app.current_manifest_authority(node.identity().account_id())
             .unwrap()
@@ -140,10 +140,10 @@ async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishe
         assert_eq!(report.authority_pages, 0);
         assert_eq!(report.recovered, 2);
     }
-    assert_eq!(host.script.lock().unwrap().puts.len(), 1);
+    assert!(host.script.lock().unwrap().puts.is_empty());
     let (app, node) = super::crash::reopen(app, node, _directory.path(), &host).await;
     assert_eq!(turn(&app, &node).await.authority_pages, 0);
-    assert_eq!(host.script.lock().unwrap().puts.len(), 1);
+    assert!(host.script.lock().unwrap().puts.is_empty());
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     host.shutdown().await;

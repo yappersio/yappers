@@ -1,4 +1,4 @@
-//! An offline sibling learns a new root-bound source/key only through kind-5 sync.
+//! An offline sibling keeps existing access and learns the added source through kind-5 sync.
 use super::scripted::Host;
 use super::*;
 #[tokio::test]
@@ -79,8 +79,8 @@ async fn offline_sibling_adopts_both_enrolled_routes_after_authenticated_kind_fi
     host.script.lock().unwrap().puts.clear();
     let report = turn(&sibling, &sibling_node).await;
     assert_eq!(report.stores, 1);
-    assert_eq!(report.published, 0);
-    assert!(report.owner_sync_needed);
+    assert_eq!(report.published, 1);
+    assert_eq!(report.authority_pages, 0);
     assert!(host.script.lock().unwrap().puts.is_empty());
     let router = hub_net::HubRouterBuilder::new(node.endpoint().clone())
         .accept_handler(

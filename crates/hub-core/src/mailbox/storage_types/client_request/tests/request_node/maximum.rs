@@ -55,7 +55,7 @@ pub(super) fn request() -> RequestPlain {
             .collect(),
     )
     .unwrap();
-    bootstrap.ext = ext();
+    bootstrap.ext.unknown = ext().unknown;
     result.sender_bootstrap = CanonicalBytes::from_value(&bootstrap).unwrap();
     let mut locator = result.authority.decode().unwrap();
     let template = locator.routes.as_slice().first().unwrap().decode().unwrap();
