@@ -53,6 +53,8 @@ mod groups;
 mod network_start;
 mod shutdown;
 mod snapshot;
+#[cfg(feature = "swarm-hooks")]
+pub(crate) mod swarm_coverage;
 pub use groups::{
     CreatedGroupDto, GroupActionDto, GroupApprovalDto, GroupApprovalResultDto, GroupCallDto,
     GroupInfoDto, GroupInvitationDto, GroupLinkCreatedDto, GroupListPageDto,

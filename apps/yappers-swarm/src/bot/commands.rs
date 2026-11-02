@@ -70,6 +70,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "info" => info(bot).await,
         "mailbox_catalog" => mailbox_catalog(bot).await,
         "dm_find" => view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
+        "receipt_preferences" => Ok(
+            json!({"previous": swarm_hooks::receipt_preference(&bot.state, args["enabled"].as_bool()).map_err(|e| CmdError::new("receipt_policy", e))?}),
+        ),
+        "dm_mark_read" => Ok(to_json(
+            &bot.state
+                .mark_conversation_read(a.str("peer")?, a.str("archiveSeq")?)
+                .await?,
+        )?),
+        "dm_activity" => Ok(to_json(&bot.state.recent_activity().await?)?),
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
         "dm_page" => Ok(to_json(
             &bot.state.conversation_page(a.str("peer")?, None).await?,
