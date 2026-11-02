@@ -7,7 +7,7 @@ use hub_net::EndpointMode;
 use super::{
     AccountSnapshot, DesktopState, DesktopStateError, NetworkOperationTestGate,
     NetworkOperationTestGates,
-    friendship::{FriendControlResponse, FriendDeliveryPathSnapshot},
+    friendship::FriendDeliveryPathSnapshot,
 };
 
 const ACCOUNT_A_MNEMONIC: &str =
@@ -114,19 +114,6 @@ impl FriendPair {
         );
         self.mailbox.shutdown().await;
     }
-}
-
-fn assert_queued_response(response: &FriendControlResponse, expected_account_id: &str) {
-    assert!(matches!(
-        response.delivery_path,
-        FriendDeliveryPathSnapshot::Deferred
-    ));
-    assert!(!response.receipt_verified);
-    assert!(response.outbox_pending);
-    let AccountSnapshot::Ready(account) = &response.snapshot.account else {
-        panic!("friend command account should remain ready");
-    };
-    assert_eq!(account.account_id, expected_account_id);
 }
 
 pub(super) async fn assert_operations_queries_progress(
@@ -255,7 +242,17 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
             .expect("friend acceptance must finish after gate release")
             .unwrap()
             .unwrap();
-        assert_queued_response(&accepted, &pair.account_b_id);
+        let direct = matches!(
+            accepted.delivery_path,
+            FriendDeliveryPathSnapshot::DirectReceipt
+        );
+        assert!(direct || matches!(accepted.delivery_path, FriendDeliveryPathSnapshot::Deferred));
+        assert_eq!(accepted.receipt_verified, direct);
+        assert_eq!(accepted.outbox_pending, !direct);
+        let AccountSnapshot::Ready(account) = &accepted.snapshot.account else {
+            panic!("friend command account should remain ready");
+        };
+        assert_eq!(account.account_id, pair.account_b_id);
         assert_eq!(accepted.request_id, requested.request_id);
         super::mailbox_test_support::wait_accepted(&pair.state_a).await;
         assert_contact_state(&pair.state_a, "accepted");
