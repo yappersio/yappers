@@ -6,8 +6,7 @@ use hub_net::EndpointMode;
 
 use super::{
     AccountSnapshot, DesktopState, DesktopStateError, NetworkOperationTestGate,
-    NetworkOperationTestGates,
-    friendship::FriendDeliveryPathSnapshot,
+    NetworkOperationTestGates, friendship::FriendDeliveryPathSnapshot,
 };
 
 const ACCOUNT_A_MNEMONIC: &str =
