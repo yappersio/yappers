@@ -3573,3 +3573,51 @@ fn p8_malformed_fallout_parks_its_scope_without_aborting_an_unrelated_send() {
     );
     assert_index_rebuilds(&owner, room, "bad fallout repaired from signed sources");
 }
+
+#[test]
+fn an_admin_gain_recounts_a_retained_reaction_without_a_new_state() {
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("reaction-gain-owner");
+    let member = TestAccount::create("reaction-gain-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    let message = send(&owner, room, channel, "retained reaction", 1_100);
+    import_lanes_of(&owner, &member, room, channel, owner.account_id());
+    member
+        .app
+        .scoped_rooms()
+        .set_reaction(
+            member.device(),
+            room,
+            channel,
+            message.message_id,
+            THUMBS_UP,
+            true,
+            1_200,
+        )
+        .unwrap();
+    move_states(&member, &owner, room, channel);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_channel_permission_override(
+            owner.device(),
+            room,
+            channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_300,
+        )
+        .unwrap();
+    rooms.settle_permissions(room, Some(channel)).unwrap();
+    assert!(chip_counts(&owner, message).is_empty());
+    rooms
+        .appoint_admin(owner.device(), room, member.account_id(), 1_400)
+        .unwrap();
+    assert_eq!(
+        chip_counts(&owner, message),
+        vec![(THUMBS_UP.to_owned(), 1)]
+    );
+    assert_index_rebuilds(&owner, room, "gain recount agrees with a rebuild");
+}

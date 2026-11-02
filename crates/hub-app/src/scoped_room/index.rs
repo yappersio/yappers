@@ -4348,25 +4348,39 @@ impl<'a> IndexBatch<'a> {
             }
         }
         self.release_named_seals(operations)?;
+        // Retained states can count again without a new reaction arriving.
+        for operation in operations {
+            let reactor = match decode_room_scoped_control_action(operation) {
+                Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::AdminAppointed(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) => {
+                    match action.grantee {
+                        hub_core::room_scoped_control::RoomChannelAccessGrantee::Member {
+                            account_id,
+                            ..
+                        } => Some(account_id),
+                        _ => None,
+                    }
+                }
+                Ok(
+                    DecodedRoomScopedControlAction::RoleUpdated(_)
+                    | DecodedRoomScopedControlAction::OwnershipTransferred(_),
+                ) => None,
+                _ => continue,
+            };
+            self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, reactor)?;
+        }
+
         for operation in operations
             .iter()
             .filter(|operation| permission_control(operation))
         {
             self.defer_permissions(operation)?;
-            // #51: a channel's permissions changed: its reaction states are
-            // judged again.
-            let channels: Vec<RoomChannelId> = match operation.unsigned.id_body.scope.channel_id {
-                Some(channel_id) => vec![channel_id],
-                None => self
-                    .state()?
-                    .channels()
-                    .map(|(channel_id, _)| channel_id)
-                    .collect(),
-            };
-            for channel_id in channels {
-                let topic = channel_topic(self.room_id, channel_id)?;
-                super::reaction_states::recount(&mut self.rows, self.room_id, topic, None);
-            }
+            self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, None)?;
         }
         let planned: Vec<&SignedRoomScopedOperation> = operations
             .iter()
@@ -4412,6 +4426,56 @@ impl<'a> IndexBatch<'a> {
         } else {
             for channel_id in channels {
                 self.plan_channel(channel_id, changed_epochs)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn recount_permission_scope(
+        &mut self,
+        channel: Option<RoomChannelId>,
+        reactor: Option<AccountId>,
+    ) -> Result<(), ScopedRoomError> {
+        let channels = match channel {
+            Some(channel) => vec![channel],
+            None => self
+                .state()?
+                .channels()
+                .map(|(channel, _)| channel)
+                .collect(),
+        };
+        for channel in channels {
+            let topic = channel_topic(self.room_id, channel)?;
+            let (table, first, last) = match reactor {
+                Some(reactor) => (
+                    Table::ReactionReactors,
+                    hub_store::reaction_reactors_key(
+                        topic,
+                        reactor,
+                        RoomOperationId::from_bytes(ZERO_ID),
+                    ),
+                    hub_store::reaction_reactors_key(
+                        topic,
+                        reactor,
+                        RoomOperationId::from_bytes(MAX_ID),
+                    ),
+                ),
+                None => (
+                    Table::ReactionStates,
+                    hub_store::reaction_states_key(
+                        topic,
+                        RoomOperationId::from_bytes(ZERO_ID),
+                        AccountId::from_bytes(ZERO_ID),
+                    ),
+                    hub_store::reaction_states_key(
+                        topic,
+                        RoomOperationId::from_bytes(MAX_ID),
+                        AccountId::from_bytes(MAX_ID),
+                    ),
+                ),
+            };
+            if !self.rows.range(table, &first, &last, 1)?.is_empty() {
+                super::reaction_states::recount(&mut self.rows, self.room_id, topic, reactor);
             }
         }
         Ok(())
