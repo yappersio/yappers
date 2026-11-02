@@ -131,6 +131,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "contacts" => contacts(bot),
         "accept_friend" => accept_friend(bot, &a).await,
         "decline_friend" => decline_friend(bot, &a).await,
+        "unfriend" => Ok(to_json(&bot.state.remove_friend(a.str("peer")?).await?)?),
         "block" => {
             bot.state.block_contact(a.str("peer")?).await?;
             Ok(json!({}))
