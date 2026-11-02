@@ -254,6 +254,7 @@ fn write_json(path: &Path, value: &impl serde::Serialize) {
 
 /// What the run keeps for the report, also on Ctrl+C.
 struct Run {
+    push: Option<crate::push::RecordingGateway>,
     config: Config,
     plan: plan::Plan,
     run_id: String,
@@ -344,6 +345,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     if let Some(mailbox) = &args.mailbox {
         config.network.mailbox.clone_from(mailbox);
+    }
+    if config.coverage.contains(&8) && config.network.mailbox != "local" {
+        eprintln!("synthetic push requires --mailbox local");
+        return ExitCode::from(2);
     }
     if let Some(network) = &args.network {
         config.network.mode.clone_from(network);
@@ -569,6 +574,21 @@ async fn run(args: SwarmArgs) -> ExitCode {
         None
     };
 
+    let local_push = if config.coverage.contains(&8) {
+        if config.network.mailbox != "local" {
+            eprintln!("synthetic push requires --mailbox local");
+            return ExitCode::from(2);
+        }
+        match crate::push::RecordingGateway::start().await {
+            Ok(gateway) => Some(gateway),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
     // The mailbox the bots name.
     let mut local_mailbox = None;
     let catalog_file = match config.network.mailbox.as_str() {
@@ -588,6 +608,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 hub_net::EndpointMode::Public
             },
             hub_net::RelayChoice::Default,
+            local_push.as_ref().map(|g| format!("http://{}", g.address)),
         )
         .await
         {
@@ -649,6 +670,19 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 return ExitCode::from(2);
             }
         }
+    }
+    env.push((
+        "HUB_SWARM_MAILBOX_MODE".into(),
+        config.network.mailbox.clone(),
+    ));
+    if let Some(gateway) = &local_push {
+        let bytes = match std::fs::read(&catalog_file) {
+            Ok(bytes) => bytes,
+            Err(_) => return ExitCode::from(2),
+        };
+        let cap = serde_json::to_string(&gateway.capability(&bytes))
+            .expect("serializable push capability");
+        env.push(("HUB_SWARM_PUSH_LOCAL".into(), cap));
     }
     env.extend(profiled_bot_env());
     if config.local_only() {
@@ -785,6 +819,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         )
     });
     let run = Arc::new(Run {
+        push: local_push,
         config: config.clone(),
         plan: plan.clone(),
         run_id,
@@ -955,7 +990,7 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     verify_files(run).await;
     if !run.config.coverage.is_empty() {
         phase("coverage");
-        let findings = coverage::run(exec).await;
+        let findings = coverage::run(exec, run.push.as_ref()).await;
         run.outcome
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

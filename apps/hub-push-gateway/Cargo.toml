@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+swarm-hooks = []
+
 [dependencies]
 axum.workspace = true
 blake3.workspace = true

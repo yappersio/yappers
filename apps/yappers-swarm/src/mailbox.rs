@@ -21,7 +21,7 @@ pub async fn start(
     mode: EndpointMode,
     relays: RelayChoice,
 ) -> Result<(HostedService, PathBuf), String> {
-    start_named(directory, mode, relays, 0x53).await
+    start_named(directory, mode, relays, 0x53, None).await
 }
 
 async fn start_named(
@@ -29,6 +29,7 @@ async fn start_named(
     mode: EndpointMode,
     relays: RelayChoice,
     id: u8,
+    gateway: Option<String>,
 ) -> Result<(HostedService, PathBuf), String> {
     let identity = Arc::new(
         HostIdentity::open(directory, StoreId::from_bytes([id; 16]))
@@ -39,6 +40,7 @@ async fn start_named(
         ServeOptions {
             mode,
             relays,
+            push_gateway: gateway,
             ..ServeOptions::default()
         },
     )
@@ -122,9 +124,17 @@ pub async fn start_pair(
     directory: &Path,
     mode: EndpointMode,
     relays: RelayChoice,
+    gateway: Option<String>,
 ) -> Result<(Pair, PathBuf), String> {
-    let (a, ap) = start_named(&directory.join("a"), mode, relays.clone(), 0x53).await?;
-    let (b, bp) = match start_named(&directory.join("b"), mode, relays, 0x54).await {
+    let (a, ap) = start_named(
+        &directory.join("a"),
+        mode,
+        relays.clone(),
+        0x53,
+        gateway.clone(),
+    )
+    .await?;
+    let (b, bp) = match start_named(&directory.join("b"), mode, relays, 0x54, gateway).await {
         Ok(value) => value,
         Err(error) => {
             let _ = a.shutdown().await;

@@ -1,0 +1,117 @@
+//! A loopback-only real gateway with a recording provider. No provider credentials.
+use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
+use hub_push_gateway::{PushFuture, Pusher};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Capability {
+    pub address: std::net::SocketAddr,
+    pub key: [u8; 32],
+    pub catalog_hash: String,
+}
+pub fn permitted(mode: &str, cap: &Capability, catalog: &[u8]) -> bool {
+    mode == "local"
+        && cap.address.ip().is_loopback()
+        && cap.key != [0; 32]
+        && cap.catalog_hash == crate::hex(&Sha256::digest(catalog))
+}
+#[derive(Default)]
+pub struct Recorder {
+    pub wakes: Mutex<Vec<(Vec<u8>, u8, bool)>>,
+    pub retry_next: std::sync::atomic::AtomicBool,
+}
+impl Pusher for Recorder {
+    fn push<'a>(
+        &'a self,
+        registration: &'a PushRegistrationPlain,
+        class: PushWakeClass,
+    ) -> PushFuture<'a> {
+        let sent = !self
+            .retry_next
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+        self.wakes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((registration.token.as_slice().to_vec(), class.0, sent));
+        Box::pin(async move {
+            if sent {
+                PushWakeResult::SENT
+            } else {
+                PushWakeResult::RETRY
+            }
+        })
+    }
+}
+pub struct RecordingGateway {
+    pub address: std::net::SocketAddr,
+    pub key: [u8; 32],
+    pub recorder: Arc<Recorder>,
+    task: tokio::task::JoinHandle<()>,
+}
+impl Drop for RecordingGateway {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+impl RecordingGateway {
+    pub async fn start() -> Result<Self, String> {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .map_err(|e| e.to_string())?;
+        let address = listener.local_addr().map_err(|e| e.to_string())?;
+        let secret = hub_crypto::push::PushGatewaySecret::generate(&mut hub_crypto::OsEntropy)
+            .map_err(|e| e.to_string())?;
+        let key = *secret.public_key().as_bytes();
+        let recorder = Arc::new(Recorder::default());
+        let gateway = Arc::new(hub_push_gateway::Gateway::new(
+            vec![secret],
+            recorder.clone(),
+            hub_push_gateway::LimitsSection::default(),
+            &[],
+        ));
+        let task = tokio::spawn(async move {
+            let _ = axum::serve(listener, hub_push_gateway::router(gateway)).await;
+        });
+        Ok(Self {
+            address,
+            key,
+            recorder,
+            task,
+        })
+    }
+    pub fn capability(&self, catalog: &[u8]) -> Capability {
+        Capability {
+            address: self.address,
+            key: self.key,
+            catalog_hash: crate::hex(&Sha256::digest(catalog)),
+        }
+    }
+    pub fn count(&self, token: &[u8]) -> usize {
+        self.recorder
+            .wakes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(t, c, sent)| t == token && *c == PushWakeClass::MESSAGE.0 && *sent)
+            .count()
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn production_and_non_loopback_are_rejected_before_registration() {
+        let mut cap = Capability {
+            address: "127.0.0.1:10".parse().unwrap(),
+            key: [1; 32],
+            catalog_hash: crate::hex(&Sha256::digest(b"owned")),
+        };
+        assert!(permitted("local", &cap, b"owned"));
+        assert!(!permitted("production", &cap, b"owned"));
+        assert!(!permitted("file:other", &cap, b"owned"));
+        assert!(!permitted("local", &cap, b"other"));
+        cap.address = "192.0.2.1:10".parse().unwrap();
+        assert!(!permitted("local", &cap, b"owned"));
+    }
+}

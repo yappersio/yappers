@@ -89,3 +89,170 @@ pub fn effective_space_relays(state: &DesktopState) -> Result<Vec<String>, Strin
         state.connection_privacy.mode(),
     )
 }
+
+/// Validate the orchestrator's local capability before constructing any synthetic token.
+fn local_push_key(state: &DesktopState) -> Result<hub_net::push::PushGatewayDescriptor, String> {
+    use sha2::{Digest, Sha256};
+    #[derive(serde::Deserialize)]
+    struct Cap {
+        address: std::net::SocketAddr,
+        key: [u8; 32],
+        catalog_hash: String,
+    }
+    if std::env::var("HUB_SWARM_MAILBOX_MODE").as_deref() != Ok("local") {
+        return Err("synthetic_push_local_only".into());
+    }
+    let cap: Cap = serde_json::from_str(
+        &std::env::var("HUB_SWARM_PUSH_LOCAL").map_err(|_| "synthetic_push_local_only")?,
+    )
+    .map_err(|_| "invalid push capability")?;
+    if !cap.address.ip().is_loopback() || cap.key == [0; 32] {
+        return Err("invalid local gateway".into());
+    }
+    let bytes = std::fs::read(std::env::var("HUB_MAILBOX_CATALOG").map_err(|_| "missing catalog")?)
+        .map_err(|e| e.to_string())?;
+    if data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes)) != cap.catalog_hash {
+        return Err("catalog changed".into());
+    }
+    let sources =
+        hub_app::mailbox::configuration::catalog::decode(&bytes).map_err(|e| e.to_string())?;
+    let expected = hub_app::mailbox::configuration::catalog::compile(sources.as_slice())
+        .map_err(|e| e.to_string())?;
+    let current = state.app.mailbox_catalog().map_err(|e| e.to_string())?;
+    if current.fingerprint() != expected.catalog.fingerprint() || sources.len() != 2 {
+        return Err("active catalog differs from run-owned stores".into());
+    }
+    if hub_net::push::YAPPERS_PUSH_GATEWAYS
+        .iter()
+        .any(|gateway| gateway.public_key.as_bytes() == &cap.key)
+    {
+        return Err("synthetic tokens cannot use production gateway keys".into());
+    }
+    let public_key = hub_core::wire::X25519PublicKey::from_bytes(cap.key);
+    Ok(hub_net::push::PushGatewayDescriptor {
+        public_key,
+        key_id: hub_crypto::push::push_gateway_key_id(public_key),
+    })
+}
+/// Drives the production registration actor with only the native token callback substituted.
+pub async fn push_test_register(
+    state: &DesktopState,
+    token: Option<Vec<u8>>,
+) -> Result<(), String> {
+    use hub_app::push_registration::*;
+    use hub_core::{bounded::BoundedBytes, push::*, wire::WireVersion};
+    use std::{io, sync::Arc};
+    let gateway = local_push_key(state)?;
+    let (_, _, network) = state.push_network_context().await;
+    let network = network.ok_or("network unavailable")?;
+    struct Storage(std::path::PathBuf);
+    impl PushSettingsStorage for Storage {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            match std::fs::read(&self.0) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        fn save(&self, b: &[u8]) -> io::Result<()> {
+            std::fs::write(&self.0, b)
+        }
+    }
+    struct Host {
+        network: PushNetwork,
+        gateway: hub_net::push::PushGatewayDescriptor,
+        actor: Arc<PushRegistration>,
+        token: Option<PushRegistrationPlain>,
+    }
+    impl PushHost for Host {
+        fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
+            Box::pin(async {
+                if let Some(token) = &self.token {
+                    self.actor
+                        .token_updated(token.clone())
+                        .map_err(|_| PushAttemptError::Retry)?;
+                }
+                Ok(())
+            })
+        }
+        fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn register(
+            &self,
+            tokens: Option<PushRegistrationPlain>,
+            at: u64,
+        ) -> PushFuture<'_, Result<Option<LastPushRegistration>, PushAttemptError>> {
+            Box::pin(async move {
+                self.network
+                    .register_with_gateways(tokens, at, &[self.gateway])
+                    .await
+            })
+        }
+        fn changed(&self, _: PushSnapshot) {}
+    }
+    let enabled = token.is_some();
+    let token = token
+        .map(|token| {
+            Ok::<_, String>(PushRegistrationPlain {
+                version: WireVersion::new(),
+                platform: PushPlatform::FCM,
+                environment: PushEnvironment::SANDBOX,
+                token: BoundedBytes::new(token).map_err(|e| e.to_string())?,
+                voip_token: None,
+                created_at_ms: hub_core::time::unix_now_ms_saturating(),
+                ext: PushRegistrationPlainExt::default(),
+            })
+        })
+        .transpose()?;
+    let actor = Arc::new(
+        PushRegistration::open(
+            Arc::new(Storage(state.app.store().data_dir().join("swarm-push.bin"))),
+            true,
+            false,
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    actor.start(false, true).map_err(|e| e.to_string())?;
+    actor.set_choice(enabled).map_err(|e| e.to_string())?;
+    if let Some(token) = &token {
+        actor
+            .token_updated(token.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    let host = Host {
+        network,
+        gateway,
+        actor: actor.clone(),
+        token,
+    };
+    tokio::select! {
+        result=actor.run(&host)=>result.map_err(|e|e.to_string()),
+        result=async {
+            let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(30);
+            loop {
+                let state=actor.snapshot().state;
+                if (enabled && state==PushState::Registered) || (!enabled && state==PushState::Off) {return Ok(());}
+                if tokio::time::Instant::now()>=deadline {return Err("registration did not settle".into());}
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }=>result,
+    }
+}
+/// Uses the same fetch owner as the native wake callback, without its platform dispatch gate.
+pub async fn push_test_wake(state: &DesktopState) -> Result<(), String> {
+    local_push_key(state)?;
+    let (_, _, network) = state.push_network_context().await;
+    let outcome = network
+        .ok_or("network unavailable")?
+        .handle_push_wake(
+            hub_core::push::PushWakeClass::MESSAGE,
+            std::time::Duration::from_secs(8),
+        )
+        .await;
+    if outcome.timed_out {
+        Err("wake timed out".into())
+    } else {
+        Ok(())
+    }
+}

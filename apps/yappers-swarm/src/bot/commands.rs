@@ -276,6 +276,42 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.scoped_leave_space(a.str("spaceId")?).await?,
         )?),
         "members" => members(bot, &a.str("spaceId")?).await,
+        "push_test_register" | "push_test_wake" => {
+            // Reject before parsing token arguments or invoking any app registration path.
+            if std::env::var("HUB_SWARM_MAILBOX_MODE").as_deref() != Ok("local") {
+                return Err(CmdError::new(
+                    "synthetic_push_local_only",
+                    "local run required",
+                ));
+            }
+            let cap: crate::push::Capability = serde_json::from_str(
+                &std::env::var("HUB_SWARM_PUSH_LOCAL")
+                    .map_err(|_| CmdError::bad_args("local push capability missing"))?,
+            )
+            .map_err(|_| CmdError::bad_args("invalid local push capability"))?;
+            let catalog = std::fs::read(
+                std::env::var("HUB_MAILBOX_CATALOG")
+                    .map_err(|_| CmdError::bad_args("catalog missing"))?,
+            )
+            .map_err(|e| CmdError::new("catalog", e.to_string()))?;
+            if !crate::push::permitted("local", &cap, &catalog) {
+                return Err(CmdError::new(
+                    "synthetic_push_local_only",
+                    "local push capability changed",
+                ));
+            }
+            if cmd == "push_test_wake" {
+                swarm_hooks::push_test_wake(&bot.state).await
+            } else {
+                swarm_hooks::push_test_register(
+                    &bot.state,
+                    a.opt_str("token").map(String::into_bytes),
+                )
+                .await
+            }
+            .map_err(|e| CmdError::new("push_probe", e))?;
+            Ok(json!({"settled":true}))
+        }
         "call_state" => Ok(to_json(&bot.state.dm_call_state().await?)?),
         "call_log" => Ok(to_json(&bot.state.dm_call_log(a.str("peer")?)?)?),
         "call_start" | "call_accept" | "call_decline" | "call_hang_up" => {
