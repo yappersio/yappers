@@ -37,7 +37,7 @@ impl std::fmt::Debug for PreparedLocalHubCard {
 }
 
 #[derive(Clone, Debug)]
-/// Every named source confirmed the account's frozen current authority snapshot.
+/// Current authority has a confirmed source; missing mirrors keep retrying.
 /// The prepared card separately retains this caller's current local live route.
 pub struct PublishedLocalHubCard {
     prepared: PreparedLocalHubCard,
@@ -139,7 +139,16 @@ impl HubApp {
             .mailbox_catalog()
             .map_err(AuthorityPublishError::from)
             .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
-        publish(
+        let confirmed = || {
+            self.store()
+                .mailbox()
+                .discovery_publication_confirmed(identity.account_id())
+                .map_err(|error| {
+                    LocalHubCardError::Publication(Box::new(AuthorityPublishError::from(error)))
+                })
+        };
+        let before = confirmed()?;
+        let result = publish(
             self,
             catalog,
             resources,
@@ -148,8 +157,11 @@ impl HubApp {
             prepared.card.clone(),
             self.message_clock().now_ms(now_ms),
         )
-        .await
-        .map_err(|error| LocalHubCardError::Publication(Box::new(error)))
+        .await;
+        if !before && confirmed()? {
+            self.notify_account_state_changed(identity.account_id());
+        }
+        result.map_err(|error| LocalHubCardError::Publication(Box::new(error)))
     }
 }
 #[derive(Debug, thiserror::Error)]

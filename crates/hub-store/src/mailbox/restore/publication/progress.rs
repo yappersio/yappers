@@ -111,14 +111,6 @@ impl MailboxRepository<'_> {
             &encode_canonical_body(&row)?,
         )?;
         confirmed::retain(&tx, &row)?;
-        if complete
-            && matches!(
-                row.head.decode()?.kind,
-                RecordKind::ACCOUNT_AUTHORITY | RecordKind::REQUEST_POLICY
-            )
-        {
-            super::super::super::control::revision::bump(&tx, row.account)?;
-        }
         tx.commit()?;
         Ok(())
     }

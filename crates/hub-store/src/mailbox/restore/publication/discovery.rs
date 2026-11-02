@@ -40,11 +40,7 @@ impl MailboxRepository<'_> {
             let Some(policy) = self.current_publication(account, job)? else {
                 continue;
             };
-            if !policy.published()
-                || !self
-                    .store_control(account, service)?
-                    .is_some_and(|row| row.ready)
-            {
+            if !policy.published() {
                 continue;
             }
             let bytes = self.staged_record_page(account, policy.job(), 0)?;

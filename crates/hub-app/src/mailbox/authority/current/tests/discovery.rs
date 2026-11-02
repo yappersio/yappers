@@ -49,6 +49,17 @@ async fn current_invite_waits_for_confirmed_policy_and_refreshes_after_activatio
         events.try_recv().is_ok(),
         "confirmation must wake the existing invite refresh"
     );
+    while events.try_recv().is_ok() {}
+    let revision = app.store().mailbox().own_control_revision(account).unwrap();
+    turn(&app, &node).await;
+    assert!(
+        events.try_recv().is_err(),
+        "a quiet turn must not refresh discovery again"
+    );
+    assert_eq!(
+        app.store().mailbox().own_control_revision(account).unwrap(),
+        revision
+    );
     node.shutdown().await;
     host.shutdown().await;
 }

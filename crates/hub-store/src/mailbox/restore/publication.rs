@@ -252,9 +252,6 @@ impl MailboxRepository<'_> {
         }
         resolution::index(&tx, &current, predecessor)?;
         confirmed::retain(&tx, &current)?;
-        if adopted {
-            super::super::control::revision::bump(&tx, current.account)?;
-        }
         tx.commit()?;
         drop(_guard);
         self.durable_publication(current.account, current.job)?

@@ -59,7 +59,6 @@ pub(crate) async fn publish(
     let account = card.unsigned.account_id;
     let began = tokio::time::Instant::now();
     let mut opportunity = resources.fetch.begin_wait().await?;
-    let before = store.mailbox().own_control_revision(account)?;
     let authority = app
         .current_manifest_authority(account)
         .map_err(|_| AuthorityPublishError::Pending)?;
@@ -296,9 +295,6 @@ pub(crate) async fn publish(
         }
     }
     cleanup_downloads(&store, &resources, &opportunity, account, services).await;
-    if store.mailbox().own_control_revision(account)? != before {
-        app.notify_account_state_changed(account);
-    }
     Ok(report)
 }
 
