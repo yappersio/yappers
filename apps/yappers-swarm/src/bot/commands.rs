@@ -1602,7 +1602,7 @@ async fn mailbox_catalog(bot: &Bot) -> CmdResult {
     let loaded =
         catalog::compile(sources.as_slice()).map_err(|e| CmdError::bad_args(e.to_string()))?;
     let mut stores = Vec::new();
-    for source in sources.iter() {
+    for source in sources.as_slice().iter() {
         let configured = loaded
             .catalog
             .get(source.store_id)
