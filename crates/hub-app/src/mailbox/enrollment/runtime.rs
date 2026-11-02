@@ -27,7 +27,7 @@ pub(crate) async fn resume_foreground(
     }
     if identity.kind() == LocalIdentityKind::Paired {
         crate::mailbox::pairing::setup::installed_slots(app, account, Arc::clone(device), endpoint)
-            .await;
+            .await?;
         return Ok(());
     }
     if identity.kind() != LocalIdentityKind::Root {

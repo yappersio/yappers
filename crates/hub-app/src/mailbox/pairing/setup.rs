@@ -8,7 +8,7 @@ use hub_core::{
     wire::GovernanceActionKind,
 };
 use hub_crypto::OsEntropy;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 
 /// Tries each already approved target once; missing/unavailable mailbox setup
 /// leaves that store pending and does not fail ordinary live pairing/catch-up.
@@ -17,20 +17,16 @@ pub(crate) async fn installed_slots(
     account: AccountId,
     device: Arc<DeviceKeyBundle>,
     endpoint: &hub_net::IrohEndpoint,
-) {
-    if run(app, account, device, endpoint).await.is_err() {
-        tracing::warn!("pairing mailbox setup remains pending");
-    }
-}
-async fn run(
-    app: &HubApp,
-    account: AccountId,
-    device: Arc<DeviceKeyBundle>,
-    endpoint: &hub_net::IrohEndpoint,
 ) -> Result<(), super::super::fetch::FetchError> {
     use super::super::{connections::AccountMailboxConnections, fetch::FetchError};
     let resources = app.mailbox_resources.get(account)?;
+    if resources.paired_slots_ready.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let mut opportunity = resources.fetch.begin_wait().await?;
+    if resources.paired_slots_ready.load(Ordering::Acquire) {
+        return Ok(());
+    }
     let store = app.shared_store();
     let local = Arc::clone(&device);
     let lease = opportunity.lease();
@@ -50,6 +46,7 @@ async fn run(
         .map_err(|_| FetchError::Deadline)?
         .map_err(|_| FetchError::Poisoned)??;
     if targets.is_empty() {
+        resources.paired_slots_ready.store(true, Ordering::Release);
         return Ok(());
     }
     let catalog = app.mailbox_catalog()?;
@@ -59,10 +56,11 @@ async fn run(
         device,
         catalog,
         &resources,
-        true,
+        false,
     );
-    let mut pending = 0_usize;
     let total = targets.len();
+    let mut pending = total;
+    let mut failure = None;
     for (index, target) in targets.into_iter().enumerate() {
         let now = hub_core::time::unix_now_ms_saturating();
         let until = super::super::resources::store_turn_deadline(
@@ -85,8 +83,16 @@ async fn run(
         )
         .await
         {
-            Ok(Ok(connection)) => drop(connection),
-            _ => pending = pending.saturating_add(1),
+            Ok(Ok(connection)) => {
+                drop(connection);
+                pending -= 1;
+            }
+            Ok(Err(error)) => {
+                failure.get_or_insert(error);
+            }
+            Err(_) => {
+                failure.get_or_insert(FetchError::Deadline);
+            }
         }
         if tokio::time::Instant::now() >= opportunity.deadline() {
             break;
@@ -97,7 +103,9 @@ async fn run(
             pending_stores = pending,
             "pairing mailbox stores remain pending"
         );
+        return Err(failure.unwrap_or(FetchError::Deadline));
     }
+    resources.paired_slots_ready.store(true, Ordering::Release);
     Ok(())
 }
 fn load(
