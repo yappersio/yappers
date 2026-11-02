@@ -344,6 +344,8 @@ export const scopedSpacesMessages = {
   permissionNotHeldHint: "You don't hold this permission, so you can't grant it.",
   roleAllPermissions: "All permissions",
   roleAllPermissionsDetail: "Selects every permission. Only the Space owner can appoint Admins.",
+  roleMaskRestrictedTitle: "Cannot save role",
+  roleMaskRestricted: "To save, remove selected permissions you do not hold, or ask someone who holds them.",
   roleAllPermissionsNotHeld: "You need every permission to use this shortcut.",
   permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
     switch (group) {

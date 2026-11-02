@@ -70,30 +70,16 @@ export function roleFormDirty(values: RoleFormValues, baseline: RoleFormValues):
   );
 }
 
-/**
- * The permissions the form may send: the ticked ones the account still holds, or that the role
- * already carried. A permission ticked while the account held it, and lost since, unticks itself:
- * its box is disabled by then and would otherwise be a tick nobody can take back, on a save the
- * Space would refuse.
- */
-export function roleFormPermissions(
-  ticked: readonly ScopedPermission[],
-  held: readonly ScopedPermission[],
-  carried: readonly ScopedPermission[],
-): ScopedPermission[] {
-  return ticked.filter((permission) => held.includes(permission) || carried.includes(permission));
+/** The backend checks the entire resulting mask, including bits the role already carries. */
+export function roleFormGrantable(ticked: readonly ScopedPermission[], held: readonly ScopedPermission[]): boolean {
+  return held.includes("manage_roles") && ticked.every(permission => held.includes(permission));
 }
 
-/** The full-mask shortcut is available only while every bit is still held. */
+/** Losing a permission never silently changes the draft. */
 export function roleFormAllPermissions(
-  ticked: readonly ScopedPermission[],
-  held: readonly ScopedPermission[],
-  carried: readonly ScopedPermission[],
-  checked: boolean,
+  ticked: readonly ScopedPermission[], held: readonly ScopedPermission[], checked: boolean,
 ): ScopedPermission[] {
-  if (!SCOPED_PERMISSIONS.every((permission) => held.includes(permission))) {
-    return roleFormPermissions(ticked, held, carried);
-  }
+  if (!SCOPED_PERMISSIONS.every(permission => held.includes(permission))) return [...ticked];
   return checked ? [...SCOPED_PERMISSIONS] : [];
 }
 

@@ -319,6 +319,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   permissionNotHeldHint: "Bu izne sahip değilsin, bu yüzden veremezsin.",
   roleAllPermissions: "Tüm izinler",
   roleAllPermissionsDetail: "Tüm izinleri seçer. Yöneticiyi yalnızca Space sahibi atayabilir.",
+  roleMaskRestrictedTitle: "Rol kaydedilemiyor",
+  roleMaskRestricted: "Kaydetmek için sahip olmadığın seçili izinleri kaldır veya bu izinlere sahip birinden yardım iste.",
   roleAllPermissionsNotHeld: "Bu kısayolu kullanmak için tüm izinlere sahip olmalısın.",
   permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
     switch (group) {

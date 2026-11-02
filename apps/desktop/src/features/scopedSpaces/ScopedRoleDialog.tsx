@@ -26,7 +26,7 @@ import {
   roleFormAllPermissions,
   roleFormDirty,
   roleFormLook,
-  roleFormPermissions,
+  roleFormGrantable,
   roleFormValuesOf,
   roleSync,
   type RoleFormValues,
@@ -58,7 +58,7 @@ function valuesOf(role: ScopedRoleSummary | null): RoleFormValues {
  * `roles` is the Space's live role list, which an open edit keeps watching: a role deleted
  * meanwhile says so and cannot be saved; a role changed elsewhere (another device, another
  * manager) is taken over as it stands while the form has no edits of its own, and otherwise warns
- * that saving replaces those changes. A permission ticked and lost since (`held` shrank) unticks.
+ * that saving replaces those changes. A permission lost while editing remains selected and blocks Save until explicitly removed.
  */
 export function ScopedRoleDialog({
   spaceId,
@@ -113,7 +113,8 @@ export function ScopedRoleDialog({
     setValues(next);
   }, [dirty, live, sync]);
 
-  const permissions = roleFormPermissions(values.permissions, held, baseline.permissions);
+  const permissions = values.permissions;
+  const grantable = roleFormGrantable(permissions, held);
   const editing = shown?.kind === "edit";
 
   return (
@@ -126,10 +127,13 @@ export function ScopedRoleDialog({
       initialFocus={nameRef}
       dirty={dirty}
       submitLabel={editing ? text.saveEdit : text.createRole}
-      submitDisabled={sync === "deleted"}
-      feedback={<ScopedRoleSyncNotice sync={sync} />}
+      submitDisabled={sync === "deleted" || !grantable}
+      feedback={<>
+        <ScopedRoleSyncNotice sync={sync} />
+        {!grantable && <HubCallout tone="warning" title={text.roleMaskRestrictedTitle}>{text.roleMaskRestricted}</HubCallout>}
+      </>}
       onSubmit={async () => {
-        if (target === null || sync === "deleted") return;
+        if (target === null || sync === "deleted" || !grantable) return;
         const validation = validateScopedRoleName(values.name);
         if (!validation.ok) {
           setNameError(validation.reason === "empty" ? text.roleNameRequired : text.roleNameInvalid);
@@ -180,17 +184,17 @@ export function ScopedRoleDialog({
         hoist={values.hoist}
         onHoistChange={(next) => setValues((current) => ({ ...current, hoist: next }))}
         chosen={permissions}
-        initial={baseline.permissions}
+        initial={permissions}
         held={held}
         onAllPermissionsChange={(checked) =>
           setValues((current) => ({
             ...current,
-            permissions: roleFormAllPermissions(current.permissions, held, baseline.permissions, checked),
+            permissions: roleFormAllPermissions(current.permissions, held, checked),
           }))
         }
         onToggle={(permission, checked) =>
           setValues((current) => {
-            const ticked = roleFormPermissions(current.permissions, held, baseline.permissions);
+            const ticked = current.permissions;
             return {
               ...current,
               permissions: checked
