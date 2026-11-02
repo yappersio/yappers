@@ -67,6 +67,9 @@ pub struct Gateway {
 
 struct Limits {
     replay: ReplayWindow<IrohEndpointId>,
+    /// Allowlisted mailboxes, one bucket each: never full, so no stream of
+    /// new keys can crowd the operator's own mailboxes out of their rate.
+    allowlisted: Limiter<IrohEndpointId>,
     mailboxes: Limiter<IrohEndpointId>,
     unknown_ingress: Limiter<()>,
     tokens: Limiter<[u8; 32]>,
@@ -111,6 +114,7 @@ impl Gateway {
             ],
             state: Mutex::new(Limits {
                 replay: ReplayWindow::new(REPLAY_WINDOW, REPLAY_CAPACITY, REPLAY_PER_MAILBOX),
+                allowlisted: Limiter::new(mailboxes.len().max(1)),
                 mailboxes: Limiter::new(MAILBOX_CAPACITY),
                 unknown_ingress: Limiter::new(1),
                 tokens: Limiter::new(TOKEN_CAPACITY),
@@ -215,14 +219,18 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             Replay::Full => return retry_after(Duration::from_secs(10), "replay window full"),
         }
         let known = gateway.mailbox_rates.get(&mailbox);
-        let rates: &[Rate] = match known {
-            Some(rates) => rates,
-            None => &gateway.unknown_mailbox_rates,
+        let taken = match known {
+            Some(rates) => limits
+                .allowlisted
+                .take(mailbox, rates, wakes.len() as f64, now),
+            None => limits.mailboxes.take(
+                mailbox,
+                &gateway.unknown_mailbox_rates,
+                wakes.len() as f64,
+                now,
+            ),
         };
-        if let Err(wait) = limits
-            .mailboxes
-            .take(mailbox, rates, wakes.len() as f64, now)
-        {
+        if let Err(wait) = taken {
             return retry_after(wait, "mailbox rate");
         }
         if known.is_none()
@@ -506,6 +514,62 @@ mod tests {
         let other = fixture.other_mailbox(6);
         let wakes = vec![other.wake(200, PushWakeClass::MESSAGE, other.mailbox())];
         let (status, results) = post(&other.gateway, other.batch(wakes, 1, now_ms())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(results, vec![PushWakeResult::SENT]);
+    }
+
+    /// An allowlisted mailbox keeps its own bucket while the shared table of
+    /// unknown mailboxes is full and refusing new keys.
+    #[tokio::test]
+    async fn a_full_unknown_table_never_refuses_an_allowlisted_mailbox() {
+        let secret = PushGatewaySecret::generate(&mut OsEntropy).unwrap();
+        let key = secret.public_key();
+        let pushed = Arc::new(Counting::default());
+        let signer = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let ours = IrohEndpointId::from_bytes(signer.verifying_key().to_bytes());
+        let rate = MailboxRate {
+            per_second: 200,
+            burst: 400,
+        };
+        let gateway = Arc::new(Gateway::new(
+            vec![secret],
+            Arc::clone(&pushed) as Arc<dyn Pusher>,
+            LimitsSection::default(),
+            &[(ours, rate)],
+        ));
+        let fixture = Fixture {
+            gateway: Arc::clone(&gateway),
+            pushed,
+            signer,
+            key,
+        };
+        {
+            let mut limits = gateway.limits();
+            let now = Instant::now();
+            for index in 0..MAILBOX_CAPACITY as u32 {
+                let mut id = [0; 32];
+                id[..4].copy_from_slice(&index.to_le_bytes());
+                limits
+                    .mailboxes
+                    .take(
+                        IrohEndpointId::from_bytes(id),
+                        &gateway.unknown_mailbox_rates,
+                        LimitsSection::default().unknown_mailbox_burst as f64,
+                        now,
+                    )
+                    .unwrap();
+            }
+        }
+        let stranger = fixture.other_mailbox(8);
+        let wakes = vec![stranger.wake(9, PushWakeClass::MESSAGE, stranger.mailbox())];
+        let (status, _) = post(&gateway, stranger.batch(wakes, 1, now_ms())).await;
+        assert_eq!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS,
+            "the shared table is full"
+        );
+        let wakes = vec![fixture.wake(10, PushWakeClass::MESSAGE, fixture.mailbox())];
+        let (status, results) = post(&gateway, fixture.batch(wakes, 2, now_ms())).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(results, vec![PushWakeResult::SENT]);
     }
