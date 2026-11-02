@@ -139,6 +139,13 @@ impl HubApp {
         self.store()
             .mailbox()
             .check_current_device(account, device)?;
+        if !self
+            .store()
+            .mailbox()
+            .discovery_publication_confirmed(account)?
+        {
+            return Err(MailboxError::PendingAuthority.into());
+        }
         let catalog = self.mailbox_catalog()?;
         let discovery = own_discovery(self.store(), account, name, |store| {
             catalog.pin(store).map(|pin| pin.service_key())

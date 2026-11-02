@@ -27,6 +27,7 @@ use std::{fmt, sync::Mutex};
 
 pub(super) enum Fault {
     Silent,
+    BeforePolicy,
     Pass,
     BeforePut,
     AfterPut,
@@ -78,6 +79,11 @@ impl MailboxService for Wrapped {
             let mut script = self.script.lock().unwrap();
             if frame.kind == FrameKind::RECORD_PUT {
                 let put: RecordPut = decode_canonical_body(frame.payload.as_slice()).unwrap();
+                if put.head.decode().unwrap().kind == RecordKind::REQUEST_POLICY
+                    && matches!(script.fault, Fault::BeforePolicy)
+                {
+                    return Err(ServiceError::Shutdown);
+                }
                 if put.head.decode().unwrap().kind == RecordKind::ACCOUNT_AUTHORITY {
                     assert!(
                         script.puts.len() < 128,

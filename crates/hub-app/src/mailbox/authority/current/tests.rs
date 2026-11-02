@@ -8,6 +8,7 @@ use crate::{
 use hub_core::{codec::CanonicalBytes, mailbox::authority::AuthorityLocator};
 use hub_crypto::VaultPassword;
 use hub_net::EndpointMode;
+mod discovery;
 
 fn locator(app: &HubApp) -> CanonicalBytes<AuthorityLocator, 1419> {
     let account = app.store().local_identity().unwrap().unwrap().account_id();
