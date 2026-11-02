@@ -143,16 +143,28 @@ impl<'store> PhysicalBlobRepository<'store> {
         let write = self.store.database().begin_write()?;
         let cache = matches!(owner.kind, PhysicalBlobOwnerKind::ScopedAttachmentCopy(_));
         let result = transaction::add_owner_in_write(&write, key, bytes, owner, now)?;
-        if result.1 != PhysicalBlobApply::Duplicate {
-            self.store.make_room_in_write(
+        let after = if result.1 != PhysicalBlobApply::Duplicate {
+            match self.store.make_room_in_write(
                 &write,
                 bytes,
                 result.0.last_used_at_ms,
                 Some(key),
                 cache,
-            )?;
-        }
+            ) {
+                Ok(after) => after,
+                Err(PhysicalBlobStoreError::StorageFull) => {
+                    drop(write);
+                    self.store
+                        .reclaim_refused_copy(bytes, result.0.last_used_at_ms, key)?;
+                    return Err(PhysicalBlobStoreError::StorageFull);
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         write.commit()?;
+        self.store.note_budget_commit(after);
         Ok(result)
     }
     pub fn remove_owner(
@@ -283,19 +295,31 @@ impl<'store> PhysicalBlobRepository<'store> {
         let kind = input.kind;
         let result =
             transaction::acquire_lease_in_write(&write, input, self.store.content_lease_now_ms())?;
-        if result.1 == PhysicalBlobApply::Inserted {
-            self.store.make_room_in_write(
+        let after = if result.1 == PhysicalBlobApply::Inserted {
+            match self.store.make_room_in_write(
                 &write,
                 result.0.exact_bytes,
                 now_ms,
                 Some(result.0.key),
                 cache,
-            )?;
-        }
+            ) {
+                Ok(after) => after,
+                Err(PhysicalBlobStoreError::StorageFull) => {
+                    drop(write);
+                    self.store
+                        .reclaim_refused_copy(result.0.exact_bytes, now_ms, result.0.key)?;
+                    return Err(PhysicalBlobStoreError::StorageFull);
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            None
+        };
         if held && kind == PhysicalBlobLeaseKind::Serve {
             serve_only(&mut write)?;
         }
         write.commit()?;
+        self.store.note_budget_commit(after);
         Ok(result)
     }
     /// A serve lease's release is committed without waiting for the disk ([`serve_only`]).

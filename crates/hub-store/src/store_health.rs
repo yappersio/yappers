@@ -425,6 +425,7 @@ impl Store {
     /// the fallback budget, at most once a minute. The pass after open always
     /// scans. A new copy of someone else's file (`cache`) is refused while the
     /// volume is below its reserve; own content never is (R-STORE-6).
+    /// Record the returned scan deadline with `note_budget_commit` only after this write commits.
     pub(crate) fn make_room_in_write(
         &self,
         write: &redb::WriteTransaction,
@@ -432,7 +433,7 @@ impl Store {
         now_ms: u64,
         keep: Option<PhysicalBlobKey>,
         cache: bool,
-    ) -> Result<(), PhysicalBlobStoreError> {
+    ) -> Result<Option<u64>, PhysicalBlobStoreError> {
         let budget = self.storage_budget();
         // Free space alone decides whether the disk is short: with room to spare no row needs
         // reading.
@@ -443,28 +444,45 @@ impl Store {
             StorageBudget::Fixed(_) => true,
         };
         if !short {
-            return Ok(());
+            return Ok(None);
+        }
+        if cache && matches!(budget, StorageBudget::FreeSpace(_)) {
+            return Err(PhysicalBlobStoreError::StorageFull);
         }
         // Otherwise one scan a minute: a nearly full disk with nothing left to release must not
         // make every write read every blob.
         let lease_now_ms = self.content_lease_now_ms();
         let after = &self.store_health.budget_scan_after_ms;
         if lease_now_ms >= after.load(Ordering::Relaxed) {
-            after.store(
-                lease_now_ms.saturating_add(BUDGET_SCAN_INTERVAL_MS),
-                Ordering::Relaxed,
-            );
             #[cfg(test)]
             self.store_health
                 .budget_scans
                 .fetch_add(1, Ordering::Relaxed);
             budget::enforce_in_write(write, budget, now_ms, lease_now_ms, keep)?;
+            return Ok(Some(lease_now_ms.saturating_add(BUDGET_SCAN_INTERVAL_MS)));
         }
-        // Released copies free the disk only when collected; until the volume is back above its
-        // reserve, no new copy may fill it further.
-        if cache && matches!(budget, StorageBudget::FreeSpace(_)) {
-            return Err(PhysicalBlobStoreError::StorageFull);
+        Ok(None)
+    }
+
+    pub(crate) fn note_budget_commit(&self, after: Option<u64>) {
+        if let Some(after) = after {
+            self.store_health
+                .budget_scan_after_ms
+                .fetch_max(after, Ordering::Relaxed);
         }
+    }
+
+    // The refused insertion is already rolled back; reclamation must survive its failure.
+    pub(crate) fn reclaim_refused_copy(
+        &self,
+        incoming_bytes: u64,
+        now_ms: u64,
+        keep: PhysicalBlobKey,
+    ) -> Result<(), PhysicalBlobStoreError> {
+        let write = self.database().begin_write()?;
+        let after = self.make_room_in_write(&write, incoming_bytes, now_ms, Some(keep), false)?;
+        write.commit()?;
+        self.note_budget_commit(after);
         Ok(())
     }
 

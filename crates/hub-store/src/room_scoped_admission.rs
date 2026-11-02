@@ -1188,6 +1188,7 @@ impl Store {
         let owner = crate::PhysicalBlobOwner {
             kind: crate::PhysicalBlobOwnerKind::ScopedAttachment(binding.content_id),
         };
+        let mut budget_after = None;
         if outcome.operations.as_slice() == [RoomScopedAdmissionItem::Inserted] {
             let (record, applied) = crate::physical_blobs::transaction::add_owner_in_write(
                 &write,
@@ -1197,7 +1198,7 @@ impl Store {
                 now_ms,
             )?;
             if applied != crate::PhysicalBlobApply::Duplicate {
-                self.make_room_in_write(
+                budget_after = self.make_room_in_write(
                     &write,
                     binding.ciphertext_bytes,
                     record.last_used_at_ms,
@@ -1213,6 +1214,7 @@ impl Store {
             return Err(RoomScopedAdmissionError::InvalidAttachmentCustody);
         }
         commit_durable_write(self, write)?;
+        self.note_budget_commit(budget_after);
         self.note_mirror_source_change(Some(batch.room_id));
         Ok(outcome)
     }

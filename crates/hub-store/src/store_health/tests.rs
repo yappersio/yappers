@@ -67,6 +67,121 @@ fn scans(store: &Store) -> u64 {
 }
 
 #[test]
+fn a_refused_copy_commits_reclamation_and_only_then_throttles_the_scan() {
+    use crate::{
+        PhysicalBlobLeaseInput, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
+        PhysicalBlobLeaseToken,
+    };
+    for lease in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        seed_copies(&store, 4, 50);
+        store.set_storage_budget(StorageBudget::FreeSpace(
+            CONTENT_STORAGE_FREE_RESERVE_BYTES - 100,
+        ));
+        let key = PhysicalBlobKey::from_bytes([88; 32]);
+        for _ in 0..2 {
+            let refused = if lease {
+                store
+                    .physical_blobs()
+                    .acquire_lease(PhysicalBlobLeaseInput {
+                        key,
+                        exact_bytes: 1,
+                        token: PhysicalBlobLeaseToken::from_bytes([89; 16]),
+                        scope: PhysicalBlobLeaseScope::ScopedAttachment(ContentId::from_bytes(
+                            [90; 32],
+                        )),
+                        kind: PhysicalBlobLeaseKind::Download,
+                        now_ms: NOW_MS,
+                        ttl_ms: 1000,
+                    })
+                    .map(|_| ())
+            } else {
+                store
+                    .physical_blobs()
+                    .add_owner(key, 1, copy_owner([90; 32]), NOW_MS)
+                    .map(|_| ())
+            };
+            assert!(matches!(refused, Err(PhysicalBlobStoreError::StorageFull)));
+            assert!(store.physical_blobs().get(key).unwrap().is_none());
+            assert!(
+                !store
+                    .physical_blobs()
+                    .is_held(PhysicalBlobKey::from_bytes(indexed(3, 0)))
+                    .unwrap()
+            );
+            assert!(
+                !store
+                    .physical_blobs()
+                    .is_held(PhysicalBlobKey::from_bytes(indexed(3, 1)))
+                    .unwrap()
+            );
+            assert!(
+                store
+                    .physical_blobs()
+                    .is_held(PhysicalBlobKey::from_bytes(indexed(3, 2)))
+                    .unwrap()
+            );
+            assert_eq!(scans(&store), 1);
+            assert!(
+                store
+                    .store_health
+                    .budget_scan_after_ms
+                    .load(Ordering::Relaxed)
+                    > store.content_lease_now_ms()
+            );
+        }
+        drop(store);
+        let reopened = Store::open(Some(directory.path())).unwrap();
+        assert!(
+            !reopened
+                .physical_blobs()
+                .is_held(PhysicalBlobKey::from_bytes(indexed(3, 0)))
+                .unwrap()
+        );
+    }
+}
+
+#[test]
+fn an_aborted_eviction_does_not_delay_the_next_budget_scan() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    seed_copies(&store, 1, 50);
+    store.set_storage_budget(StorageBudget::Fixed(1));
+    let write = store.database().begin_write().unwrap();
+    assert!(
+        store
+            .make_room_in_write(&write, 0, NOW_MS, None, false)
+            .unwrap()
+            .is_some()
+    );
+    drop(write);
+    assert_eq!(
+        store
+            .store_health
+            .budget_scan_after_ms
+            .load(Ordering::Relaxed),
+        0
+    );
+    store
+        .physical_blobs()
+        .add_owner(
+            PhysicalBlobKey::from_bytes([91; 32]),
+            1,
+            own_owner([92; 32]),
+            NOW_MS,
+        )
+        .unwrap();
+    assert_eq!(scans(&store), 2);
+    assert!(
+        !store
+            .physical_blobs()
+            .is_held(PhysicalBlobKey::from_bytes(indexed(3, 0)))
+            .unwrap()
+    );
+}
+
+#[test]
 fn a_corrupt_setting_opens_and_is_repaired_after_open() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
