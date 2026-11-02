@@ -2740,7 +2740,7 @@ async fn handle_inbound_frame(
                     .receive_reaction_states(room_id, states.into_inner())
                 {
                     Ok(taken) => {
-                        super::reaction_sync::forward(app, room_id, taken, Some(peer_account_id));
+                        super::reaction_sync::forward(app, room_id, taken, Some(voice.session));
                     }
                     Err(error) => {
                         tracing::debug!(room = ?room_id, ?error, "scoped reactions: states not taken");

@@ -488,7 +488,7 @@ impl RoomPresence {
 
     /// The writer queue of every live session whose peer may read `topic`.
     fn readers_of(&self, topic: &RoomScopeId) -> Vec<WriterQueue> {
-        self.session_queues(topic, None)
+        self.session_queues(topic, None, None)
             .into_iter()
             .map(|(_, queue)| queue)
             .collect()
@@ -518,12 +518,15 @@ impl RoomPresence {
         &self,
         topic: &RoomScopeId,
         except: Option<AccountId>,
+        except_session: Option<u64>,
     ) -> Vec<(AccountId, WriterQueue)> {
         self.sessions
             .iter()
             .rev()
             .filter(|session| {
-                Some(session.peer) != except && session.readers.reads(session.peer, topic)
+                Some(session.peer) != except
+                    && Some(session.id) != except_session
+                    && session.readers.reads(session.peer, topic)
             })
             .filter_map(|session| Some((session.peer, session.queue.upgrade()?)))
             .collect()
@@ -549,18 +552,20 @@ impl ScopedVoicePresence {
     }
 
     /// Plan slices S44e and S45b: the writer queue of every live session in
-    /// `room_id` of every peer but `except` that may read `topic`, with its
+    /// `room_id` of every peer but `except` that may read `topic`, excluding
+    /// `except_session` when forwarding a device's state, with its
     /// peer (see the module doc's "Sessions").
     pub(super) fn session_queues(
         &self,
         room_id: RoomId,
         topic: &RoomScopeId,
         except: Option<AccountId>,
+        except_session: Option<u64>,
     ) -> Vec<(AccountId, WriterQueue)> {
         self.state()
             .rooms
             .get(&room_id)
-            .map(|room| room.session_queues(topic, except))
+            .map(|room| room.session_queues(topic, except, except_session))
             .unwrap_or_default()
     }
 
@@ -1305,7 +1310,7 @@ pub(super) struct SessionVoice {
     app: Arc<HubApp>,
     room_id: RoomId,
     peer: AccountId,
-    session: u64,
+    pub(super) session: u64,
     readers: gossip::GossipReaders,
     /// This device, whose own states are never taken from a peer.
     local: (AccountId, DeviceId),
@@ -1936,5 +1941,103 @@ pub(super) async fn timer_due(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod reaction_forward_tests {
+    use super::*;
+    use hub_core::{
+        bounded::BoundedBytes,
+        ids::{IrohEndpointId, RoomOperationId},
+        room_scoped_reaction::{RoomScopedReactionStateUnsigned, SealedReactionSet},
+    };
+    use hub_net::{MemoryNetwork, ScopedDialer, ScopedListener};
+
+    #[tokio::test]
+    async fn live_reactions_reach_the_senders_other_session_but_not_unreadable_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(dir.path())).unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let peer = AccountId::from_bytes([1; 32]);
+        let room_id = RoomId::from_bytes([2; 32]);
+        let state = device
+            .sign_room_scoped_reaction_state(RoomScopedReactionStateUnsigned {
+                version: WireVersion::new(),
+                room_id,
+                channel_id: RoomChannelId::from_bytes([3; 32]),
+                target_create_operation_id: RoomOperationId::from_bytes([4; 32]),
+                reactor_account_id: peer,
+                membership_operation_id: RoomOperationId::from_bytes([5; 32]),
+                device_id: device.device_id(),
+                device_generation: 1,
+                revision: 1,
+                sealed: SealedReactionSet {
+                    nonce: [1; 24],
+                    ciphertext: BoundedBytes::new(vec![1; 18]).unwrap(),
+                },
+                ext: Default::default(),
+            })
+            .unwrap();
+        let topic = state.unsigned.topic().unwrap();
+        let network = MemoryNetwork::new();
+        let remote = iroh::SecretKey::from_bytes(&[6; 32]).public();
+        let listener = network.listen(
+            IrohEndpointId::from_bytes(*remote.as_bytes()),
+            b"reaction-test",
+        );
+        let dialer = network.dialer(IrohEndpointId::from_bytes([7; 32]));
+        let (outgoing, incoming) = tokio::join!(
+            dialer.dial(iroh::EndpointAddr::new(remote), b"reaction-test"),
+            listener.accept()
+        );
+        let link = outgoing.unwrap();
+        let _incoming = incoming.unwrap();
+        let mut queues = Vec::new();
+        let mut received = Vec::new();
+        for id in 1..=3 {
+            let (queue, frames) = WriterQueue::new_for_test();
+            app.scoped_room_runtime
+                .voice_presence()
+                .state()
+                .rooms
+                .entry(room_id)
+                .or_default()
+                .sessions
+                .push(VoiceSession {
+                    id,
+                    peer,
+                    queue: queue.downgrade(),
+                    readers: gossip::GossipReaders::reading(
+                        peer,
+                        if id == 3 {
+                            RoomScopeId::from_bytes([8; 32])
+                        } else {
+                            topic
+                        },
+                    ),
+                    link: Arc::clone(&link),
+                });
+            queues.push(queue);
+            received.push(frames);
+        }
+        // Forward an admitted record from session 1; session 2 is the same account.
+        super::super::reaction_sync::forward(&app, room_id, vec![state], Some(1));
+        assert!(
+            received[0].try_recv().is_err(),
+            "no echo to the originating session"
+        );
+        let forwarded = received[1]
+            .try_recv()
+            .expect("the account's other device hears it live");
+        assert!(matches!(
+            forwarded.frame.kind,
+            RoomScopedFrameKind::ReactionStates { .. }
+        ));
+        assert!(
+            received[2].try_recv().is_err(),
+            "channel readership still gates forwarding"
+        );
+        drop(queues);
     }
 }

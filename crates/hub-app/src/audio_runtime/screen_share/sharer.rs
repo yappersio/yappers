@@ -73,6 +73,8 @@ pub(super) struct Sharer {
     lagging: BTreeSet<StreamPeer>,
     /// The share's sound, while it carries sound.
     audio: Option<ShareAudio>,
+    /// Audio numbering lasts for the generation, even while its encoder is off.
+    next_audio_sequence: u64,
     /// The viewers waiting for a place, the oldest first.
     queue: VecDeque<Queued>,
 }
@@ -199,6 +201,7 @@ impl ShareHub {
             paused: BTreeSet::new(),
             lagging: BTreeSet::new(),
             audio: settings.stream.audio.then(ShareAudio::new).flatten(),
+            next_audio_sequence: 0,
             queue: VecDeque::new(),
         };
         sharer.emit(SharerEvent::Targets(sharer.rate.targets()));
@@ -338,10 +341,11 @@ impl ShareHub {
             return;
         };
         let generation = sharer.generation;
-        let Some((sequence, encoded)) = sharer.audio.as_mut().and_then(|audio| audio.encode(frame))
-        else {
+        let Some(encoded) = sharer.audio.as_mut().and_then(|audio| audio.encode(frame)) else {
             return;
         };
+        let sequence = sharer.next_audio_sequence;
+        sharer.next_audio_sequence = sequence.saturating_add(1);
         let device = &self.scope.device;
         let signed = match ShareFrame::sign(device, scope, generation, sequence, encoded) {
             Ok(signed) => Arc::new(signed),

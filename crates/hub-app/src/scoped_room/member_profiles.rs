@@ -685,7 +685,7 @@ impl SessionMemberProfiles {
             .app
             .scoped_room_runtime
             .voice_presence()
-            .session_queues(self.room_id, &self.topic, Some(self.peer));
+            .session_queues(self.room_id, &self.topic, Some(self.peer), None);
         for (_, queue) in queues {
             send_frames(&queue, card_frames(self.topic, forward.clone()));
         }
@@ -917,7 +917,7 @@ impl ScopedRoomUseCases {
             .app
             .scoped_room_runtime
             .voice_presence()
-            .session_queues(room_id, &topic, None);
+            .session_queues(room_id, &topic, None, None);
         for (_, queue) in queues.into_iter().take(CARD_REQUEST_PEERS) {
             send_frames(&queue, vec![frame.clone()]);
         }
@@ -1030,7 +1030,7 @@ impl ScopedRoomUseCases {
                 .app
                 .scoped_room_runtime
                 .voice_presence()
-                .session_queues(room_id, &topic, None);
+                .session_queues(room_id, &topic, None, None);
             if queues.is_empty() {
                 continue;
             }

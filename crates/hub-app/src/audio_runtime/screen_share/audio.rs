@@ -66,21 +66,16 @@ impl std::fmt::Debug for StreamAudioFrame {
     }
 }
 
-/// The sound of the share this device is live with: its encoder and the
-/// number of its next frame.
+/// The sound encoder of the share this device is live with.
 pub(super) struct ShareAudio {
     encoder: StreamAudioEncoder,
-    next_sequence: u64,
 }
 
 impl ShareAudio {
     /// `None` when no encoder starts: the share goes on without sound.
     pub(super) fn new() -> Option<Self> {
         match StreamAudioEncoder::new() {
-            Ok(encoder) => Some(Self {
-                encoder,
-                next_sequence: 0,
-            }),
+            Ok(encoder) => Some(Self { encoder }),
             Err(error) => {
                 tracing::debug!(?error, "screen share: the sound encoder did not start");
                 None
@@ -88,9 +83,8 @@ impl ShareAudio {
         }
     }
 
-    /// `frame` encoded, with its number: `None` for digital silence and for
-    /// a frame the encoder refused, neither of which uses a number.
-    pub(super) fn encode(&mut self, frame: &StreamAudioFrame) -> Option<(u64, EncodedVideoFrame)> {
+    /// `frame` encoded: `None` for digital silence or a frame the encoder refused.
+    pub(super) fn encode(&mut self, frame: &StreamAudioFrame) -> Option<EncodedVideoFrame> {
         if is_digital_silence(&frame.pcm) {
             return None;
         }
@@ -101,17 +95,12 @@ impl ShareAudio {
                 return None;
             }
         };
-        let sequence = self.next_sequence;
-        self.next_sequence = sequence.saturating_add(1);
-        Some((
-            sequence,
-            EncodedVideoFrame {
-                keyframe: false,
-                capture_timestamp_us: frame.capture_timestamp_us,
-                codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
-                payload,
-            },
-        ))
+        Some(EncodedVideoFrame {
+            keyframe: false,
+            capture_timestamp_us: frame.capture_timestamp_us,
+            codec: AudioCodecProfile::OPUS_STEREO_48K_20MS,
+            payload,
+        })
     }
 }
 

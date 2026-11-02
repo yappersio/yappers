@@ -111,10 +111,12 @@ internal object ColdPushNotifications {
         if (remaining == 0L || !prefs(c).edit().remove(SLOT).commit()) return 0
         return remaining
     }
+    /** Retire only the generic message hint; a pending cold call has its own lifetime. */
+    @Synchronized fun clearMessage(c: Context) { manager(c).cancel(MESSAGE_TAG, ID) }
     @Synchronized fun clear(c: Context) {
         prefs(c).edit().remove(SLOT).commit()
         manager(c).cancel(CALL_TAG, ID)
-        manager(c).cancel(MESSAGE_TAG, ID)
+        clearMessage(c)
         LockedCallActivity.endCold()
     }
     @Synchronized fun dismiss(c: Context, token: String) {

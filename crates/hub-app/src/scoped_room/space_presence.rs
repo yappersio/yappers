@@ -3655,7 +3655,7 @@ fn tick(app: &Arc<HubApp>, room_id: RoomId, now_ms: u64) {
 fn space_readers(app: &HubApp, room_id: RoomId, topic: &RoomScopeId) -> BTreeSet<AccountId> {
     app.scoped_room_runtime
         .voice_presence()
-        .session_queues(room_id, topic, None)
+        .session_queues(room_id, topic, None, None)
         .into_iter()
         .map(|(peer, _)| peer)
         .collect()
@@ -3672,7 +3672,7 @@ fn weak_session_queues(
 ) -> Vec<(AccountId, WeakWriterQueue)> {
     app.scoped_room_runtime
         .voice_presence()
-        .session_queues(room_id, topic, None)
+        .session_queues(room_id, topic, None, None)
         .into_iter()
         .map(|(peer, queue)| (peer, queue.downgrade()))
         .collect()

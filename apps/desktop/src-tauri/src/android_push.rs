@@ -25,31 +25,35 @@ struct Answer {
     reason: Option<String>,
 }
 impl Provider {
-    async fn call(&self, command: &'static str) -> Result<(), PushUnsupported> {
+    async fn call(&self, command: &'static str) -> Result<(), PushAttemptError> {
         let plugin = self.0.clone();
         let answer = tauri::async_runtime::spawn_blocking(move || {
             plugin.run_mobile_plugin::<Answer>(command, serde_json::json!({}))
         })
         .await
-        .map_err(|_| PushUnsupported::NoNativePush)?
-        .map_err(|_| PushUnsupported::NoNativePush)?;
+        .map_err(|_| PushAttemptError::Retry)?
+        .map_err(|_| PushAttemptError::Retry)?;
         match answer.reason.as_deref() {
             None => Ok(()),
-            Some("permission") => Err(PushUnsupported::Permission),
-            _ => Err(PushUnsupported::NoNativePush),
+            Some("permission") => Err(PushAttemptError::Unsupported(PushUnsupported::Permission)),
+            Some("no native push") => {
+                Err(PushAttemptError::Unsupported(PushUnsupported::NoNativePush))
+            }
+            _ => Err(PushAttemptError::Retry),
         }
     }
 }
 impl NativePushProvider for Provider {
     fn enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
-        Box::pin(async move {
-            self.call("enable")
-                .await
-                .map_err(PushAttemptError::Unsupported)
-        })
+        Box::pin(self.call("enable"))
     }
     fn disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
-        Box::pin(self.call("disable"))
+        Box::pin(async move {
+            self.call("disable").await.map_err(|error| match error {
+                PushAttemptError::Unsupported(reason) => reason,
+                PushAttemptError::Retry => PushUnsupported::NoNativePush,
+            })
+        })
     }
 }
 pub(crate) fn init() -> TauriPlugin<Wry> {

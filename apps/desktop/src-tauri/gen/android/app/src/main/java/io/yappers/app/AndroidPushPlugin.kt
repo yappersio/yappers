@@ -2,8 +2,6 @@ package io.yappers.app
 
 import android.app.Activity
 import android.content.Context
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ProcessLifecycleOwner
 import app.tauri.annotation.Command
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
@@ -47,7 +45,7 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
                     if (task.isSuccessful && AndroidPushBridge.enabled(activity)) {
                         AndroidPushBridge.token(task.result)
                         answer(invoke)
-                    } else answer(invoke, "no native push")
+                    } else answer(invoke, "retry")
                 }
             }
         }
@@ -81,7 +79,6 @@ class AndroidPushPlugin(private val activity: Activity) : Plugin(activity) {
 internal object AndroidPushBridge {
     fun enabled(context: Context) = context.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).getBoolean("enabled", false)
     fun setEnabled(context: Context, enabled: Boolean) { context.getSharedPreferences("hub-fcm", Context.MODE_PRIVATE).edit().putBoolean("enabled", enabled).commit() }
-    fun background() = !ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     private external fun nativeToken(token: String)
     private external fun nativeWake(wakeClass: Int): Boolean
     private external fun nativeEnabled(): Boolean

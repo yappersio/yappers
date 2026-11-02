@@ -1778,7 +1778,7 @@ async fn typing_never_reaches_a_member_outside_a_private_channel() {
         .app
         .scoped_room_runtime
         .voice_presence()
-        .session_queues(room_id, &topic, None)
+        .session_queues(room_id, &topic, None, None)
         .into_iter()
         .map(|(peer, _)| peer)
         .collect();
