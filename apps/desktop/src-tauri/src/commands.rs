@@ -9,8 +9,9 @@ use crate::state::{
     ConversationPageResponse, ConversationPlaceholderSnapshot, CurrentDeviceRevocationResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
     DiscardSpaceAttachmentSelectionResponse, FriendControlResponse, JoinerPairingAction,
-    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
-    PickSpaceAttachmentsResponse, RecentActivityResponse, StartedJoinerPairing,
+    JoinerPairingAttemptError, MarkConversationReadResponse, MessageDeliverySnapshot,
+    PacketDeliveryResponse, PickSpaceAttachmentsResponse, RecentActivityResponse,
+    StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -1148,6 +1149,18 @@ pub async fn get_recent_activity(
     state: State<'_, DesktopState>,
 ) -> Result<RecentActivityResponse, CommandError> {
     state.recent_activity().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_message_deliveries(
+    peer_account_id: String,
+    delivery_ids: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<MessageDeliverySnapshot>, CommandError> {
+    state
+        .message_deliveries(peer_account_id, delivery_ids)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

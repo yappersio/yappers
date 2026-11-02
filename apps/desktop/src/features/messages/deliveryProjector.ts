@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
-  getRecentActivity,
-  type ActivityItemSnapshot,
+  getMessageDeliveries,
+  type MessageDeliverySnapshot,
   type ConversationMessageSnapshot,
   type PacketDeliveryResponse,
-  type RecentActivityResponse,
 } from "../../bridge/backend";
 
 export type DeliveryProjectionStatus =
@@ -16,7 +15,7 @@ export type DeliveryProjectionStatus =
 
 export interface DeliveryProjectionQuery {
   status: DeliveryProjectionStatus;
-  items: ActivityItemSnapshot[];
+  items: MessageDeliverySnapshot[];
   /** When the last read failed; kept through a retry until one succeeds. */
   failedAtMs: number | null;
 }
@@ -34,7 +33,7 @@ export type MessageDeliveryProjection =
 export function projectMessageDelivery(
   message: ConversationMessageSnapshot,
   response: PacketDeliveryResponse | undefined,
-  activityItems: readonly ActivityItemSnapshot[],
+  activityItems: readonly MessageDeliverySnapshot[],
 ): MessageDeliveryProjection {
   const activity = activityItems.find(
     (item) =>
@@ -92,7 +91,7 @@ export function projectMessageDelivery(
   return { kind: "neutral", retryEligible: false };
 }
 
-const inFlight = new Map<string, Promise<RecentActivityResponse>>();
+const inFlight = new Map<string, Promise<MessageDeliverySnapshot[]>>();
 type DeliveryInvalidationListener = (revision: number) => void;
 const visibleDeliveryQueries = new Map<
   string,
@@ -147,12 +146,18 @@ export function useDeliveryProjection(
   peerAccountId: string,
   revision: number,
   refreshGeneration: number,
+  messages: readonly ConversationMessageSnapshot[],
 ): DeliveryProjectionQuery {
   const [query, setQuery] = useState<DeliveryProjectionQuery>({
     status: "loading",
     items: [],
     failedAtMs: null,
   });
+  const loadedIds = messages
+    .filter((message) => message.direction === "outgoing")
+    .map((message) => message.deliveryId)
+    .sort()
+    .join(",");
   const generation = useRef(0);
   const target = `${accountId}:${peerAccountId}`;
   const previousTarget = useRef(target);
@@ -195,10 +200,12 @@ export function useDeliveryProjection(
           };
     });
     const requestRevision = Math.max(revision, invalidationRevision);
-    const requestKey = `${accountId}:${peerAccountId}:${requestRevision}:${refreshGeneration}`;
+    const requestKey = `${accountId}:${peerAccountId}:${requestRevision}:${refreshGeneration}:${loadedIds}`;
     let request = inFlight.get(requestKey);
     if (request === undefined) {
-      request = getRecentActivity();
+      request = loadedIds === ""
+        ? Promise.resolve([])
+        : getMessageDeliveries(peerAccountId, loadedIds.split(","));
       inFlight.set(requestKey, request);
       void request.then(() => {
         if (inFlight.get(requestKey) === request) inFlight.delete(requestKey);
@@ -212,7 +219,7 @@ export function useDeliveryProjection(
         setQuery({
           status: "ready",
           failedAtMs: null,
-          items: response.items.filter(
+          items: response.filter(
             (item) =>
               item.peerAccountId === peerAccountId &&
               item.direction === "outgoing" &&
@@ -231,6 +238,7 @@ export function useDeliveryProjection(
   }, [
     accountId,
     invalidationRevision,
+    loadedIds,
     peerAccountId,
     refreshGeneration,
     revision,

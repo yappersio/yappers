@@ -6,7 +6,7 @@
 // Pure; `MessageTimeline` applies it.
 
 import type {
-  ActivityItemSnapshot,
+  MessageDeliverySnapshot,
   ConversationMessageSnapshot,
   PacketDeliveryResponse,
 } from "../../bridge/backend";
@@ -221,10 +221,10 @@ export interface DirectDeliveryView {
 }
 
 /** The outgoing Activity entries of a conversation, by delivery id and by packet id, indexed once. */
-export type ActivityIndex = ReadonlyMap<string, ActivityItemSnapshot>;
+export type ActivityIndex = ReadonlyMap<string, MessageDeliverySnapshot>;
 
-export function indexActivity(items: readonly ActivityItemSnapshot[]): ActivityIndex {
-  const index = new Map<string, ActivityItemSnapshot>();
+export function indexActivity(items: readonly MessageDeliverySnapshot[]): ActivityIndex {
+  const index = new Map<string, MessageDeliverySnapshot>();
   for (const item of items) {
     if (item.direction !== "outgoing" || item.packetKind !== "generic") continue;
     index.set(`d:${item.peerAccountId}:${item.deliveryId}`, item);

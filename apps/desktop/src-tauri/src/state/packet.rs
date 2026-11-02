@@ -78,6 +78,18 @@ pub struct RecentActivityResponse {
     pub(super) provider_items: Vec<ContentProviderActivitySnapshot>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDeliverySnapshot {
+    delivery_id: String,
+    packet_id: String,
+    peer_account_id: String,
+    direction: ActivityDirectionSnapshot,
+    packet_kind: PacketKindSnapshot,
+    state: ActivityStateSnapshot,
+    local_delivery: Option<LocalDeliverySnapshot>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActivityCursorSnapshot {
@@ -400,6 +412,45 @@ impl DesktopState {
         })
     }
 
+    pub async fn message_deliveries(
+        &self,
+        peer_account_id: String,
+        delivery_ids: Vec<String>,
+    ) -> Result<Vec<MessageDeliverySnapshot>, DesktopStateError> {
+        if delivery_ids.len() > hub_app::MAX_MESSAGE_DELIVERY_QUERY {
+            return Err(DesktopStateError::ActivityProjection);
+        }
+        let peer = parse_account_id(&peer_account_id)?;
+        let ids = delivery_ids
+            .iter()
+            .map(|id| parse_delivery_id(id))
+            .collect::<Result<Vec<_>, _>>()?;
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        let items = self
+            .app
+            .activity()
+            .message_deliveries(identity.account_id(), peer, &ids)
+            .map_err(|error| {
+                tracing::warn!(%error, "message delivery evidence query failed");
+                DesktopStateError::ActivityProjection
+            })?;
+        Ok(items
+            .into_iter()
+            .map(|item| MessageDeliverySnapshot {
+                delivery_id: encode_id(item.delivery_id.as_bytes()),
+                packet_id: encode_id(item.packet_id.as_bytes()),
+                peer_account_id: peer_account_id.clone(),
+                direction: ActivityDirectionSnapshot::Outgoing,
+                packet_kind: PacketKindSnapshot::Generic,
+                state: item.state.into(),
+                local_delivery: item.local_delivery.map(Into::into),
+            })
+            .collect())
+    }
+
     pub async fn activity_page(
         &self,
         after: Option<ActivityCursorSnapshot>,
@@ -701,23 +752,7 @@ impl From<NetworkActivityItem> for ActivityItemSnapshot {
             byte_count: item.byte_count,
             created_at_ms: item.created_at_ms,
             state: item.state.into(),
-            local_delivery: item.local_delivery.map(|details| LocalDeliverySnapshot {
-                attempt_count: details.attempt_count,
-                last_attempt_at_ms: details.last_attempt_at_ms,
-                next_retry_at_ms: details.next_retry_at_ms,
-                terminal_at_ms: details.terminal_at_ms,
-                mailbox_stored: details.mailbox_stored,
-                progress: details.progress.and_then(|progress| {
-                    use hub_core::mailbox::storage_types::client_send::DeliveryProgress;
-                    match progress {
-                        DeliveryProgress::SENDING => Some("sending"),
-                        DeliveryProgress::SENT => Some("sent"),
-                        DeliveryProgress::DELIVERED => Some("delivered"),
-                        DeliveryProgress::READ => Some("read"),
-                        _ => None,
-                    }
-                }),
-            }),
+            local_delivery: item.local_delivery.map(Into::into),
             issue,
         }
     }
@@ -819,6 +854,28 @@ fn retry_outcome_snapshot(
         reason: if report.delivered > 0 { "none" } else { reason },
         failure_stage,
         failure_code: failure.map(|failure| failure.code.get()),
+    }
+}
+
+impl From<hub_app::LocalDeliveryDetails> for LocalDeliverySnapshot {
+    fn from(details: hub_app::LocalDeliveryDetails) -> Self {
+        Self {
+            attempt_count: details.attempt_count,
+            last_attempt_at_ms: details.last_attempt_at_ms,
+            next_retry_at_ms: details.next_retry_at_ms,
+            terminal_at_ms: details.terminal_at_ms,
+            mailbox_stored: details.mailbox_stored,
+            progress: details.progress.and_then(|progress| {
+                use hub_core::mailbox::storage_types::client_send::DeliveryProgress;
+                match progress {
+                    DeliveryProgress::SENDING => Some("sending"),
+                    DeliveryProgress::SENT => Some("sent"),
+                    DeliveryProgress::DELIVERED => Some("delivered"),
+                    DeliveryProgress::READ => Some("read"),
+                    _ => None,
+                }
+            }),
+        }
     }
 }
 

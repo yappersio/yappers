@@ -63,7 +63,7 @@ import {
   commandErrorCode,
   deleteDirectMessage,
   setDirectMessageReaction,
-  type ActivityItemSnapshot,
+  type MessageDeliverySnapshot,
   type ConversationMessageSnapshot,
   type ConversationPlaceholderSnapshot,
   type PacketDeliveryResponse,
@@ -141,7 +141,7 @@ export interface MessageTimelineProps {
   /** The reader reached the newest message while the window was visible: mark through this incoming message. */
   onVisibleIncoming(archiveSeq: string): void;
   sendResponses: Record<string, PacketDeliveryResponse>;
-  activityItems: readonly ActivityItemSnapshot[];
+  activityItems: readonly MessageDeliverySnapshot[];
   /** A delivery action ran: the projection refreshes. */
   onDeliveryChanged(): void;
   /** This device's finished calls with the peer, oldest first: each is a line in the timeline. */

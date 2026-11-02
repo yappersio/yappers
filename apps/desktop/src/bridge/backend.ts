@@ -812,6 +812,14 @@ export function sendPacket(
   }).then(parsePacketDelivery);
 }
 
+/** Delivery evidence for the loaded outgoing messages, independent of the Activity page. */
+export type MessageDeliverySnapshot = Pick<ActivityItemSnapshot,
+  "deliveryId" | "packetId" | "peerAccountId" | "direction" | "packetKind" | "state" | "localDelivery">;
+
+export function getMessageDeliveries(peerAccountId: string, deliveryIds: string[]): Promise<MessageDeliverySnapshot[]> {
+  return invoke<MessageDeliverySnapshot[]>("get_message_deliveries", { peerAccountId, deliveryIds });
+}
+
 export function getRecentActivity(): Promise<RecentActivityResponse> {
   return invoke<RecentActivityResponse>("get_recent_activity");
 }

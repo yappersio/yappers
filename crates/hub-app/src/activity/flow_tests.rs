@@ -281,7 +281,7 @@ async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
         alice
             .app
             .activity()
-            .recent(alice.account_id, 50)
+            .message_deliveries(alice.account_id, bob.account_id, &[key.logical_id])
             .unwrap()
             .into_iter()
             .find(|item| item.delivery_id == key.logical_id)
@@ -329,6 +329,20 @@ async fn activity_exposes_mailbox_custody_and_exact_device_read_progress() {
             },
         )
         .unwrap();
+        assert_eq!(progress(), Some(expected));
+        let start = if read { 2_200 } else { 2_100 };
+        for time in start..start + 51 {
+            exchange(&alice, &bob, time);
+        }
+        assert!(
+            !alice
+                .app
+                .activity()
+                .recent(alice.account_id, 50)
+                .unwrap()
+                .iter()
+                .any(|item| item.delivery_id == key.logical_id)
+        );
         assert_eq!(progress(), Some(expected));
     }
 }

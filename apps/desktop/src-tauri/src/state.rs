@@ -100,8 +100,8 @@ use friendship::{
     normalize_friend_invite_input,
 };
 pub use packet::{
-    ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, PacketDeliveryResponse,
-    RecentActivityResponse,
+    ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, MessageDeliverySnapshot,
+    PacketDeliveryResponse, RecentActivityResponse,
 };
 mod content;
 pub use content::{
@@ -1087,13 +1087,11 @@ impl DesktopStartupFailure {
         }
     }
 
-    /// Whether the startup error screen may offer to move the data folder aside and start fresh:
-    /// only where nothing but a fresh store (and a restore from the recovery words) gets past it,
-    /// a store another build's schema wrote included.
+    /// Whether startup may offer to keep the data folder aside and recreate the store files.
     pub(crate) const fn allows_fresh_start(self) -> bool {
         matches!(
             self,
-            Self::SchemaResetRequired | Self::StoreCorrupt | Self::StoreOpen
+            Self::SchemaResetRequired | Self::StoreIo | Self::StoreCorrupt | Self::StoreOpen
         )
     }
 }

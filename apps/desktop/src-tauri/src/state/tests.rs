@@ -373,7 +373,7 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_offer_a_fresh_start(
             "deadhand_wipe_unfinished",
             false,
         ),
-        (DesktopStartupFailure::StoreIo, "store_io_failed", false),
+        (DesktopStartupFailure::StoreIo, "store_io_failed", true),
         (DesktopStartupFailure::StoreCorrupt, "store_corrupt", true),
         (
             DesktopStartupFailure::PairingJournal,

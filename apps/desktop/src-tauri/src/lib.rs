@@ -436,6 +436,7 @@ pub fn run() {
             commands::mark_conversation_read,
             commands::clear_conversation_history,
             commands::get_recent_activity,
+            commands::get_message_deliveries,
             commands::get_content_resource_settings,
             commands::remove_download,
             commands::preview_content_resource_settings,

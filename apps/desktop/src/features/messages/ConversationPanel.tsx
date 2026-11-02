@@ -137,6 +137,7 @@ export const ConversationPanel = memo(function ConversationPanel({
     contact.accountId,
     canonicalRevision,
     projectionGeneration,
+    entry.messages,
   );
   const onStage = placement === "stage";
   const ready =
