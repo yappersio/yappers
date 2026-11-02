@@ -1,0 +1,242 @@
+//! Isolated post-convergence probes using the normal action ledger and findings.
+use super::{
+    exec::{Act, Exec, Retry},
+    ledger,
+    plan::PlanAccount,
+    verify::Finding,
+};
+use fixture::{fixture, setup};
+use serde_json::{Value, json};
+use std::{sync::Arc, time::Duration};
+mod calls;
+mod fixture;
+mod friends;
+mod governance;
+mod groups;
+mod hidden;
+mod mailbox;
+mod messages;
+mod push;
+mod relay;
+mod restore;
+mod spaces;
+
+pub(super) async fn call(
+    exec: &Exec,
+    device: &str,
+    cmd: &str,
+    args: Value,
+) -> Result<Value, String> {
+    let account = exec
+        .plan
+        .devices
+        .iter()
+        .find(|d| d.id == device)
+        .ok_or("unknown device")?;
+    exec.act(Act {
+        kind: "coverage",
+        key: cmd,
+        account: &account.account,
+        pref: 0,
+        device: Some(device),
+        cmd,
+        args,
+        timeout: Duration::from_secs(60),
+        retry: Retry::Optional,
+    })
+    .await
+    .map(|done| done.answer.result)
+    .map_err(|failed| failed.error.code())
+}
+
+pub(super) fn pair(exec: &Exec) -> Result<(PlanAccount, PlanAccount, String, String), String> {
+    let ledger = ledger::lock(&exec.ledger);
+    let friend = ledger
+        .friends
+        .iter()
+        .find(|f| f.plan_id == exec.plan.friendships[0].id && f.outcome == "accepted")
+        .ok_or("fixture friendship not accepted")?;
+    let account = |id: &str| {
+        exec.plan
+            .accounts
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .ok_or("account missing")
+    };
+    Ok((
+        account(&friend.requester)?,
+        account(&friend.target)?,
+        ledger
+            .account_id(&friend.requester)
+            .ok_or("sender missing")?,
+        ledger
+            .account_id(&friend.target)
+            .ok_or("recipient missing")?,
+    ))
+}
+
+pub(super) async fn online(exec: &Exec, account: &PlanAccount, up: bool) -> Result<(), String> {
+    for device in &account.devices {
+        let slot = exec.fleet.slot(device).ok_or("missing slot")?;
+        if up {
+            if !slot.is_online() {
+                exec.fleet.start(&slot).await?;
+            }
+            if !exec.fleet.wait_online(&slot, Duration::from_secs(30)).await {
+                return Err("restart timed out".into());
+            }
+            // Process readiness precedes the app's asynchronous network start.
+            // A fresh onboarding/restore fixture has no ready account yet.
+            if call(exec, device, "info", json!({})).await?["accountReady"] == true {
+                poll(exec, device, "info", json!({}), |v| v["network"] == "ready").await?;
+            }
+        } else {
+            exec.fleet.quit(&slot, Duration::from_secs(3)).await;
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn wait_dm(
+    exec: &Exec,
+    device: &str,
+    peer: &str,
+    nonce: &str,
+) -> Result<Value, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match call(
+            exec,
+            device,
+            "dm_find",
+            json!({"peer": peer, "nonce": nonce}),
+        )
+        .await
+        {
+            Ok(value) => return Ok(value),
+            Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+            Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
+        }
+    }
+}
+
+async fn poll(
+    exec: &Exec,
+    device: &str,
+    cmd: &str,
+    args: Value,
+    matches: impl Fn(&Value) -> bool,
+) -> Result<Value, String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        if let Ok(value) = call(exec, device, cmd, args.clone()).await
+            && matches(&value)
+        {
+            return Ok(value);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let last = call(exec, device, cmd, args.clone()).await;
+            return Err(format!(
+                "{device} {cmd} assertion did not converge: {last:?}"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+pub async fn run(
+    exec: &Arc<Exec>,
+    gateway: Option<&crate::push::RecordingGateway>,
+) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for rank in &exec.config.coverage {
+        let isolated = fixture(exec, *rank).await;
+        let result = match &isolated {
+            Err(error) => Err(error.clone()),
+            Ok(probe) => {
+                let result = match setup(probe).await {
+                    Err(error) => Err(format!("fixture: {error}")),
+                    Ok(()) => run_rank(probe, *rank, gateway).await,
+                };
+                probe.stop_probes();
+                probe.fleet.stop_all(true).await;
+                let path = probe
+                    .fleet
+                    .slots()
+                    .next()
+                    .unwrap()
+                    .data_dir
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join(format!("coverage-{rank}-ledger.json"));
+                let evidence = serde_json::to_vec_pretty(&*ledger::lock(&probe.ledger))
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
+                if let Err(detail) = evidence {
+                    findings.push(Finding {
+                        category: "coverage_evidence".into(),
+                        hard: true,
+                        device: None,
+                        account: None,
+                        item: None,
+                        detail,
+                    });
+                }
+
+                result
+            }
+        };
+        ledger::lock(&exec.ledger)
+            .coverage
+            .insert(*rank, result.is_ok());
+        exec.log.write(&json!({"event":"coverage",
+             "rank":rank,
+             "pass":result.is_ok(),
+             "error":result.as_ref().err()}));
+        if let Err(detail) = result {
+            findings.push(Finding {
+                category: format!("coverage_rank_{rank}"),
+                hard: true,
+                device: None,
+                account: None,
+                item: None,
+                detail,
+            });
+        }
+        if *rank == 4 {
+            findings.push(Finding {
+                category: "coverage_blocked".into(), hard: false, device: None, account: None,
+                item: Some("expired_request_resend".into()),
+                detail: "Not exercised: request authoring reuses the pending request ID, then author_request rejects its elapsed deadline as Closed; changing that is a production fix.".into(),
+            });
+        }
+    }
+    findings
+}
+
+async fn run_rank(
+    exec: &Arc<Exec>,
+    rank: u8,
+    gateway: Option<&crate::push::RecordingGateway>,
+) -> Result<(), String> {
+    match rank {
+        1 => mailbox::mailbox(exec).await,
+        2 => mailbox::receipts(exec).await,
+        3 => relay::relay_trust(exec).await,
+        4 => friends::friends(exec).await,
+        5 => messages::reactions(exec).await,
+        6 => governance::governance(exec).await,
+        7 => calls::calls(exec).await,
+        8 => push::push(exec, gateway).await,
+        9 => restore::restore(exec).await,
+        10 => messages::file_safety(exec).await,
+        11 => groups::groups(exec).await,
+        12 => messages::logs(exec).await,
+        13 => messages::mentions(exec).await,
+        _ => Err("coverage rank not implemented".into()),
+    }
+}

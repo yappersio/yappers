@@ -1,0 +1,187 @@
+use super::{call, online, poll};
+use crate::orch::exec::Exec;
+use crate::orch::plan::PlanAccount;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+async fn contact(exec: &Exec, device: &str, peer: &str) -> Result<Option<Value>, String> {
+    let result = call(exec, device, "contacts", json!({})).await?;
+    Ok(result["contacts"]
+        .as_array()
+        .ok_or("contacts missing")?
+        .iter()
+        .find(|c| c["accountId"] == peer)
+        .cloned())
+}
+pub(super) async fn wait_contact(
+    exec: &Exec,
+    device: &str,
+    peer: &str,
+    state: &str,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        if contact(exec, device, peer)
+            .await?
+            .is_some_and(|c| c["state"] == state)
+        {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!("contact never became {state}"));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+pub(super) async fn friends(exec: &Exec) -> Result<(), String> {
+    let mut failures = Vec::new();
+    for (index, kind) in ["short", "permanent", "invite", "invite"]
+        .into_iter()
+        .enumerate()
+    {
+        let a = &exec.plan.accounts[index * 2];
+        let b = &exec.plan.accounts[index * 2 + 1];
+        if let Err(error) = friend_case(exec, a, b, kind, index).await {
+            failures.push(format!("{kind} case {index}: {error}"));
+        }
+        // These pairs are never reused, including after a failed terminal action.
+        online(exec, a, false).await?;
+        online(exec, b, false).await?;
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}
+
+async fn friend_case(
+    exec: &Exec,
+    a: &PlanAccount,
+    b: &PlanAccount,
+    kind: &str,
+    index: usize,
+) -> Result<(), String> {
+    let aid = exec.real_account(&a.id).ok_or("requester missing")?;
+    let bid = exec.real_account(&b.id).ok_or("target missing")?;
+    let code = call(exec, &b.devices[0], "friend_code", json!({"kind":kind})).await?;
+    online(exec, b, false).await?;
+    call(
+        exec,
+        &a.devices[0],
+        "request_friend",
+        json!({"kind":kind,
+        "code":code["code"],
+        "displayName":a.display_name,
+        "expectedAccountId":bid}),
+    )
+    .await?;
+    online(exec, b, true).await?;
+    wait_contact(exec, &b.devices[0], &aid, "pending").await?;
+    online(exec, a, false).await?;
+    call(
+        exec,
+        &b.devices[0],
+        if index == 3 {
+            "decline_friend"
+        } else {
+            "accept_friend"
+        },
+        json!({"peer":aid}),
+    )
+    .await?;
+    online(exec, a, true).await?;
+    if index == 3 {
+        poll(exec, &b.devices[0], "contacts", json!({}), |v| {
+            v["contacts"].as_array().is_some_and(|rows| {
+                !rows
+                    .iter()
+                    .any(|c| c["accountId"] == aid && c["state"] == "pending")
+            })
+        })
+        .await?;
+        return Ok(());
+    }
+    for (account, peer) in [(a, &bid), (b, &aid)] {
+        for d in &account.devices {
+            wait_contact(exec, d, peer, "accepted").await?;
+        }
+    }
+    if index == 0 {
+        online(exec, a, false).await?;
+        let prior = call(exec, &b.devices[0], "dm_activity", json!({})).await?;
+        let prior: Vec<_> = prior["items"]
+            .as_array()
+            .ok_or("activity missing")?
+            .iter()
+            .map(|item| item["deliveryId"].clone())
+            .collect();
+        call(exec, &b.devices[0], "unfriend", json!({"peer":aid})).await?;
+        // Local removal is synchronous; its mailbox publication is not. The
+        // offline peer must reopen after custody, rather than miss its one
+        // startup fetch and wait for the five-minute desktop backstop.
+        poll(exec, &b.devices[0], "dm_activity", json!({}), |v| {
+            v["items"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["peerAccountId"] == aid
+                        && item["direction"] == "outgoing"
+                        && item["packetKind"] == "friend_decision"
+                        && !prior.contains(&item["deliveryId"])
+                        && matches!(
+                            item["localDelivery"]["progress"].as_str(),
+                            Some("sent" | "delivered" | "read")
+                        )
+                })
+            })
+        })
+        .await?;
+        for d in &b.devices {
+            poll(exec, d, "contacts", json!({}), |v| {
+                v["contacts"].as_array().is_some_and(|rows| {
+                    !rows
+                        .iter()
+                        .any(|c| c["accountId"] == aid && c["state"] == "accepted")
+                })
+            })
+            .await?;
+        }
+        online(exec, a, true).await?;
+        poll(exec, &a.devices[0], "contacts", json!({}), |v| {
+            v["contacts"].as_array().is_some_and(|rows| {
+                !rows
+                    .iter()
+                    .any(|c| c["accountId"] == bid && c["state"] == "accepted")
+            })
+        })
+        .await?;
+    } else if index == 1 {
+        online(exec, a, false).await?;
+        call(exec, &b.devices[0], "block", json!({"peer":aid})).await?;
+        wait_contact(exec, &b.devices[0], &aid, "blocked").await?;
+        online(exec, a, true).await?;
+        let nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-block");
+        let _ = call(
+            exec,
+            &a.devices[0],
+            "send_dm",
+            json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)}),
+        )
+        .await;
+        for _ in 0..20 {
+            if call(
+                exec,
+                &b.devices[0],
+                "dm_find",
+                json!({"peer":aid,"nonce":nonce}),
+            )
+            .await
+            .is_ok()
+            {
+                return Err("blocked DM leaked".into());
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        call(exec, &b.devices[0], "unblock", json!({"peer":aid})).await?;
+    }
+    Ok(())
+}

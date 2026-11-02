@@ -1,0 +1,153 @@
+use super::{call, online, pair, poll, wait_dm};
+use crate::orch::exec::Exec;
+use serde_json::json;
+use std::time::Duration;
+
+pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
+    let (a, b, aid, bid) = pair(exec)?;
+    if a.devices.len() != 1 {
+        return Err("restore needs a single-device source".into());
+    }
+    let source = &a.devices[0];
+    let buddy = &b.devices[0];
+    let before = call(exec, source, "snapshot", json!({})).await?;
+    // Restore grants are signed only at network start for contacts already
+    // accepted then. A freshly befriended fixture must restart before loss.
+    online(exec, &a, false).await?;
+    online(exec, &a, true).await?;
+    poll(exec, buddy, "dm_activity", json!({}), |v| {
+        v["items"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["peerAccountId"] == aid
+                    && item["direction"] == "incoming"
+                    && item["contentType"]
+                        == hub_core::restore_locator::RESTORE_RENDEZVOUS_GRANT_CONTENT_TYPE
+            })
+        })
+    })
+    .await?;
+    for (device, id, peer) in [(source, &aid, &bid), (buddy, &bid, &aid)] {
+        call(exec, device, "backup_enable", json!({})).await?;
+        let input = json!({"accountId":id,"peers":[peer]});
+        call(exec, device, "backup_trust", input).await?;
+    }
+    call(exec, source, "backup_export", json!({"accountId":aid})).await?;
+    let exported = call(exec, source, "backup_held", json!({})).await?;
+    let exported = exported["held"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|r| r[0] == aid))
+        .cloned()
+        .ok_or("exported backup missing")?;
+    poll(exec, buddy, "backup_held", json!({}), |v| {
+        v["held"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|r| r == &exported))
+    })
+    .await?;
+    let slot = exec.fleet.slot(source).ok_or("restore slot missing")?;
+    let mut failures = Vec::new();
+    for file in [false, true] {
+        let result: Result<(), String> = async {
+            online(exec, &a, false).await?;
+            if file {
+                online(exec, &b, false).await?;
+            }
+            let archived = slot.data_dir.with_extension(if file {
+                "before-file-restore"
+            } else {
+                "before-buddy-restore"
+            });
+            if archived.exists() {
+                return Err("restore archive already exists".into());
+            }
+            std::fs::rename(&slot.data_dir, &archived).map_err(|e| e.to_string())?;
+            online(exec, &a, true).await?;
+            let input = json!({"accountId":aid,"file":file});
+            call(exec, source, "restore_begin", input).await?;
+            if !file {
+                // A successful mailbox send is not a failed-delivery signal. Reopen
+                // the buddy after the locator exists to use its ordinary startup
+                // discovery of held restore grants (paced over 60..300 seconds).
+                online(exec, &b, false).await?;
+                online(exec, &b, true).await?;
+            }
+            let deadline =
+                tokio::time::Instant::now() + Duration::from_secs(if file { 90 } else { 360 });
+            let installed = loop {
+                let status = call(exec, source, "restore_status", json!({})).await?;
+                if status["kind"] == "confirm_install" {
+                    call(exec, source, "restore_confirm", json!({})).await?;
+                }
+                if status["kind"] == "installed" {
+                    break status;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    let account = call(exec, source, "info", json!({})).await?;
+                    return Err(format!(
+                        "backup was not installed through restore: {status}; account={account}"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            };
+            let visible = call(exec, source, "contacts", json!({})).await?;
+            exec.log.write(&json!({"event":"coverage_restore_installed","file":file,"account":a.id,
+                "declaredContacts":installed["contacts"],"visibleContacts":visible["contacts"].as_array().map(Vec::len),
+                "recordsLeft":installed["recordsLeft"],"version":installed["version"],"ciphertextHash":installed["ciphertextHash"]}));
+            if installed["contacts"].as_u64().unwrap_or(0) == 0
+                || installed["settingsSkipped"]
+                    .as_array()
+                    .is_none_or(|v| !v.is_empty())
+            {
+                return Err("restore lost contacts or settings".into());
+            }
+            if installed["preferences"]["language"] != "en" {
+                return Err("backup preferences not restored".into());
+            }
+            let input = json!({"accountId":aid,"hash":installed["ciphertextHash"]});
+            call(exec, source, "restore_finish", input).await?;
+            // Finish imports preferences and schedules route refresh asynchronously.
+            // Reopen the restored store to verify durable identity and rebuild the
+            // network from that state before sending as the new device.
+            online(exec, &a, false).await?;
+            online(exec, &a, true).await?;
+            poll(exec, source, "info", json!({}), |v| {
+                v["accountReady"] == true && v["accountId"] == aid && v["network"] == "ready"
+            })
+            .await?;
+            poll(exec, source, "contacts", json!({}), |v| {
+                v["contacts"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .any(|r| r["accountId"] == bid && r["state"] == "accepted")
+                })
+            })
+            .await?;
+            let after = call(exec, source, "snapshot", json!({})).await?;
+            if after["account"]["profile"]["displayName"] != before["account"]["profile"]["displayName"]
+                || after["account"]["deviceId"] == before["account"]["deviceId"]
+            {
+                return Err("restore identity/profile/device authority mismatch".into());
+            }
+            online(exec, &b, true).await?;
+            let nonce =
+                crate::nonce::item_nonce(exec.config.seed, &format!("coverage-restored-{file}"));
+            let input = json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)});
+            call(exec, source, "send_dm", input).await
+                .map_err(|e| format!("post-restore DM after reopened ready network and accepted contact (file={file}): {e}"))?;
+            wait_dm(exec, buddy, &aid, &nonce).await?;
+            Ok(())
+        }.await;
+        if let Err(error) = result {
+            failures.push(format!(
+                "{} restore: {error}",
+                if file { "file" } else { "buddy" }
+            ));
+        }
+        online(exec, &b, true).await?;
+    }
+    std::fs::remove_file(slot.work_dir.join("recovery-words")).map_err(|e| e.to_string())?;
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
+}

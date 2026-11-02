@@ -1,0 +1,162 @@
+use super::friends::wait_contact;
+use super::{online, poll};
+use crate::orch::{
+    exec::Exec,
+    ledger,
+    plan::{Plan, PlanAccount, PlanDevice, PlanFriendship},
+};
+use serde_json::json;
+use std::sync::{Arc, Mutex};
+
+fn fixture_plan(base: &Plan, rank: u8) -> Plan {
+    let mut plan = Plan {
+        coverage: vec![rank],
+        seed: base.seed,
+        activity_ms: base.activity_ms,
+        persons: vec![],
+        accounts: vec![],
+        devices: vec![],
+        friendships: vec![],
+        declines: vec![],
+        block: None,
+        spaces: vec![],
+        dms: vec![],
+        space_msgs: vec![],
+        churn: vec![],
+        voice: vec![],
+        moderation: vec![],
+        deferred_accounts: vec![],
+    };
+    for index in 0..if rank == 4 {
+        8
+    } else if rank == 11 || (rank == 7 && base.activity_ms > 150_000) {
+        3
+    } else {
+        2
+    } {
+        let id = format!("cov{rank:02}-a{index}");
+        let count = if index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13) {
+            2
+        } else {
+            1
+        };
+        let devices: Vec<_> = (1..=count).map(|d| format!("{id}-d{d}")).collect();
+        for (index, device) in devices.iter().enumerate() {
+            plan.devices.push(PlanDevice {
+                id: device.clone(),
+                account: id.clone(),
+                index: index as u32,
+                endpoint_mode: None,
+            });
+        }
+        plan.accounts.push(PlanAccount {
+            id: id.clone(),
+            person: id.clone(),
+            display_name: id,
+            devices,
+        });
+    }
+    for index in 1..if rank == 4 { 1 } else { plan.accounts.len() } {
+        plan.friendships.push(PlanFriendship {
+            id: format!("cov{rank:02}-f{index}"),
+            requester: plan.accounts[0].id.clone(),
+            target: plan.accounts[index].id.clone(),
+            method: "invite".into(),
+            at_ms: None,
+        });
+    }
+    if rank == 7 && plan.accounts.len() == 3 {
+        plan.friendships.push(PlanFriendship {
+            id: "cov07-busy".into(),
+            requester: plan.accounts[2].id.clone(),
+            target: plan.accounts[1].id.clone(),
+            method: "invite".into(),
+            at_ms: None,
+        });
+    }
+    plan
+}
+
+pub(super) async fn fixture(base: &Arc<Exec>, rank: u8) -> Result<Arc<Exec>, String> {
+    let plan = fixture_plan(&base.plan, rank);
+    let root = base
+        .fleet
+        .slots()
+        .next()
+        .ok_or("empty base fleet")?
+        .data_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .ok_or("missing bots directory")?
+        .to_path_buf();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let fleet = base.fleet.isolated(
+        plan.devices
+            .iter()
+            .map(|d| (d.id.clone(), root.join(&d.id)))
+            .collect(),
+        tx,
+    )?;
+    let ledger = Arc::new(Mutex::new(ledger::Ledger::default()));
+    ledger::spawn_recorder(Arc::clone(&ledger), rx, base.log.clone());
+    let exec = Exec::new(base.config.clone(), plan, fleet, ledger, base.log.clone());
+    Ok(exec)
+}
+
+pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
+    for account in &exec.plan.accounts {
+        online(exec, account, true).await?;
+        exec.account_setup(account).await;
+        let id = exec
+            .real_account(&account.id)
+            .ok_or("fixture account creation failed")?;
+        for device in &account.devices {
+            poll(exec, device, "info", json!({}), |v| {
+                v["accountReady"] == true && v["accountId"] == id
+            })
+            .await?;
+        }
+    }
+    for friendship in &exec.plan.friendships {
+        exec.befriend(friendship, "befriend").await;
+        for (a, b) in [
+            (&friendship.requester, &friendship.target),
+            (&friendship.target, &friendship.requester),
+        ] {
+            let peer = exec.real_account(b).ok_or("fixture peer missing")?;
+            for d in &exec
+                .plan
+                .accounts
+                .iter()
+                .find(|account| &account.id == a)
+                .ok_or("fixture account missing")?
+                .devices
+            {
+                wait_contact(exec, d, &peer, "accepted").await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    use super::*;
+    #[test]
+    fn ranks_have_disjoint_accounts_and_no_base_actions() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let mut devices = std::collections::BTreeSet::new();
+        for rank in 1..=13 {
+            let plan = fixture_plan(&base, rank);
+            for device in &plan.devices {
+                assert!(devices.insert(device.id.clone()));
+                assert!(!base.devices.iter().any(|d| d.id == device.id));
+            }
+            assert!(plan.spaces.is_empty() && plan.dms.is_empty() && plan.churn.is_empty());
+            for friendship in &plan.friendships {
+                assert!(plan.accounts.iter().any(|a| a.id == friendship.requester));
+                assert!(plan.accounts.iter().any(|a| a.id == friendship.target));
+            }
+        }
+    }
+}

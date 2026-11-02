@@ -1,0 +1,166 @@
+use super::{call, online, pair, poll, wait_dm};
+use crate::orch::exec::Exec;
+use serde_json::json;
+use std::time::Duration;
+
+pub(super) async fn push(
+    exec: &Exec,
+    gateway: Option<&crate::push::RecordingGateway>,
+) -> Result<(), String> {
+    if exec.config.network.mailbox != "local" {
+        return Err("synthetic_push_local_only".into());
+    }
+    let gateway = gateway.ok_or("recording gateway missing")?;
+    let (a, b, aid, bid) = pair(exec)?;
+    // Accepted projection precedes the asynchronous capability exchange. Prove
+    // both directions usable before testing offline custody and provider work.
+    for (sender, receiver, from, to) in [(&a, &b, &aid, &bid), (&b, &a, &bid, &aid)] {
+        let nonce = crate::nonce::item_nonce(
+            exec.config.seed,
+            &format!("coverage-push-ready-{}", sender.id),
+        );
+        call(
+            exec,
+            &sender.devices[0],
+            "send_dm",
+            json!({"peer":to,"text":crate::nonce::item_marker(&nonce)}),
+        )
+        .await?;
+        wait_dm(exec, &receiver.devices[0], from, &nonce).await?;
+    }
+    // Establish P-only custody while the recipient can still publish the
+    // asynchronous contact capabilities. Direct DMs alone do not prove that.
+    let endpoint =
+        call(exec, &b.devices[0], "fault_endpoint_id", json!({})).await?["endpointId"].clone();
+    call(
+        exec,
+        &a.devices[0],
+        "coverage_deny",
+        json!({"deny":[endpoint]}),
+    )
+    .await?;
+    let warm_nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-push-mailbox-ready");
+    let warm = call(
+        exec,
+        &a.devices[0],
+        "send_dm",
+        json!({"peer":bid,"text":crate::nonce::item_marker(&warm_nonce)}),
+    )
+    .await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let mut next_fetch = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let activity = call(exec, &a.devices[0], "dm_activity", json!({})).await?;
+        if activity["items"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["deliveryId"] == warm["deliveryId"]
+                    && item["localDelivery"]["mailboxStored"] == true
+            })
+        }) {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "push fixture never obtained mailbox custody: {activity}"
+            ));
+        }
+        if tokio::time::Instant::now() >= next_fetch {
+            online(exec, &a, false).await?;
+            online(exec, &a, true).await?;
+            next_fetch = tokio::time::Instant::now() + Duration::from_secs(10);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    call(exec, &a.devices[0], "coverage_deny", json!({})).await?;
+    online(exec, &b, false).await?;
+    online(exec, &b, true).await?;
+    wait_dm(exec, &b.devices[0], &aid, &warm_nonce).await?;
+    for generation in 1..=2 {
+        let token = format!("swarm-{}-{}-{generation}", exec.config.seed, b.id);
+        if generation == 2 {
+            *gateway
+                .recorder
+                .retry_token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(token.as_bytes().to_vec());
+        }
+        let input = json!({"token":token});
+        call(exec, &b.devices[0], "push_test_register", input).await?;
+        online(exec, &b, false).await?;
+        let nonce =
+            crate::nonce::item_nonce(exec.config.seed, &format!("coverage-wake-{generation}"));
+        let input = json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)});
+        let sent = call(exec, &a.devices[0], "send_dm", input).await?;
+        poll(exec, &a.devices[0], "dm_activity", json!({}), |v| {
+            v["items"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["deliveryId"] == sent["deliveryId"]
+                        && item["localDelivery"]["progress"] == "sent"
+                })
+            })
+        })
+        .await?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let attempts = gateway.attempts(token.as_bytes());
+            // R5 RATE_LIMITED is explicitly dropped, and RETRY only permits
+            // a retry. Do not demand SENT after deliberately injecting RETRY
+            // through the unchanged gateway's recipient rate limiter.
+            let observed = attempts.iter().any(|(class, sent)| {
+                *class == hub_core::push::PushWakeClass::MESSAGE.0 && *sent == (generation == 1)
+            });
+            if observed {
+                exec.log.write(&json!({"event":"coverage_push_attempts",
+                    "generation":generation,
+                    "attempts":attempts}));
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "mailbox custody confirmed but expected provider outcome absent: generation={generation}, current-token attempts (class, sent)={attempts:?}"
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        online(exec, &b, true).await?;
+        call(exec, &b.devices[0], "push_test_wake", json!({})).await?;
+        for d in &b.devices {
+            wait_dm(exec, d, &aid, &nonce).await?;
+        }
+        // Duplicate weak wakes must not create a duplicate logical message.
+        call(exec, &b.devices[0], "push_test_wake", json!({})).await?;
+        let page = call(exec, &b.devices[0], "dm_page", json!({"peer":aid})).await?;
+        if page["messages"]
+            .as_array()
+            .ok_or("messages missing")?
+            .iter()
+            .filter(|m| m["text"].as_str().is_some_and(|t| t.contains(&nonce)))
+            .count()
+            != 1
+        {
+            return Err("duplicate wake duplicated message".into());
+        }
+    }
+    call(exec, &b.devices[0], "push_test_register", json!({})).await?;
+    let token = format!("swarm-{}-{}-2", exec.config.seed, b.id);
+    let before = gateway.count(token.as_bytes());
+    online(exec, &b, false).await?;
+    let input = json!({"peer":bid,"text":"coverage wake disabled"});
+    let disabled = call(exec, &a.devices[0], "send_dm", input).await?;
+    poll(exec, &a.devices[0], "dm_activity", json!({}), |v| {
+        v["items"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["deliveryId"] == disabled["deliveryId"]
+                    && item["localDelivery"]["mailboxStored"] == true
+            })
+        })
+    })
+    .await?;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    online(exec, &b, true).await?;
+    if gateway.count(token.as_bytes()) != before {
+        return Err("disabled registration was woken".into());
+    }
+    Ok(())
+}
