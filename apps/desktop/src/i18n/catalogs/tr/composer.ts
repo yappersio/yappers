@@ -37,6 +37,7 @@ export const composerMessages: MessageCatalog["composer"] = {
   emojiSuggestionLabel: "Emoji \u00f6nerileri",
 
   // Files that are pasted or dropped (X4, B4).
+  attachmentWaiting: "Önce başarısız mesajı yeniden dene veya sil. Dosyaların ve açıklaman burada duruyor.",
   filesBusy: "Başka bir dosya işlemi sürüyor. Birazdan tekrar dene.",
   // A photo whose location data could not be removed before sending.
   unstrippedPhotos: {

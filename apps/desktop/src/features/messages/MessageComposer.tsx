@@ -30,7 +30,7 @@ import { useComposerPaste } from "../composer/useComposerPaste";
 import { useFileDrop } from "../composer/useFileDrop";
 import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
-import { directSendKey, directSendQueue } from "./directSendQueue";
+import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
@@ -58,10 +58,9 @@ import { dmDrafts, keepDmDraft, clearDmDraft } from "./dmDrafts";
  * shares): the picked files show as the attachment tray, a file the send
  * would refuse is marked, and the caption is also bounded at 8,192 bytes
  * (`dmComposerLimit`): Send stays off for a caption the send would refuse,
- * before the tray is taken. Send hands the files to the same queue as a
- * message whose text is their caption (it may be empty) and the composer
- * clears at once; the pending row lists the files until the conversation
- * holds the message.
+ * before sending. Selections are session-only, so files and caption stay in
+ * the composer until the native send accepts them. A failed earlier send
+ * must be retried or discarded before these files can go out.
  *
  * Test round 1, wave 4 (the composer lane), as the channel's composer has
  * it: a message's Reply action begins an answer (the strip above the input
@@ -213,20 +212,18 @@ export function MessageComposer({
         : askAboutUnstrippedPhotos(confirm, composerText.unstrippedPhotos, { kind: "directMessage", peerAccountId }, held))
         .then((photos) => {
           if (photos === "cancel") return;
-          const taken = dmTray.takeForSend(target);
-          if (taken.kind === "unsendable") setNotice(messages.viewer.tray.fixBeforeSending);
-          // "expired" shows through the tray's own error; "busy" is a removal that is still running.
-          if (taken.kind !== "ready") return;
-          const files = photos === "sendAnyway"
-            ? { ...taken.files, selection: { ...taken.files.selection, allowUnstrippedPhotos: true as const } }
-            : taken.files;
-          // Queued and cleared at once, with the files: the next message can follow while this one is staged.
-          directSendQueue.enqueue({ accountId, peerAccountId, files, ...answered }, submitted.trim());
-          if (reply !== null) composerReplies.clear(key);
-          // Only what was sent is cleared: text typed while the question was open stays.
-          clearSubmitted(generation);
-          typing.stop();
-          if (TRACE_LATENCY) traceLatency("composer.submit", { length: submitted.length, outcome: "queued", direct: true, files: true });
+          const queue = directSendQueue.store.getState();
+          if (queue.rows[key]?.some(row => queue.status[row.localId]?.state === "failed")) {
+            if (currentKey.current === key) setNotice(composerText.attachmentWaiting);
+            return;
+          }
+          return dmTray.send(target, async files => {
+            if (photos === "sendAnyway") files = { ...files, selection: { ...files.selection, allowUnstrippedPhotos: true } };
+            await sendDirectFiles({ accountId, peerAccountId, files, ...answered }, submitted.trim());
+            if (reply !== null) composerReplies.clear(key);
+            clearSubmitted(generation);
+            typing.stop();
+          });
         })
         .finally(() => { asking.current = false; });
       return;
@@ -287,7 +284,7 @@ export function MessageComposer({
           mention.follow(next);
         }}
         onSubmit={submit}
-        sendState="idle"
+        sendState={tray.work?.kind === "sending" ? "sending" : "idle"}
         readOnly={false}
         feedback={feedback}
         context={strip.context}
