@@ -257,7 +257,7 @@ pub(crate) async fn publish(
             }
         }
     }
-    if confirmed.len() == report.stores {
+    if !confirmed.is_empty() {
         let db = Arc::clone(&store);
         let selected = blocking(&resources, &opportunity, move || {
             db.mailbox()

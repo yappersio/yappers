@@ -12,6 +12,7 @@ pub(crate) mod retention;
 mod selection;
 #[cfg(test)]
 mod tests;
+mod usable;
 pub use owner::PublicationAuthority;
 pub use resolution::publication_job;
 /// Frozen already sealed candidate; all pages are bounded individually and by the signed record ceiling.

@@ -90,14 +90,22 @@ impl HubApp {
                 AuthorityPublishError::AuthorityChanged,
             )));
         }
-        if report.owner_sync_needed {
+        if report.published == 0
+            || self
+                .store()
+                .mailbox()
+                .confirmed_authority_locator(
+                    identity.account_id(),
+                    prepared.card.unsigned.manifest_id,
+                )
+                .is_err()
+        {
             return Err(LocalHubCardError::Publication(Box::new(
-                AuthorityPublishError::Unreadable,
-            )));
-        }
-        if !report.complete() {
-            return Err(LocalHubCardError::Publication(Box::new(
-                AuthorityPublishError::Pending,
+                if report.owner_sync_needed {
+                    AuthorityPublishError::Unreadable
+                } else {
+                    AuthorityPublishError::Pending
+                },
             )));
         }
         Ok(PublishedLocalHubCard {
