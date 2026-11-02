@@ -36,18 +36,19 @@ async fn turn_at(app: &HubApp, node: &LocalDeviceNode, now: u64) -> AuthorityPub
     .unwrap()
 }
 async fn settle(app: &HubApp, node: &LocalDeviceNode) {
+    let expected = locator(app).decode().unwrap().routes.len();
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         loop {
             let report = turn(app, node).await;
             assert!(!report.authority_changed);
-            if report.published == 2 {
+            if report.published == expected {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     })
     .await
-    .expect("two confirmed authority routes");
+    .expect("all authority routes confirmed");
 }
 
 #[tokio::test]

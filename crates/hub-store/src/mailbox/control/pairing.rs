@@ -94,7 +94,10 @@ impl MailboxRepository<'_> {
             certificate,
             root_bootstrap: owner.root_bootstrap,
             own_authority: owner.own_authority,
-            ext: Default::default(),
+            ext: hub_core::mailbox::sync_types::AuthorityKeyGeneration {
+                key_epoch: owner.ext.key_epoch,
+                ..Default::default()
+            },
         };
         Ok(Some(PairingBootstrapAccountRoute {
             mailbox: CanonicalBytes::from_value(&seed)?,

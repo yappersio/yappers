@@ -78,7 +78,10 @@ pub(crate) fn prepare(
                 .map_err(|_| MailboxError::InvalidInput("empty received set"))?,
             own_authority: seed.own_authority,
             root_bootstrap: seed.root_bootstrap,
-            ext: Default::default(),
+            ext: hub_core::mailbox::sync_types::AuthorityKeyGeneration {
+                key_epoch: seed.ext.key_epoch,
+                ..Default::default()
+            },
         },
         pins,
     )

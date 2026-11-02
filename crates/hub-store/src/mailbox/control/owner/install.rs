@@ -20,6 +20,7 @@ pub(in crate::mailbox) fn apply(
         .as_ref()
         .map(|v| decode_canonical_body::<ClientControlRow>(v))
         .transpose()?;
+    super::additive::validate(tx, old.as_ref(), state)?;
     super::sync_header::retain(tx, state)?;
     for bytes in state.rosters.as_slice() {
         let roster = bytes.decode()?;

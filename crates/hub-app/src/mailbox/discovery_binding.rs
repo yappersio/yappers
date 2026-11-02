@@ -27,9 +27,15 @@ pub(super) struct DiscoveryBinding {
 }
 
 /// Caller retains extension fields and signs the resulting bootstrap with its actual unlocked root.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Root binds independently rotated authority and request components."
+)]
 pub(super) fn compose(
-    secret: &MailboxSecret,
+    authority_secret: &MailboxSecret,
+    request_secret: &MailboxSecret,
     authority_epoch: u32,
+    authority_key_epoch: u32,
     request_epoch: u32,
     rosters: &[CanonicalBytes<RootSlotRoster, 10792>],
     sources: Vec<DiscoverySource>,
@@ -51,7 +57,7 @@ pub(super) fn compose(
             .into_iter()
             .find(|roster| roster.store_id == store)
             .ok_or(MailboxError::PendingAuthority)?;
-        let read = secret.authority_read_key(store, authority_epoch)?;
+        let read = authority_secret.authority_read_key(store, authority_key_epoch)?;
         let id = authority_read_id(roster.allocation, read.public_key())?;
         let decision = CanonicalBytes::from_value(&GrantUpdate {
             kind: GrantKind::AUTHORITY_READ,
@@ -89,7 +95,7 @@ pub(super) fn compose(
         })?);
         entries.push(CanonicalBytes::from_value(&RequestEntry {
             store_id: store,
-            entry_id: secret.request_entry(store, roster.allocation, request_epoch)?,
+            entry_id: request_secret.request_entry(store, roster.allocation, request_epoch)?,
             ext: Default::default(),
         })?);
     }
@@ -106,21 +112,27 @@ pub(super) fn compose(
         manifest_id: [0; 32],
         revision: 0,
         plaintext_hash: [0; 32],
-        seal_key: *secret.authority_seal_key(authority_epoch)?,
+        seal_key: *authority_secret.authority_seal_key(authority_key_epoch)?,
         routes: BoundedVec::new(updated)
             .map_err(|_| MailboxError::InvalidInput("authority routes"))?,
         ext: Default::default(),
     };
     let bootstrap = RequestBootstrap {
         epoch: request_epoch,
-        request_key: secret.request_key(request_epoch)?.public_key().into_bytes(),
-        copy_key: *secret.request_copy_key(request_epoch)?,
+        request_key: request_secret
+            .request_key(request_epoch)?
+            .public_key()
+            .into_bytes(),
+        copy_key: *request_secret.request_copy_key(request_epoch)?,
         entries: BoundedVec::new(entries)
             .map_err(|_| MailboxError::InvalidInput("request entries"))?,
-        invitation_token: *secret.invitation(request_epoch)?,
+        invitation_token: *request_secret.invitation(request_epoch)?,
         authority_access_hash: authority_access_hash(&authority.seal_key, &access)?,
         root_signature: Ed25519Signature::from_bytes([0; 64]),
-        ext: Default::default(),
+        ext: hub_core::mailbox::request::RequestBootstrapExtensions {
+            authority_epoch: Some(authority_epoch),
+            ..Default::default()
+        },
     };
     Ok(DiscoveryBinding {
         authority,

@@ -13,7 +13,14 @@ pub(super) fn source(
 ) -> MailboxResult<([u8; 32], [u8; 32])> {
     let bootstrap = state.root_bootstrap.decode()?;
     let locator = state.own_authority.decode()?;
-    if state.authority_epoch == 0
+    if state.ext.key_epoch(state.authority_epoch) == 0
+        || state.ext.key_epoch(state.authority_epoch) > state.authority_epoch
+        || bootstrap
+            .ext
+            .authority_epoch
+            .unwrap_or(state.ext.key_epoch(state.authority_epoch))
+            != state.authority_epoch
+        || state.authority_epoch == 0
         || state.request_epoch == 0
         || bootstrap.epoch != state.request_epoch
     {
@@ -60,12 +67,17 @@ pub(super) fn source(
     let mut request = None;
     for bytes in candidates {
         let secret = MailboxSecret::from_bytes(Zeroizing::new(bytes));
-        if secret.authority_seal_key(state.authority_epoch)?.as_ref() == locator.seal_key {
+        if secret
+            .authority_seal_key(state.ext.key_epoch(state.authority_epoch))?
+            .as_ref()
+            == locator.seal_key
+        {
             let mut matches = true;
             for route in locator.routes.as_slice() {
                 let route = route.decode()?;
                 let store = route.store.decode()?.store_id;
-                let read = secret.authority_read_key(store, state.authority_epoch)?;
+                let read =
+                    secret.authority_read_key(store, state.ext.key_epoch(state.authority_epoch))?;
                 let roster = state
                     .rosters
                     .as_slice()
@@ -144,7 +156,10 @@ pub(super) fn merge(
         bootstrap_authority_epoch: state.authority_epoch,
         request_authority: state.own_authority.clone(),
         discovery_ready: true,
-        ext: Default::default(),
+        ext: hub_core::mailbox::sync_types::AuthorityKeyGeneration {
+            key_epoch: state.ext.key_epoch,
+            ..Default::default()
+        },
     });
     if row.account != state.account {
         return Err(MailboxError::Conflict);
@@ -157,7 +172,8 @@ pub(super) fn merge(
         row.mrs = state.mrs;
     }
     if state.authority_epoch == row.authority_epoch {
-        if prepared.authority_mrs != row.authority_mrs
+        if state.ext.key_epoch(state.authority_epoch) != row.ext.key_epoch(row.authority_epoch)
+            || prepared.authority_mrs != row.authority_mrs
             || access_hash(&state.own_authority.decode()?)?
                 != access_hash(&row.own_authority.decode()?)?
         {
@@ -167,6 +183,7 @@ pub(super) fn merge(
         // Keep the exact known locator until a separately verified publication installs its successor.
     } else if state.authority_epoch > row.authority_epoch {
         row.authority_epoch = state.authority_epoch;
+        row.ext.key_epoch = state.ext.key_epoch;
         row.authority_mrs = prepared.authority_mrs;
         row.own_authority = state.own_authority.clone();
     }

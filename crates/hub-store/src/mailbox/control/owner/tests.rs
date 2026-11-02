@@ -9,6 +9,7 @@ use hub_core::mailbox::{
     ids::GrantId,
 };
 use hub_crypto::mailbox::MailboxSecret;
+mod additive;
 mod fixtures;
 
 #[test]
