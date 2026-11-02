@@ -63,6 +63,27 @@ impl<K: Eq + Hash + Copy> Limiter<K> {
         self.buckets.contains_key(key)
     }
 
+    /// Checks an existing bucket without charging, allocating or running cleanup.
+    pub fn wait_existing(&self, key: K, rates: &[Rate], cost: f64, now: Instant) -> Duration {
+        self.buckets
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .zip(rates)
+            .fold(Duration::ZERO, |wait, (bucket, rate)| {
+                let available = (bucket.tokens
+                    + now.duration_since(bucket.updated).as_secs_f64() * rate.per_second)
+                    .min(rate.burst);
+                if available < cost {
+                    wait.max(Duration::from_secs_f64(
+                        (cost - available) / rate.per_second,
+                    ))
+                } else {
+                    wait
+                }
+            })
+    }
+
     /// Takes `cost` from every one of `rates` for `key` at `now`, or nothing
     /// if any lacks it: whether it was taken. When refused, how long until it
     /// would be.
