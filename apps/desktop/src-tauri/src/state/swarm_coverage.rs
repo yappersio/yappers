@@ -35,8 +35,9 @@ pub async fn ensure_space_session(
     room: String,
     peer: String,
 ) -> Result<bool, String> {
-    let room = super::scoped_spaces::parse_scoped_room_id(&room).map_err(|e| e.to_string())?;
-    let peer = super::parse_account_id(&peer).map_err(|e| e.to_string())?;
+    let room = super::scoped_spaces::parse_scoped_room_id(&room)
+        .map_err(|_| "invalid space ID".to_owned())?;
+    let peer = super::parse_account_id(&peer).map_err(|_| "invalid peer account ID".to_owned())?;
     let sessions = state
         .network
         .lock()
