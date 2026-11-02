@@ -7059,13 +7059,26 @@ async fn dial_hint_then_id(
     remote: IrohEndpointAddr,
 ) -> Result<Arc<dyn ScopedLink>, ScopedLinkError> {
     let bare = IrohEndpointAddr::new(remote.id);
-    match dialer.dial(remote.clone(), ALPN_ROOM_SCOPED_SESSION).await {
+    let hinted = if bare == remote {
+        dialer.dial(remote.clone(), ALPN_ROOM_SCOPED_SESSION).await
+    } else {
+        tokio::time::timeout(
+            SCOPED_SESSION_ESTABLISH_DEADLINE / 2,
+            dialer.dial(remote.clone(), ALPN_ROOM_SCOPED_SESSION),
+        )
+        .await
+        .unwrap_or(Err(ScopedLinkError::Unreachable))
+    };
+    match hinted {
         Ok(link) => Ok(link),
         Err(error @ ScopedLinkError::PeerLacksProtocol(_)) => Err(error),
         Err(_) if bare != remote => dialer.dial(bare, ALPN_ROOM_SCOPED_SESSION).await,
         Err(error) => Err(error),
     }
 }
+
+#[cfg(test)]
+mod dial_tests;
 
 async fn redeem_join_link_over_dial(
     app: &Arc<HubApp>,
