@@ -37,3 +37,8 @@ export function dmSummaryOf(peerAccountId: string, page: ConversationPageRespons
     updatedAt: newest?.createdAtMs ?? null, unread, unreadPartial: page.nextBeforeSeq !== null,
     hasHistory: newest !== undefined, status: "ready", errorCode: null, revision: page.revision };
 }
+
+/** Badges use compact summaries, never the size or position of a loaded timeline window. */
+export function unreadDmSummaries(entries: Readonly<Record<string, DmSummary>>): number {
+  return Object.values(entries).reduce((total, summary) => total + summary.unread, 0);
+}

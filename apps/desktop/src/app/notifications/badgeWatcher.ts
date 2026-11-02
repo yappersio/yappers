@@ -5,7 +5,8 @@
 
 import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_SPACE_LIST_KEY } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
-import { unreadDirectMessages } from "../shell/SystemNav";
+import { dmSummaryStore } from "../../features/messages/useDmSummaries";
+import { unreadDmSummaries } from "../../features/messages/dmSummaryModel";
 import { unreadBadgeCount } from "./unreadBadge";
 import type { Watcher, WatcherContext } from "./watcherContext";
 
@@ -19,10 +20,11 @@ export function createBadgeWatcher(context: WatcherContext): Watcher {
     for (const entry of Object.values(entries)) {
       if (entry.kind === "channels") channelLists.set(entry.spaceId, entry.channels);
     }
+    const summaries = dmSummaryStore.getState();
     return unreadBadgeCount({
       spaces: list?.kind === "spaceList" ? list.spaces : [],
       channelLists,
-      directUnread: unreadDirectMessages(deps.conversations.getState().entries),
+      directUnread: summaries.accountId === context.accountId ? unreadDmSummaries(summaries.entries) : 0,
       preferences: context.preferences(),
     });
   }
@@ -33,7 +35,7 @@ export function createBadgeWatcher(context: WatcherContext): Watcher {
       update();
       const stops = [
         deps.queryStore.subscribe(update),
-        deps.conversations.subscribe(update),
+        dmSummaryStore.subscribe(update),
         deps.preferences.subscribe(update),
         deps.environment.onWindowShown(() => deps.badge.refresh()),
       ];

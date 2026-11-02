@@ -8,32 +8,31 @@ import { conversationKey, conversationStore } from "./conversationStore";
 import { acceptDmSummary, type DmSummary } from "./dmSummaryModel";
 import { CatchUpQueue, CATCH_UP_READS } from "./catchUpQueue";
 import { SummaryCatchUp, SummaryFreshness, recentSummaryPeers } from "./dmSummaryRefresh";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
 interface Cache { accountId: string | null; entries: Readonly<Record<string, DmSummary>>; }
-const cache = createStore<Cache>(() => ({ accountId: null, entries: {} }));
+export const dmSummaryStore = createStore<Cache>(() => ({ accountId: null, entries: {} }));
 const EMPTY: Readonly<Record<string, DmSummary>> = Object.freeze({});
 const running = new Map<string, Promise<void>>();
 const protectedUntil = new Map<string, number>();
 const visiblePeers = new Map<string, number>();
-/** Counts every notice that could change a summary, also while no screen shows the cache. */
+/** Counts every notice that could change a summary, also while no screen shows the dmSummaryStore. */
 const freshness = new SummaryFreshness();
 /** Visible rows (`ensure`) go first, then the newest conversations, which the list shows on top. */
 const reads = new CatchUpQueue(
   peerAccountId => {
-    const accountId = cache.getState().accountId;
+    const accountId = dmSummaryStore.getState().accountId;
     const token = catchUp.readToken();
     return (accountId === null ? Promise.resolve() : load(accountId, peerAccountId)).finally(() => catchUp.finished(peerAccountId, token));
   },
   peerAccountId => visiblePeers.has(peerAccountId) || (protectedUntil.get(peerAccountId) ?? 0) > Date.now() ? Number.MAX_SAFE_INTEGER
-    : cache.getState().entries[peerAccountId]?.updatedAt ?? 0,
+    : dmSummaryStore.getState().entries[peerAccountId]?.updatedAt ?? 0,
   CATCH_UP_READS, 8,
 );
 const catchUp = new SummaryCatchUp(
   freshness, reads,
-  () => Object.keys(cache.getState().entries),
-  () => Object.keys(cache.getState().entries).filter(peerAccountId => visiblePeers.has(peerAccountId) || (protectedUntil.get(peerAccountId) ?? 0) > Date.now()),
-  () => recentSummaryPeers(cache.getState().entries),
+  () => Object.keys(dmSummaryStore.getState().entries),
+  () => Object.keys(dmSummaryStore.getState().entries).filter(peerAccountId => visiblePeers.has(peerAccountId) || (protectedUntil.get(peerAccountId) ?? 0) > Date.now()),
+  () => recentSummaryPeers(dmSummaryStore.getState().entries),
 );
 let epoch = 0, consumers = 0, listening = false, unlisten: (() => void) | null = null, stopConversations: (() => void) | null = null;
 function current(accountId: string) {
@@ -46,36 +45,36 @@ function acceptedPeer(accountId: string, peerAccountId: string) {
     load.snapshot.account.contacts.some(contact => contact.accountId === peerAccountId && contact.state === "accepted");
 }
 function accept(accountId: string, peerAccountId: string, page: ConversationPageResponse) {
-  if (!acceptedPeer(accountId, peerAccountId) || cache.getState().accountId !== accountId) return;
-  cache.setState({ entries: acceptDmSummary(cache.getState().entries, peerAccountId, page) });
+  if (!acceptedPeer(accountId, peerAccountId) || dmSummaryStore.getState().accountId !== accountId) return;
+  dmSummaryStore.setState({ entries: acceptDmSummary(dmSummaryStore.getState().entries, peerAccountId, page) });
 }
 /** A summary is read again when it is not ready, or a change notice came after its read began. */
 function needsRead(peerAccountId: string) {
-  return cache.getState().entries[peerAccountId]?.status !== "ready" || !freshness.isCurrent(peerAccountId);
+  return dmSummaryStore.getState().entries[peerAccountId]?.status !== "ready" || !freshness.isCurrent(peerAccountId);
 }
 function load(accountId: string, peerAccountId: string): Promise<void> {
-  if (!acceptedPeer(accountId, peerAccountId) || cache.getState().accountId !== accountId) return Promise.resolve();
+  if (!acceptedPeer(accountId, peerAccountId) || dmSummaryStore.getState().accountId !== accountId) return Promise.resolve();
   const key = conversationKey(accountId, peerAccountId);
   if (running.has(key)) return running.get(key)!;
-  const held = cache.getState().entries[peerAccountId];
+  const held = dmSummaryStore.getState().entries[peerAccountId];
   if (!needsRead(peerAccountId)) return Promise.resolve();
   const captured = epoch, startedAt = freshness.begin();
   let again = false;
-  cache.setState({ entries: { ...cache.getState().entries, [peerAccountId]: held ? { ...held, status: "loading" } : {
+  dmSummaryStore.setState({ entries: { ...dmSummaryStore.getState().entries, [peerAccountId]: held ? { ...held, status: "loading" } : {
     peerAccountId, preview: null, updatedAt: null, unread: 0, unreadPartial: true, hasHistory: false,
     status: "loading", errorCode: null, revision: -1,
   } } });
   const request = getConversationPage(peerAccountId, null).then(page => {
     if (captured !== epoch) return;
     accept(accountId, peerAccountId, page);
-    if (!cache.getState().entries[peerAccountId]) return;
+    if (!dmSummaryStore.getState().entries[peerAccountId]) return;
     freshness.finish(peerAccountId, startedAt);
     // A notice came while this read ran: one more read, however many came.
     again = !freshness.isCurrent(peerAccountId);
   }, error => {
-    if (captured !== epoch || !current(accountId) || cache.getState().accountId !== accountId) return;
-    const before = cache.getState().entries[peerAccountId];
-    if (before) cache.setState({ entries: { ...cache.getState().entries, [peerAccountId]: { ...before, status: "error", errorCode: commandErrorCode(error) } } });
+    if (captured !== epoch || !current(accountId) || dmSummaryStore.getState().accountId !== accountId) return;
+    const before = dmSummaryStore.getState().entries[peerAccountId];
+    if (before) dmSummaryStore.setState({ entries: { ...dmSummaryStore.getState().entries, [peerAccountId]: { ...before, status: "error", errorCode: commandErrorCode(error) } } });
   }).finally(() => {
     if (running.get(key) === request) running.delete(key);
     if (again && captured === epoch) reads.add([peerAccountId]);
@@ -91,7 +90,7 @@ function listen(accountId: string) {
   void listenForInvalidations(event => {
     if (captured !== epoch || !current(accountId) || (event.accountId !== null && event.accountId !== accountId)) return;
     if (event.full) { catchUp.full(event.fullCause); return; }
-    const entries = cache.getState().entries;
+    const entries = dmSummaryStore.getState().entries;
     for (const scope of event.scopes) {
       if (scope.kind !== "conversation" || !entries[scope.peerAccountId]) continue;
       freshness.mark(scope.peerAccountId); reads.add([scope.peerAccountId]);
@@ -101,25 +100,25 @@ function listen(accountId: string) {
 function reset(accountId: string | null) {
   ++epoch; consumers = 0; listening = false; unlisten?.(); stopConversations?.(); unlisten = null; stopConversations = null;
   catchUp.cancel(); reads.setOpen(false); freshness.reset(); protectedUntil.clear(); visiblePeers.clear();
-  cache.setState({ accountId, entries: {} });
+  dmSummaryStore.setState({ accountId, entries: {} });
 }
 function retain(accountId: string): () => void {
   if (!current(accountId)) return () => undefined;
-  if (cache.getState().accountId !== accountId) reset(accountId);
+  if (dmSummaryStore.getState().accountId !== accountId) reset(accountId);
   listen(accountId);
   if (++consumers === 1) {
     const copyLoadedTail = () => {
       const state = conversationStore.getState();
       if (state.accountId !== accountId) return;
-      for (const entry of Object.values(state.entries)) {
-        if (entry.window.mode !== "tail" || (entry.status !== "ready" && entry.status !== "refreshing") || !entry.messages[0]) continue;
-        accept(accountId, entry.messages[0].peerAccountId, { revision: entry.revision, messages: [...entry.messages], nextBeforeSeq: entry.nextBeforeSeq,
+      for (const [key, entry] of Object.entries(state.entries)) {
+        if (entry.window.mode !== "tail" || (entry.status !== "ready" && entry.status !== "refreshing")) continue;
+        accept(accountId, key.slice(accountId.length + 1), { revision: entry.revision, messages: [...entry.messages], nextBeforeSeq: entry.nextBeforeSeq,
           readThroughSeq: entry.readThroughSeq, readThroughCreatedAtMs: entry.readThroughCreatedAtMs });
       }
     };
     copyLoadedTail(); stopConversations = conversationStore.subscribe(copyLoadedTail);
     // Notices that came while no screen showed the cache are read now, a few at a time.
-    reads.setOpen(true); reads.add(Object.keys(cache.getState().entries).filter(needsRead));
+    reads.setOpen(true); reads.add(Object.keys(dmSummaryStore.getState().entries).filter(needsRead));
   }
   const captured = epoch;
   return () => { if (captured !== epoch) return; if (--consumers === 0) { stopConversations?.(); stopConversations = null; catchUp.cancel(); reads.setOpen(false); } };
@@ -129,17 +128,17 @@ function retain(accountId: string): () => void {
 export function useDmSummaries(accountId: string, contacts: readonly ContactSnapshot[], all = false) {
   const peers = useMemo(() => contacts.filter(contact => contact.state === "accepted").map(contact => contact.accountId), [contacts]);
   const allowed = useRef(new Set(peers)); allowed.current = new Set(peers);
-  const summaries = useStore(cache, state => state.accountId === accountId ? state.entries : EMPTY);
+  const summaries = useStore(dmSummaryStore, state => state.accountId === accountId ? state.entries : EMPTY);
   useEffect(() => retain(accountId), [accountId]);
   const ensure = useCallback((peerAccountId: string) => {
     if (allowed.current.has(peerAccountId)) { protectedUntil.set(peerAccountId, Date.now() + 30_000); catchUp.foreground([peerAccountId]); void load(accountId, peerAccountId); }
   }, [accountId]);
   const peerKey = peers.join(":");
   useEffect(() => {
-    if (cache.getState().accountId !== accountId) return;
-    const entries = Object.fromEntries(Object.entries(cache.getState().entries).filter(([peer]) => allowed.current.has(peer)));
-    for (const peer of Object.keys(cache.getState().entries)) if (!allowed.current.has(peer)) { protectedUntil.delete(peer); freshness.forget(peer); }
-    if (Object.keys(entries).length !== Object.keys(cache.getState().entries).length) cache.setState({ entries });
+    if (dmSummaryStore.getState().accountId !== accountId) return;
+    const entries = Object.fromEntries(Object.entries(dmSummaryStore.getState().entries).filter(([peer]) => allowed.current.has(peer)));
+    for (const peer of Object.keys(dmSummaryStore.getState().entries)) if (!allowed.current.has(peer)) { protectedUntil.delete(peer); freshness.forget(peer); }
+    if (Object.keys(entries).length !== Object.keys(dmSummaryStore.getState().entries).length) dmSummaryStore.setState({ entries });
     reads.add((all ? peers : peers.slice(0, 12)).filter(needsRead));
   }, [accountId, peerKey, all]);
   return { summaries, ensure };
@@ -149,7 +148,7 @@ export function useDmSummaries(accountId: string, contacts: readonly ContactSnap
 export function useDmSummaryVisibility(accountId: string, peers: readonly string[]): void {
   const key = peers.join(":");
   useEffect(() => {
-    if (cache.getState().accountId !== accountId) return;
+    if (dmSummaryStore.getState().accountId !== accountId) return;
     const captured = epoch;
     const shown = key.split(":").filter(peer => acceptedPeer(accountId, peer));
     for (const peer of shown) visiblePeers.set(peer, (visiblePeers.get(peer) ?? 0) + 1);
@@ -167,20 +166,20 @@ export function useDmSummaryVisibility(accountId: string, peers: readonly string
 /** Ready shell owns freshness even when every tab Activity has paused its effects. */
 export function useDmSummaryOwner(accountId: string): void {
   useEffect(() => {
-    if (!isMobileRuntime()) return;
     const release = retain(accountId);
     const prune = () => {
       const load = canonicalStore.getState().loadState;
-      if (load.kind !== "ready" || cache.getState().accountId !== accountId) return;
+      if (load.kind !== "ready" || dmSummaryStore.getState().accountId !== accountId) return;
       const account = load.snapshot.account;
       if (account.state === "uninitialized" || (account.state === "ready" && account.accountId !== accountId)) {
         reset(null); return;
       }
       if (account.state !== "ready") return;
       const accepted = new Set(account.contacts.filter(contact => contact.state === "accepted").map(contact => contact.accountId));
-      const entries = Object.fromEntries(Object.entries(cache.getState().entries).filter(([peer]) => accepted.has(peer)));
-      for (const peer of Object.keys(cache.getState().entries)) if (!accepted.has(peer)) { protectedUntil.delete(peer); freshness.forget(peer); }
-      if (Object.keys(entries).length !== Object.keys(cache.getState().entries).length) cache.setState({ entries });
+      const entries = Object.fromEntries(Object.entries(dmSummaryStore.getState().entries).filter(([peer]) => accepted.has(peer)));
+      for (const peer of Object.keys(dmSummaryStore.getState().entries)) if (!accepted.has(peer)) { protectedUntil.delete(peer); freshness.forget(peer); }
+      if (Object.keys(entries).length !== Object.keys(dmSummaryStore.getState().entries).length) dmSummaryStore.setState({ entries });
+      reads.add([...accepted].filter(needsRead));
     };
     prune(); const unsubscribe = canonicalStore.subscribe(prune);
     return () => { unsubscribe(); prune(); release(); };
