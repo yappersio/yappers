@@ -273,6 +273,7 @@ fn view_of(account: &TestAccount, message: Message) -> ScopedMessageView {
         message_id,
         ..
     } = message;
+    super::test_support::finish_deferred_index(&account.app, room_id);
     let page = ScopedMessagePageRequest {
         before: None,
         limit: 50,

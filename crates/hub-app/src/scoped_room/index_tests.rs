@@ -3621,3 +3621,66 @@ fn an_admin_gain_recounts_a_retained_reaction_without_a_new_state() {
     );
     assert_index_rebuilds(&owner, room, "gain recount agrees with a rebuild");
 }
+
+#[test]
+fn statement_free_role_loss_does_not_snapshot_5000_subjects_in_ten_channels() {
+    use hub_core::room_permissions::RoomPermissions;
+    let owner = TestAccount::create("loss-scale-owner");
+    let member = TestAccount::create("loss-scale-member");
+    let (room, _) = room_with_member(&owner, &member, &[]);
+    let rooms = owner.app.scoped_rooms();
+    for n in 0..9 {
+        rooms
+            .create_channel(owner.device(), room, &format!("scale-{n}"), 1_100 + n)
+            .unwrap();
+    }
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room,
+            "writers",
+            RoomPermissions::DELETE_OTHERS_MESSAGES,
+            super::ScopedRoleLook::default(),
+            1_200,
+        )
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room, role, member.account_id(), 1_210)
+        .unwrap();
+    let loss = rooms
+        .update_role(
+            owner.device(),
+            room,
+            role,
+            "writers",
+            RoomPermissions::NONE,
+            super::ScopedRoleLook::default(),
+            1_220,
+        )
+        .unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    let accounts = (1..5_000_u32).map(|n| {
+        let mut id = [0x9d; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        AccountId::from_bytes(id)
+    });
+    let shaped = state.with_loss_subjects_for_test(loss, member.account_id(), accounts);
+    assert_eq!(shaped.loss_subjects(loss).len(), 5_000);
+    assert_eq!(shaped.channels().count(), 10);
+    let operation =
+        authoring::fetch_scope_operations(owner.app.store(), authoring::space_scope(room))
+            .unwrap()
+            .into_iter()
+            .find(|operation| operation.unsigned.operation_id == loss)
+            .unwrap();
+    let mut batch = index::IndexBatch::new(&owner.app, room);
+    batch.state = Some(Arc::new(shaped));
+    batch
+        .plan_governance(&BTreeSet::new(), &[operation])
+        .unwrap();
+    let result = batch.finish().unwrap();
+    assert!(
+        result.rows.len() < 32,
+        "loss is retained by reference, not 50,000 subject markers"
+    );
+}

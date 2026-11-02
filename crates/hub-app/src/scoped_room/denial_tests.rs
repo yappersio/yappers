@@ -273,6 +273,7 @@ fn channel_messages(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Vec<ScopedMessageView> {
+    super::test_support::finish_deferred_index(&account.app, room_id);
     let mut page = account
         .app
         .scoped_rooms()

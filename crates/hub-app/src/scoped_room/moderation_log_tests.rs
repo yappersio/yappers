@@ -5,6 +5,7 @@ use hub_core::ids::RoomScopeId;
 use hub_core::room_permissions::{RoomHistoryEntitlement, RoomPermissions};
 
 fn audit(account: &TestAccount, room: RoomId) -> Vec<ScopedModerationLogRow> {
+    super::super::test_support::finish_deferred_index(&account.app, room);
     let mut cursor = None;
     let mut rows = Vec::new();
     for _ in 0..100 {

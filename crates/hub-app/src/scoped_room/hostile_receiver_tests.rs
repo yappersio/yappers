@@ -218,12 +218,14 @@ impl World {
             .unwrap()
     }
     fn copy(&self, from: usize, to: usize) {
+        super::test_support::finish_deferred_index(&self.accounts[to].app, self.room);
         let report = self.admit(from, to, self.operations(from));
         assert!(report.rejected.is_empty(), "copy rejected: {report:?}");
         assert!(
             report.pending.is_empty(),
             "copy left missing prerequisites: {report:?}"
         );
+        super::test_support::finish_deferred_index(&self.accounts[to].app, self.room);
     }
     fn copy_to_all(&self, from: usize) {
         for to in 0..6 {

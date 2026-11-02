@@ -1059,6 +1059,31 @@ impl GovernanceState {
         state
     }
 
+    /// Scales an already judged role loss for index cost tests only. No signed
+    /// record is invented or admitted by this fixture.
+    #[cfg(feature = "fold-oracle")]
+    pub fn with_loss_subjects_for_test(
+        &self,
+        loss: RoomOperationId,
+        template: AccountId,
+        accounts: impl IntoIterator<Item = AccountId>,
+    ) -> Self {
+        let mut state = self.clone();
+        let mut takes = state.takes.get(&loss).expect("effective loss").clone();
+        let member = state.members.get(&template).expect("role holder").clone();
+        let taken = takes
+            .accounts
+            .get(&template)
+            .expect("loss takes the holder")
+            .clone();
+        for account in accounts {
+            state.members.insert(account, member.clone());
+            takes.accounts.insert(account, taken.clone());
+        }
+        state.takes.insert(loss, takes);
+        state
+    }
+
     /// Every current member and its current incarnation, ascending by
     /// account.
     pub fn members(&self) -> impl Iterator<Item = (AccountId, RoomOperationId)> + '_ {

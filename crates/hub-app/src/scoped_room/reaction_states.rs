@@ -923,13 +923,13 @@ impl ScopedRoomUseCases {
         if states.is_empty() {
             return Ok(Vec::new());
         }
-        let state = governance::state(&self.app, room_id)?;
         let local = self.local_account_id()?;
         let mut manifests = BTreeMap::new();
         let owner = self.room_owner(room_id)?;
         let _guard = owner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = governance::state(&self.app, room_id)?;
         let mut batch = IndexBatch::new(&self.app, room_id);
         let mut taken = Vec::new();
         let mut channels = std::collections::BTreeSet::new();
@@ -948,15 +948,14 @@ impl ScopedRoomUseCases {
             };
             let target = unsigned.target_create_operation_id;
             let reactor = unsigned.reactor_account_id;
-            // Only a message of the channel this device shows the local
-            // account takes states.
-            match batch.reaction_target(target) {
-                Ok(Some(found))
-                    if found.channel_id == unsigned.channel_id
-                        && state
-                            .channel_history(local, found.channel_id)
-                            .is_some_and(|history| history.shows(found.created_at_ms)) => {}
-                _ => continue,
+            let Some(history) = state.channel_history(local, unsigned.channel_id) else {
+                continue;
+            };
+            if !batch
+                .reaction_target_in_history(target, unsigned.channel_id, &history)
+                .is_ok_and(|shown| shown)
+            {
+                continue;
             }
             let manifest = manifests.entry(reactor).or_insert_with(|| {
                 self.resolve_authority(room_id, reactor)

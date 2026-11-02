@@ -2019,23 +2019,26 @@ impl ScopedRoomUseCases {
             .filter_map(|operation| publication_digests.get(&operation.unsigned.operation_id))
             .copied()
             .collect();
+        let mut objects_to_store = BTreeSet::new();
+        for digest in &admitted_object_digests {
+            if carried_objects.contains_key(digest)
+                && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
+            {
+                objects_to_store.insert(*digest);
+            }
+        }
         // P-MODERATION-SCALE: no object is kept of content a purge, a prune
         // or a pacing rule leaves without effect.
         let mut moderated_digests = BTreeSet::new();
         for (operation_id, digest) in &publication_digests {
-            if carried_objects.contains_key(digest)
-                && index_batch.object_moderated(*operation_id)?
-            {
+            if objects_to_store.contains(digest) && index_batch.object_moderated(*operation_id)? {
                 moderated_digests.insert(*digest);
             }
         }
         let mut objects_to_commit = Vec::new();
         let mut committed_digests = BTreeSet::new();
         for (digest, object) in &carried_objects {
-            if admitted_object_digests.contains(digest)
-                && !moderated_digests.contains(digest)
-                && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
-            {
+            if objects_to_store.contains(digest) && !moderated_digests.contains(digest) {
                 objects_to_commit.push(object.clone());
                 committed_digests.insert(*digest);
             }

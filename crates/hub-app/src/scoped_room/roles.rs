@@ -663,6 +663,7 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
     ) -> Result<(Arc<AcceptedRoomAccountAuthority>, Arc<GovernanceState>), ScopedRoomError> {
+        self.settle_permissions_held(room_id, None)?;
         let author = self.local_account_authority(room_id)?;
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, author.account_id())?;

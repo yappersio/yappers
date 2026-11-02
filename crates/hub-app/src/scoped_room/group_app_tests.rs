@@ -121,6 +121,7 @@ fn copy_group(from: &TestAccount, to: &TestAccount, room: RoomId) {
         .import_operations(room, operations, objects)
         .unwrap();
     assert!(report.rejected.is_empty(), "{report:?}");
+    crate::scoped_room::test_support::finish_deferred_index(&to.app, room);
 }
 
 #[test]

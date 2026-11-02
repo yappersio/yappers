@@ -3089,7 +3089,15 @@ async fn handle_inbound_frame(
         // ADR 0055 plan slice S46g: topic pulls (see the module doc's "Topic
         // pulls").
         RoomScopedFrameKind::TopicPull(pull) => {
-            serve_topic_pull(app, room_id, peer_account_id, queue, peer, pull)?;
+            let topic = pull.topic;
+            match serve_topic_pull(app, room_id, peer_account_id, queue, peer, pull) {
+                Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
+                    // No window was sent; retry after the owned index work settles.
+                    peer.served.remove(&topic);
+                    send_pull_end(queue, topic, 0, false)?;
+                }
+                result => result?,
+            }
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::TopicPullEnd {

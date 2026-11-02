@@ -87,6 +87,7 @@ impl TestAccount {
 
     /// Every text this account shows in `channel_id`, oldest first.
     fn texts(&self, room_id: RoomId, channel_id: RoomChannelId) -> Vec<String> {
+        super::test_support::finish_deferred_index(&self.app, room_id);
         let mut page = self
             .app
             .scoped_rooms()
@@ -281,6 +282,7 @@ fn sync_governance(
     channel_id: RoomChannelId,
 ) {
     import_scope(from, to, room_id, authoring::space_scope(room_id));
+    super::test_support::finish_deferred_index(&to.app, room_id);
     import_scope(
         from,
         to,
@@ -1043,6 +1045,7 @@ fn texts_and_newcomers(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Vec<(String, bool)> {
+    super::test_support::finish_deferred_index(&account.app, room_id);
     let mut page = account
         .app
         .scoped_rooms()
