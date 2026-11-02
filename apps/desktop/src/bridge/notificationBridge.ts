@@ -6,6 +6,8 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { NotificationHistory } from "../app/notifications/noticeTarget";
+import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 
 export const NOTIFICATION_CLICKED_EVENT = "notification-clicked";
 
@@ -14,6 +16,7 @@ export interface SystemNotificationRequest {
   body: string;
   /** Text the click gives back, or `null` for a notification that opens nothing. */
   target: string | null;
+  history?: NotificationHistory;
 }
 
 /** Asks the desktop to show a system notification; it never rejects for one it could not show. */
@@ -22,7 +25,14 @@ export function showSystemNotification(request: SystemNotificationRequest): Prom
     title: request.title,
     body: request.body,
     target: request.target,
+    ...(request.history ? { history: request.history } : {}),
   });
+}
+
+/** A confirmed read clears only this account/conversation's desktop history. */
+export async function clearSystemNotifications(history: NotificationHistory): Promise<void> {
+  if (isMobileRuntime()) return;
+  await invoke<void>("clear_system_notifications", { history });
 }
 
 /**

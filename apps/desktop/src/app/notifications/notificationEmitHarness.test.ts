@@ -45,6 +45,7 @@ it.each(
       real = createHarness();
     const calls = vi.fn();
     const deliver = createInboxDeliverySink({
+      accountId: ME,
       current: () => true,
       preferences: () => real.preferences.getState().preferences,
       visualNotice: vi.fn(),
@@ -95,7 +96,10 @@ it.each(
     }
     await vi.advanceTimersByTimeAsync(400);
     expect(calls).toHaveBeenCalledTimes(1);
-    const { target: _target, ...words } = calls.mock.calls[0][0];
+    const { target: _target, history, ...words } = calls.mock.calls[0][0];
+    expect(history).toEqual({ accountId: ME, target: kind === "channel"
+      ? { kind: "channel", spaceId: SPACE, channelId: GENERAL }
+      : { kind: "direct", peerAccountId: ALICE } });
     expect(words).toEqual(reference.notifier.show.mock.calls[0][0]);
     expect(words.body).toContain("burst 3");
     expect(real.sounds.play.mock.calls).toEqual(reference.sounds.play.mock.calls);

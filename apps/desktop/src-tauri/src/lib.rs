@@ -492,6 +492,8 @@ pub fn run() {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            system_notification::clear_system_notifications,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_logs,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::export_logs,

@@ -24,6 +24,74 @@
 
 use tauri::AppHandle;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationHistory {
+    account_id: String,
+    target: Conversation,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Conversation {
+    Direct {
+        peer_account_id: String,
+    },
+    Channel {
+        space_id: String,
+        channel_id: String,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ToastKey {
+    group: String,
+    tag: String,
+}
+
+impl NotificationHistory {
+    fn key(&self) -> Option<ToastKey> {
+        let valid = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.:-".contains(&byte))
+        };
+        if !valid(&self.account_id) {
+            return None;
+        }
+        let mut hash = blake3::Hasher::new();
+        hash.update(self.account_id.as_bytes());
+        hash.update(b"\0");
+        match &self.target {
+            Conversation::Direct { peer_account_id } if valid(peer_account_id) => {
+                hash.update(b"direct\0");
+                hash.update(peer_account_id.as_bytes());
+            }
+            Conversation::Channel {
+                space_id,
+                channel_id,
+            } if valid(space_id) && valid(channel_id) => {
+                hash.update(b"channel\0");
+                hash.update(space_id.as_bytes());
+                hash.update(b"\0");
+                hash.update(channel_id.as_bytes());
+            }
+            _ => return None,
+        }
+        // Short opaque keys fit Windows' history identifiers without publishing raw IDs.
+        Some(ToastKey {
+            group: blake3::hash(self.account_id.as_bytes()).to_hex()[..16].to_owned(),
+            tag: hash.finalize().to_hex()[..16].to_owned(),
+        })
+    }
+}
+
 /// The event a click sends: the target the notification was asked for with, as text.
 #[cfg(windows)]
 pub(crate) const NOTIFICATION_CLICKED_EVENT: &str = "notification-clicked";
@@ -49,6 +117,7 @@ pub fn show_system_notification(
     title: String,
     body: String,
     target: Option<String>,
+    history: Option<NotificationHistory>,
 ) {
     let title = clip(&title);
     let body = clip(&body);
@@ -67,7 +136,48 @@ pub fn show_system_notification(
         }
         return;
     }
-    show(&app, &title, &body, target);
+    show(
+        &app,
+        &title,
+        &body,
+        target,
+        history.and_then(|history| history.key()),
+    );
+}
+
+/// Presentation only: no store/read marker is changed by clearing notification history.
+#[tauri::command]
+pub fn clear_system_notifications(app: AppHandle, history: NotificationHistory) {
+    let Some(key) = history.key() else {
+        return;
+    };
+    #[cfg(windows)]
+    {
+        let exe_directory = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
+        let app_id = toast_app_id(&app.config().identifier, exe_directory.as_deref());
+        if app
+            .run_on_main_thread(move || {
+                use windows::{UI::Notifications::ToastNotificationManager, core::HSTRING};
+                let removed = ToastNotificationManager::History().and_then(|history| {
+                    history.RemoveGroupedTagWithId(
+                        &HSTRING::from(key.tag),
+                        &HSTRING::from(key.group),
+                        &HSTRING::from(app_id),
+                    )
+                });
+                if removed.is_err() {
+                    tracing::warn!("desktop notification history could not be cleared");
+                }
+            })
+            .is_err()
+        {
+            tracing::warn!("desktop notification history cleanup could not be queued");
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, key);
 }
 
 /// `text` cut at [`MAX_TEXT_CHARS`] characters.
@@ -129,7 +239,13 @@ fn toast_app_id(identifier: &str, exe_directory: Option<&std::path::Path>) -> St
 }
 
 #[cfg(windows)]
-fn show(app: &AppHandle, title: &str, body: &str, target: Option<String>) {
+fn show(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    target: Option<String>,
+    history: Option<ToastKey>,
+) {
     let exe_directory = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf));
@@ -139,7 +255,7 @@ fn show(app: &AppHandle, title: &str, body: &str, target: Option<String>) {
     // WinRT belongs on a thread that has entered COM, which the main thread has.
     let queued = app.run_on_main_thread(move || {
         let on_click = move || activate(&clicked, target.as_deref());
-        if let Err(error) = toast::show(&app_id, &xml, on_click) {
+        if let Err(error) = toast::show(&app_id, &xml, history.as_ref(), on_click) {
             eprintln!("Hub desktop notification was not shown: {error}");
         }
     });
@@ -162,7 +278,13 @@ fn activate(app: &AppHandle, target: Option<&str>) {
 
 /// The plugin's notification, which hears no click on this platform (see the module doc).
 #[cfg(not(windows))]
-fn show(app: &AppHandle, title: &str, body: &str, _target: Option<String>) {
+fn show(
+    app: &AppHandle,
+    title: &str,
+    body: &str,
+    _target: Option<String>,
+    _history: Option<ToastKey>,
+) {
     use tauri_plugin_notification::NotificationExt;
 
     let shown = app.notification().builder().title(title).body(body).show();
@@ -185,11 +307,16 @@ mod toast {
     pub(super) fn show(
         app_id: &str,
         xml: &str,
+        history: Option<&super::ToastKey>,
         on_click: impl Fn() + Send + 'static,
     ) -> Result<()> {
         let document = XmlDocument::new()?;
         document.LoadXml(&HSTRING::from(xml))?;
         let toast = ToastNotification::CreateToastNotification(&document)?;
+        if let Some(key) = history {
+            toast.SetGroup(&HSTRING::from(key.group.as_str()))?;
+            toast.SetTag(&HSTRING::from(key.tag.as_str()))?;
+        }
         toast.Activated(&TypedEventHandler::<ToastNotification, IInspectable>::new(
             move |_, _| {
                 on_click();
@@ -208,6 +335,53 @@ mod tests {
 
     /// The identifier the build is configured with, which the installer's shortcut carries.
     const CONFIGURED: &str = "computer.iroh.hub";
+
+    #[test]
+    fn history_keys_are_opaque_and_separate_accounts_and_conversations() {
+        let inputs = [
+            serde_json::json!({"accountId":"owner", "target":{"kind":"direct", "peerAccountId":"peer"}}),
+            serde_json::json!({"accountId":"other", "target":{"kind":"direct", "peerAccountId":"peer"}}),
+            serde_json::json!({"accountId":"owner", "target":{"kind":"direct", "peerAccountId":"other-peer"}}),
+            serde_json::json!({"accountId":"owner", "target":{"kind":"channel", "spaceId":"space", "channelId":"channel"}}),
+            serde_json::json!({"accountId":"owner", "target":{"kind":"channel", "spaceId":"other-space", "channelId":"channel"}}),
+        ];
+        let keys: Vec<_> = inputs
+            .into_iter()
+            .map(|input| {
+                serde_json::from_value::<NotificationHistory>(input)
+                    .unwrap()
+                    .key()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(keys[0].group, keys[2].group);
+        assert_ne!(keys[0].group, keys[1].group);
+        for (index, key) in keys.iter().enumerate() {
+            for value in [&key.group, &key.tag] {
+                assert_eq!(value.len(), 16);
+                assert!(value.bytes().all(|byte| byte.is_ascii_hexdigit()));
+            }
+            for other in &keys[index + 1..] {
+                assert_ne!(key, other);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_history_metadata_cannot_select_a_history_entry() {
+        for input in [
+            serde_json::json!({"accountId":"", "target":{"kind":"direct", "peerAccountId":"peer"}}),
+            serde_json::json!({"accountId":"owner", "target":{"kind":"direct", "peerAccountId":"p".repeat(129)}}),
+            serde_json::json!({"accountId":"owner", "target":{"kind":"channel", "spaceId":"../space", "channelId":"channel"}}),
+        ] {
+            assert!(
+                serde_json::from_value::<NotificationHistory>(input)
+                    .unwrap()
+                    .key()
+                    .is_none()
+            );
+        }
+    }
 
     #[test]
     fn a_title_and_a_body_are_cut_at_their_bound_on_a_character() {

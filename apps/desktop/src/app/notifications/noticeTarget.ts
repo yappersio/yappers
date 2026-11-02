@@ -12,6 +12,12 @@ export type NoticeTarget =
   /** A person who asked to be a friend, or who accepted: the People page shows them. */
   | { kind: "person"; accountId: string };
 
+/** Private OS history identity; independent of the visible/clickable locked notice. */
+export interface NotificationHistory {
+  accountId: string;
+  target: Exclude<NoticeTarget, { kind: "person" }>;
+}
+
 /** The longest an id is taken to be: the backend's are 64 hex characters. */
 const MAX_ID_CHARS = 128;
 

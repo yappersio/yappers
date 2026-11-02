@@ -14,7 +14,7 @@
 import type { MessageCatalog } from "../../i18n/types";
 import { notificationsMessages as en } from "../../i18n/catalogs/en/notifications";
 import { notificationsMessages as tr } from "../../i18n/catalogs/tr/notifications";
-import type { NoticeTarget } from "./noticeTarget";
+import type { NoticeTarget, NotificationHistory } from "./noticeTarget";
 
 /** The wording the notifications use, from the catalog (`notifications.toast`). */
 export type NotificationCopy = MessageCatalog["notifications"]["toast"];
@@ -28,6 +28,7 @@ export interface Notice {
   body: string;
   /** The conversation a click opens; none for a notice that names one, like the locked notice. */
   target?: NoticeTarget;
+  history?: NotificationHistory;
 }
 
 /** The longest body, in characters; a system notification shows about three lines. */

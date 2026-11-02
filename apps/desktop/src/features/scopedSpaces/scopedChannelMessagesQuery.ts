@@ -1,6 +1,7 @@
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import type { ScopedChannelMessagesEntry, ScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { recordInboxChannelRead } from "../../app/notifications/inboxStore";
+import { clearSystemNotifications } from "../../bridge/notificationBridge";
 // Fetch actions for one channel's message window (ADR 0055 plan slice S7b2a; audit FE-01 and
 // FE-04, `scopedMessageWindow.ts`): load the newest page (a refresh merges it into the
 // window), load an older page below it, load newer rows above a window that stops short of
@@ -633,6 +634,10 @@ export async function markScopedChannelRead(
       ? messages.messages.find((message) => message.createOperationId === operationId)
       : null;
   const owner = store.getState().accountId;
+  if (owner && owner === readAccountId) {
+    void clearSystemNotifications({ accountId: owner, target: { kind: "channel", spaceId, channelId } })
+      .catch(() => undefined);
+  }
   if (owner && owner === readAccountId && marked)
     recordInboxChannelRead(owner, spaceId, channelId, marked.createdAtMs, operationId);
   if (generation === null) return;
