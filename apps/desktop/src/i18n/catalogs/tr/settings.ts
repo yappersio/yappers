@@ -3,6 +3,10 @@ import type { ContentResourceSettings } from "../../../bridge/backend";
 import type { MessageCatalog } from "../../types";
 
 export const settingsMessages: MessageCatalog["settings"] = {
+  exportLogs: "Günlükleri dışa aktar",
+  exportLogsDescription: "Sorunları incelemek için son uygulama günlükleri.",
+  exportLogsAction: "ZIP kaydet",
+  logsExported: "Günlükler dışa aktarıldı.",
   blockedPeople: "Engellenen kişiler",
   downloadsTitle: "İndirilenler",
   downloadsDm: "Özel mesaj",

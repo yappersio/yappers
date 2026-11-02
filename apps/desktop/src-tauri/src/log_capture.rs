@@ -1,10 +1,5 @@
-//! The recent log lines, kept in memory for Settings > About's "Save logs" (test round 1, T26).
-//!
-//! The desktop wrote no log anywhere: its `eprintln!` lines go to stderr, which a release build on
-//! Windows does not have, and the latency trace's subscriber (`HUB_TRACE_LATENCY`) wrote to that
-//! same stderr. Now one `tracing` subscriber is always installed, and its lines go into a ring of
-//! the newest [`LOG_CAPTURE_MAX_BYTES`]. Nothing reaches the disk until the user saves the log,
-//! and then only after `log_redaction.rs` took the secrets out of it.
+//! Recent tracing events: a 5 MiB memory ring plus three rotating 5 MiB files under
+//! `<app data>/logs`. Redaction runs before either capture, and again on export.
 //!
 //! What is kept: the warnings of every crate and the info lines of Hub's own (`hub_app`, this
 //! crate); `RUST_LOG` overrides that. With `HUB_TRACE_LATENCY` set the lines also go to stderr and
@@ -12,7 +7,9 @@
 
 use std::{
     collections::VecDeque,
+    fs::{self, OpenOptions},
     io::{self, Write},
+    path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
 };
 
@@ -61,6 +58,110 @@ impl LogRing {
 }
 
 static RING: Mutex<LogRing> = Mutex::new(LogRing::new(LOG_CAPTURE_MAX_BYTES));
+static FILES: Mutex<Option<RotatingLogs>> = Mutex::new(None);
+
+const LOG_NAMES: [&str; 3] = ["app.log", "app.1.log", "app.2.log"];
+
+struct RotatingLogs {
+    folder: PathBuf,
+    limit: usize,
+}
+
+impl RotatingLogs {
+    fn new(data_dir: &Path, limit: usize) -> io::Result<Self> {
+        let folder = data_dir.join("logs");
+        fs::create_dir_all(&folder)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Self { folder, limit })
+    }
+
+    fn append(&self, text: &str) -> io::Result<()> {
+        let path = self.folder.join(LOG_NAMES[0]);
+        let length = match fs::metadata(&path) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
+            Err(error) => return Err(error),
+        };
+        if length + text.len() as u64 > self.limit as u64 {
+            match fs::remove_file(self.folder.join(LOG_NAMES[2])) {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+            for index in (0..2).rev() {
+                match fs::rename(
+                    self.folder.join(LOG_NAMES[index]),
+                    self.folder.join(LOG_NAMES[index + 1]),
+                ) {
+                    Ok(()) => (),
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)?.write_all(text.as_bytes())
+    }
+
+    fn snapshot(&self) -> io::Result<Vec<(String, String)>> {
+        use std::io::Read;
+        let mut logs = Vec::new();
+        for name in LOG_NAMES.into_iter().rev() {
+            let path = self.folder.join(name);
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if !metadata.is_file() || metadata.len() > self.limit as u64 {
+                return Err(io::Error::other("invalid log file"));
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(path)?
+                .take(self.limit as u64)
+                .read_to_end(&mut bytes)?;
+            logs.push((
+                name.to_owned(),
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ));
+        }
+        Ok(logs)
+    }
+}
+
+/// Start persistence once the actual store directory is resolved, including startup events.
+pub(crate) fn persist(data_dir: &Path) -> io::Result<()> {
+    let held = ring();
+    let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    let logs = RotatingLogs::new(data_dir, LOG_CAPTURE_MAX_BYTES)?;
+    for line in &held.lines {
+        logs.append(line)?;
+    }
+    // Ensure an empty app.log exists even when startup emitted no events.
+    logs.append("")?;
+    *files = Some(logs);
+    Ok(())
+}
+
+/// Reading and rotation share a lock, so an export never races a rename.
+pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
+    let files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(logs) = files.as_ref() {
+        return logs.snapshot();
+    }
+    drop(files);
+    Ok(vec![(LOG_NAMES[0].to_owned(), recent_logs())])
+}
 
 /// A poisoned lock is still a ring: logging never fails, and never panics, because a thread died.
 fn ring() -> MutexGuard<'static, LogRing> {
@@ -80,9 +181,22 @@ fn kept_line(mut line: String) -> String {
     line
 }
 
-fn record(bytes: &[u8]) {
-    let line = kept_line(String::from_utf8_lossy(bytes).into_owned());
-    ring().push(line);
+fn record(bytes: &[u8]) -> String {
+    // Redact before truncation: cutting a quoted secret must never expose its prefix.
+    let line = kept_line(crate::log_redaction::redact_secrets(
+        &String::from_utf8_lossy(bytes),
+    ));
+    let mut held = ring();
+    held.push(line.clone());
+    if let Some(logs) = FILES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+    {
+        // Logging stays best effort (disk full, permissions); the ring remains available.
+        let _ = logs.append(&line);
+    }
+    line
 }
 
 /// The kept lines, oldest first: the newest [`LOG_CAPTURE_MAX_BYTES`] at most.
@@ -112,10 +226,10 @@ impl<'a> MakeWriter<'a> for CaptureWriter {
 impl Write for CaptureWriter {
     /// One call is one formatted event, ending in its newline.
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        record(bytes);
+        let line = record(bytes);
         if self.stderr {
             // The trace is best effort: a closed stderr never fails a log line.
-            let _ = io::stderr().write_all(bytes);
+            let _ = io::stderr().write_all(line.as_bytes());
         }
         Ok(bytes.len())
     }

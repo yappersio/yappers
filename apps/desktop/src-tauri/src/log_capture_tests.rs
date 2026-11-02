@@ -137,3 +137,43 @@ fn the_directives_parse_as_a_filter() {
         );
     }
 }
+
+#[test]
+fn files_rotate_at_the_limit_keep_three_and_survive_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let logs = RotatingLogs::new(root.path(), 12).unwrap();
+    for text in ["oldest\n", "second\n", "third!\n", "fourth\n"] {
+        logs.append(text).unwrap();
+    }
+    // Reopen without truncation; another app start keeps the earlier runs.
+    let reopened = RotatingLogs::new(root.path(), 12).unwrap();
+    reopened.append("last\n").unwrap();
+    let snapshot = reopened.snapshot().unwrap();
+    assert_eq!(
+        snapshot,
+        [
+            ("app.2.log".into(), "second\n".into()),
+            ("app.1.log".into(), "third!\n".into()),
+            ("app.log".into(), "fourth\nlast\n".into()),
+        ]
+    );
+    assert_eq!(fs::read_dir(root.path().join("logs")).unwrap().count(), 3);
+    for (_, text) in snapshot {
+        assert!(text.len() <= 12);
+    }
+}
+
+#[test]
+fn capture_redacts_before_persistence_and_before_cutting_a_long_line() {
+    let root = tempfile::tempdir().unwrap();
+    let logs = RotatingLogs::new(root.path(), LOG_CAPTURE_MAX_BYTES).unwrap();
+    let secret = "private-message-fragment ".repeat(LOG_LINE_MAX_BYTES);
+    let raw = format!("WARN hub_app: body=\"{secret}\" token=secret-value\n");
+    let safe = record(raw.as_bytes());
+    assert!(!recent_logs().contains("private-message-fragment"));
+    logs.append(&safe).unwrap();
+    let snapshot = logs.snapshot().unwrap();
+    assert!(!snapshot[0].1.contains("private-message-fragment"));
+    assert!(!snapshot[0].1.contains("secret-value"));
+    assert!(snapshot[0].1.contains("[redacted]"));
+}

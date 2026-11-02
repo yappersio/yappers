@@ -30,6 +30,31 @@ pub struct StagedLogs {
     destination: String,
 }
 
+/// Stage the same ZIP as desktop; the existing native bridge presents the share sheet.
+#[tauri::command]
+pub async fn export_logs(
+    input: crate::log_archive::LogExportInput,
+    app: AppHandle,
+) -> Result<StagedLogs, SaveLogsError> {
+    let folder = crate::received_file_safety::mobile_export_destination(&app)
+        .map_err(|_| refused("save_file_unavailable"))?;
+    tokio::task::spawn_blocking(move || {
+        let seconds = hub_core::time::unix_now_ms_saturating() / 1_000;
+        let path = folder.join(format!("yappers-logs-{seconds}.zip"));
+        let logs = log_capture::export_snapshot().map_err(|_| refused("save_file_write_failed"))?;
+        crate::save_file_commands::write_private_file_with(&path, |file| {
+            crate::log_archive::write_archive(&mut *file, &input, &logs)?;
+            file.sync_all()
+        })
+        .map_err(|_| refused("save_file_write_failed"))?;
+        Ok(StagedLogs {
+            destination: path.to_string_lossy().into_owned(),
+        })
+    })
+    .await
+    .map_err(|_| refused("save_file_write_failed"))?
+}
+
 /// Stages the diagnostics report and the recent log for the share sheet (see the module doc).
 #[tauri::command]
 pub async fn save_logs(diagnostics: String, app: AppHandle) -> Result<StagedLogs, SaveLogsError> {

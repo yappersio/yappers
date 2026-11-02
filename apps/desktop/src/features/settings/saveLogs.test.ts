@@ -5,9 +5,11 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 import { runSaveLogs, saveLogsNotice } from "./saveLogs";
 import { requestAndroidNative } from "../../shared/platform/androidNative";
+import { invoke } from "@tauri-apps/api/core";
+import { runExportLogs } from "./saveLogs";
 
 vi.mock("../../shared/platform/androidNative", () => ({ requestAndroidNative: vi.fn() }));
-afterEach(() => { vi.unstubAllGlobals(); vi.mocked(requestAndroidNative).mockReset(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.mocked(requestAndroidNative).mockReset(); vi.mocked(invoke).mockReset(); });
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -21,6 +23,41 @@ const CODES = [
   "save_file_unavailable",
   "save_logs_diagnostics_too_large",
 ];
+
+describe("ZIP log export", () => {
+  const input = { look: "sky-dark", locale: "en" } as const;
+  it("sends only look and locale to the archive command", async () => {
+    vi.mocked(invoke).mockResolvedValue({ destination: "C:/logs/test.zip" });
+    await expect(runExportLogs(input)).resolves.toEqual({ kind: "saved", destination: "C:/logs/test.zip" });
+    expect(invoke).toHaveBeenCalledExactlyOnceWith("export_logs", { input });
+  });
+  it("leaves a cancelled native save quiet", async () => {
+    vi.mocked(invoke).mockResolvedValue(null);
+    await expect(runExportLogs(input)).resolves.toEqual({ kind: "cancelled" });
+  });
+  it("surfaces archive write errors through the existing toast copy", async () => {
+    vi.mocked(invoke).mockRejectedValue({ code: "save_file_write_failed" });
+    const result = await runExportLogs(input);
+    expect(result).toEqual({ kind: "failed", code: "save_file_write_failed" });
+    expect(saveLogsNotice(result, enCatalog.diagnostics)).toMatchObject({ tone: "danger" });
+  });
+  it("shares an Android archive as application/zip", async () => {
+    vi.stubGlobal("navigator", { userAgent: "Android" });
+    vi.mocked(invoke).mockResolvedValue({ destination: "/cache/log.zip" });
+    vi.mocked(requestAndroidNative).mockResolvedValue({ destination: "share-sheet" });
+    await expect(runExportLogs(input)).resolves.toEqual({ kind: "shared" });
+    expect(requestAndroidNative).toHaveBeenCalledExactlyOnceWith("files.share", { path: "/cache/log.zip", mime: "application/zip" });
+  });
+  it("waits for iOS sharing and discards a cancelled archive without success", async () => {
+    vi.stubGlobal("navigator", { userAgent: "iPhone" });
+    vi.mocked(invoke).mockResolvedValue({ destination: "/cache/log.zip" });
+    vi.mocked(requestAndroidNative).mockResolvedValueOnce({ requestId: "share" })
+      .mockResolvedValueOnce({ destination: null }).mockResolvedValueOnce({});
+    await expect(runExportLogs(input)).resolves.toEqual({ kind: "cancelled" });
+    expect(requestAndroidNative).toHaveBeenNthCalledWith(2, "files.save", { requestId: "share", path: "/cache/log.zip" });
+    expect(requestAndroidNative).toHaveBeenLastCalledWith("files.discard", { requestId: "share", path: "/cache/log.zip" });
+  });
+});
 
 describe("runSaveLogs (test round 1, T26)", () => {
   it("shares staged iOS logs and discards the private copy after completion", async () => {

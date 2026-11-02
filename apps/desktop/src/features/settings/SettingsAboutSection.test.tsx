@@ -23,6 +23,12 @@ describe("About copy", () => {
     expect(textContent(header)).toContain(locale === "en" ? "This device" : "Bu cihaz");
     expect(byRole(html, "heading", locale === "en" ? "About & diagnostics" : "Hakkında")).not.toBeNull();
     expect(parts(parseMarkup(html), "settings-page", "diagnostics")).toHaveLength(1);
+    const exportRow = parts(parseMarkup(html), "settings-page", "row").find(row =>
+      textContent(row).includes(locale === "en" ? "Export logs" : "Günlükleri dışa aktar"));
+    expect(exportRow).toBeDefined();
+    expect(parts(exportRow!, "settings-page", "row-control")).toHaveLength(1);
+    expect(byRole(html, "button", locale === "en" ? "Save ZIP" : "ZIP kaydet")).not.toBeNull();
+    expect(parts(parseMarkup(html), "settings-page", "result")).toHaveLength(0);
     expect(html).toContain(locale === "en" ? "Data format version" : "Veri biçimi sürümü");
     expect(html).toContain("Monda");
     expect(html).toContain("Fira Code");

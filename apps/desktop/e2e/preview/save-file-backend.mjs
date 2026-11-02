@@ -234,6 +234,9 @@ export function saveFileHandlers(context) {
       if (typeof args.diagnostics !== "string") throw { code: "save_file_write_failed" };
       return answer("hub-logs-20260930-101500.txt");
     },
+    export_logs() {
+      return answer("yappers-logs-20261101-101500.zip");
+    },
     save_recovery_words(args) {
       const count = String(args.words ?? "").trim().split(/\s+/u).filter(Boolean).length;
       if (!WORD_COUNTS.includes(count)) throw { code: "recovery_words_invalid" };
