@@ -585,3 +585,99 @@ async fn sibling_wake_real_deadline_gateway_read_and_live_cancellation() {
     mailbox.shutdown().await;
     gateway_task.abort();
 }
+
+#[tokio::test]
+async fn sibling_wakes_the_original_phone_without_an_activation_rule() {
+    let (url, key, mut wakes, gateway_task) = gateway().await;
+    let mailbox = CurrentService::new(Some(url)).await;
+    let (_phone_dir, phone, phone_node) = mailbox.account().await;
+    let (_desktop_dir, desktop, _keys) = paired::join(
+        &phone,
+        &VaultPassword::new(crate::service_test_support::ACCOUNT_PASSWORD),
+    )
+    .await;
+    let desktop_node = desktop
+        .unlock_local_device_platform_user()
+        .await
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    mailbox.configure(&desktop);
+    mailbox.lookup(desktop_node.endpoint());
+    let account = phone_node.identity().account_id();
+    for row in phone
+        .store()
+        .mailbox()
+        .approved_slot_proposals(account)
+        .unwrap()
+    {
+        for exact in row.proposals.as_slice() {
+            desktop
+                .store()
+                .mailbox()
+                .record_enrollment_proposal(account, exact.decode().unwrap())
+                .unwrap();
+        }
+    }
+    let phone_push = crate::push_registration::PushNetwork {
+        app: phone.clone(),
+        endpoint: phone_node.endpoint().clone(),
+        device: phone_node.shared_signing_device(),
+        account_id: account,
+        poll: None,
+    };
+    let descriptor = hub_net::push::PushGatewayDescriptor {
+        key_id: hub_crypto::push::push_gateway_key_id(key.public_key()),
+        public_key: key.public_key(),
+    };
+    assert!(
+        phone_push
+            .register_with_gateways(
+                Some(hub_core::push::PushRegistrationPlain {
+                    version: WireVersion::new(),
+                    platform: hub_core::push::PushPlatform::FCM,
+                    environment: hub_core::push::PushEnvironment::PRODUCTION,
+                    token: hub_core::bounded::BoundedBytes::new(b"phone-only".to_vec()).unwrap(),
+                    voip_token: None,
+                    created_at_ms: test_now_ms(),
+                    ext: Default::default(),
+                }),
+                test_now_ms(),
+                &[descriptor]
+            )
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let desktop_push = crate::push_registration::PushNetwork {
+        app: desktop.clone(),
+        endpoint: desktop_node.endpoint().clone(),
+        device: desktop_node.shared_signing_device(),
+        account_id: account,
+        poll: None,
+    };
+    desktop_push
+        .wake_sibling((
+            phone_node.identity().device_id(),
+            phone_node.identity().device_generation(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), wakes.recv())
+            .await
+            .unwrap(),
+        Some(PushWakeClass::MESSAGE)
+    );
+    phone
+        .mailbox_resources
+        .close_from(phone_node.endpoint().id());
+    desktop
+        .mailbox_resources
+        .close_from(desktop_node.endpoint().id());
+    phone_node.shutdown().await;
+    desktop_node.shutdown().await;
+    mailbox.shutdown().await;
+    gateway_task.abort();
+}

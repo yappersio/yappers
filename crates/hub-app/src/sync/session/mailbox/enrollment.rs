@@ -12,7 +12,7 @@ pub(super) fn prepare(
     >],
 ) -> Result<(Vec<SlotProposalBatch>, bool), DocumentSyncSessionError> {
     let account = core.context.account_id();
-    let mut rows = match core.app.store.mailbox().enrollment_proposals(account) {
+    let mut rows = match core.app.store.mailbox().sync_slot_proposals(account) {
         Ok(rows) => rows,
         Err(MailboxError::PendingAuthority | MailboxError::Unsupported(_))
         | Err(MailboxError::Canonical(CanonicalWireError::Unknown(_))) => {
@@ -71,7 +71,7 @@ pub(super) fn prepare(
             changed |= record(core, own)?;
         }
         if changed {
-            rows = core.app.store.mailbox().enrollment_proposals(account)?;
+            rows = core.app.store.mailbox().sync_slot_proposals(account)?;
         }
         for row in &rows {
             if catalog.pin(row.store).is_none() {
@@ -104,7 +104,7 @@ pub(super) fn prepare(
         .app
         .store
         .mailbox()
-        .enrollment_proposals(account)?
+        .sync_slot_proposals(account)?
         .into_iter()
         .flat_map(|row| row.proposals.into_inner())
         .map(|value| value.decode())
@@ -229,7 +229,7 @@ impl MailboxExchange {
             .mailbox()
             .load_control_authority(account, account)?
             .ok_or(MailboxError::PendingAuthority)?;
-        let known = core.app.store.mailbox().enrollment_proposals(account)?;
+        let known = core.app.store.mailbox().sync_slot_proposals(account)?;
         if known
             .iter()
             .filter(|row| row.store == target && row.context == batch.context)

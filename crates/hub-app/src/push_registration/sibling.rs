@@ -134,6 +134,47 @@ fn targets(
     }
     // Immediate/later-enrolled slots require their retained accepted proposal
     // mapping. Unknown mapping remains pending; never guess or broadcast it.
+    let authority = store
+        .mailbox()
+        .load_control_authority(account, account)
+        .map_err(|_| PushAttemptError::Retry)?
+        .ok_or(PushAttemptError::Retry)?;
+    let manifest = authority.manifest().map_err(|_| PushAttemptError::Retry)?;
+    let context = hub_crypto::mailbox::SlotProposalContext::enrollment(
+        &roster
+            .certificate
+            .decode()
+            .map_err(|_| PushAttemptError::Retry)?,
+    )
+    .map_err(|_| PushAttemptError::Retry)?;
+    for row in store
+        .mailbox()
+        .approved_slot_proposals(account)
+        .map_err(|_| PushAttemptError::Retry)?
+    {
+        if row.store != service || row.context != *context.digest() {
+            continue;
+        }
+        for exact in row.proposals.as_slice() {
+            let batch = exact.decode().map_err(|_| PushAttemptError::Retry)?;
+            if (batch.device, batch.generation) != target {
+                continue;
+            }
+            let verified =
+                hub_crypto::mailbox::verify_slot_proposal_batch(&batch, &context, manifest)
+                    .map_err(|_| PushAttemptError::Retry)?;
+            for proof in verified.batch().proposals.as_slice() {
+                let proof = proof.decode().map_err(|_| PushAttemptError::Retry)?;
+                if roster.slots.as_slice().iter().any(|exact| {
+                    exact.decode().is_ok_and(|slot| {
+                        !slot.pending && slot.slot == proof.slot && slot.slot_key == proof.slot_key
+                    })
+                }) {
+                    slots.push(proof.slot);
+                }
+            }
+        }
+    }
     slots.sort_unstable();
     slots.dedup();
     Ok(slots)
