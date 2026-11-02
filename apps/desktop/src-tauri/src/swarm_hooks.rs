@@ -577,3 +577,53 @@ pub use crate::state::swarm_coverage::{effective_space_relays, ensure_space_sess
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};
 
 pub use crate::state::swarm_coverage::{backup_export, restore_file, restore_finish};
+
+/// Feature-gated product log capture, without installing a second global subscriber.
+pub fn log_writer() -> impl std::io::Write + Send {
+    crate::log_capture::swarm_writer()
+}
+/// Build and inspect the product ZIP, bypassing only the save picker.
+pub fn log_export_probe(message_canary: &str) -> Result<serde_json::Value, String> {
+    use std::io::{Cursor, Read};
+    let secret = "3f2a91bc".repeat(8);
+    let words =
+        "abandon ability able about above absent absorb abstract absurd abuse access accident";
+    tracing::info!("coverage-export-control key={secret} recovery={words}");
+    let logs = crate::log_capture::export_snapshot().map_err(|e| e.to_string())?;
+    let input = serde_json::from_value(serde_json::json!({"look":"sky-dark","locale":"en"}))
+        .map_err(|e| e.to_string())?;
+    let mut output = Cursor::new(Vec::new());
+    crate::log_archive::write_archive(&mut output, &input, &logs).map_err(|e| e.to_string())?;
+    if output.get_ref().len() > 3 * crate::log_capture::LOG_CAPTURE_MAX_BYTES + 4096 {
+        return Err("log archive exceeds bound".into());
+    }
+    let mut zip =
+        zip::ZipArchive::new(Cursor::new(output.into_inner())).map_err(|e| e.to_string())?;
+    let mut names = Vec::new();
+    let mut control = false;
+    let mut about = false;
+    for index in 0..zip.len() {
+        let mut entry = zip.by_index(index).map_err(|e| e.to_string())?;
+        let name = entry.name().to_owned();
+        if !["about.txt", "app.log", "app.1.log", "app.2.log"].contains(&name.as_str())
+            || names.contains(&name)
+        {
+            return Err("unexpected or duplicate archive entry".into());
+        }
+        let mut text = String::new();
+        entry.read_to_string(&mut text).map_err(|e| e.to_string())?;
+        if text.contains(message_canary) || text.contains(&secret) || text.contains(words) {
+            return Err("message text or secret leaked into log ZIP".into());
+        }
+        control |= text.contains("coverage-export-control");
+        about |= name == "about.txt"
+            && text.contains("App version:")
+            && text.contains("Build hash:")
+            && text.contains("OS:");
+        names.push(name);
+    }
+    if !control || !about {
+        return Err("empty capture or missing typed app facts".into());
+    }
+    Ok(serde_json::json!({"entries":names,"redacted":true}))
+}

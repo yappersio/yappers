@@ -315,3 +315,9 @@ pub(crate) fn install() {
 #[cfg(test)]
 #[path = "log_capture_tests.rs"]
 mod tests;
+
+/// The swarm tees its normal logger through the actual product capture writer.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn swarm_writer() -> impl std::io::Write + Send {
+    CaptureWriter { stderr: false }
+}

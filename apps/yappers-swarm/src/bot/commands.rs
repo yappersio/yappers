@@ -276,6 +276,8 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.scoped_leave_space(a.str("spaceId")?).await?,
         )?),
         "members" => members(bot, &a.str("spaceId")?).await,
+        "log_export_probe" => swarm_hooks::log_export_probe(&a.str("messageCanary")?)
+            .map_err(|e| CmdError::new("log_export", e)),
         "backup_export" => {
             swarm_hooks::backup_export(
                 &bot.state,
