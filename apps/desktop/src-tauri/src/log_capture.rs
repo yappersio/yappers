@@ -7,7 +7,7 @@
 
 use std::{
     collections::VecDeque,
-    fs::{self, OpenOptions},
+    fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard, PoisonError},
@@ -65,6 +65,8 @@ const LOG_NAMES: [&str; 3] = ["app.log", "app.1.log", "app.2.log"];
 struct RotatingLogs {
     folder: PathBuf,
     limit: usize,
+    file: Option<File>,
+    bytes: u64,
 }
 
 impl RotatingLogs {
@@ -76,17 +78,37 @@ impl RotatingLogs {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&folder, fs::Permissions::from_mode(0o700))?;
         }
-        Ok(Self { folder, limit })
+        let mut logs = Self {
+            folder,
+            limit,
+            file: None,
+            bytes: 0,
+        };
+        let file = logs.open_file()?;
+        logs.bytes = file.metadata()?.len();
+        logs.file = Some(file);
+        Ok(logs)
     }
 
-    fn append(&self, text: &str) -> io::Result<()> {
-        let path = self.folder.join(LOG_NAMES[0]);
-        let length = match fs::metadata(&path) {
-            Ok(metadata) => metadata.len(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => 0,
-            Err(error) => return Err(error),
-        };
-        if length + text.len() as u64 > self.limit as u64 {
+    fn append(&mut self, text: &str) -> io::Result<()> {
+        let result = self.append_line(text);
+        if result.is_err() {
+            // A later event retries opening the file. Never retain a failed handle.
+            self.file = None;
+        }
+        result
+    }
+
+    fn append_line(&mut self, text: &str) -> io::Result<()> {
+        if text.len() > self.limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "log line exceeds limit",
+            ));
+        }
+        if self.bytes.saturating_add(text.len() as u64) > self.limit as u64 {
+            // Close before renaming (especially on Windows).
+            self.file = None;
             match fs::remove_file(self.folder.join(LOG_NAMES[2])) {
                 Ok(()) => (),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -102,7 +124,31 @@ impl RotatingLogs {
                     Err(error) => return Err(error),
                 }
             }
+            self.bytes = 0;
         }
+        if self.file.is_none() {
+            self.file = Some(self.open_file()?);
+        }
+        let Some(file) = self.file.as_mut() else {
+            return Err(io::Error::other("log file unavailable"));
+        };
+        let mut remaining = text.as_bytes();
+        while !remaining.is_empty() {
+            match file.write(remaining) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => {
+                    // Also track partial writes, so recovery needs no metadata call.
+                    self.bytes += written as u64;
+                    remaining = &remaining[written..];
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    fn open_file(&self) -> io::Result<File> {
         let mut options = OpenOptions::new();
         options.create(true).append(true);
         #[cfg(unix)]
@@ -110,11 +156,17 @@ impl RotatingLogs {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        options.open(path)?.write_all(text.as_bytes())
+        options.open(self.folder.join(LOG_NAMES[0]))
     }
 
-    fn snapshot(&self) -> io::Result<Vec<(String, String)>> {
+    fn snapshot(&mut self) -> io::Result<Vec<(String, String)>> {
         use std::io::Read;
+        if let Some(file) = self.file.as_mut() {
+            if let Err(error) = file.flush() {
+                self.file = None;
+                return Err(error);
+            }
+        }
         let mut logs = Vec::new();
         for name in LOG_NAMES.into_iter().rev() {
             let path = self.folder.join(name);
@@ -143,20 +195,20 @@ impl RotatingLogs {
 pub(crate) fn persist(data_dir: &Path) -> io::Result<()> {
     let held = ring();
     let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
-    let logs = RotatingLogs::new(data_dir, LOG_CAPTURE_MAX_BYTES)?;
-    for line in &held.lines {
-        logs.append(line)?;
-    }
-    // Ensure an empty app.log exists even when startup emitted no events.
-    logs.append("")?;
+    let lines = held.lines.clone();
+    drop(held);
+    // Records can enter the ring while startup events are written to disk.
+    let mut logs = RotatingLogs::new(data_dir, LOG_CAPTURE_MAX_BYTES)?;
+    let written = lines.iter().try_for_each(|line| logs.append(line));
+    // Keep the writer installed after an initial write failure so later events can retry.
     *files = Some(logs);
-    Ok(())
+    written
 }
 
 /// Reading and rotation share a lock, so an export never races a rename.
 pub(crate) fn export_snapshot() -> io::Result<Vec<(String, String)>> {
-    let files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(logs) = files.as_ref() {
+    let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(logs) = files.as_mut() {
         return logs.snapshot();
     }
     drop(files);
@@ -186,12 +238,12 @@ fn record(bytes: &[u8]) -> String {
     let line = kept_line(crate::log_redaction::redact_secrets(
         &String::from_utf8_lossy(bytes),
     ));
-    let mut held = ring();
-    held.push(line.clone());
+    // Drop the ring guard before waiting for FILES or doing any file I/O.
+    ring().push(line.clone());
     if let Some(logs) = FILES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
+        .as_mut()
     {
         // Logging stays best effort (disk full, permissions); the ring remains available.
         let _ = logs.append(&line);

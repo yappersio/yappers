@@ -141,12 +141,13 @@ fn the_directives_parse_as_a_filter() {
 #[test]
 fn files_rotate_at_the_limit_keep_three_and_survive_restart() {
     let root = tempfile::tempdir().unwrap();
-    let logs = RotatingLogs::new(root.path(), 12).unwrap();
+    let mut logs = RotatingLogs::new(root.path(), 12).unwrap();
     for text in ["oldest\n", "second\n", "third!\n", "fourth\n"] {
         logs.append(text).unwrap();
     }
     // Reopen without truncation; another app start keeps the earlier runs.
-    let reopened = RotatingLogs::new(root.path(), 12).unwrap();
+    drop(logs);
+    let mut reopened = RotatingLogs::new(root.path(), 12).unwrap();
     reopened.append("last\n").unwrap();
     let snapshot = reopened.snapshot().unwrap();
     assert_eq!(
@@ -161,12 +162,17 @@ fn files_rotate_at_the_limit_keep_three_and_survive_restart() {
     for (_, text) in snapshot {
         assert!(text.len() <= 12);
     }
+    // The size recovered at reopen must trigger the next rotation too.
+    reopened.append("next\n").unwrap();
+    let continued = reopened.snapshot().unwrap();
+    assert_eq!(continued.last().unwrap().1, "next\n");
+    assert!(continued.iter().all(|(_, text)| text.len() <= 12));
 }
 
 #[test]
 fn capture_redacts_before_persistence_and_before_cutting_a_long_line() {
     let root = tempfile::tempdir().unwrap();
-    let logs = RotatingLogs::new(root.path(), LOG_CAPTURE_MAX_BYTES).unwrap();
+    let mut logs = RotatingLogs::new(root.path(), LOG_CAPTURE_MAX_BYTES).unwrap();
     let secret = "private-message-fragment ".repeat(LOG_LINE_MAX_BYTES);
     let raw = format!("WARN hub_app: body=\"{secret}\" token=secret-value\n");
     let safe = record(raw.as_bytes());
@@ -176,4 +182,45 @@ fn capture_redacts_before_persistence_and_before_cutting_a_long_line() {
     assert!(!snapshot[0].1.contains("private-message-fragment"));
     assert!(!snapshot[0].1.contains("secret-value"));
     assert!(snapshot[0].1.contains("[redacted]"));
+}
+
+#[test]
+fn rotation_keeps_newest_lines_with_at_most_three_bounded_files() {
+    let root = tempfile::tempdir().unwrap();
+    let limit = 32;
+    let mut logs = RotatingLogs::new(root.path(), limit).unwrap();
+    let mut emitted = String::new();
+    for index in 0..100 {
+        let text = format!("log {index:03}\n");
+        emitted.push_str(&text);
+        logs.append(&text).unwrap();
+        let snapshot = logs.snapshot().unwrap();
+        let files = fs::read_dir(root.path().join("logs")).unwrap().count();
+        assert!(files <= 3);
+        assert_eq!(files, snapshot.len());
+        assert!(snapshot.iter().all(|(_, text)| text.len() <= limit));
+        let recent = snapshot
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>();
+        // Two full backups plus the current file's one to four eight-byte lines.
+        let kept_bytes = emitted.len().min(2 * limit + (index % 4 + 1) * text.len());
+        assert_eq!(recent, emitted[emitted.len() - kept_bytes..]);
+    }
+}
+
+#[test]
+fn a_failed_handle_is_dropped_and_the_next_line_reopens_the_file() {
+    let root = tempfile::tempdir().unwrap();
+    let mut logs = RotatingLogs::new(root.path(), 32).unwrap();
+    logs.append("before\n").unwrap();
+    // A read-only handle deterministically refuses writes on every platform.
+    logs.file = Some(File::open(root.path().join("logs/app.log")).unwrap());
+    assert!(logs.append("failed\n").is_err());
+    assert!(logs.file.is_none());
+    logs.append("after\n").unwrap();
+    assert_eq!(
+        logs.snapshot().unwrap(),
+        [("app.log".into(), "before\nafter\n".into())]
+    );
 }
