@@ -489,6 +489,31 @@ fn error_code(error: &str) -> &str {
     error.split(' ').next().unwrap_or(error)
 }
 
+/// Keep planned deletions, downloader bans/churn and unavailable holders named
+/// separately. Every other failed fetch is a product failure and fails the run.
+fn record_download_failure(report: &mut BloatReport, records: &Records, download: &DownloadRecord) {
+    let error = download.error.as_deref().unwrap_or_default();
+    if let Some(why) = expected_failure(records, download) {
+        *report
+            .downloads_expected
+            .entry(format!("{why} ({})", error_code(error)))
+            .or_default() += 1;
+        return;
+    }
+    *report
+        .downloads_failed
+        .entry(error_code(error).to_owned())
+        .or_default() += 1;
+    report.findings.push(Finding {
+        category: "bloat_download_failed".to_owned(),
+        hard: true,
+        device: Some(download.device.clone()),
+        account: None,
+        item: Some(download.message.clone()),
+        detail: format!("{}: {error}", download.file),
+    });
+}
+
 #[allow(clippy::too_many_lines, clippy::cast_precision_loss)]
 #[must_use]
 pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
@@ -592,30 +617,13 @@ pub fn analyze(bloat: &Bloat, ledger: &Ledger) -> BloatReport {
     }
     let mut download_ms = Vec::new();
     for download in &records.downloads {
-        let error = download.error.as_deref().unwrap_or_default();
         if download.ok || download.skipped.is_some() {
             *report
                 .downloads
                 .entry(outcome(download.ok, &download.skipped, &download.error))
                 .or_default() += 1;
-        } else if let Some(why) = expected_failure(&records, download) {
-            *report
-                .downloads_expected
-                .entry(format!("{why} ({})", error_code(error)))
-                .or_default() += 1;
         } else {
-            *report
-                .downloads_failed
-                .entry(error_code(error).to_owned())
-                .or_default() += 1;
-            report.findings.push(Finding {
-                category: "bloat_download_failed".to_owned(),
-                hard: false,
-                device: Some(download.device.clone()),
-                account: None,
-                item: Some(download.message.clone()),
-                detail: format!("{}: {error}", download.file),
-            });
+            record_download_failure(&mut report, &records, download);
         }
         if download.sha_matches == Some(false) {
             report.findings.push(Finding {
@@ -1428,7 +1436,10 @@ impl BloatReport {
             ("DMs", &self.dms),
             ("follow-ups", &self.followups),
             ("downloads", &self.downloads),
-            ("downloads the plan ended", &self.downloads_expected),
+            (
+                "downloads the plan ended (non-fatal)",
+                &self.downloads_expected,
+            ),
             ("downloads failed", &self.downloads_failed),
         ] {
             let list: Vec<String> = counts
@@ -1938,6 +1949,56 @@ mod tests {
         assert_eq!(expected_failure(&records, &download), None, "banned");
         assert_eq!(error_code("fetch_verify: bot_exited"), "bot_exited");
         assert_eq!(error_code(HUNG), "fetch_hung");
+    }
+
+    #[test]
+    fn unexpected_download_failures_are_hard() {
+        for error in [HUNG, "fetch_hung no outcome within 600 s, stuck in hash"] {
+            let (records, download) = waited(error);
+            let mut report = BloatReport::default();
+            record_download_failure(&mut report, &records, &download);
+            assert_eq!(report.downloads_failed["fetch_hung"], 1);
+            assert!(report.downloads_expected.is_empty());
+            assert_eq!(report.findings.len(), 1);
+            let finding = &report.findings[0];
+            assert!(finding.hard);
+            assert_eq!(finding.category, "bloat_download_failed");
+            assert_eq!(finding.device.as_deref(), Some("r01-d1"));
+            assert_eq!(finding.item.as_deref(), Some("m1"));
+        }
+    }
+
+    #[test]
+    fn planned_download_failures_stay_named_and_nonfatal() {
+        for (error, why) in [
+            (HUNG, "no_holder"),
+            ("nonce_not_found no channel message carries m1", "deleted"),
+            ("scoped_no_channel_access", "downloader_banned"),
+            ("fetch_verify: bot_exited", "downloader_churn"),
+        ] {
+            let (mut records, download) = waited(error);
+            match why {
+                "no_holder" => records.offline.push(down("a01-d1", 90, Some(800))),
+                "deleted" => records.followups.push(super::super::FollowupRecord {
+                    kind: "delete".into(),
+                    message: "m1".into(),
+                    ok: true,
+                    done_at: Some(300_000),
+                    ..Default::default()
+                }),
+                "downloader_banned" => records.bans.push(ban("r01", 650)),
+                "downloader_churn" => records.offline.push(down("r01-d1", 700, Some(900))),
+                _ => unreachable!(),
+            }
+            let mut report = BloatReport::default();
+            record_download_failure(&mut report, &records, &download);
+            assert_eq!(
+                report.downloads_expected[&format!("{why} ({})", error_code(error))],
+                1
+            );
+            assert!(report.downloads_failed.is_empty());
+            assert!(report.findings.is_empty(), "{why} must not fail the run");
+        }
     }
 
     #[test]
