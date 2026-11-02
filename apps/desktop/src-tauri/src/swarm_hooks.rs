@@ -575,3 +575,5 @@ pub use crate::state::ConnectionPrivacy;
 pub use crate::state::swarm_coverage::{effective_space_relays, ensure_space_session};
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};
+
+pub use crate::state::swarm_coverage::{backup_export, restore_file, restore_finish};

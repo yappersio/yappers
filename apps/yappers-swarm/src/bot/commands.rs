@@ -276,6 +276,43 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.scoped_leave_space(a.str("spaceId")?).await?,
         )?),
         "members" => members(bot, &a.str("spaceId")?).await,
+        "backup_export" => {
+            swarm_hooks::backup_export(
+                &bot.state,
+                a.str("accountId")?,
+                &bot.work_dir.join("coverage.yappers-backup"),
+            )
+            .await
+            .map_err(|e| CmdError::new("backup_export", e))?;
+            Ok(json!({"saved":true}))
+        }
+        "restore_begin" => {
+            if std::env::var("HUB_SWARM_RESTORE_FIXTURE").as_deref() != Ok("1") {
+                return Err(CmdError::bad_args("restore fixture not enabled"));
+            }
+            let words = std::fs::read_to_string(bot.work_dir.join("recovery-words"))
+                .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?;
+            bot.state.import_account_with_password(words, None).await?;
+            if a.bool_or("file", false) {
+                swarm_hooks::restore_file(
+                    &bot.state,
+                    a.str("accountId")?,
+                    &bot.work_dir.join("coverage.yappers-backup"),
+                )
+                .await
+                .map_err(|e| CmdError::new("restore_file", e))?;
+            }
+            swarm_hooks::spawn_network_start(Arc::clone(&bot.state));
+            Ok(json!({"started":true}))
+        }
+        "restore_status" => Ok(to_json(&bot.state.restore_backup_search().await?)?),
+        "restore_confirm" => Ok(to_json(&bot.state.confirm_restore_backup(true).await?)?),
+        "restore_finish" => {
+            swarm_hooks::restore_finish(&bot.state, a.str("accountId")?, a.str("hash")?)
+                .await
+                .map_err(|e| CmdError::new("restore_finish", e))?;
+            Ok(json!({}))
+        }
         "push_test_register" | "push_test_wake" => {
             // Reject before parsing token arguments or invoking any app registration path.
             if std::env::var("HUB_SWARM_MAILBOX_MODE").as_deref() != Ok("local") {
@@ -453,6 +490,10 @@ async fn create_account(bot: &Bot, a: &Args<'_>) -> CmdResult {
         .split_whitespace()
         .map(str::to_owned)
         .collect();
+    if std::env::var("HUB_SWARM_RESTORE_FIXTURE").as_deref() == Ok("1") {
+        std::fs::write(bot.work_dir.join("recovery-words"), words.join(" "))
+            .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?;
+    }
     let verification = created["verificationPositions"]
         .as_array()
         .into_iter()

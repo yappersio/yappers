@@ -256,3 +256,59 @@ pub async fn push_test_wake(state: &DesktopState) -> Result<(), String> {
         Ok(())
     }
 }
+
+/// The normal export path after its picker, restricted by its existing destination admission.
+pub async fn backup_export(
+    state: &DesktopState,
+    account: String,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let documents: Vec<_> = [
+        "appearance",
+        "notifications",
+        "notification-levels",
+        "interface-sounds",
+        "idle-lock",
+        "link-policy",
+    ]
+    .iter()
+    .map(|key| serde_json::json!({"key":key,"value":"{}"}))
+    .collect();
+    let input=serde_json::from_value(serde_json::json!({"accountId":account,"language":"en","theme":"default","documents":documents,"spaces":[]})).map_err(|e|e.to_string())?;
+    let prepared = state
+        .prepare_desktop_account_export(input)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    state
+        .save_desktop_account_export(prepared, Some(path), None)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    Ok(())
+}
+/// Stage the picked file through the normal restore binding and signature checks.
+pub async fn restore_file(
+    state: &DesktopState,
+    account: String,
+    path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    let binding = state
+        .prepare_restore_backup(account)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    let result = state
+        .stage_restore_backup(binding, path)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+/// Finish only after the caller has verified the restored frontend preference capture.
+pub async fn restore_finish(
+    state: &DesktopState,
+    account: String,
+    hash: String,
+) -> Result<(), String> {
+    state
+        .finish_backup_import(account, hash)
+        .await
+        .map_err(|e| e.code.to_owned())
+}

@@ -684,6 +684,9 @@ async fn run(args: SwarmArgs) -> ExitCode {
             .expect("serializable push capability");
         env.push(("HUB_SWARM_PUSH_LOCAL".into(), cap));
     }
+    if config.coverage.contains(&9) {
+        env.push(("HUB_SWARM_RESTORE_FIXTURE".into(), "1".into()));
+    }
     env.extend(profiled_bot_env());
     if config.local_only() {
         env.push(("HUB_NETWORK_LOCAL_ONLY".to_owned(), "1".to_owned()));
@@ -1513,6 +1516,11 @@ fn apply_bloat_flags(args: &SwarmArgs, config: &mut Config) -> Result<(), String
 }
 
 fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
+    if run.config.coverage.contains(&9) {
+        for slot in run.fleet.slots() {
+            let _ = std::fs::remove_file(slot.work_dir.join("recovery-words"));
+        }
+    }
     ledger::lock(&run.ledger).end_phases();
     let mut resources = run
         .resources
