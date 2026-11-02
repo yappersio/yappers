@@ -118,6 +118,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "dm_activity" => Ok(to_json(&bot.state.recent_activity().await?)?),
+        "coverage_mailbox_state" => {
+            swarm_hooks::mailbox_state(&bot.state).map_err(|e| CmdError::new("mailbox_fixture", e))
+        }
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
         "dm_page" => Ok(to_json(
             &bot.state.conversation_page(a.str("peer")?, None).await?,

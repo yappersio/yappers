@@ -251,9 +251,14 @@ impl Fleet {
         &self,
         devices: Vec<(String, PathBuf)>,
         events: mpsc::UnboundedSender<FleetEvent>,
+        env: &[(String, String)],
     ) -> Result<Arc<Self>, String> {
         let mut launch = self.launch.clone();
         launch.relay_only.clear();
+        for (key, value) in env {
+            launch.env.retain(|(old, _)| old != key);
+            launch.env.push((key.clone(), value.clone()));
+        }
         Self::new(launch, devices, events)
     }
 

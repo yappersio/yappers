@@ -9,6 +9,7 @@ use fixture::{fixture, setup};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 mod calls;
+mod enrollment;
 mod fixture;
 mod friends;
 mod governance;
@@ -150,13 +151,65 @@ pub async fn run(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for rank in &exec.config.coverage {
-        let isolated = fixture(exec, *rank).await;
+        let mut stores = if matches!(rank, 16..=18 | 22 | 24) {
+            if exec.config.network.mailbox != "local" {
+                findings.push(Finding {
+                    category: format!("coverage_rank_{rank}"),
+                    hard: true,
+                    device: None,
+                    account: None,
+                    item: None,
+                    detail: "run-owned local stores required".into(),
+                });
+                continue;
+            }
+            let root = exec
+                .fleet
+                .slots()
+                .next()
+                .unwrap()
+                .data_dir
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(format!("coverage-{rank}-mailboxes"));
+            match crate::mailbox::coverage::Stores::start(root, if *rank == 22 { 3 } else { 2 })
+                .await
+            {
+                Ok(value) => Some(value),
+                Err(detail) => {
+                    findings.push(Finding {
+                        category: format!("coverage_rank_{rank}"),
+                        hard: true,
+                        device: None,
+                        account: None,
+                        item: None,
+                        detail,
+                    });
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        if *rank == 16 {
+            stores.as_mut().unwrap().down(1).await.unwrap();
+        }
+        let isolated = fixture(
+            exec,
+            *rank,
+            stores.as_ref().map_or(&[], |s| s.env.as_slice()),
+        )
+        .await;
         let result = match &isolated {
             Err(error) => Err(error.clone()),
             Ok(probe) => {
                 let result = match setup(probe).await {
                     Err(error) => Err(format!("fixture: {error}")),
-                    Ok(()) => run_rank(probe, *rank, gateway).await,
+                    Ok(()) => run_rank(probe, *rank, gateway, stores.as_mut()).await,
                 };
                 probe.stop_probes();
                 probe.fleet.stop_all(true).await;
@@ -190,6 +243,12 @@ pub async fn run(
                 result
             }
         };
+        if let Some(stores) = &mut stores {
+            if let Err(error) = stores.shutdown().await {
+                exec.log
+                    .write(&json!({"event":"coverage_store_shutdown", "rank":rank, "error":error}));
+            }
+        }
         ledger::lock(&exec.ledger)
             .coverage
             .insert(*rank, result.is_ok());
@@ -222,6 +281,7 @@ async fn run_rank(
     exec: &Arc<Exec>,
     rank: u8,
     gateway: Option<&crate::push::RecordingGateway>,
+    stores: Option<&mut crate::mailbox::coverage::Stores>,
 ) -> Result<(), String> {
     match rank {
         1 => mailbox::mailbox(exec).await,
@@ -237,6 +297,7 @@ async fn run_rank(
         11 => groups::groups(exec).await,
         12 => messages::logs(exec).await,
         13 => messages::mentions(exec).await,
+        16 => enrollment::late_store(exec, stores.ok_or("local stores missing")?).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

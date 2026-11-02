@@ -333,7 +333,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     config.coverage.sort_unstable();
     config.coverage.dedup();
-    if config.coverage.iter().any(|rank| !(1..=14).contains(rank))
+    if config
+        .coverage
+        .iter()
+        .any(|rank| !((1..=14).contains(rank) || (16..=27).contains(rank)))
         || (config.coverage.contains(&14) && !config.bloat.enabled)
         || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
         || (args.infra_off && !config.coverage.is_empty())

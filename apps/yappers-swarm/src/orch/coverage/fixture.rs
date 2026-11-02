@@ -56,7 +56,11 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             devices,
         });
     }
-    for index in 1..if rank == 4 { 1 } else { plan.accounts.len() } {
+    for index in 1..if matches!(rank, 4 | 16 | 18 | 19 | 25) {
+        1
+    } else {
+        plan.accounts.len()
+    } {
         plan.friendships.push(PlanFriendship {
             id: format!("cov{rank:02}-f{index}"),
             requester: plan.accounts[0].id.clone(),
@@ -77,7 +81,11 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     plan
 }
 
-pub(super) async fn fixture(base: &Arc<Exec>, rank: u8) -> Result<Arc<Exec>, String> {
+pub(super) async fn fixture(
+    base: &Arc<Exec>,
+    rank: u8,
+    env: &[(String, String)],
+) -> Result<Arc<Exec>, String> {
     let plan = fixture_plan(&base.plan, rank);
     let root = base
         .fleet
@@ -96,6 +104,7 @@ pub(super) async fn fixture(base: &Arc<Exec>, rank: u8) -> Result<Arc<Exec>, Str
             .map(|d| (d.id.clone(), root.join(&d.id)))
             .collect(),
         tx,
+        env,
     )?;
     let ledger = Arc::new(Mutex::new(ledger::Ledger::default()));
     ledger::spawn_recorder(Arc::clone(&ledger), rx, base.log.clone());
