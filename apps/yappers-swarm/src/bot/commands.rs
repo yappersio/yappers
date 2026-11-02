@@ -968,7 +968,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("channelId")?,
                 a.str("text")?,
                 None,
-                Vec::new(),
+                a.strings("mentions"),
                 None,
             )
             .await?,
