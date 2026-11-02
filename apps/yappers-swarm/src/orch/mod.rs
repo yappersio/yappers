@@ -1677,7 +1677,10 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
         );
     }
     if let Some(bloat) = &run.bloat {
-        let bloat_report = bloat::analysis::analyze(bloat, &ledger);
+        let mut bloat_report = bloat::analysis::analyze(bloat, &ledger);
+        if run.config.coverage.contains(&14) {
+            bloat::analysis::budgets(&mut bloat_report, &run.config.bloat, &resources);
+        }
         bloat::analysis::attach(
             bloat,
             &bloat_report,

@@ -1961,3 +1961,73 @@ mod tests {
         assert_eq!(Percentiles::of(Vec::new(), 0).p50_ms, None);
     }
 }
+
+/// Optional regression gate over the already collected samples; no extra load or waits.
+pub fn budgets(
+    report: &mut BloatReport,
+    config: &crate::config::BloatConfig,
+    resources: &BTreeMap<String, super::super::resources::DeviceResources>,
+) {
+    let rss = (!resources.is_empty() && resources.values().all(|r| r.samples > 0)).then(|| {
+        resources
+            .values()
+            .map(|r| r.peak_rss_bytes)
+            .max()
+            .unwrap_or(0)
+    });
+    let store = report
+        .disk
+        .iter()
+        .chain(&report.banned_left)
+        .map(|d| d.total)
+        .max();
+    let writes = (!report.perf.write_churn.is_empty() && report.perf.messages > 0).then(|| {
+        report
+            .perf
+            .write_churn
+            .iter()
+            .map(|r| u128::from(r.bytes))
+            .sum::<u128>()
+            .div_ceil(u128::from(report.perf.messages))
+    });
+    for (metric, value, budget) in [
+        ("peak_rss", rss.map(u128::from), config.max_rss_bytes),
+        (
+            "settled_store",
+            store.map(u128::from),
+            config.max_store_bytes,
+        ),
+        (
+            "write_bytes_per_message",
+            writes,
+            config.max_write_bytes_per_message,
+        ),
+    ] {
+        if !within_budget(value, budget) {
+            report.findings.push(Finding {
+                category: format!("bloat_budget_{metric}"),
+                hard: true,
+                device: None,
+                account: None,
+                item: None,
+                detail: format!(
+                    "observed {value:?}, budget {budget:?}; absent measurements or budgets fail"
+                ),
+            });
+        }
+    }
+    report.pass = report.findings.iter().all(|f| !f.hard);
+}
+fn within_budget(value: Option<u128>, budget: Option<u64>) -> bool {
+    matches!((value,budget),(Some(value),Some(budget)) if value<=u128::from(budget))
+}
+#[cfg(test)]
+mod budget_tests {
+    #[test]
+    fn missing_samples_and_over_budget_fail() {
+        assert!(super::within_budget(Some(10), Some(10)));
+        assert!(!super::within_budget(Some(11), Some(10)));
+        assert!(!super::within_budget(None, Some(10)));
+        assert!(!super::within_budget(Some(10), None));
+    }
+}

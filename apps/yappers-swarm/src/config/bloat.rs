@@ -16,6 +16,10 @@ const QUIET_MEMBERS: u32 = 8;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BloatConfig {
+    /// Rank 14 gates: explicit coordinator budgets, per process/store and per sent message.
+    pub max_rss_bytes: Option<u64>,
+    pub max_store_bytes: Option<u64>,
+    pub max_write_bytes_per_message: Option<u64>,
     pub enabled: bool,
     /// `heavy` (5 msg/s), `light` (1 msg/s), `quiet` (light's load per
     /// member on 8 members) or `quick` (the smoke check); a name for the
@@ -172,6 +176,9 @@ pub struct BloatConfig {
 impl Default for BloatConfig {
     fn default() -> Self {
         Self {
+            max_rss_bytes: None,
+            max_store_bytes: None,
+            max_write_bytes_per_message: None,
             enabled: false,
             profile: "heavy".to_owned(),
             rate_per_s: 5.0,
