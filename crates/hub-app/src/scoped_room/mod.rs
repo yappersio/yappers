@@ -1256,6 +1256,13 @@ pub enum ScopedRoomError {
     /// of more entries than a word filter holds.
     #[error("word filter of {actual} entries exceeds the bound of {max}")]
     WordFilterEntriesExceeded { max: usize, actual: usize },
+    /// A prune cannot represent all pins it was asked to keep.
+    #[error("channel {channel_id:?} has {actual} pinned messages to keep, exceeding {max}")]
+    PrunePinsExceeded {
+        channel_id: RoomChannelId,
+        max: usize,
+        actual: usize,
+    },
     /// Test round 1, T34: [`ScopedRoomUseCases::approve_message`]'s refusal
     /// when `revision_operation_id` is not the current revision of a message
     /// of `channel_id` the word filter holds here now: edited, deleted,

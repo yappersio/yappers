@@ -637,7 +637,7 @@ impl ScopedRoomUseCases {
             channel_id,
             revision_operation_id,
         };
-        index::ensure_index_ready(&self.app, room_id)?;
+        index::ensure_index_ready_held(&self.app, room_id)?;
         let message = self
             .resolve_message(room_id, channel_id, create_operation_id)?
             .ok_or_else(not_held)?;

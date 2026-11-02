@@ -354,30 +354,31 @@ impl ScopedRoomUseCases {
     }
 
     /// The pinned creates of `channel_id` signed before `before_ms` a prune
-    /// keeps, ascending: the newest [`ROOM_CONTENT_PRUNE_KEPT`] of them.
+    /// keeps, ascending. Refuses the prune if the wire bound cannot keep every pin.
     fn kept_pins(
         &self,
         state: &GovernanceState,
         channel_id: RoomChannelId,
         before_ms: u64,
     ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
-        let mut pinned = Vec::new();
+        let mut kept = Vec::new();
         for (_, message) in state.live_pins(channel_id) {
-            if let Some(created_at_ms) =
-                index::content_created_at(&self.app, state.room_id(), message)?
-                && created_at_ms < before_ms
+            // Unknown creation times must be protected too: content may arrive later.
+            if index::content_created_at(&self.app, state.room_id(), message)?
+                .is_none_or(|created_at_ms| created_at_ms < before_ms)
             {
-                pinned.push((created_at_ms, message));
+                kept.push(message);
             }
         }
-        pinned.sort_unstable_by(|a, b| b.cmp(a));
-        let mut kept: Vec<RoomOperationId> = pinned
-            .into_iter()
-            .map(|(_, message)| message)
-            .take(ROOM_CONTENT_PRUNE_KEPT)
-            .collect();
         kept.sort_unstable();
         kept.dedup();
+        if kept.len() > ROOM_CONTENT_PRUNE_KEPT {
+            return Err(ScopedRoomError::PrunePinsExceeded {
+                channel_id,
+                max: ROOM_CONTENT_PRUNE_KEPT,
+                actual: kept.len(),
+            });
+        }
         Ok(kept)
     }
 }

@@ -1594,3 +1594,131 @@ async fn p8_probation_attachments_and_rejoins_use_the_signed_incarnation() {
         vec![("new incarnation".into(), true)]
     );
 }
+
+/// Duplicate pins must not consume the keep bound; overflow refuses before deletion.
+#[test]
+fn prune_deduplicates_pins_and_refuses_to_drop_any_over_the_bound() {
+    let owner = TestAccount::create("prune-pin-bound");
+    let moderator = TestAccount::create("prune-pin-moderator");
+    let (room_id, channel_id) = room_with_members(&owner, &[&moderator], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .appoint_admin(owner.device(), room_id, moderator.account_id(), 2_000)
+        .unwrap();
+    sync_governance(&owner, &moderator, room_id, channel_id);
+    for n in 0..=hub_core::limits::ROOM_CONTENT_PRUNE_KEPT {
+        rooms
+            .send_text(
+                owner.device(),
+                room_id,
+                channel_id,
+                "keep",
+                10_000 + n as u64 * 1_000,
+            )
+            .unwrap();
+    }
+    let first = rooms
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 100,
+            },
+        )
+        .unwrap()
+        .messages;
+    // The moderators pin independently, before either sees the other's pin.
+    import_scope(
+        &owner,
+        &moderator,
+        room_id,
+        lane_of(&owner, room_id, channel_id, owner.account_id()),
+    );
+    moderator
+        .app
+        .scoped_rooms()
+        .pin_message(
+            moderator.device(),
+            room_id,
+            channel_id,
+            first[1].message_id,
+            100_000,
+        )
+        .unwrap();
+    for (n, message) in first.iter().enumerate() {
+        rooms
+            .pin_message(
+                owner.device(),
+                room_id,
+                channel_id,
+                message.message_id,
+                100_000 + n as u64,
+            )
+            .unwrap();
+    }
+    assert_eq!(first.len(), hub_core::limits::ROOM_CONTENT_PRUNE_KEPT + 1);
+    assert!(matches!(
+        rooms.prune_content(owner.device(), room_id, None, 90_000, true, 200_000),
+        Err(ScopedRoomError::PrunePinsExceeded { actual: 65, .. })
+    ));
+    assert_eq!(
+        rooms
+            .prune_preview(room_id, None, 90_000, false)
+            .unwrap()
+            .messages,
+        65
+    );
+    // Drop one unique pin, then receive the concurrent duplicate beyond the record bound.
+    rooms
+        .unpin_message(
+            owner.device(),
+            room_id,
+            channel_id,
+            first[0].message_id,
+            201_000,
+        )
+        .unwrap();
+    import_scope(
+        &moderator,
+        &owner,
+        room_id,
+        authoring::channel_scope(room_id, channel_id),
+    );
+    assert_eq!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .live_pins(channel_id)
+            .count(),
+        65
+    );
+    assert_eq!(
+        rooms
+            .prune_preview(room_id, None, 90_000, true)
+            .unwrap()
+            .messages,
+        1
+    );
+    rooms
+        .prune_content(owner.device(), room_id, None, 90_000, true, 210_000)
+        .unwrap();
+    let remaining = rooms
+        .messages(
+            owner.device(),
+            room_id,
+            channel_id,
+            ScopedMessagePageRequest {
+                before: None,
+                limit: 100,
+            },
+        )
+        .unwrap()
+        .messages;
+    assert_eq!(remaining.len(), 64);
+    assert!(first[1..].iter().all(|pin| {
+        remaining
+            .iter()
+            .any(|message| message.message_id == pin.message_id)
+    }));
+}

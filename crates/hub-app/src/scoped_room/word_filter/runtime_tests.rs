@@ -536,6 +536,20 @@ fn a_hold_covers_messages_from_the_rule_on_until_approved_or_deleted() {
     assert_eq!(queued, [members, held]);
     assert!(queue.iter().all(|item| item.channel_id == channel_id));
 
+    // Leave a durable permission reconciliation marker, as an interrupted change does.
+    let mut marker = room_id.as_bytes().to_vec();
+    marker.push(0x71);
+    let mut delta = hub_store::RoomScopedIndexDelta::default();
+    delta.put(
+        hub_store::RoomScopedIndexTable::IndexMeta,
+        &marker,
+        &1_u64.to_be_bytes(),
+    );
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    assert!(
+        super::super::index::permission_target_dirty(owner.app.store(), room_id, None).unwrap()
+    );
+
     // An approval shows the message to everyone once it arrives; a second
     // one is refused.
     owner
