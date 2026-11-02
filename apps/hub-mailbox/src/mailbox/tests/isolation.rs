@@ -12,7 +12,13 @@ async fn revocation_after_auth_takes_effect_on_the_existing_connection() {
     let f = Fixture::new(70).await;
     let other = connect(
         &f.network,
-        f.service.shared.store.config().endpoint_key.into_bytes(),
+        f.service
+            .shared
+            .store()
+            .unwrap()
+            .config()
+            .endpoint_key
+            .into_bytes(),
         98,
     )
     .await;

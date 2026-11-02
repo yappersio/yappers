@@ -57,7 +57,7 @@ impl Signup {
             .endpoint_key
             .sign_work_offer(
                 f.roster.store_id,
-                f.service.shared.store.config().endpoint_key,
+                f.service.shared.store().unwrap().config().endpoint_key,
                 WorkOffer {
                     purpose: challenge.purpose,
                     entry_id: challenge.entry_id,
@@ -79,7 +79,7 @@ impl Signup {
         };
         let verified = hub_crypto::mailbox::verify_work_offer_bindings(
             f.roster.store_id,
-            f.service.shared.store.config().endpoint_key,
+            f.service.shared.store().unwrap().config().endpoint_key,
             &context.remote_endpoint,
             f.clock.wall_ms,
             &binding,

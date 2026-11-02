@@ -92,7 +92,7 @@ impl Shared {
     pub(super) fn work_bits(&self, purpose: WorkPurpose, now: u64) -> Result<u8, StoreError> {
         let bits = self.work.bits(purpose, now)?;
         Ok(
-            if purpose == WorkPurpose::SIGNUP && self.store.record_pressure()? {
+            if purpose == WorkPurpose::SIGNUP && self.store()?.record_pressure()? {
                 bits.max(8)
             } else {
                 bits
@@ -108,8 +108,8 @@ impl Shared {
         let mut nonce = [0; 16];
         getrandom::fill(&mut nonce).map_err(|_| StoreError::RetryLater)?;
         let offer = self.config.endpoint_key.sign_work_offer(
-            self.store.config().store_id,
-            self.store.config().endpoint_key,
+            self.store_id,
+            self.config.endpoint_key.public_key(),
             WorkOffer {
                 purpose: request.purpose,
                 entry_id: request.entry_id,

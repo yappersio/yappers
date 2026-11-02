@@ -3,6 +3,7 @@
 mod describe;
 mod maintenance;
 mod metadata;
+mod storage;
 
 use super::{
     ServiceConfig, ServiceStartError,
@@ -39,7 +40,9 @@ use hub_mailbox_store::StoreError;
 type TestHook = Arc<dyn Fn(FrameKind) + Send + Sync>;
 
 pub(super) struct Shared {
-    pub(super) store: Arc<Store>,
+    store: Mutex<Option<Arc<Store>>>,
+    pub(super) store_id: StoreId,
+    failed: tokio::sync::watch::Sender<bool>,
     pub(super) config: ServiceConfig,
     pub(super) work: WorkPolicy,
     description: Mutex<(Descriptor, StoreIntroduction)>,
@@ -98,7 +101,9 @@ impl Service {
         let now = store.time_for_reply(sample)?.unwrap_or(sample.wall_ms);
         let description = describe::describe_pair(&store, &config, now)?;
         let shared = Arc::new(Shared {
-            store,
+            store_id: store.config().store_id,
+            store: Mutex::new(Some(store)),
+            failed: tokio::sync::watch::channel(false).0,
             config,
             work: WorkPolicy::default(),
             description: Mutex::new(description),
@@ -118,7 +123,7 @@ impl Service {
     }
     /// Stable catalog identity of this service.
     pub fn store_id(&self) -> StoreId {
-        self.shared.store.config().store_id
+        self.shared.store_id
     }
     /// Configured public service pin for operator catalog publication; never a private key.
     pub fn service_key(&self) -> hub_core::wire::Ed25519PublicKey {
@@ -127,9 +132,10 @@ impl Service {
     /// Samples current clock health and bounded persistent counters for local admin tooling.
     pub fn statistics(&self) -> hub_mailbox_store::Result<ServiceStatistics> {
         let sample = (self.shared.config.clock)().ok_or(hub_mailbox_store::StoreError::Clock)?;
+        let store = self.shared.store()?;
         Ok(ServiceStatistics {
-            clock: self.shared.store.clock_health(sample)?,
-            store: self.shared.store.statistics()?,
+            clock: store.clock_health(sample)?,
+            store: store.statistics()?,
         })
     }
     /// Stops queue admission and waits for admitted blocking work to finish.
@@ -170,7 +176,9 @@ impl MailboxService for Service {
                 protocol::error_reply(kind, id, code).map_err(|_| ServiceError::InvalidResponse)?;
             failure_context.clone().prepare(vec![frame])
         };
-        if session.binding.store_endpoint() != self.shared.store.config().endpoint_key.as_bytes() {
+        if session.binding.store_endpoint()
+            != self.shared.config.endpoint_key.public_key().as_bytes()
+        {
             drop(frame);
             drop(receive);
             return fail(ErrorCode::AUTH_FAILED);

@@ -119,7 +119,7 @@ fn mutations(shared: &Shared, jobs: Vec<Job>) {
     }
     let result = shared.sample().and_then(|sample| {
         shared
-            .store
+            .store()?
             .commit_group(sample, &requests)
             .map(|value| value.into_outcome())
     });

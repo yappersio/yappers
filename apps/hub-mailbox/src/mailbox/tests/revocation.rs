@@ -93,7 +93,13 @@ async fn revoked_authenticated_slot_loses_get_ack_own_put_status_push_and_record
     let f = Fixture::with_push(43, true).await;
     let other = connect(
         &f.network,
-        f.service.shared.store.config().endpoint_key.into_bytes(),
+        f.service
+            .shared
+            .store()
+            .unwrap()
+            .config()
+            .endpoint_key
+            .into_bytes(),
         97,
     )
     .await;

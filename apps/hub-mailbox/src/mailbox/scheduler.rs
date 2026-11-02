@@ -110,7 +110,9 @@ impl Scheduler {
         let guard = self.shared.pools.enter(&input.operation).await?;
         let shared = Arc::clone(&self.shared);
         let (mut input, lease, guard) = tokio::task::spawn_blocking(move || {
-            let scope = input.operation.scope(&shared.store, input.actor.as_ref())?;
+            let scope = input
+                .operation
+                .scope(shared.store()?.as_ref(), input.actor.as_ref())?;
             let grant = input.operation.grant_scope()?;
             Ok::<_, StoreError>((input, lease.bind(scope)?.bind_grant(grant)?, guard))
         })

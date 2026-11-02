@@ -15,8 +15,8 @@ impl Service {
     /// Server time stays absent while the dedicated-host clock is unhealthy.
     pub fn public_description(&self) -> Result<DescribeReply> {
         let sample = self.shared.sample()?;
-        self.shared
-            .description_reply(self.shared.store.time_for_reply(sample)?, None)
+        let time = self.shared.store()?.time_for_reply(sample)?;
+        self.shared.description_reply(time, None)
     }
 
     /// Signs the existing CatalogEntry for this configured endpoint/relay set.

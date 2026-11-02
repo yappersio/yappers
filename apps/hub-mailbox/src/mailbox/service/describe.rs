@@ -22,7 +22,7 @@ impl Shared {
         sample: ClockSample,
         prepared: Prepared,
     ) -> Result<DescribeReply, StoreError> {
-        let server_time_ms = self.store.time_for_reply(sample)?;
+        let server_time_ms = self.store()?.time_for_reply(sample)?;
         let certificate = if request.signup.is_some() {
             let (mut options, verified) = prepared.signup()?;
             options.require_work = self.work_bits(
@@ -31,7 +31,7 @@ impl Shared {
             )? > 0;
             Some(CanonicalBytes::from_value(
                 &self
-                    .store
+                    .store()?
                     .signup_verified(
                         context,
                         request,
@@ -65,7 +65,7 @@ impl Shared {
                         .saturating_sub(DESCRIPTOR_REFRESH_MARGIN_MS)
         }) {
             *description = describe_pair(
-                &self.store,
+                self.store()?.as_ref(),
                 &self.config,
                 server_time_ms.ok_or(StoreError::Clock)?,
             )?;

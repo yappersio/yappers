@@ -38,7 +38,7 @@ impl Shared {
         let result = (|| {
             let sample = self.sample()?;
             let mut cursor = self.maintenance.lock().map_err(|_| StoreError::Poisoned)?;
-            self.store.maintenance_turn(sample, &mut cursor)
+            self.store()?.maintenance_turn(sample, &mut cursor)
         })();
         match result {
             Ok(progress) => progress,
@@ -51,7 +51,7 @@ impl Shared {
     }
     pub(in crate::mailbox) fn sample(&self) -> Result<ClockSample, StoreError> {
         let sample = (self.config.clock)().ok_or(StoreError::Clock)?;
-        let health = self.store.clock_health(sample)?;
+        let health = self.store()?.clock_health(sample)?;
         if self.frozen.swap(health.admission_frozen, Ordering::AcqRel) != health.admission_frozen {
             tracing::warn!(target: "hub_mailbox::mailbox",
                 admission_frozen = health.admission_frozen, floor_ms = health.floor_ms,

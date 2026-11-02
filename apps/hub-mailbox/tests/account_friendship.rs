@@ -169,10 +169,34 @@ async fn befriend(alice: &Client, bob: &Client) {
         .unwrap();
     assert!(accepted.packet_id.is_some());
     bob.publish().await;
-    for _ in 0..3 {
-        alice.receive().await;
-    }
     let account = alice.node.identity().account_id();
+    let retries = hub_app::DeliveryRetryRuntime::spawn(
+        Arc::clone(&bob.app),
+        bob.node.endpoint().clone(),
+        bob.node.shared_signing_device(),
+        Vec::new(),
+        hub_app::DeliveryRetryRuntimeConfig::default(),
+    )
+    .unwrap();
+    let completed = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            alice.receive().await;
+            if alice
+                .app
+                .store()
+                .mailbox()
+                .load_ticket(account, bob.node.identity().account_id())
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await;
+    retries.shutdown().await.unwrap();
+    completed.expect("the background owner must deliver the accepted friend's ticket");
     assert!(
         alice
             .app

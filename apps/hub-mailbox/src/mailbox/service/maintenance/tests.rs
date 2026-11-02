@@ -14,7 +14,9 @@ use std::sync::{
 fn shared(f: &Fixture, clock: crate::mailbox::ClockSource) -> Arc<Shared> {
     let original = &f.service.shared;
     Arc::new(Shared {
-        store: Arc::clone(&original.store),
+        store: Mutex::new(Some(original.store().unwrap())),
+        store_id: original.store_id,
+        failed: tokio::sync::watch::channel(false).0,
         config: ServiceConfig {
             process_ownership: original.config.process_ownership.clone(),
             service_key: Arc::clone(&original.config.service_key),
