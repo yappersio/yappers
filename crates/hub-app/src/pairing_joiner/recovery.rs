@@ -379,13 +379,6 @@ impl PendingPairingRecovery {
             self.app
                 .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-            crate::mailbox::pairing::setup::installed_slots(
-                &self.app,
-                self.account_id,
-                Arc::clone(&self.device),
-                &self.endpoint,
-            )
-            .await;
             Some(activation)
         } else {
             None
