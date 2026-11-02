@@ -2376,6 +2376,16 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     let played = mix.played();
     sleep(Duration::from_secs(1)).await;
     assert_eq!(mix.played(), played);
+
+    // Recreating the encoder in the same generation must not reuse old frame numbers.
+    sharer
+        .runtime
+        .update_share(with_sound(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .expect("sound resumes");
+    timeout(Duration::from_millis(500), mix.hears(5))
+        .await
+        .expect("the recreated encoder's frames play immediately");
 }
 
 #[tokio::test(start_paused = true)]

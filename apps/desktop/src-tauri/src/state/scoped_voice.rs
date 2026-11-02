@@ -878,8 +878,9 @@ impl DesktopState {
         drop(media);
         if changed {
             self.voice.mic_test_devices(&devices).await;
-            self.dm_call_reopen_devices(&devices).await;
         }
+        // Selecting the same devices is also the explicit Retry audio action.
+        self.dm_call_reopen_devices(&devices).await;
         Ok(response)
     }
 
@@ -2071,11 +2072,11 @@ mod tests {
         .await;
         assert!(!handle.is_stopped(), "the call's media runs on");
 
+        tokio::time::pause();
         audio.refuse(None);
-        eventually("the devices reopened", || {
-            audio.live_streams() == 1 && audio.opened().len() == 2
-        })
-        .await;
+        state.scoped_voice_select_devices(None, None).await.unwrap();
+        assert_eq!(audio.live_streams(), 1, "Retry audio bypasses the backoff");
+        assert_eq!(audio.opened().len(), 2);
         assert!(!handle.is_stopped());
         assert!(Arc::ptr_eq(&handle, &audio.media()));
     }

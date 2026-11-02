@@ -2,7 +2,7 @@ use std::{
     collections::VecDeque,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -140,6 +140,8 @@ pub enum MediaQueuePush {
 }
 
 pub struct LiveAudioMediaHandle {
+    /// The call owns the hardware capture timeline, across worker replacements.
+    capture_clock: AtomicU64,
     capture: Arc<BoundedQueue<AudioCaptureFrame>>,
     playout: Arc<BoundedQueue<AudioPlayoutFrame>>,
     muted: Arc<AtomicBool>,
@@ -198,6 +200,7 @@ pub fn live_audio_media_channel() -> (LiveAudioMediaHandle, LiveAudioMediaIo) {
     let settings = VoiceMediaSettings::new(stop.clone());
     (
         LiveAudioMediaHandle {
+            capture_clock: AtomicU64::new(0),
             capture: Arc::clone(&capture),
             playout: Arc::clone(&playout),
             muted: Arc::clone(&muted),
@@ -249,6 +252,14 @@ fn apply_deafen(flag: &AtomicBool, playout: &BoundedQueue<AudioPlayoutFrame>, de
 }
 
 impl LiveAudioMediaHandle {
+    /// Advances the call's sample clock by one hardware frame. Pauses are signalled
+    /// separately by discontinuities; replacing a worker never resets this clock.
+    pub fn next_capture_timestamp_us(&self) -> u64 {
+        self.capture_clock
+            .fetch_add(hub_audio::FRAME_TIMESTAMP_STEP_US, Ordering::Relaxed)
+            .saturating_add(hub_audio::FRAME_TIMESTAMP_STEP_US)
+    }
+
     pub fn submit_capture(&self, frame: AudioCaptureFrame) -> MediaQueuePush {
         let _gate = self
             .transmit_gate
