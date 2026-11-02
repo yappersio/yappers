@@ -38,18 +38,7 @@ import { DmTypingLine } from "./DmTypingLine";
 import { dmComposerLimit, encodeMessageDraft } from "./messagesModel";
 import { useDmTypingSender } from "./useDmTypingSender";
 
-/** Drafts per conversation for this session, oldest first (bounded). */
-const DRAFTS = 100;
-const drafts = new Map<string, string>();
-
-function keepDraft(key: string, value: string): void {
-  drafts.delete(key);
-  if (value.length === 0) return;
-  drafts.set(key, value);
-  if (drafts.size <= DRAFTS) return;
-  const oldest = drafts.keys().next().value;
-  if (oldest !== undefined) drafts.delete(oldest);
-}
+import { dmDrafts, keepDmDraft, clearDmDraft } from "./dmDrafts";
 
 /**
  * The direct-message composer over P1E's `HubComposer` (design-system
@@ -107,7 +96,7 @@ export function MessageComposer({
   const key = directSendKey(accountId, peerAccountId);
   const target = useMemo(() => ({ accountId, peerAccountId }), [accountId, peerAccountId]);
   const tray = useDmTray(target);
-  const [draft, setDraftValue] = useState(() => drafts.get(key) ?? "");
+  const [draft, setDraftValue] = useState(() => dmDrafts.get(key)?.value ?? "");
   const [draftKey, setDraftKey] = useState(key);
   // A note of this composer's own (the files the send would refuse), until the files change.
   const [notice, setNotice] = useState<string | null>(null);
@@ -116,23 +105,19 @@ export function MessageComposer({
   // The question about a photo's location data is open; another submit waits for it.
   const asking = useRef(false);
   const confirm = useConfirm();
-  const draftGenerations = useRef(new Map<string, number>());
   const currentKey = useRef(key);
   currentKey.current = key;
   function setDraft(value: string) {
-    draftGenerations.current.set(key, (draftGenerations.current.get(key) ?? 0) + 1);
-    keepDraft(key, value);
+    keepDmDraft(key, value);
     setDraftValue(value);
   }
-  function clearSubmitted(generation: number) {
-    if ((draftGenerations.current.get(key) ?? 0) !== generation) return;
-    keepDraft(key, "");
-    if (currentKey.current === key) setDraft("");
+  function clearSubmitted(generation: number | undefined) {
+    if (clearDmDraft(key, generation) && currentKey.current === key) setDraftValue("");
   }
   // Another conversation brings its own draft back.
   if (draftKey !== key) {
     setDraftKey(key);
-    setDraftValue(drafts.get(key) ?? "");
+    setDraftValue(dmDrafts.get(key)?.value ?? "");
     setNotice(null);
   }
   useEffect(() => setNotice(null), [tray.selection]);
@@ -215,7 +200,7 @@ export function MessageComposer({
   }
 
   function submit() {
-    const generation = draftGenerations.current.get(key) ?? 0;
+    const generation = dmDrafts.get(key)?.generation;
     // The answer this message carries; the strip closes with the send.
     const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {
