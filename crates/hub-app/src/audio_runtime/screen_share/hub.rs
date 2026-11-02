@@ -69,6 +69,7 @@ pub(super) enum HubCommand {
         reply: oneshot::Sender<Result<u64, ScreenShareError>>,
     },
     UpdateStream {
+        generation: u64,
         settings: ShareSettings,
         reply: oneshot::Sender<Result<(), ScreenShareError>>,
     },
@@ -515,8 +516,12 @@ impl ShareHub {
             } => {
                 let _ = reply.send(self.start_share(settings, events));
             }
-            HubCommand::UpdateStream { settings, reply } => {
-                let _ = reply.send(self.update_share(settings));
+            HubCommand::UpdateStream {
+                generation,
+                settings,
+                reply,
+            } => {
+                let _ = reply.send(self.update_share(generation, settings));
             }
             HubCommand::Stop { end, reply } => {
                 let _ = reply.send(self.stop_share(end));

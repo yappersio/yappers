@@ -1983,7 +1983,7 @@ async fn a_viewer_that_cannot_decode_the_stream_is_refused() {
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
     connect(&sharer, &viewer);
-    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let (generation, _encoder) = go_live(&sharer, 1_000).await;
     let mut vp8_only = viewer
         .runtime
         .watch(sharer.peer, VideoDecoders::VP8)
@@ -2000,7 +2000,7 @@ async fn a_viewer_that_cannot_decode_the_stream_is_refused() {
     next_frame(&mut h264_only).await;
     sharer
         .runtime
-        .update_share(settings(AudioCodecProfile::VP8))
+        .update_share(generation, settings(AudioCodecProfile::VP8))
         .await
         .expect("the share changes");
     assert_eq!(ended(&mut h264_only).await, WatchEnd::UnsupportedCodec);
@@ -2339,7 +2339,7 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     let sharer = Node::new(0, relay(WIDE_UPLOAD));
     let viewer = Node::new(1, relay(WIDE_UPLOAD));
     connect(&sharer, &viewer);
-    let (_, _encoder) = go_live(&sharer, 1_000).await;
+    let (generation, _encoder) = go_live(&sharer, 1_000).await;
     let sound = SoundSource::start(&sharer);
     let mix = Mix::start(&viewer);
     let mut watch = keeping_up(viewer.watch(&sharer).await);
@@ -2350,7 +2350,7 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     // Sound turned on while live: the viewer hears it.
     sharer
         .runtime
-        .update_share(with_sound(AudioCodecProfile::H264_ANNEXB))
+        .update_share(generation, with_sound(AudioCodecProfile::H264_ANNEXB))
         .await
         .expect("the share changes");
     mix.hears(10).await;
@@ -2369,7 +2369,7 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     // Turned off, nothing more goes out.
     sharer
         .runtime
-        .update_share(settings(AudioCodecProfile::H264_ANNEXB))
+        .update_share(generation, settings(AudioCodecProfile::H264_ANNEXB))
         .await
         .expect("the share changes");
     sleep(Duration::from_millis(500)).await;
@@ -2380,7 +2380,7 @@ async fn sound_goes_out_only_while_the_share_carries_it_and_silence_is_not_sent(
     // Recreating the encoder in the same generation must not reuse old frame numbers.
     sharer
         .runtime
-        .update_share(with_sound(AudioCodecProfile::H264_ANNEXB))
+        .update_share(generation, with_sound(AudioCodecProfile::H264_ANNEXB))
         .await
         .expect("sound resumes");
     timeout(Duration::from_millis(500), mix.hears(5))
@@ -2729,4 +2729,41 @@ async fn a_shares_sound_plays_whole_over_a_600_ms_round_trip() {
         heard.sent
     );
     assert_heard_whole(&heard);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_old_capture_update_cannot_change_a_replacement_share() {
+    let sharer = Node::new(0, relay(WIDE_UPLOAD));
+    let old = sharer
+        .runtime
+        .start(settings(AudioCodecProfile::H264_ANNEXB))
+        .await
+        .unwrap();
+    sharer.runtime.stop(ShareEnd::Stopped).await.unwrap();
+    let current = sharer
+        .runtime
+        .start(settings(AudioCodecProfile::VP8))
+        .await
+        .unwrap();
+    let before = sharer.state();
+    let mut replacement_settings = with_sound(AudioCodecProfile::H264_ANNEXB);
+    replacement_settings.quality.resolution = ShareResolution::P720;
+    assert_eq!(
+        sharer
+            .runtime
+            .update_share(old.generation, replacement_settings)
+            .await,
+        Err(ScreenShareError::NotLive)
+    );
+    assert_eq!(
+        sharer.state(),
+        before,
+        "stale updates mutate no settings or targets"
+    );
+    sharer
+        .runtime
+        .update_share(current.generation, replacement_settings)
+        .await
+        .unwrap();
+    assert_eq!(sharer.state().live.unwrap().settings, replacement_settings);
 }
