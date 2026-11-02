@@ -22,12 +22,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
     Some(match cmd {
         "coverage_deny" => {
             let result = switches(args);
-            if result.is_ok() {
-                if let Err(error) =
+            if result.is_ok()
+                && let Err(error) =
                     std::fs::write(bot.data_dir.join("coverage-faults.json"), args.to_string())
-                {
-                    return Some(Err(CmdError::new("coverage_fault_save", error.to_string())));
-                }
+            {
+                return Some(Err(CmdError::new("coverage_fault_save", error.to_string())));
             }
             result
         }
