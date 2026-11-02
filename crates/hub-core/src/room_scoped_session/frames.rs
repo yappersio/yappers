@@ -463,6 +463,7 @@ pub enum RoomScopedFrameKind {
     ReactionStates {
         topic: RoomScopeId,
         states: RoomScopedReactionStates,
+        next: Option<RoomScopedReactionContinuation>,
     },
     /// #51: asks for the reaction states the peer holds of `targets`,
     /// strictly ascending message creates of the channel `topic` names,
@@ -471,6 +472,7 @@ pub enum RoomScopedFrameKind {
     ReactionStatesWant {
         topic: RoomScopeId,
         targets: RoomScopedReactionTargets,
+        cursor: Option<RoomScopedReactionCursor>,
         ext: OpaqueExtensions,
     },
     /// A tag this build does not know. Only decoding produces it, and the
@@ -1244,26 +1246,36 @@ impl RoomScopedFrameKind {
                 }
                 Ok(())
             }
-            Self::ReactionStates { topic, states } => {
+            Self::ReactionStates {
+                topic,
+                states,
+                next,
+            } => {
                 validate_gossip_topic(topic)?;
+                if let Some(next) = next {
+                    validate_reaction_targets(next.targets.as_slice(), Some(&next.cursor))?;
+                    if states.as_slice().last().is_some_and(|last| {
+                        (
+                            last.unsigned.target_create_operation_id,
+                            last.unsigned.reactor_account_id,
+                        ) >= (next.cursor.target, next.cursor.reactor)
+                    }) {
+                        return Err(RoomScopedSessionShapeError::InvalidSelector);
+                    }
+                    if states.is_empty() {
+                        return Ok(());
+                    }
+                }
                 validate_reaction_states(topic, states.as_slice())
             }
-            Self::ReactionStatesWant { topic, targets, .. } => {
+            Self::ReactionStatesWant {
+                topic,
+                targets,
+                cursor,
+                ..
+            } => {
                 validate_gossip_topic(topic)?;
-                let targets = targets.as_slice();
-                if targets.is_empty() {
-                    return Err(RoomScopedSessionShapeError::EmptySelector);
-                }
-                if targets
-                    .iter()
-                    .any(|summary| summary.target.as_bytes() == &[0; 32])
-                    || targets
-                        .windows(2)
-                        .any(|pair| pair[0].target >= pair[1].target)
-                {
-                    return Err(RoomScopedSessionShapeError::InvalidSelector);
-                }
-                Ok(())
+                validate_reaction_targets(targets.as_slice(), cursor.as_ref())
             }
             Self::Unknown { tag } => Err(RoomScopedSessionShapeError::UnknownFrameKind(*tag)),
         }

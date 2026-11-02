@@ -29,7 +29,8 @@ use hub_core::{
     room_scoped_reaction::RoomScopedReactionState,
     room_scoped_session::{
         ROOM_SCOPED_SESSION_REACTION_STATES, RoomScopedFrame, RoomScopedFrameKind,
-        RoomScopedReactionStates, RoomScopedReactionSummary, RoomScopedReactionTargets,
+        RoomScopedReactionContinuation, RoomScopedReactionCursor, RoomScopedReactionStates,
+        RoomScopedReactionSummary, RoomScopedReactionTargets,
     },
     wire::WireVersion,
 };
@@ -55,13 +56,10 @@ const SESSION_WANT_CHANNELS: usize = 16;
 /// screen of a channel, half a want frame. With [`SESSION_WANT_CHANNELS`]
 /// at most 512 summaries of 52 bytes, about 27 KB, per session start.
 const SESSION_WANT_TARGETS: usize = 32;
-/// The most states one want is answered with: two full state frames, about
-/// 40 KB of states of about 300 bytes each.
-const ANSWER_STATES_PER_WANT: usize = 128;
 /// The states a session may be answered at once: a session start's wants
 /// (at most [`SESSION_WANT_CHANNELS`]) take at most this, about 150 KB, so
 /// a message with thousands of reactors never costs a rotation megabytes;
-/// the rest comes with later sessions or reads.
+/// continuations resume after the budget refills.
 const ANSWER_BURST: u64 = 512;
 /// The states per second a session's [`AnswerBudget`] refills with.
 const ANSWER_RATE: u64 = 32;
@@ -120,7 +118,13 @@ pub(super) fn state_frames(
     states
         .chunks(ROOM_SCOPED_SESSION_REACTION_STATES)
         .filter_map(|chunk| RoomScopedReactionStates::new(chunk.to_vec()).ok())
-        .map(|states| frame(RoomScopedFrameKind::ReactionStates { topic, states }))
+        .map(|states| {
+            frame(RoomScopedFrameKind::ReactionStates {
+                topic,
+                states,
+                next: None,
+            })
+        })
         .collect()
 }
 
@@ -301,11 +305,13 @@ impl Default for AnswerBudget {
 impl AnswerBudget {
     /// Takes at most `wanted` states from the budget; returns how many.
     pub(super) fn take(&mut self, wanted: usize, now: tokio::time::Instant) -> usize {
-        if let Some(at) = self.at {
-            let refill = now.saturating_duration_since(at).as_secs() * ANSWER_RATE;
-            self.tokens = self.tokens.saturating_add(refill).min(ANSWER_BURST);
-        }
-        self.at = Some(now);
+        let at = self.at.get_or_insert(now);
+        let seconds = now.saturating_duration_since(*at).as_secs();
+        self.tokens = self
+            .tokens
+            .saturating_add(seconds.saturating_mul(ANSWER_RATE))
+            .min(ANSWER_BURST);
+        *at += Duration::from_secs(seconds);
         let taken = self.tokens.min(u64::try_from(wanted).unwrap_or(u64::MAX));
         self.tokens -= taken;
         usize::try_from(taken).unwrap_or(0)
@@ -329,8 +335,9 @@ fn channel_of(app: &HubApp, room_id: RoomId, topic: RoomScopeId) -> Option<RoomC
 /// Answers `peer` with the states this device holds of `targets` in
 /// `topic` whose messages the peer's history shows: of each target whose
 /// summary differs from the one the peer sent, or of each without one (a
-/// history page served), at most [`ANSWER_STATES_PER_WANT`] and what
+/// history page served), at most [`ROOM_SCOPED_SESSION_REACTION_STATES`] and what
 /// `budget` allows. Equal summaries answer nothing.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn serve(
     app: &Arc<HubApp>,
     room_id: RoomId,
@@ -339,35 +346,75 @@ pub(super) fn serve(
     topic: RoomScopeId,
     targets: &[(RoomOperationId, Option<reaction_states::Summary>)],
     budget: &mut AnswerBudget,
+    cursor: Option<RoomScopedReactionCursor>,
 ) {
-    let store = app.store();
-    let differing: Vec<RoomOperationId> = targets
-        .iter()
-        .filter(|(target, theirs)| {
-            reaction_states::summary(store, topic, *target)
-                .is_ok_and(|ours| ours.0 > 0 && theirs.is_none_or(|theirs| theirs != ours))
-        })
-        .map(|(target, _)| *target)
-        .collect();
-    let Some(channel_id) = (!differing.is_empty())
-        .then(|| channel_of(app, room_id, topic))
-        .flatten()
-    else {
+    let Some(channel_id) = channel_of(app, room_id, topic) else {
         return;
     };
-    match app
-        .scoped_rooms()
-        .reaction_states_for(room_id, channel_id, peer, &differing)
-    {
-        Ok(mut records) => {
-            let allowed = budget.take(
-                records.len().min(ANSWER_STATES_PER_WANT),
-                tokio::time::Instant::now(),
-            );
-            records.truncate(allowed);
-            send(queue, &state_frames(topic, records));
+    // History pushes can name more targets than a want; each chunk resumes independently.
+    for targets in targets.chunks(ROOM_SCOPED_SESSION_REACTION_STATES) {
+        let mut differing: Vec<_> = targets
+            .iter()
+            .filter_map(|(target, theirs)| {
+                let ours = reaction_states::summary(app.store(), topic, *target).ok()?;
+                if cursor.is_some_and(|cursor| *target < cursor.target)
+                    || ours.0 == 0
+                    || theirs.is_some_and(|theirs| theirs == ours)
+                {
+                    return None;
+                }
+                let (count, digest) = theirs.unwrap_or_default();
+                Some(RoomScopedReactionSummary {
+                    target: *target,
+                    count,
+                    digest,
+                })
+            })
+            .collect();
+        differing.sort_unstable_by_key(|summary| summary.target);
+        differing.dedup_by_key(|summary| summary.target);
+        let ids: Vec<_> = differing.iter().map(|summary| summary.target).collect();
+        let allowed = budget.take(
+            ROOM_SCOPED_SESSION_REACTION_STATES,
+            tokio::time::Instant::now(),
+        );
+        let mut records = match app.scoped_rooms().reaction_states_for(
+            room_id,
+            channel_id,
+            peer,
+            &ids,
+            (cursor, allowed + 1),
+        ) {
+            Ok(records) => records,
+            Err(error) => {
+                budget.tokens += allowed as u64;
+                tracing::debug!(?error, "scoped reactions: states were not read");
+                continue;
+            }
+        };
+        // Refund unused capacity; storage decoded at most a page and one lookahead.
+        budget.tokens += allowed.saturating_sub(records.len().min(allowed)) as u64;
+        let next = records
+            .get(allowed)
+            .map(|record| RoomScopedReactionContinuation {
+                cursor: RoomScopedReactionCursor {
+                    target: record.unsigned.target_create_operation_id,
+                    reactor: record.unsigned.reactor_account_id,
+                },
+                targets: RoomScopedReactionTargets::new(differing).expect("bounded target chunk"),
+            });
+        records.truncate(allowed);
+        if records.is_empty() && next.is_none() {
+            continue;
         }
-        Err(error) => tracing::debug!(?error, "scoped reactions: states were not read"),
+        send(
+            queue,
+            &[frame(RoomScopedFrameKind::ReactionStates {
+                topic,
+                states: RoomScopedReactionStates::new(records).expect("bounded page"),
+                next,
+            })],
+        );
     }
 }
 
@@ -398,6 +445,7 @@ fn want_frames(
             frame(RoomScopedFrameKind::ReactionStatesWant {
                 topic,
                 targets,
+                cursor: None,
                 ext: Default::default(),
             })
         })

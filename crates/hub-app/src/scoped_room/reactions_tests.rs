@@ -2133,6 +2133,7 @@ fn session_catch_up(asker: &TestAccount, holder: &TestAccount, room_id: RoomId) 
             topic,
             &targets,
             &mut budget,
+            None,
         );
     }
     let mut carried = 0;
@@ -2196,6 +2197,12 @@ fn a_sessions_answers_stop_at_its_budget() {
     assert_eq!(budget.take(400, start), 400);
     assert_eq!(budget.take(400, start), 112, "the rest of the burst of 512");
     assert_eq!(budget.take(400, start), 0);
+    for tenth in 1..10 {
+        assert_eq!(
+            budget.take(400, start + std::time::Duration::from_millis(tenth * 100)),
+            0
+        );
+    }
     let later = start + std::time::Duration::from_secs(2);
     assert_eq!(budget.take(400, later), 64, "two seconds at 32 a second");
     let much_later = later + std::time::Duration::from_secs(3_600);

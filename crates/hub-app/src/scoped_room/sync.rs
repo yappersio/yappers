@@ -2733,7 +2733,8 @@ async fn handle_inbound_frame(
         // #51: see `super::reaction_sync`. A state's signature and its
         // reactor's standing decide, never the peer that relays it; a peer
         // that may not read the channel is ignored.
-        RoomScopedFrameKind::ReactionStates { topic, states } => {
+        RoomScopedFrameKind::ReactionStates { topic, states, next } => {
+            let exhausted = states.is_empty();
             if gossip.peer_may_read(&topic) {
                 match app
                     .scoped_rooms()
@@ -2747,9 +2748,19 @@ async fn handle_inbound_frame(
                     }
                 }
             }
+            if gossip.peer_may_read(&topic) && let Some(next) = next {
+                // A budget-only response resumes after refill, never in a tight loop.
+                if exhausted { tokio::time::sleep(std::time::Duration::from_secs(1)).await; }
+                queue.enqueue_live(RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::ReactionStatesWant {
+                        topic, targets: next.targets, cursor: Some(next.cursor), ext: Default::default(),
+                    },
+                })?;
+            }
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::ReactionStatesWant { topic, targets, .. } => {
+        RoomScopedFrameKind::ReactionStatesWant { topic, targets, cursor, .. } => {
             if gossip.peer_may_read(&topic) {
                 let targets: Vec<_> = targets
                     .as_slice()
@@ -2764,6 +2775,7 @@ async fn handle_inbound_frame(
                     topic,
                     &targets,
                     &mut peer.reaction_answers,
+                    cursor,
                 );
             }
             Ok(LoopControl::Continue)
@@ -9460,6 +9472,7 @@ fn serve_history_pull(
             pull.topic,
             &targets,
             &mut peer.reaction_answers,
+            None,
         );
     }
     Ok(())
