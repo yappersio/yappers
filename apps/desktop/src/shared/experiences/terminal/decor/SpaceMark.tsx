@@ -1,4 +1,5 @@
-import { createContext, memo, useContext, useLayoutEffect, useState } from "react";
+import type { CSSProperties } from "react";
+import { createContext, memo, useContext, useId, useLayoutEffect, useState } from "react";
 import { useStore } from "zustand";
 import { scopedSpaceQueryStore } from "../../../../features/scopedSpaces/scopedSpaceQueryStore";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
@@ -21,6 +22,7 @@ export function SpaceMarks({ accountId, ids, children }: DecorSlotProps["SpaceMa
 
 // Fallback children are replaced by generated art, so unread badges cannot invalidate the mark.
 export const SpaceMark = memo(function SpaceMark({ spaceId }: DecorSlotProps["SpaceMark"]) {
+  const instance = useId();
   const batch = useContext(DockMarks);
   const account = useStore(scopedSpaceQueryStore, state => state.accountId);
   const [single, setSingle] = useState(() =>
@@ -31,10 +33,18 @@ export const SpaceMark = memo(function SpaceMark({ spaceId }: DecorSlotProps["Sp
   const docked = useStore(dockLayout, state => batch === undefined && state.account === account
     ? state.marks.get(spaceId) : undefined);
   const mark = batch === undefined ? docked ?? single : batch?.get(spaceId);
+  const shape = `${instance}-${spaceId}-${mark?.variant}`;
   const chosen = useStore(spaceArtStore, state => state.entries[spaceId]);
   const picture = useSpaceIconUrl(spaceId) ?? (chosen &&
     chosen.id !== LOOK_DEFAULT_IMAGE["terminal-dark"] ? catalogThumbnail(chosen.id) : null);
   return picture ? <img className="terminal-space-mark" src={picture} alt="" draggable={false} /> :
-    <svg className="terminal-space-mark" viewBox="0 0 32 32" shapeRendering="crispEdges"
-      aria-hidden="true"><path fill="currentColor" d={mark?.path} /></svg>;
+    <span className="terminal-space-mark terminal-seed-art" aria-hidden="true"
+      style={{ "--terminal-art-mask": `url(#${shape}-clip)` } as CSSProperties}>
+      <svg viewBox="0 0 32 32" shapeRendering="crispEdges">
+        <path id={shape} fill="currentColor" d={mark?.path} />
+        <clipPath id={`${shape}-clip`} clipPathUnits="objectBoundingBox">
+          <use href={`#${shape}`} transform="scale(.03125)" />
+        </clipPath>
+      </svg>
+    </span>;
 }, (previous, next) => previous.spaceId === next.spaceId);
