@@ -9640,12 +9640,15 @@ dependencies = [
 name = "yappers-swarm"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "clap",
  "hub-app",
  "hub-core",
+ "hub-crypto",
  "hub-desktop",
  "hub-mailbox",
  "hub-net",
+ "hub-push-gateway",
  "image",
  "iroh-relay",
  "mainline",

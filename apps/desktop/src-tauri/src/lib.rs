@@ -343,10 +343,10 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(app.path().app_data_dir()?);
-            if let Ok(data_dir) = hub_store::DataDir::resolve(startup_data_dir.as_deref()) {
-                if log_capture::persist(data_dir.path()).is_err() {
-                    tracing::warn!("persistent logs are unavailable");
-                }
+            if let Ok(data_dir) = hub_store::DataDir::resolve(startup_data_dir.as_deref())
+                && log_capture::persist(data_dir.path()).is_err()
+            {
+                tracing::warn!("persistent logs are unavailable");
             }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);

@@ -20,6 +20,16 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             .ok_or_else(|| CmdError::bad_args(format!("missing string `{key}`")))
     };
     Some(match cmd {
+        "coverage_deny" => {
+            let result = switches(args);
+            if result.is_ok()
+                && let Err(error) =
+                    std::fs::write(bot.data_dir.join("coverage-faults.json"), args.to_string())
+            {
+                return Some(Err(CmdError::new("coverage_fault_save", error.to_string())));
+            }
+            result
+        }
         "fault_switches" => switches(args),
         "fault_counters" => Ok(json!({ "counters": counters() })),
         "fault_relays" => relays(bot, args).await,
@@ -166,4 +176,17 @@ fn endpoint_id(bot: &Bot) -> CmdResult {
         .and_then(|device| device["irohEndpointId"].as_str().map(str::to_owned))
         .ok_or_else(|| CmdError::new("endpoint_unknown", "the device list names no endpoint"))?;
     Ok(json!({ "endpointId": endpoint, "deviceId": own }))
+}
+
+/// Restore only the directed coverage probe's partition before any endpoint starts.
+pub(super) fn restore_coverage(directory: &std::path::Path) -> Result<(), String> {
+    let path = directory.join("coverage-faults.json");
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            switches(&value).map(|_| ()).map_err(|e| e.code)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
 }

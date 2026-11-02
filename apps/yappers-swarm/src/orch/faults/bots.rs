@@ -1380,6 +1380,7 @@ impl Faults {
             .collect();
         ledger.items = bot.items.clone();
         let plan = Plan {
+            coverage: Vec::new(),
             seed: self.config.seed,
             activity_ms: 0,
             persons: Vec::new(),

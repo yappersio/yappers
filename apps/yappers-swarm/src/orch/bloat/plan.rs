@@ -441,6 +441,7 @@ pub fn generate(config: &Config) -> (Plan, BloatPlan) {
             .collect()
     };
     let mut plan = Plan {
+        coverage: config.coverage.clone(),
         seed,
         activity_ms: duration,
         persons: Vec::new(),

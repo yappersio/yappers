@@ -4,6 +4,7 @@
 
 mod bloat;
 mod chaos;
+mod coverage;
 mod exec;
 mod faults;
 mod infra_off;
@@ -45,6 +46,9 @@ use crate::{config::Config, now_ms};
     about = "Real-network bot swarm test for Yappers: spawns headless bots, drives a seeded scenario, verifies convergence"
 )]
 pub struct SwarmArgs {
+    /// Directed coverage ranks, after normal convergence (comma separated).
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=14))]
+    pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
     /// preset of its own, so the two exclude each other.
@@ -250,6 +254,7 @@ fn write_json(path: &Path, value: &impl serde::Serialize) {
 
 /// What the run keeps for the report, also on Ctrl+C.
 struct Run {
+    push: Option<crate::push::RecordingGateway>,
     config: Config,
     plan: plan::Plan,
     run_id: String,
@@ -323,8 +328,27 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(seed) = args.seed {
         config.seed = seed;
     }
+    if !args.coverage.is_empty() {
+        config.coverage.clone_from(&args.coverage);
+    }
+    config.coverage.sort_unstable();
+    config.coverage.dedup();
+    if config.coverage.iter().any(|rank| !(1..=14).contains(rank))
+        || (config.coverage.contains(&14) && !config.bloat.enabled)
+        || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
+        || (args.infra_off && !config.coverage.is_empty())
+    {
+        eprintln!(
+            "coverage ranks 1-13 require the main scenarios; rank 14 requires bloat; infra-off is standalone"
+        );
+        return ExitCode::from(2);
+    }
     if let Some(mailbox) = &args.mailbox {
         config.network.mailbox.clone_from(mailbox);
+    }
+    if config.coverage.contains(&8) && config.network.mailbox != "local" {
+        eprintln!("synthetic push requires --mailbox local");
+        return ExitCode::from(2);
     }
     if let Some(network) = &args.network {
         config.network.mode.clone_from(network);
@@ -550,6 +574,21 @@ async fn run(args: SwarmArgs) -> ExitCode {
         None
     };
 
+    let local_push = if config.coverage.contains(&8) {
+        if config.network.mailbox != "local" {
+            eprintln!("synthetic push requires --mailbox local");
+            return ExitCode::from(2);
+        }
+        match crate::push::RecordingGateway::start().await {
+            Ok(gateway) => Some(gateway),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::from(2);
+            }
+        }
+    } else {
+        None
+    };
     // The mailbox the bots name.
     let mut local_mailbox = None;
     let catalog_file = match config.network.mailbox.as_str() {
@@ -561,7 +600,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 PathBuf::from(&config.network.operator_mailbox_file)
             }
         }
-        "local" => match crate::mailbox::start(
+        "local" => match crate::mailbox::start_pair(
             &run_dir.join("mailbox"),
             if config.local_only() {
                 hub_net::EndpointMode::LocalOnly
@@ -569,6 +608,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 hub_net::EndpointMode::Public
             },
             hub_net::RelayChoice::Default,
+            local_push.as_ref().map(|g| format!("http://{}", g.address)),
         )
         .await
         {
@@ -623,13 +663,29 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if config.local_only()
         && let Some(service) = &local_mailbox
     {
-        match crate::mailbox::hints(service) {
+        match crate::mailbox::pair_hints(service) {
             Ok(hints) => env.push((crate::mailbox::HINTS_ENV.to_owned(), hints)),
             Err(error) => {
                 eprintln!("yappers-swarm: mailbox hints: {error}");
                 return ExitCode::from(2);
             }
         }
+    }
+    env.push((
+        "HUB_SWARM_MAILBOX_MODE".into(),
+        config.network.mailbox.clone(),
+    ));
+    if let Some(gateway) = &local_push {
+        let bytes = match std::fs::read(&catalog_file) {
+            Ok(bytes) => bytes,
+            Err(_) => return ExitCode::from(2),
+        };
+        let cap = serde_json::to_string(&gateway.capability(&bytes))
+            .expect("serializable push capability");
+        env.push(("HUB_SWARM_PUSH_LOCAL".into(), cap));
+    }
+    if config.coverage.contains(&9) {
+        env.push(("HUB_SWARM_RESTORE_FIXTURE".into(), "1".into()));
     }
     env.extend(profiled_bot_env());
     if config.local_only() {
@@ -766,6 +822,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
         )
     });
     let run = Arc::new(Run {
+        push: local_push,
         config: config.clone(),
         plan: plan.clone(),
         run_id,
@@ -934,6 +991,15 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     }
     phase("files");
     verify_files(run).await;
+    if !run.config.coverage.is_empty() {
+        phase("coverage");
+        let findings = coverage::run(exec, run.push.as_ref()).await;
+        run.outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extra
+            .extend(findings);
+    }
     phase("shutdown");
     run.fleet.stop_all(true).await;
     ledger::lock(&run.ledger).end_phases();
@@ -1450,6 +1516,11 @@ fn apply_bloat_flags(args: &SwarmArgs, config: &mut Config) -> Result<(), String
 }
 
 fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
+    if run.config.coverage.contains(&9) {
+        for slot in run.fleet.slots() {
+            let _ = std::fs::remove_file(slot.work_dir.join("recovery-words"));
+        }
+    }
     ledger::lock(&run.ledger).end_phases();
     let mut resources = run
         .resources
@@ -1528,6 +1599,18 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
     if let Some(mirror_report) = &mirror_report {
         extra.extend(mirror_report.findings.iter().cloned());
     }
+    // Bloat findings use the same totals, category map/table and finding list as every
+    // other stage. Its attachment below only adds the detailed section.
+    let bloat_report = run.bloat.as_ref().map(|bloat| {
+        let mut report = bloat::analysis::analyze(bloat, &ledger);
+        if run.config.coverage.contains(&14) {
+            bloat::analysis::budgets(&mut report, &run.config.bloat, &resources);
+        }
+        report
+    });
+    if let Some(report) = &bloat_report {
+        extra.extend(report.findings.iter().cloned());
+    }
     let (mut pass, mut json_report, mut markdown) = report::build(&report::ReportInput {
         config: &run.config,
         plan: &run.plan,
@@ -1605,11 +1688,10 @@ fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
                 .count()
         );
     }
-    if let Some(bloat) = &run.bloat {
-        let bloat_report = bloat::analysis::analyze(bloat, &ledger);
+    if let (Some(bloat), Some(bloat_report)) = (&run.bloat, &bloat_report) {
         bloat::analysis::attach(
             bloat,
-            &bloat_report,
+            bloat_report,
             &mut pass,
             &mut json_report,
             &mut markdown,

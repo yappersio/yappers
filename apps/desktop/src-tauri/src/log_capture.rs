@@ -161,11 +161,11 @@ impl RotatingLogs {
 
     fn snapshot(&mut self) -> io::Result<Vec<(String, String)>> {
         use std::io::Read;
-        if let Some(file) = self.file.as_mut() {
-            if let Err(error) = file.flush() {
-                self.file = None;
-                return Err(error);
-            }
+        if let Some(file) = self.file.as_mut()
+            && let Err(error) = file.flush()
+        {
+            self.file = None;
+            return Err(error);
         }
         let mut logs = Vec::new();
         for name in LOG_NAMES.into_iter().rev() {
@@ -315,3 +315,9 @@ pub(crate) fn install() {
 #[cfg(test)]
 #[path = "log_capture_tests.rs"]
 mod tests;
+
+/// The swarm tees its normal logger through the actual product capture writer.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn swarm_writer() -> impl std::io::Write + Send {
+    CaptureWriter { stderr: false }
+}

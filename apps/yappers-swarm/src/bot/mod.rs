@@ -107,6 +107,7 @@ pub fn main_entry() -> ExitCode {
 }
 
 fn init_logging(args: &BotArgs) -> std::io::Result<()> {
+    use tracing_subscriber::fmt::writer::MakeWriterExt;
     if let Some(parent) = args.log.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -118,7 +119,7 @@ fn init_logging(args: &BotArgs) -> std::io::Result<()> {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,mainline=error"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)
-        .with_writer(Mutex::new(file))
+        .with_writer(Mutex::new(file).and(swarm_hooks::log_writer))
         .with_ansi(false)
         .with_target(true)
         .with_thread_ids(true)
@@ -248,6 +249,10 @@ async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     }
     // A first start opens a data directory without a database: a fresh
     // account or a replacement; a restart reopens one.
+    if let Err(error) = faults::restore_coverage(&args.data_dir) {
+        out.event(&json!({"event": protocol::EVENT_FATAL, "error": error}));
+        return ExitCode::from(3);
+    }
     let first_start = !args.data_dir.join("hub.redb").exists();
     let opened_at = now_ms();
     let opened = if args.relay_only {

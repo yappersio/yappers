@@ -32,6 +32,9 @@ mem-profile = []
 mimalloc = ["dep:mimalloc", "hub-desktop/mimalloc"]
 
 [dependencies]
+axum.workspace = true
+hub-crypto.workspace = true
+hub-push-gateway = { path = "../hub-push-gateway", features = ["swarm-hooks"] }
 clap.workspace = true
 mimalloc = { workspace = true, optional = true }
 hub-desktop = { path = "../desktop/src-tauri", features = ["swarm-hooks"] }

@@ -273,3 +273,20 @@ pub(crate) fn note_pull_answer(operations: usize, bytes: u64) {
     PULL_BYTES.fetch_add(bytes, Ordering::Relaxed);
     note_arrival(&FIRST_PULL_ANSWER_MS, &LAST_PULL_ANSWER_MS);
 }
+
+/// The production relay planner's Space additions, with the caller's actual mode/configuration.
+pub fn effective_space_relays(
+    app: &crate::HubApp,
+    configured: &hub_net::RelayChoice,
+    mode: hub_net::EndpointMode,
+) -> Result<Vec<String>, String> {
+    crate::scoped_room::space_relay_choice(app, configured, mode)
+        .map(|choice| {
+            choice
+                .space_urls()
+                .iter()
+                .map(ToString::to_string)
+                .collect()
+        })
+        .map_err(|error| error.to_string())
+}

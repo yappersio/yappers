@@ -50,7 +50,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "held_messages" => {
             async { to_json(&bot.state.scoped_held_messages(get("spaceId")?).await?) }.await
         }
-        "approve_held" => approve_held(bot, args).await,
+        "approve_held" | "reject_held" => approve_held(bot, args, cmd == "reject_held").await,
         "appoint_admin" => {
             async {
                 to_json(
@@ -101,7 +101,7 @@ async fn word_filter_set(bot: &Bot, args: &Value) -> CmdResult {
 /// as a moderator approves it there: the revision the queue names. With
 /// `revisionOperationId`, only that revision is approved: a queue that holds
 /// another one (edited meanwhile) answers `held_revision_changed`.
-async fn approve_held(bot: &Bot, args: &Value) -> CmdResult {
+async fn approve_held(bot: &Bot, args: &Value, reject: bool) -> CmdResult {
     let space = string(args, "spaceId")?;
     let marker = string(args, "marker")?;
     let held = to_json(&bot.state.scoped_held_messages(space.clone()).await?)?;
@@ -131,6 +131,13 @@ async fn approve_held(bot: &Bot, args: &Value) -> CmdResult {
     let create = str_field(message, "createOperationId")
         .unwrap_or_default()
         .to_owned();
+    if reject {
+        return to_json(
+            &bot.state
+                .scoped_delete_message(space, channel, create)
+                .await?,
+        );
+    }
     let approved = to_json(
         &bot.state
             .scoped_approve_message(space, channel.clone(), create.clone(), revision.clone())

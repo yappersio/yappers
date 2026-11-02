@@ -68,6 +68,55 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
     match cmd {
         "ping" => ping(bot),
         "info" => info(bot).await,
+        "privacy" => {
+            if let Some(choice) = args.get("choice") {
+                let choice = serde_json::from_value(choice.clone())
+                    .map_err(|e| CmdError::bad_args(e.to_string()))?;
+                Ok(to_json(&bot.state.connection_privacy_set(choice).await?)?)
+            } else {
+                Ok(to_json(&bot.state.connection_privacy_get())?)
+            }
+        }
+        "relay_plan" => Ok(
+            json!({"relays": swarm_hooks::effective_space_relays(&bot.state).map_err(|e| CmdError::new("relay_plan", e))?}),
+        ),
+        "space_relays" => Ok(to_json(
+            &bot.state.scoped_space_relays(a.str("spaceId")?).await?,
+        )?),
+        "space_relays_set" => Ok(to_json(
+            &bot.state
+                .scoped_set_space_relays(a.str("spaceId")?, a.strings("relays"))
+                .await?,
+        )?),
+        "space_relay_trust" => Ok(to_json(
+            &bot.state
+                .scoped_set_space_relay_trust(
+                    a.str("spaceId")?,
+                    a.strings("relays"),
+                    a.bool_or("trusted", false),
+                )
+                .await?,
+        )?),
+        "coverage_corrupt_trust" => {
+            std::fs::write(bot.data_dir.join("space-relay-trust.json"), b"{broken")
+                .map_err(|e| CmdError::new("trust_fixture", e.to_string()))?;
+            Ok(json!({}))
+        }
+        "mailbox_catalog" => mailbox_catalog(bot).await,
+        "dm_find" => view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
+        "receipt_preferences" => Ok(
+            json!({"previous": swarm_hooks::receipt_preference(&bot.state, args["enabled"].as_bool()).map_err(|e| CmdError::new("receipt_policy", e))?}),
+        ),
+        "dm_mark_read" => Ok(to_json(
+            &bot.state
+                .mark_conversation_read(a.str("peer")?, a.str("archiveSeq")?)
+                .await?,
+        )?),
+        "dm_activity" => Ok(to_json(&bot.state.recent_activity().await?)?),
+        "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
+        "dm_page" => Ok(to_json(
+            &bot.state.conversation_page(a.str("peer")?, None).await?,
+        )?),
         "snapshot" => Ok(to_json(&bot.state.snapshot()?)?),
         "create_account" => create_account(bot, &a).await,
         "start_pairing" => start_pairing(bot).await,
@@ -82,6 +131,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "contacts" => contacts(bot),
         "accept_friend" => accept_friend(bot, &a).await,
         "decline_friend" => decline_friend(bot, &a).await,
+        "unfriend" => Ok(to_json(&bot.state.remove_friend(a.str("peer")?).await?)?),
         "block" => {
             bot.state.block_contact(a.str("peer")?).await?;
             Ok(json!({}))
@@ -95,6 +145,18 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "edit_dm" => edit_dm(bot, &a).await,
         "delete_dm" => delete_dm(bot, &a).await,
         "react_dm" => react_dm(bot, &a).await,
+        "space_session" => Ok(
+            json!({"connected":swarm_hooks::ensure_space_session(&bot.state,a.str("spaceId")?,a.str("peer")?).await.map_err(|e|CmdError::new("space_session",e))?}),
+        ),
+        "space_find" => {
+            view::find_space_message(
+                bot,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("nonce")?,
+            )
+            .await
+        }
         "spaces" => Ok(to_json(&bot.state.scoped_list_spaces().await?)?),
         "create_space" => create_space(bot, &a).await,
         "space_channels" => Ok(to_json(
@@ -135,6 +197,70 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "delete_space" => delete_space(bot, &a).await,
         "react_space" => react_space(bot, &a).await,
         "pin_space" => pin_space(bot, &a).await,
+        "unpin_space" => {
+            let message = view::find_space_message(
+                bot,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("nonce")?,
+            )
+            .await?;
+            Ok(to_json(
+                &bot.state
+                    .scoped_unpin_message(
+                        a.str("spaceId")?,
+                        a.str("channelId")?,
+                        str_field(&message, "messageId")
+                            .ok_or_else(|| CmdError::bad_args("messageId"))?
+                            .to_owned(),
+                    )
+                    .await?,
+            )?)
+        }
+        "pins" => Ok(to_json(
+            &bot.state
+                .scoped_pinned_messages(a.str("spaceId")?, a.str("channelId")?, None)
+                .await?,
+        )?),
+        "prune" => Ok(to_json(
+            &bot.state
+                .scoped_prune_content(
+                    a.str("spaceId")?,
+                    Some(a.strings("channelIds")),
+                    a.u64_or("beforeMs", 0),
+                    a.bool_or("keepPinned", true),
+                )
+                .await?,
+        )?),
+        "unban" => Ok(to_json(
+            &bot.state
+                .scoped_unban_member(a.str("spaceId")?, a.str("accountId")?)
+                .await?,
+        )?),
+        "space_moderation" => Ok(to_json(
+            &bot.state.scoped_space_moderation(a.str("spaceId")?).await?,
+        )?),
+        "transfer_owner" => Ok(to_json(
+            &bot.state
+                .scoped_transfer_ownership(a.str("spaceId")?, a.str("accountId")?)
+                .await?,
+        )?),
+        "report_submit" => {
+            let input = serde_json::from_value(args.clone())
+                .map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(&bot.state.submit_private_report(input).await?)?)
+        }
+        "reports" => Ok(to_json(
+            &bot.state.private_reports(a.str("spaceId")?, None).await?,
+        )?),
+        "report_resolve" => {
+            let state = serde_json::from_value(args["state"].clone())
+                .map_err(|e| CmdError::bad_args(e.to_string()))?;
+            bot.state
+                .resolve_private_report(a.str("spaceId")?, a.str("reportId")?, state)
+                .await?;
+            Ok(json!({}))
+        }
         "define_role" => define_role(bot, &a).await,
         "assign_role" => Ok(to_json(
             &bot.state
@@ -150,6 +276,133 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             &bot.state.scoped_leave_space(a.str("spaceId")?).await?,
         )?),
         "members" => members(bot, &a.str("spaceId")?).await,
+        "log_export_probe" => swarm_hooks::log_export_probe(&a.str("messageCanary")?)
+            .map_err(|e| CmdError::new("log_export", e)),
+        "backup_export" => {
+            swarm_hooks::backup_export(
+                &bot.state,
+                a.str("accountId")?,
+                &bot.work_dir.join("coverage.yappers-backup"),
+            )
+            .await
+            .map_err(|e| CmdError::new("backup_export", e))?;
+            Ok(json!({"saved":true}))
+        }
+        "restore_begin" => {
+            if std::env::var("HUB_SWARM_RESTORE_FIXTURE").as_deref() != Ok("1") {
+                return Err(CmdError::bad_args("restore fixture not enabled"));
+            }
+            let words = std::fs::read_to_string(bot.work_dir.join("recovery-words"))
+                .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?;
+            bot.state.import_account_with_password(words, None).await?;
+            if a.bool_or("file", false) {
+                swarm_hooks::restore_file(
+                    &bot.state,
+                    a.str("accountId")?,
+                    &bot.work_dir.join("coverage.yappers-backup"),
+                )
+                .await
+                .map_err(|e| CmdError::new("restore_file", e))?;
+            }
+            swarm_hooks::spawn_network_start(Arc::clone(&bot.state));
+            Ok(json!({"started":true}))
+        }
+        "restore_status" => Ok(to_json(&bot.state.restore_backup_search().await?)?),
+        "restore_confirm" => Ok(to_json(&bot.state.confirm_restore_backup(true).await?)?),
+        "restore_finish" => {
+            swarm_hooks::restore_finish(&bot.state, a.str("accountId")?, a.str("hash")?)
+                .await
+                .map_err(|e| CmdError::new("restore_finish", e))?;
+            Ok(json!({}))
+        }
+        "push_test_register" | "push_test_wake" => {
+            // Reject before parsing token arguments or invoking any app registration path.
+            if std::env::var("HUB_SWARM_MAILBOX_MODE").as_deref() != Ok("local") {
+                return Err(CmdError::new(
+                    "synthetic_push_local_only",
+                    "local run required",
+                ));
+            }
+            let cap: crate::push::Capability = serde_json::from_str(
+                &std::env::var("HUB_SWARM_PUSH_LOCAL")
+                    .map_err(|_| CmdError::bad_args("local push capability missing"))?,
+            )
+            .map_err(|_| CmdError::bad_args("invalid local push capability"))?;
+            let catalog = std::fs::read(
+                std::env::var("HUB_MAILBOX_CATALOG")
+                    .map_err(|_| CmdError::bad_args("catalog missing"))?,
+            )
+            .map_err(|e| CmdError::new("catalog", e.to_string()))?;
+            if !crate::push::permitted("local", &cap, &catalog) {
+                return Err(CmdError::new(
+                    "synthetic_push_local_only",
+                    "local push capability changed",
+                ));
+            }
+            if cmd == "push_test_wake" {
+                swarm_hooks::push_test_wake(&bot.state).await
+            } else {
+                swarm_hooks::push_test_register(
+                    &bot.state,
+                    a.opt_str("token").map(String::into_bytes),
+                )
+                .await
+            }
+            .map_err(|e| CmdError::new("push_probe", e))?;
+            Ok(json!({"settled":true}))
+        }
+        "call_state" => Ok(to_json(&bot.state.dm_call_state().await?)?),
+        "call_log" => Ok(to_json(&bot.state.dm_call_log(a.str("peer")?)?)?),
+        "call_start" | "call_accept" | "call_decline" | "call_hang_up" => {
+            let account = info(bot).await?;
+            let owner=serde_json::from_value(json!({"accountId":account["accountId"],"localDeviceId":account["deviceId"],"localDeviceGeneration":account["deviceGeneration"],"callSession":bot.state.event_session_id().to_string()})).map_err(|e|CmdError::bad_args(e.to_string()))?;
+            match cmd {
+                "call_start" => Ok(to_json(
+                    &bot.state
+                        .dm_call_start(a.str("peer")?, owner, a.bool_or("video", false))
+                        .await?,
+                )?),
+                "call_accept" => Ok(to_json(
+                    &bot.state
+                        .dm_call_accept(a.str("callId")?, owner, a.bool_or("video", false))
+                        .await?,
+                )?),
+                "call_decline" => Ok(to_json(
+                    &bot.state.dm_call_decline(a.str("callId")?, owner).await?,
+                )?),
+                _ => Ok(to_json(
+                    &bot.state.dm_call_hang_up(a.str("callId")?, owner).await?,
+                )?),
+            }
+        }
+        "group_create" => Ok(to_json(
+            &bot.state
+                .scoped_create_group(a.str("name")?, a.strings("members"))
+                .await?,
+        )?),
+        "groups" => Ok(to_json(&bot.state.scoped_list_groups().await?)?),
+        "group_action" => Ok(to_json(
+            &bot.state
+                .scoped_group_action(a.str("groupId")?, a.str("action")?, a.opt_str("accountId"))
+                .await?,
+        )?),
+        "group_info" => Ok(to_json(
+            &bot.state.scoped_group_info(a.str("groupId")?).await?,
+        )?),
+        "group_call" => Ok(to_json(
+            &bot.state.scoped_group_call(a.str("groupId")?).await?,
+        )?),
+        "group_call_join" => Ok(to_json(
+            &bot.state
+                .scoped_join_group_call(a.str("groupId")?, a.bool_or("video", false))
+                .await?,
+        )?),
+        "group_call_decline" => {
+            bot.state
+                .scoped_decline_group_call(a.str("groupId")?)
+                .await?;
+            Ok(json!({}))
+        }
         "voice_join" => voice_join(bot, &a).await,
         "voice_leave" => Ok(to_json(&bot.state.scoped_voice_leave().await?)?),
         "voice_flags" => Ok(to_json(
@@ -173,6 +426,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "dump" => dump(bot, &a).await,
+        "file_safety_probe" => file_safety_probe(bot, &args).await,
         "fetch_verify" => fetch_verify(bot, &a).await,
         "seen" => Ok(json!({ "seen": bot.watcher.seen() })),
         "rescan" => {
@@ -245,6 +499,10 @@ async fn create_account(bot: &Bot, a: &Args<'_>) -> CmdResult {
         .split_whitespace()
         .map(str::to_owned)
         .collect();
+    if std::env::var("HUB_SWARM_RESTORE_FIXTURE").as_deref() == Ok("1") {
+        std::fs::write(bot.work_dir.join("recovery-words"), words.join(" "))
+            .map_err(|e| CmdError::new("restore_fixture", e.to_string()))?;
+    }
     let verification = created["verificationPositions"]
         .as_array()
         .into_iter()
@@ -710,7 +968,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("channelId")?,
                 a.str("text")?,
                 None,
-                Vec::new(),
+                a.strings("mentions"),
                 None,
             )
             .await?,
@@ -1316,6 +1574,15 @@ async fn verify_inner(
     };
     set_stage("hash");
     let path = PathBuf::from(destination);
+    if a.bool_or("sanitizedPhoto", false) {
+        let bytes = std::fs::read(&path).map_err(|e| CmdError::new("photo_read", e.to_string()))?;
+        if !files::kinds::sanitized_photo(&bytes) {
+            return Err(CmdError::new(
+                "photo_privacy",
+                "received image is undecodable or retains private metadata",
+            ));
+        }
+    }
     let (hashed, spent) =
         tokio::task::spawn_blocking(super::busy::timing(move || files::sha256_file(&path)))
             .await
@@ -1323,4 +1590,72 @@ async fn verify_inner(
     bot.busy.add(super::busy::HASH_FILES, spent);
     let (sha256, size) = hashed.map_err(|error| CmdError::new("hash", error.to_string()))?;
     Ok((sha256, size, attempts))
+}
+
+async fn mailbox_catalog(bot: &Bot) -> CmdResult {
+    use hub_app::mailbox::configuration::catalog;
+    let path =
+        std::env::var_os("HUB_MAILBOX_CATALOG").ok_or_else(|| CmdError::bad_args("no catalog"))?;
+    let sources = catalog::read(std::path::Path::new(&path))
+        .map_err(|e| CmdError::bad_args(e.to_string()))?
+        .ok_or_else(|| CmdError::bad_args("missing catalog"))?;
+    let loaded =
+        catalog::compile(sources.as_slice()).map_err(|e| CmdError::bad_args(e.to_string()))?;
+    let mut stores = Vec::new();
+    for source in sources.as_slice().iter() {
+        let configured = loaded
+            .catalog
+            .get(source.store_id)
+            .ok_or_else(|| CmdError::bad_args("invalid store"))?;
+        let endpoints: Vec<String> = configured
+            .endpoints()
+            .iter()
+            .map(|id| crate::hex(id.as_bytes()))
+            .collect();
+        let probe = to_json(&bot.state.test_mailbox(source.clone()).await)?;
+        stores.push(json!({"endpoints": endpoints, "probe": probe}));
+    }
+    Ok(json!({"stores": stores}))
+}
+
+async fn file_safety_probe(bot: &Bot, args: &Value) -> CmdResult {
+    let a = Args(args);
+    if a.bool_or("oversized", false) {
+        let message = view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await?;
+        let attachment = message["attachments"]
+            .as_array()
+            .and_then(|v| v.first())
+            .ok_or_else(|| CmdError::bad_args("attachment missing"))?;
+        let result = bot
+            .state
+            .dm_fetch_attachment(
+                a.str("peer")?,
+                str_field(&message, "deliveryId").unwrap_or_default().into(),
+                str_field(attachment, "contentId")
+                    .unwrap_or_default()
+                    .into(),
+                ReceivedAttachmentFetchPurpose::Automatic,
+                expected_metadata(attachment)?,
+            )
+            .await;
+        match result {
+            Err(error) => {
+                if CmdError::from(error).code != "attachment_automatic_download_limit" {
+                    return Err(CmdError::new(
+                        "automatic_policy",
+                        "unexpected fetch refusal",
+                    ));
+                }
+            }
+            _ => {
+                return Err(CmdError::new(
+                    "automatic_policy",
+                    "oversized automatic fetch was not refused by size policy",
+                ));
+            }
+        }
+    }
+    let folder = bot.work_dir.join("safety-export");
+    let (hash, size, _) = verify_inner(bot, args, &folder, &std::sync::Mutex::new("begin")).await?;
+    Ok(json!({"sha256":hash,"size":size}))
 }

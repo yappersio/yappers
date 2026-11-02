@@ -145,6 +145,8 @@ pub struct ChangeRecord {
     pub outcome: String,
     pub error: Option<String>,
     pub emoji: Option<String>,
+    /// Latest explicit reaction state; legacy additions omit it.
+    pub present: Option<bool>,
     pub nonce: Option<String>,
     pub text: Option<String>,
 }
@@ -309,6 +311,7 @@ pub struct BlockRecord {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ledger {
+    pub coverage: BTreeMap<u8, bool>,
     pub started_at: u64,
     pub phases: Vec<(String, u64, Option<u64>)>,
     pub activity_start: Option<u64>,

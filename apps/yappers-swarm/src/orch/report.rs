@@ -556,6 +556,18 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
             });
         }
     }
+    for rank in input.plan.coverage.iter().filter(|rank| **rank != 14) {
+        if !ledger.coverage.contains_key(rank) {
+            findings.push(Finding {
+                category: "coverage_not_exercised".into(),
+                hard: true,
+                device: None,
+                account: None,
+                item: Some(rank.to_string()),
+                detail: "planned rank never completed".into(),
+            });
+        }
+    }
     let hard = findings.iter().filter(|finding| finding.hard).count();
     let pass = hard == 0 && !input.interrupted;
     let mut latency = latencies(ledger, input.verification);
@@ -614,6 +626,7 @@ pub fn build(input: &ReportInput<'_>) -> (bool, Value, String) {
     });
     let json_report = json!({
         "summary": summary,
+        "coverage": ledger.coverage,
         "config": input.config,
         "checks": input.verification.checks,
         "findingCategories": categories,

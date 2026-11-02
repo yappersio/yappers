@@ -53,3 +53,11 @@ impl AccountScopedSessions {
             .await
     }
 }
+
+#[cfg(feature = "swarm-hooks")]
+impl AccountScopedSessions {
+    /// Exercise the runtime's real targeted dial guard, including directory-hidden Spaces.
+    pub async fn swarm_ensure_session(&self, room: RoomId, peer: hub_core::ids::AccountId) -> bool {
+        self.sessions.ensure_session_with(room, peer).await
+    }
+}

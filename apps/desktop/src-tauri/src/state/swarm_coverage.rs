@@ -1,0 +1,315 @@
+//! Test-only adapters. The parent module declaration is gated by `swarm-hooks`.
+use super::DesktopState;
+use hub_store::mailbox::receipt_intent::ReceiptPreference;
+
+/// Uses the real policy repository; returns the previous choice for cleanup.
+pub fn receipt_preference(state: &DesktopState, enabled: Option<bool>) -> Result<bool, String> {
+    let store = state.app.store();
+    let account = store
+        .local_identity()
+        .map_err(|e| e.to_string())?
+        .ok_or("account missing")?
+        .account_id();
+    let repo = store.mailbox();
+    let previous = repo
+        .receipt_preference(account)
+        .map_err(|e| e.to_string())?
+        == ReceiptPreference::Enabled;
+    if let Some(enabled) = enabled {
+        repo.set_receipt_preference(
+            account,
+            if enabled {
+                ReceiptPreference::Enabled
+            } else {
+                ReceiptPreference::Disabled
+            },
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(previous)
+}
+
+/// Test-only targeted session demand, without copying the hidden-Space policy.
+pub async fn ensure_space_session(
+    state: &DesktopState,
+    room: String,
+    peer: String,
+) -> Result<bool, String> {
+    let room = super::scoped_spaces::parse_scoped_room_id(&room)
+        .map_err(|_| "invalid space ID".to_owned())?;
+    let peer = super::parse_account_id(&peer).map_err(|_| "invalid peer account ID".to_owned())?;
+    let sessions = state
+        .network
+        .lock()
+        .await
+        .scoped_sessions(
+            state.app.clone(),
+            hub_app::AccountNetworkSupervisorError::Stopped,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(sessions.swarm_ensure_session(room, peer).await)
+}
+
+/// Read-only view of the actual relay plan, not a reimplementation of trust policy.
+pub fn effective_space_relays(state: &DesktopState) -> Result<Vec<String>, String> {
+    hub_app::swarm_hooks::effective_space_relays(
+        &state.app,
+        &state.relay_settings.choice(),
+        state.connection_privacy.mode(),
+    )
+}
+
+/// Validate the orchestrator's local capability before constructing any synthetic token.
+fn local_push_key(state: &DesktopState) -> Result<hub_net::push::PushGatewayDescriptor, String> {
+    use sha2::{Digest, Sha256};
+    #[derive(serde::Deserialize)]
+    struct Cap {
+        address: std::net::SocketAddr,
+        key: [u8; 32],
+        catalog_hash: String,
+    }
+    if std::env::var("HUB_SWARM_MAILBOX_MODE").as_deref() != Ok("local") {
+        return Err("synthetic_push_local_only".into());
+    }
+    let cap: Cap = serde_json::from_str(
+        &std::env::var("HUB_SWARM_PUSH_LOCAL").map_err(|_| "synthetic_push_local_only")?,
+    )
+    .map_err(|_| "invalid push capability")?;
+    if !cap.address.ip().is_loopback() || cap.key == [0; 32] {
+        return Err("invalid local gateway".into());
+    }
+    let bytes = std::fs::read(std::env::var("HUB_MAILBOX_CATALOG").map_err(|_| "missing catalog")?)
+        .map_err(|e| e.to_string())?;
+    if data_encoding::HEXLOWER.encode(&Sha256::digest(&bytes)) != cap.catalog_hash {
+        return Err("catalog changed".into());
+    }
+    let sources =
+        hub_app::mailbox::configuration::catalog::decode(&bytes).map_err(|e| e.to_string())?;
+    let expected = hub_app::mailbox::configuration::catalog::compile(sources.as_slice())
+        .map_err(|e| e.to_string())?;
+    let current = state.app.mailbox_catalog().map_err(|e| e.to_string())?;
+    if current.fingerprint() != expected.catalog.fingerprint() || sources.len() != 2 {
+        return Err("active catalog differs from run-owned stores".into());
+    }
+    if hub_net::push::YAPPERS_PUSH_GATEWAYS
+        .iter()
+        .any(|gateway| gateway.public_key.as_bytes() == &cap.key)
+    {
+        return Err("synthetic tokens cannot use production gateway keys".into());
+    }
+    let public_key = hub_core::wire::X25519PublicKey::from_bytes(cap.key);
+    Ok(hub_net::push::PushGatewayDescriptor {
+        public_key,
+        key_id: hub_crypto::push::push_gateway_key_id(public_key),
+    })
+}
+/// Drives the production registration actor with only the native token callback substituted.
+pub async fn push_test_register(
+    state: &DesktopState,
+    token: Option<Vec<u8>>,
+) -> Result<(), String> {
+    use hub_app::push_registration::*;
+    use hub_core::{bounded::BoundedBytes, push::*, wire::WireVersion};
+    use std::{io, sync::Arc};
+    let gateway = local_push_key(state)?;
+    let (_, _, network) = state.push_network_context().await;
+    let network = network.ok_or("network unavailable")?;
+    struct Storage(std::path::PathBuf);
+    impl PushSettingsStorage for Storage {
+        fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            match std::fs::read(&self.0) {
+                Ok(b) => Ok(Some(b)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        fn save(&self, b: &[u8]) -> io::Result<()> {
+            std::fs::write(&self.0, b)
+        }
+    }
+    struct Host {
+        network: PushNetwork,
+        gateway: hub_net::push::PushGatewayDescriptor,
+        actor: Arc<PushRegistration>,
+        token: Option<PushRegistrationPlain>,
+    }
+    impl PushHost for Host {
+        fn native_enable(&self) -> PushFuture<'_, Result<(), PushAttemptError>> {
+            Box::pin(async {
+                if let Some(token) = &self.token {
+                    self.actor
+                        .token_updated(token.clone())
+                        .map_err(|_| PushAttemptError::Retry)?;
+                }
+                Ok(())
+            })
+        }
+        fn native_disable(&self) -> PushFuture<'_, Result<(), PushUnsupported>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn register(
+            &self,
+            tokens: Option<PushRegistrationPlain>,
+            at: u64,
+        ) -> PushFuture<'_, Result<Option<LastPushRegistration>, PushAttemptError>> {
+            Box::pin(async move {
+                self.network
+                    .register_with_gateways(tokens, at, &[self.gateway])
+                    .await
+            })
+        }
+        fn changed(&self, _: PushSnapshot) {}
+    }
+    let enabled = token.is_some();
+    let token = token
+        .map(|token| {
+            Ok::<_, String>(PushRegistrationPlain {
+                version: WireVersion::new(),
+                platform: PushPlatform::FCM,
+                environment: PushEnvironment::SANDBOX,
+                token: BoundedBytes::new(token).map_err(|e| e.to_string())?,
+                voip_token: None,
+                created_at_ms: hub_core::time::unix_now_ms_saturating(),
+                ext: PushRegistrationPlainExt::default(),
+            })
+        })
+        .transpose()?;
+    let actor = Arc::new(
+        PushRegistration::open(
+            Arc::new(Storage(state.app.store().data_dir().join("swarm-push.bin"))),
+            true,
+            false,
+        )
+        .map_err(|e| e.to_string())?,
+    );
+    actor.start(false, true).map_err(|e| e.to_string())?;
+    actor.set_choice(enabled).map_err(|e| e.to_string())?;
+    if let Some(token) = &token {
+        actor
+            .token_updated(token.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    let host = Host {
+        network,
+        gateway,
+        actor: actor.clone(),
+        token,
+    };
+    tokio::select! {
+        result=actor.run(&host)=>result.map_err(|e|e.to_string()),
+        result=async {
+            let deadline=tokio::time::Instant::now()+std::time::Duration::from_secs(30);
+            loop {
+                let state=actor.snapshot().state;
+                if (enabled && state==PushState::Registered) || (!enabled && state==PushState::Off) {return Ok(());}
+                if tokio::time::Instant::now()>=deadline {return Err("registration did not settle".into());}
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }=>result,
+    }
+}
+/// Uses the same fetch owner as the native wake callback, without its platform dispatch gate.
+pub async fn push_test_wake(state: &DesktopState) -> Result<(), String> {
+    local_push_key(state)?;
+    let (_, _, network) = state.push_network_context().await;
+    let outcome = network
+        .ok_or("network unavailable")?
+        .handle_push_wake(
+            hub_core::push::PushWakeClass::MESSAGE,
+            std::time::Duration::from_secs(8),
+        )
+        .await;
+    if outcome.timed_out {
+        Err("wake timed out".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// The normal export path after its picker, restricted by its existing destination admission.
+pub async fn backup_export(
+    state: &DesktopState,
+    account: String,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    let documents: Vec<_> = [
+        "appearance",
+        "notifications",
+        "notification-levels",
+        "interface-sounds",
+        "idle-lock",
+        "link-policy",
+    ]
+    .iter()
+    .map(|key| serde_json::json!({"key":key,"value":"{}"}))
+    .collect();
+    let input=serde_json::from_value(serde_json::json!({"accountId":account,"language":"en","theme":"default","documents":documents,"spaces":[]})).map_err(|e|e.to_string())?;
+    let prepared = state
+        .prepare_desktop_account_export(input)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    state
+        .save_desktop_account_export(prepared, Some(path), None)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    Ok(())
+}
+/// Stage the picked file through the normal restore binding and signature checks.
+pub async fn restore_file(
+    state: &DesktopState,
+    account: String,
+    path: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    let binding = state
+        .prepare_restore_backup(account)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    let result = state
+        .stage_restore_backup(binding, path)
+        .await
+        .map_err(|e| e.code.to_owned())?;
+    serde_json::to_value(result).map_err(|e| e.to_string())
+}
+/// Finish only after the caller has verified the restored frontend preference capture.
+pub async fn restore_finish(
+    state: &DesktopState,
+    account: String,
+    hash: String,
+) -> Result<(), String> {
+    state
+        .finish_backup_import(account, hash)
+        .await
+        .map_err(|e| e.code.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn adapters_are_in_feature_gated_modules() {
+        let state = include_str!("../state.rs");
+        assert!(
+            state
+                .lines()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|lines| lines
+                    == [
+                        r#"#[cfg(feature = "swarm-hooks")]"#,
+                        "pub(crate) mod swarm_coverage;"
+                    ])
+        );
+        let root = include_str!("../lib.rs");
+        assert!(
+            root.lines()
+                .collect::<Vec<_>>()
+                .windows(3)
+                .any(|lines| lines
+                    == [
+                        r#"#[cfg(feature = "swarm-hooks")]"#,
+                        "#[doc(hidden)]",
+                        "pub mod swarm_hooks;"
+                    ])
+        );
+    }
+}
