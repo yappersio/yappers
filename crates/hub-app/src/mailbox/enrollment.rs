@@ -44,9 +44,12 @@ pub async fn begin_store_enrollment(
     {
         return Err(InitialSetupError::Binding);
     }
-    app.store()
-        .mailbox()
-        .check_store_enrollment_limit(account, store)?;
+    let replacing = app.mailbox_providers()?.contains(&store);
+    if !replacing {
+        app.store()
+            .mailbox()
+            .check_store_enrollment_limit(account, store)?;
+    }
     let catalog = app.mailbox_catalog()?;
     app.store()
         .mailbox()
@@ -69,6 +72,9 @@ pub async fn begin_store_enrollment(
         deadline,
     )
     .await?;
+    if replacing {
+        rollover(app, root, store)?;
+    }
     let pending = stage_admission(app, device, &admitted)?;
     app.signal_mailbox_work(account);
     app.wake_account_sync_from_sibling(account);
@@ -104,4 +110,74 @@ pub(in crate::mailbox) fn stage_admission(
         .store()
         .mailbox()
         .store_enrollment_readiness(account, store)?)
+}
+
+fn rollover(
+    app: &HubApp,
+    root: &RootVaultSession,
+    target: StoreId,
+) -> Result<(), InitialSetupError> {
+    let account = root.root().account_id();
+    let mut state = app
+        .store()
+        .mailbox()
+        .current_sync_state(account)?
+        .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+    let locator = state.own_authority.decode()?;
+    let routes = locator
+        .routes
+        .as_slice()
+        .iter()
+        .map(|r| r.decode())
+        .collect::<Result<Vec<_>, _>>()?;
+    if routes.len() < 2
+        || routes
+            .iter()
+            .any(|r| r.store.decode().is_ok_and(|s| s.store_id == target))
+    {
+        return Ok(());
+    }
+    let providers = app.mailbox_providers()?;
+    let retained = routes
+        .iter()
+        .find(|r| {
+            r.store
+                .decode()
+                .is_ok_and(|s| providers.contains(&s.store_id))
+        })
+        .or_else(|| routes.first())
+        .ok_or(InitialSetupError::Binding)?;
+    complete::rebind_discovery(
+        root,
+        &mut state,
+        vec![super::discovery_binding::DiscoverySource {
+            introduction: retained.store.clone(),
+            ext: retained.ext.clone(),
+        }],
+    )?;
+    state.publisher_revision = state
+        .publisher_revision
+        .checked_add(1)
+        .ok_or(InitialSetupError::Binding)?;
+    let authority = app
+        .store()
+        .mailbox()
+        .load_control_authority(account, account)?
+        .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+    let catalog = app.mailbox_catalog()?;
+    let prepared_authority = app
+        .store()
+        .mailbox()
+        .prepare_control_authority(account, authority)?;
+    let prepared = app
+        .store()
+        .mailbox()
+        .prepare_control_image(account, state, |store| {
+            catalog.pin(store).map(|p| p.service_key())
+        })?;
+    app.store()
+        .install_pairing_mailbox(prepared_authority, Some(prepared))?;
+    app.notify_account_state_changed(account);
+    app.wake_account_sync_from_sibling(account);
+    Ok(())
 }

@@ -409,7 +409,7 @@ export function MailboxSettingsView({
               id: `refused:${applyError.code}`,
               tone: "error",
               message: text.refusal(applyError.code, null),
-            } : applied ? {
+            } : applied && settings?.status === "configured" ? {
               id: "applied",
               tone: "success",
               message: text.applied,

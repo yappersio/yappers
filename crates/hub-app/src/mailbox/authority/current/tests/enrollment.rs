@@ -1,6 +1,84 @@
 //! Attended enrollment adds a real second source while re-sealing the original signed stream.
 use super::scripted::Host;
 use super::*;
+
+#[tokio::test]
+async fn selecting_a_custom_store_rolls_over_a_full_pair_and_fetches_from_it() {
+    let host = Host::triple().await;
+    let (_directory, app, node) = host.account().await;
+    let account = node.identity().account_id();
+    let custom = host.extra.last().unwrap().0.service().store_id();
+    assert_eq!(locator(&app).decode().unwrap().routes.len(), 2);
+    let catalog = app.mailbox_catalog().unwrap().as_ref().clone();
+    app.configure_mailbox_providers(catalog, vec![custom])
+        .unwrap();
+    let root = app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(account, hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(ACCOUNT_PASSWORD),
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .unwrap();
+    app.replace_app_password_open_root(Some(root));
+    crate::mailbox::enrollment::resume_foreground(
+        &app,
+        node.endpoint(),
+        account,
+        &node.shared_signing_device(),
+    )
+    .await
+    .unwrap();
+    let mut confirmed = false;
+    for _ in 0..8 {
+        if turn(&app, &node).await.complete() {
+            confirmed = true;
+            break;
+        }
+    }
+    assert!(confirmed);
+    let routes = locator(&app)
+        .decode()
+        .unwrap()
+        .routes
+        .into_inner()
+        .iter()
+        .map(|r| r.decode().unwrap().store.decode().unwrap().store_id)
+        .collect::<Vec<_>>();
+    assert_eq!(routes, vec![custom]);
+    assert_eq!(
+        app.mailbox_catalog().unwrap().stores().count(),
+        3,
+        "old pins support frozen work"
+    );
+    let mut fetch = crate::mailbox::account_fetch::AccountMailboxFetch::new(
+        app.clone(),
+        account,
+        node.shared_signing_device(),
+    );
+    let mut visited = false;
+    for _ in 0..3 {
+        let report = fetch.opportunity(node.endpoint(), true).await.unwrap();
+        assert_eq!(report.connected, report.selected.len());
+        assert!(report.fetch.is_some());
+        visited |= report.selected.contains(&custom);
+    }
+    assert!(
+        visited,
+        "receive must authenticate and scan the custom store"
+    );
+    assert!(matches!(
+        app.check_mailbox_provider_change(&[hub_core::mailbox::ids::StoreId::from_bytes(
+            [255; 16]
+        )]),
+        Err(MailboxError::StoreLimit)
+    ));
+    assert_eq!(app.mailbox_providers().unwrap(), vec![custom]);
+    app.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    host.shutdown().await;
+}
 #[tokio::test]
 async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishes_the_new_route_once()
  {

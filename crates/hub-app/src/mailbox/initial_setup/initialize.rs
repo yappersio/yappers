@@ -101,7 +101,11 @@ async fn initialize_authorized(
         .prepare_control_authority(account, authority.clone())?;
     app.store().mailbox().install_control_authority(prepared)?;
     let catalog = app.mailbox_catalog()?;
-    let selected = catalog.stores().take(2).collect::<Vec<_>>();
+    let providers = app.mailbox_providers()?;
+    let selected = providers
+        .iter()
+        .filter_map(|store| catalog.get(*store))
+        .collect::<Vec<_>>();
     if selected.is_empty() {
         return Err(InitialSetupError::Binding);
     }
@@ -115,11 +119,10 @@ async fn initialize_authorized(
         if let Some(row) = pending
             .iter()
             .find(|row| row.store == configured.pin().store_id())
+            && let Ok(store) = InitialStore::from_pending(root, configured.pin(), row, now_ms)
         {
-            if let Ok(store) = InitialStore::from_pending(root, configured.pin(), row, now_ms) {
-                admitted.push(store);
-                continue;
-            }
+            admitted.push(store);
+            continue;
         }
         let deadline = store_turn_deadline(admission_end, selected.len() - index)?;
         if let Ok(store) = admit(

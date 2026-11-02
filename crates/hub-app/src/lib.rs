@@ -628,7 +628,7 @@ type FriendRequestLocks = Mutex<BTreeMap<FriendRequestLockKey, Weak<Mutex<()>>>>
 pub struct HubApp {
     store: Arc<Store>,
     /// Explicit installed/user-approved service trust, replaced by the settings owner.
-    mailbox_catalog: Mutex<Arc<hub_net::mailbox_catalog::MailboxCatalog>>,
+    mailbox_catalog: Mutex<mailbox::configuration::MailboxConfiguration>,
     mailbox_resources: mailbox::resources::AccountResourceRegistry,
     mailbox_acquisition: mailbox::acquisition::AcquisitionCoordinator,
     mailbox_control: mailbox::requests::ControlCoordinator,
@@ -918,9 +918,7 @@ impl HubApp {
             profile_banners: Mutex::new(BTreeMap::new()),
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
             summary_targets: device_catalog::SummaryTargetCache::default(),
-            mailbox_catalog: Mutex::new(Arc::new(
-                hub_net::mailbox_catalog::MailboxCatalog::default(),
-            )),
+            mailbox_catalog: Mutex::new(Default::default()),
             mailbox_resources,
             mailbox_foreground: std::sync::atomic::AtomicBool::new(true),
             #[cfg(test)]

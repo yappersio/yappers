@@ -81,7 +81,7 @@ pub fn complete_store_enrollment(
         .publisher_revision
         .checked_add(1)
         .ok_or(InitialSetupError::Binding)?;
-    add_discovery_source(root, &mut state, &pending)?;
+    add_discovery_source(root, &mut state, &pending, &app.mailbox_providers()?)?;
     let prepared_authority = app
         .store()
         .mailbox()
@@ -103,24 +103,44 @@ fn add_discovery_source(
     root: &RootVaultSession,
     state: &mut hub_core::mailbox::sync_types::MailboxSyncState,
     pending: &ClientPendingEnrollment,
+    providers: &[StoreId],
 ) -> Result<(), InitialSetupError> {
     let locator = state.own_authority.decode()?;
-    let old_bootstrap = state.root_bootstrap.decode()?;
     let mut sources = Vec::new();
+    let mut included = false;
     for value in locator.routes.as_slice() {
         let route = value.decode()?;
         if route.store.decode()?.store_id == pending.store {
-            return Ok(());
+            included = true;
         }
+        if !providers.contains(&pending.store)
+            || providers.contains(&route.store.decode()?.store_id)
+        {
+            sources.push(super::super::discovery_binding::DiscoverySource {
+                introduction: route.store,
+                ext: route.ext,
+            });
+        }
+    }
+    if included && sources.len() == locator.routes.len() {
+        return Ok(());
+    }
+    if !included {
         sources.push(super::super::discovery_binding::DiscoverySource {
-            introduction: route.store,
-            ext: route.ext,
+            introduction: pending.introduction.clone(),
+            ext: Default::default(),
         });
     }
-    sources.push(super::super::discovery_binding::DiscoverySource {
-        introduction: pending.introduction.clone(),
-        ext: Default::default(),
-    });
+    rebind_discovery(root, state, sources)
+}
+
+pub(super) fn rebind_discovery(
+    root: &RootVaultSession,
+    state: &mut hub_core::mailbox::sync_types::MailboxSyncState,
+    sources: Vec<super::super::discovery_binding::DiscoverySource>,
+) -> Result<(), InitialSetupError> {
+    let locator = state.own_authority.decode()?;
+    let old_bootstrap = state.root_bootstrap.decode()?;
     state.authority_epoch = state
         .authority_epoch
         .checked_add(1)

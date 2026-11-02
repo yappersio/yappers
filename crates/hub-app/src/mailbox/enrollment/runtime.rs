@@ -114,10 +114,10 @@ async fn reconcile_with_root(
     {
         return Ok(());
     }
-    let catalog = app.mailbox_catalog()?;
+    let providers = app.mailbox_providers()?;
     app.store()
         .mailbox()
-        .cleanup_store_enrollments(account, |store| catalog.pin(store).is_some())?;
+        .cleanup_store_enrollments(account, |store| providers.contains(&store))?;
     let mut pending = app.store().mailbox().pending_store_enrollments(account)?;
     if pending.is_empty()
         && let Some(store) = next_target(app, account)?
@@ -150,12 +150,13 @@ async fn reconcile_with_root(
 }
 fn next_target(app: &HubApp, account: AccountId) -> Result<Option<StoreId>, InitialSetupError> {
     let catalog = app.mailbox_catalog()?;
+    let providers = app.mailbox_providers()?;
     if let Some(row) = app
         .store()
         .mailbox()
         .enrollment_proposals(account)?
         .into_iter()
-        .find(|row| catalog.pin(row.store).is_some())
+        .find(|row| catalog.pin(row.store).is_some() && providers.contains(&row.store))
     {
         return Ok(Some(row.store));
     }
@@ -165,20 +166,18 @@ fn next_target(app: &HubApp, account: AccountId) -> Result<Option<StoreId>, Init
         .current_control_image(account)?
         .ok_or(InitialSetupError::Binding)?;
     let routes = owner.row().own_authority.decode()?.routes;
-    if routes.len() >= 2 {
-        return Ok(None);
-    }
     let current = routes
         .as_slice()
         .iter()
         .map(|route| route.decode().and_then(|route| route.store.decode()))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(catalog
-        .stores()
-        .find(|source| {
-            !current
-                .iter()
-                .any(|intro| intro.store_id == source.pin().store_id())
-        })
-        .map(|source| source.pin().store_id()))
+    let missing = providers
+        .iter()
+        .copied()
+        .find(|store| !current.iter().any(|intro| intro.store_id == *store));
+    Ok(missing.or(if current.len() != providers.len() {
+        providers.first().copied()
+    } else {
+        None
+    }))
 }

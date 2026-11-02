@@ -42,6 +42,11 @@ const SETTINGS: MailboxSettings = {
   unavailableStores: [],
 };
 
+it("does not report a provider switch complete while setup is pending", () => {
+  render({ settings: { ...SETTINGS, status: "setup_pending" }, applied: true });
+  expect(saveBar.feedback?.id).not.toBe("applied");
+});
+
 function render({
   settings = SETTINGS,
   draft,
