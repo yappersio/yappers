@@ -664,6 +664,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
                 observed_addr = changed;
+                app.recover_mailbox_setup(request_owner.account);
                 request_pending = true;
                 // This device's own network changed: every peer may be
                 // reachable again.

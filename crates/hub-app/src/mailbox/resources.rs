@@ -38,6 +38,8 @@ pub(crate) fn store_turn_deadline(
 }
 /// Shared account-wide setup/fetch lanes and existing pooled client.
 pub(crate) struct AccountResources {
+    /// Real lifecycle recovery re-arms setup without treating retry wakes as recovery.
+    pub(crate) setup_recovery: std::sync::atomic::AtomicU64,
     /// Installed paired slots need one successful setup per process, not per retry wake.
     pub(crate) paired_slots_ready: AtomicBool,
     /// Lifecycle edges reach the same coalescing account receive actor.
@@ -152,6 +154,7 @@ impl AccountResourceRegistry {
         }
         let resources = Arc::new(AccountResources {
             paired_slots_ready: AtomicBool::new(false),
+            setup_recovery: std::sync::atomic::AtomicU64::new(0),
             fetch_wake: Mutex::new(None),
             maintenance: Mutex::default(),
             fetch: FetchCoordinator::new(account),

@@ -54,9 +54,13 @@ impl HubApp {
     /// Native foreground state gates stranger metadata; resuming wakes the existing account owner.
     /// Headless explicit foreground callers start enabled; notification callbacks never enable it.
     pub fn set_mailbox_foreground(&self, foreground: bool) {
-        self.mailbox_foreground
-            .store(foreground, std::sync::atomic::Ordering::Release);
+        let previous = self
+            .mailbox_foreground
+            .swap(foreground, std::sync::atomic::Ordering::AcqRel);
         if foreground && let Ok(Some(identity)) = self.store().local_identity() {
+            if !previous {
+                self.recover_mailbox_setup(identity.account_id());
+            }
             self.signal_mailbox_work(identity.account_id());
             self.wake_mailbox_receive(identity.account_id(), crate::MailboxPollTrigger::Foreground);
         }
