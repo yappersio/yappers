@@ -1700,16 +1700,13 @@ impl<'a> Rows<'a> {
     }
 }
 
-/// Whether a governance operation changes nothing a content judgment reads
-/// (design section 5.1 "Skipping"): names and topics, categories and placements,
-/// the avatar, pins, the history policy, mailbox routes and new invites, the
-/// word filter and its approvals (test round 1, T34), the moderation
-/// records (P-MODERATION-SCALE), which only the read side applies, and join
-/// links (6e E1).
-fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
+/// Controls that need no lane permission reconciliation. Epoch changes use
+/// their own bounded queue; presentation-only changes do not touch profiles.
+pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
-        Ok(DecodedRoomScopedControlAction::SpaceUpdated(_)
+        Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(_)
+            | DecodedRoomScopedControlAction::SpaceUpdated(_)
             | DecodedRoomScopedControlAction::ChannelUpdated(_)
             | DecodedRoomScopedControlAction::CategoryCreated(_)
             | DecodedRoomScopedControlAction::CategoryUpdated(_)
@@ -4338,8 +4335,9 @@ impl<'a> IndexBatch<'a> {
         &mut self,
         changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
         operations: &[SignedRoomScopedOperation],
+        changed: &BTreeSet<RoomOperationId>,
     ) -> Result<(), ScopedRoomError> {
-        if operations.is_empty() {
+        if operations.is_empty() && changed.is_empty() {
             return Ok(());
         }
         if self.rows.get(Table::IndexMeta, &index_meta_key(self.room_id))?.is_none()
@@ -4351,6 +4349,20 @@ impl<'a> IndexBatch<'a> {
         // Root seals can precede their Space announcement. Rejudge them through the
         // existing bounded epoch fallout queue when that dependency arrives.
         let state = self.state()?;
+        let stored: BTreeSet<_> = operations
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        if !changed.is_subset(&stored) {
+            let mut scopes = operations
+                .iter()
+                .filter(|operation| !content_neutral(operation))
+                .map(|operation| operation.unsigned.id_body.scope.channel_id);
+            let first = scopes.next().flatten();
+            let scope = first.filter(|channel| scopes.all(|scope| scope == Some(*channel)));
+            self.defer_permission_scope(scope, false)?;
+            self.recount_permission_scope(scope, None)?;
+        }
         for (line, epoch) in changed_epochs {
             if *line == state.space_line() {
                 for (channel, _) in state.channels() {
@@ -4409,12 +4421,79 @@ impl<'a> IndexBatch<'a> {
             self.defer_permissions(operation)?;
             self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, None)?;
         }
+        let created_channels: BTreeSet<_> = operations
+            .iter()
+            .filter(|operation| {
+                matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::ChannelCreated(_))
+                )
+            })
+            .filter_map(|operation| operation.unsigned.id_body.scope.channel_id)
+            .collect();
         let planned: Vec<&SignedRoomScopedOperation> = operations
             .iter()
             .filter(|operation| {
-                !content_neutral(operation) && !deferred.contains(&operation.unsigned.operation_id)
+                !content_neutral(operation)
+                    && !deferred.contains(&operation.unsigned.operation_id)
+                    && !operation
+                        .unsigned
+                        .id_body
+                        .scope
+                        .channel_id
+                        .is_some_and(|channel| created_channels.contains(&channel))
             })
             .collect();
+        // A join or individual grant changes only its subject's writer lanes.
+        // Unknown/broad controls use the existing durable bounded worker.
+        let mut affected = Some(BTreeSet::new());
+        for operation in &planned {
+            use hub_core::room_scoped_control::RoomChannelAccessGrantee;
+            let subject = match decode_room_scoped_control_action(operation) {
+                Ok(
+                    DecodedRoomScopedControlAction::SpaceCreated(_)
+                    | DecodedRoomScopedControlAction::ChannelCreated(_)
+                    | DecodedRoomScopedControlAction::RoleDefined(_)
+                    | DecodedRoomScopedControlAction::ChannelKeyEpoch(_),
+                ) => continue,
+                Ok(DecodedRoomScopedControlAction::Denial(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::DeviceRevoked(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::RevocationCutoff(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                    Some(action.target_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::AdminAppointed(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) => {
+                    match action.grantee {
+                        RoomChannelAccessGrantee::Member { account_id, .. } => Some(account_id),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match (affected.as_mut(), subject) {
+                (Some(accounts), Some(account)) => {
+                    accounts.insert(account);
+                }
+                _ => affected = None,
+            }
+        }
+        if affected.is_none() {
+            for operation in &planned {
+                self.defer_permissions(operation)?;
+            }
+        }
         let mut channels: BTreeSet<RoomChannelId> = BTreeSet::new();
         if !self.permission_work_pending()?
             && planned
@@ -4435,6 +4514,12 @@ impl<'a> IndexBatch<'a> {
             self.counter_stale(channel_id);
         }
         self.snapshot_losses(operations)?;
+        if affected
+            .as_ref()
+            .is_some_and(|accounts| accounts.len().saturating_mul(channels.len()) > 64)
+        {
+            self.defer_permission_scope(None, false)?;
+        }
         if self.permission_work_pending()? {
             // Cutoff records in the same permission loss batch must not fall
             // back into the eager all-pair scanner. Coalesce their actual scopes
@@ -4453,7 +4538,11 @@ impl<'a> IndexBatch<'a> {
             }
         } else {
             for channel_id in channels {
-                self.plan_channel(channel_id, changed_epochs)?;
+                self.plan_channel(
+                    channel_id,
+                    affected.as_ref().expect("broad work was deferred"),
+                    changed_epochs,
+                )?;
             }
         }
         Ok(())
@@ -4513,55 +4602,65 @@ impl<'a> IndexBatch<'a> {
     fn plan_channel(
         &mut self,
         channel_id: RoomChannelId,
+        accounts: &BTreeSet<AccountId>,
         changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
     ) -> Result<(), ScopedRoomError> {
         let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
-        let lanes = self.rows.range(
-            Table::Lanes,
-            &lanes_key(
-                topic,
-                AccountId::from_bytes(ZERO_ID),
-                RoomOperationId::from_bytes(ZERO_ID),
-            ),
-            &lanes_key(
-                topic,
-                AccountId::from_bytes(MAX_ID),
-                RoomOperationId::from_bytes(MAX_ID),
-            ),
-            usize::MAX,
-        )?;
-        let mut by_account: BTreeMap<AccountId, Vec<RoomScopeId>> = BTreeMap::new();
-        for (key, value) in lanes {
-            let mut key_input = RowReader(&key);
-            key_input.id()?;
-            let account_id = AccountId::from_bytes(key_input.id()?);
-            key_input.id()?;
-            key_input.finish()?;
-            let mut value_input = RowReader(&value);
-            let lane_scope = RoomScopeId::from_bytes(value_input.id()?);
-            value_input.finish()?;
-            by_account.entry(account_id).or_default().push(lane_scope);
-        }
-        for (account_id, lanes) in by_account {
+        for account_id in accounts.iter().copied() {
+            let lanes = self.rows.range(
+                Table::Lanes,
+                &lanes_key(topic, account_id, RoomOperationId::from_bytes(ZERO_ID)),
+                &lanes_key(topic, account_id, RoomOperationId::from_bytes(MAX_ID)),
+                PERMISSION_PAIR_CHUNK + 1,
+            )?;
+            #[cfg(test)]
+            self.app
+                .scoped_room_runtime
+                .index_knobs()
+                .note_permission_pairs(1);
+            if lanes.is_empty() {
+                continue;
+            }
+            if lanes.len() > PERMISSION_PAIR_CHUNK {
+                self.defer_permission_scope(Some(channel_id), false)?;
+                return Ok(());
+            }
+            let mut scopes = Vec::with_capacity(lanes.len());
+            for (_, value) in lanes {
+                let mut input = RowReader(&value);
+                scopes.push(RoomScopeId::from_bytes(input.id()?));
+                input.finish()?;
+            }
             let fingerprint = content_fingerprint(&*state, channel_id, account_id);
             let key = fingerprints_key(self.room_id, topic, account_id);
             if self.rows.get(Table::Fingerprints, &key)?.as_deref() == Some(&fingerprint[..]) {
                 continue;
             }
-            self.rows
-                .put(Table::Fingerprints, &key, fingerprint.to_vec());
-            for lane_scope in lanes {
+            for lane_scope in scopes {
                 let (start, end) = (
                     lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
                     lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
                 );
-                let chains = self.rows.range(Table::Chains, &start, &end, usize::MAX)?;
+                let chains =
+                    self.rows
+                        .range(Table::Chains, &start, &end, PERMISSION_PAIR_CHUNK + 1)?;
+                if chains.len() > PERMISSION_PAIR_CHUNK {
+                    self.defer_permission_scope(Some(channel_id), false)?;
+                    return Ok(());
+                }
+                #[cfg(test)]
+                self.app
+                    .scoped_room_runtime
+                    .index_knobs()
+                    .note_permission_chains(chains.len());
                 for (chain_key, value) in chains {
                     let (chain, old) = ChainState::decode(&chain_key, &value)?;
                     self.recompute_chain(chain, &old, old.clone(), &state)?;
                 }
             }
+            self.rows
+                .put(Table::Fingerprints, &key, fingerprint.to_vec());
         }
         let epochs = changed_epochs
             .iter()

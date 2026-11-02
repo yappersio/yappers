@@ -3676,11 +3676,69 @@ fn statement_free_role_loss_does_not_snapshot_5000_subjects_in_ten_channels() {
     let mut batch = index::IndexBatch::new(&owner.app, room);
     batch.state = Some(Arc::new(shaped));
     batch
-        .plan_governance(&BTreeSet::new(), &[operation])
+        .plan_governance(&BTreeSet::new(), &[operation], &BTreeSet::from([loss]))
         .unwrap();
     let result = batch.finish().unwrap();
     assert!(
         result.rows.len() < 32,
         "loss is retained by reference, not 50,000 subject markers"
+    );
+}
+
+#[test]
+fn a_role_grant_does_not_scan_5000_unrelated_writer_lanes() {
+    use hub_core::room_permissions::RoomPermissions;
+    let owner = TestAccount::create("grant-work-owner");
+    let member = TestAccount::create("grant-work-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    send(&member, room, channel, "writer", 1_100);
+    import_lanes_of(&member, &owner, room, channel, member.account_id());
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room,
+            "pin",
+            RoomPermissions::PIN_MESSAGES,
+            super::ScopedRoleLook::default(),
+            1_200,
+        )
+        .unwrap();
+    rooms.settle_permissions(room, Some(channel)).unwrap();
+    let topic = index::channel_topic(room, channel).unwrap();
+    let mut delta = hub_store::RoomScopedIndexDelta::default();
+    for n in 1..=5_000_u32 {
+        let mut id = [0x9a; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        delta.put(
+            RoomScopedIndexTable::Lanes,
+            &hub_store::lanes_key(
+                topic,
+                AccountId::from_bytes(id),
+                RoomOperationId::from_bytes(id),
+            ),
+            &id,
+        );
+    }
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    let knobs = owner.app.scoped_room_runtime.index_knobs();
+    knobs.take_permission_pairs();
+    knobs.take_permission_chains();
+    rooms
+        .assign_role(owner.device(), room, role, member.account_id(), 1_300)
+        .unwrap();
+    assert!(
+        !index::permission_target_dirty(owner.app.store(), room, Some(channel)).unwrap(),
+        "an individual grant needs no room-wide reconciliation"
+    );
+    assert!(knobs.take_permission_pairs() <= 2);
+    assert!(knobs.take_permission_chains() <= 8);
+    let rows = index::index_rows(owner.app.store()).unwrap();
+    assert!(
+        rows.keys()
+            .filter(|(table, _)| *table == RoomScopedIndexTable::Fingerprints)
+            .count()
+            < 10,
+        "no fingerprints for unrelated writers"
     );
 }

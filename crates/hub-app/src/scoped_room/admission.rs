@@ -1687,6 +1687,7 @@ impl ScopedRoomUseCases {
         let mut newly_admitted = Vec::new();
         let mut stored_governance: Vec<SignedRoomScopedOperation> = Vec::new();
         let mut governance_changed = BTreeSet::new();
+        let mut changed_content = BTreeSet::new();
         let mut changed_epochs = BTreeSet::new();
         let mut governance_admitted = false;
         let mut governance_charges = None;
@@ -1750,6 +1751,7 @@ impl ScopedRoomUseCases {
             }
             governance_admitted = true;
             governance_changed = admitted.changed;
+            changed_content = admitted.changed_content;
             changed_epochs = admitted.changed_epochs;
             governance_charges = Some(admitted.charges);
         }
@@ -1786,7 +1788,7 @@ impl ScopedRoomUseCases {
         index_batch.fold_creates();
         index_batch
             .seed_history_floors(history_floors, history_positions.keys().copied().collect());
-        index_batch.plan_governance(&changed_epochs, &stored_governance)?;
+        index_batch.plan_governance(&changed_epochs, &stored_governance, &changed_content)?;
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
         waiting.sort_by_cached_key(content_order);

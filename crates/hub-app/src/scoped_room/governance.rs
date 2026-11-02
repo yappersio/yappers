@@ -1536,6 +1536,7 @@ fn committed_checkpoint(
 /// index judges again, and the governance tables' rows.
 pub(super) struct AuthoredGovernance {
     pub(super) changed_epochs: BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
+    pub(super) changed_content: BTreeSet<RoomOperationId>,
     pub(super) rows: RoomScopedIndexDelta,
 }
 
@@ -1573,6 +1574,7 @@ pub(super) fn authored(
         let rows = table_rows(governance, room_id, &stored, &changed, revision)?;
         Ok(Some(AuthoredGovernance {
             changed_epochs,
+            changed_content: content_changes(&governance.evaluator, &changed),
             rows,
         }))
     })
@@ -1673,6 +1675,7 @@ pub(super) struct AdmittedGovernance {
     pub(super) released: Vec<SignedRoomScopedOperation>,
     /// Every stored record whose standing the batch changed.
     pub(super) changed: BTreeSet<RoomOperationId>,
+    pub(super) changed_content: BTreeSet<RoomOperationId>,
     /// The epochs whose announcement's standing the batch changed.
     pub(super) changed_epochs: BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
     /// PB-A (review m4): what the batch's rejections spend of each peer's
@@ -1696,6 +1699,21 @@ pub(super) fn charge(app: &HubApp, room_id: RoomId, charges: GovernanceCharges) 
     for (origin, count) in charges.charged {
         governances.charge(room_id, origin, count, charges.at);
     }
+}
+
+fn content_changes(
+    evaluator: &GovernanceEvaluator,
+    changed: &BTreeSet<RoomOperationId>,
+) -> BTreeSet<RoomOperationId> {
+    changed
+        .iter()
+        .copied()
+        .filter(|id| {
+            evaluator
+                .stored(*id)
+                .is_none_or(|input| !super::index::content_neutral(&input.operation))
+        })
+        .collect()
 }
 
 /// Of `records`, the channel key epochs one of them announces, by channel:
@@ -2000,6 +2018,7 @@ pub(super) fn admit(
     Ok(AdmittedGovernance {
         outcomes: resolved,
         released,
+        changed_content: content_changes(&governance.evaluator, &changed),
         changed,
         changed_epochs,
         charges,

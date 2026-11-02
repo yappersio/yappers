@@ -4765,7 +4765,11 @@ impl ScopedRoomUseCases {
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
         let mut governance_rows = None;
         if let Some(authored) = authored {
-            index_batch.plan_governance(&authored.changed_epochs, &authored_governance)?;
+            index_batch.plan_governance(
+                &authored.changed_epochs,
+                &authored_governance,
+                &authored.changed_content,
+            )?;
             governance_rows = Some(authored.rows);
         }
         for operation in &content {
