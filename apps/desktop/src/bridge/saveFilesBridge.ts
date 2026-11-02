@@ -13,11 +13,23 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { saveViaAndroidPicker } from "../mobile/androidAttachmentActions";
 import { assertNonEmptyString, exactKeys, record } from "./scopedValidation";
+import type { LookId } from "../shared/theme/experiences";
+import type { Locale } from "../i18n/types";
 
 /** A file the desktop wrote. */
 export interface SavedFile {
   /** Where it is: the path the user picked. */
   destination: string;
+}
+
+export interface LogExportInput {
+  look: LookId;
+  locale: Locale;
+}
+
+/** The backend alone reads log files, redacts them, and chooses the export destination. */
+export async function exportLogs(input: LogExportInput): Promise<SavedFile | null> {
+  return invoke<unknown>("export_logs", { input }).then(parseSavedFile);
 }
 
 function parseSavedFile(value: unknown): SavedFile | null {

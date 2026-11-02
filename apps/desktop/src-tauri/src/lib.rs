@@ -50,6 +50,7 @@ mod link_metadata;
 mod link_preview_commands;
 mod link_video_window;
 mod lock_settings_commands;
+mod log_archive;
 mod log_capture;
 mod log_redaction;
 mod mailbox_commands;
@@ -342,6 +343,11 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(app.path().app_data_dir()?);
+            if let Ok(data_dir) = hub_store::DataDir::resolve(startup_data_dir.as_deref()) {
+                if log_capture::persist(data_dir.path()).is_err() {
+                    tracing::warn!("persistent logs are unavailable");
+                }
+            }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             // R-DESK-3: a failed open never fails setup; the window opens on the startup error
@@ -479,6 +485,10 @@ pub fn run() {
             system_notification::show_system_notification,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_logs,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            save_file_commands::export_logs,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            android_logs::export_logs,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             android_logs::save_logs,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

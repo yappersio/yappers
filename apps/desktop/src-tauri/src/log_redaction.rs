@@ -60,6 +60,19 @@ const SECRET_CODE_NAMES: [&str; 5] = [
     "shortcode",
     "spacecode",
 ];
+/// Content fields are forbidden by the logging rules; also remove an accidental field on export.
+const CONTENT_NAMES: [&str; 10] = [
+    "message",
+    "messagetext",
+    "messagebody",
+    "body",
+    "text",
+    "content",
+    "payload",
+    "plaintext",
+    "ciphertext",
+    "caption",
+];
 
 /// `text` with everything shaped like a secret cut out (see the module doc).
 pub(crate) fn redact_secrets(text: &str) -> String {
@@ -205,6 +218,7 @@ fn is_secret_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let plain = lower.replace('_', "");
     lower.ends_with("key")
+        || CONTENT_NAMES.contains(&plain.as_str())
         || SECRET_NAME_PARTS.iter().any(|part| plain.contains(part))
         || SECRET_CODE_NAMES.iter().any(|part| plain.contains(part))
 }
@@ -226,16 +240,16 @@ fn value_start(bytes: &[u8], name_end: usize) -> Option<usize> {
     Some(at + run_len(bytes, at, is_blank))
 }
 
-/// Where a quoted piece opened at `open` ends: after its closing quote, or at the end of the line.
+/// Where a quoted piece ends. A multiline value is private too; an unterminated one
+/// conservatively consumes the remaining input.
 fn quoted_end(bytes: &[u8], open: usize) -> usize {
     let quote = bytes.get(open).copied().unwrap_or(b'"');
     let mut at = open + 1;
     while let Some(&byte) = bytes.get(at) {
         match byte {
-            b'\n' | b'\r' => return at,
             b'\\' => {
                 at += 1;
-                if matches!(bytes.get(at), Some(b'\n' | b'\r') | None) {
+                if bytes.get(at).is_none() {
                     return at;
                 }
                 at += 1;
@@ -294,6 +308,17 @@ fn redact_named_secrets(text: &str) -> String {
         at = match start {
             Some(start) => {
                 let mut end = value_end(bytes, start);
+                let plain = text[at..name_end].to_ascii_lowercase().replace('_', "");
+                if CONTENT_NAMES.contains(&plain.as_str()) {
+                    // Unquoted message-like prose can contain blanks. Drop the whole remainder
+                    // of that line, including other fields, rather than guessing its boundary.
+                    end = end.max(
+                        bytes[start..]
+                            .iter()
+                            .position(|&byte| byte == b'\n')
+                            .map_or(bytes.len(), |length| start + length),
+                    );
+                }
                 // "Authorization: Bearer abc": the scheme is not the secret, what follows it is.
                 let scheme = text.get(start..end).unwrap_or("");
                 if scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic") {

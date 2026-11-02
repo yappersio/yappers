@@ -9,7 +9,7 @@
 // the sheet itself is the answer).
 
 import { commandErrorCode } from "../../bridge/backend";
-import { saveLogs, type SavedFile } from "../../bridge/saveFilesBridge";
+import { exportLogs, saveLogs, type LogExportInput, type SavedFile } from "../../bridge/saveFilesBridge";
 import type { MessageCatalog } from "../../i18n/types";
 import type { ToastOptions } from "../../shared/ui/overlay/toast";
 import { requestAndroidNative } from "../../shared/platform/androidNative";
@@ -31,11 +31,25 @@ export async function runSaveLogs(
   save: (report: string) => Promise<SavedFile | null> = saveLogs,
   share: ((path: string) => Promise<unknown>) | null = isMobileRuntime() ? shareOnMobile : null,
 ): Promise<SaveLogsResult> {
+  return runSaveAction(async () => save(await makeReport()), share);
+}
+
+/** The ZIP export uses the same native handoff and outcome handling as Save logs. */
+export function runExportLogs(input: LogExportInput): Promise<SaveLogsResult> {
+  return runSaveAction(() => exportLogs(input), isMobileRuntime() ? shareOnMobile : null);
+}
+
+async function runSaveAction(
+  save: () => Promise<SavedFile | null>,
+  share: ((path: string) => Promise<unknown>) | null,
+): Promise<SaveLogsResult> {
   try {
-    const saved = await save(await makeReport());
+    const saved = await save();
     if (saved === null) return { kind: "cancelled" };
     if (share !== null) {
-      await share(saved.destination);
+      const response = await share(saved.destination);
+      if (typeof response === "object" && response !== null &&
+        "destination" in response && response.destination === null) return { kind: "cancelled" };
       return { kind: "shared" };
     }
     return { kind: "saved", destination: saved.destination };
@@ -55,7 +69,7 @@ async function shareOnMobile(path: string): Promise<unknown> {
       await requestAndroidNative("files.discard", { requestId, path }).catch(() => undefined);
     }
   }
-  return requestAndroidNative("files.share", { path, mime: "text/plain" });
+  return requestAndroidNative("files.share", { path, mime: path.endsWith(".zip") ? "application/zip" : "text/plain" });
 }
 
 /** What to tell the user about an outcome: nothing after a cancel or a share. */

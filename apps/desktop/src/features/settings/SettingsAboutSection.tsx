@@ -13,6 +13,7 @@ import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { SettingsGroup, SettingsPage } from "./SettingsPage";
 import { SettingsWindowsStartup } from "./SettingsWindowsStartup";
 import { SettingsUpdates } from "../updates/SettingsUpdates";
+import { SettingsExportLogs } from "./SettingsExportLogs";
 
 /**
  * Design-system 10.12.10: local projection facts, then the diagnostics a bug
@@ -35,6 +36,7 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
       title={text.aboutTitle}
     >
       <SettingsUpdates />
+      <SettingsExportLogs />
       <SettingsGroup>
         <dl data-scope="settings-page" data-part="diagnostics"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"

@@ -290,7 +290,7 @@ impl Drop for PendingExport {
     }
 }
 
-fn write_private_file_with(
+pub(crate) fn write_private_file_with(
     path: &Path,
     write: impl FnOnce(&mut File) -> std::io::Result<()>,
 ) -> Result<(), SaveFileError> {
@@ -344,10 +344,15 @@ async fn pick_destination(
     use tauri_plugin_dialog::DialogExt;
 
     let picked = tokio::task::spawn_blocking(move || {
+        let (filter, extension) = if file_name.ends_with(".zip") {
+            ("ZIP archive", "zip")
+        } else {
+            ("Text", "txt")
+        };
         app.dialog()
             .file()
             .set_file_name(file_name)
-            .add_filter("Text", &["txt"])
+            .add_filter(filter, &[extension])
             .blocking_save_file()
     })
     .await
@@ -362,6 +367,30 @@ async fn pick_destination(
 }
 
 // -- The commands --
+
+/// Export only recent logs and bounded app facts through the native save dialog.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+pub async fn export_logs(
+    input: crate::log_archive::LogExportInput,
+    app: AppHandle,
+) -> Result<Option<SavedFile>, SaveFileCommandError> {
+    let _dialog = DialogGuard::take()?;
+    let name = format!("yappers-logs-{}.zip", Utc::of(unix_seconds()).file_stamp());
+    let Some(path) = pick_destination(app, name).await? else {
+        return Ok(None);
+    };
+    tokio::task::spawn_blocking(move || {
+        let logs = log_capture::export_snapshot().map_err(|_| SaveFileError::WriteFailed)?;
+        write_private_file_with(&path, |file| {
+            crate::log_archive::write_archive(&mut *file, &input, &logs)?;
+            file.sync_all()
+        })?;
+        Ok(Some(SavedFile::at(&path)))
+    })
+    .await
+    .map_err(|_| SaveFileError::WriteFailed)?
+}
 
 /// Saves the diagnostics report (`diagnostics`, plain text made in the webview from typed fields)
 /// and the recent log, secrets cut out, to a file the user picks.
