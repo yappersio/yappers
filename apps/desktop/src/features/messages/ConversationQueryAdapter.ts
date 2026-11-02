@@ -47,7 +47,7 @@ const AROUND_OLDER = 24;
 export class ConversationQueryAdapter {
   private readonly visible = new Map<
     string,
-    { accountId: string; peerAccountId: string; readers: number }
+    { accountId: string; peerAccountId: string; readers: number; release(): void }
   >();
   private readonly staleRevision = new Map<string, number>();
   private readonly reactionRefreshes = new Map<string, object>();
@@ -308,7 +308,11 @@ export class ConversationQueryAdapter {
   open(accountId: string, peerAccountId: string): Promise<boolean> {
     const key = conversationKey(accountId, peerAccountId);
     const held = this.visible.get(key);
-    this.visible.set(key, { accountId, peerAccountId, readers: (held?.readers ?? 0) + 1 });
+    const state = this.store.getState();
+    if (state.accountId === null) state.activateAccount(accountId);
+    else if (state.accountId !== accountId) return Promise.resolve(false);
+    this.visible.set(key, { accountId, peerAccountId, readers: (held?.readers ?? 0) + 1,
+      release: held?.release ?? this.store.getState().retain(key) });
     if (held !== undefined) return this.running.get(key) ?? Promise.resolve(true);
     const staleRevision = this.staleRevision.get(key);
     const appliedRevision =
@@ -333,6 +337,7 @@ export class ConversationQueryAdapter {
         this.store.getState().cancelNewest(key);
         this.readers.delete(key);
       }
+      held.release();
     });
   }
 
