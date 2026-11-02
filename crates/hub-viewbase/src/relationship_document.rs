@@ -637,38 +637,59 @@ fn validate_records(
     let changes = document.get_changes(&[]);
     let mut records = ValidatedRecordMap::new();
     for change in &changes {
-        let expanded = change.decode();
-        if expanded.operations.len() != 1 {
-            return Err(RelationshipDocumentError::InvalidChange);
-        }
-        let operation = &expanded.operations[0];
-        let key = match &operation.key {
-            Key::Map(key) => key.as_str(),
-            Key::Seq(_) => return Err(RelationshipDocumentError::InvalidChange),
-        };
-        let identity = parse_key(key)?;
-        let bytes = match &operation.action {
-            OpType::Put(ScalarValue::Bytes(bytes)) => bytes.as_slice(),
-            _ => return Err(RelationshipDocumentError::InvalidChange),
-        };
-        validate_change(change, identity, key, bytes)?;
-        let record = record_from_identity(identity, bytes, descriptor)?;
-        record
-            .validate_for_descriptor(descriptor)
-            .map_err(RelationshipDocumentError::InvalidRecord)?;
-        match records.get(key) {
-            Some((_, existing, _)) if existing.as_slice() != bytes => {
+        let (key, identity, bytes, record) = incoming_record(change, descriptor)?;
+        match records.get(&key) {
+            Some((_, existing, _)) if existing.as_slice() != bytes.as_slice() => {
                 return Err(RelationshipDocumentError::ConflictingRecord {
                     key: key.to_owned(),
                 });
             }
             Some(_) => return Err(RelationshipDocumentError::InvalidChange),
             None => {
-                records.insert(key.to_owned(), (identity, bytes.to_vec(), record));
+                records.insert(key, (identity, bytes, record));
             }
         }
     }
     Ok((changes.len(), records))
+}
+
+/// Validates the standalone relationship-record schema before sync application.
+pub fn validate_relationship_document_change(
+    change: &Change,
+    descriptor: &RelationshipDocumentIdBody,
+) -> Result<(), RelationshipDocumentError> {
+    incoming_record(change, descriptor).map(drop)
+}
+
+type IncomingRecord = (String, RecordIdentity, Vec<u8>, RelationshipDocumentRecord);
+
+fn incoming_record(
+    change: &Change,
+    descriptor: &RelationshipDocumentIdBody,
+) -> Result<IncomingRecord, RelationshipDocumentError> {
+    if change.len() != 1 {
+        return Err(RelationshipDocumentError::InvalidChange);
+    }
+    let expanded = change.decode();
+    if expanded.operations.len() != 1 {
+        return Err(RelationshipDocumentError::InvalidChange);
+    }
+    let operation = &expanded.operations[0];
+    let key = match &operation.key {
+        Key::Map(key) => key.as_str(),
+        Key::Seq(_) => return Err(RelationshipDocumentError::InvalidChange),
+    };
+    let identity = parse_key(key)?;
+    let bytes = match &operation.action {
+        OpType::Put(ScalarValue::Bytes(bytes)) => bytes.as_slice(),
+        _ => return Err(RelationshipDocumentError::InvalidChange),
+    };
+    validate_change(change, identity, key, bytes)?;
+    let record = record_from_identity(identity, bytes, descriptor)?;
+    record
+        .validate_for_descriptor(descriptor)
+        .map_err(RelationshipDocumentError::InvalidRecord)?;
+    Ok((key.to_owned(), identity, bytes.to_vec(), record))
 }
 
 fn validate_change(

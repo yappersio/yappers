@@ -20,6 +20,7 @@ swarm-hooks = ["hub-net/swarm-hooks", "hub-store/swarm-hooks"]
 [dependencies]
 aho-corasick.workspace = true
 automerge.workspace = true
+flate2 = "=1.1.9"
 blake3.workspace = true
 data-encoding.workspace = true
 hub-core.workspace = true
