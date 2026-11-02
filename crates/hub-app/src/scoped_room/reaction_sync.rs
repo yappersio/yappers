@@ -132,13 +132,13 @@ fn send(queue: &WriterQueue, frames: &[RoomScopedFrame]) {
     }
 }
 
-/// Sends `states` of `topic` to every session peer reading it but `except`.
+/// Sends `states` of `topic` to every session reading it but session `except`.
 fn broadcast(
     app: &HubApp,
     room_id: RoomId,
     topic: RoomScopeId,
     states: Vec<RoomScopedReactionState>,
-    except: Option<AccountId>,
+    except: Option<u64>,
 ) {
     if states.is_empty() {
         return;
@@ -147,7 +147,7 @@ fn broadcast(
     for (_, queue) in app
         .scoped_room_runtime
         .voice_presence()
-        .session_queues(room_id, &topic, except)
+        .session_queues(room_id, &topic, None, except)
     {
         send(&queue, &frames);
     }
@@ -216,7 +216,7 @@ pub(super) fn forward(
     app: &HubApp,
     room_id: RoomId,
     taken: Vec<RoomScopedReactionState>,
-    from: Option<AccountId>,
+    from: Option<u64>,
 ) {
     let now = Instant::now();
     let mut by_topic: BTreeMap<RoomScopeId, Vec<RoomScopedReactionState>> = BTreeMap::new();
@@ -469,7 +469,7 @@ pub(super) fn want(
     let mut queues = app
         .scoped_room_runtime
         .voice_presence()
-        .session_queues(room_id, &topic, None);
+        .session_queues(room_id, &topic, None, None);
     if queues.is_empty() {
         return;
     }
