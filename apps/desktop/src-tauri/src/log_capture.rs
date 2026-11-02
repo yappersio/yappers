@@ -161,11 +161,11 @@ impl RotatingLogs {
 
     fn snapshot(&mut self) -> io::Result<Vec<(String, String)>> {
         use std::io::Read;
-        if let Some(file) = self.file.as_mut() {
-            if let Err(error) = file.flush() {
-                self.file = None;
-                return Err(error);
-            }
+        if let Some(file) = self.file.as_mut()
+            && let Err(error) = file.flush()
+        {
+            self.file = None;
+            return Err(error);
         }
         let mut logs = Vec::new();
         for name in LOG_NAMES.into_iter().rev() {
