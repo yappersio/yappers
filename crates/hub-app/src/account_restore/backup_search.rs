@@ -614,6 +614,22 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     };
     let deadline = Instant::now()
         + Duration::from_millis(window.until_ms.saturating_sub(unix_now_ms_saturating()));
+    // A copy may have arrived before Ready, or been staged by the person.
+    // Use the same adoption path (and verification) as a newly retrieved copy.
+    if let Some(app) = app.upgrade()
+        && let Some(version) = pending_version(&app)
+    {
+        app.set_search_status(Some(RestoreBackupSearchStatus::Found { version }));
+        if !window.skipped {
+            match or_cancel(&cancel, install(&app, search.identity)).await {
+                None | Some(Ok(true)) => return,
+                Some(Err(())) => {
+                    app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
+                }
+                Some(Ok(false)) => {}
+            }
+        }
+    }
     // A locator read straight after the bind would name no relay to dial back by.
     let reachable = hub_net::wait_until_reachable(&search.endpoint, search.mode, REACHABLE_WAIT);
     if or_cancel(&cancel, reachable).await.is_none() {
@@ -667,14 +683,14 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                         search.prepared.handler.release(holder);
                         app.set_search_status(Some(RestoreBackupSearchStatus::NeedsUnlock));
                     }
-                    Some((Some(false), holder)) => search.prepared.handler.release(holder),
-                    Some((Some(true), holder)) => {
+                    Some((Some(kept), holder)) if kept || pending_version(&app).is_some() => {
                         found_from = Some(holder);
                         if let Some(version) = pending_version(&app) {
                             app.set_search_status(Some(RestoreBackupSearchStatus::Found { version }));
                         }
                         grace.get_or_insert(Instant::now() + INSTALL_GRACE);
                     }
+                    Some((Some(false), holder)) => search.prepared.handler.release(holder),
                     _ => {}
                 }
             }
@@ -709,6 +725,86 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn search_installs_a_journaled_copy_without_a_network_candidate() {
+        use hub_core::{
+            bounded::{BoundedString, BoundedVec},
+            codec::OpaqueExtensions,
+        };
+        use hub_crypto::{OsEntropy, VaultPassword};
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let password = VaultPassword::new("search-pending-copy");
+        app.create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let backup = app
+            .export_account_state(
+                Some(&root),
+                ExportPreferences {
+                    language: BoundedString::new("en".to_owned()).unwrap(),
+                    theme: BoundedString::new("dark".to_owned()).unwrap(),
+                    requests_with_code: None,
+                    requests_from_spaces: None,
+                    protect_trusted_friends: None,
+                    nicknames: BoundedVec::new(Vec::new()).unwrap(),
+                    spaces: BoundedVec::new(Vec::new()).unwrap(),
+                    desktop_documents: BoundedVec::new(Vec::new()).unwrap(),
+                    ext: OpaqueExtensions::default(),
+                },
+                &mut OsEntropy,
+            )
+            .unwrap();
+        app.stage_account_backup_for_restore(backup.bytes())
+            .unwrap();
+        assert!(
+            !app.offer_retrieved_backup_for_restore(backup.bytes())
+                .unwrap(),
+            "re-received copy is AlreadyHeld"
+        );
+        let secrets = Arc::new(
+            hub_crypto::AccountMnemonic::import(&root.backup_words())
+                .unwrap()
+                .derive_restore_rendezvous()
+                .unwrap(),
+        );
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        *app.account_restore.credentials.lock().unwrap() = Some(Arc::new(RestoreCredentials {
+            root,
+            device: unlocked.duplicate_vault_session().unwrap(),
+            nonce: [7; 32],
+        }));
+        app.open_restore_backup_search(unix_now_ms_saturating());
+        let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
+        let search = Search {
+            prepared: PreparedRestoreBackupSearch::new(identity, secrets).unwrap(),
+            endpoint: node.endpoint().clone(),
+            mode: EndpointMode::LocalOnly,
+            identity,
+            registry: None,
+        };
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            run(Arc::downgrade(&app), search, CancellationToken::new()),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Installed { .. })
+        ));
+        node.shutdown().await;
+    }
 
     /// #6: a cancelled search never waits out a publish or a reachability wait.
     #[tokio::test(start_paused = true)]
