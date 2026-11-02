@@ -114,7 +114,7 @@ impl MailboxPollHandle {
             }
         }
     }
-    /// Joins the current opportunity, or starts one when idle; never adds a retry loop.
+    /// Waits for a network opportunity begun after this wake, coalescing concurrent waiters.
     pub(crate) async fn poll_now(&self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
         let (reply, response) = oneshot::channel();
         self.0
@@ -175,7 +175,7 @@ impl MailboxPollRuntime {
     pub fn subscribe_completions(&self) -> broadcast::Receiver<MailboxPollRuntimeSnapshot> {
         self.completions.subscribe()
     }
-    /// Runs or joins one finite account opportunity.
+    /// Waits for one finite account opportunity begun after this wake.
     pub async fn poll_now(&self) -> Result<MailboxPollReport, MailboxPollRuntimeError> {
         self.handle.poll_now().await
     }
