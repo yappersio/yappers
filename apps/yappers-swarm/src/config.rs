@@ -230,8 +230,8 @@ pub struct NetworkConfig {
     /// two writes from one address at once, then one every four seconds) or
     /// `public` (the operator's relay, as the app). Unused on `local_only`.
     pub pkarr: String,
-    /// The bundled production route file; empty means the repository's
-    /// `apps/desktop/src-tauri/operator/operator-mailbox.json`.
+    /// The production mailbox catalog; empty means the repository's bundled
+    /// `apps/desktop/src-tauri/operator/mailbox-catalog.json` (eu-1 and us-1).
     pub operator_mailbox_file: String,
     /// Tokio worker threads per bot.
     pub bot_worker_threads: u32,
