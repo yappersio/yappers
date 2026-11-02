@@ -73,7 +73,7 @@ export function SettingsMailboxSection() {
       const value = await getMailboxSettings();
       if (!mounted.current || loadGeneration.current !== generation) return;
       setSettings(value);
-      if (resetDraft) setDraft(toMailboxDraft(value));
+      setDraft(current => resetDraft || current === null ? toMailboxDraft(value) : current);
       setLoadError(null);
     } catch (error) {
       if (mounted.current && loadGeneration.current === generation) {
