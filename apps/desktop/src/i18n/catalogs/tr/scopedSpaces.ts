@@ -411,6 +411,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   editAccessLabel: (name: string) => `${name} i\u00e7in eri\u015fimi d\u00fczenle`,
   editAccessTitle: (name: string) => `${name} i\u00e7in eri\u015fim`,
   saveAccess: "Kaydet",
+  editAccessNeedsAnotherGrant: "Bu kuralı düzenlemeden önce kendin için başka bir erişim kuralı bırak.",
   editAccessRegrantFailed: (message: string) =>
     `Eski kural kaldırıldı ama yenisi eklenemedi. ${message} Tekrar kaydet.`,
   addAccessHistoryLabel: "Önceki mesajları görebilir",

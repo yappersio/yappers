@@ -1781,6 +1781,22 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
+        self.grant_channel_access_with_history_locked(
+            device, room_id, channel_id, grantee, mode, history, now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn grant_channel_access_with_history_locked(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        grantee: RoomChannelAccessGrantee,
+        mode: RoomChannelAccessMode,
+        history: Option<RoomHistoryEntitlement>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
 
@@ -1893,6 +1909,87 @@ impl ScopedRoomUseCases {
         Ok(operation_id)
     }
 
+    /// Replaces a rule under one room-owner lock. Preflight the state after its removal
+    /// before committing anything; ordinary explicit revocation keeps its existing semantics.
+    #[allow(clippy::too_many_arguments)]
+    pub fn replace_channel_access(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        grant_id: RoomOperationId,
+        mode: RoomChannelAccessMode,
+        history: Option<RoomHistoryEntitlement>,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let author = self.local_account_authority(room_id)?;
+        let account = author.account_id();
+        let state = governance::state(&self.app, room_id)?;
+        authoring::require_space_member(&state, room_id, account)?;
+        require_channel_manager(
+            &state,
+            room_id,
+            channel_id,
+            account,
+            ScopedRejectReason::ChannelAccessGrantPermissionDenied,
+        )?;
+        let grants = state.live_access_grants(channel_id);
+        let (grantee, _) =
+            grants
+                .get(&grant_id)
+                .copied()
+                .ok_or(ScopedRoomError::ChannelAccessGrantNotFound {
+                    room_id,
+                    channel_id,
+                    grant_operation_id: grant_id,
+                })?;
+        require_grantee(&state, room_id, grantee)?;
+        if grants
+            .iter()
+            .any(|(id, (live, _))| *id != grant_id && *live == grantee)
+        {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::ChannelAccessAlreadyGranted,
+            ));
+        }
+        let roles = state.member_roles(account);
+        let retains_access = state.owner_account_id() == Some(account)
+            || state.is_admin(account)
+            || grants.iter().any(|(id, (grantee, _))| {
+                *id != grant_id
+                    && match grantee {
+                        RoomChannelAccessGrantee::Everyone => true,
+                        RoomChannelAccessGrantee::Role { role_id } => roles.contains(role_id),
+                        RoomChannelAccessGrantee::Member {
+                            account_id,
+                            membership_operation_id,
+                        } => {
+                            *account_id == account
+                                && state.membership(account) == Some(*membership_operation_id)
+                        }
+                    }
+            });
+        if !retains_access {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id: account,
+            });
+        }
+        // Validate the complete replacement before the old grant can be revoked.
+        access_granted_control(
+            grantee,
+            mode,
+            history.unwrap_or_else(|| state.history_policy()),
+        )?;
+        self.revoke_channel_access_locked(device, room_id, channel_id, grant_id, now_ms)?;
+        self.grant_channel_access_with_history_locked(
+            device, room_id, channel_id, grantee, mode, history, now_ms,
+        )
+    }
+
     /// Revokes the live access grant `grant_operation_id` of `channel_id`
     /// (`CHANNEL_ACCESS_REVOKED`, ADR 0055 plan slices S34c and S34d, owner
     /// decisions 32 and 33), committed as a loss batch
@@ -1926,6 +2023,18 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
+        self.revoke_channel_access_locked(device, room_id, channel_id, grant_operation_id, now_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn revoke_channel_access_locked(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        grant_operation_id: RoomOperationId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
 

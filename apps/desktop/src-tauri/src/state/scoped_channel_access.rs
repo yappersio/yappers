@@ -310,6 +310,30 @@ impl DesktopState {
         .map(ScopedOperationResponse::new)
     }
 
+    pub async fn scoped_replace_channel_access(
+        &self,
+        space_id: String,
+        channel_id: String,
+        grant_id: String,
+        mode: String,
+        history: Option<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let grant_id = parse_scoped_operation_id(&grant_id)?;
+        let mode = parse_scoped_channel_mode(&mode)?;
+        let history = history
+            .as_deref()
+            .map(parse_history_policy_wire_string)
+            .transpose()?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_channel_access_write(|device, now| {
+            scoped.replace_channel_access(device, room_id, channel_id, grant_id, mode, history, now)
+        })
+        .await
+        .map(ScopedOperationResponse::new)
+    }
+
     /// The writes' shared order (see this module's own doc):
     /// `scoped_roles.rs`'s own `scoped_role_write`. `author` runs under
     /// `self.operations` with the unlocked device and the time read there.

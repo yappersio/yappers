@@ -436,6 +436,7 @@ export const scopedSpacesMessages = {
   editAccessLabel: (name: string) => `Edit access for ${name}`,
   editAccessTitle: (name: string) => `Access for ${name}`,
   saveAccess: "Save",
+  editAccessNeedsAnotherGrant: "Keep another access rule for yourself before editing this rule.",
   editAccessRegrantFailed: (message: string) =>
     `The old rule was removed, but the new one wasn't added. ${message} Save again.`,
   addAccessHistoryLabel: "Can see earlier messages",
