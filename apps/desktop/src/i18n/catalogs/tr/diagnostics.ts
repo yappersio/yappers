@@ -79,7 +79,7 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
       case "sibling_ahead":
         return "Başka bir cihazda yenilik olunca";
       default:
-        return trigger;
+        return "Diğer değişiklik";
     }
   },
   syncRoutes: "Ulaşılan cihazlar",
@@ -104,6 +104,31 @@ export const diagnosticsMessages: MessageCatalog["diagnostics"] = {
   healthStorageOk: "Sınırın içinde",
   healthStopped: "Duran hizmetler",
   healthStoppedNone: "Yok",
+  unavailableValue: "Yenilemeyi dene",
+  networkFailed: "Bağlanılamadı",
+  syncFailed: "Eşitlenemedi",
+  serviceUnknown: "Arka plan hizmeti",
+  services: {
+    content_provider_lifecycle: "Dosya erişimi",
+    protocol_server: "Bağlantılar",
+    mailbox_poll: "Mesaj kontrolü",
+    account_restore_service: "Hesap kurtarma",
+    account_recovery_discovery: "Kurtarma araması",
+    scoped_room_sessions: "Space bağlantıları",
+    profile_publication: "Profil güncellemeleri",
+    profile_photos: "Profil fotoğrafları",
+    backup_buddies: "Yedek arkadaşları",
+    dm_history: "Mesaj geçmişi",
+    cached_mirrors: "Kaydedilen Space’ler",
+    attachment_retries: "Dosya indirmeleri",
+    account_sync: "Cihaz eşitleme",
+    route_publication: "Cihaz bulma",
+    manifest_refresh: "Hesap güncellemeleri",
+    delivery_retry: "Mesaj gönderimi",
+    relationship_publication: "Arkadaş güncellemeleri",
+    friend_resync: "Arkadaş eşitleme",
+    relay_fallback: "Bağlantı kurtarma",
+  },
   healthNoticeDamagedTitle: "Bazı yerel veriler hasarlı",
   healthNoticeDamaged:
     "Bazı bölümler çalışmayabilir. Kurtarma kelimelerinle geri yüklersen düzelir.",

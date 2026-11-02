@@ -89,10 +89,10 @@ export class ConversationQueryAdapter {
     const current = this.store.getState().entries[key];
     if (current?.clear.status === "pending") return false;
     if (current?.window.mode === "archive") return false;
-    if (
-      invalidationRevision === undefined &&
-      (current?.status === "loading" || current?.status === "refreshing")
-    ) {
+    if (this.running.has(key) && invalidationRevision !== undefined) {
+      return this.refreshNewest(accountId, peerAccountId);
+    }
+    if (current?.status === "loading" || current?.status === "refreshing") {
       return false;
     }
     const strategy =
@@ -103,7 +103,8 @@ export class ConversationQueryAdapter {
       .getState()
       .beginNewest(key, strategy, invalidationRevision);
     if (generation === null) return false;
-    const load = this.fetchNewest(key, peerAccountId, generation, strategy, invalidationRevision);
+    const load = this.fetchNewest(key, peerAccountId, generation, strategy,
+      invalidationRevision ?? this.staleRevision.get(key));
     this.running.set(key, load);
     void load.then(() => {
       if (this.running.get(key) === load) this.running.delete(key);
@@ -148,7 +149,12 @@ export class ConversationQueryAdapter {
   refreshNewest(accountId: string, peerAccountId: string): Promise<boolean> {
     const key = conversationKey(accountId, peerAccountId);
     const flight = this.running.get(key);
-    if (flight === undefined) return this.loadNewest(accountId, peerAccountId);
+    if (flight === undefined) {
+      const revision = this.staleRevision.get(key);
+      const applied = this.store.getState().entries[key]?.newestInvalidationRevision ?? -1;
+      return this.loadNewest(accountId, peerAccountId,
+        revision !== undefined && revision > applied ? revision : undefined);
+    }
     let trailing = this.trailing.get(key);
     if (trailing === undefined) {
       trailing = flight.then(() => {

@@ -11,6 +11,7 @@ import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
 import { withUserText } from "../../shared/ui/primitive/withUserText";
 
+import { useSpaceInvalidation } from "./useSpaceInvalidation";
 import { useDelayed } from "./ScopedChannelView";
 import { ScopedSearchResultRow, scopedMatchExcerpt } from "./ScopedSearchResultRow";
 import { appendPinnedPage, pinnedListView, pinnedPageGate } from "./scopedPinnedPages";
@@ -67,7 +68,7 @@ export interface ScopedPinnedPanelProps {
  * so every look draws it as its own results panel; a blocked author's pin
  * stays collapsed until the reader shows it. States: row skeletons
  * after 150 ms, an error with Retry, the empty list. The list is read again
- * whenever the channel's pinned count changes.
+ * when its pinned count changes or its messages are invalidated.
  */
 export function ScopedPinnedPanel({
   spaceId,
@@ -96,24 +97,41 @@ export function ScopedPinnedPanel({
   // Who is blocked comes from the contacts (a result keeps the flag it was read with).
   const blockedAuthors = useMemo(() => scopedBlockedAuthors(naming.contacts), [naming.contacts]);
 
+  const refresh = useRef(() => {});
+  const refreshing = useRef(false);
   useEffect(() => {
-    let live = true;
-    listGeneration.current += 1;
-    void scopedPinnedMessages(spaceId, channelId).then(
-      (response) => {
-        if (live) setState({ status: "ready", ...response, more: "idle" });
-      },
-      (error: unknown) => {
-        if (live) setState({ status: "error", errorCode: commandErrorCode(error) });
-      },
-    );
+    let live = true, running = false, again = false;
+    async function read() {
+      if (running) { again = true; return; }
+      running = true;
+      refreshing.current = true;
+      do {
+        again = false;
+        listGeneration.current += 1;
+        try {
+          const response = await scopedPinnedMessages(spaceId, channelId);
+          if (live) setState({ status: "ready", ...response, more: "idle" });
+        } catch (error) {
+          if (live) setState({ status: "error", errorCode: commandErrorCode(error) });
+        }
+      } while (live && again);
+      running = false;
+      if (live) refreshing.current = false;
+    }
+    refresh.current = () => void read();
     return () => {
       live = false;
+      listGeneration.current += 1;
+      refreshing.current = false;
+      refresh.current = () => {};
     };
-  }, [attempt, channelId, pinnedCount, spaceId]);
+  }, [channelId, spaceId]);
+  useEffect(() => { refresh.current(); }, [attempt, pinnedCount, channelId, spaceId]);
+  useSpaceInvalidation(spaceId, () => refresh.current(), channelId);
 
   const loadMore = useCallback(() => {
-    if (state.status !== "ready" || state.nextCursor === null || state.more === "loading") return;
+    if (refreshing.current || state.status !== "ready" ||
+        state.nextCursor === null || state.more === "loading") return;
     const cursor = state.nextCursor;
     if (!pageGate.begin(cursor)) return;
     const generation = listGeneration.current;

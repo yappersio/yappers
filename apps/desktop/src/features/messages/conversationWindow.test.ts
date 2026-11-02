@@ -21,6 +21,16 @@ import {
 } from "./conversationWindow";
 
 describe("conversation window", () => {
+  it("replaces a disjoint tail and keeps the returned cursor", () => {
+    const cached = replaceConversationWindow(page([message(50), message(49)], "old-cursor"));
+    const fresh = page(Array.from({ length: 50 }, (_, i) => message(120 - i)), "new-cursor");
+    const refreshed = refreshConversationTail(cached, fresh);
+    expect(refreshed.messages.map(row => row.archiveSeq))
+      .toEqual(fresh.messages.map(row => row.archiveSeq));
+    expect(refreshed.nextBeforeSeq).toBe("new-cursor");
+    const older = appendConversationOlder(refreshed, page([message(70), message(69)], "next"));
+    expect(older.messages.slice(-2).map(row => row.archiveSeq)).toEqual(["70", "69"]);
+  });
   it("drops a confirmed deleted archive row without changing mode or the history cursor", () => {
     const current = aroundConversationWindow({
       ...page([message(20), message(19), message(18)], "18"), hasNewer: true,
@@ -142,8 +152,8 @@ describe("conversation window", () => {
     const refreshed = refreshConversationTail(
       current,
       page(
-        Array.from({ length: 50 }, (_, index) => message(950 - index)),
-        "901",
+        Array.from({ length: 51 }, (_, index) => message(950 - index)),
+        "900",
       ),
     );
 

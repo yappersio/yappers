@@ -115,8 +115,8 @@ export interface ScopedChannelViewProps {
  * The "New messages" divider goes above the messages that were unread when
  * the channel opened and fades, keeping its space until the channel is
  * left, once something newer than that has been read. Marking read happens
- * when the newest page is showing and settled, when the window becomes
- * visible again, and when the reader reaches the newest message. Remounted
+ * only at the timeline's newest end in an attended window. Refocusing while
+ * reading history leaves arrivals unread. Remounted
  * per channel, so nothing of one channel (older-page state, the edit)
  * reaches another; the draft is kept per channel by the composer.
  *
@@ -203,6 +203,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   const [olderStatus, setOlderStatus] = useState<OlderStatus>("idle");
   const [editingId, setEditingId] = useState<string | null>(null);
   const lastMarked = useRef<string | null>(null);
+  const atNewest = useRef(false);
   // Short of the newest message, nothing shown is the newest: nothing is marked read.
   const newestOperationId = detached ? null : (pages[0]?.createOperationId ?? null);
   useLayoutEffect(() => {
@@ -235,7 +236,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   // visible): a message that arrives while it is minimised, in the
   // background or hidden stays unread until the reader comes back.
   const markRead = useCallback(() => {
-    if (!readEnabled || readingObscured || !windowAttention.attended()) return;
+    if (!atNewest.current || !readEnabled || readingObscured || !windowAttention.attended()) return;
     void markScopedChannelReadIfNewest(
       scopedSpaceQueryStore,
       spaceId,
@@ -257,7 +258,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   useEffect(() => {
     if (!settled) return undefined;
     markRead();
-    // A reader who comes back to the window reads what arrived meanwhile.
+    // Refocusing reads arrivals only while the timeline remains at its newest end.
     return windowAttention.onAttended(markRead);
   }, [markRead, settled]);
 
@@ -312,8 +313,12 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   // The reader's top row: a trim keeps clear of it, and stale rows there are read again. The
   // note outlives a hidden scene (its scroll position comes back with it).
   const readerRow = useCallback(
-    (messageId: string | null) => noteScopedReader(scopedSpaceQueryStore, spaceId, channelId, messageId),
-    [channelId, spaceId],
+    (messageId: string | null) => {
+      atNewest.current = messageId === null;
+      noteScopedReader(scopedSpaceQueryStore, spaceId, channelId, messageId);
+      if (atNewest.current) markRead();
+    },
+    [channelId, markRead, spaceId],
   );
 
   const editing: ScopedMessage | null =

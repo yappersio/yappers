@@ -19,6 +19,7 @@ import { scopedSpacePresence, type ScopedSpacePresence } from "../../bridge/scop
 import type { ScopedSyncingState } from "../../bridge/scopedSpacesBridge";
 import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
 import { SCOPED_SPACE_LIST_KEY, scopedMembersKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { useScopedMemberPaging } from "../../features/scopedSpaces/scopedMemberPaging";
 import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 
 interface Watch {
@@ -193,7 +194,9 @@ export function useSpaceHeaderFacts(accountId: string, spaceId: string): SpaceHe
   const entry = list?.kind === "spaceList" ? list.syncing.find((space) => space.spaceId === spaceId) : undefined;
   const syncing = entry?.state ?? null;
   const roster = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
-  const members = roster?.kind === "members" && roster.status !== "loading" ? roster.members.length : null;
+  const paging = useScopedMemberPaging(spaceId);
+  const members = roster?.kind === "members" && roster.status !== "loading"
+    ? paging?.total ?? roster.members.length : null;
   const presence = useSpacePresence(accountId, spaceId);
   return useMemo(() => spaceHeaderFacts(syncing, members, presence), [syncing, members, presence]);
 }

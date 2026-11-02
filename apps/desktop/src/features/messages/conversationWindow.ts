@@ -103,6 +103,10 @@ export function refreshConversationTail(
   // deleted messages. Creation time, then arrival sequence, is the page's order. A read that
   // reaches the conversation's start speaks for all of it.
   const low = page.nextBeforeSeq === null ? null : oldestOf(rows);
+  const newestHeld = current.messages[0];
+  if (low !== null && newestHeld && compareConversationPosition(newestHeld, low) < 0) {
+    return replaceConversationWindow(page, readAt, changedAt);
+  }
   const { pages, applied } = replaceRange(current, rows, low, null, readAt);
   return normalizeWindow(
     "tail",

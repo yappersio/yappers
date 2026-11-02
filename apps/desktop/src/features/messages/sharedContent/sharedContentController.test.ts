@@ -224,14 +224,14 @@ describe("a failure", () => {
 });
 
 describe("what was shared meanwhile", () => {
-  it("puts the rows not held above the ones held", async () => {
+  it("replaces the loaded page and uses its fresh frontier", async () => {
     const { content, loader, kind } = panel();
     content.select("files");
     await answer(loader, 0, { rows: [row("b"), row("c")], next: "c1" });
     content.refreshNewest();
     expect(loader.reads[1]).toMatchObject({ cursor: null });
     await answer(loader, 1, { rows: [row("a"), row("b")], next: "c1" });
-    expect(kind().rows.map((entry) => entry.key)).toEqual(["a", "b", "c"]);
+    expect(kind().rows.map((entry) => entry.key)).toEqual(["a", "b"]);
     expect(kind().cursor).toBe("c1");
   });
 
@@ -263,7 +263,9 @@ describe("what was shared meanwhile", () => {
     await answer(loader, 1, { rows: [row("a0")], next: null });
     expect(loader.reads).toHaveLength(3);
     expect(loader.reads[2]).toMatchObject({ cursor: null });
-    await answer(loader, 2, { rows: [row("z"), row("b")], next: "c1" });
+    await answer(loader, 2, { rows: [row("z"), row("b")], next: "fresh-next" });
+    expect(loader.reads[3]).toMatchObject({ cursor: "fresh-next" });
+    await answer(loader, 3, { rows: [row("a0")], next: null });
     expect(kind().rows.map((entry) => entry.key)).toEqual(["z", "b", "a0"]);
   });
 
@@ -276,6 +278,52 @@ describe("what was shared meanwhile", () => {
     await settle();
     expect(kind()).toMatchObject({ status: "ready", errorCode: null });
     expect(kind().rows).toHaveLength(1);
+  });
+});
+
+describe("reconciling loaded ranges", () => {
+  it("replaces edited links and removes deleted links", async () => {
+    const { content, loader, kind } = panel();
+    const link = (key: string, url: string): Row => ({
+      kind: "link", key, url, createdAtMs: 1, origin: null,
+    });
+    content.select("links");
+    await answer(loader, 0, { rows: [link("same", "https://old.example"),
+      link("deleted", "https://gone.example")], next: null });
+    content.refreshNewest();
+    await answer(loader, 1, { rows: [link("same", "https://new.example")], next: null });
+    expect(kind("links").rows).toEqual([link("same", "https://new.example")]);
+  });
+
+  it("reconciles older pages and coalesces refresh bursts", async () => {
+    const { content, loader, kind } = panel();
+    content.select("files");
+    await answer(loader, 0, { rows: [row("a"), row("deleted")], next: "old-next" });
+    content.loadMore("files");
+    await answer(loader, 1, { rows: [row("b", "before.pdf")], next: "old-end" });
+    content.refreshNewest(); content.refreshNewest(); content.refreshNewest();
+    expect(loader.reads).toHaveLength(3);
+    await answer(loader, 2, { rows: [row("a")], next: "new-next" });
+    expect(kind().rows).toHaveLength(3);
+    await answer(loader, 3, { rows: [row("b", "after.pdf")], next: "new-end" });
+    expect(kind().rows).toMatchObject([{ fileName: "a.pdf" }, { fileName: "after.pdf" }]);
+    expect(kind().cursor).toBe("new-end");
+    expect(loader.reads).toHaveLength(5);
+    await answer(loader, 4, { rows: [], next: null });
+    expect(kind().rows).toEqual([]);
+    expect(kind().cursor).toBeNull();
+  });
+  it("discards partial refreshes if an older page fails", async () => {
+    const { content, loader, kind } = panel();
+    content.select("files");
+    await answer(loader, 0, { rows: [row("a")], next: "next" });
+    content.loadMore("files");
+    await answer(loader, 1, { rows: [row("b")], next: null });
+    content.refreshNewest();
+    await answer(loader, 2, { rows: [row("new")], next: "next" });
+    loader.reads[3].reject(new Error("offline")); await settle();
+    expect(kind().rows.map(r => r.key)).toEqual(["a", "b"]);
+    expect(kind().cursor).toBeNull();
   });
 });
 

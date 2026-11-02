@@ -11,7 +11,7 @@ import type { RelaySettings } from "../../bridge/relaySettingsBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
 import type { HubButtonState } from "../../shared/ui/primitive/HubButton";
-import { pathFacts, type DiagnosticsSnapshot } from "./diagnosticsModel";
+import { diagnosticsReport, pathFacts, type DiagnosticsSnapshot } from "./diagnosticsModel";
 import { DiagnosticsView } from "./SettingsDiagnostics";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -162,6 +162,25 @@ function rowValue(html: string, label: string): string {
 }
 
 describe("DiagnosticsView", () => {
+  it.each(["en", "tr"] as const)("keeps service codes in the report only (%s)", locale => {
+    const snapshot: DiagnosticsSnapshot = { ...SNAPSHOT,
+      network: { kind: "ready", value: { ...NETWORK, networkFailure: "runtime_unavailable" } },
+      health: { kind: "ready", value: {
+      ...HEALTHY, subsystems: [
+        { subsystem: "mailbox_poll", error: "network_unavailable", retrying: false },
+        { subsystem: "future_service", error: "unknown_failure", retrying: false },
+      ],
+    } } };
+    const html = render({ locale, snapshot });
+    expect(html).toContain(locale === "en" ? "Message checks" : "Mesaj kontrol\u00fc");
+    expect(html).toContain(locale === "en" ? "Background service" : "Arka plan hizmeti");
+    expect(html).not.toContain("mailbox_poll");
+    expect(html).not.toContain("network_unavailable");
+    const report = diagnosticsReport(snapshot);
+    expect(report).toContain("mailbox_poll");
+    expect(html).not.toContain("runtime_unavailable");
+    expect(report).toContain("runtime_unavailable");
+  });
   it("offers Copy diagnostics and a refresh from the first render, and shows a loading line until the first reading", () => {
     const html = render({ snapshot: null });
     expect(html).toContain("Copy diagnostics");
@@ -188,7 +207,7 @@ describe("DiagnosticsView", () => {
     expect(rowValue(html, "Devices reached")).toBe("2 of 3 succeeded, 1 deferred, 0 failed");
     expect(rowValue(html, "Documents processed")).toBe("12");
     expect(rowValue(html, "Failures")).toBe("3");
-    expect(rowValue(html, "Last device sync failure")).toBe("connect");
+    expect(rowValue(html, "Last device sync failure")).toBe("Sync failed");
   });
 
   it("shows no id in full", () => {
@@ -226,7 +245,7 @@ describe("DiagnosticsView", () => {
         paths: pathFacts([], 2),
       },
     });
-    expect(rowValue(html, "Network problem")).toBe("runtime_unavailable");
+    expect(rowValue(html, "Network problem")).toBe("Connection failed");
     expect(rowValue(html, "Live paths")).toBe("0 direct, 0 relayed");
     expect(html).toContain("over 0 Spaces; 2 couldn&#x27;t be read.");
   });
@@ -242,8 +261,9 @@ describe("DiagnosticsView", () => {
       },
     });
     expect(html.match(/Couldn&#x27;t be read/gu)).toHaveLength(4);
-    expect(html).toContain("backend_unavailable");
-    expect(html).toContain("relay_settings_unavailable");
+    expect(html).not.toContain("backend_unavailable");
+    expect(html).not.toContain("relay_settings_unavailable");
+    expect(html.match(/Try refreshing/gu)).toHaveLength(4);
     expect(rowValue(html, "Version")).toBe("0.1.0");
     expect(rowValue(html, "Live paths")).toBe("1 direct, 0 relayed");
   });

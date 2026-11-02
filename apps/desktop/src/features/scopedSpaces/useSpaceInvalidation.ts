@@ -1,5 +1,5 @@
 // Calls `onChange` when the backend says something about the Space changed (test round 1, T34b):
-// its own scope, any of its channels' scopes, or a full refresh. The word filter's editor and its
+// its own scope, matching channels (all if none is named), or a full refresh. The editor and its
 // review queue read their own data through the bridge rather than the query store, so they hear the
 // same `app-state-changed` events the store's owner does (`useScopedSpacesInvalidationOwner.ts`) and
 // read again. Bursts are the caller's to coalesce; the listener is removed with the component.
@@ -8,7 +8,9 @@ import { useEffect, useRef } from "react";
 
 import { listenForInvalidations } from "../../bridge/stateEvents";
 
-export function useSpaceInvalidation(spaceId: string, onChange: () => void): void {
+export function useSpaceInvalidation(
+  spaceId: string, onChange: () => void, channelId?: string,
+): void {
   const latest = useRef(onChange);
   latest.current = onChange;
   useEffect(() => {
@@ -17,7 +19,9 @@ export function useSpaceInvalidation(spaceId: string, onChange: () => void): voi
     void listenForInvalidations((event) => {
       const touches = event.scopes.some(
         (scope) =>
-          (scope.kind === "space" || scope.kind === "spaceChannel") && scope.spaceId === spaceId,
+          (scope.kind === "space" && scope.spaceId === spaceId) ||
+          (scope.kind === "spaceChannel" && scope.spaceId === spaceId &&
+            (channelId === undefined || scope.channelId === channelId)),
       );
       if (event.full || touches) latest.current();
     }).then(
@@ -31,5 +35,5 @@ export function useSpaceInvalidation(spaceId: string, onChange: () => void): voi
       stopped = true;
       unlisten?.();
     };
-  }, [spaceId]);
+  }, [spaceId, channelId]);
 }
