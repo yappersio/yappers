@@ -113,17 +113,57 @@ impl FriendRequestAuthoring<'_> {
             {
                 return Err(AcceptFriendRequestError::RequestOwnedBySibling);
             }
-            if self
+            let intent = self
                 .app
                 .store()
                 .mailbox()
                 .request_intent(account, request.request_id)
                 .map_err(crate::mailbox::requests::RequestAuthorError::from)?
-                .is_none()
-            {
-                return Err(AcceptFriendRequestError::PendingRequestUnavailable);
+                .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
+            if created_at_ms >= intent.not_after {
+                let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
+                    self.app, account, peer,
+                )
+                .map_err(|_| AcceptFriendRequestError::PeerRouteUnavailable)?;
+                self.enqueue_decision(
+                    device,
+                    &local,
+                    local_hub_card,
+                    &peer_manifest,
+                    DecisionDraft {
+                        peer_account: peer,
+                        request_id: FriendRequestId::from_bytes(request.request_id),
+                        decision_kind: FriendDecisionKind::WITHDRAWN,
+                        event_kind: RelationshipEventKind::REQUEST_WITHDRAWN,
+                        event_body: encode_canonical_body(&RelationshipRequestWithdrawn {
+                            version: WireVersion::new(),
+                            request_id: FriendRequestId::from_bytes(request.request_id),
+                            peer_account: peer,
+                            requested_event_id: node.event_id,
+                            ext: Default::default(),
+                        })?,
+                        causal_parent: node.event_id,
+                        history: None,
+                        acceptance: None,
+                    },
+                    created_at_ms,
+                    entropy,
+                )?;
+                self.app
+                    .store()
+                    .mailbox()
+                    .cancel_request_intent(account, request.request_id)
+                    .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
+                self.app.account_view_after_write(account)?;
+                None
+            } else {
+                Some(request.request_id)
             }
-            request.request_id
+        } else {
+            None
+        };
+        let request_id = if let Some(id) = request_id {
+            id
         } else {
             let mut id = [0; 16];
             entropy.fill(&mut id)?;

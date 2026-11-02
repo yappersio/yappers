@@ -1351,6 +1351,49 @@ fn request(
         .unwrap()
 }
 
+/// An explicit retry renews expired R without changing a live request's signed bytes.
+#[tokio::test]
+async fn an_expired_pending_request_can_be_explicitly_sent_again() {
+    let alice = local_account(ALICE_WORDS, "expired-request-alice", 17).await;
+    let bob = local_account(BOB_WORDS, "expired-request-bob", 47).await;
+    let first = request(&alice, &bob, 1_100, 61);
+    let retry = request(&alice, &bob, 1_200, 62);
+    assert_eq!(retry.node, first.node);
+    assert!(retry.intent.request == first.intent.request);
+    let next = request(&alice, &bob, first.intent.not_after, 63);
+    assert_ne!(next.request_id, first.request_id);
+    assert_ne!(next.node, first.node);
+    assert_eq!(
+        request(
+            &alice,
+            &bob,
+            next.intent.request.decode().unwrap().created_at + 1,
+            64
+        )
+        .node,
+        next.node
+    );
+    assert_eq!(
+        next.intent.not_after - next.intent.request.decode().unwrap().created_at,
+        hub_crypto::mailbox::REQUEST_LIFETIME_MS
+    );
+    assert_eq!(
+        alice
+            .app
+            .store()
+            .mailbox()
+            .request_intent(alice.account_id, first.intent.request_id)
+            .unwrap()
+            .unwrap()
+            .phase,
+        hub_core::mailbox::storage_types::client_request::RequestIntentPhase::CANCELLED,
+    );
+    assert_eq!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Pending)
+    );
+}
+
 /// Holds a real peer acceptance while unrelated account work settles the publication.
 fn hold_peer_acceptance(local: &LocalAccount, peer: &LocalAccount) -> hub_core::ids::PacketId {
     let requested = request(local, peer, 1_100, 61);
