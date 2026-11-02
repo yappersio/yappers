@@ -23,11 +23,13 @@ credential_line() {
         printf 'Credential must be root-owned and mode 0600 or 0400: %s\n' "$path" >&2
         return 1
     }
-    [[ $path != *$'\n'* && $path != *$'\r'* ]] || return 1
-    path=${path//\\/\\\\}
-    path=${path//\"/\\\"}
-    path=${path//%/%%}
-    printf 'LoadCredential="%s:%s"\n' "$name" "$path"
+    # systemd reads LoadCredential= unquoted (a quoted one fails at start with "Protocol
+    # error"), so refuse any path it would split, unquote or expand.
+    [[ $path =~ ^[A-Za-z0-9._/@+-]+$ ]] || {
+        printf 'Credential path must use only letters, digits and ._/@+-: %s\n' "$path" >&2
+        return 1
+    }
+    printf 'LoadCredential=%s:%s\n' "$name" "$path"
 }
 
 main() {

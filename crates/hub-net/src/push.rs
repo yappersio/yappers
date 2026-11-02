@@ -15,11 +15,16 @@ pub struct PushGatewayDescriptor {
 }
 
 /// The Yappers push gateway's keys, the current one first, then at most the
-/// one before it while devices move over. Empty until the gateway's key
-/// exists (`hub-push-gateway keygen` prints both values): a build without
-/// one registers no device and runs exactly as without push.
-// TODO_COORDINATOR_PUSH_KEYS: pin the deployed gateway public key and key id before enabling native push.
-pub const YAPPERS_PUSH_GATEWAYS: &[PushGatewayDescriptor] = &[];
+/// one before it while devices move over (`hub-push-gateway keygen` prints
+/// both values). The current key is the eu-1 gateway's, made 2026-11-02.
+pub const YAPPERS_PUSH_GATEWAYS: &[PushGatewayDescriptor] = &[PushGatewayDescriptor {
+    key_id: PushGatewayKeyId([0x30, 0xf5, 0xcb, 0x2e, 0x27, 0x77, 0x92, 0x79]),
+    public_key: X25519PublicKey::from_bytes([
+        0xe3, 0x53, 0x3c, 0xdd, 0xee, 0xcd, 0x6d, 0xcd, 0xb1, 0x50, 0x2b, 0x27, 0x55, 0x77, 0x2b,
+        0xa7, 0x4e, 0x95, 0xb4, 0x33, 0x3b, 0xd2, 0x49, 0x77, 0x60, 0x80, 0x74, 0xdf, 0x2c, 0xb6,
+        0xef, 0x32,
+    ]),
+}];
 
 #[cfg(test)]
 mod tests {

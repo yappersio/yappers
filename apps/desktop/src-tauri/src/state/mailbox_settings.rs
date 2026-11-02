@@ -22,7 +22,6 @@ pub use catalog::{CatalogSources, MailboxCatalogSource};
 const SETTINGS_FILE: &str = "mailbox-settings.json";
 pub(super) const CATALOG_ENV: &str = "HUB_MAILBOX_CATALOG";
 const CATALOG_RESOURCE: &str = "mailbox-catalog.json";
-// TODO_COORDINATOR_MAILBOX_CATALOG: pin eu-1/us-1 from yappers-server mailbox-catalog after deployment.
 const BUNDLED_CATALOG: &[u8] = include_bytes!("../../operator/mailbox-catalog.json");
 
 /// Explicit local configuration; endpoint-only routes confer no service authority.
