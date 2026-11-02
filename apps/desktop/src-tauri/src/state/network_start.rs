@@ -1,9 +1,49 @@
-//! Starting the account network and retrying a transient start failure (code review C21,
-//! moved from `state.rs` unchanged).
+//! Starting the account network and retrying transient startup/restart failures.
 
 use super::*;
 
 impl DesktopState {
+    /// The startup worker remains available for transient replacement-start failures.
+    /// Requests carry their generation so later settings, account changes and shutdown win.
+    pub(crate) async fn keep_starting_network(&self, mut published: impl FnMut(u64)) {
+        let mut retries = self.network_start_retry.subscribe();
+        let mut retry_generation = None;
+        loop {
+            if let Some(revision) = self.start_network_if_current(retry_generation).await {
+                published(revision);
+            }
+            if let Ok(Some(snapshot)) = self.prepare_friend_invite_if_network_running().await {
+                published(snapshot.revision());
+            }
+            loop {
+                let requested = *retries.borrow_and_update();
+                let condition = self.network_condition();
+                if let Some(generation) = requested
+                    && self.network_generation_is_current(generation)
+                    && condition.status == NetworkStatus::Starting
+                    && condition.failure.is_some()
+                {
+                    published(self.revision());
+                    let mut changes = self.network_generation.subscribe();
+                    if self
+                        .wait_network_start_retry(
+                            generation,
+                            AccountNetworkSupervisor::start_retry_delay(1),
+                            &mut changes,
+                        )
+                        .await
+                    {
+                        retry_generation = Some(generation);
+                        break;
+                    }
+                }
+                if !matches!(self.until_shutdown(retries.changed()).await, Some(Ok(()))) {
+                    return;
+                }
+            }
+        }
+    }
+
     pub(crate) fn foreground_changed(&self, foreground: bool) {
         let stopping = self.shutting_down.load(Ordering::Acquire);
         if !cfg!(any(target_os = "android", target_os = "ios")) && !foreground && !stopping {
@@ -12,12 +52,23 @@ impl DesktopState {
         self.app.set_mailbox_foreground(foreground && !stopping);
     }
     pub async fn start_network(&self) -> Option<u64> {
+        self.start_network_if_current(None).await
+    }
+
+    async fn start_network_if_current(&self, retry_generation: Option<u64>) -> Option<u64> {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
         let generation = {
             let _operation = self.operations.lock().await;
             if self.shutting_down.load(Ordering::Acquire) {
+                return None;
+            }
+            if let Some(expected) = retry_generation
+                && (!self.network_generation_is_current(expected)
+                    || self.network_condition().status != NetworkStatus::Starting
+                    || self.network_condition().failure.is_none())
+            {
                 return None;
             }
             self.begin_network_generation()

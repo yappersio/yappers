@@ -954,16 +954,9 @@ fn spawn_backup_production(app: AppHandle) {
 
 fn spawn_network_start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        if let Some(revision) = app.state::<state::DesktopState>().start_network().await {
-            commands::emit_revision(&app, revision);
-        }
-        if let Ok(Some(snapshot)) = app
-            .state::<state::DesktopState>()
-            .prepare_friend_invite_if_network_running()
-            .await
-        {
-            commands::emit_revision(&app, snapshot.revision());
-        }
+        app.state::<state::DesktopState>()
+            .keep_starting_network(|revision| commands::emit_revision(&app, revision))
+            .await;
     });
 }
 

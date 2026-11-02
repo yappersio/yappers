@@ -832,7 +832,8 @@ impl DesktopNetwork {
                 if local_device_revoked(&app) {
                     return Err(AccountNetworkSupervisorError::Stopped);
                 }
-                if !run_before_full_network_start_hook(&app, session) {
+                #[cfg(test)]
+                if !run_before_full_network_start_hook(&app, session)? {
                     return Err(AccountNetworkSupervisorError::Stopped);
                 }
                 let attempted_generation = self
@@ -1111,7 +1112,7 @@ impl DesktopNetwork {
             return Ok(false);
         }
         Box::pin(self.shutdown()).await?;
-        Ok(Box::pin(self.ensure_running(app)).await?)
+        Ok(Box::pin(self.ensure_running_for_session(app, self.lifecycle_generation)).await?)
     }
 
     pub async fn shutdown(&mut self) -> Result<bool, DesktopNetworkShutdownError> {
@@ -1411,7 +1412,8 @@ fn friend_control_result_disposition(
 }
 
 #[cfg(test)]
-type BeforeFullNetworkStartHook = Box<dyn FnOnce() -> bool + Send + 'static>;
+type BeforeFullNetworkStartHook =
+    Result<Box<dyn FnOnce() -> bool + Send + 'static>, AccountNetworkSupervisorError>;
 
 #[cfg(test)]
 static BEFORE_FULL_NETWORK_START_HOOKS: std::sync::OnceLock<
@@ -1422,13 +1424,26 @@ static BEFORE_FULL_NETWORK_START_HOOKS: std::sync::OnceLock<
 pub(crate) fn set_before_full_network_start_hook(
     account_id: AccountId,
     session: u64,
-    hook: BeforeFullNetworkStartHook,
+    hook: Box<dyn FnOnce() -> bool + Send + 'static>,
 ) {
     BEFORE_FULL_NETWORK_START_HOOKS
         .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
         .lock()
         .expect("full network start hook lock")
-        .insert((account_id, session), hook);
+        .insert((account_id, session), Ok(hook));
+}
+
+#[cfg(test)]
+pub(crate) fn set_full_network_start_error(
+    account_id: AccountId,
+    session: u64,
+    error: AccountNetworkSupervisorError,
+) {
+    BEFORE_FULL_NETWORK_START_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("full network start hook lock")
+        .insert((account_id, session), Err(error));
 }
 
 #[cfg(test)]
@@ -1458,27 +1473,26 @@ pub(crate) fn local_device_revoked(app: &HubApp) -> bool {
 }
 
 #[cfg(test)]
-fn run_before_full_network_start_hook(app: &HubApp, session: Option<u64>) -> bool {
+fn run_before_full_network_start_hook(
+    app: &HubApp,
+    session: Option<u64>,
+) -> Result<bool, AccountNetworkSupervisorError> {
     let Ok(Some(identity)) = app.store().local_identity() else {
-        return true;
+        return Ok(true);
     };
     let Some(session) = session else {
-        return true;
+        return Ok(true);
     };
     let hook = BEFORE_FULL_NETWORK_START_HOOKS
         .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
         .lock()
         .expect("full network start hook lock")
         .remove(&(identity.account_id(), session));
-    if let Some(hook) = hook {
-        return hook();
+    match hook {
+        Some(Ok(hook)) => Ok(hook()),
+        Some(Err(error)) => Err(error),
+        None => Ok(true),
     }
-    true
-}
-
-#[cfg(not(test))]
-fn run_before_full_network_start_hook(_app: &HubApp, _session: Option<u64>) -> bool {
-    true
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -2009,9 +2023,9 @@ mod tests {
             }),
         );
 
-        assert!(run_before_full_network_start_hook(&first, Some(9)));
-        assert!(!run_before_full_network_start_hook(&second, Some(9)));
-        assert!(!run_before_full_network_start_hook(&first, Some(7)));
+        assert!(run_before_full_network_start_hook(&first, Some(9)).unwrap());
+        assert!(!run_before_full_network_start_hook(&second, Some(9)).unwrap());
+        assert!(!run_before_full_network_start_hook(&first, Some(7)).unwrap());
         assert_eq!(first_calls.load(Ordering::SeqCst), 1);
         assert_eq!(second_calls.load(Ordering::SeqCst), 1);
     }

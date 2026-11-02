@@ -330,6 +330,7 @@ pub struct DesktopState {
     network_generation_value: AtomicU64,
     network_generation_exhausted: AtomicBool,
     network_generation: tokio::sync::broadcast::Sender<u64>,
+    network_start_retry: tokio::sync::watch::Sender<Option<u64>>,
     friend_invite: Mutex<Option<String>>,
     #[cfg(test)]
     friend_invite_publication_gates: AsyncMutex<FriendInvitePublicationTestGates>,
@@ -1499,6 +1500,7 @@ impl DesktopState {
             network_generation_value: AtomicU64::new(0),
             network_generation_exhausted: AtomicBool::new(false),
             network_generation,
+            network_start_retry: tokio::sync::watch::channel(None).0,
             friend_invite: Mutex::new(None),
             #[cfg(test)]
             friend_invite_publication_gates: AsyncMutex::new(
@@ -3164,13 +3166,18 @@ impl DesktopState {
         {
             return;
         }
+        // A late result from the retired runtime cannot clear replacement-start feedback.
+        // The retry worker claims a new generation before it establishes the new outcome.
+        if *self.network_start_retry.borrow() == Some(generation) {
+            return;
+        }
         let condition = if let Some(failure) = failure {
             NetworkCondition::failed(DesktopNetworkFailure::Supervisor(failure))
         } else if !configured {
             NetworkCondition::healthy(NetworkStatus::Unconfigured)
         } else if running {
             NetworkCondition::healthy(NetworkStatus::Ready)
-        } else if current.status == NetworkStatus::Error {
+        } else if current.failure.is_some() {
             *current
         } else {
             NetworkCondition::failed(DesktopNetworkFailure::RuntimeUnavailable)
@@ -3194,7 +3201,7 @@ impl DesktopState {
     fn set_network_condition_for_generation(
         &self,
         generation: u64,
-        next: NetworkCondition,
+        mut next: NetworkCondition,
     ) -> Option<u64> {
         let Ok(mut current) = self.network_condition.lock() else {
             return None;
@@ -3204,13 +3211,19 @@ impl DesktopState {
         {
             return None;
         }
+        if next.status == NetworkStatus::Starting
+            && next.failure.is_none()
+            && current.status == NetworkStatus::Starting
+        {
+            next.failure = current.failure;
+        }
         self.commit_network_condition(&mut current, next)
     }
 
     /// Restarts a running network so a changed setting applies (plan slices
     /// M07i and N1: the mailbox and relay choices apply at a start only), the
     /// network state following it as through any start; `true` once it runs
-    /// again.
+    /// again. Transient replacement-start failures hand off to the startup worker.
     async fn restart_network_for_settings(
         &self,
         network: &mut DesktopNetwork,
@@ -3222,9 +3235,14 @@ impl DesktopState {
                 NetworkCondition::healthy(NetworkStatus::Starting),
             );
         }
-        let condition = match network.restart(Arc::clone(&self.app)).await {
+        let result = network.restart(Arc::clone(&self.app)).await;
+        let retry = matches!(&result, Err(DesktopNetworkRestartError::Start(error)) if error.is_transient());
+        let condition = match result {
             Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
             Ok(false) => return false,
+            Err(DesktopNetworkRestartError::Start(error)) if retry => {
+                NetworkCondition::retrying(DesktopNetworkFailure::Supervisor(error.failure_class()))
+            }
             Err(
                 DesktopNetworkRestartError::Start(error)
                 | DesktopNetworkRestartError::Shutdown(DesktopNetworkShutdownError::Supervisor(
@@ -3236,6 +3254,12 @@ impl DesktopState {
             }
         };
         self.set_network_condition_for_generation(generation, condition);
+        if retry
+            && self.network_generation_is_current(generation)
+            && !self.shutting_down.load(Ordering::Acquire)
+        {
+            self.network_start_retry.send_replace(Some(generation));
+        }
         if condition.status == NetworkStatus::Ready
             && let Some(account) = self.event_account_id()
         {
