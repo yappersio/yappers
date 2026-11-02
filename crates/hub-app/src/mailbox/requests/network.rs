@@ -32,8 +32,6 @@ pub(crate) struct RequestNetwork<'a> {
     pub(crate) endpoint: &'a IrohEndpoint,
     /// Explicit installed/user-approved service trust, independent of R.
     pub(crate) catalog: Arc<MailboxCatalog>,
-    /// Foreground carrier with optional live work; retries otherwise carry the exact retained R.
-    pub(crate) live_body: Option<hub_core::friend::FriendRequestBody>,
 }
 
 /// Public request custody observation; it has no recipient acceptance or read meaning.
@@ -83,18 +81,6 @@ struct ConnectedRequest {
     _trust: hub_net::AttemptRelayTrust,
 }
 impl RequestNetwork<'_> {
-    /// Attempts each of the one/two original stores at most once; failures do not
-    /// hide its sibling source. No lookup, signup, plan change or solver starts here.
-    pub(crate) async fn opportunity(
-        &self,
-        request: [u8; 16],
-        now_ms: u64,
-    ) -> Result<RequestNetworkReport, RequestNetworkError> {
-        let opportunity = self.resources.fetch.begin_wait().await?;
-        self.opportunity_admitted(request, now_ms, opportunity)
-            .await
-    }
-
     /// Continues the creator scan under its original account lease, deadline and byte allowance.
     pub(crate) async fn opportunity_admitted(
         &self,
@@ -158,16 +144,10 @@ impl RequestNetwork<'_> {
         {
             return Ok(report);
         }
-        let body = self
-            .live_body
-            .clone()
-            .unwrap_or_else(|| hub_core::friend::FriendRequestBody {
-                request: row.request.clone(),
-                ext: Default::default(),
-            });
-        if body.request.as_bytes() != row.request.as_bytes() {
-            return Err(hub_store::mailbox::MailboxError::ImmutableConflict.into());
-        }
+        let body = hub_core::friend::FriendRequestBody {
+            request: row.request.clone(),
+            ext: Default::default(),
+        };
         let mut live = tokio::task::JoinSet::new();
         if !live_destinations.is_empty() {
             let endpoint = self.endpoint.clone();

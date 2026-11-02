@@ -108,8 +108,9 @@ async fn initialize_authorized(
     let mut opportunity = resources.fetch.begin_wait().await?;
     let began = Instant::now();
     let mut admitted = Vec::new();
+    let admission_end = store_turn_deadline(opportunity.deadline(), 2)?;
     for (index, configured) in selected.iter().enumerate() {
-        let deadline = store_turn_deadline(opportunity.deadline(), selected.len() - index)?;
+        let deadline = store_turn_deadline(admission_end, selected.len() - index)?;
         if let Ok(store) = admit(
             root,
             endpoint,
@@ -150,6 +151,8 @@ async fn initialize_authorized(
         })?;
     app.store()
         .install_pairing_mailbox(prepared_authority, Some(prepared_image))?;
+    app.notify_account_state_changed(account);
+    app.signal_mailbox_work(account);
     Ok(())
 }
 
@@ -167,7 +170,8 @@ pub(in crate::mailbox) async fn admit(
     began: Instant,
     deadline: Instant,
 ) -> Result<InitialStore, InitialSetupError> {
-    for candidate in configured.endpoints() {
+    for (index, candidate) in configured.endpoints().iter().enumerate() {
+        let until = store_turn_deadline(deadline, configured.endpoints().len() - index)?;
         let mut destination = IrohEndpointAddr::new(*candidate);
         for relay in configured.trusted_relays() {
             destination = destination.with_relay_url(relay.clone());
@@ -177,7 +181,7 @@ pub(in crate::mailbox) async fn admit(
             *candidate,
             configured.trusted_relays().iter().cloned(),
         );
-        let result = timeout_at(deadline, async {
+        let result = timeout_at(until, async {
             let session = client
                 .connect(endpoint, destination)
                 .await

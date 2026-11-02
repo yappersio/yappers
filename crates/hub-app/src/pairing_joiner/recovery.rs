@@ -379,18 +379,10 @@ impl PendingPairingRecovery {
             self.app
                 .install_current_authority(&authority)
                 .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
-            crate::mailbox::pairing::setup::installed_slots(
-                &self.app,
-                self.account_id,
-                Arc::clone(&self.device),
-                &self.endpoint,
-            )
-            .await;
             Some(activation)
         } else {
             None
         };
-        let mut mailbox_attempted = already_installed;
         let manifest = self
             .verified_approver_manifest
             .as_ref()
@@ -507,16 +499,6 @@ impl PendingPairingRecovery {
                         .map_err(|_| PairingRecoveryError::BootstrapMissing)?;
                     already_installed = true;
                     activation = Some(installed_activation);
-                    if !mailbox_attempted {
-                        crate::mailbox::pairing::setup::installed_slots(
-                            &self.app,
-                            self.account_id,
-                            Arc::clone(&self.device),
-                            &self.endpoint,
-                        )
-                        .await;
-                        mailbox_attempted = true;
-                    }
                     let accepted_activation = activation
                         .as_ref()
                         .ok_or(PairingRecoveryError::BootstrapMissing)?;

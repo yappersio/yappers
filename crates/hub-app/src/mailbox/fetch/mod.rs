@@ -70,6 +70,7 @@ impl FetchReport {
 struct InFlight {
     busy: Arc<AtomicBool>,
     _permit: tokio::sync::OwnedSemaphorePermit,
+    settled: tokio::sync::watch::Sender<()>,
 }
 impl Drop for InFlight {
     fn drop(&mut self) {
@@ -82,6 +83,10 @@ impl Drop for InFlight {
 #[derive(Clone)]
 pub struct FetchLease(Arc<InFlight>);
 impl FetchLease {
+    /// Closes when this opportunity and its detached blocking jobs release their leases.
+    pub(crate) fn completion(&self) -> tokio::sync::watch::Receiver<()> {
+        self.0.settled.subscribe()
+    }
     /// Account work is still admitted while this token is alive.
     pub fn is_active(&self) -> bool {
         self.0.busy.load(Ordering::Acquire)
@@ -127,6 +132,7 @@ impl FetchCoordinator {
         FetchLease(Arc::new(InFlight {
             busy: Arc::clone(&self.0.busy),
             _permit: permit,
+            settled: tokio::sync::watch::channel(()).0,
         }))
     }
     /// Queues fairly within this attempt's original deadline; contention does not
@@ -222,7 +228,9 @@ impl FetchCoordinator {
         let preference = self.0.preferred.fetch_add(1, Ordering::Relaxed) % stores.len();
         let result = tokio::time::timeout_at(
             deadline,
-            run::run(stores, receiver, entropy, &lease, preference, &mut turn),
+            run::run(
+                stores, receiver, entropy, &lease, preference, deadline, &mut turn,
+            ),
         )
         .await;
         match result {

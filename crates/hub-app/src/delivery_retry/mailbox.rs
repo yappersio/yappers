@@ -84,14 +84,6 @@ pub(super) enum DeliveryRefreshOutcome {
     Changed,
     MissingSourceDeferred,
 }
-/// Actual custody observation for one ordinary friend-decision control copy.
-pub(crate) enum ControlPlacement {
-    /// At least one named service durably accepted this exact control artifact.
-    Committed,
-    /// Required exact work remains queued; no remote success is claimed.
-    Pending,
-}
-
 impl DeliveryRetry<'_> {
     /// Resumes exact optional protection after a live receipt released the direct outbox.
     pub(crate) async fn retry_delivered_packet_copy(
@@ -112,46 +104,6 @@ impl DeliveryRetry<'_> {
         Ok(())
     }
 
-    /// Places one already authored friend decision through the same exact packet
-    /// materializer and contact sender as ordinary traffic. No public-request or
-    /// single-copy Submit path exists for decisions.
-    pub(crate) async fn place_control_copy(
-        &self,
-        endpoint: &IrohEndpoint,
-        sender: Arc<DeviceKeyBundle>,
-        delivery: &hub_store::OutboxDelivery,
-        now_ms: u64,
-    ) -> Result<ControlPlacement, DeliveryRetryError> {
-        let packet = &delivery.envelope;
-        if packet.kind != PacketKind::FRIEND_DECISION {
-            return Err(DeliveryRetryError::InvalidMailboxTarget);
-        }
-        let target =
-            DeliveryMailboxTarget::new(self.app, packet.from_account, packet.to_account, sender)?;
-        let result = self
-            .maintain_mailbox_copy(endpoint, &target, &delivery.envelope, now_ms)
-            .await?;
-        let key = hub_store::mailbox::send_intent::SendKey {
-            account: packet.from_account,
-            logical_id: packet.delivery_id,
-            revision: packet.delivery_revision,
-            kind: hub_core::mailbox::copy::InnerKind::PACKET,
-        };
-        let committed = self
-            .app
-            .store()
-            .mailbox()
-            .send_observation(key)
-            .map_err(|error| DeliveryRetryError::MailboxRepository(Box::new(error)))?
-            .is_some_and(|observation| observation.ever_committed);
-        Ok(
-            if matches!(result, MailboxMaintenance::Acknowledged) || committed {
-                ControlPlacement::Committed
-            } else {
-                ControlPlacement::Pending
-            },
-        )
-    }
     /// A sender change before first materialization uses the existing revision
     /// authoring transaction. Already frozen Inner bytes remain immutable.
     pub(super) fn unfrozen_sender_authority_changed(

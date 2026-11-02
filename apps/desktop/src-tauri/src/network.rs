@@ -990,7 +990,7 @@ impl DesktopNetwork {
 
     pub async fn prepare_friend_invite_if_running(
         &mut self,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<Option<AccountFriendInviteReport>, DesktopFriendNetworkError> {
         if !self.is_running() {
             return Ok(None);
@@ -1007,7 +1007,7 @@ impl DesktopNetwork {
         let result = self
             .full_supervisor_mut()
             .expect("running network has a full supervisor")
-            .prepare_friend_invite(now_ms)
+            .current_friend_invite()
             .await;
         guard.complete(friend_invite_result_disposition(&result));
         result.map(Some).map_err(Into::into)

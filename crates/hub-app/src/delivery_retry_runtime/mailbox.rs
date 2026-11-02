@@ -72,6 +72,7 @@ impl MailboxRetryCursor {
         device: Arc<DeviceKeyBundle>,
     ) -> (Self, MailboxResumeReport) {
         let deadline = Instant::now() + Duration::from_secs(10);
+        let mut setup_started = false;
         let phase = std::mem::take(&mut self.phase);
         self.phase = match phase {
             Phase::Requests => Phase::Sends,
@@ -119,6 +120,7 @@ impl MailboxRetryCursor {
                     if self.root_setup_failures < 8
                         && self.root_setup_after.is_none_or(|at| at <= Instant::now())
                     {
+                        setup_started = true;
                         match crate::mailbox::enrollment::resume_foreground(
                             app.as_ref(),
                             &endpoint,
@@ -132,9 +134,7 @@ impl MailboxRetryCursor {
                                 self.root_setup_failures = 0;
                             }
                             Err(_) => {
-                                self.root_setup_failures += 1;
-                                if let Some(retry) = root_setup_delay(self.root_setup_failures) {
-                                    self.root_setup_after = Some(Instant::now() + retry);
+                                if let Some(retry) = self.defer_root_setup() {
                                     delay = Some(delay.map_or(retry, |old| old.min(retry)));
                                 }
                             }
@@ -154,16 +154,26 @@ impl MailboxRetryCursor {
         .await;
         let report = match result {
             Ok(Ok(report)) => report,
-            failed => MailboxResumeReport {
-                more: false,
-                retry_in: Some(Duration::from_secs(30)),
-                issue: Some(match failed {
-                    Ok(Err(error)) => error,
-                    _ => FetchError::Deadline.into(),
-                }),
-            },
+            failed => {
+                let retry = setup_started.then(|| self.defer_root_setup()).flatten();
+                MailboxResumeReport {
+                    more: false,
+                    retry_in: retry.or(Some(Duration::from_secs(30))),
+                    issue: Some(match failed {
+                        Ok(Err(error)) => error,
+                        _ => FetchError::Deadline.into(),
+                    }),
+                }
+            }
         };
         (self, report)
+    }
+
+    fn defer_root_setup(&mut self) -> Option<Duration> {
+        self.root_setup_failures += 1;
+        let retry = root_setup_delay(self.root_setup_failures);
+        self.root_setup_after = retry.map(|delay| Instant::now() + delay);
+        retry
     }
 
     async fn turn(
@@ -219,7 +229,6 @@ impl MailboxRetryCursor {
                 sender: &app.mailbox_request_sender,
                 endpoint,
                 catalog: app.mailbox_catalog()?,
-                live_body: None,
             };
             let report = network
                 .opportunity_admitted(request, now_ms, opportunity)
@@ -246,6 +255,7 @@ fn root_setup_delay(failures: u8) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    mod paired;
     #[test]
     fn root_setup_failures_back_off_and_end_before_an_unbounded_retry_loop() {
         let delays = (1..=8).map(root_setup_delay).collect::<Vec<_>>();

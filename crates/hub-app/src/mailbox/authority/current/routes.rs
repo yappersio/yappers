@@ -28,13 +28,14 @@ pub(super) async fn gather(
     let mut control_progress = false;
     let mut routes = Vec::new();
     let mut owner_sync = false;
+    let gather_end = store_turn_deadline(opportunity.deadline(), 2)?;
     for (index, target) in targets.into_iter().enumerate() {
         let service = target.service;
         let scope = target.ownership.source_id()?;
         if park::blocked(resources, service, scope)?.is_some() {
             continue;
         }
-        let until = store_turn_deadline(opportunity.deadline(), stores.saturating_sub(index))?;
+        let until = store_turn_deadline(gather_end, stores.saturating_sub(index))?;
         let now =
             now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
         let result = timeout_at(until, async {
@@ -49,6 +50,7 @@ pub(super) async fn gather(
             .await?;
             let mut connection = connections
                 .connect_configured_slot(
+                    until,
                     opportunity,
                     endpoint,
                     target.service,

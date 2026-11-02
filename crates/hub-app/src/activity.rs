@@ -13,6 +13,7 @@ use crate::HubApp;
 
 mod diagnostic_runtime;
 mod diagnostics;
+mod message_delivery;
 mod query;
 mod stream;
 
@@ -23,6 +24,7 @@ pub use hub_store::{
     LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
     LocalDiagnosticRecord, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
+pub use message_delivery::{MAX_MESSAGE_DELIVERY_QUERY, MessageDelivery};
 pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
 pub use stream::{
     StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
@@ -143,13 +145,30 @@ impl<'app> NetworkActivityUseCases<'app> {
             }
             (_, None) => {}
         }
+        self.outgoing_fact(
+            account_id,
+            record.delivery_id,
+            revision,
+            status,
+            received_receipt,
+        )
+    }
+
+    fn outgoing_fact(
+        &self,
+        account_id: AccountId,
+        delivery_id: hub_core::ids::DeliveryId,
+        revision: u32,
+        status: OutboxStatus,
+        received_receipt: Option<OutboxReceivedReceiptIdentity>,
+    ) -> Result<Option<LocalActivityFact>, NetworkActivityError> {
         let observation = self
             .app
             .store()
             .mailbox()
             .send_observation(hub_store::mailbox::send_intent::SendKey {
                 account: account_id,
-                logical_id: record.delivery_id,
+                logical_id: delivery_id,
                 revision,
                 kind: hub_core::mailbox::copy::InnerKind::PACKET,
             })

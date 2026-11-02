@@ -285,7 +285,7 @@ impl<'store> ContentPinRepository<'store> {
             reference,
             now_ms,
         )?;
-        self.store.make_room_in_write(
+        let after = self.store.make_room_in_write(
             &write,
             ciphertext_bytes,
             record.last_used_at_ms,
@@ -293,6 +293,7 @@ impl<'store> ContentPinRepository<'store> {
             false,
         )?;
         write.commit()?;
+        self.store.note_budget_commit(after);
         Ok(record)
     }
 
@@ -413,7 +414,7 @@ impl<'store> ContentPinRepository<'store> {
         record.last_used_at_ms = now_ms;
         write_pin(&write, &record)?;
         write_lease(&write, &lease)?;
-        self.store.make_room_in_write(
+        let after = self.store.make_room_in_write(
             &write,
             ciphertext_bytes,
             now_ms,
@@ -424,6 +425,7 @@ impl<'store> ContentPinRepository<'store> {
             serve_only(&mut write)?;
         }
         write.commit()?;
+        self.store.note_budget_commit(after);
         Ok(lease)
     }
 

@@ -246,7 +246,7 @@ impl DesktopState {
             }
             self.network_generation_value.load(Ordering::Acquire)
         };
-        let restarted = {
+        {
             let _transition = self.network_owner_transition.lock().await;
             if !self.network_generation_is_current(generation) {
                 return Err(DesktopStateError::MailboxSettingsUnavailable);
@@ -285,9 +285,6 @@ impl DesktopState {
             self.restart_network_for_settings(&mut network, generation)
                 .await
         };
-        if restarted {
-            let _ = self.prepare_friend_invite_if_network_running().await;
-        }
         Ok(())
     }
     /// Performs an effect-free Describe against an independently supplied pin.

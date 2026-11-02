@@ -4,11 +4,8 @@ use hub_store::{
     OutboxReceiptApplyOutcome, OutboxState, mailbox::receipt_intent::ReceiptPreference,
 };
 
-#[path = "../../src/friend_request_outbound/receipt.rs"]
-mod classification;
-
 #[tokio::test]
-async fn disabled_receipts_never_select_direct_delivery_after_a_real_signed_decision() {
+async fn real_signed_decision_receipts_obey_the_frozen_signal_preference() {
     for (enabled, marker) in [(true, 51), (false, 61)] {
         let alice = Account::new(ALICE, marker);
         let bob = Account::new(BOB, marker + 1);
@@ -90,7 +87,6 @@ async fn disabled_receipts_never_select_direct_delivery_after_a_real_signed_deci
             .deliveries()
             .apply_receipt_exchange_with_outcome(&receipt, hub_core::time::unix_now_ms_saturating())
             .unwrap();
-        assert_eq!(classification::current_delivery_evidence(&outcome), enabled);
         assert!(if enabled {
             matches!(outcome, OutboxReceiptApplyOutcome::Applied { .. })
         } else {

@@ -71,6 +71,7 @@ pub(super) async fn wake(
                 .now_ms(super::transport::wall_ms());
             let connection = connections
                 .connect_configured_slot(
+                    until,
                     &mut opportunity,
                     &network.endpoint,
                     service,

@@ -44,11 +44,7 @@ async fn stalled_friend_invite_publication_does_not_block_text_message_persisten
         before_commit: None,
     };
     let publication_state = Arc::clone(&state);
-    let publication = tokio::spawn(async move {
-        publication_state
-            .prepare_friend_invite_if_network_running()
-            .await
-    });
+    let publication = tokio::spawn(async move { publication_state.prepare_friend_invite().await });
     tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_entered())
         .await
         .expect("friend invite publication must reach the network gate");
@@ -113,11 +109,7 @@ async fn stale_friend_invite_result_cannot_commit_after_network_generation_chang
         before_commit: Some(gate.clone()),
     };
     let publication_state = Arc::clone(&state);
-    let publication = tokio::spawn(async move {
-        publication_state
-            .prepare_friend_invite_if_network_running()
-            .await
-    });
+    let publication = tokio::spawn(async move { publication_state.prepare_friend_invite().await });
     tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_entered())
         .await
         .expect("friend invite result must reach the final commit gate");
@@ -381,7 +373,7 @@ fn startup_failure_codes_are_stable_and_only_refused_stores_offer_a_fresh_start(
             "deadhand_wipe_unfinished",
             false,
         ),
-        (DesktopStartupFailure::StoreIo, "store_io_failed", false),
+        (DesktopStartupFailure::StoreIo, "store_io_failed", true),
         (DesktopStartupFailure::StoreCorrupt, "store_corrupt", true),
         (
             DesktopStartupFailure::PairingJournal,
@@ -2945,6 +2937,7 @@ async fn paired_lifecycle_relationship_phase(
         requested.request_id
     );
     peer.accept_contact(requested.request_id).await.unwrap();
+    super::mailbox_test_support::wait_accepted(&approver.approver).await;
     let AccountSnapshot::Ready(owner_account) = approver.approver.snapshot().unwrap().account
     else {
         panic!("owner account should remain ready");
@@ -4096,7 +4089,10 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             accepted.delivery_path,
             FriendDeliveryPathSnapshot::DirectReceipt
         ));
+        assert!(accepted.receipt_verified);
+        assert!(!accepted.outbox_pending);
 
+        super::mailbox_test_support::wait_accepted(&state_a).await;
         let accepted_a = state_a.snapshot().unwrap();
         let AccountSnapshot::Ready(accepted_a) = accepted_a.account else {
             panic!("account A should be ready");

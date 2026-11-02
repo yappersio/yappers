@@ -264,7 +264,7 @@ impl DesktopState {
             }
             self.network_generation_value.load(Ordering::Acquire)
         };
-        let restarted = {
+        {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
             if self.shutting_down.load(Ordering::Acquire) {
@@ -287,10 +287,6 @@ impl DesktopState {
                 false
             }
         };
-        if restarted {
-            // Published again as after any start.
-            let _ = self.prepare_friend_invite_if_network_running().await;
-        }
         self.relay_settings().await
     }
 

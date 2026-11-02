@@ -92,3 +92,39 @@ pub(super) async fn wait_pending_request(state: &DesktopState) -> String {
     .await
     .expect("foreground request admission must publish its pending node")
 }
+
+/// Waits for the existing retry/ingress owners, rather than treating queued acceptance as delivery.
+pub(super) async fn wait_accepted(state: &DesktopState) {
+    let account = state
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            if state
+                .app
+                .store()
+                .account_views()
+                .load_current_checkpoint(account)
+                .unwrap()
+                .is_some_and(|checkpoint| {
+                    checkpoint
+                        .snapshot
+                        .id_body
+                        .contacts
+                        .as_slice()
+                        .iter()
+                        .any(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+                })
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("background decision delivery establishes the friendship");
+}

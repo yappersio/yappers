@@ -24,7 +24,7 @@ use tokio::sync::mpsc;
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
     CurrentManifestAuthority, DeviceCatalogError, DmCallNetwork, FriendIngressError,
-    FriendPacketIngressError, HubApp, IncomingAudioSessions, LocalDeviceBindError, LocalDeviceNode,
+    FriendPacketIngressError, HubApp, IncomingAudioSessions, LocalDeviceBindError,
     LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError, LocalHubCardError,
     ManifestRefreshIngress, ManifestRefreshRoute, PairingRecoveryIngress, PairingRuntimeError,
     PeerGovernanceError,
@@ -114,7 +114,6 @@ impl AccountProtocolServer {
     async fn load_recovery_context(
         app: &Arc<HubApp>,
         account_id: AccountId,
-        node: &LocalDeviceNode,
     ) -> Result<
         (
             AccountRecoveryContext,
@@ -137,49 +136,7 @@ impl AccountProtocolServer {
         if root.root().account_id() != account_id {
             return Err(AccountProtocolServerError::RecoveryRootMismatch);
         }
-        let configured = app
-            .mailbox_catalog()
-            .ok()
-            .is_some_and(|catalog| catalog.stores().next().is_some());
-        let initial = app
-            .store()
-            .mailbox()
-            .initial_setup(account_id)
-            .ok()
-            .flatten()
-            .is_some_and(|intent| !intent.completed);
-        if configured {
-            let setup_now = system_now_ms()?;
-            let setup = async {
-                if initial {
-                    crate::mailbox::initial_setup::initialize(app, &root, node, setup_now).await
-                } else if app
-                    .store()
-                    .mailbox()
-                    .current_control_image(account_id)
-                    .ok()
-                    .flatten()
-                    .is_some()
-                {
-                    crate::mailbox::enrollment::reconcile_with_root(
-                        app,
-                        &root,
-                        node.endpoint(),
-                        node.signing_device(),
-                        setup_now,
-                    )
-                    .await
-                } else {
-                    Ok(())
-                }
-            };
-            if !matches!(
-                tokio::time::timeout(std::time::Duration::from_secs(10), setup).await,
-                Ok(Ok(()))
-            ) {
-                tracing::debug!("mailbox root setup remains pending");
-            }
-        }
+        app.signal_mailbox_work(account_id);
         let material = root.recovery_material()?;
         let grants = crate::account_restore::friends::GrantIssuer::prepare(app, account_id, &root);
         // #32: the open backup search's locator secrets, never the root itself.
@@ -221,7 +178,7 @@ impl AccountProtocolServer {
             if app.has_local_root(node.identity().account_id())? {
                 // The recovery service is optional: a device that cannot offer it still runs
                 // every other protocol.
-                match Self::load_recovery_context(&app, node.identity().account_id(), &node).await {
+                match Self::load_recovery_context(&app, node.identity().account_id()).await {
                     Ok((context, grants, search)) => (Some(context), grants, search),
                     Err(error) => {
                         tracing::warn!(

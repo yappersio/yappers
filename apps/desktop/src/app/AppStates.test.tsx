@@ -19,6 +19,11 @@ function startupError(code: string): string {
 }
 
 describe("startup schema rejection", () => {
+  it("offers Start fresh as well as Retry for an unreadable database", () => {
+    const markup = startupError("store_io_failed");
+    expect(markup).toContain("Start fresh");
+    expect(markup).toContain("Retry");
+  });
   it("offers to start fresh with the data kept aside instead of a false retry", () => {
     const markup = startupError("store_schema_reset_required");
     expect(markup).toContain("Unsupported data version");

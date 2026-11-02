@@ -92,6 +92,10 @@ impl NetworkActivityUseCases<'_> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActivityQueryError {
+    #[error("message delivery query exceeds 800 messages")]
+    InvalidMessageLimit,
+    #[error(transparent)]
+    Archive(#[from] hub_store::MessageArchiveStoreError),
     #[error("recent activity limit is outside 1..=50")]
     InvalidRecentLimit,
     #[error("activity history limit is outside 1..=100")]

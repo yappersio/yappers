@@ -549,6 +549,9 @@ export function installTauriMock(initial) {
             snapshotRefreshFailed: outcome.snapshotRefreshFailed ?? false,
           };
         }
+        case "get_message_deliveries":
+          return activityView(activity).filter((item) =>
+            item.peerAccountId === args.peerAccountId && args.deliveryIds.includes(item.deliveryId));
         case "get_recent_activity": {
           recentActivityCalls += 1;
           const response = {

@@ -9,6 +9,35 @@ use fixture::*;
 use hub_core::mailbox::records::RecordKind;
 use hub_store::mailbox::test_support::{Entropy, Fixture};
 
+#[tokio::test(start_paused = true)]
+async fn a_silent_record_source_cannot_spend_the_healthy_sources_deadline() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let mut first = Source::plain(1, RecordKind::RECOVERY, 1);
+    first.delay = std::time::Duration::from_secs(20);
+    let sources = [first, Source::plain(2, RecordKind::RECOVERY, 1)];
+    let started = tokio::time::Instant::now();
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        AcquisitionCoordinator::new().opportunity(
+            Arc::new(f.store),
+            recovery(account, None),
+            &sources,
+            1000,
+            &mut Entropy(1),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(matches!(result.state, AcquisitionState::Staged));
+    assert!(!sources[1].calls.lock().unwrap().is_empty());
+    assert_eq!(
+        tokio::time::Instant::now() - started,
+        super::super::fetch::MAX_FETCH_TIME / 2
+    );
+}
+
 #[tokio::test]
 async fn owner_recovery_resumes_pinned_pages_across_new_coordinator_instances() {
     let f = Fixture::new();

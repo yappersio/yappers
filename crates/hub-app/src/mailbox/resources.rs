@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex, Weak,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 use tokio::sync::Semaphore;
@@ -38,6 +38,8 @@ pub(crate) fn store_turn_deadline(
 }
 /// Shared account-wide setup/fetch lanes and existing pooled client.
 pub(crate) struct AccountResources {
+    /// Installed paired slots need one successful setup per process, not per retry wake.
+    pub(crate) paired_slots_ready: AtomicBool,
     /// Lifecycle edges reach the same coalescing account receive actor.
     pub(crate) fetch_wake: Mutex<Option<crate::mailbox_poll_runtime::MailboxPollHandle>>,
     /// Receive and send workers advance the same finite retention cursors.
@@ -149,6 +151,7 @@ impl AccountResourceRegistry {
             }
         }
         let resources = Arc::new(AccountResources {
+            paired_slots_ready: AtomicBool::new(false),
             fetch_wake: Mutex::new(None),
             maintenance: Mutex::default(),
             fetch: FetchCoordinator::new(account),

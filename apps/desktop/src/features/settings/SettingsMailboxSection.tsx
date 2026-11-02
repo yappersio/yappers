@@ -2,6 +2,7 @@ import { Check } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { commandErrorCode } from "../../bridge/backend";
+import { listenForInvalidations } from "../../bridge/stateEvents";
 import {
   getMailboxSettings,
   type MailboxChoice,
@@ -50,7 +51,8 @@ export function SettingsMailboxSection() {
   const [applied, setApplied] = useState(false);
   const [routeTest, setRouteTest] = useState<MailboxRouteTest>(IDLE_ROUTE_TEST);
   const loadGeneration = useRef(0);
-  const readBusy = useRef(false);
+  const readBusy = useRef<number | null>(null);
+  const readAgain = useRef(false);
   const actionGeneration = useRef(0);
   const mounted = useRef(false);
   /** An apply is under way, a question to the person included: a second click starts nothing. */
@@ -58,10 +60,14 @@ export function SettingsMailboxSection() {
   const guard = useNetworkRestartGuard();
 
   async function loadCurrent(resetDraft: boolean) {
-    if (readBusy.current || !mounted.current) return;
+    if (!mounted.current) return;
+    if (readBusy.current !== null) {
+      readAgain.current = true;
+      return;
+    }
     const generation = loadGeneration.current + 1;
     loadGeneration.current = generation;
-    readBusy.current = true;
+    readBusy.current = generation;
     if (resetDraft) setLoading(true);
     try {
       const value = await getMailboxSettings();
@@ -74,19 +80,35 @@ export function SettingsMailboxSection() {
         setLoadError(commandErrorCode(error));
       }
     } finally {
-      if (mounted.current && loadGeneration.current === generation) {
-        readBusy.current = false;
-        setLoading(false);
+      if (mounted.current && readBusy.current === generation) {
+        readBusy.current = null;
+        if (loadGeneration.current === generation) setLoading(false);
+        if (readAgain.current) {
+          readAgain.current = false;
+          void loadCurrent(false);
+        }
       }
     }
   }
 
   useEffect(() => {
     mounted.current = true;
+    let stop: (() => void) | undefined;
+    let disposed = false;
+    void listenForInvalidations((event) => {
+      if (!disposed && (event.full || event.scopes.some((scope) => scope.kind === "account"))) {
+        void loadCurrent(false);
+      }
+    }).then((unlisten) => {
+      if (!disposed) stop = unlisten;
+      else unlisten();
+    }).catch(() => {});
     void loadCurrent(true);
     return () => {
       mounted.current = false;
-      readBusy.current = false;
+      disposed = true;
+      stop?.();
+      readBusy.current = null;
       loadGeneration.current += 1;
       actionGeneration.current += 1;
     };

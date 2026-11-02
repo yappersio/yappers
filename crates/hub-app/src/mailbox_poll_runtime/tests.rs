@@ -167,7 +167,7 @@ async fn phone_has_no_timer_and_manual_work_remains_available() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn startup_ack_does_not_wait_for_network_and_burst_waiters_share_active_work() {
+async fn pushes_during_an_active_turn_wait_for_one_fresh_turn() {
     let work = Work::new(true);
     let mut runtime = MailboxPollRuntime::spawn_work(
         Arc::clone(&work),
@@ -186,10 +186,49 @@ async fn startup_ack_does_not_wait_for_network_and_burst_waiters_share_active_wo
     settle().await;
     assert_eq!(work.calls.load(Ordering::SeqCst), 1);
     work.gate.as_ref().unwrap().notify_waiters();
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 2);
+    assert!(waiters.iter().all(|waiter| !waiter.is_finished()));
+    work.gate.as_ref().unwrap().notify_waiters();
     for waiter in waiters {
         assert_eq!(waiter.await.unwrap().unwrap().items, 64);
     }
-    assert_eq!(work.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(work.calls.load(Ordering::SeqCst), 2);
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_during_local_due_work_waits_for_a_network_turn() {
+    let work = Work::new(true);
+    let mut runtime = MailboxPollRuntime::spawn_work(
+        Arc::clone(&work),
+        MailboxPollRuntimeConfig {
+            schedule: MailboxFetchSchedule::Phone,
+        },
+    )
+    .unwrap();
+    runtime.wait_startup().await.unwrap();
+    settle().await;
+    work.gate.as_ref().unwrap().notify_waiters();
+    settle().await;
+    runtime
+        .push_handle()
+        .trigger(MailboxPollTrigger::Due)
+        .unwrap();
+    settle().await;
+    let handle = runtime.push_handle();
+    let push = tokio::spawn(async move { handle.poll_now().await });
+    settle().await;
+    work.gate.as_ref().unwrap().notify_waiters();
+    settle().await;
+    assert_eq!(work.calls.load(Ordering::SeqCst), 3);
+    assert_ne!(
+        runtime.subscribe().borrow().unwrap().trigger,
+        MailboxPollTrigger::Due
+    );
+    assert!(!push.is_finished());
+    work.gate.as_ref().unwrap().notify_waiters();
+    assert_eq!(push.await.unwrap().unwrap().items, 64);
     runtime.shutdown().await.unwrap();
 }
 

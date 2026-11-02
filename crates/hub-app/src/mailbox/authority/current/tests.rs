@@ -165,6 +165,7 @@ async fn split(app: &HubApp, node: &LocalDeviceNode) {
     for (target, snapshot) in targets.into_iter().zip([first, second]) {
         let connection = connections
             .connect_configured_slot(
+                opportunity.deadline(),
                 &mut opportunity,
                 node.endpoint(),
                 target.service,

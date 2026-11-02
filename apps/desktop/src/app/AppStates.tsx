@@ -125,6 +125,7 @@ function startupCopy(code: string, messages: MessageCatalog): { title: string; d
 /** The failures only a fresh store gets past: the screen offers to move the data aside. */
 const FRESH_START_CODES: ReadonlySet<string> = new Set([
   "store_schema_reset_required",
+  "store_io_failed",
   "store_corrupt",
   "store_open_failed",
 ]);

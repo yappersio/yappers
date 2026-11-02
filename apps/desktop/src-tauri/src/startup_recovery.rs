@@ -280,6 +280,31 @@ mod tests {
     /// 2026-09-21 14:13:20 UTC.
     const MOVED_AT: u64 = 1_790_000_000;
 
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_database_can_be_moved_aside_and_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("read-only-store");
+        drop(DesktopState::open(Some(&data)).unwrap());
+        let database = data.join("hub.redb");
+        let writable = fs::metadata(&database).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        fs::set_permissions(&database, read_only).unwrap();
+        let error = DesktopState::open(Some(&data)).err().unwrap();
+        let failure = DesktopStartupFailure::from_open_error(&error);
+        assert_eq!(failure, DesktopStartupFailure::StoreIo);
+        assert!(failure.allows_fresh_start());
+        let moved = move_data_aside(&data, MOVED_AT).unwrap();
+        let state = DesktopState::open(Some(&data)).unwrap();
+        assert_eq!(
+            serde_json::to_value(state.snapshot().unwrap()).unwrap()["backend"]["storeOpen"],
+            true
+        );
+        drop(state);
+        fs::set_permissions(moved.join("hub.redb"), writable).unwrap();
+    }
+
     #[test]
     fn a_data_folder_moves_to_a_time_named_sibling_with_everything_in_it() {
         let root = tempfile::tempdir().unwrap();

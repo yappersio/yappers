@@ -1,4 +1,4 @@
-//! Startup replay of sealed sibling entries below this build's format. Stored
+//! Due and startup replay of sealed sibling entries below this build's format. Stored
 //! provenance is a scope to corroborate, never a retained authority grant.
 use super::{DmHistoryError, admission, authorization};
 use crate::{HubApp, StateInvalidationScope};
@@ -13,20 +13,52 @@ pub(super) async fn run_owned(
     device: Arc<DeviceKeyBundle>,
     cancel: tokio_util::sync::CancellationToken,
 ) {
-    if let Err(error) = replay_with_cancel(
-        &app,
-        identity,
-        &device,
-        cancel,
-        #[cfg(test)]
-        None,
-    )
-    .await
-    {
-        tracing::debug!(
-            ?error,
-            "parked history replay: original retained for a later startup"
-        );
+    let mut events = app.subscribe_state_invalidations();
+    loop {
+        let due = match replay_controlled(
+            &app,
+            identity,
+            &device,
+            cancel.clone(),
+            #[cfg(test)]
+            None,
+            #[cfg(test)]
+            None,
+        )
+        .await
+        {
+            Ok(due) => due,
+            Err(DmHistoryError::Cancelled) => return,
+            Err(error) => {
+                tracing::debug!(?error, "parked history replay retained its original");
+                None
+            }
+        };
+        let deadline = async {
+            match due {
+                Some(at) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        at.saturating_sub(hub_core::time::unix_now_ms_saturating()),
+                    ))
+                    .await
+                }
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(deadline);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = &mut deadline => break,
+                event = events.recv() => match event {
+                    Ok(event) if event.account_id == identity.account_id()
+                        && event.scopes.as_slice().contains(&StateInvalidationScope::DmHistory) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+        }
     }
 }
 #[cfg(test)]
@@ -45,6 +77,7 @@ pub(super) async fn replay_parked_history(
     )
     .await
 }
+#[cfg(test)]
 pub(super) async fn replay_with_cancel(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
@@ -63,6 +96,7 @@ pub(super) async fn replay_with_cancel(
         None,
     )
     .await
+    .map(|_| ())
 }
 
 #[cfg(test)]
@@ -81,6 +115,7 @@ pub(super) async fn replay_with_after_apply_hook(
         Some(after_apply),
     )
     .await
+    .map(|_| ())
 }
 async fn replay_controlled(
     app: &Arc<HubApp>,
@@ -89,8 +124,9 @@ async fn replay_controlled(
     cancel: tokio_util::sync::CancellationToken,
     #[cfg(test)] ready: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)] after_apply: Option<AfterApplyHook>,
-) -> Result<(), DmHistoryError> {
+) -> Result<Option<u64>, DmHistoryError> {
     let mut after = None;
+    let mut due: Option<u64> = None;
     loop {
         if cancel.is_cancelled() {
             return Err(DmHistoryError::Cancelled);
@@ -118,10 +154,13 @@ async fn replay_controlled(
                 after_apply,
             ))
         });
-        let (next, more) = job.await.map_err(|_| DmHistoryError::Writer)??;
+        let (next, more, page_due) = job.await.map_err(|_| DmHistoryError::Writer)??;
+        if let Some(at) = page_due {
+            due = Some(due.map_or(at, |old| old.min(at)));
+        }
         after = next;
         if !more {
-            return Ok(());
+            return Ok(due);
         }
         tokio::task::yield_now().await;
     }
@@ -134,7 +173,7 @@ async fn replay_page(
     cancel: &tokio_util::sync::CancellationToken,
     #[cfg(test)] ready: Option<Arc<tokio::sync::Notify>>,
     #[cfg(test)] after_apply: Option<AfterApplyHook>,
-) -> Result<(Option<hub_store::ParkedHistoryCursor>, bool), DmHistoryError> {
+) -> Result<(Option<hub_store::ParkedHistoryCursor>, bool, Option<u64>), DmHistoryError> {
     if cancel.is_cancelled() {
         return Err(DmHistoryError::Cancelled);
     }
@@ -142,6 +181,7 @@ async fn replay_page(
     let page = app
         .store()
         .parked_history_page(hub_core::FORMAT_LEVEL, after.as_ref())?;
+    let mut due: Option<u64> = None;
     for row in page.rows {
         if cancel.is_cancelled() {
             return Err(DmHistoryError::Cancelled);
@@ -282,6 +322,12 @@ async fn replay_page(
                 // An entry this build still refuses stays parked (code review app-sync-dm #3).
                 let changed = match changed {
                     Err(error) if error.refuses_entry() => {
+                        if let DmHistoryError::Store(
+                            hub_store::MessageArchiveStoreError::EditNotDue { due_at_ms },
+                        ) = &error
+                        {
+                            due = Some(due.map_or(*due_at_ms, |old| old.min(*due_at_ms)));
+                        }
                         retained_row(app, identity, device, "refused-entry")?;
                         continue;
                     }
@@ -344,7 +390,7 @@ async fn replay_page(
             }
         }
     }
-    Ok((page.next, page.more))
+    Ok((page.next, page.more, due))
 }
 
 /// Only explicit source refusal is isolated. Database, entropy and admission

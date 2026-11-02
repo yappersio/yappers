@@ -25,6 +25,7 @@ pub(super) async fn run<W: ReceiveWork>(
     let mut trigger = MailboxPollTrigger::Startup;
     let mut active = Some(start(Arc::clone(&work), trigger));
     let mut waiters: Vec<Reply> = Vec::new();
+    let mut next_waiters: Vec<Reply> = Vec::new();
     let mut turns = 1;
     let mut rerun = None;
     let mut continuation = None;
@@ -40,25 +41,27 @@ pub(super) async fn run<W: ReceiveWork>(
                 Some(Command::Stop(reply)) => {
                     if let Some(mut task) = active.take() { task.0.abort(); let _ = (&mut task.0).await; }
                     for waiter in waiters.drain(..) { let _ = waiter.send(Err(MailboxPollRuntimeError::RuntimeClosed)); }
+                    for waiter in next_waiters.drain(..) { let _ = waiter.send(Err(MailboxPollRuntimeError::RuntimeClosed)); }
                     let settled = work.settle_blocking().await;
                     let _ = reply.send(settled);
                     break;
                 }
                 Some(Command::Fetch { trigger: requested, reply }) => {
                     if reply.as_ref().is_some_and(oneshot::Sender::is_closed) { continue; }
-                    let notification = reply.is_none();
                     if let Some(reply) = reply {
-                        if waiters.len() == COMMAND_CAPACITY { let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy)); continue; }
-                        waiters.push(reply);
+                        if waiters.len() + next_waiters.len() == COMMAND_CAPACITY { let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy)); continue; }
+                        next_waiters.push(reply);
                     }
                     if active.is_none() {
                         turns = 1;
+                        rerun = None;
                         continuation = None;
                         local_due = None;
                         trigger = requested;
+                        waiters.append(&mut next_waiters);
                         active = Some(start(Arc::clone(&work), trigger));
                         snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
-                    } else if notification { rerun = Some(requested); }
+                    } else { rerun = Some(requested); }
                 }
                 None => { drop(active.take()); break; }
             },
@@ -80,8 +83,7 @@ pub(super) async fn run<W: ReceiveWork>(
                 }
                 let full = outcome.as_ref().is_ok_and(|report| report.bounded_stop)
                     && (config.schedule == MailboxFetchSchedule::Desktop || work.foreground());
-                if turns < MAX_TURNS && (busy || full || rerun.is_some()) {
-                    if let Some(requested) = rerun.take() { trigger = requested; }
+                if rerun.is_some() || (turns < MAX_TURNS && (busy || full)) {
                     continuation = Some(Instant::now() + if busy { Duration::from_secs(1) } else { Duration::ZERO });
                 } else { rerun = None; }
                 let snapshot = MailboxPollRuntimeSnapshot { trigger, outcome: match &outcome {
@@ -97,7 +99,9 @@ pub(super) async fn run<W: ReceiveWork>(
             },
             _ = deadline(continuation), if active.is_none() && continuation.is_some() => {
                 continuation = None;
-                turns += 1;
+                if let Some(requested) = rerun.take() { trigger = requested; turns = 1; }
+                else { turns += 1; }
+                waiters.append(&mut next_waiters);
                 active = Some(start(Arc::clone(&work), trigger));
                 snapshots.send_replace(Some(MailboxPollRuntimeSnapshot { trigger, outcome: MailboxPollRuntimeOutcome::Running }));
             },

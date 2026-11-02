@@ -263,9 +263,10 @@ pub use activity::{
     LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
     LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
     LocalDiagnosticQueryError, LocalDiagnosticRecord, LocalDiagnosticRuntime,
-    MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityReason,
-    NetworkActivityState, NetworkActivityUseCases, StreamActivityError, StreamActivityItem,
-    StreamActivityObservation, StreamActivityState, StreamActivityTransportPath,
+    MAX_MESSAGE_DELIVERY_QUERY, MAX_RECENT_LOCAL_DIAGNOSTICS, MessageDelivery,
+    NetworkActivityError, NetworkActivityItem, NetworkActivityReason, NetworkActivityState,
+    NetworkActivityUseCases, StreamActivityError, StreamActivityItem, StreamActivityObservation,
+    StreamActivityState, StreamActivityTransportPath,
 };
 pub use app_password::{AppPasswordEntry, AppPasswordError, AppPasswordStatus};
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
@@ -1070,7 +1071,8 @@ impl HubApp {
         );
     }
 
-    pub(crate) fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
+    /// Wakes existing account projection and route-publication owners after a local change.
+    pub fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.publish_state_invalidation(
             account_id,
             [

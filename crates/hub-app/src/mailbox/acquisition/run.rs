@@ -92,7 +92,8 @@ impl AcquisitionCoordinator {
         let mut unique = BTreeSet::new();
         let mut attempted = 0;
         let mut last = None;
-        for source in order {
+        let sources_remaining = order.len();
+        for (index, source) in order.into_iter().enumerate() {
             if !unique.insert(source.store()) {
                 return Err(AcquisitionError::Binding);
             }
@@ -104,18 +105,27 @@ impl AcquisitionCoordinator {
             } else {
                 None
             };
-            match run_source(
-                Arc::clone(&store),
-                lease.clone(),
-                &request,
-                source,
-                candidate,
-                now_ms,
-                entropy,
-                &mut attempted,
-                maximum_pages,
+            let until = super::super::resources::store_turn_deadline(
+                lease.deadline,
+                sources_remaining - index,
+            )
+            .map_err(|_| hub_net::protocols::mailbox::ClientError::Timeout)?;
+            match tokio::time::timeout_at(
+                until,
+                run_source(
+                    Arc::clone(&store),
+                    lease.clone(),
+                    &request,
+                    source,
+                    candidate,
+                    now_ms,
+                    entropy,
+                    &mut attempted,
+                    maximum_pages,
+                ),
             )
             .await
+            .unwrap_or_else(|_| Err(hub_net::protocols::mailbox::ClientError::Timeout.into()))
             {
                 Ok(turn) => return Ok(turn),
                 Err(error @ (AcquisitionError::Transport(_) | AcquisitionError::Unsupported)) => {

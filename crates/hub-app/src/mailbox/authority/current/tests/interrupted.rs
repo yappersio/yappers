@@ -173,6 +173,7 @@ async fn case(activated: bool) {
     let mut opportunity = resources.fetch.begin().unwrap();
     let connection = connections
         .connect_configured_slot(
+            opportunity.deadline(),
             &mut opportunity,
             node.endpoint(),
             host.service.store_id(),

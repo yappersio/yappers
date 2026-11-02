@@ -1,4 +1,4 @@
-//! Existing friend mutations wait briefly for current authority publication while live work continues.
+//! Durable friend mutations wake publication; explicit discovery can await current confirmation.
 //! The shared publisher retains its original account admission and finite network deadline.
 #![deny(missing_docs, warnings)]
 #![deny(
@@ -13,30 +13,15 @@ use hub_net::IrohEndpoint;
 use hub_store::LocalIdentity;
 use std::{sync::Arc, time::Duration};
 
-/// Prepares the current route and starts its finite publication; the caller waits at most three seconds.
-pub(super) async fn publish_bounded(
+/// Wakes the existing owners; only retained verified discovery counts as published.
+pub(super) fn schedule(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
-    endpoint: &IrohEndpoint,
-    device: &Arc<DeviceKeyBundle>,
-    now_ms: u64,
-) -> Result<bool, LocalHubCardError> {
-    Box::pin(prepare_initial(app, identity, endpoint, device)).await?;
-    let card = app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
-    let (app, endpoint, device) = (Arc::clone(app), endpoint.clone(), Arc::clone(device));
-    let publish = tokio::spawn(async move {
-        let published = app
-            .publish_local_hub_card_for_active_device(identity, &endpoint, &device, &card, now_ms)
-            .await;
-        if let Err(error) = &published {
-            tracing::warn!(%error, "friend operation: the card was not published to the mailbox");
-        }
-        published.is_ok()
-    });
-    Ok(matches!(
-        tokio::time::timeout(Duration::from_secs(3), publish).await,
-        Ok(Ok(true))
-    ))
+    device: &DeviceKeyBundle,
+) -> bool {
+    app.signal_mailbox_work(identity.account_id());
+    app.notify_account_state_changed(identity.account_id());
+    app.current_friend_invite(device, "").is_ok()
 }
 
 /// A failed startup signup retains its creation intent; an attended action can resume it.
@@ -44,7 +29,7 @@ async fn prepare_initial(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,
-    device: &DeviceKeyBundle,
+    device: &Arc<DeviceKeyBundle>,
 ) -> Result<(), LocalHubCardError> {
     use crate::mailbox::{authority::current::AuthorityPublishError, fetch::MAX_FETCH_TIME};
     let account = identity.account_id();

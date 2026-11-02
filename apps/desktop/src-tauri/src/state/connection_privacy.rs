@@ -127,7 +127,7 @@ impl DesktopState {
             }
             self.network_generation_value.load(Ordering::Acquire)
         };
-        let restarted = {
+        {
             let _transition = self.network_owner_transition.lock().await;
             if self.shutting_down.load(Ordering::Acquire) {
                 return Err(DesktopStateError::ConnectionPrivacyUnavailable);
@@ -157,9 +157,6 @@ impl DesktopState {
             }
             restarted
         };
-        if restarted {
-            let _ = self.prepare_friend_invite_if_network_running().await;
-        }
         Ok(self.connection_privacy_get())
     }
 }

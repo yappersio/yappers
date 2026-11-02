@@ -352,13 +352,6 @@ impl PendingDevicePairing {
             installed.transcript.challenge.approver_route.as_ref(),
         )?;
         let local_authority = installed.authority;
-        crate::mailbox::pairing::setup::installed_slots(
-            &self.app,
-            local_authority.manifest().id_body.account_id,
-            Arc::clone(&self.device),
-            self.router.endpoint(),
-        )
-        .await;
         let fetched = match self
             .app
             .device_catalog()

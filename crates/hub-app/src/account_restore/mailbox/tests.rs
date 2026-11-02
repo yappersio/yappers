@@ -90,6 +90,7 @@ async fn publish(app: &Arc<crate::HubApp>, node: &LocalDeviceNode) -> u32 {
     let mut opportunity = resources.fetch.begin_wait().await.unwrap();
     let connection = connections
         .connect_configured_slot(
+            opportunity.deadline(),
             &mut opportunity,
             node.endpoint(),
             service,

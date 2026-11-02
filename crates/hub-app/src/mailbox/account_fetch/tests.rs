@@ -3,6 +3,54 @@
 use super::*;
 use hub_store::mailbox::test_support::Fixture;
 
+#[tokio::test]
+async fn stopping_an_idle_receiver_never_waits_for_another_owners_network_turn() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let resources = app.mailbox_resources.get(account).unwrap();
+    let _flight = resources.fetch.begin().unwrap();
+    let _setup = resources.setup.clone().acquire_many_owned(2).await.unwrap();
+    let receiver = AccountMailboxFetch::new(app, account, Arc::new(f.local.device));
+    timeout_at(
+        Instant::now() + std::time::Duration::from_millis(100),
+        receiver.settle_blocking(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+#[tokio::test]
+async fn receiver_stop_waits_for_its_own_detached_lease_but_not_later_owners() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let app = Arc::new(crate::HubApp::from_shared_store(Arc::new(f.store)));
+    let resources = app.mailbox_resources.get(account).unwrap();
+    let turn = resources.fetch.begin().unwrap();
+    let detached = turn.lease();
+    let mut receiver = AccountMailboxFetch::new(app, account, Arc::new(f.local.device));
+    receiver.blocking_completion = Some(detached.completion());
+    drop(turn);
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(10),
+            receiver.settle_blocking()
+        )
+        .await
+        .is_err()
+    );
+    drop(detached);
+    let _later = resources.fetch.begin().unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_millis(100),
+        receiver.settle_blocking(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+}
+
 async fn fixture() -> (Fixture, hub_net::IrohEndpoint) {
     let f = Fixture::new();
     let endpoint = hub_net::EndpointConfig::new(

@@ -3,12 +3,13 @@ use super::*;
 use hub_core::ids::AccountId;
 use hub_crypto::VaultRecordKind;
 use hub_store::{LocalIdentityKind, VaultKey};
+use std::sync::Arc;
 
 pub(crate) async fn resume_foreground(
     app: &HubApp,
     endpoint: &IrohEndpoint,
     account: AccountId,
-    device: &DeviceKeyBundle,
+    device: &Arc<DeviceKeyBundle>,
 ) -> Result<(), InitialSetupError> {
     if !app
         .mailbox_foreground
@@ -21,7 +22,15 @@ pub(crate) async fn resume_foreground(
         .local_identity()
         .map_err(hub_store::mailbox::MailboxError::from)?
         .ok_or(InitialSetupError::Binding)?;
-    if identity.account_id() != account || identity.kind() != LocalIdentityKind::Root {
+    if identity.account_id() != account {
+        return Ok(());
+    }
+    if identity.kind() == LocalIdentityKind::Paired {
+        crate::mailbox::pairing::setup::installed_slots(app, account, Arc::clone(device), endpoint)
+            .await?;
+        return Ok(());
+    }
+    if identity.kind() != LocalIdentityKind::Root {
         return Ok(());
     }
     let initial = app
@@ -91,7 +100,7 @@ pub(crate) async fn resume_foreground(
     .await
 }
 
-pub(crate) async fn reconcile_with_root(
+async fn reconcile_with_root(
     app: &HubApp,
     root: &RootVaultSession,
     endpoint: &IrohEndpoint,

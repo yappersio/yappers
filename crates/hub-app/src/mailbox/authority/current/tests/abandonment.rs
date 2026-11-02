@@ -97,6 +97,7 @@ async fn twenty_four_hour_abandonment_retries_the_same_reseal_from_page_zero() {
     let mut opportunity = resources.fetch.begin().unwrap();
     let connection = connections
         .connect_configured_slot(
+            opportunity.deadline(),
             &mut opportunity,
             node.endpoint(),
             target.service,

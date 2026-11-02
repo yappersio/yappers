@@ -31,6 +31,8 @@ fn assert_plain_tree(path: &std::path::Path) {
 
 fn activity_cause(error: &ActivityQueryError) -> &'static str {
     match error {
+        ActivityQueryError::InvalidMessageLimit => "InvalidMessageLimit",
+        ActivityQueryError::Archive(_) => "MessageArchiveStoreError",
         ActivityQueryError::InvalidRecentLimit => "InvalidRecentLimit",
         ActivityQueryError::InvalidHistoryLimit => "InvalidHistoryLimit",
         ActivityQueryError::CursorAccountMismatch => "CursorAccountMismatch",

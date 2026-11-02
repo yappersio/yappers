@@ -64,6 +64,7 @@ pub(super) async fn install_stream(
     let mut opportunity = resources.fetch.begin().unwrap();
     let connection = connections
         .connect_configured_slot(
+            opportunity.deadline(),
             &mut opportunity,
             node.endpoint(),
             target.service,

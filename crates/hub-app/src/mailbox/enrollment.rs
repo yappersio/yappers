@@ -14,7 +14,7 @@ use tokio::time::Instant;
 mod complete;
 mod runtime;
 pub use complete::complete_store_enrollment;
-pub(crate) use runtime::{reconcile_with_root, resume_foreground};
+pub(crate) use runtime::resume_foreground;
 
 /// Begins/resumes one explicitly configured later-store target with an unlocked account root.
 /// Existing MRS, rosters, discovery and delivery stay usable while any current device is missing.

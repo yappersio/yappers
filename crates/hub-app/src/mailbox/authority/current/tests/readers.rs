@@ -44,6 +44,7 @@ pub(super) async fn acquire(
     let mut opportunity = resources.fetch.begin().unwrap();
     let connection = connections
         .connect_configured_slot(
+            opportunity.deadline(),
             &mut opportunity,
             node.endpoint(),
             introduction.store_id,

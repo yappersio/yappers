@@ -19,6 +19,7 @@ async fn heads(app: &HubApp, node: &LocalDeviceNode) -> Vec<(StoreId, u64)> {
         let service = route.decode().unwrap().store.decode().unwrap().store_id;
         let connection = connections
             .connect_configured_slot(
+                opportunity.deadline(),
                 &mut opportunity,
                 node.endpoint(),
                 service,

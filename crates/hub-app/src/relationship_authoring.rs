@@ -18,7 +18,8 @@ use hub_core::{
     relationship::{
         RelationshipCausalParents, RelationshipContactAccepted, RelationshipContactRemoved,
         RelationshipEventIdBody, RelationshipEventUnsigned, RelationshipLaneEvents,
-        RelationshipLaneProof, SignedRelationshipEvent, derive_relationship_event_id,
+        RelationshipLaneProof, RelationshipRequestWithdrawn, SignedRelationshipEvent,
+        derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
     relationship_publication::RelationshipDocumentRecord,
