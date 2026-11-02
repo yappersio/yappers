@@ -712,11 +712,18 @@ async fn a_refused_entry_is_parked_and_the_page_advances_past_it() {
 }
 
 /// F3: a peer's edit that reaches this device only on a sibling's history page, dated past this
-/// device's clock skew, is parked below this build's format, so the startup replay admits it
+/// device's clock skew, is parked below this build's format, so the owned replay admits it
 /// once it is due.
 #[tokio::test]
-async fn a_peers_edit_not_due_yet_is_parked_until_the_startup_replay_admits_it() {
+async fn a_peers_edit_not_due_yet_is_replayed_when_due_without_restart() {
     let fixture = Fixture::new().await;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let replay = tokio::spawn(super::parked::run_owned(
+        Arc::clone(&fixture.apps[0]),
+        fixture.identities[0],
+        Arc::clone(&fixture.devices[0]),
+        cancel.clone(),
+    ));
     let received = fixture.message(1, 120, LocalMessageDirection::Incoming);
     let edited_at_ms =
         hub_core::time::unix_now_ms().unwrap() + hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 3_000;
@@ -758,15 +765,16 @@ async fn a_peers_edit_not_due_yet_is_parked_until_the_startup_replay_admits_it()
         .parked_history_page(hub_core::FORMAT_LEVEL, None)
         .unwrap();
     assert_eq!(replayable.rows.len(), 1);
-    tokio::time::sleep(std::time::Duration::from_millis(3_500)).await;
-    super::parked::replay_parked_history(
-        &fixture.apps[0],
-        fixture.identities[0],
-        &fixture.devices[0],
-    )
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while edited().is_none() {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
     .await
     .unwrap();
     assert_eq!(edited().unwrap().edited_at_ms(), edited_at_ms);
+    cancel.cancel();
+    replay.await.unwrap();
     fixture.router.shutdown().await.unwrap();
 }
 

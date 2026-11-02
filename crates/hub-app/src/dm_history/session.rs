@@ -355,6 +355,7 @@ pub(super) async fn run(
                 }
                 authorization::revalidate(app, identity, device, &context)?;
                 let commit_authority = app.validated_sync_frontier(&context)?;
+                let parked_any = !parked.is_empty();
                 report.cursor = app.store().park_history_and_record_cursor(
                     identity.account_id(),
                     context.peer_device_id(),
@@ -365,6 +366,9 @@ pub(super) async fn run(
                     &commit_authority,
                     parked,
                 )?;
+                if parked_any {
+                    app.notify_dm_history_changed(identity.account_id());
+                }
                 report.imported_entries += page.entries.as_slice().len() as u32;
                 report.pages_received += 1;
                 received_final = page.next_seq == remote.head_seq;
@@ -522,7 +526,7 @@ fn serve_page(
 }
 
 /// The format level a refused entry is parked under: one below this build's for a peer's edit
-/// not due yet, so the startup replay (`super::parked`) admits it once it is due, and keeps it
+/// not due yet, so the owned replay (`super::parked`) admits it once it is due, and keeps it
 /// while it is still refused; this build's for an entry no retry admits.
 fn parked_level(error: &DmHistoryError) -> u32 {
     match error {
