@@ -380,8 +380,29 @@ pub fn wait_for_endpoint_addr_change(
     }
 }
 
-/// Unknown FriendPacket request/authority cap and its connection receive window.
-pub(crate) const FRIEND_PACKET_PRE_AUTHORITY_BYTES: u32 = 256 * 1024;
+/// Flow control only: reading replenishes this window; it is not a request-size cap.
+const FRIEND_PACKET_RECEIVE_WINDOW_BYTES: u32 = 256 * 1024;
+/// A packet frame and all authority pages must also fit the whole exchange.
+/// AccountGovernance selected-body/metadata constants bound individual pairing
+/// pages, not the artifact authority carried by FriendPacket.
+pub(crate) const FRIEND_PACKET_REQUEST_BYTES: usize = {
+    let direction = FRAME_HEADER_LEN
+        + hub_core::limits::PACKET_BODY_BYTES
+        + ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT as usize;
+    if direction < ARTIFACT_AUTHORITY_SESSION_BYTES {
+        direction
+    } else {
+        ARTIFACT_AUTHORITY_SESSION_BYTES
+    }
+};
+const FRIEND_PACKET_STRANGER_AUTHORITY_BYTES: usize =
+    ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT as usize;
+// One full-sized stranger transfer fits without spending the known-peer pool.
+const FRIEND_PACKET_STRANGERS: StrangerConnections = StrangerConnections {
+    total: 1,
+    per_source: 1,
+    relayed: 1,
+};
 
 /// Process-local limits for one registered protocol handler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -518,12 +539,8 @@ impl ProtocolLimits {
             15,
             ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
         );
-        limits.stranger_connections = Some(StrangerConnections {
-            total: 4,
-            per_source: 2,
-            relayed: 2,
-        });
-        limits.receive_window_bytes = Some(FRIEND_PACKET_PRE_AUTHORITY_BYTES);
+        limits.stranger_connections = Some(FRIEND_PACKET_STRANGERS);
+        limits.receive_window_bytes = Some(FRIEND_PACKET_RECEIVE_WINDOW_BYTES);
         limits
     }
 
@@ -817,9 +834,9 @@ impl ProtocolRuntime {
                 )
             }),
             stranger_authority: AuthorityTransferResources::with_source_share(
-                4 * 1024 * 1024,
-                1024 * 1024,
-                2 * 1024 * 1024,
+                FRIEND_PACKET_STRANGERS.total * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
+                FRIEND_PACKET_STRANGERS.per_source * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
+                FRIEND_PACKET_STRANGERS.relayed * FRIEND_PACKET_STRANGER_AUTHORITY_BYTES,
             ),
             streams: Arc::new(Semaphore::new(limits.max_streams)),
         }
@@ -909,7 +926,7 @@ impl ProtocolRuntime {
 
     fn begin_stranger_authority_transfer(&self, source: TransferSource) -> AuthorityTransferPermit {
         let mut permit = self.stranger_authority.begin_transfer_from(|| source);
-        permit.retained_limit = u64::from(FRIEND_PACKET_PRE_AUTHORITY_BYTES);
+        permit.retained_limit = FRIEND_PACKET_STRANGER_AUTHORITY_BYTES as u64;
         permit
     }
 
@@ -1712,17 +1729,80 @@ mod authority_transfer_resource_tests {
     };
 
     #[test]
-    fn stranger_authority_is_small_and_cannot_consume_known_pool() {
+    fn unknown_friend_packet_admits_full_protocol_budget_and_refuses_one_byte_over() {
+        use hub_core::{
+            account_governance::{
+                MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES,
+                MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES,
+            },
+            frame::FRAME_HEADER_LEN,
+            limits::{ARTIFACT_AUTHORITY_PAGE_BODY_BYTES, PACKET_BODY_BYTES},
+            message::MessageType,
+        };
+        for (kind, maximum) in [
+            (MessageType::Packet, PACKET_BODY_BYTES),
+            (
+                MessageType::ArtifactAuthority,
+                ARTIFACT_AUTHORITY_PAGE_BODY_BYTES,
+            ),
+        ] {
+            assert!(hub_core::frame::FrameHeader::new(kind, maximum).is_ok());
+            assert!(hub_core::frame::FrameHeader::new(kind, maximum + 1).is_err());
+        }
+        let runtime = super::ProtocolRuntime::new(super::ProtocolLimits::for_protocol(
+            super::HubProtocol::FriendPacket,
+        ));
+        let endpoint = iroh::SecretKey::from_bytes(&[90; 32]).public();
+        let ip = "192.0.2.1".parse().unwrap();
+        let _connection = runtime
+            .try_acquire_inbound_connection(endpoint, Some(ip), false)
+            .unwrap();
+        let mut authority = runtime.begin_stranger_authority_transfer(TransferSource::Direct(ip));
+        // The conservative selected-body + metadata sum also fits, including framing.
+        let selected_and_metadata = MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES
+            + MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES
+            + FRAME_HEADER_LEN;
+        authority
+            .reserve_frame_bytes(selected_and_metadata)
+            .unwrap();
+        let mut request =
+            crate::AuthorityExchangeFrameBudget::new(super::FRIEND_PACKET_REQUEST_BYTES);
+        request
+            .reserve_frame_bytes(FRAME_HEADER_LEN + PACKET_BODY_BYTES)
+            .unwrap();
+        request.reserve_frame_bytes(selected_and_metadata).unwrap();
+        // FriendPacket also permits much larger, multi-page authority closures.
+        authority
+            .reserve_frame_bytes(
+                super::FRIEND_PACKET_STRANGER_AUTHORITY_BYTES - selected_and_metadata,
+            )
+            .unwrap();
+        assert!(matches!(
+            authority.reserve_frame_bytes(1),
+            Err(ProtocolResourceError::AuthorityTransferByteLimit)
+        ));
+        request
+            .reserve_frame_bytes(super::FRIEND_PACKET_REQUEST_BYTES - request.used_bytes())
+            .unwrap();
+        assert!(matches!(
+            request.reserve_frame_bytes(1),
+            Err(ProtocolResourceError::AuthorityExchangeByteLimit)
+        ));
+    }
+
+    #[test]
+    fn full_stranger_pool_cannot_consume_known_capacity_and_releases_its_bytes() {
         let runtime = super::ProtocolRuntime::new(super::ProtocolLimits::for_protocol(
             super::HubProtocol::FriendPacket,
         ));
         let known = AuthorityTransferResources::default();
         let source = TransferSource::Direct("192.0.2.1".parse().unwrap());
         let mut held = Vec::new();
-        for _ in 0..4 {
+        for _ in 0..super::FRIEND_PACKET_STRANGERS.total {
             let mut permit = runtime.begin_stranger_authority_transfer(source);
-            permit.reserve_frame_bytes(256 * 1024).unwrap();
-            assert!(permit.reserve_frame_bytes(1).is_err());
+            permit
+                .reserve_frame_bytes(super::FRIEND_PACKET_STRANGER_AUTHORITY_BYTES)
+                .unwrap();
             held.push(permit);
         }
         assert!(
@@ -1731,15 +1811,15 @@ mod authority_transfer_resource_tests {
                 .reserve_frame_bytes(1)
                 .is_err()
         );
-        let mut reserved = known.begin_transfer();
-        reserved
+        known
+            .begin_transfer()
             .reserve_frame_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT as usize)
             .unwrap();
         drop(held);
         assert!(
             runtime
                 .begin_stranger_authority_transfer(source)
-                .reserve_frame_bytes(256 * 1024)
+                .reserve_frame_bytes(super::FRIEND_PACKET_STRANGER_AUTHORITY_BYTES)
                 .is_ok()
         );
     }

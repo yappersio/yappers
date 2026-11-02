@@ -74,5 +74,6 @@ fn strangers_on_distinct_sources_and_relays_leave_all_reserved_slots() {
             )
             .is_ok()
     );
+    // A receive window controls unread transport bytes, not total request size.
     assert_eq!(limits.receive_window_bytes, Some(256 * 1024));
 }
