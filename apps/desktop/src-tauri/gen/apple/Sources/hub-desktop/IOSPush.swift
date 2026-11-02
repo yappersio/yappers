@@ -36,7 +36,7 @@ private final class PushAppDelegate: NSObject, UIApplicationDelegate {
     original.application?(application, didRegisterForRemoteNotificationsWithDeviceToken: token)
   }
   func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-    IOSPush.shared.registrationFailed()
+    IOSPush.shared.registrationFailed(error)
     original.application?(application, didFailToRegisterForRemoteNotificationsWithError: error)
   }
   func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
@@ -134,12 +134,20 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     enabling = nil
     rustPushReply(id, status)
   }
-  func registrationFailed() {
+  func registrationFailed(_ error: Error) {
     enabled = false
     UserDefaults.standard.set(false, forKey: "yappers.nativePushRegistered")
     registry?.desiredPushTypes = []; registry = nil
     alert = nil; voip = nil
-    finishEnable(2)
+    let failure = error as NSError
+    if failure.domain == UNErrorDomain && failure.code == UNError.Code.notificationsNotAllowed.rawValue {
+      finishEnable(1)
+    } else if failure.domain == NSCocoaErrorDomain && (failure.code == 3000 || failure.code == 3010) {
+      // Missing aps-environment entitlement, or remote notifications unsupported.
+      finishEnable(4)
+    } else {
+      finishEnable(2)
+    }
   }
   private func startRegistry() {
     guard registry == nil else { return }
