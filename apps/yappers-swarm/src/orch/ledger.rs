@@ -145,6 +145,8 @@ pub struct ChangeRecord {
     pub outcome: String,
     pub error: Option<String>,
     pub emoji: Option<String>,
+    /// Latest explicit reaction state; legacy additions omit it.
+    pub present: Option<bool>,
     pub nonce: Option<String>,
     pub text: Option<String>,
 }

@@ -175,11 +175,17 @@ fn expected_reactions(
     {
         let emoji = change.emoji.clone().unwrap_or_default();
         if ok(change) {
-            certain.entry(emoji).or_default().insert(change.by.clone());
+            let accounts = certain.entry(emoji).or_default();
+            if change.present.unwrap_or(true) {
+                accounts.insert(change.by.clone());
+            } else {
+                accounts.remove(&change.by);
+            }
         } else if ambiguous(change) {
             unsure.insert(emoji);
         }
     }
+    certain.retain(|_, accounts| !accounts.is_empty());
     (certain, unsure)
 }
 
@@ -2235,5 +2241,27 @@ mod tests {
             !reaction_stands(&space, &react("a09", 100)),
             "never a member"
         );
+    }
+}
+
+#[cfg(test)]
+mod latest_reaction_tests {
+    use super::*;
+    #[test]
+    fn removes_and_readds_do_not_accumulate() {
+        let mut item = ItemRecord::default();
+        for present in [true, false, true, false] {
+            item.changes.push(ChangeRecord {
+                kind: "react".into(),
+                by: "a".into(),
+                emoji: Some("x".into()),
+                present: Some(present),
+                outcome: "ok".into(),
+                ..ChangeRecord::default()
+            });
+            let (shown, uncertain) = expected_reactions(&item, None);
+            assert!(uncertain.is_empty());
+            assert_eq!(shown.contains_key("x"), present);
+        }
     }
 }

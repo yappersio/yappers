@@ -145,6 +145,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
         "edit_dm" => edit_dm(bot, &a).await,
         "delete_dm" => delete_dm(bot, &a).await,
         "react_dm" => react_dm(bot, &a).await,
+        "space_find" => {
+            view::find_space_message(
+                bot,
+                &a.str("spaceId")?,
+                &a.str("channelId")?,
+                &a.str("nonce")?,
+            )
+            .await
+        }
         "spaces" => Ok(to_json(&bot.state.scoped_list_spaces().await?)?),
         "create_space" => create_space(bot, &a).await,
         "space_channels" => Ok(to_json(
