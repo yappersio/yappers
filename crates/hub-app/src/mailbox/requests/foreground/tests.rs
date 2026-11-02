@@ -29,7 +29,7 @@ async fn authoring_a_request_returns_while_the_publication_lane_is_occupied() {
     let resources = alice.mailbox_resources.get(account).unwrap();
     let _occupied = resources.fetch.begin().unwrap();
     let delivery = tokio::time::timeout(
-        std::time::Duration::from_millis(250),
+        std::time::Duration::from_secs(4),
         crate::send_friend_request(
             &alice,
             &alice_node,

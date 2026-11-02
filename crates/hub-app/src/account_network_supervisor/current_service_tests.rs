@@ -13,6 +13,7 @@ use hub_core::{
 };
 use hub_crypto::{OsEntropy, VaultPassword};
 use std::time::Duration;
+mod direct;
 
 #[tokio::test]
 async fn explicit_invite_waits_for_existing_account_work() {

@@ -92,12 +92,53 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     let delivery = &authored.delivery;
     app.signal_delivery_retry_for_new_work(account, peer);
     app.signal_mailbox_work(account);
+    let direct_began = std::time::Instant::now();
+    let direct = async {
+        let destination = crate::delivery_retry::current_peer_delivery_candidates(
+            app.store(),
+            account,
+            peer,
+            now_ms,
+        )
+        .ok()?
+        .into_iter()
+        .next()?;
+        let receipt = hub_net::FriendRequestClient::new()
+            .send(
+                endpoint,
+                destination.destination,
+                &hub_net::FriendControlBody::decision(authored.decision.clone()),
+                &authored.authority_plan,
+            )
+            .await
+            .ok()?;
+        let observed = now_ms
+            .saturating_add(u64::try_from(direct_began.elapsed().as_millis()).unwrap_or(u64::MAX));
+        match app
+            .deliveries()
+            .apply_receipt_exchange_with_outcome(&receipt, observed)
+            .ok()?
+        {
+            hub_store::OutboxReceiptApplyOutcome::Applied { .. }
+            | hub_store::OutboxReceiptApplyOutcome::AlreadyDelivered { .. } => Some(()),
+            hub_store::OutboxReceiptApplyOutcome::SignalDisabled { .. }
+            | hub_store::OutboxReceiptApplyOutcome::HistoricalSignal { .. } => None,
+        }
+    };
+    let path = if matches!(
+        tokio::time::timeout(FRIEND_DIRECT_WAIT, direct).await,
+        Ok(Some(()))
+    ) {
+        FriendDeliveryPath::DirectReceipt
+    } else {
+        FriendDeliveryPath::Deferred
+    };
     Ok(FriendControlDelivery {
         peer_account: peer,
         request_id,
         delivery_id: Some(delivery.envelope.delivery_id),
         packet_id: Some(delivery.envelope.packet_id),
-        path: FriendDeliveryPath::Deferred,
+        path,
         delivery_state_degraded: false,
     })
 }

@@ -26,7 +26,7 @@ pub async fn send_friend_request(
 /// Freezes R/document/intent before either live transport or RequestPut starts.
 pub(crate) async fn send_friend_request_on_endpoint(
     app: &HubApp,
-    _endpoint: &IrohEndpoint,
+    endpoint: &IrohEndpoint,
     device: std::sync::Arc<hub_crypto::DeviceKeyBundle>,
     peer_card: &HubCard,
     display_name: FriendDisplayName,
@@ -49,6 +49,23 @@ pub(crate) async fn send_friend_request_on_endpoint(
         &mut OsEntropy,
     )?;
     app.signal_mailbox_work(account);
+    let direct = async {
+        let destination = crate::delivery_retry::current_peer_delivery_candidates(
+            app.store(),
+            account,
+            peer_card.unsigned.account_id,
+            now_ms,
+        )
+        .ok()?
+        .into_iter()
+        .next()?;
+        hub_net::FriendRequestClient::new()
+            .send_request(endpoint, destination.destination, &authored.request)
+            .await
+            .ok()
+    };
+    let _ = tokio::time::timeout(FRIEND_DIRECT_WAIT, direct).await;
+    // R's empty EOF carries no authenticated admission receipt.
     Ok(FriendControlDelivery {
         peer_account: peer_card.unsigned.account_id,
         request_id: authored.request_id,

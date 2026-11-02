@@ -18,6 +18,8 @@ use hub_crypto::{EntropyError, OsEntropy, WorkError, friend_request_work_challen
 use hub_net::IrohEndpoint;
 use hub_store::{AccountViewCheckpointStoreError, LocalIdentity};
 
+const FRIEND_DIRECT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Bounded transport observation; it does not establish friendship or imply a request receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendDeliveryPath {
