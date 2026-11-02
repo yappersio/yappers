@@ -5,6 +5,82 @@ use crate::{AccountInitializationOutcome, InitialVaultProtector};
 use hub_crypto::{VaultPassword, VaultRecordKind};
 
 #[tokio::test]
+async fn pairing_before_signup_collects_current_device_proofs_and_finishes_creation() {
+    let service = crate::service_test_support::CurrentService::new(None).await;
+    let (_directory, app, node, root) = crate::service_test_support::fresh_account().await;
+    let (_sibling_dir, _sibling, keys) = crate::paired_account_test_support::join(
+        &app,
+        &VaultPassword::new(crate::service_test_support::ACCOUNT_PASSWORD),
+    )
+    .await;
+    service.configure(&app);
+    service.lookup(node.endpoint());
+    let account = node.identity().account_id();
+    let now = hub_core::time::unix_now_ms_saturating();
+    assert!(matches!(initialize(&app, &root, &node, now).await,
+        Err(InitialSetupError::Repository(e)) if matches!(*e, hub_store::mailbox::MailboxError::PendingAuthority)));
+    assert!(
+        app.store()
+            .mailbox()
+            .current_control_image(account)
+            .unwrap()
+            .is_none()
+    );
+    for pending in app
+        .store()
+        .mailbox()
+        .pending_store_enrollments(account)
+        .unwrap()
+    {
+        assert_eq!(pending.missing.as_slice(), &[keys.device_id()]);
+        let proof = keys
+            .mailbox_enrollment_signer()
+            .propose(account, &pending.certificate.decode().unwrap())
+            .unwrap();
+        app.store()
+            .mailbox()
+            .record_enrollment_proposal(account, proof)
+            .unwrap();
+    }
+    initialize(&app, &root, &node, now).await.unwrap();
+    let state = app
+        .store()
+        .mailbox()
+        .current_sync_state(account)
+        .unwrap()
+        .unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .initial_setup(account)
+            .unwrap()
+            .unwrap()
+            .completed
+    );
+    for exact in state.rosters.as_slice() {
+        let roster = exact.decode().unwrap();
+        assert_eq!(roster.slots.len(), 2);
+        let key = keys
+            .derive_mailbox_slot(roster.store_id, roster.allocation)
+            .unwrap()
+            .public_key();
+        assert!(
+            roster
+                .slots
+                .as_slice()
+                .iter()
+                .any(|slot| slot.decode().unwrap().slot_key == key.into_bytes())
+        );
+    }
+    assert!(matches!(
+        initialize(&app, &root, &node, now).await,
+        Err(InitialSetupError::Binding)
+    ));
+    node.shutdown().await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn restart_resumes_only_unconsumed_creation_intent() {
     let service = crate::service_test_support::CurrentService::new(None).await;
     let directory = tempfile::tempdir().unwrap();

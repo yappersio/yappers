@@ -11,7 +11,7 @@ use hub_core::{
 use hub_crypto::{DeviceKeyBundle, RootVaultSession};
 use hub_net::IrohEndpoint;
 use tokio::time::Instant;
-mod complete;
+pub(in crate::mailbox) mod complete;
 mod runtime;
 pub use complete::complete_store_enrollment;
 pub(crate) use runtime::resume_foreground;
@@ -69,21 +69,37 @@ pub async fn begin_store_enrollment(
         deadline,
     )
     .await?;
+    let pending = stage_admission(app, device, &admitted)?;
+    app.signal_mailbox_work(account);
+    app.wake_account_sync_from_sibling(account);
+    Ok(pending)
+}
+
+pub(in crate::mailbox) fn stage_admission(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    admitted: &super::initial_setup::InitialStore,
+) -> Result<ClientPendingEnrollment, InitialSetupError> {
+    let account = app
+        .store()
+        .local_identity()
+        .map_err(hub_store::mailbox::MailboxError::from)?
+        .ok_or(InitialSetupError::Binding)?
+        .account_id();
+    let store = admitted.pin.store_id();
     let own = device
         .mailbox_enrollment_signer()
         .propose(account, &admitted.certificate.decode()?)?;
     let pending = ClientPendingEnrollment {
         account,
         store,
-        certificate: admitted.certificate,
-        descriptor: admitted.descriptor,
-        introduction: admitted.introduction,
+        certificate: admitted.certificate.clone(),
+        descriptor: admitted.descriptor.clone(),
+        introduction: admitted.introduction.clone(),
         missing: BoundedVec::new(Vec::new())?,
         ext: Default::default(),
     };
     app.store().mailbox().begin_store_enrollment(pending, own)?;
-    app.signal_mailbox_work(account);
-    app.wake_account_sync_from_sibling(account);
     Ok(app
         .store()
         .mailbox()

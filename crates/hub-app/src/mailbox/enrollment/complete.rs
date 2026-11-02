@@ -4,7 +4,6 @@ use hub_core::{
     codec::CanonicalBytes,
     mailbox::{
         provisioning::{RootSlotRoster, RosterSlot},
-        replies::DescribeReply,
         storage_types::client_enrollment::ClientPendingEnrollment,
     },
     wire::Ed25519Signature,
@@ -36,23 +35,7 @@ pub fn complete_store_enrollment(
     }
     let catalog = app.mailbox_catalog()?;
     let pin = catalog.pin(store).ok_or(InitialSetupError::Binding)?;
-    let route = hub_net::mailbox_probe::verify_description(
-        pin,
-        &DescribeReply {
-            descriptor: pending.descriptor.clone(),
-            introduction: pending.introduction.clone(),
-            certificate: Some(pending.certificate.clone()),
-            server_time_ms: None,
-            ext: Default::default(),
-        },
-        now_ms,
-    )?;
-    super::super::initial_setup::InitialStore::verified(
-        root,
-        &route,
-        pending.certificate.clone(),
-        now_ms,
-    )?;
+    super::super::initial_setup::InitialStore::from_pending(root, pin, &pending, now_ms)?;
     let authority = app
         .store()
         .mailbox()
@@ -61,7 +44,14 @@ pub fn complete_store_enrollment(
     let manifest = authority
         .manifest()
         .map_err(|_| InitialSetupError::Binding)?;
-    let Some(slots) = validated_slots(app, account, store, manifest, &pending)? else {
+    let proofs = app.store().mailbox().enrollment_proposals(account)?;
+    let batches = proofs
+        .iter()
+        .filter(|row| row.store == store)
+        .flat_map(|row| row.proposals.as_slice())
+        .map(|value| value.decode())
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(slots) = validated_slots(manifest, &pending, &batches)? else {
         return Ok(false);
     };
     let mut state = app
@@ -160,27 +150,12 @@ fn add_discovery_source(
     Ok(())
 }
 
-fn validated_slots(
-    app: &HubApp,
-    account: hub_core::ids::AccountId,
-    store: StoreId,
+pub(in crate::mailbox) fn validated_slots(
     manifest: &hub_core::manifest::DeviceManifest,
     pending: &ClientPendingEnrollment,
+    batches: &[hub_core::mailbox::bootstrap::SlotProposalBatch],
 ) -> Result<Option<Vec<hub_core::mailbox::bootstrap::SlotProposal>>, InitialSetupError> {
-    let proofs = app
-        .store()
-        .mailbox()
-        .enrollment_proposals(account)?
-        .into_iter()
-        .find(|row| row.store == store)
-        .ok_or(MailboxError::PendingAuthority)?;
     let context = SlotProposalContext::enrollment(&pending.certificate.decode()?)?;
-    let batches = proofs
-        .proposals
-        .as_slice()
-        .iter()
-        .map(|value| value.decode())
-        .collect::<Result<Vec<_>, _>>()?;
     let verified = batches
         .iter()
         .filter(|batch| {
@@ -206,7 +181,7 @@ fn validated_slots(
     Ok(Some(slots))
 }
 
-fn approve_roster(
+pub(in crate::mailbox) fn approve_roster(
     root: &RootVaultSession,
     service_key: hub_core::wire::Ed25519PublicKey,
     epoch: u32,

@@ -118,6 +118,7 @@ fn initial_image_uses_fresh_secret_actual_slots_and_existing_verified_install() 
         &account.device,
         &authority,
         &stores,
+        &[],
         &mut Entropy(61),
     )
     .unwrap();
@@ -126,6 +127,7 @@ fn initial_image_uses_fresh_secret_actual_slots_and_existing_verified_install() 
         &account.device,
         &authority,
         &stores,
+        &[],
         &mut Entropy(62),
     )
     .unwrap();
@@ -244,6 +246,7 @@ fn forged_admission_and_duplicate_sources_never_install_fresh_control() {
             &account.device,
             &authority,
             &stores,
+            &[],
             &mut Entropy(81)
         ),
         Err(InitialSetupError::Binding)

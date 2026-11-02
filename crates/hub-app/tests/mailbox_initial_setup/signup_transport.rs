@@ -49,6 +49,7 @@ async fn real_signup_installs_fresh_control_before_allocate_then_root_can_close(
         &account.device,
         &authority,
         &[initial],
+        &[],
         &mut Entropy(101),
     )
     .unwrap();

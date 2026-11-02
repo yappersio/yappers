@@ -5,16 +5,12 @@ use hub_core::{
     codec::{CanonicalBytes, CanonicalWireError, decode_canonical_body},
     governance::DeviceAuthorizedPayload,
     mailbox::{
-        provisioning::{RootSlotRoster, RosterSlot},
-        sync_types::MailboxSyncState,
-        ticket::DeviceCertificate,
+        bootstrap::SlotProposalBatch, storage_types::client_enrollment::ClientPendingEnrollment,
+        sync_types::MailboxSyncState, ticket::DeviceCertificate,
     },
     wire::{Ed25519Signature, GovernanceActionKind},
 };
-use hub_crypto::{
-    DeviceKeyBundle, EntropySource, RootVaultSession,
-    mailbox::{MailboxSecret, slot_id},
-};
+use hub_crypto::{DeviceKeyBundle, EntropySource, RootVaultSession, mailbox::MailboxSecret};
 use hub_viewbase::ValidatedMailboxAuthority;
 mod admitted;
 pub use admitted::InitialStore;
@@ -76,24 +72,38 @@ pub fn compose_initial_state(
     device: &DeviceKeyBundle,
     authority: &ValidatedMailboxAuthority,
     stores: &[InitialStore],
+    proposals: &[SlotProposalBatch],
     entropy: &mut impl EntropySource,
 ) -> Result<MailboxSyncState, InitialSetupError> {
     let account = root.root().account_id();
     let manifest = authority
         .manifest()
         .map_err(|_| InitialSetupError::Binding)?;
-    if authority.account() != account
-        || authority.operations().len() != 1
-        || manifest.id_body.active_devices.len() != 1
-        || !(1..=2).contains(&stores.len())
-    {
+    if authority.account() != account || !(1..=2).contains(&stores.len()) || proposals.len() > 96 {
         return Err(InitialSetupError::Binding);
     }
     let author = authority
         .operations()
-        .first()
+        .iter()
+        .find(|op| {
+            op.unsigned.id_body.action_kind == GovernanceActionKind::AUTHORIZE
+                && decode_canonical_body::<DeviceAuthorizedPayload>(
+                    op.unsigned.id_body.action_payload.as_slice(),
+                )
+                .is_ok_and(|p| {
+                    p.device_id == device.device_id() && p.device_generation == device.generation()
+                })
+        })
         .ok_or(InitialSetupError::Binding)?;
-    if author.unsigned.id_body.action_kind != GovernanceActionKind::AUTHORIZE {
+    if !manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .any(|entry| {
+            entry.device_id == device.device_id() && entry.device_generation == device.generation()
+        })
+    {
         return Err(InitialSetupError::Binding);
     }
     let authorized: DeviceAuthorizedPayload =
@@ -130,30 +140,36 @@ pub fn compose_initial_state(
     let secret = MailboxSecret::from_bytes(mrs.into());
     let (mut rosters, mut sources) = (Vec::new(), Vec::new());
     for store in selected {
-        let admitted = store.certificate.decode()?;
-        let derived = root.mailbox_root(store.pin.store_id())?;
-        let slot = device.derive_mailbox_slot(store.pin.store_id(), derived.allocation())?;
-        let roster = derived.recovery_signing().sign_root_slot_roster(
+        let pending = ClientPendingEnrollment {
+            account,
+            store: store.pin.store_id(),
+            certificate: store.certificate.clone(),
+            descriptor: store.descriptor.clone(),
+            introduction: store.introduction.clone(),
+            missing: BoundedVec::new(Vec::new())?,
+            ext: Default::default(),
+        };
+        let own = device
+            .mailbox_enrollment_signer()
+            .propose(account, &store.certificate.decode()?)?;
+        let mut batches = proposals
+            .iter()
+            .filter(|batch| {
+                batch.context == own.context
+                    && (batch.device != own.device || batch.generation != own.generation)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        batches.push(own);
+        let slots = super::enrollment::complete::validated_slots(manifest, &pending, &batches)?
+            .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+        let roster = super::enrollment::complete::approve_roster(
+            root,
             store.pin.service_key(),
-            RootSlotRoster {
-                store_id: store.pin.store_id(),
-                allocation: derived.allocation(),
-                recovery_key: admitted.recovery_key,
-                recovery_encryption_key: admitted.recovery_encryption_key,
-                plan: admitted.plan,
-                certificate: store.certificate.clone(),
-                revision: 1,
-                epoch: 1,
-                slots: BoundedVec::new(vec![CanonicalBytes::from_value(&RosterSlot {
-                    slot: slot_id(slot.public_key(), store.pin.store_id())?,
-                    slot_key: slot.public_key().into_bytes(),
-                    pending: false,
-                    activation_rule: None,
-                    ext: Default::default(),
-                })?])?,
-                signature: Ed25519Signature::from_bytes([0; 64]),
-                ext: Default::default(),
-            },
+            1,
+            &pending,
+            None,
+            slots,
         )?;
         rosters.push(CanonicalBytes::from_value(&roster)?);
         sources.push(super::discovery_binding::DiscoverySource {

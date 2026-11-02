@@ -28,6 +28,26 @@ pub struct InitialStore {
         CanonicalBytes<StoreIntroduction, { StoreIntroduction::MAX_BODY_BYTES }>,
 }
 impl InitialStore {
+    pub(in crate::mailbox) fn from_pending(
+        root: &RootVaultSession,
+        pin: StorePin,
+        pending: &hub_core::mailbox::storage_types::client_enrollment::ClientPendingEnrollment,
+        now_ms: u64,
+    ) -> Result<Self, InitialSetupError> {
+        let route = hub_net::mailbox_probe::verify_description(
+            pin,
+            &hub_core::mailbox::replies::DescribeReply {
+                descriptor: pending.descriptor.clone(),
+                introduction: pending.introduction.clone(),
+                certificate: Some(pending.certificate.clone()),
+                server_time_ms: None,
+                ext: Default::default(),
+            },
+            now_ms,
+        )?;
+        Self::verified(root, &route, pending.certificate.clone(), now_ms)
+    }
+
     /// Verifies allocation signature, exact seed-derived binding and current pinned introduction.
     pub fn verified(
         root: &RootVaultSession,
