@@ -163,6 +163,7 @@ impl BotSlot {
 }
 
 /// How bots are started.
+#[derive(Clone)]
 pub struct LaunchConfig {
     pub bot_exe: PathBuf,
     pub env: Vec<(String, String)>,
@@ -243,6 +244,17 @@ impl Fleet {
         });
         spawn_supervisor(Arc::clone(&fleet), crashes);
         Ok(fleet)
+    }
+
+    /// Independent, run-owned probe processes with the same local infrastructure.
+    pub(super) fn isolated(
+        &self,
+        devices: Vec<(String, PathBuf)>,
+        events: mpsc::UnboundedSender<FleetEvent>,
+    ) -> Result<Arc<Self>, String> {
+        let mut launch = self.launch.clone();
+        launch.relay_only.clear();
+        Self::new(launch, devices, events)
     }
 
     #[must_use]

@@ -992,6 +992,9 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     phase("files");
     verify_files(run).await;
     if !run.config.coverage.is_empty() {
+        // Base snapshots and file checks are complete. Free its discovery
+        // ports and background traffic before the independent probe fleets.
+        run.fleet.stop_all(true).await;
         phase("coverage");
         let findings = coverage::run(exec, run.push.as_ref()).await;
         run.outcome

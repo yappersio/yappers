@@ -26,6 +26,8 @@
 //! operation is judged and stored by (ADR 0055 plan slice S46d).
 
 mod group_calls;
+#[cfg(feature = "swarm-hooks")]
+mod swarm_coverage;
 pub use group_calls::ScopedGroupCall;
 mod groups;
 pub use groups::{ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo};
