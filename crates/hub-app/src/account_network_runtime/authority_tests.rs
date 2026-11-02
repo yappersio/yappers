@@ -20,6 +20,33 @@ struct TestAccount {
     _directory: tempfile::TempDir,
 }
 
+#[tokio::test]
+async fn in_place_authority_keeps_the_receiver_when_another_owner_holds_setup() {
+    let account = TestAccount::new();
+    let mut runtime =
+        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+    let snapshots = runtime.mailbox_poll.as_ref().unwrap().subscribe();
+    let local = runtime.identity().account_id();
+    let resources = account.app.mailbox_resources.get(local).unwrap();
+    let held = resources.fetch.begin_wait().await.unwrap();
+    let permits = resources.setup.clone().acquire_many_owned(2).await.unwrap();
+    let sibling = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    authorize_secondary(&account, &sibling, IrohEndpointId::from_bytes([188; 32]));
+    tokio::time::timeout(Duration::from_secs(1), runtime.apply_authority_change())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        snapshots.has_changed().is_ok(),
+        "the original receiver's channel stays open"
+    );
+    drop(permits);
+    drop(held);
+    runtime.shutdown().await.unwrap();
+}
+
 impl TestAccount {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
@@ -1119,7 +1146,16 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
     peer_server.shutdown().await.unwrap();
     mailbox.close().await;
     let data_dir = observer._directory.path().to_path_buf();
+    let closing_store = Arc::downgrade(&observer.app.shared_store());
     drop(observer.app);
+    // Optional owners may leave a cancelled local blocking job finishing its fenced write.
+    tokio::time::timeout(crate::MAILBOX_FETCH_SHUTDOWN, async {
+        while closing_store.strong_count() != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("cancelled local jobs release the store before reopening");
     let reopened = HubApp::open(Some(&data_dir)).unwrap();
     assert_eq!(
         reopened

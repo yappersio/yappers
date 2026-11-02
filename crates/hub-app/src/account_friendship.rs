@@ -18,7 +18,7 @@ use crate::{
 };
 
 mod publication;
-use publication::{confirm_current, publish_bounded};
+use publication::{confirm_current, schedule};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountFriendCodeReport {
@@ -73,16 +73,22 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
         let (app, identity, endpoint, device) = self.friend_operation_parts()?;
+        confirm_current(&app, identity, &endpoint, &device, now_ms).await?;
+        self.current_friend_invite().await
+    }
+
+    /// Reads only confirmed local discovery, without awaiting publication.
+    pub async fn current_friend_invite(
+        &mut self,
+    ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
+        let (app, identity, _endpoint, device) = self.friend_operation_parts()?;
         let name = app
             .short_codes()
             .local_label(identity.account_id())
             .unwrap_or_default();
-        let operation = async {
-            confirm_current(&app, identity, &endpoint, &device, now_ms).await?;
-            app.current_friend_invite(&device, &name)
-                .map_err(AccountFriendControlError::from)
-        }
-        .await;
+        let operation = app
+            .current_friend_invite(&device, &name)
+            .map_err(AccountFriendControlError::from);
         let (friend_invite, network_refresh) = self.finish_friend_operation(operation).await?;
         Ok(AccountFriendInviteReport {
             friend_invite,
@@ -104,8 +110,7 @@ impl AccountNetworkSupervisor {
             let peer =
                 import_friend_invite_on_endpoint(&app, &endpoint, identity.account_id(), &invite)
                     .await?;
-            let local_authority_published =
-                publish_bounded(&app, identity, &endpoint, &device, now_ms).await?;
+            let local_authority_published = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -160,8 +165,7 @@ impl AccountNetworkSupervisor {
             let peer =
                 resolve_friend_code_on_endpoint(&app, &endpoint, identity.account_id(), code)
                     .await?;
-            let local_authority_published =
-                publish_bounded(&app, identity, &endpoint, &device, now_ms).await?;
+            let local_authority_published = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -198,8 +202,7 @@ impl AccountNetworkSupervisor {
             request_id,
         )?;
         let operation = async {
-            let local_authority_published =
-                publish_bounded(&app, identity, &endpoint, &device, now_ms).await?;
+            let local_authority_published = schedule(&app, identity, &device);
             let delivery = send_friend_accept_on_endpoint(
                 &app,
                 identity,

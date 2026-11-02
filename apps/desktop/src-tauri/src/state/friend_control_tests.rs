@@ -116,13 +116,13 @@ impl FriendPair {
     }
 }
 
-fn assert_direct_response(response: &FriendControlResponse, expected_account_id: &str) {
+fn assert_queued_response(response: &FriendControlResponse, expected_account_id: &str) {
     assert!(matches!(
         response.delivery_path,
-        FriendDeliveryPathSnapshot::DirectReceipt
+        FriendDeliveryPathSnapshot::Deferred
     ));
-    assert!(response.receipt_verified);
-    assert!(!response.outbox_pending);
+    assert!(!response.receipt_verified);
+    assert!(response.outbox_pending);
     let AccountSnapshot::Ready(account) = &response.snapshot.account else {
         panic!("friend command account should remain ready");
     };
@@ -255,8 +255,9 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
             .expect("friend acceptance must finish after gate release")
             .unwrap()
             .unwrap();
-        assert_direct_response(&accepted, &pair.account_b_id);
+        assert_queued_response(&accepted, &pair.account_b_id);
         assert_eq!(accepted.request_id, requested.request_id);
+        super::mailbox_test_support::wait_accepted(&pair.state_a).await;
         assert_contact_state(&pair.state_a, "accepted");
         assert_contact_state(&pair.state_b, "accepted");
 
@@ -316,6 +317,7 @@ async fn stale_friend_request_and_accept_results_do_not_publish_state() {
         tokio::time::timeout(COMMAND_WAIT, accept_gate.wait_until_entered())
             .await
             .expect("friend acceptance must reach its commit gate");
+        super::mailbox_test_support::wait_accepted(&pair.state_a).await;
         assert_contact_state(&pair.state_a, "accepted");
         assert_contact_state(&pair.state_b, "accepted");
         let accept_operation = pair.state_b.operations.lock().await;

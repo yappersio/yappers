@@ -162,6 +162,7 @@ async fn replacement_preserves_frozen_inner_and_old_pinned_records_at_both_store
             .unwrap();
         let connection = connections
             .connect_configured_slot(
+                opportunity.deadline(),
                 &mut opportunity,
                 node.endpoint(),
                 service,

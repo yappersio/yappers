@@ -132,6 +132,7 @@ pub(super) async fn register(
                 .saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
             let connection = connections
                 .connect_configured_slot(
+                    until,
                     &mut opportunity,
                     &network.endpoint,
                     service,

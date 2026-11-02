@@ -57,6 +57,7 @@ pub(super) async fn run<T: FetchTransport, R: FetchReceiver>(
     entropy: &mut impl EntropySource,
     lease: &FetchLease,
     preference: usize,
+    deadline: tokio::time::Instant,
     turn: &mut Turn,
 ) -> Result<(), FetchError> {
     let mut finished = BTreeSet::new();
@@ -84,16 +85,31 @@ pub(super) async fn run<T: FetchTransport, R: FetchReceiver>(
                 .budget
                 .items
                 .min(if stores.len() == 2 { 32 } else { 64 });
-            let visit = visit(
-                transport,
-                receiver,
-                entropy,
-                lease,
-                turn,
-                limit,
-                stores.len() == 2,
+            let until = match super::super::resources::store_turn_deadline(
+                deadline,
+                stores.len() - finished.len(),
+            ) {
+                Ok(until) => until,
+                Err(FetchError::Deadline) => {
+                    turn.report.stop = FetchStop::Deadline;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            };
+            let visit = tokio::time::timeout_at(
+                until,
+                visit(
+                    transport,
+                    receiver,
+                    entropy,
+                    lease,
+                    turn,
+                    limit,
+                    stores.len() == 2,
+                ),
             )
-            .await;
+            .await
+            .unwrap_or(Err(FetchError::Deadline));
             match visit {
                 Ok(false) => {
                     finished.insert(store);
@@ -102,10 +118,14 @@ pub(super) async fn run<T: FetchTransport, R: FetchReceiver>(
                 Err(FetchError::Budget) => return Err(FetchError::Budget),
                 Err(FetchError::Repository(error)) => return Err(error.into()),
                 Err(FetchError::Entropy(error)) => return Err(error.into()),
+                Err(FetchError::Deadline) if tokio::time::Instant::now() >= deadline => {
+                    turn.report.stop = FetchStop::Deadline;
+                    return Ok(());
+                }
                 Err(error) => {
                     turn.issue(
                         store,
-                        if matches!(error, FetchError::Client(_)) {
+                        if matches!(error, FetchError::Client(_) | FetchError::Deadline) {
                             FetchIssueKind::Unavailable
                         } else {
                             FetchIssueKind::Invalid

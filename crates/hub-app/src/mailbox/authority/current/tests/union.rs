@@ -47,6 +47,7 @@ pub(super) async fn hashes(app: &HubApp, node: &LocalDeviceNode) -> Vec<[u8; 32]
         let service = route.decode().unwrap().store.decode().unwrap().store_id;
         let connection = connections
             .connect_configured_slot(
+                opportunity.deadline(),
                 &mut opportunity,
                 node.endpoint(),
                 service,

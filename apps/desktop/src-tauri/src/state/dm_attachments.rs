@@ -1964,6 +1964,7 @@ mod tests {
                     .accept_contact(requested.request_id.clone())
                     .await
                     .unwrap();
+                crate::state::mailbox_test_support::wait_accepted(&state_a).await;
 
                 let files = tempfile::tempdir().unwrap();
                 let picture = files.path().join("photo.png");

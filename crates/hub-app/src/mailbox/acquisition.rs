@@ -111,6 +111,7 @@ impl Drop for LeaseInner {
 #[derive(Clone)]
 pub(crate) struct Lease {
     _inner: Arc<LeaseInner>,
+    deadline: tokio::time::Instant,
 }
 /// One application-owned coordinator shared across account runtimes and setup flows.
 /// Clones share the global two-fetch limit and exact per-contact single-flight guard.
@@ -137,13 +138,13 @@ impl AcquisitionCoordinator {
         opportunity: &super::fetch::FetchOpportunity,
         peer: AccountId,
     ) -> Result<Lease, AcquisitionError> {
-        self.enter_with_account(opportunity.account(), peer, Some(opportunity.lease()))
+        self.enter_with_account(opportunity.account(), peer, Some(opportunity))
     }
     fn enter_with_account(
         &self,
         account: AccountId,
         peer: AccountId,
-        account_lease: Option<super::fetch::FetchLease>,
+        opportunity: Option<&super::fetch::FetchOpportunity>,
     ) -> Result<Lease, AcquisitionError> {
         let mut active = self.active.lock().map_err(|_| AcquisitionError::Busy)?;
         if active.len() >= 2 || !active.insert((account, peer)) {
@@ -153,8 +154,12 @@ impl AcquisitionCoordinator {
             _inner: Arc::new(LeaseInner {
                 active: Arc::clone(&self.active),
                 key: (account, peer),
-                _account: account_lease,
+                _account: opportunity.map(super::fetch::FetchOpportunity::lease),
             }),
+            deadline: opportunity.map_or_else(
+                || tokio::time::Instant::now() + super::fetch::MAX_FETCH_TIME,
+                super::fetch::FetchOpportunity::deadline,
+            ),
         })
     }
     pub(super) fn owns(&self, lease: &Lease, account: AccountId, peer: AccountId) -> bool {

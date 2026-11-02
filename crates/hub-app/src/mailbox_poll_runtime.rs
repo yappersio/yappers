@@ -61,6 +61,8 @@ pub enum MailboxPollTrigger {
     Foreground,
     /// The existing endpoint regained network connectivity.
     Reconnect,
+    /// Current authority or configuration changed on the same endpoint/device.
+    Configuration,
     /// Retained local ciphertext reached its retry deadline.
     Due,
 }

@@ -23,6 +23,7 @@ pub(crate) struct Source {
     pub(crate) pages: Vec<Vec<u8>>,
     pub(crate) calls: Mutex<Vec<(Option<[u8; 32]>, u32)>>,
     pub(crate) fail: bool,
+    pub(crate) delay: std::time::Duration,
     pub(crate) change_latest: bool,
     pub(crate) unknown_head: bool,
 }
@@ -51,6 +52,7 @@ impl Source {
             pages,
             calls: Mutex::new(Vec::new()),
             fail: false,
+            delay: std::time::Duration::ZERO,
             change_latest: false,
             unknown_head: false,
         }
@@ -72,6 +74,9 @@ impl RecordSource for Source {
         index: u32,
         wire_bytes: usize,
     ) -> Result<Self::Reply, ClientError> {
+        if !self.delay.is_zero() {
+            tokio::time::sleep(self.delay).await;
+        }
         let mut calls = self.calls.lock().unwrap();
         calls.push((record, index));
         if self.fail {
@@ -256,6 +261,7 @@ pub(crate) fn publication_at(f: &Fixture, source_index: usize) -> (Source, Autho
             pages: prepared.pages().to_vec(),
             calls: Mutex::new(Vec::new()),
             fail: false,
+            delay: std::time::Duration::ZERO,
             change_latest: false,
             unknown_head: false,
         },

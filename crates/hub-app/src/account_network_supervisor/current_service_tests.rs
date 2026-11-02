@@ -108,9 +108,37 @@ async fn run() {
         .accept_friend(requested.delivery.request_id, now())
         .await
         .unwrap();
-    assert_eq!(accepted.delivery.path, FriendDeliveryPath::MailboxSubmitted);
+    assert_eq!(accepted.delivery.path, FriendDeliveryPath::Deferred);
     publish(&bob, &b).await;
     b.refresh_after_mutation().await.unwrap();
+    let delivery_id = accepted.delivery.delivery_id.unwrap();
+    let revision = bob
+        .store()
+        .outbox()
+        .get(delivery_id)
+        .unwrap()
+        .unwrap()
+        .envelope
+        .delivery_revision;
+    let key = hub_store::mailbox::send_intent::SendKey {
+        account: bob_id,
+        logical_id: delivery_id,
+        revision,
+        kind: hub_core::mailbox::copy::InnerKind::PACKET,
+    };
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while !bob
+            .store()
+            .mailbox()
+            .send_observation(key)
+            .unwrap()
+            .is_some_and(|row| row.ever_committed)
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the retry owner commits the decision while Alice is offline");
     let mut a = start(&alice, &service).await;
     wait_contact(&alice, &mut a, bob_id, ContactState::ACCEPTED).await;
     let inbox = crate::MailboxInbox::new(

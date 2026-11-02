@@ -36,6 +36,7 @@ pub struct AccountFetchReport {
 }
 /// Endpoint-independent receive owner; resource admission remains shared across all owners.
 pub struct AccountMailboxFetch {
+    blocking_completion: Option<tokio::sync::watch::Receiver<()>>,
     app: Arc<crate::HubApp>,
     account: AccountId,
     device: Arc<DeviceKeyBundle>,
@@ -66,12 +67,9 @@ impl AccountMailboxFetch {
         Ok(())
     }
     pub(crate) async fn settle_blocking(&self) -> Result<(), FetchError> {
-        let resources = self.app.mailbox_resources.get(self.account)?;
-        let _flight = resources.fetch.begin_wait().await?;
-        let _setup = Arc::clone(&resources.setup)
-            .acquire_many_owned(super::resources::SETUP_JOBS as u32)
-            .await
-            .map_err(|_| FetchError::Poisoned)?;
+        if let Some(mut completion) = self.blocking_completion.clone() {
+            let _ = completion.changed().await;
+        }
         Ok(())
     }
     pub(crate) fn foreground(&self) -> bool {
@@ -82,6 +80,7 @@ impl AccountMailboxFetch {
     /// Captures existing unlocked credentials without reading storage or doing I/O.
     pub fn new(app: Arc<crate::HubApp>, account: AccountId, device: Arc<DeviceKeyBundle>) -> Self {
         Self {
+            blocking_completion: None,
             app,
             account,
             device,
@@ -107,6 +106,7 @@ impl AccountMailboxFetch {
     ) -> Result<AccountFetchReport, FetchError> {
         let resources = self.app.mailbox_resources.get(self.account)?;
         let mut opportunity = resources.fetch.begin_wait().await?;
+        self.blocking_completion = Some(opportunity.lease().completion());
         let began = Instant::now();
         let now = self
             .app
@@ -247,6 +247,7 @@ impl AccountMailboxFetch {
             match timeout_at(
                 until,
                 connections.connect_configured_slot(
+                    until,
                     &mut opportunity,
                     endpoint,
                     source,

@@ -15,10 +15,7 @@ async fn settings_refuse_removing_a_root_bound_store_and_keep_its_saved_pin() {
     state.create_account().await.unwrap();
     mailbox.configure(&state).await;
     state.start_network().await.unwrap();
-    state
-        .prepare_friend_invite_if_network_running()
-        .await
-        .unwrap();
+    state.prepare_friend_invite().await.unwrap();
     let before = state.mailbox_settings().await.unwrap();
     assert!(!before.configured_stores.is_empty());
     let account = state
@@ -211,10 +208,7 @@ async fn configured_sources_report_unfinished_account_setup_until_publication_co
         MailboxConfigurationStatus::SetupPending
     );
     state.start_network().await.unwrap();
-    state
-        .prepare_friend_invite_if_network_running()
-        .await
-        .unwrap();
+    state.prepare_friend_invite().await.unwrap();
     assert_eq!(
         state.mailbox_settings().await.unwrap().status,
         MailboxConfigurationStatus::Configured

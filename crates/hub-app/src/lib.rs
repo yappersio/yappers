@@ -1070,7 +1070,8 @@ impl HubApp {
         );
     }
 
-    pub(crate) fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
+    /// Wakes existing account projection and route-publication owners after a local change.
+    pub fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.publish_state_invalidation(
             account_id,
             [

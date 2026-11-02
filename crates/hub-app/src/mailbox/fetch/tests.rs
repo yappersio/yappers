@@ -19,6 +19,31 @@ fn coordinator() -> FetchCoordinator {
     FetchCoordinator::new(hub_core::ids::AccountId::from_bytes([1; 32]))
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_silent_first_store_leaves_time_for_a_healthy_second_within_a_push_wake() {
+    let mut first = Store::new(1, &[10], false);
+    first.slow = true;
+    let second = Store::new(2, &[20], false);
+    let mut receiver = Receiver::default();
+    let started = tokio::time::Instant::now();
+    let report = tokio::time::timeout(
+        std::time::Duration::from_secs(8),
+        coordinator().opportunity(&[first, second], &mut receiver, &mut Entropy(1)),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(receiver.received, vec![CopyId::from_bytes([20; 32])]);
+    assert_eq!(report.acknowledged, 1);
+    assert_eq!(tokio::time::Instant::now() - started, MAX_FETCH_TIME / 2);
+    assert!(
+        report
+            .issues
+            .iter()
+            .any(|issue| issue.kind == FetchIssueKind::Unavailable)
+    );
+}
+
 #[tokio::test]
 async fn authenticated_cross_store_identity_fetches_one_body_and_acks_both() {
     let stores = [Store::new(1, &[10], false), Store::new(2, &[20], false)];

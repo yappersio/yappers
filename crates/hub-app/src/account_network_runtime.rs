@@ -1021,8 +1021,8 @@ impl AccountNetworkRuntime {
     /// R-PAIR-4: carries the account's changed manifest -- a sibling
     /// paired, revoked or recovered -- into this running runtime, then
     /// reconciles its routes ([`Self::reconcile_routes`]): the inbound
-    /// services take the new authority in place, the mailbox inbox signing
-    /// with the manifest starts again, and route publication re-publishes
+    /// services take the new authority in place, the existing mailbox receiver
+    /// reloads its current evidence, and route publication re-publishes
     /// the card and routes. The endpoint, router, every call, stream and
     /// Space session run on; the Space session runtime and account sync
     /// re-check the account's devices and end only a revoked sibling's
@@ -1054,13 +1054,12 @@ impl AccountNetworkRuntime {
                 "account network: carrying the account's changed manifest in place"
             );
             self.authority_manifest_id = current_manifest_id;
-            if let Some(mailbox_poll) = self.mailbox_poll.take() {
-                stop_optional(
-                    AccountNetworkChildRuntime::MailboxPoll,
-                    mailbox_poll.shutdown().await,
+            if self.mailbox_poll.is_some() {
+                self.app.wake_mailbox_receive(
+                    identity.account_id(),
+                    crate::MailboxPollTrigger::Configuration,
                 );
-            }
-            if self.restore_service.is_none() {
+            } else if self.restore_service.is_none() {
                 let polled = start_mailbox_poll(
                     &self.app,
                     self.server.endpoint(),

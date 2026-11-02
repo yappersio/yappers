@@ -1,4 +1,4 @@
-//! Best-effort foreground slot setup precedes live catalog catch-up after durable ACT.
+//! The existing foreground retry owner resumes best-effort slots after durable ACT.
 //! Every configured store shares one account lease, original deadline and byte allowance.
 use super::*;
 use crate::HubApp;
@@ -74,6 +74,7 @@ async fn run(
         match tokio::time::timeout_at(
             until,
             connections.connect_configured_slot(
+                until,
                 &mut opportunity,
                 endpoint,
                 target,

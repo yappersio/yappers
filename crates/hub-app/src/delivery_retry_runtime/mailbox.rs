@@ -219,7 +219,6 @@ impl MailboxRetryCursor {
                 sender: &app.mailbox_request_sender,
                 endpoint,
                 catalog: app.mailbox_catalog()?,
-                live_body: None,
             };
             let report = network
                 .opportunity_admitted(request, now_ms, opportunity)

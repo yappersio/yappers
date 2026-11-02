@@ -17,7 +17,15 @@ pub(super) async fn publish(
     report: &mut AuthorityPublishReport,
 ) -> Result<(), AuthorityPublishError> {
     let connection = connections
-        .connect_configured_slot(opportunity, endpoint, service, None, now, &mut OsEntropy)
+        .connect_configured_slot(
+            opportunity.deadline(),
+            opportunity,
+            endpoint,
+            service,
+            None,
+            now,
+            &mut OsEntropy,
+        )
         .await?;
     let (enabled, pages) = policy::turn(
         store,

@@ -208,6 +208,7 @@ async fn run(
                 in_flight = None;
                 match completed.result {
                     Ok(report) if report.authority_published => {
+                        inputs.app.notify_account_state_changed(inputs.identity.account_id());
                         published = Some(completed.source);
                         failed = None;
                         publish_retry_deadline = None;

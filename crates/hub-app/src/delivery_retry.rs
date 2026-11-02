@@ -8,7 +8,6 @@ pub(crate) mod recipient_devices;
 pub(crate) use destination::*;
 pub use diagnostics::*;
 pub use error::*;
-pub(crate) use mailbox::ControlPlacement;
 use mailbox::*;
 pub use policy::*;
 

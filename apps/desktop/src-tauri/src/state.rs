@@ -3112,6 +3112,9 @@ impl DesktopState {
             return None;
         }
         self.publish_device_revocation(context);
+        if let Ok(Some(snapshot)) = self.prepare_friend_invite_if_network_running().await {
+            return Some(snapshot.revision());
+        }
         let changed = before != self.network_refresh_digest().await;
         if !self.network_refresh_binding_is_current(binding) {
             return None;
@@ -3233,6 +3236,11 @@ impl DesktopState {
             }
         };
         self.set_network_condition_for_generation(generation, condition);
+        if condition.status == NetworkStatus::Ready
+            && let Some(account) = self.event_account_id()
+        {
+            self.app.notify_account_state_changed(account);
+        }
         condition.status == NetworkStatus::Ready
     }
 

@@ -7,6 +7,56 @@ use hub_crypto::VaultPassword;
 use hub_net::{EndpointMode, FriendRequestClient};
 mod intake;
 
+#[tokio::test]
+async fn authoring_a_request_returns_while_the_publication_lane_is_occupied() {
+    let service = CurrentService::new(None).await;
+    let (_alice_dir, alice, alice_node) = service.account().await;
+    let (_bob_dir, bob, bob_node) = service.account().await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let peer = bob.prepared_local_hub_card(now).unwrap().unwrap();
+    let account = alice_node.identity().account_id();
+    let invite = bob
+        .current_friend_invite(bob_node.signing_device(), "Bob")
+        .unwrap();
+    crate::friend_code_resolution::import_friend_invite_on_endpoint(
+        &alice,
+        alice_node.endpoint(),
+        account,
+        &invite,
+    )
+    .await
+    .unwrap();
+    let resources = alice.mailbox_resources.get(account).unwrap();
+    let _occupied = resources.fetch.begin().unwrap();
+    let delivery = tokio::time::timeout(
+        std::time::Duration::from_millis(250),
+        crate::send_friend_request(
+            &alice,
+            &alice_node,
+            peer.card(),
+            FriendDisplayName::new("Alice".to_owned()).unwrap(),
+            None,
+            now,
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(delivery.path, crate::FriendDeliveryPath::Deferred);
+    assert!(
+        alice
+            .store()
+            .mailbox()
+            .request_intent(account, *delivery.request_id.as_bytes())
+            .unwrap()
+            .is_some()
+    );
+    drop(_occupied);
+    alice_node.shutdown().await;
+    bob_node.shutdown().await;
+    service.shutdown().await;
+}
+
 fn state(app: &HubApp, account: AccountId, peer: AccountId) -> Option<ContactState> {
     app.rebuild_account_view(account)
         .unwrap()

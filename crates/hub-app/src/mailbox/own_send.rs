@@ -194,6 +194,7 @@ impl OwnSendRuntime<'_> {
         );
         let slot = connections
             .connect_configured_slot(
+                opportunity.deadline(),
                 &mut opportunity,
                 self.endpoint,
                 attempt.store_id(),

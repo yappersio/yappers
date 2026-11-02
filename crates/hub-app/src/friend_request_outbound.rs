@@ -1,4 +1,4 @@
-//! Explicit request/accept actions freeze durable evidence before bounded transport work.
+//! Explicit request/accept actions freeze durable evidence and wake the existing transport owner.
 //! Signed R has no packet identity; decision delivery requires current permitted receipt evidence.
 #![deny(missing_docs, warnings)]
 #![deny(
@@ -7,8 +7,6 @@
     clippy::panic,
     clippy::indexing_slicing
 )]
-use std::time::Duration;
-
 use crate::{AcceptFriendRequestError, HubApp, LocalDeviceNode, LocalHubCardError};
 use hub_core::{
     friend::FriendDisplayName,
@@ -17,7 +15,7 @@ use hub_core::{
     request_work::RequestWork,
 };
 use hub_crypto::{EntropyError, OsEntropy, WorkError, friend_request_work_challenge};
-use hub_net::{FriendControlBody, FriendRequestClient, IrohEndpoint};
+use hub_net::IrohEndpoint;
 use hub_store::{AccountViewCheckpointStoreError, LocalIdentity};
 
 /// Bounded transport observation; it does not establish friendship or imply a request receipt.
@@ -73,7 +71,6 @@ pub async fn solve_friend_request_work(
 }
 
 mod decision;
-mod receipt;
 pub use decision::send_friend_accept;
 pub(crate) use decision::send_friend_accept_on_endpoint;
 
@@ -102,12 +99,6 @@ pub(crate) fn pending_peer_account(
     }
     Ok(peer_account)
 }
-
-/// How long a friend request or decision waits for its first delivery, directly or to the
-/// mailbox. Past it the outbox keeps it and the delivery retry sends it again
-/// ([`FriendDeliveryPath::Deferred`]): a peer or a mailbox that does not answer holds the
-/// user no longer than this.
-pub const FRIEND_CONTROL_SUBMIT_WAIT: Duration = Duration::from_secs(8);
 
 /// Typed foreground action failure; already committed work keeps its original durable identity.
 #[derive(Debug, thiserror::Error)]

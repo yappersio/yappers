@@ -10,8 +10,13 @@ impl AccountMailboxConnections {
     /// Resolves only configured candidates, then prepares this account's current slot.
     /// Describe, dial and Auth consume one already admitted opportunity. There is
     /// no signup, lookup directory, root key, new endpoint or automatic retry loop.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keeps the caller's store window inside the original account opportunity."
+    )]
     pub async fn connect_configured_slot(
         &self,
+        deadline: Instant,
         opportunity: &mut FetchOpportunity,
         endpoint: &IrohEndpoint,
         store: StoreId,
@@ -25,7 +30,12 @@ impl AccountMailboxConnections {
         let configured = self.catalog.get(store).ok_or(FetchError::Identity)?;
         let began = Instant::now();
         let mut last = None;
-        for candidate in configured.endpoints() {
+        let deadline = deadline.min(opportunity.deadline());
+        for (index, candidate) in configured.endpoints().iter().enumerate() {
+            let until = super::super::resources::store_turn_deadline(
+                deadline,
+                configured.endpoints().len() - index,
+            )?;
             let mut destination = IrohEndpointAddr::new(*candidate);
             for relay in configured.trusted_relays() {
                 destination = destination.with_relay_url(relay.clone());
@@ -35,13 +45,8 @@ impl AccountMailboxConnections {
                 *candidate,
                 configured.trusted_relays().iter().cloned(),
             );
-            let result = async {
-                let session = timeout_at(
-                    opportunity.deadline(),
-                    self.client.connect(endpoint, destination),
-                )
-                .await
-                .map_err(|_| FetchError::Deadline)??;
+            let result = timeout_at(until, async {
+                let session = self.client.connect(endpoint, destination).await?;
                 let mut id = [0; 16];
                 entropy.fill(&mut id)?;
                 let reply = opportunity.describe(&session, id).await?;
@@ -51,24 +56,30 @@ impl AccountMailboxConnections {
                     &reply,
                     advanced(corrected_now_ms, began),
                 )?)
-            }
-            .await;
+            })
+            .await
+            .unwrap_or(Err(FetchError::Deadline));
             match result {
                 Ok(route) => {
-                    return self
-                        .connect_slot(
+                    match timeout_at(
+                        until,
+                        self.connect_slot(
                             opportunity,
                             endpoint,
                             &route,
-                            activation,
+                            activation.clone(),
                             advanced(corrected_now_ms, began),
                             entropy,
-                        )
-                        .await;
+                        ),
+                    )
+                    .await
+                    {
+                        // An authenticated refusal keeps its original meaning; only silence falls through.
+                        Ok(result) => return result,
+                        Err(_) => last = Some(FetchError::Deadline),
+                    }
                 }
-                Err(
-                    error @ (FetchError::Deadline | FetchError::Budget | FetchError::Entropy(_)),
-                ) => {
+                Err(error @ (FetchError::Budget | FetchError::Entropy(_))) => {
                     return Err(error);
                 }
                 Err(error) => last = Some(error),

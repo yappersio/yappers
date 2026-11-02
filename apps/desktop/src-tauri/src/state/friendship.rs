@@ -254,17 +254,22 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
-        self.set_runtime_network_status_for_generation(
-            context.network_generation,
-            configured,
-            running,
-            failure,
-        );
+        if allow_network_start {
+            self.set_runtime_network_status_for_generation(
+                context.network_generation,
+                configured,
+                running,
+                failure,
+            );
+        }
         let Some(report) = result.map_err(|error| {
-            if let Ok(mut invite) = self.friend_invite.lock() {
-                *invite = None;
+            let cleared = self
+                .friend_invite
+                .lock()
+                .is_ok_and(|mut invite| invite.take().is_some());
+            if allow_network_start || cleared {
+                self.revision.fetch_add(1, Ordering::AcqRel);
             }
-            self.revision.fetch_add(1, Ordering::AcqRel);
             friend_invite_preparation_error(&error)
         })?
         else {
@@ -283,10 +288,15 @@ impl DesktopState {
             return Ok(None);
         };
         let encoded = report.friend_invite.encode();
-        *self
+        let mut cached = self
             .friend_invite
             .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? = Some(encoded);
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        if !allow_network_start && cached.as_ref() == Some(&encoded) {
+            return Ok(None);
+        }
+        *cached = Some(encoded);
+        drop(cached);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(StartupAccount::Ready(context.identity), revision)
             .map(Some)

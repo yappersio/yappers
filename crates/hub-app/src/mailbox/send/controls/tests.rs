@@ -134,20 +134,28 @@ async fn acceptance_follow_up_survives_restart_and_cannot_overtake_its_decision(
     node.publish_local_hub_card(&bob, &card, now + 3)
         .await
         .unwrap();
-    let placed = bob
-        .delivery_retry()
-        .place_control_copy(
+    let mailbox =
+        crate::DeliveryMailboxTarget::new(&bob, account, peer, node.shared_signing_device())
+            .unwrap();
+    bob.delivery_retry()
+        .flush_route_configured(
             node.endpoint(),
-            node.shared_signing_device(),
-            &accepted.delivery,
-            now + 3,
+            crate::DeliveryRetryTarget {
+                destination: &a_node.endpoint().addr(),
+                mailbox: Some(&mailbox),
+                local_device: node.signing_device(),
+                local_account: account,
+                peer_account: peer,
+            },
+            None,
+            crate::delivery_retry::DeliveryRetryBatch::delivery(
+                hub_core::time::unix_now_ms_saturating(),
+                accepted.delivery.envelope.delivery_id,
+            )
+            .with_skip_direct(true),
         )
         .await
         .unwrap();
-    assert!(matches!(
-        placed,
-        crate::delivery_retry::ControlPlacement::Committed
-    ));
     bob.complete_mailbox_sends(node.endpoint(), account, node.shared_signing_device())
         .await
         .unwrap();

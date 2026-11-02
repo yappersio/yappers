@@ -26,6 +26,7 @@ use hub_net::{
 use std::{fmt, sync::Mutex};
 
 pub(super) enum Fault {
+    Silent,
     Pass,
     BeforePut,
     AfterPut,
@@ -66,6 +67,10 @@ impl MailboxService for Wrapped {
         session: &Self::Session,
         request: ServiceRequest,
     ) -> Result<ServiceResponse, ServiceError> {
+        let silent = matches!(self.script.lock().unwrap().fault, Fault::Silent);
+        if silent {
+            return std::future::pending().await;
+        }
         let frame = request.frame();
         let mut after = false;
         let mut replacement = None;
@@ -131,6 +136,8 @@ impl MailboxService for Wrapped {
         Ok(response)
     }
 }
+
+mod resilience;
 fn error(id: [u8; 16], code: ErrorCode) -> MailboxFrame {
     let body = ErrorReply {
         code,
@@ -317,6 +324,7 @@ impl Host {
         let mut opportunity = resources.fetch.begin().unwrap();
         let connection = connections
             .connect_configured_slot(
+                opportunity.deadline(),
                 &mut opportunity,
                 node.endpoint(),
                 self.service.store_id(),
