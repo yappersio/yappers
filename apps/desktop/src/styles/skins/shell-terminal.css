@@ -218,7 +218,11 @@
   .hub-scope-voice-tile.hub-part-root { box-shadow: none; }
   .hub-scope-avatar[data-source="generated"] {
     color: var(--hub-terminal-paper); background: var(--hub-terminal-ink); }
-  .hub-scope-avatar[data-source="generated"] .hub-part-image { image-rendering: pixelated; }
+  /* The existing seed mask clips each moving dither to its own portrait or planet. */
+  .terminal-seed-art,
+  .hub-scope-avatar[data-source="generated"] .hub-part-image {
+    position: relative; overflow: hidden; image-rendering: pixelated; }
+  .terminal-seed-art > svg { display: block; inline-size: 100%; block-size: 100%; }
   .terminal-home-picture { inline-size: 100%; block-size: 100%; object-fit: cover; }
   .terminal-home-picture[data-arrival] {
     animation: hub-primitive-fade-in var(--hub-motion-enter) var(--hub-ease-standard); }
@@ -238,3 +242,24 @@
 }
 
 .hub-snapshot-media { background: var(--terminal-checker-fill) !important; }
+
+/* Four discrete positions per half-second. No pseudo-element or animation exists at rest. */
+@media (prefers-reduced-motion: no-preference) and
+    (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+  :root:not([data-hub-motion="reduced"]).hub-exp-terminal {
+    :is(.terminal-seed-art, .hub-scope-avatar[data-source="generated"] .hub-part-image):is(
+        :hover, :focus-visible)::after,
+    :is(button, a, [role="button"]):is(:hover, :focus-visible) :is(.terminal-seed-art,
+        .hub-scope-avatar[data-source="generated"] .hub-part-image)::after {
+      content: ""; position: absolute; pointer-events: none;
+      inset: 0; clip-path: var(--terminal-art-mask, none);
+      background: conic-gradient(at var(--hub-px) var(--hub-px),
+        transparent 0 270deg, var(--hub-terminal-ink) 0)
+        0 0 / var(--hub-space-1) var(--hub-space-1);
+      animation: terminal-art-shimmer calc(4 * var(--hub-motion-fixed-125)) steps(4) infinite;
+    }
+  }
+}
+@keyframes terminal-art-shimmer {
+  to { transform: translate(var(--hub-space-1), var(--hub-space-1)); }
+}
