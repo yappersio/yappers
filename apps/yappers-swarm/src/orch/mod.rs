@@ -4,6 +4,7 @@
 
 mod bloat;
 mod chaos;
+mod coverage;
 mod exec;
 mod faults;
 mod infra_off;
@@ -45,6 +46,9 @@ use crate::{config::Config, now_ms};
     about = "Real-network bot swarm test for Yappers: spawns headless bots, drives a seeded scenario, verifies convergence"
 )]
 pub struct SwarmArgs {
+    /// Directed coverage ranks, after normal convergence (comma separated).
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=14))]
+    pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
     /// preset of its own, so the two exclude each other.
@@ -323,6 +327,21 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(seed) = args.seed {
         config.seed = seed;
     }
+    if !args.coverage.is_empty() {
+        config.coverage.clone_from(&args.coverage);
+    }
+    config.coverage.sort_unstable();
+    config.coverage.dedup();
+    if config.coverage.iter().any(|rank| !(1..=14).contains(rank))
+        || (config.coverage.contains(&14) && !config.bloat.enabled)
+        || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
+        || (args.infra_off && !config.coverage.is_empty())
+    {
+        eprintln!(
+            "coverage ranks 1-13 require the main scenarios; rank 14 requires bloat; infra-off is standalone"
+        );
+        return ExitCode::from(2);
+    }
     if let Some(mailbox) = &args.mailbox {
         config.network.mailbox.clone_from(mailbox);
     }
@@ -561,7 +580,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
                 PathBuf::from(&config.network.operator_mailbox_file)
             }
         }
-        "local" => match crate::mailbox::start(
+        "local" => match crate::mailbox::start_pair(
             &run_dir.join("mailbox"),
             if config.local_only() {
                 hub_net::EndpointMode::LocalOnly
@@ -623,7 +642,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if config.local_only()
         && let Some(service) = &local_mailbox
     {
-        match crate::mailbox::hints(service) {
+        match crate::mailbox::pair_hints(service) {
             Ok(hints) => env.push((crate::mailbox::HINTS_ENV.to_owned(), hints)),
             Err(error) => {
                 eprintln!("yappers-swarm: mailbox hints: {error}");
@@ -934,6 +953,15 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     }
     phase("files");
     verify_files(run).await;
+    if !run.config.coverage.is_empty() {
+        phase("coverage");
+        let findings = coverage::run(exec).await;
+        run.outcome
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extra
+            .extend(findings);
+    }
     phase("shutdown");
     run.fleet.stop_all(true).await;
     ledger::lock(&run.ledger).end_phases();

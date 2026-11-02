@@ -248,6 +248,10 @@ async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     }
     // A first start opens a data directory without a database: a fresh
     // account or a replacement; a restart reopens one.
+    if let Err(error) = faults::restore_coverage(&args.data_dir) {
+        out.event(&json!({"event": protocol::EVENT_FATAL, "error": error}));
+        return ExitCode::from(3);
+    }
     let first_start = !args.data_dir.join("hub.redb").exists();
     let opened_at = now_ms();
     let opened = if args.relay_only {

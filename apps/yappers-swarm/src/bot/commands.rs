@@ -68,6 +68,12 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
     match cmd {
         "ping" => ping(bot),
         "info" => info(bot).await,
+        "mailbox_catalog" => mailbox_catalog(bot).await,
+        "dm_find" => view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
+        "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
+        "dm_page" => Ok(to_json(
+            &bot.state.conversation_page(a.str("peer")?, None).await?,
+        )?),
         "snapshot" => Ok(to_json(&bot.state.snapshot()?)?),
         "create_account" => create_account(bot, &a).await,
         "start_pairing" => start_pairing(bot).await,
@@ -1323,4 +1329,30 @@ async fn verify_inner(
     bot.busy.add(super::busy::HASH_FILES, spent);
     let (sha256, size) = hashed.map_err(|error| CmdError::new("hash", error.to_string()))?;
     Ok((sha256, size, attempts))
+}
+
+async fn mailbox_catalog(bot: &Bot) -> CmdResult {
+    use hub_app::mailbox::configuration::catalog;
+    let path =
+        std::env::var_os("HUB_MAILBOX_CATALOG").ok_or_else(|| CmdError::bad_args("no catalog"))?;
+    let sources = catalog::read(std::path::Path::new(&path))
+        .map_err(|e| CmdError::bad_args(e.to_string()))?
+        .ok_or_else(|| CmdError::bad_args("missing catalog"))?;
+    let loaded =
+        catalog::compile(sources.as_slice()).map_err(|e| CmdError::bad_args(e.to_string()))?;
+    let mut stores = Vec::new();
+    for source in sources.iter() {
+        let configured = loaded
+            .catalog
+            .get(source.store_id)
+            .ok_or_else(|| CmdError::bad_args("invalid store"))?;
+        let endpoints: Vec<String> = configured
+            .endpoints()
+            .iter()
+            .map(|id| crate::hex(id.as_bytes()))
+            .collect();
+        let probe = to_json(&bot.state.test_mailbox(source.clone()).await)?;
+        stores.push(json!({"endpoints": endpoints, "probe": probe}));
+    }
+    Ok(json!({"stores": stores}))
 }

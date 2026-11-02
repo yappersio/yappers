@@ -21,8 +21,17 @@ pub async fn start(
     mode: EndpointMode,
     relays: RelayChoice,
 ) -> Result<(HostedService, PathBuf), String> {
+    start_named(directory, mode, relays, 0x53).await
+}
+
+async fn start_named(
+    directory: &Path,
+    mode: EndpointMode,
+    relays: RelayChoice,
+    id: u8,
+) -> Result<(HostedService, PathBuf), String> {
     let identity = Arc::new(
-        HostIdentity::open(directory, StoreId::from_bytes([0x53; 16]))
+        HostIdentity::open(directory, StoreId::from_bytes([id; 16]))
             .map_err(|error| error.to_string())?,
     );
     let service = HostedService::start(
@@ -92,4 +101,55 @@ pub fn configure_hints() -> Result<(), String> {
         })
         .collect::<Result<Vec<_>, String>>()?;
     hub_net::swarm_hooks::set_endpoint_hints(hints).map_err(str::to_owned)
+}
+
+/// Two independent run-owned stores; the first remains the legacy stats source.
+pub struct Pair(pub HostedService, pub HostedService);
+impl Pair {
+    pub fn service(&self) -> &Arc<hub_mailbox::Service> {
+        self.0.service()
+    }
+    pub fn endpoint_addr(&self) -> hub_net::IrohEndpointAddr {
+        self.0.endpoint_addr()
+    }
+    pub async fn shutdown(self) -> Result<(), String> {
+        let (a, b) = tokio::join!(self.0.shutdown(), self.1.shutdown());
+        a.map_err(|e| e.to_string())?;
+        b.map_err(|e| e.to_string())
+    }
+}
+pub async fn start_pair(
+    directory: &Path,
+    mode: EndpointMode,
+    relays: RelayChoice,
+) -> Result<(Pair, PathBuf), String> {
+    let (a, ap) = start_named(&directory.join("a"), mode, relays.clone(), 0x53).await?;
+    let (b, bp) = match start_named(&directory.join("b"), mode, relays, 0x54).await {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = a.shutdown().await;
+            return Err(error);
+        }
+    };
+    let mut sources: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(ap).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let other: Vec<serde_json::Value> =
+        serde_json::from_slice(&std::fs::read(bp).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    sources.extend(other);
+    let path = directory.join("catalog.json");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&sources).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((Pair(a, b), path))
+}
+pub fn pair_hints(pair: &Pair) -> Result<String, String> {
+    let mut a: Vec<EndpointHint> =
+        serde_json::from_str(&hints(&pair.0)?).map_err(|e| e.to_string())?;
+    let b: Vec<EndpointHint> = serde_json::from_str(&hints(&pair.1)?).map_err(|e| e.to_string())?;
+    a.extend(b);
+    serde_json::to_string(&a).map_err(|e| e.to_string())
 }

@@ -22,6 +22,8 @@ pub use spam::SpamConfig;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// Opt-in post-convergence coverage ranks; leaves preset runtimes unchanged.
+    pub coverage: Vec<u8>,
     /// One same-code approval retry; disable when proving product recovery.
     pub pairing_approval_retry: bool,
     /// The seed of the action plan: the same seed and configuration give the
@@ -348,6 +350,7 @@ impl Default for Config {
             friends: FriendsConfig::default(),
             dms: DmConfig::default(),
             spaces: SpaceConfig::default(),
+            coverage: Vec::new(),
             activity: ActivityConfig::default(),
             churn: ChurnConfig::default(),
             convergence: ConvergenceConfig::default(),

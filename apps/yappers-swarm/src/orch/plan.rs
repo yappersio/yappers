@@ -16,6 +16,8 @@ use crate::{config::Config, nonce, prng::Rng};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
+    #[serde(default)]
+    pub coverage: Vec<u8>,
     pub seed: u64,
     pub activity_ms: u64,
     pub persons: Vec<PlanPerson>,
@@ -1064,6 +1066,7 @@ pub fn generate(config: &Config) -> Plan {
     }
 
     let mut plan = Plan {
+        coverage: config.coverage.clone(),
         seed,
         activity_ms,
         persons,

@@ -309,6 +309,7 @@ pub struct BlockRecord {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ledger {
+    pub coverage: BTreeMap<u8, bool>,
     pub started_at: u64,
     pub phases: Vec<(String, u64, Option<u64>)>,
     pub activity_start: Option<u64>,
