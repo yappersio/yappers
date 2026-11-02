@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { parseScopedJoinRequestCounts, parseScopedPendingJoins } from "../../bridge/scopedJoinBridge";
 
-import { diffScopedJoins, type ScopedJoinsRead } from "./scopedJoins";
+import { diffScopedJoins, scopedJoinKey, type ScopedJoinsRead } from "./scopedJoins";
 
 const A = "a".repeat(64);
 const B = "b".repeat(64);
@@ -22,7 +22,7 @@ describe("diffScopedJoins (#35, #36)", () => {
 
   it("tells a waiting request answered, unless the reader cancelled it here", () => {
     const before = read([[A, "waiting"], [B, "waiting"]]);
-    expect(diffScopedJoins(before, read([]), new Set([B]))).toEqual([{ kind: "answered", spaceId: A, spaceName: "Space a" }]);
+    expect(diffScopedJoins(before, read([]), new Set([`${B}:1`]))).toEqual([{ kind: "answered", spaceId: A, spaceName: "Space a" }]);
   });
 
   it("tells a request declined once, not again while it stays declined", () => {
@@ -50,4 +50,12 @@ describe("the join request bridges", () => {
     expect(parseScopedJoinRequestCounts({ counts: [{ spaceId: B, count: 2 }] })).toEqual([{ spaceId: B, count: 2 }]);
     expect(() => parseScopedJoinRequestCounts({ counts: [{ spaceId: B, count: -1 }] })).toThrow();
   });
+});
+
+it("cancellation suppression belongs to one request, not to its Space", () => {
+  const old = read([[A, "waiting"]]);
+  const next = { ...old, pending: old.pending.map(join => ({ ...join, requestedAtMs: 2 })) };
+  const cancelled = new Set([scopedJoinKey(old.pending[0]!)]);
+  expect(next.pending.filter(join => !cancelled.has(scopedJoinKey(join)))).toHaveLength(1);
+  expect(diffScopedJoins(next, read([]), cancelled)).toEqual([{ kind: "answered", spaceId: A, spaceName: "Space a" }]);
 });
