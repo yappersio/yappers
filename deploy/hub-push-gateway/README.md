@@ -34,3 +34,15 @@ Use `systemctl is-active hub-push-gateway` to check startup. The loopback listen
 Before a phone can register, the coordinator must pin the deployed gateway's public
 HPKE key and key id in `crates/hub-net/src/push.rs`. Provisioning and real provider
 delivery checks happen on the host; this repository work does not deploy anything.
+
+## The official gateway (eu-1, since 2026-11-02)
+
+- eu-1's nginx TLS server on 8443 routes `location = /v1/wake` to `127.0.0.1:8450`,
+  with its own per-IP limit (`/etc/nginx/conf.d/yappers-push-limits.conf`). Every other
+  path still goes to pkarr.
+- eu-1's mailbox calls `http://127.0.0.1:8450/`. Every other mailbox, self-hosted ones
+  included, defaults to `https://eu-1.relay.yappers.io:8443/` (`OFFICIAL_PUSH_GATEWAY` in
+  `apps/hub-mailbox/src/cli.rs`). us-1 sets it in the `zz-push.conf` drop-in.
+- The gateway's `[mailboxes]` table lists the eu-1 and us-1 mailbox endpoint ids.
+- eu-1 was not set up by `relay-node.sh`, so re-running that script there would rewrite
+  the nginx site and drop the `/v1/wake` location. Add the location back afterwards.

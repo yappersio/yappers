@@ -6,8 +6,8 @@ use hub_mailbox::hosting::ServeOptions;
 use hub_net::{CustomRelays, CustomRelaysError, EndpointMode, RelayChoice};
 use std::{ffi::OsStr, num::NonZeroU16, path::PathBuf};
 
-// TODO_COORDINATOR_PUSH_URL: pin the official gateway base URL, absent from the checkout.
-const OFFICIAL_PUSH_GATEWAY: Option<&str> = None;
+/// The official push gateway on eu-1, the default for every mailbox, self-hosted ones included.
+const OFFICIAL_PUSH_GATEWAY: Option<&str> = Some("https://eu-1.relay.yappers.io:8443/");
 
 #[derive(Parser)]
 #[command(

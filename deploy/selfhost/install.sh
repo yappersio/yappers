@@ -1061,7 +1061,7 @@ mailbox_ready() {
     systemctl is-active --quiet "$MAILBOX_UNIT" || return 1
     invocation=$(systemctl show "$MAILBOX_UNIT" --property=InvocationID --value)
     [[ $invocation =~ ^[0-9a-f]{32}$ ]] || return 1
-    startup=$(journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat --grep='^mailbox_' -n 5)
+    startup=$(journalctl "_SYSTEMD_INVOCATION_ID=$invocation" --no-pager -o cat --grep='^mailbox_')
     grep -q '^mailbox_describe_reply=[0-9a-f]*$' <<<"$startup" || return 1
     source=$(mailbox_source "$startup") || return 1
     printf '%s\n' "$source" | write_file "$MAILBOX_DATA/mailbox-client.json" 0644 root root ||
