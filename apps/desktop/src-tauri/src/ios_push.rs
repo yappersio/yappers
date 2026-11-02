@@ -52,7 +52,7 @@ impl Drop for Pending {
             .remove(&self.0);
     }
 }
-/// Swift's answer: 0 done, 1 permission refused, 2 no native push, 3 the token was late. A late
+/// Swift's answer: 0 done, 1 permission refused, 2 provisioning failed, 3 the token was late. A late
 /// answer (the permission prompt is still open, or the token is slow) is a retry, never a missing
 /// capability: a token that arrives later still registers.
 async fn request(action: i32) -> Result<(), PushAttemptError> {
@@ -70,7 +70,8 @@ async fn request(action: i32) -> Result<(), PushAttemptError> {
     match tokio::time::timeout(Duration::from_secs(35), rx).await {
         Ok(Ok(0)) => Ok(()),
         Ok(Ok(1)) => Err(PushAttemptError::Unsupported(PushUnsupported::Permission)),
-        Ok(Ok(2)) => Err(PushAttemptError::Unsupported(PushUnsupported::NoNativePush)),
+        // APNs registration failures (2) do not prove a missing capability.
+        // A missing native adapter is handled above; permission remains terminal.
         _ => Err(PushAttemptError::Retry),
     }
 }

@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import androidx.lifecycle.Lifecycle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.app.NotificationCompat
@@ -89,6 +90,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
         "notifications.show" -> reply(ok(show(args)))
         "notifications.takeClicks" -> {
           val clicks = JSONArray()
+          // The ready, unlocked WebView drains clicks after catch-up and on resume.
+          if (!context.optBoolean("locked", true) && !context.isNull("accountId") &&
+            activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) ColdPushNotifications.clearMessage(activity)
           val held = queued
           if (held != null && !context.optBoolean("locked", true) && !context.isNull("accountId")) {
             queued = null
@@ -193,7 +197,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
 
   /** Rust's notification while the webview is paused (#3). */
   fun showBackground(accountId: String, title: String, body: String, target: String?): Boolean {
-    if (closed || !AndroidPushBridge.background()) return false
+    if (closed || activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return false
     // The authenticated message observer, not fetched control-item counts, decides what is new.
     // Warm, locally decrypted notices follow the device's content and Lock settings.
     // ColdPushNotifications remains generic and never starts the core.
@@ -268,6 +272,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val notice = builder.build()
     if (call != null) notice.flags = notice.flags or Notification.FLAG_INSISTENT
     manager.notify(tag, id, notice)
+    if (call == null) ColdPushNotifications.clearMessage(activity)
     return true
   }
 
@@ -316,7 +321,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     (0 until minOf(array.length(), 128)).map { array.getJSONObject(it) }.filter { it.optLong("expires") > System.currentTimeMillis() }.toMutableList()
   } catch (_: Exception) { mutableListOf() }
   private fun saveReceipts(rows: List<JSONObject>) { storage.edit().putString("receipts", JSONArray(rows).toString()).apply() }
-  private fun clear() { readReceipts().forEach { cancel(it) }; saveReceipts(emptyList()) }
+  private fun clear() { readReceipts().forEach { cancel(it) }; saveReceipts(emptyList()); ColdPushNotifications.clearMessage(activity) }
   private fun bounded(text: String, max: Int) = text.replace(Regex("[\\p{Cntrl}]"), " ").take(max)
   private fun ok(value: Any) = JSONObject().put("ok", true).put("value", value)
   private fun failure(code: String) = JSONObject().put("ok", false).put("error", code)
