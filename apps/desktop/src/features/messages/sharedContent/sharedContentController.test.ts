@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  STALL_PAGES,
+  STALL_PAGES, SHARED_RETAINED_PAGES,
   createSharedContent,
   sharedKindStalled,
   sharedListFooter,
@@ -333,7 +333,7 @@ describe("what a tab shows", () => {
     cursor: null,
     status: "ready",
     errorCode: null,
-    failedFirst: false,
+    failedFirst: false, startPage: 0, readingPrevious: false,
     dry: 0,
     ...overrides,
   });
@@ -444,7 +444,7 @@ describe("rows the panel hides (test round 1, T29j: a blocked author's files)", 
       cursor: null,
       status: "ready",
       errorCode: null,
-      failedFirst: false,
+      failedFirst: false, startPage: 0, readingPrevious: false,
       dry: 0,
     });
     // Three rows read, all a blocked author's: as empty as if nothing was shared.
@@ -457,4 +457,36 @@ describe("rows the panel hides (test round 1, T29j: a blocked author's files)", 
     // Left out, the count of unhidden rows is all the rows.
     expect(sharedListView(state([row("a-1")]), 0)).toEqual({ kind: "no-match", more: false });
   });
+});
+
+
+it("bounds retained pages, reloads evicted cursors in both directions and retries the exact failed page", async () => {
+  const { content, loader, kind } = panel();
+  content.select("files");
+  for (let i = 0; i < 9; i++) {
+    if (i > 0) content.loadMore("files");
+    await answer(loader, i, { rows: [row(String(i))], next: `cursor-${i + 1}` });
+    expect(kind().rows.length).toBeLessThanOrEqual(SHARED_RETAINED_PAGES);
+  }
+  expect(kind().startPage).toBe(4);
+  expect(kind().rows[0]?.key).toBe("4");
+  content.loadPrevious("files");
+  expect(loader.reads[9]?.cursor).toBe("cursor-3");
+  loader.reads[9]!.reject(new Error("failed")); await settle();
+  expect(kind().startPage).toBe(4);
+  expect(kind().rows).toHaveLength(5);
+  content.retry("files");
+  expect(loader.reads[10]?.cursor).toBe("cursor-3");
+  await answer(loader, 10, { rows: [row("3")], next: "cursor-4" });
+  expect(kind().rows.map(row => row.key)).toEqual(["3", "4", "5", "6", "7"]);
+  content.loadMore("files");
+  expect(loader.reads[11]?.cursor).toBe("cursor-8");
+  await answer(loader, 11, { rows: [row("8")], next: "cursor-9" });
+  content.refreshNewest();
+  for (let i = 0; i < 5; i++) {
+    expect(loader.reads[12 + i]?.cursor).toBe(`cursor-${4 + i}`);
+    await answer(loader, 12 + i, { rows: [row(String(4 + i))], next: `cursor-${5 + i}` });
+  }
+  expect(loader.reads).toHaveLength(17);
+  expect(kind().rows).toHaveLength(5);
 });

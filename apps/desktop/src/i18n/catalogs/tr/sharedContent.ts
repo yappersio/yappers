@@ -38,6 +38,7 @@ export const sharedContentMessages: MessageCatalog["sharedContent"] = {
         : `${where} paylaşılan bağlantılar burada görünür.`;
   },
   noMatch: (query: string) => `Yüklenenlerde “${query}” ile eşleşen bir şey yok.`,
+  newerItems: "Daha yeni öğeler",
   keepLooking: "Aramaya devam et",
   lookingOlder: "Eski mesajlara bakılıyor…",
   moreFailed: "Sonraki bölüm yüklenemedi.",
