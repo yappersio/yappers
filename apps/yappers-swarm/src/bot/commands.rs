@@ -103,6 +103,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Ok(json!({}))
         }
         "mailbox_catalog" => mailbox_catalog(bot).await,
+        "coverage_directory_left" => {
+            swarm_hooks::directory_left_fixture(&bot.state, a.str("spaceId")?)
+                .await
+                .map_err(|e| CmdError::new("directory_fixture", e))
+        }
         "dm_find" => view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
         "receipt_preferences" => Ok(
             json!({"previous": swarm_hooks::receipt_preference(&bot.state, args["enabled"].as_bool()).map_err(|e| CmdError::new("receipt_policy", e))?}),
