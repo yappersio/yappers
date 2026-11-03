@@ -242,7 +242,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   resources: "Kaynaklar",
   cacheSize: "Önbellek boyutu",
   cacheSizeDetail: (used: string): string =>
-    `Alanlarda açtığın başkalarına ait dosyalar; az kullanılan önce gider. Sohbet dosyaları ayrı tutulur. ${used} dolu.`,
+    `Space'lerde açtığın başkalarına ait dosyalar; az kullanılan önce gider. Sohbet dosyaları ayrı tutulur. ${used} dolu.`,
   cacheSizeNone: "Hiç",
   cacheSizeUnlimited: "Sınırsız",
   contentLimit: "Kopya sınırı",
