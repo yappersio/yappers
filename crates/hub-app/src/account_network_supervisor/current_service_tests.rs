@@ -23,9 +23,18 @@ async fn explicit_invite_waits_for_existing_account_work() {
     let account = node.identity().account_id();
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
-    let mut network = start(&app, &service).await;
+    // Pairing advances the manifest, so this invite must publish new authority.
+    let (_sibling_dir, _sibling, _keys) =
+        paired::join(&app, &VaultPassword::new(ACCOUNT_PASSWORD)).await;
     let resources = app.mailbox_resources.get(account).unwrap();
     let held = resources.fetch.begin_wait().await.unwrap();
+    let mut network = start(&app, &service).await;
+    assert!(
+        !app.store()
+            .mailbox()
+            .discovery_publication_confirmed(account)
+            .unwrap()
+    );
     let preparing = tokio::spawn(async move {
         let result = network.prepare_friend_invite(now()).await;
         (result, network)
@@ -42,6 +51,39 @@ async fn explicit_invite_waits_for_existing_account_work() {
         .unwrap();
     result.unwrap();
     network.shutdown().await.unwrap();
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn explicit_invite_reuses_confirmed_discovery_while_account_work_is_occupied() {
+    let mut service = CurrentService::new(None).await;
+    let (_directory, app, node) = service.account().await;
+    let account = node.identity().account_id();
+    app.mailbox_resources.close_from(node.endpoint().id());
+    node.shutdown().await;
+    let mut network = start(&app, &service).await;
+    let original = network
+        .prepare_friend_invite(now())
+        .await
+        .unwrap()
+        .friend_invite;
+    let resources = app.mailbox_resources.get(account).unwrap();
+    let held = resources.fetch.begin_wait().await.unwrap();
+    service.pause().await;
+    let cached = tokio::time::timeout(
+        Duration::from_millis(500),
+        network.prepare_friend_invite(now()),
+    )
+    .await
+    .expect("confirmed discovery must not wait for the account lane")
+    .unwrap();
+    assert_eq!(
+        cached.friend_invite.discovery_bytes(),
+        original.discovery_bytes()
+    );
+    drop(held);
+    network.shutdown().await.unwrap();
+    service.resume().await;
     service.shutdown().await;
 }
 
