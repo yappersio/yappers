@@ -390,6 +390,7 @@ export function ContactSection({
             {duplicateNameAccountIds.has(contact.accountId) && <code>{shortId(contact.accountId)}</code>}
           </span>
           {contact.state === "accepted" && (!showProfileDetails || contact.profile?.about === null || contact.profile?.about === undefined) && <span {...anatomyProps("span", { "data-scope": "person-row", "data-part": "presence", "data-type": "caption" })}>{shown.label}</span>}
+          {contact.state === "restoring" && <span>{messages.people.restoreWaiting}</span>}
           {contact.state === "pending" && (
             <span {...anatomyProps("span", { "data-scope": "person-row", "data-part": "about", "data-type": "caption" })}>
               <AccountIdentityLine accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />

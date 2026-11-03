@@ -12,6 +12,7 @@ const CONTEXT: &str = "hub.persisted-rows-fingerprint.v1";
 // diagnostic, and cannot be silently treated as absent or skipped tables.
 const BYTE_TABLE_NAMES: &[&str] = &[
     "account_backup_adoptions",
+    "account_backup_friends",
     "account_block_intervals",
     "account_blocks",
     "account_view_accepted_contacts",
@@ -314,7 +315,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            207 + crate::mailbox::schema::TABLES.len()
+            208 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

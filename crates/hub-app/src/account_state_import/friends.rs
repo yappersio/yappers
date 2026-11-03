@@ -1,0 +1,99 @@
+//! A backup's list creates local recovery intent, never accepted relationship state.
+use super::*;
+use hub_core::{
+    bounded::BoundedVec,
+    friend_recovery::{RecoveryReadRequest, RecoveryReadUnsigned},
+    wire::{ContactState, WireVersion},
+};
+use hub_crypto::{EntropySource, OsEntropy};
+
+impl HubApp {
+    pub(super) fn restore_backup_contact_list(
+        &self,
+        root: &RootVaultSession,
+        identity: LocalIdentity,
+        snapshot: &AccountStateExport,
+        restored: &hub_core::account_view::AccountViewCheckpoint,
+    ) -> Result<(usize, usize, usize), AccountBackupImportError> {
+        let owner = identity.account_id();
+        let mut counts = (0, 0, 0);
+        for contact in snapshot.contacts.as_slice() {
+            let actual = restored
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .find(|actual| actual.peer_account == contact.peer_account);
+            if actual.is_some_and(|actual| actual.state == ContactState::ACCEPTED) {
+                counts.0 += usize::from(contact.state == ContactState::ACCEPTED);
+                self.store()
+                    .remove_pending_backup_friend(owner, contact.peer_account)?;
+                continue;
+            }
+            let failed = snapshot
+                .relationships
+                .as_slice()
+                .iter()
+                .any(|pair| pair.descriptor.peer_account == contact.peer_account);
+            let mut requests = Vec::new();
+            if let Some(routes) = snapshot
+                .contact_reachability
+                .as_slice()
+                .iter()
+                .find(|routes| routes.account_id == contact.peer_account)
+            {
+                for endpoint in routes.endpoints.as_slice().iter().take(2) {
+                    let mut request_id = [0; 16];
+                    let mut nonce = [0; 32];
+                    OsEntropy
+                        .fill(&mut request_id)
+                        .and_then(|()| OsEntropy.fill(&mut nonce))
+                        .map_err(|error| {
+                            AccountBackupImportError::Crypto(
+                                hub_crypto::CryptoError::from(error).into(),
+                            )
+                        })?;
+                    let unsigned = RecoveryReadUnsigned {
+                        version: WireVersion::new(),
+                        request_id,
+                        account_id: owner,
+                        service_endpoint_id: *endpoint,
+                        claimant_endpoint_id: identity.iroh_endpoint_id(),
+                        nonce,
+                        expected: None,
+                        after: None,
+                        limit: 512,
+                        ext: hub_core::friend_recovery::RecoveryReadExt {
+                            friend_discovery: Some(true),
+                            ..Default::default()
+                        },
+                    };
+                    let request: RecoveryReadRequest = root
+                        .root()
+                        .sign_friend_recovery_read(unsigned)
+                        .map_err(hub_crypto::account_backup::AccountBackupCryptoError::from)?;
+                    requests.push(request);
+                }
+            }
+            self.store().put_pending_backup_friend(
+                owner,
+                &hub_store::PendingBackupFriend {
+                    contact: contact.clone(),
+                    requests: BoundedVec::new(requests)
+                        .map_err(|_| AccountBackupImportError::Malformed)?,
+                    retry_at_ms: 0,
+                },
+            )?;
+            if contact.state == ContactState::ACCEPTED {
+                if failed {
+                    counts.2 += 1;
+                } else {
+                    counts.1 += 1;
+                }
+            }
+        }
+        self.schedule_backup_friend_resync(owner, None);
+        Ok(counts)
+    }
+}

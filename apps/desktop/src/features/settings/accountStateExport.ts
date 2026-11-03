@@ -103,6 +103,8 @@ export type AccountBackupImportResult =
   | {
       kind: "imported";
       contacts: number;
+      waiting: number;
+      failed: number;
       spaces: number;
       blocks: number;
       /** Signed records that could not be checked here yet; they stay out. */
@@ -120,6 +122,10 @@ interface ImportResponse {
   ciphertextHash: string;
   versionRelation: string;
   contacts: number;
+  contactsWaiting: number;
+  contactsFailed: number;
+  omittedPreferences: number;
+  omittedMetadata: number;
   blocks: number;
   spaces: number;
   recordsLeft: number;
@@ -133,7 +139,7 @@ const COUNT_LIMIT = 1_048_576;
 function readImportResponse(value: unknown): ImportResponse {
   if (typeof value !== "object" || value === null) throw { code: "account_import_invalid" };
   const response = value as Record<string, unknown>;
-  const counts = [response.contacts, response.blocks, response.spaces, response.recordsLeft, response.lanesLeft];
+  const counts = [response.contactsWaiting, response.contactsFailed, response.omittedPreferences, response.omittedMetadata, response.contacts, response.blocks, response.spaces, response.recordsLeft, response.lanesLeft];
   if (typeof response.ciphertextHash !== "string" || !/^[0-9a-f]{64}$/.test(response.ciphertextHash)
     || typeof response.versionRelation !== "string"
     || !Array.isArray(response.settingsSkipped) || !response.settingsSkipped.every(key => typeof key === "string")
@@ -202,9 +208,9 @@ async function completeImport(accountId: string, value: unknown): Promise<Accoun
   const reload = response.preferences !== null && installImportedPreferences(accountId, response.preferences);
   await invoke("finish_account_backup_import", { accountId, ciphertextHash: response.ciphertextHash });
   return {
-    kind: "imported", contacts: response.contacts, spaces: response.spaces, blocks: response.blocks,
+    kind: "imported", contacts: response.contacts, waiting: response.contactsWaiting, failed: response.contactsFailed, spaces: response.spaces, blocks: response.blocks,
     left: response.recordsLeft + response.lanesLeft, older: response.versionRelation === "older",
-    skipped: response.settingsSkipped.length, reload,
+    skipped: response.settingsSkipped.length + response.omittedPreferences + response.omittedMetadata, reload,
   };
 }
 

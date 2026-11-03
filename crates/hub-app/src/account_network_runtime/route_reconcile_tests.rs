@@ -1495,3 +1495,6 @@ fn a_failed_peer_is_deferred_by_its_own_backoff() {
     assert_eq!(book.peer_deadline[&peer], 7_000);
     assert_eq!(book.deadlines.len(), 1, "one deadline per peer");
 }
+
+#[path = "route_reconcile_tests/backup_budget.rs"]
+mod backup_budget;

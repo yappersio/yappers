@@ -1,0 +1,159 @@
+//! Fixed allocations keep the recovery list independent of optional signed carry.
+use super::*;
+use serde::Serialize;
+use std::cmp::Reverse;
+
+pub(crate) const RELATIONSHIP_BYTES: usize = 512 * 1024;
+const ACCOUNT_BYTES: usize = 512 * 1024;
+const PREFERENCE_BYTES: usize = 128 * 1024;
+const METADATA_BYTES: usize = 256 * 1024;
+
+fn size(value: &impl Serialize) -> Result<usize, AccountStateExportError> {
+    postcard::experimental::serialized_size(value).map_err(|_| AccountStateExportError::Snapshot)
+}
+
+fn retain<T: Serialize, const N: usize>(
+    values: &mut BoundedVec<T, N>,
+    left: &mut usize,
+) -> Result<u32, AccountStateExportError> {
+    let before = values.len();
+    let mut kept = Vec::new();
+    for value in std::mem::take(values).into_inner() {
+        let bytes = size(&value)?;
+        if bytes <= *left {
+            *left -= bytes;
+            kept.push(value);
+        }
+    }
+    let omitted = (before - kept.len()) as u32;
+    *values = BoundedVec::new(kept).map_err(|_| AccountStateExportError::Snapshot)?;
+    Ok(omitted)
+}
+
+pub(crate) fn fit(
+    snapshot: &mut AccountStateExport,
+    activity: &BTreeMap<hub_core::ids::AccountId, u64>,
+) -> Result<(), AccountStateExportError> {
+    let mut relationships = std::mem::take(&mut snapshot.relationships).into_inner();
+    relationships.sort_by_key(|pair| {
+        (
+            Reverse(
+                activity
+                    .get(&pair.descriptor.peer_account)
+                    .copied()
+                    .unwrap_or(0),
+            ),
+            pair.descriptor.peer_account,
+        )
+    });
+    snapshot.relationships =
+        BoundedVec::new(relationships).map_err(|_| AccountStateExportError::Snapshot)?;
+    let mut relationship_left = RELATIONSHIP_BYTES;
+    retain(&mut snapshot.relationships, &mut relationship_left)?;
+    let mut relationships = std::mem::take(&mut snapshot.relationships).into_inner();
+    relationships.sort_by_key(|pair| pair.descriptor.peer_account);
+    snapshot.relationships =
+        BoundedVec::new(relationships).map_err(|_| AccountStateExportError::Snapshot)?;
+    // Route hints are advisory. Two independently addressable devices fit even at 4,096 peers.
+    let mut routes = std::mem::take(&mut snapshot.contact_reachability).into_inner();
+    for route in &mut routes {
+        let mut endpoints = std::mem::take(&mut route.endpoints).into_inner();
+        endpoints.truncate(2);
+        route.endpoints =
+            BoundedVec::new(endpoints).map_err(|_| AccountStateExportError::Snapshot)?;
+    }
+    snapshot.contact_reachability =
+        BoundedVec::new(routes).map_err(|_| AccountStateExportError::Snapshot)?;
+    if size(snapshot)? <= hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
+        return Ok(());
+    }
+    let mut left = PREFERENCE_BYTES;
+    let preferences = &mut snapshot.preferences;
+    left -= size(&preferences.language)? + size(&preferences.theme)? + 32;
+    // Names and per-Space choices precede optional desktop documents.
+    snapshot.omitted.preferences += retain(&mut preferences.nicknames, &mut left)?;
+    snapshot.omitted.preferences += retain(&mut preferences.spaces, &mut left)?;
+    snapshot.omitted.preferences += retain(&mut preferences.desktop_documents, &mut left)?;
+    if size(snapshot)? <= hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
+        return Ok(());
+    }
+    account_carry(snapshot)?;
+    if size(snapshot)? <= hub_core::account_state_export::MAX_ACCOUNT_STATE_EXPORT_BYTES {
+        return Ok(());
+    }
+    let mut left = METADATA_BYTES;
+    snapshot.omitted.metadata += retain(&mut snapshot.spaces, &mut left)?;
+    snapshot.omitted.metadata += retain(&mut snapshot.origin_descriptors, &mut left)?;
+    if size(&snapshot.profile)? + size(&snapshot.photo)? <= left {
+        left -= size(&snapshot.profile)? + size(&snapshot.photo)?;
+    } else {
+        snapshot.omitted.metadata += u32::from(snapshot.profile.take().is_some());
+        snapshot.photo = None;
+    }
+    snapshot.omitted.metadata += retain(&mut snapshot.blocks, &mut left)?;
+    Ok(())
+}
+
+fn account_carry(snapshot: &mut AccountStateExport) -> Result<(), AccountStateExportError> {
+    let before = snapshot.account_carry.len();
+    let mut groups = BTreeMap::new();
+    for operation in std::mem::take(&mut snapshot.account_carry).into_inner() {
+        let body = &operation.unsigned.id_body;
+        groups
+            .entry((
+                body.document_id,
+                body.author_device_id,
+                body.author_device_generation,
+            ))
+            .or_insert_with(Vec::new)
+            .push(operation);
+    }
+    let mut groups: Vec<_> = groups.into_values().collect();
+    groups.sort_by_key(|records| {
+        (
+            !records
+                .iter()
+                .any(|op| Some(op.unsigned.operation_id) == snapshot.applied_checkpoint),
+            Reverse(
+                records
+                    .iter()
+                    .map(|op| op.unsigned.id_body.created_at_ms)
+                    .max()
+                    .unwrap_or(0),
+            ),
+        )
+    });
+    let mut left = ACCOUNT_BYTES;
+    let mut kept = Vec::new();
+    for records in groups {
+        let bytes = size(&records)?;
+        if bytes <= left {
+            left -= bytes;
+            kept.extend(records);
+        }
+    }
+    kept.sort_by_key(|op| op.unsigned.operation_id);
+    snapshot.omitted.account_records += (before - kept.len()) as u32;
+    if !kept
+        .iter()
+        .any(|op| Some(op.unsigned.operation_id) == snapshot.applied_checkpoint)
+    {
+        snapshot.applied_checkpoint = None;
+    }
+    let documents: std::collections::BTreeSet<_> = kept
+        .iter()
+        .map(|op| op.unsigned.id_body.document_id)
+        .collect();
+    let origins = std::mem::take(&mut snapshot.origin_descriptors)
+        .into_inner()
+        .into_iter()
+        .filter(|body| {
+            hub_core::governance::derive_document_id(body).is_ok_and(|id| documents.contains(&id))
+        })
+        .collect();
+    snapshot.origin_descriptors =
+        BoundedVec::new(origins).map_err(|_| AccountStateExportError::Snapshot)?;
+    snapshot.account_carry =
+        BoundedVec::new(kept).map_err(|_| AccountStateExportError::Snapshot)?;
+    Ok(())
+}

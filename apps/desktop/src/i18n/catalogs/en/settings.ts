@@ -34,8 +34,8 @@ export const settingsMessages = {
   accountBackupImportConfirm:
     "Merges friends, Spaces, blocks and profile. Settings come from the backup.",
   accountBackupImportConfirmLabel: "Choose file",
-  accountBackupImported: (contacts: number, spaces: number, blocks: number) =>
-    `Backup imported: ${contacts} friends, ${spaces} Spaces, ${blocks} blocks.`,
+  accountBackupImported: (contacts: number, spaces: number, blocks: number, waiting: number, failed: number) =>
+    `Backup imported: ${contacts} friends restored, ${waiting} waiting for friends, ${failed} not verified; ${spaces} Spaces, ${blocks} blocks.`,
   accountBackupImportLeft: "Some items appear once your friends or devices sync.",
   accountBackupImportOlder:
     "This copy is older than your newest backup, so your settings were kept.",

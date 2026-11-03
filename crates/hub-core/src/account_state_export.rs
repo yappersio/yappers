@@ -1,6 +1,5 @@
 //! Typed export data. Shape validity is not restored account authority.
 use crate::{
-    account_view::ContactViews,
     bounded::{BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
     document::RelationshipDocumentIdBody,
@@ -12,7 +11,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const ACCOUNT_STATE_EXPORT_SCHEMA: u32 = 2;
+pub const ACCOUNT_STATE_EXPORT_SCHEMA: u32 = 3;
 // Leaves envelope, nonce/tag and future envelope room inside the single-file ceiling.
 pub const MAX_ACCOUNT_STATE_EXPORT_BYTES: usize =
     crate::account_backup::MAX_ACCOUNT_BACKUP_BYTES - 1024;
@@ -58,6 +57,28 @@ pub struct ExportContactReachability {
     pub account_id: AccountId,
     pub endpoints: BoundedVec<crate::ids::IrohEndpointId, 64>,
 }
+/// A recovery-list entry is intent and display metadata, never friendship authority.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportContact {
+    pub peer_account: AccountId,
+    pub state: crate::wire::ContactState,
+    pub request_id: Option<crate::ids::FriendRequestId>,
+}
+impl From<&crate::view::ContactView> for ExportContact {
+    fn from(contact: &crate::view::ContactView) -> Self {
+        Self {
+            peer_account: contact.peer_account,
+            state: contact.state,
+            request_id: contact.request_id,
+        }
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportOmissions {
+    pub account_records: u32,
+    pub preferences: u32,
+    pub metadata: u32,
+}
 /// Both directions' original signed records, including the out-of-lane request node.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportRelationship {
@@ -72,7 +93,7 @@ pub struct AccountStateExport {
     pub owner: AccountId,
     pub profile: Option<ProfileView>,
     pub photo: Option<ProfileAvatarBlobRef>,
-    pub contacts: ContactViews,
+    pub contacts: BoundedVec<ExportContact, { crate::limits::MAX_RELATIONSHIP_PEERS }>,
     pub contact_reachability: BoundedVec<ExportContactReachability, 4096>,
     pub blocks: BoundedVec<ExportBlock, 65536>,
     pub spaces: SpaceDirectoryViews,
@@ -82,6 +103,7 @@ pub struct AccountStateExport {
     /// authority still comes from recovery, never from this payload.
     pub account_carry: BoundedVec<SignedOp, 65536>,
     pub applied_checkpoint: Option<OperationId>,
+    pub omitted: ExportOmissions,
     pub origin_descriptors: BoundedVec<crate::governance::DocumentIdBody, 65536>,
     pub ext: OpaqueExtensions,
 }
@@ -106,7 +128,7 @@ impl CanonicalBody for AccountStateExport {
         Ok(())
     }
 
-    const BODY_NAME: &'static str = "account-state-export-v2";
+    const BODY_NAME: &'static str = "account-state-export-v3";
     const MAX_BODY_BYTES: usize = MAX_ACCOUNT_STATE_EXPORT_BYTES;
     const MAX_EXTENSION_BYTES: usize = 4096;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
@@ -183,8 +205,12 @@ impl CanonicalBody for AccountStateExport {
             return Err(bad());
         }
         for contact in self.contacts.as_slice() {
-            contact.validate_shape().map_err(|_| bad())?;
-            if contact.peer_account == self.owner {
+            if contact.peer_account == self.owner
+                || contact.peer_account.as_bytes() == &[0; 32]
+                || contact
+                    .request_id
+                    .is_some_and(|id| id.as_bytes() == &[0; 16])
+            {
                 return Err(bad());
             }
         }
@@ -199,6 +225,16 @@ impl CanonicalBody for AccountStateExport {
         }
         for relationship in self.relationships.as_slice() {
             let descriptor = &relationship.descriptor;
+            if !self
+                .contacts
+                .as_slice()
+                .binary_search_by_key(&descriptor.peer_account, |contact| contact.peer_account)
+                .is_ok_and(|index| {
+                    self.contacts.as_slice()[index].state == crate::wire::ContactState::ACCEPTED
+                })
+            {
+                return Err(bad());
+            }
             if descriptor.owner_account != self.owner
                 || descriptor.peer_account == self.owner
                 || descriptor.generation != 1
@@ -232,20 +268,6 @@ impl CanonicalBody for AccountStateExport {
                 .any(|op| op.unsigned.operation_id == id)
         }) {
             return Err(bad());
-        }
-        for contact in self.contacts.as_slice() {
-            if let Some(provenance) = &contact.accepted
-                && !self.relationships.as_slice().iter().any(|relationship| {
-                    relationship.descriptor.peer_account == contact.peer_account
-                        && relationship
-                            .records
-                            .as_slice()
-                            .iter()
-                            .any(|record| record.event_id == Some(provenance.event_id))
-                })
-            {
-                return Err(bad());
-            }
         }
         for operation in self.account_carry.as_slice() {
             operation.validate_integrity().map_err(|_| bad())?;

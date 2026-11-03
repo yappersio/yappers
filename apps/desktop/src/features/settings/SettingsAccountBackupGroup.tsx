@@ -174,8 +174,8 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
         {text.accountBackupPendingImport}
         <HubButton variant="secondary" size="sm" onClick={() => importBackup(true)} disabled={busy !== null}>{text.accountBackupFinishImport}</HubButton>
       </SettingsResult>}
-      {imported?.kind === "imported" && <SettingsResult tone={imported.left > 0 || imported.older || imported.skipped > 0 ? "warning" : "success"}>
-        {text.accountBackupImported(imported.contacts, imported.spaces, imported.blocks)}
+      {imported?.kind === "imported" && <SettingsResult tone={imported.waiting > 0 || imported.failed > 0 || imported.left > 0 || imported.older || imported.skipped > 0 ? "warning" : "success"}>
+        {text.accountBackupImported(imported.contacts, imported.spaces, imported.blocks, imported.waiting, imported.failed)}
         {imported.left > 0 && <> {text.accountBackupImportLeft}</>}
         {imported.older && <> {text.accountBackupImportOlder}</>}
         {imported.skipped > 0 && <> {text.accountBackupSettingsSkipped}</>}

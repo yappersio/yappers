@@ -67,6 +67,7 @@ pub struct AccountContact {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountContactState {
+    Restoring,
     Pending,
     Ignored,
     Accepted,
@@ -259,7 +260,38 @@ impl HubApp {
                 });
             }
         }
-        contacts.sort_by_key(|contact| contact.account_id);
+        let mut contacts: std::collections::BTreeMap<_, _> = contacts
+            .into_iter()
+            .map(|contact| (contact.account_id, contact))
+            .collect();
+        for pending in self.store().pending_backup_friends(
+            account_id,
+            None,
+            hub_core::limits::MAX_RELATIONSHIP_PEERS,
+        )? {
+            if let Some(contact) = contacts.get_mut(&pending.contact.peer_account) {
+                if contact.state == AccountContactState::Pending
+                    && !contact.can_accept
+                    && pending.contact.state == ContactState::ACCEPTED
+                {
+                    contact.state = AccountContactState::Restoring;
+                }
+            } else {
+                contacts.insert(
+                    pending.contact.peer_account,
+                    AccountContact {
+                        account_id: pending.contact.peer_account,
+                        state: AccountContactState::Restoring,
+                        request_id: None,
+                        profile: None,
+                        can_accept: false,
+                        can_ignore: false,
+                        can_block: true,
+                    },
+                );
+            }
+        }
+        let contacts = contacts.into_values().collect();
 
         Ok(AccountProjection {
             manifest_id: Some(checkpoint.snapshot.id_body.manifest.manifest_id),

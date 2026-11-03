@@ -14,6 +14,7 @@ use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account
 use hub_store::{LocalIdentity, OwnAccountBackupVersionError};
 use std::{collections::BTreeMap, io::Write, path::Path};
 use zeroize::Zeroizing;
+pub(crate) mod budget;
 
 /// A sealed snapshot with a durably recorded signed floor. It has NOT been saved
 /// to a file, sent to a friend, or adopted. Keep the prior exported file until save succeeds.
@@ -179,11 +180,38 @@ impl HubApp {
             .prepare_rebuilt_account_view(identity.account_id())
             .map_err(|_| AccountStateExportError::Incomplete)?;
         let body = &prepared.checkpoint.checkpoint().snapshot.id_body;
+        let pending_friends = self.store().pending_backup_friends(
+            identity.account_id(),
+            None,
+            hub_core::limits::MAX_RELATIONSHIP_PEERS,
+        )?;
+        let mut contacts: BTreeMap<_, hub_core::account_state_export::ExportContact> = body
+            .contacts
+            .as_slice()
+            .iter()
+            .map(|contact| (contact.peer_account, contact.into()))
+            .collect();
+        for row in &pending_friends {
+            let contact = contacts
+                .entry(row.contact.peer_account)
+                .or_insert_with(|| row.contact.clone());
+            if contact.state == hub_core::wire::ContactState::PENDING
+                && row.contact.state == hub_core::wire::ContactState::ACCEPTED
+            {
+                *contact = row.contact.clone();
+            }
+        }
         let mut relationships = Vec::new();
         for document in prepared.evidence.documents() {
             let Some(descriptor) = &document.descriptor.relationship else {
                 continue;
             };
+            if !body.contacts.as_slice().iter().any(|contact| {
+                contact.peer_account == descriptor.peer_account
+                    && contact.state == hub_core::wire::ContactState::ACCEPTED
+            }) {
+                continue;
+            }
             let mut saved =
                 hub_viewbase::RelationshipDocument::load(descriptor.clone(), &document.bytes)
                     .map_err(|_| AccountStateExportError::Incomplete)?;
@@ -325,12 +353,33 @@ impl HubApp {
                     .map_err(|_| AccountStateExportError::Snapshot)?,
             });
         }
-        let snapshot = AccountStateExport {
+        for row in &pending_friends {
+            if contact_reachability.iter().any(|route| {
+                route.account_id == row.contact.peer_account && !route.endpoints.is_empty()
+            }) {
+                continue;
+            }
+            contact_reachability.retain(|route| route.account_id != row.contact.peer_account);
+            let endpoints: std::collections::BTreeSet<_> = row
+                .requests
+                .as_slice()
+                .iter()
+                .map(|request| request.unsigned.service_endpoint_id)
+                .collect();
+            contact_reachability.push(ExportContactReachability {
+                account_id: row.contact.peer_account,
+                endpoints: BoundedVec::new(endpoints.into_iter().collect())
+                    .map_err(|_| AccountStateExportError::Snapshot)?,
+            });
+        }
+        contact_reachability.sort_by_key(|route| route.account_id);
+        let mut snapshot = AccountStateExport {
             version: WireVersion::new(),
             owner: identity.account_id(),
             profile: body.profile.clone(),
             photo,
-            contacts: body.contacts.clone(),
+            contacts: BoundedVec::new(contacts.into_values().collect())
+                .map_err(|_| AccountStateExportError::Snapshot)?,
             contact_reachability: BoundedVec::new(contact_reachability)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             spaces: body.space_directory.clone(),
@@ -352,10 +401,29 @@ impl HubApp {
             account_carry: BoundedVec::new(carry.into_values().collect())
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             applied_checkpoint,
+            omitted: Default::default(),
             origin_descriptors: BoundedVec::new(origin_descriptors)
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             ext: OpaqueExtensions::default(),
         };
+        let now = self
+            .message_clock()
+            .now_ms(hub_core::time::unix_now_ms_saturating());
+        let mut activity = BTreeMap::new();
+        for relationship in snapshot.relationships.as_slice() {
+            let peer = relationship.descriptor.peer_account;
+            let last = self
+                .store()
+                .message_archive()
+                .newest_shown_created_at(identity.account_id(), peer, now)
+                .map_err(|_| AccountStateExportError::Incomplete)?
+                .unwrap_or_else(|| relationship.records.as_slice().iter()
+                    .filter(|record| record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT)
+                    .filter_map(|record| hub_core::codec::decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(record.value.as_slice()).ok())
+                    .map(|event| event.unsigned.id_body.created_at_ms.min(now)).max().unwrap_or(0));
+            activity.insert(peer, last);
+        }
+        budget::fit(&mut snapshot, &activity)?;
         // Canonical encoder measures before allocating its large output; plaintext is zeroized.
         let plaintext = Zeroizing::new(encode_canonical_body(&snapshot).map_err(
             |error| match error {

@@ -35,8 +35,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupImportConfirm:
     "Arkadaşlar, Space'ler, engeller ve profil birleşir. Ayarlar yedekten gelir.",
   accountBackupImportConfirmLabel: "Dosya seç",
-  accountBackupImported: (contacts: number, spaces: number, blocks: number) =>
-    `Yedek içe aktarıldı: ${contacts} arkadaş, ${spaces} Space, ${blocks} engel.`,
+  accountBackupImported: (contacts: number, spaces: number, blocks: number, waiting: number, failed: number) =>
+    `Yedek içe aktarıldı: ${contacts} arkadaş geri yüklendi, ${waiting} arkadaş bekleniyor, ${failed} doğrulanamadı; ${spaces} Alan, ${blocks} engel.`,
   accountBackupImportLeft: "Bazı öğeler arkadaşların ya da cihazların eşitlendikçe görünür.",
   accountBackupImportOlder: "Bu kopya en yeni yedeğinden eski; ayarların korundu.",
   accountBackupSettingsSkipped: "Bazı ayarlar uygulanamadı. Ayarlar'dan yeniden ayarla.",

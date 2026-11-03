@@ -166,8 +166,8 @@ export const deviceMessages = {
     needsUnlock: "Your backup was found. Unlock to restore it.",
     restore: "Restore",
     installed: "Friends and Spaces restored",
-    installedDetail: (contacts: number, spaces: number) =>
-      `${contacts === 1 ? "1 friend" : `${contacts} friends`} and ${spaces === 1 ? "1 Space" : `${spaces} Spaces`} were restored.`,
+    installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) =>
+      `${contacts} friends restored, ${waiting} waiting for friends, ${failed} not verified; ${spaces} Spaces restored.`,
     continueWithoutBackup: "Skip backup",
     continue: "Continue",
     reviewTitle: "Remove unused devices",

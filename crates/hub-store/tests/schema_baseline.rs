@@ -63,7 +63,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 236] = [
+const EXPECTED_TABLES: [&str; 237] = [
     "space_private_report_meta",
     "space_private_reports",
     "space_private_report_statuses",
@@ -278,6 +278,7 @@ const EXPECTED_TABLES: [&str; 236] = [
     "room_scoped_history_window",
     "room_scoped_backfill_cursors",
     "account_backup_adoptions",
+    "account_backup_friends",
     "backup_trust_records",
     "backup_held_copies",
     "backup_held_meta",
@@ -304,7 +305,7 @@ const EXPECTED_TABLES: [&str; 236] = [
 
 #[test]
 fn fresh_store_has_exactly_the_expected_tables_and_reopens() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 134);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 135);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
