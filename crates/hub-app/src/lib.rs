@@ -80,6 +80,8 @@ mod dm_call;
 mod dm_history;
 mod dm_typing;
 pub mod downloads;
+#[cfg(test)]
+mod limits_test_support;
 mod lock_settings;
 mod own_devices;
 mod runtime_actor;

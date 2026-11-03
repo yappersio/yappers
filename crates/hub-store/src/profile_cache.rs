@@ -26,6 +26,17 @@ pub const MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT: usize = 513;
 pub const MAX_PROFILE_CACHE_ENTRIES_TOTAL: usize = 4_096;
 pub const MAX_PROFILE_SEARCH_RESULTS: usize = 50;
 
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static VISIBILITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Visibility checkpoint reads on this thread, resetting the cost-test counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_profile_cache_visibility_reads_for_test() -> usize {
+    VISIBILITY_READS.with(|reads| reads.replace(0))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileCachePutOutcome {
     Inserted,
@@ -354,6 +365,8 @@ fn visible_accounts(
     store: &Store,
     local_account: AccountId,
 ) -> Result<BTreeSet<AccountId>, ProfileCacheStoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    VISIBILITY_READS.with(|reads| reads.set(reads.get() + 1));
     let mut allowed = BTreeSet::from([local_account]);
     if let Some(checkpoint) = store
         .account_views()

@@ -186,6 +186,8 @@ pub use room_scoped_room_origin::{
 mod physical_blobs;
 mod pins;
 mod profile_cache;
+#[cfg(any(test, feature = "test-support"))]
+pub use profile_cache::take_profile_cache_visibility_reads_for_test;
 mod profile_card_publication;
 mod relationship;
 mod repository_usage;

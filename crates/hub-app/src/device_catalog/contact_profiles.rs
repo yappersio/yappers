@@ -25,17 +25,22 @@ fn cached_cards(
     local: AccountId,
 ) -> Result<BTreeMap<AccountId, ProfileCard>, crate::DeviceCatalogError> {
     let view = app.current_account_view(local)?;
-    let mut cards = BTreeMap::new();
-    for contact in view.snapshot.id_body.contacts.as_slice() {
-        if contact.state != ContactState::ACCEPTED {
-            continue;
-        }
-        // A local cache row that does not read is a card this device lacks.
-        if let Ok(Some(snapshot)) = app.store().profile_cache().get(local, contact.peer_account) {
-            cards.insert(contact.peer_account, snapshot.card().clone());
-        }
-    }
-    Ok(cards)
+    let accounts = view
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| contact.state == ContactState::ACCEPTED)
+        .map(|contact| contact.peer_account);
+    // Capture visibility once for the entire catalog, including when no cards are cached.
+    Ok(app
+        .store()
+        .profile_cache()
+        .get_many(local, accounts)?
+        .into_iter()
+        .map(|(account, snapshot)| (account, snapshot.card().clone()))
+        .collect())
 }
 
 /// What a requesting sibling names: its cached revision per accepted contact. None (the field
@@ -108,4 +113,45 @@ pub(super) fn decode_cards(cards: Vec<BoundedBytes<PROFILE_CARD_BYTES>>) -> Vec<
         .iter()
         .filter_map(|card| decode_canonical_body(card.as_slice()).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_at_three_thousand_friends_reads_visibility_once() {
+        let (_dir, app, local) = crate::limits_test_support::contacts(3_000);
+        let view = app.current_account_view(local).unwrap();
+        hub_store::take_profile_cache_visibility_reads_for_test();
+        // The measured former path takes minutes at this population. Keep it opt-in;
+        // every ordinary run still asserts one actual visibility read at 3,000 friends.
+        let before = if std::env::var_os("YAPPERS_LIMITS_BASELINE").is_some() {
+            let start = std::time::Instant::now();
+            for contact in view.snapshot.id_body.contacts.as_slice() {
+                assert!(
+                    app.store()
+                        .profile_cache()
+                        .get(local, contact.peer_account)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            let elapsed = start.elapsed();
+            assert_eq!(
+                hub_store::take_profile_cache_visibility_reads_for_test(),
+                3_000
+            );
+            Some(elapsed)
+        } else {
+            None
+        };
+        let start = std::time::Instant::now();
+        assert!(cached_cards(&app, local).unwrap().is_empty());
+        let after = start.elapsed();
+        assert_eq!(hub_store::take_profile_cache_visibility_reads_for_test(), 1);
+        eprintln!(
+            "LIMIT-05 friends=3000 old_visibility_loads=3000 new_visibility_loads=1 old_visibility_contact_visits=9000000 new_visibility_contact_visits=3000 before={before:?} after={after:?}"
+        );
+    }
 }
