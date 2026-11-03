@@ -82,13 +82,16 @@ pub fn sibling_wake_fixture(state: &DesktopState, space: Option<String>) -> Resu
             .map_err(|e| e.to_string())?
             .ok_or("account missing")?
             .account_id();
-        state.sibling_wake_interests(crate::background_notify::WakeInterests {
-            account_id: super::encode_id(account.as_bytes()),
-            enabled: true,
-            all_spaces: vec![space],
-            channels: vec![],
-            muted: vec![],
-        })?;
+        state.sibling_wake_interests(
+            crate::background_notify::WakeInterests {
+                account_id: super::encode_id(account.as_bytes()),
+                enabled: true,
+                all_spaces: vec![space],
+                channels: vec![],
+                muted: vec![],
+            },
+            true,
+        )?;
     }
     Ok(json!({"ready":state.app.swarm_sibling_wake_ready()}))
 }
