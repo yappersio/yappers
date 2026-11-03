@@ -19,8 +19,9 @@
 //!   device of every member, in its channel, readable, with its final text,
 //!   reactions, pin and files; a deleted one shows as deleted or not at all.
 //!   In a `from_grant` Space a member's devices show only what was sent after
-//!   the member joined: messages sent before the join started must not show,
-//!   and those within `join_grace_ms` of the join are not checked.
+//!   the member joined: signed clocks can differ from the orchestrator's in
+//!   either direction, so both allowed clock-skew windows plus `join_grace_ms`
+//!   around the join are not checked.
 //! - **Friends**: each device's accepted contacts are exactly the account's
 //!   accepted friendships (the blocked pair counts only once befriended
 //!   again); a declined request (ignored, then retired) shows no contact
@@ -321,12 +322,15 @@ fn membership(space: &SpaceRecord, account: &str) -> Membership {
     }
 }
 
+// The message author and joiner can each be skewed against the orchestrator.
+const HISTORY_CLOCK_UNCERTAINTY_MS: u64 = 2 * hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+
 /// Whether `account`, a member of `space`, may read a message sent there at
 /// `sent_at` under the Space's history policy, so that its device showing
 /// it (or fetching its files) is expected: always in an `all_retained`
 /// Space and for the owner; in a `from_grant` one only what was sent at
-/// least `verify.join_grace_ms` after its join (earlier messages are hidden
-/// from it by design, those within the grace are not judged either way;
+/// least `verify.join_grace_ms` plus both signed clocks' allowed skew after
+/// its join (the uncertainty window is not judged either way;
 /// see [`space_expect`]).
 #[must_use]
 pub fn history_entitles(config: &Config, space: &SpaceRecord, account: &str, sent_at: u64) -> bool {
@@ -337,7 +341,12 @@ pub fn history_entitles(config: &Config, space: &SpaceRecord, account: &str, sen
         .members
         .get(account)
         .and_then(|member| member.joined_at)
-        .is_some_and(|joined| sent_at >= joined + config.verify.join_grace_ms)
+        .is_some_and(|joined| {
+            sent_at
+                >= joined
+                    .saturating_add(HISTORY_CLOCK_UNCERTAINTY_MS)
+                    .saturating_add(config.verify.join_grace_ms)
+        })
 }
 
 fn space_expect(config: &Config, space: &SpaceRecord, item: &ItemRecord, account: &str) -> Expect {
@@ -350,7 +359,10 @@ fn space_expect(config: &Config, space: &SpaceRecord, item: &ItemRecord, account
         _ => return Expect::Unknown,
     }
     if space.history == "from_grant" && space.owner != account {
-        let grace = config.verify.join_grace_ms;
+        let grace = config
+            .verify
+            .join_grace_ms
+            .saturating_add(HISTORY_CLOCK_UNCERTAINTY_MS);
         let member = space.members.get(account);
         let (Some(started), Some(joined), Some(sent)) = (
             member.and_then(|member| member.started_at),
@@ -359,10 +371,10 @@ fn space_expect(config: &Config, space: &SpaceRecord, item: &ItemRecord, account
         ) else {
             return Expect::Unknown;
         };
-        if sent + grace <= started {
+        if sent.saturating_add(grace) <= started {
             return Expect::Absent;
         }
-        if sent < joined + grace {
+        if sent < joined.saturating_add(grace) {
             return Expect::Unknown;
         }
     }
@@ -2162,7 +2174,10 @@ mod tests {
     #[test]
     fn history_entitles_only_what_follows_a_from_grant_join() {
         let config = Config::smoke();
-        let grace = config.verify.join_grace_ms;
+        let grace = config
+            .verify
+            .join_grace_ms
+            .saturating_add(HISTORY_CLOCK_UNCERTAINTY_MS);
         let mut space = SpaceRecord {
             plan_id: "s1".to_owned(),
             owner: "a04".to_owned(),
@@ -2194,6 +2209,50 @@ mod tests {
         // An all_retained Space shows its whole history to every member.
         space.history = "all_retained".to_owned();
         assert!(history_entitles(&config, &space, "a00", 20_000));
+    }
+
+    #[test]
+    fn history_probe_leaves_clock_skew_uncertain_but_rejects_older_history() {
+        let config = Config::smoke();
+        let bound = HISTORY_CLOCK_UNCERTAINTY_MS + config.verify.join_grace_ms;
+        let mut space = SpaceRecord {
+            owner: "owner".to_owned(),
+            history: "from_grant".to_owned(),
+            ..SpaceRecord::default()
+        };
+        space.members.insert(
+            "member".to_owned(),
+            MemberRecord {
+                started_at: Some(1_000_000),
+                joined_at: Some(1_000_500),
+                ..MemberRecord::default()
+            },
+        );
+        let mut item = ItemRecord {
+            outcome: "ok".to_owned(),
+            sent_at: Some(1_000_000 - 4_060),
+            ..ItemRecord::default()
+        };
+        assert!(matches!(
+            space_expect(&config, &space, &item, "member"),
+            Expect::Unknown
+        ));
+        item.sent_at = Some(1_000_000 - bound);
+        assert!(matches!(
+            space_expect(&config, &space, &item, "member"),
+            Expect::Absent
+        ));
+        item.sent_at = Some(1_000_500 + bound);
+        assert!(matches!(
+            space_expect(&config, &space, &item, "member"),
+            Expect::Visible
+        ));
+        space.history = "all_retained".to_owned();
+        item.sent_at = Some(1);
+        assert!(matches!(
+            space_expect(&config, &space, &item, "member"),
+            Expect::Visible
+        ));
     }
 
     /// #51, owner decision 2026-10-19: a departed reactor's reactions are
