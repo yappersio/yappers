@@ -49,13 +49,16 @@ pub(super) async fn known_contacts(exec: &Exec) -> Result<(), String> {
         Ok(())
     }
     .await;
-    call(
+    let released = call(
         exec,
         &b.devices[0],
         "coverage_inbound_pressure",
         json!({"enabled":false}),
     )
     .await?;
+    if released["released"] != held["held"] {
+        return Err("inbound pressure disappeared before delivery completed".into());
+    }
     result
 }
 

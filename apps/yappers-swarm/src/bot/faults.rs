@@ -42,9 +42,13 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
                     .parse::<iroh::EndpointId>()
                     .map_err(|e| CmdError::bad_args(e.to_string()))
             });
+            let enabled = args["enabled"].as_bool().unwrap_or(false);
             endpoint.and_then(|endpoint| {
-                hub_net::swarm_inbound::occupy(endpoint, args["enabled"].as_bool().unwrap_or(false))
-                    .map(|held| json!({"held":held}))
+                hub_net::swarm_inbound::occupy(endpoint, enabled)
+                    .map(|count| {
+                        json!({"held":if enabled {count} else {0},
+                        "released":if enabled {0} else {count}})
+                    })
                     .map_err(|e| CmdError::new("inbound_fixture", e))
             })
         }

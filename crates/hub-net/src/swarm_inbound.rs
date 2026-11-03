@@ -20,12 +20,13 @@ pub(crate) fn remove(endpoint: iroh::EndpointId) {
         .unwrap_or_else(|e| e.into_inner())
         .remove(&endpoint);
 }
-/// Hold unknown-endpoint permits until explicitly released; never changes the limits.
+/// Hold or release unknown-endpoint permits, returning the count; never changes the limits.
 pub fn occupy(endpoint: iroh::EndpointId, enabled: bool) -> Result<usize, String> {
     let mut entries = entries().lock().unwrap_or_else(|e| e.into_inner());
     let (runtime, held) = entries
         .get_mut(&endpoint)
         .ok_or("friend-packet router missing")?;
+    let released = held.len();
     held.clear();
     if enabled {
         for index in 0..runtime.limits().max_connections {
@@ -49,7 +50,7 @@ pub fn occupy(endpoint: iroh::EndpointId, enabled: bool) -> Result<usize, String
             ));
         }
     }
-    Ok(held.len())
+    Ok(if enabled { held.len() } else { released })
 }
 
 #[cfg(test)]
@@ -64,7 +65,7 @@ mod tests {
         register(endpoint, runtime.clone());
         let held = occupy(endpoint, true).unwrap();
         assert!(held > 0);
-        assert_eq!(occupy(endpoint, false).unwrap(), 0);
+        assert_eq!(occupy(endpoint, false).unwrap(), held);
         let permits: Vec<_> = (0..runtime.limits().max_connections)
             .map(|_| runtime.try_acquire_connection().unwrap())
             .collect();
