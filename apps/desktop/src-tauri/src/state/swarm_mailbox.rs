@@ -42,6 +42,7 @@ mod tests {
     fn mailbox_hooks_require_swarm_feature() {
         assert!(
             include_str!("../state.rs")
+                .replace("\r\n", "\n")
                 .contains("#[cfg(feature = \"swarm-hooks\")]\npub(crate) mod swarm_mailbox;")
         );
     }

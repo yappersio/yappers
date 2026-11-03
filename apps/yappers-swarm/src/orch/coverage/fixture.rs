@@ -35,7 +35,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         2
     } {
         let id = format!("cov{rank:02}-a{index}");
-        let count = if index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13) {
+        let count = if index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13 | 17) {
             2
         } else {
             1
@@ -115,11 +115,15 @@ pub(super) async fn fixture(
 pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
-        exec.account_setup(account).await;
+        let mut initial = account.clone();
+        if exec.plan.coverage == [17] {
+            initial.devices.truncate(1);
+        }
+        exec.account_setup(&initial).await;
         let id = exec
             .real_account(&account.id)
             .ok_or("fixture account creation failed")?;
-        for device in &account.devices {
+        for device in &initial.devices {
             poll(exec, device, "info", json!({}), |v| {
                 v["accountReady"] == true && v["accountId"] == id
             })
@@ -141,7 +145,9 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
                 .ok_or("fixture account missing")?
                 .devices
             {
-                wait_contact(exec, d, &peer, "accepted").await?;
+                if exec.plan.coverage != [17] || d.ends_with("-d1") {
+                    wait_contact(exec, d, &peer, "accepted").await?;
+                }
             }
         }
     }
@@ -155,7 +161,7 @@ mod isolation_tests {
     fn ranks_have_disjoint_accounts_and_no_base_actions() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let mut devices = std::collections::BTreeSet::new();
-        for rank in 1..=13 {
+        for rank in (1..=13).chain(16..=27) {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
                 assert!(devices.insert(device.id.clone()));

@@ -298,6 +298,7 @@ async fn run_rank(
         12 => messages::logs(exec).await,
         13 => messages::mentions(exec).await,
         16 => enrollment::late_store(exec, stores.ok_or("local stores missing")?).await,
+        17 => enrollment::manifest_outage(exec, stores.ok_or("local stores missing")?).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

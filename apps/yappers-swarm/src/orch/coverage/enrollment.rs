@@ -37,3 +37,42 @@ pub(super) async fn late_store(exec: &Exec, stores: &mut Stores) -> Result<(), S
     wait_contact(exec, &a.devices[0], &bid, "accepted").await?;
     wait_contact(exec, &b.devices[0], &aid, "accepted").await
 }
+
+// The recipient's manifest changes while its second store cannot publish.
+pub(super) async fn manifest_outage(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
+    let (a, b, aid, bid) = super::pair(exec)?;
+    ready(exec, &a.devices[0], 2).await?;
+    ready(exec, &b.devices[0], 2).await?;
+    stores.down(1).await?;
+    exec.pair(&b, &b.devices[0], &b.devices[1], Some(&bid))
+        .await;
+    poll(exec, &b.devices[1], "info", json!({}), |v| {
+        v["accountReady"] == true && v["accountId"] == bid
+    })
+    .await?;
+    wait_contact(exec, &b.devices[1], &aid, "accepted").await?;
+    super::online(exec, &b, false).await?;
+    let nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-manifest-outage");
+    let sent = call(
+        exec,
+        &a.devices[0],
+        "send_dm",
+        json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)}),
+    )
+    .await?;
+    poll(exec, &a.devices[0], "dm_activity", json!({}), |v| {
+        v["items"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["deliveryId"] == sent["deliveryId"]
+                    && item["localDelivery"]["progress"] == "sent"
+            })
+        })
+    })
+    .await?;
+    super::online(exec, &a, false).await?;
+    super::online(exec, &b, true).await?;
+    for device in &b.devices {
+        super::wait_dm(exec, device, &aid, &nonce).await?;
+    }
+    Ok(())
+}
