@@ -15,11 +15,12 @@ pub(super) async fn known_contacts(exec: &Exec) -> Result<(), String> {
     .await?;
     wait_dm(exec, &b.devices[0], &aid, &nonce).await?;
     online(exec, &a, false).await?;
-    let held = call(
+    let held = super::poll(
         exec,
         &b.devices[0],
         "coverage_inbound_pressure",
         json!({"enabled":true}),
+        |_| true,
     )
     .await?;
     if held["held"].as_u64().unwrap_or(0) < 2 {

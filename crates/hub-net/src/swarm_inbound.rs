@@ -38,8 +38,15 @@ pub fn occupy(endpoint: iroh::EndpointId, enabled: bool) -> Result<usize, String
                 Err(_) => break,
             }
         }
-        if held.is_empty() {
-            return Err("no unknown endpoint admitted".into());
+        let expected = runtime
+            .limits()
+            .stranger_connections
+            .map_or(runtime.limits().max_connections, |limit| limit.total);
+        if held.len() != expected {
+            return Err(format!(
+                "unknown occupancy {}/{expected}; waiting for old connections to close",
+                held.len()
+            ));
         }
     }
     Ok(held.len())
