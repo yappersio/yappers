@@ -146,7 +146,12 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
             .await?;
         }
     }
-    for friendship in &exec.plan.friendships {
+    for friendship in exec
+        .plan
+        .friendships
+        .iter()
+        .filter(|_| exec.plan.coverage != [30])
+    {
         exec.befriend(friendship, "befriend").await;
         for (a, b) in [
             (&friendship.requester, &friendship.target),
@@ -177,7 +182,7 @@ mod isolation_tests {
     fn ranks_have_disjoint_accounts_and_no_base_actions() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let mut devices = std::collections::BTreeSet::new();
-        for rank in (1..=13).chain(16..=27) {
+        for rank in (1..=13).chain(16..=27).chain([30]) {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
                 assert!(devices.insert(device.id.clone()));
@@ -193,7 +198,7 @@ mod isolation_tests {
     #[test]
     fn round_two_cli_accepts_each_opt_in_rank() {
         use clap::Parser;
-        for rank in 16..=27 {
+        for rank in (16..=27).chain([30]) {
             let args =
                 crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", &rank.to_string()])
                     .unwrap();
@@ -208,5 +213,15 @@ mod isolation_tests {
         assert_eq!(fixture_plan(&full, 19).accounts[2].devices.len(), 2);
         let smoke = crate::orch::plan::generate(&crate::config::Config::smoke());
         assert_eq!(fixture_plan(&smoke, 19).accounts.len(), 2);
+    }
+    #[test]
+    fn offline_signup_starts_two_single_devices_with_a_deferred_friendship() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let plan = fixture_plan(&base, 30);
+        assert_eq!(plan.accounts.len(), 2);
+        assert!(plan.accounts.iter().all(|a| a.devices.len() == 1));
+        assert_eq!(plan.friendships.len(), 1);
+        assert_eq!(plan.friendships[0].requester, plan.accounts[0].id);
+        assert_eq!(plan.friendships[0].target, plan.accounts[1].id);
     }
 }

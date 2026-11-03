@@ -17,6 +17,7 @@ mod groups;
 mod hidden;
 mod mailbox;
 mod messages;
+mod offline_signup;
 mod pressure;
 mod push;
 mod relay;
@@ -152,7 +153,7 @@ pub async fn run(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for rank in &exec.config.coverage {
-        let mut stores = if matches!(rank, 16..=18 | 22 | 24) {
+        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30) {
             if exec.config.network.mailbox != "local" {
                 findings.push(Finding {
                     category: format!("coverage_rank_{rank}"),
@@ -205,10 +206,10 @@ pub async fn run(
             None
         };
         let initial_outage = async {
-            if matches!(*rank, 16 | 18) {
+            if matches!(*rank, 16 | 18 | 30) {
                 stores.as_mut().unwrap().down(1).await?;
             }
-            if *rank == 18 {
+            if matches!(*rank, 18 | 30) {
                 stores.as_mut().unwrap().down(0).await?;
             }
             Ok::<(), String>(())
@@ -332,6 +333,7 @@ async fn run_rank(
         .map(|_| ()),
         26 => pressure::known_contacts(exec).await,
         27 => pressure::network_restart(exec).await,
+        30 => offline_signup::run(exec, stores.ok_or("local stores missing")?).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

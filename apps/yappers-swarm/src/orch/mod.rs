@@ -47,7 +47,7 @@ use crate::{config::Config, now_ms};
 )]
 pub struct SwarmArgs {
     /// Directed coverage ranks, after normal convergence (comma separated).
-    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=27))]
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=30))]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
@@ -336,7 +336,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if config
         .coverage
         .iter()
-        .any(|rank| !((1..=14).contains(rank) || (16..=27).contains(rank)))
+        .any(|rank| !((1..=14).contains(rank) || (16..=27).contains(rank) || *rank == 30))
         || (config.coverage.contains(&14) && !config.bloat.enabled)
         || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
         || (args.infra_off && !config.coverage.is_empty())
