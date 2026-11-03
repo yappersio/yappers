@@ -51,8 +51,16 @@ pub(super) async fn manifest_outage(exec: &Exec, stores: &mut Stores) -> Result<
     })
     .await?;
     wait_contact(exec, &b.devices[1], &aid, "accepted").await?;
+    offline_delivery(exec).await
+}
+
+pub(super) async fn offline_delivery(exec: &Exec) -> Result<(), String> {
+    let (a, b, aid, bid) = super::pair(exec)?;
     super::online(exec, &b, false).await?;
-    let nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-manifest-outage");
+    let nonce = crate::nonce::item_nonce(
+        exec.config.seed,
+        &format!("coverage-store-{}", exec.plan.coverage[0]),
+    );
     let sent = call(
         exec,
         &a.devices[0],
@@ -95,4 +103,41 @@ pub(super) async fn pair_before_signup(exec: &Exec, stores: &mut Stores) -> Resu
         .await?;
     }
     Ok(())
+}
+
+pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
+    let (_, b, _, _) = super::pair(exec)?;
+    ready(exec, &b.devices[0], 2).await?;
+    let source = &stores.sources[2];
+    let store_id = source["storeId"]
+        .as_str()
+        .ok_or("custom store ID missing")?;
+    call(
+        exec,
+        &b.devices[0],
+        "mailbox_set",
+        json!({"choice":"custom", "sources":[source]}),
+    )
+    .await?;
+    poll(
+        exec,
+        &b.devices[0],
+        "coverage_mailbox_state",
+        json!({}),
+        |v| {
+            v["sources"].as_array().is_some_and(|rows| {
+                rows.len() == 1 && rows[0]["storeId"] == store_id && rows[0]["published"] == true
+            })
+        },
+    )
+    .await?;
+    poll(exec, &b.devices[0], "mailbox_status", json!({}), |v| {
+        v["choice"] == "custom"
+            && v["status"] == "configured"
+            && v["configuredStores"] == json!([store_id])
+    })
+    .await?;
+    stores.down(0).await?;
+    stores.down(1).await?;
+    offline_delivery(exec).await
 }

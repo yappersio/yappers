@@ -125,6 +125,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             swarm_hooks::mailbox_state(&bot.state).map_err(|e| CmdError::new("mailbox_fixture", e))
         }
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
+        "mailbox_set" => {
+            let setting =
+                serde_json::from_value(args).map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(&bot.state.set_mailbox_settings(setting).await?)?)
+        }
         "dm_page" => Ok(to_json(
             &bot.state.conversation_page(a.str("peer")?, None).await?,
         )?),
