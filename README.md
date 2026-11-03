@@ -45,12 +45,11 @@ Open <http://127.0.0.1:8080/> (English), `/tr/` (Turkish), `/privacy/`, `/tr/pri
 other path shows the 404 page. `python -m http.server -d public 8080` also works, without the
 headers.
 
-## Deploy (Cloudflare Pages)
+## Deploy (Cloudflare Workers)
 
-- **Git integration:** framework preset *None*, build command `node build.mjs` (or empty, since
-  `public/` is committed), build output directory `public`.
-- **Direct upload:** `npx wrangler pages deploy public --project-name <project>` from a machine
-  that has Wrangler.
+The site is the static-assets Worker `yappers` (`wrangler.jsonc`). Workers Builds is connected to
+this repository: a push to `main` runs `node build.mjs` and then `npx wrangler deploy`. The
+custom domain (yappers.io) is attached only when the owner says the site is ready.
 
 `public/_headers` sets the security headers: a Content-Security-Policy that allows only this
 site (scripts: `self` plus the SHA-256 of the inline boot script), `nosniff`, `X-Frame-Options`,
