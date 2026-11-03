@@ -404,7 +404,14 @@ pub type RoomScopedMemberProfileCards =
 pub const ROOM_SCOPED_SESSION_REACTION_STATES: usize = 64;
 const _: () = assert!(
     ROOM_SCOPED_SESSION_REACTION_STATES < 1 << 7
-        && 1 + 2 + 32 + 1 + ROOM_SCOPED_SESSION_REACTION_STATES * ROOM_SCOPED_REACTION_STATE_BYTES
+        && 1 + 2
+            + 32
+            + 1
+            + ROOM_SCOPED_SESSION_REACTION_STATES * ROOM_SCOPED_REACTION_STATE_BYTES
+            + 1
+            + 64
+            + 1
+            + ROOM_SCOPED_SESSION_REACTION_STATES * 53
             <= ROOM_SCOPED_SESSION_FRAME_BYTES,
     "a full reaction states frame must fit the scoped session frame budget"
 );
@@ -424,6 +431,21 @@ pub struct RoomScopedReactionSummary {
 /// #51: the messages one [`RoomScopedFrameKind::ReactionStatesWant`] names.
 pub type RoomScopedReactionTargets =
     BoundedVec<RoomScopedReactionSummary, ROOM_SCOPED_SESSION_REACTION_STATES>;
+
+/// Inclusive next storage key in a reaction catch-up page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RoomScopedReactionCursor {
+    pub target: RoomOperationId,
+    pub reactor: AccountId,
+}
+
+/// The original summaries and the next key, so a response can resume without
+/// session-local request state. Live pushes carry no continuation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedReactionContinuation {
+    pub targets: RoomScopedReactionTargets,
+    pub cursor: RoomScopedReactionCursor,
+}
 
 /// P-PRESENCE-SCALE D1: one eagerly pushed presence state and the delivery
 /// round its sender pushes it at, one entry of a

@@ -95,6 +95,7 @@ fn reaction_toggles_cost() {
                     channel_id,
                     reader_account,
                     &[message.create_operation_id],
+                    (None, 1),
                 )
                 .expect("read the owner's states");
             wire.push(

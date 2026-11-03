@@ -814,6 +814,58 @@ async fn changed_card_expiry_and_block_refresh_the_actual_actor_without_reviving
 }
 
 #[tokio::test]
+async fn blocked_peer_reconciliation_keeps_only_its_owned_removal_route_until_settled() {
+    let mut fixture = Fixture::new();
+    fixture.grow(1);
+    let local = fixture.identity.account_id();
+    let peer = fixture.peers[0].root.account_id();
+    let (mut runtime, mailbox) = start_fixture(&fixture).await;
+    let blocked = fixture
+        .app
+        .friend_private_decisions()
+        .block_ending_friendship(&fixture.device, peer, now_ms().unwrap())
+        .unwrap();
+    assert_eq!(blocked.ended.len(), 1);
+    runtime.reconcile_routes().await.unwrap();
+    assert!(
+        runtime.route_reconcile.states[&peer]
+            .route
+            .as_ref()
+            .unwrap()
+            .owns_removals_only()
+    );
+    assert!(
+        runtime
+            .route_reconcile
+            .endpoints
+            .get(&peer)
+            .is_none_or(BTreeSet::is_empty)
+    );
+    fixture
+        .app
+        .store()
+        .outbox()
+        .cancel(
+            blocked.ended[0].delivery.envelope.delivery_id,
+            now_ms().unwrap(),
+        )
+        .unwrap();
+    fixture.app.notify_network_route_peer_changed(local, peer);
+    runtime.reconcile_routes().await.unwrap();
+    assert!(!runtime.delivery_peers.contains(&peer));
+    assert!(
+        !fixture
+            .app
+            .store()
+            .relationships()
+            .peer_is_retired(local, peer)
+            .unwrap()
+    );
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
 async fn newer_block_during_awaited_install_keeps_a_follow_up_and_cannot_publish_stale_endpoint_state()
  {
     let mut fixture = Fixture::new();
@@ -1009,7 +1061,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
             now_ms().unwrap()
         )
         .unwrap(),
-        Some(true)
+        Some(Some(removal.envelope.delivery_id))
     );
     assert_eq!(book.work.removal_rows, 102);
     fixture.app.notify_network_route_peer_changed(local, peer);

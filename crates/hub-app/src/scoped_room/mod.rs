@@ -1782,6 +1782,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, Some(channel_id))?;
 
         self.grant_channel_access_with_history_locked(
             device, room_id, channel_id, grantee, mode, history, now_ms,
@@ -2024,6 +2025,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, Some(channel_id))?;
 
         self.revoke_channel_access_locked(device, room_id, channel_id, grant_operation_id, now_ms)
     }
@@ -4874,7 +4876,11 @@ impl ScopedRoomUseCases {
         let mut index_batch = index::IndexBatch::new(&self.app, room_id);
         let mut governance_rows = None;
         if let Some(authored) = authored {
-            index_batch.plan_governance(&authored.changed_epochs, &authored_governance)?;
+            index_batch.plan_governance(
+                &authored.changed_epochs,
+                &authored_governance,
+                &authored.changed_content,
+            )?;
             governance_rows = Some(authored.rows);
         }
         for operation in &content {

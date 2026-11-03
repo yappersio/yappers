@@ -872,10 +872,17 @@ pub(super) fn records_for(
     topic: RoomScopeId,
     targets: &[RoomOperationId],
     limit: usize,
+    cursor: Option<hub_core::room_scoped_session::RoomScopedReactionCursor>,
 ) -> Result<Vec<RoomScopedReactionState>, ScopedRoomError> {
     let mut records = Vec::new();
     for target in targets {
-        let (start, end) = prefix_range(&pair(topic, *target), REACTION_STATES_KEY_BYTES);
+        if cursor.is_some_and(|cursor| *target < cursor.target) {
+            continue;
+        }
+        let (mut start, end) = prefix_range(&pair(topic, *target), REACTION_STATES_KEY_BYTES);
+        if let Some(cursor) = cursor.filter(|cursor| cursor.target == *target) {
+            start = [pair(topic, *target).as_slice(), cursor.reactor.as_bytes()].concat();
+        }
         for (_, value) in store.room_scoped_index_range(
             Table::ReactionStates,
             &start,
@@ -923,13 +930,13 @@ impl ScopedRoomUseCases {
         if states.is_empty() {
             return Ok(Vec::new());
         }
-        let state = governance::state(&self.app, room_id)?;
         let local = self.local_account_id()?;
         let mut manifests = BTreeMap::new();
         let owner = self.room_owner(room_id)?;
         let _guard = owner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let state = governance::state(&self.app, room_id)?;
         let mut batch = IndexBatch::new(&self.app, room_id);
         let mut taken = Vec::new();
         let mut channels = std::collections::BTreeSet::new();
@@ -948,15 +955,14 @@ impl ScopedRoomUseCases {
             };
             let target = unsigned.target_create_operation_id;
             let reactor = unsigned.reactor_account_id;
-            // Only a message of the channel this device shows the local
-            // account takes states.
-            match batch.reaction_target(target) {
-                Ok(Some(found))
-                    if found.channel_id == unsigned.channel_id
-                        && state
-                            .channel_history(local, found.channel_id)
-                            .is_some_and(|history| history.shows(found.created_at_ms)) => {}
-                _ => continue,
+            let Some(history) = state.channel_history(local, unsigned.channel_id) else {
+                continue;
+            };
+            if !batch
+                .reaction_target_in_history(target, unsigned.channel_id, &history)
+                .is_ok_and(|shown| shown)
+            {
+                continue;
             }
             let manifest = manifests.entry(reactor).or_insert_with(|| {
                 self.resolve_authority(room_id, reactor)
@@ -1017,13 +1023,18 @@ impl ScopedRoomUseCases {
 
     /// #51: the reaction states this device holds of `targets` in
     /// `channel_id`, newest per (target, reactor), of the messages
-    /// `reader`'s history of the channel shows: what it serves a peer.
+    /// `reader`'s history shows, from the inclusive cursor. Reads at most one
+    /// frame plus one lookahead record, regardless of the requested limit.
     pub fn reaction_states_for(
         &self,
         room_id: RoomId,
         channel_id: RoomChannelId,
         reader: AccountId,
         targets: &[RoomOperationId],
+        page: (
+            Option<hub_core::room_scoped_session::RoomScopedReactionCursor>,
+            usize,
+        ),
     ) -> Result<Vec<RoomScopedReactionState>, ScopedRoomError> {
         let topic = super::index::channel_topic(room_id, channel_id)?;
         let state = governance::state(&self.app, room_id)?;
@@ -1041,7 +1052,14 @@ impl ScopedRoomUseCases {
                 shown.push(*target);
             }
         }
-        records_for(self.app.store(), topic, &shown, usize::MAX)
+        records_for(
+            self.app.store(),
+            topic,
+            &shown,
+            page.1
+                .min(hub_core::room_scoped_session::ROOM_SCOPED_SESSION_REACTION_STATES + 1),
+            page.0,
+        )
     }
 }
 
@@ -1057,9 +1075,8 @@ mod tests {
         wire::{Ed25519Signature, WireVersion},
     };
 
-    #[test]
-    fn a_stored_state_round_trips_its_derived_prefix_and_record() {
-        let stored = StoredState {
+    fn stored_fixture() -> StoredState {
+        StoredState {
             pending: true,
             counted: 0b10,
             set: vec![("👍".to_owned(), 5), ("🎉".to_owned(), 9)],
@@ -1083,9 +1100,128 @@ mod tests {
                 },
                 device_signature: Ed25519Signature::from_bytes([8; 64]),
             },
-        };
+        }
+    }
+
+    #[test]
+    fn a_stored_state_round_trips_its_derived_prefix_and_record() {
+        let stored = stored_fixture();
         let bytes = stored.encode().unwrap();
         assert_eq!(StoredState::decode(&bytes).unwrap(), stored);
         assert_eq!(stored.counted_entries(), vec![("🎉".to_owned(), 9)]);
+    }
+    #[test]
+    fn three_hundred_reactors_converge_through_bounded_wire_pages() {
+        use super::super::{reaction_sync, sync::WriterQueue};
+        use hub_core::room_scoped_session::{RoomScopedFrame, RoomScopedFrameKind};
+        let directory = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(crate::HubApp::open(Some(directory.path())).unwrap());
+        let password = hub_crypto::VaultPassword::new("reaction-pages");
+        let identity = app
+            .create_account(crate::InitialVaultProtector::Password(&password))
+            .unwrap()
+            .account()
+            .identity();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let device = unlocked.signing_device();
+        let rooms = app.scoped_rooms();
+        let room = rooms.create_space(device, "pages", 1_000).unwrap().room_id;
+        let channel = rooms
+            .create_channel(device, room, "general", 1_100)
+            .unwrap();
+        let target = rooms
+            .send_text(device, room, channel, "react", 1_200)
+            .unwrap()
+            .operation_id;
+        let mut prototype = stored_fixture();
+        prototype.record.unsigned.room_id = room;
+        prototype.record.unsigned.channel_id = channel;
+        prototype.record.unsigned.target_create_operation_id = target;
+        let topic = prototype.record.unsigned.topic().unwrap();
+        let mut batch = IndexBatch::new(&app, room);
+        let mut expected = BTreeMap::new();
+        // Seed retained rows to isolate catch-up from provisioning 300 accounts.
+        for n in 1..=300_u32 {
+            let mut stored = prototype.clone();
+            let mut id = [0x91; 32];
+            id[..4].copy_from_slice(&n.to_be_bytes());
+            let reactor = AccountId::from_bytes(id);
+            stored.record.unsigned.reactor_account_id = reactor;
+            put(batch.rows(), topic, &stored).unwrap();
+            expected.insert(reactor, stored.record);
+        }
+        app.store()
+            .commit_room_scoped_index(&batch.finish().unwrap().rows)
+            .unwrap();
+        let reader = identity.account_id();
+        assert_eq!(
+            rooms
+                .reaction_states_for(room, channel, reader, &[target], (None, usize::MAX))
+                .unwrap()
+                .len(),
+            65
+        );
+        let (queue, mut answers) = WriterQueue::new_for_test();
+        let mut budget = reaction_sync::AnswerBudget::default();
+        let mut targets = vec![(target, Some((0, [0; 16])))];
+        let mut cursor = None;
+        let mut received = BTreeMap::new();
+        let mut pages = 0;
+        loop {
+            reaction_sync::serve(
+                &app,
+                room,
+                reader,
+                &queue,
+                topic,
+                &targets,
+                &mut budget,
+                cursor,
+            );
+            let answer = answers.try_recv().unwrap().frame;
+            assert!(answers.try_recv().is_err(), "one bounded frame per page");
+            let decoded: RoomScopedFrame =
+                decode_canonical_body(&encode_canonical_body(&answer).unwrap()).unwrap();
+            let RoomScopedFrameKind::ReactionStates { states, next, .. } = decoded.kind else {
+                unreachable!()
+            };
+            for record in states.into_inner() {
+                assert!(
+                    received
+                        .insert(record.unsigned.reactor_account_id, record)
+                        .is_none()
+                );
+            }
+            pages += 1;
+            assert!(pages <= 5, "catch-up makes progress");
+            let Some(next) = next else { break };
+            let want = RoomScopedFrame {
+                version: WireVersion::new(),
+                kind: RoomScopedFrameKind::ReactionStatesWant {
+                    topic,
+                    targets: next.targets,
+                    cursor: Some(next.cursor),
+                    ext: Default::default(),
+                },
+            };
+            let decoded: RoomScopedFrame =
+                decode_canonical_body(&encode_canonical_body(&want).unwrap()).unwrap();
+            let RoomScopedFrameKind::ReactionStatesWant {
+                cursor: after,
+                targets: wanted,
+                ..
+            } = decoded.kind
+            else {
+                unreachable!()
+            };
+            targets = wanted
+                .as_slice()
+                .iter()
+                .map(|summary| (summary.target, Some((summary.count, summary.digest))))
+                .collect();
+            cursor = after;
+        }
+        assert_eq!(pages, 5);
+        assert_eq!(received, expected);
     }
 }

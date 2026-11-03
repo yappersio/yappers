@@ -2733,7 +2733,8 @@ async fn handle_inbound_frame(
         // #51: see `super::reaction_sync`. A state's signature and its
         // reactor's standing decide, never the peer that relays it; a peer
         // that may not read the channel is ignored.
-        RoomScopedFrameKind::ReactionStates { topic, states } => {
+        RoomScopedFrameKind::ReactionStates { topic, states, next } => {
+            let exhausted = states.is_empty();
             if gossip.peer_may_read(&topic) {
                 match app
                     .scoped_rooms()
@@ -2747,9 +2748,19 @@ async fn handle_inbound_frame(
                     }
                 }
             }
+            if gossip.peer_may_read(&topic) && let Some(next) = next {
+                // A budget-only response resumes after refill, never in a tight loop.
+                if exhausted { tokio::time::sleep(std::time::Duration::from_secs(1)).await; }
+                queue.enqueue_live(RoomScopedFrame {
+                    version: WireVersion::new(),
+                    kind: RoomScopedFrameKind::ReactionStatesWant {
+                        topic, targets: next.targets, cursor: Some(next.cursor), ext: Default::default(),
+                    },
+                })?;
+            }
             Ok(LoopControl::Continue)
         }
-        RoomScopedFrameKind::ReactionStatesWant { topic, targets, .. } => {
+        RoomScopedFrameKind::ReactionStatesWant { topic, targets, cursor, .. } => {
             if gossip.peer_may_read(&topic) {
                 let targets: Vec<_> = targets
                     .as_slice()
@@ -2764,6 +2775,7 @@ async fn handle_inbound_frame(
                     topic,
                     &targets,
                     &mut peer.reaction_answers,
+                    cursor,
                 );
             }
             Ok(LoopControl::Continue)
@@ -3089,7 +3101,15 @@ async fn handle_inbound_frame(
         // ADR 0055 plan slice S46g: topic pulls (see the module doc's "Topic
         // pulls").
         RoomScopedFrameKind::TopicPull(pull) => {
-            serve_topic_pull(app, room_id, peer_account_id, queue, peer, pull)?;
+            let topic = pull.topic;
+            match serve_topic_pull(app, room_id, peer_account_id, queue, peer, pull) {
+                Err(ScopedSyncError::App(ScopedRoomError::Pending { .. })) => {
+                    // No window was sent; retry after the owned index work settles.
+                    peer.served.remove(&topic);
+                    send_pull_end(queue, topic, 0, false)?;
+                }
+                result => result?,
+            }
             Ok(LoopControl::Continue)
         }
         RoomScopedFrameKind::TopicPullEnd {
@@ -9452,6 +9472,7 @@ fn serve_history_pull(
             pull.topic,
             &targets,
             &mut peer.reaction_answers,
+            None,
         );
     }
     Ok(())

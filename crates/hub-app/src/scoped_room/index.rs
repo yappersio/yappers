@@ -67,10 +67,9 @@
 //! chain while the statement is missing), and 0 for a lane without effect --
 //! unless a statement's cutoff keeps the position; the rest is refused and
 //! a refusal marker stops asking for it until the floor moves. The
-//! transaction that first stores a loss snapshots every chain of each of its
-//! subjects in each channel, and whether this device was caught up there:
-//! what a statement of that loss states later (`super::denial`), and the
-//! only statements a sweep may author (`super::sweep`).
+//! transaction first storing a mandatory loss snapshots its subjects' chains
+//! and caught-up state. Statement-free losses defer that work to bounded
+//! reconciliation. These snapshots feed later cuts and sweeps.
 //!
 //! # Unread counters
 //!
@@ -1701,16 +1700,13 @@ impl<'a> Rows<'a> {
     }
 }
 
-/// Whether a governance operation changes nothing a content judgment reads
-/// (design section 5.1 "Skipping"): names and topics, categories and placements,
-/// the avatar, pins, the history policy, mailbox routes and new invites, the
-/// word filter and its approvals (test round 1, T34), the moderation
-/// records (P-MODERATION-SCALE), which only the read side applies, and join
-/// links (6e E1).
-fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
+/// Controls that need no lane permission reconciliation. Epoch changes use
+/// their own bounded queue; presentation-only changes do not touch profiles.
+pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
-        Ok(DecodedRoomScopedControlAction::SpaceUpdated(_)
+        Ok(DecodedRoomScopedControlAction::ChannelKeyEpoch(_)
+            | DecodedRoomScopedControlAction::SpaceUpdated(_)
             | DecodedRoomScopedControlAction::ChannelUpdated(_)
             | DecodedRoomScopedControlAction::CategoryCreated(_)
             | DecodedRoomScopedControlAction::CategoryUpdated(_)
@@ -1776,6 +1772,19 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
             | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_))
     )
+}
+
+fn deferred_chain_losses(state: &GovernanceState, chain: &IndexChain) -> BTreeSet<RoomOperationId> {
+    let lane = &chain.lane;
+    let mut losses = state.permission_losses_for(lane.account_id, lane.channel_id);
+    losses.retain(|loss| state.permission_loss_covers(*loss, lane.account_id, lane.membership));
+    losses.extend(lane_losses(state, lane).into_iter().filter(|loss| {
+        state.statement_free(*loss)
+            && state
+                .loss_incarnations(*loss, lane.account_id)
+                .contains(&lane.membership)
+    }));
+    losses
 }
 
 const PERMISSION_PAIR_CHUNK: usize = 8;
@@ -1930,7 +1939,7 @@ pub(super) struct IndexBatch<'a> {
     /// The room's governance its content is judged by (ADR 0055 plan slice
     /// S46m), read once per batch: every governance record the batch stores
     /// is in it already.
-    state: Option<Arc<GovernanceState>>,
+    pub(super) state: Option<Arc<GovernanceState>>,
     /// Only the owned deferred worker/rebuild may consume dirty derived rows.
     permission_reconciling: bool,
     /// Chain states read or computed, as last written.
@@ -2147,16 +2156,22 @@ impl<'a> IndexBatch<'a> {
         Ok(state)
     }
 
-    /// A content row, if stored.
+    fn stored_content(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Result<Option<ContentRow>, ScopedRoomError> {
+        self.rows
+            .get(Table::Content, &content_key(operation_id))?
+            .map(|raw| ContentRow::decode(&raw))
+            .transpose()
+    }
+
+    /// A content row whose projection is current.
     fn content(
         &self,
         operation_id: RoomOperationId,
     ) -> Result<Option<ContentRow>, ScopedRoomError> {
-        let row = self
-            .rows
-            .get(Table::Content, &content_key(operation_id))?
-            .map(|raw| ContentRow::decode(&raw))
-            .transpose()?;
+        let row = self.stored_content(operation_id)?;
         if let Some(row) = &row {
             self.require_permission_fresh(row.chain.lane.channel_id)?;
         }
@@ -2221,7 +2236,8 @@ impl<'a> IndexBatch<'a> {
         let named = lane_profile(state, chain.lane, anchors, |_| true);
         let mut stored = BTreeSet::new();
         for tip in &named.tips {
-            if self.content(tip.tip)?.is_some() {
+            // Tip availability depends on retained bytes, not a fresh message projection.
+            if self.stored_content(tip.tip)?.is_some() {
                 stored.insert(tip.tip);
             }
         }
@@ -3042,6 +3058,12 @@ impl<'a> IndexBatch<'a> {
         if !self.permission_reconciling
             && self.judging != Judging::Rebuild
             && self.permission_dirty(lane.channel_id)?
+            && (!matches!(
+                room_scoped_writer_action_kind(operation),
+                Ok(RoomScopedWriterActionKind::OPENED
+                    | RoomScopedWriterActionKind::ANCHORED
+                    | RoomScopedWriterActionKind::KEYS_SEALED_V2)
+            ) || !self.prepare_structural_profile(&lane)?)
         {
             return Ok(ContentJudgment::Pending(Vec::new()));
         }
@@ -4306,23 +4328,16 @@ impl<'a> IndexBatch<'a> {
         self.enqueue(topic, &task)
     }
 
-    /// Plans what `operations`, the governance this batch stores -- newly
-    /// admitted, or authored here -- change of the content index (design
-    /// section 5.1 and section 5.2), the room's evaluator holding them
-    /// already (ADR 0055 plan slice S46m): in every channel they may touch
-    /// -- every channel for a Space-scope operation, else its own -- each
-    /// (channel, account) pair with lanes whose fingerprint moved has its
-    /// chains re-judged, and every epoch of `changed_epochs`, those whose
-    /// announcement's standing the batch moved, queues the content bound to
-    /// it. Content-neutral operations plan nothing, and a batch storing no
-    /// governance reads no governance at all. Call before judging the
-    /// batch's content, which is judged against them.
+    /// Plans index work against governance the batch already admitted. Individual
+    /// gains visit only their subjects' lanes; broad changes retain a bounded,
+    /// restartable reconciliation job. Content-neutral records plan nothing.
     pub(super) fn plan_governance(
         &mut self,
         changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
         operations: &[SignedRoomScopedOperation],
+        changed: &BTreeSet<RoomOperationId>,
     ) -> Result<(), ScopedRoomError> {
-        if operations.is_empty() {
+        if operations.is_empty() && changed.is_empty() {
             return Ok(());
         }
         if self.rows.get(Table::IndexMeta, &index_meta_key(self.room_id))?.is_none()
@@ -4334,6 +4349,20 @@ impl<'a> IndexBatch<'a> {
         // Root seals can precede their Space announcement. Rejudge them through the
         // existing bounded epoch fallout queue when that dependency arrives.
         let state = self.state()?;
+        let stored: BTreeSet<_> = operations
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        if !changed.is_subset(&stored) {
+            let mut scopes = operations
+                .iter()
+                .filter(|operation| !content_neutral(operation))
+                .map(|operation| operation.unsigned.id_body.scope.channel_id);
+            let first = scopes.next().flatten();
+            let scope = first.filter(|channel| scopes.all(|scope| scope == Some(*channel)));
+            self.defer_permission_scope(scope, false)?;
+            self.recount_permission_scope(scope, None)?;
+        }
         for (line, epoch) in changed_epochs {
             if *line == state.space_line() {
                 for (channel, _) in state.channels() {
@@ -4348,30 +4377,123 @@ impl<'a> IndexBatch<'a> {
             }
         }
         self.release_named_seals(operations)?;
+        // Retained states can count again without a new reaction arriving.
+        for operation in operations {
+            let reactor = match decode_room_scoped_control_action(operation) {
+                Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::AdminAppointed(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) => {
+                    match action.grantee {
+                        hub_core::room_scoped_control::RoomChannelAccessGrantee::Member {
+                            account_id,
+                            ..
+                        } => Some(account_id),
+                        _ => None,
+                    }
+                }
+                Ok(
+                    DecodedRoomScopedControlAction::RoleUpdated(_)
+                    | DecodedRoomScopedControlAction::OwnershipTransferred(_),
+                ) => None,
+                _ => continue,
+            };
+            self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, reactor)?;
+        }
+
+        // Statement-free losses are already retained once in governance. Keep
+        // their reconciliation by reference, not one snapshot per room member.
+        let deferred: BTreeSet<_> = operations
+            .iter()
+            .filter(|operation| {
+                permission_control(operation)
+                    || (is_loss(operation) && state.statement_free(operation.unsigned.operation_id))
+            })
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
         for operation in operations
             .iter()
-            .filter(|operation| permission_control(operation))
+            .filter(|operation| deferred.contains(&operation.unsigned.operation_id))
         {
             self.defer_permissions(operation)?;
-            // #51: a channel's permissions changed: its reaction states are
-            // judged again.
-            let channels: Vec<RoomChannelId> = match operation.unsigned.id_body.scope.channel_id {
-                Some(channel_id) => vec![channel_id],
-                None => self
-                    .state()?
-                    .channels()
-                    .map(|(channel_id, _)| channel_id)
-                    .collect(),
-            };
-            for channel_id in channels {
-                let topic = channel_topic(self.room_id, channel_id)?;
-                super::reaction_states::recount(&mut self.rows, self.room_id, topic, None);
-            }
+            self.recount_permission_scope(operation.unsigned.id_body.scope.channel_id, None)?;
         }
+        let created_channels: BTreeSet<_> = operations
+            .iter()
+            .filter(|operation| {
+                matches!(
+                    decode_room_scoped_control_action(operation),
+                    Ok(DecodedRoomScopedControlAction::ChannelCreated(_))
+                )
+            })
+            .filter_map(|operation| operation.unsigned.id_body.scope.channel_id)
+            .collect();
         let planned: Vec<&SignedRoomScopedOperation> = operations
             .iter()
-            .filter(|operation| !content_neutral(operation) && !permission_control(operation))
+            .filter(|operation| {
+                !content_neutral(operation)
+                    && !deferred.contains(&operation.unsigned.operation_id)
+                    && !operation
+                        .unsigned
+                        .id_body
+                        .scope
+                        .channel_id
+                        .is_some_and(|channel| created_channels.contains(&channel))
+            })
             .collect();
+        // A join or individual grant changes only its subject's writer lanes.
+        // Unknown/broad controls use the existing durable bounded worker.
+        let mut affected = Some(BTreeSet::new());
+        for operation in &planned {
+            use hub_core::room_scoped_control::RoomChannelAccessGrantee;
+            let subject = match decode_room_scoped_control_action(operation) {
+                Ok(
+                    DecodedRoomScopedControlAction::SpaceCreated(_)
+                    | DecodedRoomScopedControlAction::ChannelCreated(_)
+                    | DecodedRoomScopedControlAction::RoleDefined(_)
+                    | DecodedRoomScopedControlAction::ChannelKeyEpoch(_),
+                ) => continue,
+                Ok(DecodedRoomScopedControlAction::Denial(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::DeviceRevoked(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::RevocationCutoff(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                    Some(action.target_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::RoleAssigned(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::AdminAppointed(action)) => {
+                    Some(action.subject_account_id)
+                }
+                Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) => {
+                    match action.grantee {
+                        RoomChannelAccessGrantee::Member { account_id, .. } => Some(account_id),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            match (affected.as_mut(), subject) {
+                (Some(accounts), Some(account)) => {
+                    accounts.insert(account);
+                }
+                _ => affected = None,
+            }
+        }
+        if affected.is_none() {
+            for operation in &planned {
+                self.defer_permissions(operation)?;
+            }
+        }
         let mut channels: BTreeSet<RoomChannelId> = BTreeSet::new();
         if !self.permission_work_pending()?
             && planned
@@ -4386,13 +4508,18 @@ impl<'a> IndexBatch<'a> {
                 .filter_map(|operation| operation.unsigned.id_body.scope.channel_id),
         );
         channels.extend(changed_epochs.iter().map(|(channel_id, _)| *channel_id));
-        self.state = None;
         // P-MODERATION-SCALE: a moderation record changes no content row, only
         // what its channels show, which their unread counters count again.
         for channel_id in moderated_channels(&*self.state()?, operations) {
             self.counter_stale(channel_id);
         }
         self.snapshot_losses(operations)?;
+        if affected
+            .as_ref()
+            .is_some_and(|accounts| accounts.len().saturating_mul(channels.len()) > 64)
+        {
+            self.defer_permission_scope(None, false)?;
+        }
         if self.permission_work_pending()? {
             // Cutoff records in the same permission loss batch must not fall
             // back into the eager all-pair scanner. Coalesce their actual scopes
@@ -4411,7 +4538,61 @@ impl<'a> IndexBatch<'a> {
             }
         } else {
             for channel_id in channels {
-                self.plan_channel(channel_id, changed_epochs)?;
+                self.plan_channel(
+                    channel_id,
+                    affected.as_ref().expect("broad work was deferred"),
+                    changed_epochs,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn recount_permission_scope(
+        &mut self,
+        channel: Option<RoomChannelId>,
+        reactor: Option<AccountId>,
+    ) -> Result<(), ScopedRoomError> {
+        let channels = match channel {
+            Some(channel) => vec![channel],
+            None => self
+                .state()?
+                .channels()
+                .map(|(channel, _)| channel)
+                .collect(),
+        };
+        for channel in channels {
+            let topic = channel_topic(self.room_id, channel)?;
+            let (table, first, last) = match reactor {
+                Some(reactor) => (
+                    Table::ReactionReactors,
+                    hub_store::reaction_reactors_key(
+                        topic,
+                        reactor,
+                        RoomOperationId::from_bytes(ZERO_ID),
+                    ),
+                    hub_store::reaction_reactors_key(
+                        topic,
+                        reactor,
+                        RoomOperationId::from_bytes(MAX_ID),
+                    ),
+                ),
+                None => (
+                    Table::ReactionStates,
+                    hub_store::reaction_states_key(
+                        topic,
+                        RoomOperationId::from_bytes(ZERO_ID),
+                        AccountId::from_bytes(ZERO_ID),
+                    ),
+                    hub_store::reaction_states_key(
+                        topic,
+                        RoomOperationId::from_bytes(MAX_ID),
+                        AccountId::from_bytes(MAX_ID),
+                    ),
+                ),
+            };
+            if !self.rows.range(table, &first, &last, 1)?.is_empty() {
+                super::reaction_states::recount(&mut self.rows, self.room_id, topic, reactor);
             }
         }
         Ok(())
@@ -4421,55 +4602,65 @@ impl<'a> IndexBatch<'a> {
     fn plan_channel(
         &mut self,
         channel_id: RoomChannelId,
+        accounts: &BTreeSet<AccountId>,
         changed_epochs: &BTreeSet<(RoomChannelId, ChannelKeyEpochId)>,
     ) -> Result<(), ScopedRoomError> {
         let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
-        let lanes = self.rows.range(
-            Table::Lanes,
-            &lanes_key(
-                topic,
-                AccountId::from_bytes(ZERO_ID),
-                RoomOperationId::from_bytes(ZERO_ID),
-            ),
-            &lanes_key(
-                topic,
-                AccountId::from_bytes(MAX_ID),
-                RoomOperationId::from_bytes(MAX_ID),
-            ),
-            usize::MAX,
-        )?;
-        let mut by_account: BTreeMap<AccountId, Vec<RoomScopeId>> = BTreeMap::new();
-        for (key, value) in lanes {
-            let mut key_input = RowReader(&key);
-            key_input.id()?;
-            let account_id = AccountId::from_bytes(key_input.id()?);
-            key_input.id()?;
-            key_input.finish()?;
-            let mut value_input = RowReader(&value);
-            let lane_scope = RoomScopeId::from_bytes(value_input.id()?);
-            value_input.finish()?;
-            by_account.entry(account_id).or_default().push(lane_scope);
-        }
-        for (account_id, lanes) in by_account {
+        for account_id in accounts.iter().copied() {
+            let lanes = self.rows.range(
+                Table::Lanes,
+                &lanes_key(topic, account_id, RoomOperationId::from_bytes(ZERO_ID)),
+                &lanes_key(topic, account_id, RoomOperationId::from_bytes(MAX_ID)),
+                PERMISSION_PAIR_CHUNK + 1,
+            )?;
+            #[cfg(test)]
+            self.app
+                .scoped_room_runtime
+                .index_knobs()
+                .note_permission_pairs(1);
+            if lanes.is_empty() {
+                continue;
+            }
+            if lanes.len() > PERMISSION_PAIR_CHUNK {
+                self.defer_permission_scope(Some(channel_id), false)?;
+                return Ok(());
+            }
+            let mut scopes = Vec::with_capacity(lanes.len());
+            for (_, value) in lanes {
+                let mut input = RowReader(&value);
+                scopes.push(RoomScopeId::from_bytes(input.id()?));
+                input.finish()?;
+            }
             let fingerprint = content_fingerprint(&*state, channel_id, account_id);
             let key = fingerprints_key(self.room_id, topic, account_id);
             if self.rows.get(Table::Fingerprints, &key)?.as_deref() == Some(&fingerprint[..]) {
                 continue;
             }
-            self.rows
-                .put(Table::Fingerprints, &key, fingerprint.to_vec());
-            for lane_scope in lanes {
+            for lane_scope in scopes {
                 let (start, end) = (
                     lane_chain_key(lane_scope, DeviceId::from_bytes(ZERO_ID), 0),
                     lane_chain_key(lane_scope, DeviceId::from_bytes(MAX_ID), u32::MAX),
                 );
-                let chains = self.rows.range(Table::Chains, &start, &end, usize::MAX)?;
+                let chains =
+                    self.rows
+                        .range(Table::Chains, &start, &end, PERMISSION_PAIR_CHUNK + 1)?;
+                if chains.len() > PERMISSION_PAIR_CHUNK {
+                    self.defer_permission_scope(Some(channel_id), false)?;
+                    return Ok(());
+                }
+                #[cfg(test)]
+                self.app
+                    .scoped_room_runtime
+                    .index_knobs()
+                    .note_permission_chains(chains.len());
                 for (chain_key, value) in chains {
                     let (chain, old) = ChainState::decode(&chain_key, &value)?;
                     self.recompute_chain(chain, &old, old.clone(), &state)?;
                 }
             }
+            self.rows
+                .put(Table::Fingerprints, &key, fingerprint.to_vec());
         }
         let epochs = changed_epochs
             .iter()
@@ -4485,22 +4676,21 @@ impl<'a> IndexBatch<'a> {
         Ok(())
     }
 
-    /// Snapshots every loss among `operations`, governance this batch stores
-    /// (design section 5.9), before anything is re-judged against them, so
-    /// the chains' store floors read the snapshots: in each channel it may
-    /// touch -- its own for a channel access
-    /// revocation, else every channel this device knows -- for each of its
-    /// subjects, a marker recording whether this device was caught up on
-    /// the channel and, for each chain of the subject's lanes there under
-    /// an incarnation the loss takes (the revoked device's alone for a
-    /// device loss), the greatest position this device stores.
+    /// Captures mandatory loss cutoffs before rejudging content. Statement-free
+    /// losses stay referenced in governance; reconciliation snapshots their
+    /// indexed chains on demand instead of expanding the room's member roster.
     fn snapshot_losses(
         &mut self,
         operations: &[SignedRoomScopedOperation],
     ) -> Result<(), ScopedRoomError> {
+        let state = self.state()?;
         let losses: Vec<(RoomOperationId, Option<RoomChannelId>)> = operations
             .iter()
-            .filter(|operation| is_loss(operation) && !permission_control(operation))
+            .filter(|operation| {
+                is_loss(operation)
+                    && !permission_control(operation)
+                    && !state.statement_free(operation.unsigned.operation_id)
+            })
             .map(|operation| {
                 (
                     operation.unsigned.operation_id,
@@ -4573,6 +4763,64 @@ impl<'a> IndexBatch<'a> {
         }
         Ok(())
     }
+    // Loss batches carry keys/anchors too. Reconcile just that writer when
+    // necessary; ordinary content and index repairs still wait. Updating one
+    // chain must not mark the account's other chains fresh.
+    fn prepare_structural_profile(&mut self, lane: &LaneChainId) -> Result<bool, ScopedRoomError> {
+        match self.require_current_index_codec() {
+            Ok(()) => {}
+            Err(ScopedRoomError::Pending { .. }) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        let repair = REPAIR_REVISION.to_be_bytes();
+        for channel in [None, Some(lane.channel_id)] {
+            if self
+                .rows
+                .get(
+                    Table::IndexMeta,
+                    &permission_marker_key(self.room_id, channel),
+                )?
+                .is_some_and(|raw| raw.as_slice() == repair)
+            {
+                return Ok(false);
+            }
+        }
+        let topic = channel_topic(self.room_id, lane.channel_id)?;
+        let state = self.state()?;
+        let stored = self.rows.get(
+            Table::Fingerprints,
+            &fingerprints_key(self.room_id, topic, lane.account_id),
+        )?;
+        let Some(stored) = stored else {
+            return Ok(self
+                .rows
+                .range(
+                    Table::Lanes,
+                    &lanes_key(topic, lane.account_id, RoomOperationId::from_bytes(ZERO_ID)),
+                    &lanes_key(topic, lane.account_id, RoomOperationId::from_bytes(MAX_ID)),
+                    1,
+                )?
+                .is_empty());
+        };
+        if stored.as_slice() == content_fingerprint(&*state, lane.channel_id, lane.account_id) {
+            return Ok(true);
+        }
+        let chain = IndexChain::of(self.room_id, *lane)?;
+        if let Some(raw) = self.rows.get(Table::Chains, &chain.key())? {
+            let (_, old) = ChainState::decode(&chain.key(), &raw)?;
+            for loss in deferred_chain_losses(&state, &chain) {
+                let caught = self.app.scoped_room_runtime.permission_receipt_caught_up(
+                    self.room_id,
+                    loss,
+                    topic,
+                );
+                self.snapshot_permission_chain(loss, &chain, &old, caught)?;
+            }
+            self.recompute_chain(chain, &old, old.clone(), &state)?;
+        }
+        Ok(true)
+    }
+
     fn permission_dirty(&self, channel: RoomChannelId) -> Result<bool, ScopedRoomError> {
         Ok(self
             .rows
@@ -4845,14 +5093,13 @@ impl<'a> IndexBatch<'a> {
                     examined_chains += 1;
                     let (chain, old) = ChainState::decode(&chain_key, &value)?;
                     let actual_channel = chain.lane.channel_id;
-                    for loss in state.permission_losses_for(account, actual_channel) {
-                        if state.permission_loss_covers(loss, account, chain.lane.membership) {
-                            let caught_up = self
-                                .app
-                                .scoped_room_runtime
-                                .permission_receipt_caught_up(self.room_id, loss, topic);
-                            self.snapshot_permission_chain(loss, &chain, &old, caught_up)?;
-                        }
+                    for loss in deferred_chain_losses(&state, &chain) {
+                        let caught_up = self.app.scoped_room_runtime.permission_receipt_caught_up(
+                            self.room_id,
+                            loss,
+                            topic,
+                        );
+                        self.snapshot_permission_chain(loss, &chain, &old, caught_up)?;
                     }
                     let current = content_fingerprint(&*state, actual_channel, account);
                     if revision == REPAIR_REVISION
@@ -5876,6 +6123,23 @@ impl<'a> IndexBatch<'a> {
             target_lane_scope: create.chain.lane_scope,
             target_epoch: create.epoch,
             account_id: row.chain.lane.account_id,
+        }))
+    }
+
+    // Receiving a state needs immutable target facts; its marks are judged by
+    // the worker after reconciliation. A pending projection must not drop it.
+    pub(super) fn reaction_target_in_history(
+        &self,
+        target: RoomOperationId,
+        channel: RoomChannelId,
+        history: &ScopedChannelHistory,
+    ) -> Result<bool, ScopedRoomError> {
+        self.require_current_index_codec()?;
+        Ok(self.stored_content(target)?.is_some_and(|create| {
+            create.kind == ContentKind::Create
+                && create.epoch.is_some()
+                && create.chain.lane.channel_id == channel
+                && history.shows(create.created_at_ms)
         }))
     }
 
@@ -8762,19 +9026,11 @@ pub(super) fn reconcile_index_upgrade_chunk(
                     store_floor: None,
                 };
                 let topic = channel_topic(room, chain.lane.channel_id)?;
-                for loss in
-                    state.permission_losses_for(chain.lane.account_id, chain.lane.channel_id)
-                {
-                    if state.permission_loss_covers(
-                        loss,
-                        chain.lane.account_id,
-                        chain.lane.membership,
-                    ) {
-                        let caught = app
-                            .scoped_room_runtime
-                            .permission_receipt_caught_up(room, loss, topic);
-                        batch.snapshot_permission_chain(loss, &chain, &snapshot_header, caught)?;
-                    }
+                for loss in deferred_chain_losses(&state, &chain) {
+                    let caught = app
+                        .scoped_room_runtime
+                        .permission_receipt_caught_up(room, loss, topic);
+                    batch.snapshot_permission_chain(loss, &chain, &snapshot_header, caught)?;
                 }
                 let store_floor = batch.store_floor(&state, &chain, fork_floor)?;
                 batch.write_chain(

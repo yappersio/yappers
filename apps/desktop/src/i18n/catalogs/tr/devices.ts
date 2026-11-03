@@ -179,6 +179,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     removeIncomplete: "Bazı cihazlar kaldırılamadı. Cihazlar'dan tekrar dene.",
     confirmTitle: "Yedeğin bulundu",
     confirmBody: (holder: string, date: string) => `Yedeğin ${holder} kişisinde bulundu (${date}). Geri yüklensin mi?`,
+    confirmPendingBody: "Bu cihazda bir yedek bekliyor. Geri yüklensin mi?",
     notNow: "Şimdi değil",
     unused: (count: number) => `${count} cihaz bir süredir görülmedi; hâlâ yeni mesajları okuyabilir.`,
     unusedWhere: "Kurtarma kelimelerin olan bir cihazdan kaldır.",

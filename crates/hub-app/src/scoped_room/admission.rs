@@ -1687,6 +1687,7 @@ impl ScopedRoomUseCases {
         let mut newly_admitted = Vec::new();
         let mut stored_governance: Vec<SignedRoomScopedOperation> = Vec::new();
         let mut governance_changed = BTreeSet::new();
+        let mut changed_content = BTreeSet::new();
         let mut changed_epochs = BTreeSet::new();
         let mut governance_admitted = false;
         let mut governance_charges = None;
@@ -1750,6 +1751,7 @@ impl ScopedRoomUseCases {
             }
             governance_admitted = true;
             governance_changed = admitted.changed;
+            changed_content = admitted.changed_content;
             changed_epochs = admitted.changed_epochs;
             governance_charges = Some(admitted.charges);
         }
@@ -1786,7 +1788,7 @@ impl ScopedRoomUseCases {
         index_batch.fold_creates();
         index_batch
             .seed_history_floors(history_floors, history_positions.keys().copied().collect());
-        index_batch.plan_governance(&changed_epochs, &stored_governance)?;
+        index_batch.plan_governance(&changed_epochs, &stored_governance, &changed_content)?;
         #[cfg(any(test, feature = "swarm-hooks"))]
         let _index_timer = super::metrics::Timer::start(super::metrics::Phase::IndexContent);
         waiting.sort_by_cached_key(content_order);
@@ -2019,23 +2021,26 @@ impl ScopedRoomUseCases {
             .filter_map(|operation| publication_digests.get(&operation.unsigned.operation_id))
             .copied()
             .collect();
+        let mut objects_to_store = BTreeSet::new();
+        for digest in &admitted_object_digests {
+            if carried_objects.contains_key(digest)
+                && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
+            {
+                objects_to_store.insert(*digest);
+            }
+        }
         // P-MODERATION-SCALE: no object is kept of content a purge, a prune
         // or a pacing rule leaves without effect.
         let mut moderated_digests = BTreeSet::new();
         for (operation_id, digest) in &publication_digests {
-            if carried_objects.contains_key(digest)
-                && index_batch.object_moderated(*operation_id)?
-            {
+            if objects_to_store.contains(digest) && index_batch.object_moderated(*operation_id)? {
                 moderated_digests.insert(*digest);
             }
         }
         let mut objects_to_commit = Vec::new();
         let mut committed_digests = BTreeSet::new();
         for (digest, object) in &carried_objects {
-            if admitted_object_digests.contains(digest)
-                && !moderated_digests.contains(digest)
-                && (newly_stored.contains(digest) || !store.room_scoped_object_exists(*digest)?)
-            {
+            if objects_to_store.contains(digest) && !moderated_digests.contains(digest) {
                 objects_to_commit.push(object.clone());
                 committed_digests.insert(*digest);
             }

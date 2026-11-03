@@ -1644,3 +1644,72 @@ async fn the_running_carrier_freezes_deadlines_with_the_agreed_message_clock_off
 
 #[path = "carrier_tests/shutdown.rs"]
 mod shutdown;
+
+#[test]
+fn a_reaction_after_clock_correction_supersedes_the_observed_emoji_winner() {
+    let fixture = AcceptedFixture::new();
+    let account = fixture.local.account_id();
+    let peer = fixture.peer.account_id();
+    let device = fixture.local.device(0);
+    let send = |content_type: &str, body: &[u8], at_ms, seed| {
+        fixture
+            .app
+            .friend_packet_authoring()
+            .enqueue(
+                Arc::clone(&device),
+                fixture.app.current_manifest_authority(account).unwrap(),
+                peer,
+                ContentType::new(content_type.to_owned()).unwrap(),
+                body,
+                at_ms,
+                &mut Entropy(seed),
+            )
+            .unwrap()
+            .envelope
+    };
+    let target = send(MESSAGE_ARCHIVE_CONTENT_TYPE, b"clock", 3_000, 80).delivery_id;
+    let mut reaction = DirectMessageReaction {
+        version: WireVersion::new(),
+        target,
+        emoji: ChannelReactionEmoji::new("\u{1f44d}".to_owned()).unwrap(),
+        present: true,
+        ext: Default::default(),
+    };
+    let ahead = 20_000 + hub_core::message_clock::FLOOR_AHEAD_MS;
+    send(
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        &encode_canonical_body(&reaction).unwrap(),
+        ahead,
+        81,
+    );
+    fixture.app.message_clock.set_for_test(1_000, 4_000);
+    reaction.present = false;
+    let removed = send(
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        &encode_canonical_body(&reaction).unwrap(),
+        4_000,
+        82,
+    );
+    assert_eq!(removed.created_at_ms, ahead + 1);
+    let rows = fixture
+        .app
+        .store()
+        .message_archive()
+        .reactions(account, peer, target)
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].open(&device).unwrap().present);
+    reaction.emoji = ChannelReactionEmoji::new("\u{1f389}".to_owned()).unwrap();
+    reaction.present = true;
+    fixture.app.message_clock.set_for_test(1_000, 4_000);
+    let other = send(
+        DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
+        &encode_canonical_body(&reaction).unwrap(),
+        4_000,
+        83,
+    );
+    assert_eq!(
+        other.created_at_ms, 5_000,
+        "another emoji uses the corrected clock independently"
+    );
+}

@@ -634,7 +634,7 @@ export type RestoreBackupSearch =
   | { kind: "needs_unlock" }
   | {
       kind: "confirm_install";
-      holderAccount: string;
+      holderAccount: string | null;
       holderName: string | null;
       version: string;
       foundAtMs: number;

@@ -248,6 +248,7 @@ fn channel_contents(
     room_id: RoomId,
     channel_id: RoomChannelId,
 ) -> Vec<ScopedMessageContent> {
+    super::test_support::finish_deferred_index(&account.app, room_id);
     let mut page = account
         .app
         .scoped_rooms()

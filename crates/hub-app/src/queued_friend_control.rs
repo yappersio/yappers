@@ -8,7 +8,7 @@ use hub_core::{
     wire::{FriendDecisionKind, PacketKind, PayloadClass},
 };
 use hub_crypto::DeviceKeyBundle;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub(crate) fn is_owned_pending_removal(
     app: &HubApp,
@@ -84,9 +84,6 @@ fn owned_removal_with(
         return Ok(false);
     }
     if checkpoint.snapshot.id_body.manifest.manifest_id != authority.manifest().manifest_id {
-        return Ok(false);
-    }
-    if app.account_block(account, envelope.to_account)?.is_some() {
         return Ok(false);
     }
     let Some(source) = app.store().outbox().payload_source(envelope.delivery_id)? else {
@@ -175,12 +172,12 @@ pub(crate) fn find_pending<T>(
     Ok(None)
 }
 
-pub(crate) fn owned_removal_peers(
+pub(crate) fn owned_removals(
     app: &HubApp,
     device: &DeviceKeyBundle,
     account: AccountId,
-) -> Result<BTreeSet<AccountId>, AcceptFriendRequestError> {
-    let mut peers = BTreeSet::new();
+) -> Result<BTreeMap<AccountId, hub_core::ids::DeliveryId>, AcceptFriendRequestError> {
+    let mut peers = BTreeMap::new();
     let authority = app.current_manifest_authority(account)?;
     let (view, _) = app.friend_view(account, crate::SettleWait::Wait)?;
     // One bad delivery is skipped, never the whole route build; it stays Pending.
@@ -197,7 +194,9 @@ pub(crate) fn owned_removal_peers(
             view.checkpoint(),
         ) {
             Ok(true) => {
-                peers.insert(delivery.envelope.to_account);
+                peers
+                    .entry(delivery.envelope.to_account)
+                    .or_insert(delivery.envelope.delivery_id);
             }
             Ok(false) => {}
             Err(error) => tracing::warn!(%error, "owned removal: a pending delivery was skipped"),

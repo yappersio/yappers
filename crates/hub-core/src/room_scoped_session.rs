@@ -369,6 +369,31 @@ fn validate_reaction_states(
     Ok(())
 }
 
+fn validate_reaction_targets(
+    targets: &[RoomScopedReactionSummary],
+    cursor: Option<&RoomScopedReactionCursor>,
+) -> Result<(), RoomScopedSessionShapeError> {
+    if targets.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptySelector);
+    }
+    if targets
+        .iter()
+        .any(|summary| summary.target.as_bytes() == &[0; 32])
+        || targets
+            .windows(2)
+            .any(|pair| pair[0].target >= pair[1].target)
+        || cursor.is_some_and(|cursor| {
+            cursor.reactor.as_bytes() == &[0; 32]
+                || !targets
+                    .iter()
+                    .any(|summary| summary.target == cursor.target)
+        })
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    Ok(())
+}
+
 fn validate_member_profile_cards(
     topic: &RoomScopeId,
     cards: &[RoomMemberProfileCard],

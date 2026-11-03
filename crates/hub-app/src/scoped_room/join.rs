@@ -1213,7 +1213,7 @@ async fn run_invitee_join(
         send,
         &RoomScopedFrame {
             version: WireVersion::new(),
-            kind: RoomScopedFrameKind::JoinAccepted(operation),
+            kind: RoomScopedFrameKind::JoinAccepted(operation.clone()),
         },
         SCOPED_JOIN_FRAME_WRITE_TIMEOUT,
     )
@@ -1229,21 +1229,20 @@ async fn run_invitee_join(
     // heads follow the answer again (see the module doc's "Already a
     // member").
     let mut skipped = 0;
-    loop {
+    let joined = loop {
         let response_frame = read_frame(recv, SCOPED_JOIN_FRAME_READ_TIMEOUT).await?;
         match response_frame.kind {
             RoomScopedFrameKind::JoinAccepted(echoed) => {
-                return if echoed.unsigned.operation_id == operation_id {
-                    Ok(true)
-                } else {
-                    Err(abort(
-                        send,
-                        ScopedJoinError::Protocol("issuer echoed a different join acceptance"),
-                    )
-                    .await)
-                };
+                if echoed.unsigned.operation_id == operation_id {
+                    break true;
+                }
+                return Err(abort(
+                    send,
+                    ScopedJoinError::Protocol("issuer echoed a different join acceptance"),
+                )
+                .await);
             }
-            RoomScopedFrameKind::JoinAlreadyMember => return Ok(false),
+            RoomScopedFrameKind::JoinAlreadyMember => break false,
             RoomScopedFrameKind::Close {
                 code,
                 retry_after_ms,
@@ -1264,7 +1263,14 @@ async fn run_invitee_join(
                 .await);
             }
         }
-    }
+    };
+    let rejoined = use_cases
+        .record_explicit_rejoin(device, ticket, operation, now_ms)
+        .map_err(|error| {
+            tracing::warn!(?error, "scoped join: recording the explicit rejoin failed");
+            ScopedJoinError::App(ScopedRoomError::SpaceDirectoryUnavailable)
+        })?;
+    Ok(joined || rejoined)
 }
 
 // ---------------------------------------------------------------------------

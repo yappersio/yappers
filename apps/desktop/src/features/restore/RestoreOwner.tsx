@@ -294,10 +294,10 @@ function ConfirmInstall({ status, onAnswer }: {
   const { messages, localeTag } = useI18n();
   const text = messages.devices.restore;
   const [busy, setBusy] = useState(false);
-  const holder = status.holderName?.trim() || deviceLabel(status.holderAccount);
+  const holder = status.holderName?.trim() || (status.holderAccount ? deviceLabel(status.holderAccount) : null);
   return (
     <HubDialog open onClose={() => void onAnswer(false)} size="sm" role="alertdialog" title={text.confirmTitle}
-      description={text.confirmBody(holder, formatDateTime(status.foundAtMs, localeTag))} closeLabel={messages.common.close}
+      description={holder ? text.confirmBody(holder, formatDateTime(status.foundAtMs, localeTag)) : text.confirmPendingBody} closeLabel={messages.common.close}
       footer={<>
         <HubButton variant="secondary" disabled={busy} onClick={() => void onAnswer(false)}>{text.notNow}</HubButton>
         <HubButton variant="primary" busy={busy} disabled={busy}

@@ -175,7 +175,7 @@ pub struct DeliveryRetryRoute {
     destination: IrohEndpointAddr,
     mailbox: Option<DeliveryMailboxTarget>,
     manifest_refresh: Option<DeliveryManifestRefreshContext>,
-    owned_removals_only: bool,
+    removal_delivery: Option<hub_core::ids::DeliveryId>,
     mailbox_only: bool,
 }
 
@@ -228,7 +228,7 @@ impl DeliveryRetryRoute {
                 destination,
                 mailbox: None,
                 manifest_refresh,
-                owned_removals_only: false,
+                removal_delivery: None,
                 mailbox_only: false,
             },
             expires,
@@ -301,7 +301,7 @@ impl DeliveryRetryRoute {
             destination,
             mailbox: Some(mailbox),
             manifest_refresh: None,
-            owned_removals_only: false,
+            removal_delivery: None,
             mailbox_only: true,
         })
     }
@@ -351,18 +351,18 @@ impl DeliveryRetryRoute {
             destination,
             mailbox: None,
             manifest_refresh: None,
-            owned_removals_only: false,
+            removal_delivery: None,
             mailbox_only: false,
         })
     }
 
-    pub(crate) const fn for_owned_removals(mut self) -> Self {
-        self.owned_removals_only = true;
+    pub(crate) const fn for_owned_removal(mut self, delivery: hub_core::ids::DeliveryId) -> Self {
+        self.removal_delivery = Some(delivery);
         self
     }
 
     pub(crate) const fn owns_removals_only(&self) -> bool {
-        self.owned_removals_only
+        self.removal_delivery.is_some()
     }
 
     pub fn with_manifest_refresh(
@@ -412,7 +412,7 @@ impl DeliveryRetryRoute {
     pub(crate) fn same_route_as(&self, other: &Self) -> bool {
         self.local_account == other.local_account
             && self.peer_account == other.peer_account
-            && self.owned_removals_only == other.owned_removals_only
+            && self.removal_delivery == other.removal_delivery
             && self.mailbox_only == other.mailbox_only
             && self.destination == other.destination
             && self.local_device.device_id() == other.local_device.device_id()
@@ -452,13 +452,17 @@ impl DeliveryRetryRoute {
         reset_backoff: bool,
         skip_direct: bool,
     ) -> Result<crate::DeliveryRetryReport, DeliveryRetryError> {
+        let batch = match self.removal_delivery {
+            Some(delivery) => DeliveryRetryBatch::exact_delivery(now_ms, delivery, reset_backoff),
+            None => DeliveryRetryBatch::route(now_ms, limit, reset_backoff),
+        };
         retry
             .flush_route_configured(
                 endpoint,
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
-                DeliveryRetryBatch::route(now_ms, limit, reset_backoff)
-                    .with_owned_removals_only(self.owned_removals_only)
+                batch
+                    .with_owned_removals_only(self.owns_removals_only())
                     .with_mailbox_only(self.mailbox_only)
                     .with_skip_direct(skip_direct),
             )
@@ -478,7 +482,7 @@ impl DeliveryRetryRoute {
                 self.retry_target(),
                 self.manifest_refresh.as_ref(),
                 DeliveryRetryBatch::delivery(now_ms, delivery_id)
-                    .with_owned_removals_only(self.owned_removals_only)
+                    .with_owned_removals_only(self.owns_removals_only())
                     .with_mailbox_only(self.mailbox_only),
             )
             .await

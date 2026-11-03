@@ -21,6 +21,7 @@ describe("the restore step (#32/#34)", () => {
     expect(restoreStepHolds({ kind: "needs_unlock" })).toBe(true);
     expect(restoreStepHolds({ kind: "ended", installed: false })).toBe(false);
     expect(restoreStepHolds({ kind: "confirm_install", holderAccount: "a", holderName: null, version: "3", foundAtMs: 1 })).toBe(false);
+    expect(restoreStepHolds({ kind: "confirm_install", holderAccount: null, holderName: null, version: "3", foundAtMs: 1 })).toBe(false);
   });
 
   it("pre-selects the unused devices, and the strip names the unused ones still on the account", () => {

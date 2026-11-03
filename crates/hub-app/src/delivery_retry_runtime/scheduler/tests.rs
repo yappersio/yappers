@@ -44,7 +44,7 @@ fn idle_pending_selection_is_flat_from_64_to_512_real_routes() {
                     ),
                     mailbox: None,
                     manifest_refresh: None,
-                    owned_removals_only: false,
+                    removal_delivery: None,
                     mailbox_only: false,
                 }
             })

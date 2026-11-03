@@ -73,7 +73,8 @@ pub enum RestoreBackupSearchStatus {
     /// After "continue without backup": a verified copy waits for the person's yes or no.
     /// `holder_name` is the friend's verified profile name, when the friend is a contact again.
     ConfirmInstall {
-        holder_account: AccountId,
+        /// The journal retains the backup, not its holder's identity.
+        holder_account: Option<AccountId>,
         holder_name: Option<String>,
         version: u64,
         found_at_ms: u64,
@@ -198,9 +199,12 @@ impl HubApp {
             return Some(status);
         }
         let now_ms = unix_now_ms_saturating();
-        open_window(self, now_ms).map(|window| RestoreBackupSearchStatus::Searching {
-            until_ms: window.until_ms,
-            foreground: !window.skipped && now_ms < window.opened_ms.saturating_add(FOREGROUND_MS),
+        open_window(self, now_ms).map(|window| {
+            journal_status(self, window.skipped).unwrap_or(RestoreBackupSearchStatus::Searching {
+                until_ms: window.until_ms,
+                foreground: !window.skipped
+                    && now_ms < window.opened_ms.saturating_add(FOREGROUND_MS),
+            })
         })
     }
 
@@ -218,10 +222,12 @@ impl HubApp {
             },
         );
         self.account_restore.clear_credentials();
-        self.set_search_status(Some(RestoreBackupSearchStatus::Searching {
-            until_ms: window.until_ms,
-            foreground: false,
-        }));
+        self.set_search_status(Some(journal_status(self, true).unwrap_or(
+            RestoreBackupSearchStatus::Searching {
+                until_ms: window.until_ms,
+                foreground: false,
+            },
+        )));
     }
 
     /// The person's "no" to a found copy: the search ends.
@@ -318,6 +324,16 @@ impl HubApp {
     }
 
     fn set_search_status(&self, status: Option<RestoreBackupSearchStatus>) {
+        let status = if matches!(
+            &status,
+            Some(RestoreBackupSearchStatus::Found { .. } | RestoreBackupSearchStatus::NeedsUnlock)
+        ) && open_window(self, unix_now_ms_saturating())
+            .is_some_and(|window| window.skipped)
+        {
+            journal_status(self, true).or(status)
+        } else {
+            status
+        };
         *self
             .account_restore
             .search
@@ -592,6 +608,21 @@ fn pending_version(app: &HubApp) -> Option<u64> {
         .map(|pending| pending.backup_version.counter)
 }
 
+fn journal_status(app: &HubApp, skipped: bool) -> Option<RestoreBackupSearchStatus> {
+    pending_version(app).map(|version| {
+        if skipped {
+            RestoreBackupSearchStatus::ConfirmInstall {
+                holder_account: None,
+                holder_name: None,
+                version,
+                found_at_ms: unix_now_ms_saturating(),
+            }
+        } else {
+            RestoreBackupSearchStatus::Found { version }
+        }
+    })
+}
+
 async fn sleep_until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
@@ -617,9 +648,9 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
     // A copy may have arrived before Ready, or been staged by the person.
     // Use the same adoption path (and verification) as a newly retrieved copy.
     if let Some(app) = app.upgrade()
-        && let Some(version) = pending_version(&app)
+        && let Some(status) = journal_status(&app, window.skipped)
     {
-        app.set_search_status(Some(RestoreBackupSearchStatus::Found { version }));
+        app.set_search_status(Some(status));
         if !window.skipped {
             match or_cancel(&cancel, install(&app, search.identity)).await {
                 None | Some(Ok(true)) => return,
@@ -685,7 +716,9 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                     }
                     Some((Some(kept), holder)) if kept || pending_version(&app).is_some() => {
                         found_from = Some(holder);
-                        if let Some(version) = pending_version(&app) {
+                        if !read_window(&app).is_some_and(|window| window.skipped)
+                            && let Some(version) = pending_version(&app)
+                        {
                             app.set_search_status(Some(RestoreBackupSearchStatus::Found { version }));
                         }
                         grace.get_or_insert(Instant::now() + INSTALL_GRACE);
@@ -700,7 +733,7 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
                 if read_window(&app).is_some_and(|window| window.skipped) {
                     if let (Some(holder), Some(version)) = (found_from, pending_version(&app)) {
                         app.set_search_status(Some(RestoreBackupSearchStatus::ConfirmInstall {
-                            holder_account: holder,
+                            holder_account: Some(holder),
                             holder_name: holder_name(&app, search.identity, holder),
                             version,
                             found_at_ms: unix_now_ms_saturating(),
@@ -726,8 +759,12 @@ async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn search_installs_a_journaled_copy_without_a_network_candidate() {
+    fn journaled_search() -> (
+        tempfile::TempDir,
+        Arc<HubApp>,
+        Arc<RestoreRendezvousSecrets>,
+        hub_crypto::VaultPassword,
+    ) {
         use hub_core::{
             bounded::{BoundedString, BoundedVec},
             codec::OpaqueExtensions,
@@ -785,6 +822,14 @@ mod tests {
             nonce: [7; 32],
         }));
         app.open_restore_backup_search(unix_now_ms_saturating());
+        (directory, app, secrets, password)
+    }
+
+    #[tokio::test]
+    async fn search_installs_a_journaled_copy_without_a_network_candidate() {
+        let (_directory, app, secrets, password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
         let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
         let search = Search {
             prepared: PreparedRestoreBackupSearch::new(identity, secrets).unwrap(),
@@ -803,6 +848,54 @@ mod tests {
             app.restore_backup_search_status(),
             Some(RestoreBackupSearchStatus::Installed { .. })
         ));
+        node.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn skipped_search_restarts_with_journal_confirmation_while_holder_is_offline() {
+        let (directory, app, secrets, password) = journaled_search();
+        app.skip_restore_backup_search();
+        let version = pending_version(&app).unwrap();
+        drop(app);
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+        let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
+        let search = Search {
+            prepared: PreparedRestoreBackupSearch::new(identity, secrets).unwrap(),
+            endpoint: node.endpoint().clone(),
+            mode: EndpointMode::LocalOnly,
+            identity,
+            registry: None,
+        };
+        assert!(
+            matches!(app.restore_backup_search_status(), Some(RestoreBackupSearchStatus::ConfirmInstall { holder_account: None, version: found, .. }) if found == version)
+        );
+        let cancel = CancellationToken::new();
+        let running = run(Arc::downgrade(&app), search, cancel.clone());
+        tokio::pin!(running);
+        tokio::select! {
+            biased;
+            () = &mut running => panic!("the skipped search must remain open"),
+            () = tokio::task::yield_now() => {}
+        }
+        assert!(
+            matches!(app.restore_backup_search_status(), Some(RestoreBackupSearchStatus::ConfirmInstall { holder_account: None, version: found, .. }) if found == version)
+        );
+        assert_eq!(pending_version(&app), Some(version));
+        assert!(app.restore_backup_preferences().is_none());
+        for late in [
+            RestoreBackupSearchStatus::Found { version },
+            RestoreBackupSearchStatus::NeedsUnlock,
+        ] {
+            app.set_search_status(Some(late));
+            assert!(matches!(
+                app.restore_backup_search_status(),
+                Some(RestoreBackupSearchStatus::ConfirmInstall { .. })
+            ));
+        }
+        cancel.cancel();
+        running.await;
         node.shutdown().await;
     }
 
