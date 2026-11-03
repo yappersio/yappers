@@ -186,6 +186,7 @@ pub(crate) enum AppLockErrorKind {
     /// stays as it was.
     KeystoreUnavailable,
     KeystoreFailed,
+    UnreadablePayload,
     /// The device vault changed meanwhile; read the status again.
     Conflict,
     /// The new app password is the duress password.
@@ -213,6 +214,7 @@ impl AppLockErrorKind {
             Self::NoAccount => "app_password_no_account",
             Self::KeystoreUnavailable => "app_password_keystore_unavailable",
             Self::KeystoreFailed => "app_password_keystore_failed",
+            Self::UnreadablePayload => "store_corrupt",
             Self::Conflict => "app_password_conflict",
             Self::SameAsDuress => "app_password_same_as_duress",
             Self::RestorePending => "app_password_restore_pending",
@@ -543,6 +545,9 @@ pub(super) fn map_app_password_error(error: AppPasswordError) -> DesktopStateErr
         AppPasswordError::SameAsDuress => AppLockErrorKind::SameAsDuress,
         AppPasswordError::RestorePending => AppLockErrorKind::RestorePending,
         AppPasswordError::ActivityNotSaved => AppLockErrorKind::ActivityNotSaved,
+        AppPasswordError::Vault(hub_crypto::VaultError::InvalidPayload) => {
+            AppLockErrorKind::UnreadablePayload
+        }
         AppPasswordError::WorkerStopped
         | AppPasswordError::TriggersOff(_)
         | AppPasswordError::Unlock(_)

@@ -349,11 +349,6 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(app.path().app_data_dir()?);
-            if let Ok(data_dir) = hub_store::DataDir::resolve(startup_data_dir.as_deref())
-                && log_capture::persist(data_dir.path()).is_err()
-            {
-                tracing::warn!("persistent logs are unavailable");
-            }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
             app.manage(startup);
@@ -366,26 +361,8 @@ pub fn run() {
             // Code review L2: endpoints learn of a changed Android network from native code.
             #[cfg(target_os = "android")]
             android_network::install(app.handle());
-            // Finish setup first: repair/weekly compaction must never hold the event loop
-            // or delay the reveal watchdog. Existing startup IPC promises publish the outcome.
-            let app = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let startup = app.state::<startup_recovery::DesktopStartup>();
-                let _busy = startup.busy.lock().await;
-                let opened = startup.open().await;
-                #[cfg(target_os = "ios")]
-                app.manage(startup_notice_commands::StartupStoreNoticeState::new(
-                    startup.backup_exclusion_failed().then(
-                        startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed,
-                    ),
-                ));
-                if let Ok(state) = opened {
-                    app.manage(state);
-                    start_services(&app);
-                }
-                // Failure is retained too: the same Retry/Start-fresh screen handles it.
-                startup.initial_open_done.send_replace(true);
-            });
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            spawn_startup_open(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -800,7 +777,29 @@ pub fn run() {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if ready {
             single_instance::release_startup_guard(app);
+            // Windows cannot move the folder while its startup lock is held.
+            spawn_startup_open(app.clone());
         }
+    });
+}
+
+fn spawn_startup_open(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let startup = app.state::<startup_recovery::DesktopStartup>();
+        let _busy = startup.busy.lock().await;
+        let opened = startup.open().await;
+        #[cfg(target_os = "ios")]
+        app.manage(startup_notice_commands::StartupStoreNoticeState::new(
+            startup
+                .backup_exclusion_failed()
+                .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
+        ));
+        if let Ok(state) = opened {
+            app.manage(state);
+            start_services(&app);
+        }
+        // Failure is retained too: the same Retry/Start-fresh screen handles it.
+        startup.initial_open_done.send_replace(true);
     });
 }
 

@@ -1,3 +1,7 @@
+import { ConfirmHost } from "../shared/ui/overlay/ConfirmHost";
+import { ErrorState } from "./AppStates";
+import { LockFrame } from "../features/lock/LockScreen";
+import { unlockController } from "../features/lock/lockRuntime";
 import { loadConnectionPrivacy } from "../features/connectionPrivacy/connectionPrivacyStore";
 import { useEffect, useLayoutEffect } from "react";
 
@@ -106,7 +110,13 @@ export function App() {
       <OpenIntentGateOwner state={state} locked={locked} />
       <NativeOpenIntentOwner />
       <DeadhandOwner />
-      <AppLockOwner>
+      <AppLockOwner unreadable={
+        <>
+          <LockFrame><ErrorState code="store_corrupt" onRetry={() => unlockController.clearProblem()} /></LockFrame>
+          <ConfirmHost />
+          <ToastHost />
+        </>
+      }>
         <StartupStoreNoticeOwner />
         <AccountBackupOwner />
         <ReportOwner />

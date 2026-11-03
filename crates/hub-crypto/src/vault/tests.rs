@@ -210,7 +210,7 @@ fn duplicated_root_session_preserves_the_unlock_deadline() {
 }
 
 #[test]
-fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
+fn wrong_password_and_authenticated_payload_damage_have_distinct_failures() {
     let password = VaultPassword::new("right password");
     let wrong = VaultPassword::new("wrong password");
     let mut entropy = PatternEntropy(20);
@@ -241,12 +241,21 @@ fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
 
     let mut tampered = record.clone();
     tampered.payload_ciphertext[0] ^= 1;
+    tampered.validate().unwrap();
     assert_eq!(
         tampered
             .unlock_root_password(&password, &mut throttle, 2_000)
             .unwrap_err(),
+        VaultError::InvalidPayload
+    );
+    assert_eq!(throttle, UnlockThrottle::default());
+    assert_eq!(
+        tampered
+            .unlock_root_password(&wrong, &mut throttle, 2_000)
+            .unwrap_err(),
         VaultError::UnlockFailed
     );
+    assert_eq!(throttle.consecutive_failures(), 1);
 
     let mut substituted = record.clone();
     substituted.account_id = AccountId::from_bytes([99; 32]);
@@ -301,9 +310,9 @@ fn wrong_password_tamper_and_record_substitution_fail_closed_with_throttle() {
         malformed
             .unlock_root_password(&password, &mut malformed_throttle, 4_000)
             .unwrap_err(),
-        VaultError::UnlockFailed
+        VaultError::InvalidPayload
     );
-    assert_eq!(malformed_throttle.consecutive_failures(), 1);
+    assert_eq!(malformed_throttle.consecutive_failures(), 0);
 }
 
 #[test]
