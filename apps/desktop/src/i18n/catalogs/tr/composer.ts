@@ -28,6 +28,9 @@ export const composerMessages: MessageCatalog["composer"] = {
   discardSendDetail:
     "Gönderilmedi ve bu cihazda başka kopyası yok. Geri alınamaz.",
   discardSendConfirm: "Mesajı at",
+  discardSendFailed: "Mesaj atılamadı. Atmayı yeniden dene.",
+  discardSendPending: "Mesaj atılıyor…",
+  discardSendRetry: "Atmayı yeniden dene",
   discardSendChanged: "Bu arada mesaj değişti.",
 
   // Mentions (T22).

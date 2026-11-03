@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { toast } from "../../shared/ui/overlay/toast";
+vi.mock("../../shared/ui/overlay/toast", () => ({ toast: { show: vi.fn() } }));
+import { describe, expect, it, vi } from "vitest";
 
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
@@ -49,6 +51,10 @@ function asking(status: ConfirmResult<unknown>["status"], during?: () => void) {
   const confirm: Confirm = async <R>(request: ConfirmRequest<R>): Promise<ConfirmResult<R>> => {
     requests.push(request as ConfirmRequest<unknown>);
     during?.();
+    if (status === "confirmed" && request.action) {
+      const result = await request.action(new AbortController().signal);
+      return result.ok ? { status: "confirmed", value: result.value } : { status: "invalidated" };
+    }
     return { status } as ConfirmResult<R>;
   };
   return { confirm, requests };
@@ -133,4 +139,20 @@ describe("askDiscardSend", () => {
     await expect(askDiscardSend(confirm, made.queue, localId, enCatalog.composer)).resolves.toBe(false);
     expect(made.queue.store.getState().rows["channel"]).toHaveLength(1);
   });
+});
+
+it("awaits durable deletion in the confirmation action and reports a failure without dropping the row", async () => {
+  const error = { code: "pending_sends_failed" };
+  const queue = createSendQueue<string, string>({ keyOf: target => target,
+    send: async () => { throw error; }, confirmationIdOf: value => value, onSent: () => {},
+    errorCodeOf: () => error.code, now: () => 1, newLocalId: nextLocalSendId,
+    durability: { keeps: () => true, newRequestId: () => "durable", put: async () => {},
+      mark: async () => {}, discard: async () => { throw error; } },
+  });
+  const id = await queue.submit("channel", "private message"); await settle();
+  const { confirm, requests } = asking("confirmed");
+  await expect(askDiscardSend(confirm, queue, id, enCatalog.composer)).resolves.toBe(false);
+  expect(requests[0]?.action).toBeDefined();
+  expect(queue.store.getState().status[id]).toMatchObject({ state: "failed", discard: "failed" });
+  expect(toast.show).toHaveBeenCalledWith(expect.objectContaining({ title: enCatalog.composer.discardSendFailed, tone: "danger" }));
 });

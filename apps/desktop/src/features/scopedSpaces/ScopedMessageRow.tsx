@@ -413,6 +413,7 @@ export function ScopedMessageRow({
   if (pending !== undefined && pendingId !== null) {
     // The same element as a confirmed row's first child, so confirming keeps the DOM row.
     const extras = {
+      composer: composerText,
       body,
       reply,
       discard: () => void askDiscardSend(confirm, scopedSendQueue, pendingId, composerText),
@@ -571,7 +572,7 @@ export function pendingMessageRow(
   time: { label: string; dateTime: string },
   metaPlacement: "end" | "inline",
   text: SpacesText,
-  extras: { body: MessageBodyParts; reply: ReactNode; discard: () => void },
+  extras: { composer: ReturnType<typeof useI18n>["messages"]["composer"]; body: MessageBodyParts; reply: ReactNode; discard: () => void },
 ) {
   const tick = sendTick(status.state);
   const label =
@@ -597,13 +598,15 @@ export function pendingMessageRow(
         status.state === "failed" ? (
           <p data-scope="space-message" data-part="failed" data-type="caption" role="status" className="hub-has-scope hub-scope-space-message hub-has-part hub-part-failed">
             <span data-scope="space-message" data-part="failed-text" className="hub-has-scope hub-scope-space-message hub-has-part hub-part-failed-text">
-              {text.sendFailed(text.errorMessage(status.errorCode))}
+              {status.discard === "pending" ? extras.composer.discardSendPending
+                : status.discard === "failed" ? extras.composer.discardSendFailed
+                : text.sendFailed(text.errorMessage(status.errorCode))}
             </span>
-            <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.retry(localId)}>
+            {status.discard === undefined && <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.retry(localId)}>
               {text.retry}
-            </HubButton>
-            <HubButton variant="link" size="xs" onClick={extras.discard}>
-              {text.discardMessage}
+            </HubButton>}
+            <HubButton variant="link" size="xs" disabled={status.discard === "pending"} onClick={extras.discard}>
+              {status.discard === "failed" ? extras.composer.discardSendRetry : text.discardMessage}
             </HubButton>
           </p>
         ) : undefined
