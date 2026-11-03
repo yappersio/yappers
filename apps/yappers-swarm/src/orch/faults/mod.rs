@@ -5,9 +5,8 @@
 //!   flight, a stay offline longer than the retry backoff's cap.
 //! - **Network faults** on them: a partition of whole accounts from the
 //!   rest while both sides write, then the heal; duplicated and delayed
-//!   sends; a network change (the relay choice changed twice, each a
-//!   network restart on a new endpoint, the first to a relay that does not
-//!   answer).
+//!   sends; a network-change notification after a controlled path outage,
+//!   with queued messages recovering in both directions without mailbox fallback.
 //! - **Storage and recovery faults** on dedicated bots: a full disk, files
 //!   an unclean shutdown leaves half-written, a device killed mid-pairing,
 //!   and a corrupted newest backup.
@@ -25,6 +24,7 @@
 pub mod analysis;
 mod bots;
 mod main_faults;
+mod network_change;
 mod os;
 pub mod plan;
 

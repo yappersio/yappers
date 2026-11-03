@@ -34,6 +34,7 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "fault_counters" => Ok(json!({ "counters": counters() })),
         "fault_relays" => relays(bot, args).await,
         "fault_endpoint_id" => endpoint_id(bot),
+        "fault_network_change" => Ok(swarm_hooks::network_change(&bot.state).await),
         "coverage_inbound_pressure" => {
             let endpoint = endpoint_id(bot).and_then(|v| {
                 v["endpointId"]

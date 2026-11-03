@@ -630,5 +630,5 @@ pub fn log_export_probe(message_canary: &str) -> Result<serde_json::Value, Strin
 }
 
 pub use crate::state::swarm_mailbox::{
-    expired_request, mailbox_state, network_start_fault, sibling_wake_fixture,
+    expired_request, mailbox_state, network_change, network_start_fault, sibling_wake_fixture,
 };

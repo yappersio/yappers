@@ -1,64 +1,7 @@
 //! Freezing a bot's process: every thread suspended (Windows) or the
 //! process stopped (`SIGSTOP`, elsewhere), then resumed. Nothing in the bot
 //! runs meanwhile, so its connections and sessions time out at the peers
-//! as a frozen machine's would. And the UDP sockets a bot's process holds,
-//! from the OS socket table, which show a network restart bind new ones.
-
-use std::collections::BTreeSet;
-
-/// The local addresses (`ip:port`) of the UDP sockets process `pid` holds:
-/// `netstat -ano -p UDP` and `-p UDPv6` on Windows, `lsof` elsewhere.
-pub async fn udp_sockets(pid: u32) -> Result<BTreeSet<String>, String> {
-    if pid == 0 {
-        return Err("no process".to_owned());
-    }
-    if cfg!(windows) {
-        let mut sockets = BTreeSet::new();
-        for protocol in ["UDP", "UDPv6"] {
-            let output = tokio::process::Command::new("netstat")
-                .args(["-ano", "-p", protocol])
-                .output()
-                .await
-                .map_err(|error| format!("netstat: {error}"))?;
-            if !output.status.success() {
-                return Err(format!(
-                    "netstat -p {protocol} ended with {}",
-                    output.status
-                ));
-            }
-            sockets.extend(netstat_udp(&String::from_utf8_lossy(&output.stdout), pid));
-        }
-        Ok(sockets)
-    } else {
-        let output = tokio::process::Command::new("lsof")
-            .args(["-nP", "-a", "-p", &pid.to_string(), "-iUDP", "-Fn"])
-            .output()
-            .await
-            .map_err(|error| format!("lsof: {error}"))?;
-        // lsof ends with 1 when the process holds no such socket.
-        if !output.status.success() && !output.stdout.is_empty() {
-            return Err(format!("lsof ended with {}", output.status));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.strip_prefix('n'))
-            .map(str::to_owned)
-            .collect())
-    }
-}
-
-/// The local addresses of `pid`'s UDP sockets in `netstat -ano` output,
-/// whose rows read `UDP <local> <foreign> <pid>`.
-fn netstat_udp(text: &str, pid: u32) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let owner = fields.last()?.parse::<u32>().ok()?;
-            (fields.len() == 4 && fields[0].eq_ignore_ascii_case("UDP") && owner == pid)
-                .then(|| fields[1].to_owned())
-        })
-        .collect()
-}
+//! as a frozen machine's would.
 
 /// Suspends process `pid`; answers how many threads it suspended.
 pub fn suspend(pid: u32) -> Result<usize, String> {
@@ -153,20 +96,5 @@ mod imp {
         } else {
             Err(format!("kill {signal} {pid} failed"))
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::netstat_udp;
-
-    #[test]
-    fn netstat_rows_of_one_process() {
-        let text = "\r\nActive Connections\r\n\r\n  Proto  Local Address          Foreign Address        State           PID\r\n  UDP    0.0.0.0:5353           *:*                                    4112\r\n  UDP    0.0.0.0:61022          *:*                                    20976\r\n  UDP    [::]:61023             *:*                                    20976\r\n  TCP    0.0.0.0:135            0.0.0.0:0              LISTENING       20976\r\n  UDP    127.0.0.1:1900         *:*                                    209760\r\n";
-        assert_eq!(
-            netstat_udp(text, 20_976),
-            vec!["0.0.0.0:61022".to_owned(), "[::]:61023".to_owned()]
-        );
-        assert!(netstat_udp(text, 1).is_empty());
     }
 }
