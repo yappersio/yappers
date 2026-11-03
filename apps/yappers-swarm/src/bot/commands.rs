@@ -996,7 +996,7 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("text")?,
                 None,
                 a.strings("mentions"),
-                None,
+                a.opt_str("requestId"),
             )
             .await?,
     )

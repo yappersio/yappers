@@ -431,6 +431,7 @@ impl Faults {
             return nonce;
         };
         let started = now_ms();
+        let mut attempts = 1;
         let sent = match file {
             Some(size) => {
                 let seed = crate::prng::fnv1a(key.as_bytes());
@@ -455,15 +456,24 @@ impl Faults {
                 .await
             }
             None => {
-                self.call(
-                    device,
-                    "send_space",
-                    json!({ "spaceId": space.1, "channelId": channel_id, "text": text }),
-                )
-                .await
+                // The same intent survives a changed local admission context; a receipt
+                // answers a committed retry without authoring a second message.
+                let args = json!({"spaceId":space.1,"channelId":channel_id,"text":text,
+                    "requestId":format!("{nonce:0>32}")});
+                loop {
+                    let result = self.call(device, "send_space", args.clone()).await;
+                    if matches!(&result, Err(error) if error.code() == "scoped_action_changed")
+                        && attempts < 3
+                    {
+                        attempts += 1;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    } else {
+                        break result;
+                    }
+                }
             }
         };
-        item.attempts = 1;
+        item.attempts = attempts;
         fill_outcome(&mut item, sent.as_ref(), started);
         self.record_main_item(item);
         nonce

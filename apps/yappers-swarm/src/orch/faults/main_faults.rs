@@ -432,6 +432,9 @@ impl Faults {
         let target = match &shared {
             Some((space, a, b)) => {
                 record.data.insert("space".to_owned(), json!(space.0));
+                record
+                    .data
+                    .insert("writers".to_owned(), json!({"sideA": a, "sideB": b}));
                 match self.partition_target(space, a, b, &mut record).await {
                     Ok(target) => Some(target),
                     Err(reason) => {
@@ -651,15 +654,19 @@ impl Faults {
                     )
                     .filter(|account| !record.removed.contains_key(account))
                     .collect();
+                drop(ledger);
                 let a = members
                     .iter()
-                    .find(|member| a_accounts.contains(member))?
+                    .find(|member| {
+                        a_accounts.contains(member) && self.online_device(member).is_some()
+                    })?
                     .clone();
                 let b = members
                     .iter()
-                    .find(|member| !a_accounts.contains(member))?
+                    .find(|member| {
+                        !a_accounts.contains(member) && self.online_device(member).is_some()
+                    })?
                     .clone();
-                drop(ledger);
                 Some((space, a, b))
             })
         })
