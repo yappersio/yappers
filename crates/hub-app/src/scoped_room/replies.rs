@@ -268,7 +268,7 @@ impl ScopedRoomUseCases {
             | MessageBodyRead::Malformed => return Ok(ReplyTarget::Missing),
         };
         let text = body.payload.text.map(|text| text.into_inner());
-        let filtered = self.filter_revision(state, channel_id, current, text);
+        let filtered = self.filter_revision(state, channel_id, current, text)?;
         if !reader.shows_review(author_account_id, filtered.review.as_ref()) {
             return Ok(ReplyTarget::Missing);
         }

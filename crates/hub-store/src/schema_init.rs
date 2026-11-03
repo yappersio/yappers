@@ -9,7 +9,7 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
 /// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
-pub const CURRENT_SCHEMA_VERSION: u64 = 133;
+pub const CURRENT_SCHEMA_VERSION: u64 = 134;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
@@ -196,6 +196,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
     write.open_table(schema::ROOM_SCOPED_INDEX_META)?;
     write.open_table(schema::ROOM_SCOPED_LOSS_SNAPSHOTS)?;
+    write.open_table(schema::ROOM_SCOPED_WORD_FILTER_ADMISSIONS)?;
     write.open_table(schema::ROOM_SCOPED_REFUSALS)?;
     write.open_table(schema::ROOM_SCOPED_LATE_UNREAD)?;
     write.open_table(schema::ROOM_SCOPED_DECRYPT_QUEUE)?;

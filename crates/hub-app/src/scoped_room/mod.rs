@@ -3158,10 +3158,9 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
         text: &str,
-        now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
         let state = governance::state(&self.app, room_id)?;
-        self.refuse_blocked_text(&state, text, now_ms)
+        self.refuse_blocked_text(&state, text)
     }
 
     pub fn send_text(
@@ -3238,7 +3237,7 @@ impl ScopedRoomUseCases {
         if let Some(receipt) = self.app.store().send_receipt(request.owner, request_id)? {
             return answered(receipt);
         }
-        self.refuse_unsendable_text(room_id, text, now_ms)?;
+        self.refuse_unsendable_text(room_id, text)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
         let sent = match self.author_text(
             device,
@@ -3309,7 +3308,7 @@ impl ScopedRoomUseCases {
         // Test round 1, T34: an honest sender refuses what the word filter
         // blocks, before anything is signed; 6e E3: and what newcomer
         // probation forbids.
-        self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_blocked_text(&context_state, text)?;
         self.anchor_lane(
             device,
             &local_authority,
@@ -3538,7 +3537,7 @@ impl ScopedRoomUseCases {
             authoring::writing_membership(&context_state, room_id, channel_id, account_id)?;
         // Test round 1, T34: an edit is refused as a new message would be, before anything
         // is signed.
-        self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_blocked_text(&context_state, text)?;
         self.anchor_lane(
             device,
             &local_authority,
