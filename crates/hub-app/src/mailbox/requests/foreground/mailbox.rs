@@ -29,13 +29,20 @@ impl HubApp {
             ..Default::default()
         };
         for job in claimed.jobs {
+            let ticket_peer = (job.kind == ClientControlKind::TICKET_EXCHANGE).then_some(job.peer);
             let result = timeout_at(
                 opportunity.deadline(),
                 self.complete_mailbox_job(endpoint, catalog, opportunity, job),
             )
             .await;
             match result {
-                Ok(Ok(ControlTurn::Installed | ControlTurn::Expired)) => {}
+                Ok(Ok(ControlTurn::Installed)) => {
+                    if let Some(peer) = ticket_peer {
+                        self.notify_account_state_changed(opportunity.account());
+                        self.signal_delivery_retry_for_new_work(opportunity.account(), peer);
+                    }
+                }
+                Ok(Ok(ControlTurn::Expired)) => {}
                 Ok(Ok(ControlTurn::Pending)) => report.pending = true,
                 Ok(Err(error)) => {
                     report.pending = true;

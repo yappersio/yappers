@@ -63,7 +63,7 @@ async fn first_contact_fails_over_from_an_offline_card_device_to_its_online_sibl
             "live first contact at the sibling",
             SIBLING_BOUND,
             |devices| {
-                devices[0].contact(sender) == Some(ContactState::PENDING)
+                devices[0].pending_request(sender) == Some(report.delivery.request_id)
                     && LIVE_REQUEST_COMPLETIONS.load(Ordering::SeqCst) > completions
             },
         )

@@ -317,9 +317,18 @@ fn install(
     {
         verified = newer;
     }
-    let outcome = store
+    let mut outcome = store
         .hub_cards()
-        .put_bootstrap_contact_validated(local, &closure, &verified)?;
+        .put_bootstrap_contact_validated(local, &closure, &verified);
+    if matches!(
+        &outcome,
+        Err(hub_store::HubCardStoreError::PreparedStateChanged)
+    ) {
+        outcome = store
+            .hub_cards()
+            .put_bootstrap_contact_validated(local, &closure, &verified);
+    }
+    let outcome = outcome?;
     Ok((verified, outcome))
 }
 

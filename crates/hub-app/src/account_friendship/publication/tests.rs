@@ -7,7 +7,7 @@ use crate::{
 use hub_net::EndpointMode;
 
 #[tokio::test]
-async fn invite_action_resumes_unused_creation_setup_after_an_unavailable_startup() {
+async fn invite_setup_recovers_then_reuses_confirmed_discovery_offline() {
     tokio::time::timeout(Duration::from_secs(90), async {
         let mut service = CurrentService::new(None).await;
         let directory = tempfile::tempdir().unwrap();
@@ -38,10 +38,11 @@ async fn invite_action_resumes_unused_creation_setup_after_an_unavailable_startu
         );
         service.resume().await;
         service.lookup(&network.push_network().unwrap().endpoint);
-        network
+        let original = network
             .prepare_friend_invite(hub_core::time::unix_now_ms_saturating())
             .await
-            .unwrap();
+            .unwrap()
+            .friend_invite;
         assert!(
             app.store()
                 .mailbox()
@@ -57,7 +58,20 @@ async fn invite_action_resumes_unused_creation_setup_after_an_unavailable_startu
                 .unwrap()
                 .is_some()
         );
+        service.pause().await;
+        let cached = tokio::time::timeout(
+            Duration::from_millis(500),
+            network.prepare_friend_invite(hub_core::time::unix_now_ms_saturating()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            cached.friend_invite.discovery_bytes(),
+            original.discovery_bytes()
+        );
         network.shutdown().await.unwrap();
+        service.resume().await;
         service.shutdown().await;
     })
     .await

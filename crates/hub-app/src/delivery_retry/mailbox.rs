@@ -12,6 +12,7 @@ use crate::mailbox::{
     },
 };
 use hub_core::mailbox::copy::Wake;
+use hub_store::mailbox::MailboxError;
 use tokio::time::{Instant, timeout_at};
 
 impl DeliveryMailboxTarget {
@@ -226,7 +227,13 @@ impl DeliveryRetry<'_> {
                     wake,
                 )
             })
-            .await?;
+            .await
+            .inspect_err(|error| {
+                if matches!(error, DeliveryRetryError::MailboxMaterialize(error)
+                    if matches!(error.as_ref(), MaterializeError::Repository(MailboxError::PendingAuthority))) {
+                    self.app.wake_mailbox_receive(target.local_account, crate::MailboxPollTrigger::Configuration);
+                }
+            })?;
         let runtime = ContactAttemptRuntime {
             #[cfg(test)]
             scripted: None,
