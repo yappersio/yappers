@@ -161,3 +161,22 @@ it does not promise that device-local settings such as appearance sync to other 
 `--copy-only --capture --widths 375,768,1440` captures just the invite card and the new
 architecture points for focused follow-up measurements. Decorative avatar artwork is
 excluded from text contrast; the invite label and all explanatory text remain measured.
+
+## Notched border verification
+
+`public/assets/css/notches.css` owns structural notches. The parent clips the silhouette;
+one continuous polygon paints the inset perimeter. The diagonal inset uses the same normal
+width as the straight sides. Filled buttons share the silhouette without an added outline;
+keyboard focus uses that same perimeter. Other looks and help retain their native corners.
+
+```sh
+node tools/check_corners.mjs --module <absolute-path-to-playwright/index.mjs>
+python tools/check_corner_pixels.py
+```
+
+The audit visits home, the picker, privacy and 404 in every look, plus both help appearances,
+in English and Turkish at 375, 768, 1440 and 1920 px, DPR 1 and 2. It inventories clipped
+elements, checks the border geometry and captures actual, hover and keyboard-focus corners.
+Opaque white/black diagnostic paints isolate raster coverage from the surrounding artwork;
+the pixel check checks connectivity and integrated stroke width. Raw crops, exact-pixel
+nearest-neighbour zooms and contact sheets stay in ignored `output/corner-audit-2026-11-03/`.
