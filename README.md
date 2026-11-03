@@ -126,7 +126,8 @@ those fixtures and their generated pages in `finally`. The 404 pages stay out of
 ## November polish verification
 
 `node tools/preview_check.mjs --module <playwright/index.mjs> --reduced-motion` repeats
-all ten looks at all six widths with reduced motion. `--contrast-only --capture` includes
+all ten looks at all six widths with reduced motion. Add `--world threshold` to check just
+that look after an art or layout adjustment. `--contrast-only --capture` includes
 the privacy benefits and open theme picker. Captures remain under ignored `output/`;
 before/after reviews for this change are in `output/polish-2026-11-03/`.
 
