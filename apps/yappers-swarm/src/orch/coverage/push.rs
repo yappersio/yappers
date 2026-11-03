@@ -30,13 +30,16 @@ pub(super) async fn push(
     }
     // Establish P-only custody while the recipient can still publish the
     // asynchronous contact capabilities. Direct DMs alone do not prove that.
-    let endpoint =
-        call(exec, &b.devices[0], "fault_endpoint_id", json!({})).await?["endpointId"].clone();
+    let mut endpoints = Vec::new();
+    for device in &b.devices {
+        endpoints
+            .push(call(exec, device, "fault_endpoint_id", json!({})).await?["endpointId"].clone());
+    }
     call(
         exec,
         &a.devices[0],
         "coverage_deny",
-        json!({"deny":[endpoint]}),
+        json!({"deny":endpoints}),
     )
     .await?;
     let warm_nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-push-mailbox-ready");
