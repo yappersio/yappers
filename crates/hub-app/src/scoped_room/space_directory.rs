@@ -577,6 +577,63 @@ impl ScopedRoomUseCases {
             .map(|_| ())
     }
 
+    /// Preserve an explicit rejoin before the hidden-directory guard sees its session.
+    pub(super) fn record_explicit_rejoin(
+        &self,
+        device: &DeviceKeyBundle,
+        ticket: &super::ScopedInviteTicket,
+        acceptance: SignedRoomScopedOperation,
+        now_ms: u64,
+    ) -> Result<bool, SpaceDirectoryError> {
+        let state = governance::state(&self.app, ticket.room_id)?;
+        if !space_hidden(
+            self.space_directory()?.as_ref(),
+            &state,
+            self.local_account_id()?,
+        ) {
+            return Ok(false);
+        }
+        let incarnation = acceptance.unsigned.operation_id;
+        // An already-member answer does not retain the acceptance on the issuer.
+        // Keep our signed intent through normal admission so sync can deliver it.
+        let report = self.import_operations(
+            ticket.room_id,
+            vec![ticket.invite_operation.clone(), acceptance],
+            Vec::new(),
+        )?;
+        let state = governance::state(&self.app, ticket.room_id)?;
+        if !report.rejected.is_empty()
+            || (state.is_admitted(incarnation) && !state.is_effective(incarnation))
+        {
+            return Err(ScopedRoomError::SpaceDirectoryUnavailable.into());
+        }
+        let bootstrap = ticket
+            .issuer_endpoint_hint
+            .as_ref()
+            .map(|hint| {
+                (
+                    ticket.invite_operation.unsigned.id_body.author_account_id,
+                    hint.iroh_endpoint_id(),
+                )
+            })
+            .into_iter()
+            .collect();
+        // Pending membership still needs metadata sync; this navigation record
+        // grants no Space permissions and leaves admission unchanged.
+        self.author_directory_records(
+            device,
+            &[DirectoryRecord::Joined(SpaceDirectoryJoined {
+                version: WireVersion::new(),
+                room_id: ticket.room_id,
+                membership_operation_id: incarnation,
+                bootstrap: BoundedVec::new(bootstrap)?,
+                ext: Default::default(),
+            })],
+            now_ms,
+        )?;
+        Ok(true)
+    }
+
     /// ADR 0055 plan slice S37d: records how this device came to hold
     /// `room_id` (see the module doc's "Origin") once `admitted`, operations
     /// an admission just newly admitted there, holds the local account's
