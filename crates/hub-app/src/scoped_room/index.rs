@@ -210,7 +210,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// names any other version, or none, rebuilds before this device serves
 /// another read of it ([`ensure_index_ready`]). Version 8: a lane position
 /// no anchor covers has no effect, and pacing binds every create.
-const INDEX_VERSION: u32 = 8;
+const INDEX_VERSION: u32 = 9;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.

@@ -13,8 +13,8 @@
 //! holds is *pending* until this device's decrypt worker opens it. The
 //! chips (`room_scoped_reaction_chips`) keep, per (target, emoji), how many
 //! states count the emoji and the earliest of them, moved by the difference
-//! between a state's old and new counted sets: O(1) per update, never one
-//! row per member.
+//! between a state's old and new counted sets. Ordered counted-entry keys
+//! beside the chips bound the read for their next earliest reactor.
 //!
 //! # Which states count
 //!
@@ -173,12 +173,17 @@ fn counted_of(mask: u32, set: &[Entry]) -> Vec<Entry> {
 }
 
 /// A decrypted set as entries.
-pub(super) fn entries_of(payload: &ReactionSetPayload) -> Vec<Entry> {
+pub(super) fn entries_of(payload: &ReactionSetPayload, target_time_ms: u64) -> Vec<Entry> {
     payload
         .reactions
         .as_slice()
         .iter()
-        .map(|reaction: &ReactedEmoji| (reaction.emoji.as_str().to_owned(), reaction.reacted_at_ms))
+        .map(|reaction: &ReactedEmoji| {
+            (
+                reaction.emoji.as_str().to_owned(),
+                reaction.reacted_at_ms.max(target_time_ms),
+            )
+        })
         .collect()
 }
 
@@ -626,9 +631,13 @@ pub(super) fn count(
 ) -> Result<u32, ScopedRoomError> {
     let first = |at: u64| (at, *reactor.as_bytes());
     for (emoji, at) in old {
-        if new.iter().any(|(kept, _)| kept == emoji) {
+        if new.iter().any(|(kept, time)| kept == emoji && time == at) {
             continue;
         }
+        rows.delete(
+            Table::ReactionChips,
+            &counted_key(topic, target, emoji, *at, reactor),
+        );
         let key = reaction_chips_key(topic, target, emoji_hash(emoji));
         let Some(chip) = rows
             .get(Table::ReactionChips, &key)?
@@ -642,7 +651,7 @@ pub(super) fn count(
             continue;
         }
         let earliest = if chip.first == first(*at) {
-            earliest_counting(rows, topic, target, emoji, Some(reactor))?.ok_or_else(corrupt)?
+            earliest_counting(rows, topic, target, emoji)?.ok_or_else(corrupt)?
         } else {
             chip.first
         };
@@ -663,10 +672,15 @@ pub(super) fn count(
             .get(Table::ReactionChips, &key)?
             .map(|raw| Chip::decode(&raw))
             .transpose()?;
-        if old.iter().any(|(was, _)| was == emoji) && held.is_some() {
+        if old.iter().any(|(kept, time)| kept == emoji && time == at) && held.is_some() {
             mask |= 1 << index;
             continue;
         }
+        rows.put(
+            Table::ReactionChips,
+            &counted_key(topic, target, emoji, *at, reactor),
+            Vec::new(),
+        );
         let chip = match &held {
             Some(chip) => Chip {
                 count: chip.count.saturating_add(1),
@@ -685,30 +699,40 @@ pub(super) fn count(
     Ok(mask)
 }
 
-/// The earliest `(reacted_at_ms, reactor)` among the states of `target`
-/// that count `emoji`, `skip`'s left out.
+// Descending time/reactor lets Rows::last merge pending deletes with a bounded
+// reverse read. These keys extend the chip key; rank rows use a separate prefix.
+fn counted_key(
+    topic: RoomScopeId,
+    target: RoomOperationId,
+    emoji: &str,
+    at: u64,
+    reactor: AccountId,
+) -> Vec<u8> {
+    let mut key = reaction_chips_key(topic, target, emoji_hash(emoji)).to_vec();
+    key.extend_from_slice(&(!at).to_be_bytes());
+    key.extend(reactor.as_bytes().iter().map(|byte| !byte));
+    key
+}
+
 fn earliest_counting(
     rows: &Rows<'_>,
     topic: RoomScopeId,
     target: RoomOperationId,
     emoji: &str,
-    skip: Option<AccountId>,
 ) -> Result<Option<(u64, [u8; 32])>, ScopedRoomError> {
-    let (start, end) = prefix_range(&pair(topic, target), REACTION_STATES_KEY_BYTES);
-    let mut earliest: Option<(u64, [u8; 32])> = None;
-    for (key, value) in rows.range(Table::ReactionStates, &start, &end, usize::MAX)? {
-        let reactor = id_at(&key, 64)?;
-        if skip.is_some_and(|skip| skip.as_bytes() == &reactor) {
-            continue;
-        }
-        let (_, counted, set, _) = StoredState::decode_prefix(&value)?;
-        for (kept, at) in counted_of(counted, &set) {
-            if kept == emoji {
-                earliest = Some(earliest.map_or((at, reactor), |e| e.min((at, reactor))));
-            }
-        }
-    }
-    Ok(earliest)
+    let prefix = reaction_chips_key(topic, target, emoji_hash(emoji));
+    let (start, end) = prefix_range(&prefix, REACTION_CHIPS_KEY_BYTES + 40);
+    rows.last(Table::ReactionChips, &start, &end)?
+        .map(|(key, _)| {
+            let at = !u64::from_be_bytes(
+                key[REACTION_CHIPS_KEY_BYTES..REACTION_CHIPS_KEY_BYTES + 8]
+                    .try_into()
+                    .map_err(|_| corrupt())?,
+            );
+            let reactor = id_at(&key, REACTION_CHIPS_KEY_BYTES + 8)?.map(|byte| !byte);
+            Ok((at, reactor))
+        })
+        .transpose()
 }
 
 /// The message `target` no longer shows undeleted: its chips leave and no
@@ -1110,6 +1134,70 @@ mod tests {
         assert_eq!(StoredState::decode(&bytes).unwrap(), stored);
         assert_eq!(stored.counted_entries(), vec![("🎉".to_owned(), 9)]);
     }
+    #[test]
+    fn removing_earliest_of_five_thousand_reactors_reads_bounded_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::HubApp::open(Some(dir.path())).unwrap();
+        let room = RoomId::from_bytes([1; 32]);
+        let topic = RoomScopeId::from_bytes([2; 32]);
+        let target = RoomOperationId::from_bytes([3; 32]);
+        let reactor = |n: u64| {
+            let mut id = [0; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            AccountId::from_bytes(id)
+        };
+        let mut batch = IndexBatch::new(&app, room);
+        for n in 1..=5_000 {
+            let set = vec![("test".to_owned(), n)];
+            count(batch.rows(), topic, target, reactor(n), &[], &set, &set).unwrap();
+        }
+        app.store()
+            .commit_room_scoped_index(&batch.finish().unwrap().rows)
+            .unwrap();
+        let metrics = app.scoped_room_runtime.index_knobs();
+        metrics.take_permission_rows();
+        let mut batch = IndexBatch::new(&app, room);
+        // Two removals in one batch also cover pending deletes above the stored minimum.
+        for n in 1..=2 {
+            count(
+                batch.rows(),
+                topic,
+                target,
+                reactor(n),
+                &[("test".to_owned(), n)],
+                &[],
+                &[],
+            )
+            .unwrap();
+        }
+        assert!(metrics.take_permission_rows() <= 5);
+        let key = reaction_chips_key(topic, target, emoji_hash("test"));
+        let chip = Chip::decode(
+            &batch
+                .rows()
+                .get(Table::ReactionChips, &key)
+                .unwrap()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(chip.count, 4_998);
+        assert_eq!(chip.first, (3, *reactor(3).as_bytes()));
+        app.store()
+            .commit_room_scoped_index(&batch.finish().unwrap().rows)
+            .unwrap();
+        let mut batch = IndexBatch::new(&app, room);
+        forget_target(batch.rows(), topic, target, true).unwrap();
+        app.store()
+            .commit_room_scoped_index(&batch.finish().unwrap().rows)
+            .unwrap();
+        assert!(
+            app.store()
+                .room_scoped_index_range(Table::ReactionChips, &[], &[255; 256], usize::MAX)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[test]
     fn three_hundred_reactors_converge_through_bounded_wire_pages() {
         use super::super::{reaction_sync, sync::WriterQueue};

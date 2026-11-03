@@ -84,7 +84,15 @@ impl GroupCalls {
         participants: Vec<AccountId>,
         now: u64,
     ) -> ScopedGroupCall {
-        self.sample_started(room, voice, local, participants, Some(now), now, false)
+        self.sample_started(
+            room,
+            voice,
+            local,
+            participants,
+            Some(Some(now)),
+            now,
+            false,
+        )
     }
     #[expect(
         clippy::too_many_arguments,
@@ -96,10 +104,13 @@ impl GroupCalls {
         voice: RoomChannelId,
         local: AccountId,
         mut participants: Vec<AccountId>,
-        earliest: Option<u64>,
+        // None: no eligible remote; Some(None): eligible with unknown start.
+        attention: Option<Option<u64>>,
         now: u64,
         video: bool,
     ) -> ScopedGroupCall {
+        let eligible = attention.is_some();
+        let earliest = attention.flatten();
         participants.sort_unstable();
         participants.dedup();
         let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
@@ -120,7 +131,7 @@ impl GroupCalls {
                     .empty_until
                     .get_or_insert(now.saturating_add(timeout));
             }
-        } else {
+        } else if eligible || joined {
             book.episodes.entry(room).or_insert_with(|| Episode {
                 deadline: earliest
                     .filter(|start| *start <= now && now < start.saturating_add(timeout))
@@ -140,7 +151,8 @@ impl GroupCalls {
             }
             episode.stopped |=
                 joined || quiet || episode.deadline.is_some_and(|deadline| now >= deadline);
-            ringing = !participants.is_empty()
+            ringing = eligible
+                && !participants.is_empty()
                 && !episode.stopped
                 && episode.deadline.is_some_and(|deadline| now < deadline);
             until = episode.deadline;
@@ -157,11 +169,11 @@ impl GroupCalls {
         let changed = if view.participants.is_empty() {
             book.last.contains_key(&room)
         } else {
-            book.episodes.contains_key(&room) && book.last.get(&room) != Some(&view)
+            book.last.get(&room) != Some(&view)
         };
         if view.participants.is_empty() {
             book.last.remove(&room);
-        } else if book.episodes.contains_key(&room) {
+        } else {
             book.last.insert(room, view.clone());
         }
         drop(book);
@@ -260,11 +272,16 @@ impl GroupCalls {
                     && state.voice_standing(peer.account_id, voice).is_some()
             })
             .collect();
-        let earliest = participants
+        let blocked = super::blocks::blocked_accounts(app);
+        let mut eligible = participants
             .iter()
-            .map(|peer| peer.started_at_ms)
-            .collect::<Option<Vec<_>>>()
-            .and_then(|times| times.into_iter().min());
+            .filter(|peer| peer.account_id != local && !blocked.contains(&peer.account_id))
+            .peekable();
+        let attention = eligible.peek().is_some().then(|| {
+            eligible
+                .map(|peer| peer.started_at_ms)
+                .try_fold(u64::MAX, |first, at| at.map(|at| first.min(at)))
+        });
         let video = app
             .scoped_room_runtime
             .voice_presence()
@@ -283,7 +300,7 @@ impl GroupCalls {
                 .into_iter()
                 .map(|peer| peer.account_id)
                 .collect(),
-            earliest,
+            attention,
             super::voice_presence::presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?,
             video,
         );
@@ -301,9 +318,8 @@ impl GroupCalls {
         self.book
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .episodes
-            .get(&room)
-            .is_some_and(|episode| episode.empty_until.is_none())
+            .last
+            .contains_key(&room)
     }
     fn decline(&self, room: RoomId) {
         if let Some(episode) = self
@@ -511,7 +527,15 @@ mod tests {
         let (room, voice, local, peer) = ids();
         assert!(
             calls
-                .sample_started(room, voice, local, vec![peer], Some(1_000), 2_000, false)
+                .sample_started(
+                    room,
+                    voice,
+                    local,
+                    vec![peer],
+                    Some(Some(1_000)),
+                    2_000,
+                    false
+                )
                 .ringing
         );
         calls.decline(room);
@@ -519,7 +543,15 @@ mod tests {
         assert!(!calls.active(room));
         assert!(
             !calls
-                .sample_started(room, voice, local, vec![peer], Some(1_000), 4_000, false)
+                .sample_started(
+                    room,
+                    voice,
+                    local,
+                    vec![peer],
+                    Some(Some(1_000)),
+                    4_000,
+                    false
+                )
                 .ringing
         );
         let restarted = GroupCalls::default();
@@ -530,7 +562,7 @@ mod tests {
                     voice,
                     local,
                     vec![peer],
-                    Some(1_000),
+                    Some(Some(1_000)),
                     3_601_000,
                     false
                 )
@@ -546,13 +578,45 @@ mod tests {
     fn video_changes_update_the_same_episode_without_extending_or_restarting_ringing() {
         let calls = GroupCalls::default();
         let (room, voice, local, peer) = ids();
-        let first = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 1_000, false);
-        let video = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 2_000, true);
+        let first = calls.sample_started(
+            room,
+            voice,
+            local,
+            vec![peer],
+            Some(Some(1_000)),
+            1_000,
+            false,
+        );
+        let video = calls.sample_started(
+            room,
+            voice,
+            local,
+            vec![peer],
+            Some(Some(1_000)),
+            2_000,
+            true,
+        );
         assert!(first.ringing && video.ringing && video.video);
         assert_eq!(video.ring_until_ms, first.ring_until_ms);
         calls.decline(room);
-        let off = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 3_000, false);
-        let again = calls.sample_started(room, voice, local, vec![peer], Some(1_000), 4_000, true);
+        let off = calls.sample_started(
+            room,
+            voice,
+            local,
+            vec![peer],
+            Some(Some(1_000)),
+            3_000,
+            false,
+        );
+        let again = calls.sample_started(
+            room,
+            voice,
+            local,
+            vec![peer],
+            Some(Some(1_000)),
+            4_000,
+            true,
+        );
         assert!(!off.ringing && !again.ringing);
         assert_eq!(again.ring_until_ms, first.ring_until_ms);
     }
