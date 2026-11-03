@@ -629,3 +629,174 @@ mod downloads;
 
 #[path = "sibling_fetch_tests/new_device.rs"]
 mod new_device;
+
+/// A real signed DM can lie about size while naming the genuine hash of a large blob.
+#[tokio::test]
+async fn small_signed_attachment_cannot_import_a_large_blob() {
+    let sending = account(SENDER_WORDS, &[0x71]).await.pop().unwrap();
+    let peer = account(PEER_WORDS, &[0x72]).await.pop().unwrap();
+    befriend(&peer, &[&sending]);
+    let source_path = sending.dir.path().join("large.png");
+    std::fs::write(&source_path, vec![0x5a; 8 * 1024 * 1024]).unwrap();
+    let mut attachments = stage_direct_message_attachments(
+        &sending.app,
+        &sending.blobs,
+        &sending.device,
+        sending.account,
+        peer.account,
+        vec![DirectMessageOutgoingAttachment {
+            source_path,
+            file_name: ContentFileName::new("image.png".to_owned()).unwrap(),
+            media_type: ContentType::new("image/png".to_owned()).unwrap(),
+        }],
+        sending.dir.path(),
+        now_ms(),
+    )
+    .await
+    .unwrap();
+    let attachment = &mut attachments[0];
+    assert!(attachment.ciphertext_bytes > 8 * 1024 * 1024);
+    assert_eq!(
+        sending
+            .blobs
+            .ciphertext_status(attachment.ciphertext_blob_hash)
+            .await
+            .unwrap(),
+        hub_net::CiphertextBlobStatus::Complete {
+            size: attachment.ciphertext_bytes
+        }
+    );
+    attachment.plaintext_bytes = 1024;
+    attachment.ciphertext_bytes = hub_core::content::ContentContainerHeader::new(
+        attachment.content_id,
+        [0; 16],
+        attachment.plaintext_bytes,
+    )
+    .unwrap()
+    .ciphertext_bytes()
+    .unwrap();
+    let draft = sending
+        .app
+        .message_history()
+        .direct_message_with_attachments(
+            sending.account,
+            peer.account,
+            "small image",
+            None,
+            attachments.clone(),
+        )
+        .unwrap();
+    let delivery = sending
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sending.device),
+            sending.authority(),
+            peer.account,
+            draft.content_type,
+            &draft.payload,
+            now_ms(),
+            &mut OsEntropy,
+        )
+        .unwrap()
+        .envelope
+        .delivery_id;
+    peer.app
+        .store()
+        .message_archive()
+        .admit_copied(
+            &peer.device,
+            peer.account,
+            CopiedArchiveMessage {
+                sibling_device_id: peer.device.device_id(),
+                sibling_device_generation: peer.device.generation(),
+                peer_account_id: sending.account,
+                direction: LocalMessageDirection::Incoming,
+                delivery_id: delivery,
+                packet_id: PacketId::from_bytes([0x73; 32]),
+                created_at_ms: now_ms(),
+                content_type: DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE,
+                body: &draft.payload,
+            },
+            now_ms(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    // A malicious provider serves its actual bytes without the honest app's permit checks.
+    let router = HubRouterBuilder::new(sending.endpoint.clone())
+        .accept_blob_protocol(sending.blobs.protocol())
+        .unwrap()
+        .spawn()
+        .unwrap();
+    fn disk_bytes(path: &std::path::Path) -> u64 {
+        std::fs::read_dir(path)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    disk_bytes(&entry.path())
+                } else {
+                    entry.metadata().unwrap().len()
+                }
+            })
+            .sum()
+    }
+    let blob_root = peer.dir.path().join("blobs");
+    let before = disk_bytes(&blob_root);
+    let attachment = &attachments[0];
+    assert!(
+        fetch(&peer, sending.account, delivery, attachment)
+            .await
+            .is_err()
+    );
+    // Not merely a final size error: no import/partial state, hence zero blob bytes written.
+    assert_eq!(
+        peer.blobs
+            .ciphertext_status(attachment.ciphertext_blob_hash)
+            .await
+            .unwrap(),
+        hub_net::CiphertextBlobStatus::Missing
+    );
+    // The swarm path must reject the same header before any range is imported too.
+    let hub_net::SpaceBlobRangesPreparation::Remote(parts) = peer
+        .blobs
+        .prepare_space_blob_ranges(
+            attachment.ciphertext_blob_hash,
+            attachment.ciphertext_bytes,
+            256 * 1024,
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("no local blob");
+    };
+    for part in parts {
+        let connection = peer
+            .endpoint
+            .connect(sending.endpoint.addr(), iroh_blobs::ALPN)
+            .await
+            .unwrap();
+        assert!(
+            peer.blobs
+                .execute_space_blob_range(connection, part)
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        peer.blobs
+            .ciphertext_status(attachment.ciphertext_blob_hash)
+            .await
+            .unwrap(),
+        hub_net::CiphertextBlobStatus::Missing
+    );
+    assert_eq!(
+        disk_bytes(&blob_root),
+        before,
+        "mismatch must write zero bytes"
+    );
+    let _ = router.shutdown().await;
+    peer.endpoint.close().await;
+    sending.blobs.shutdown().await.unwrap();
+    peer.blobs.shutdown().await.unwrap();
+}

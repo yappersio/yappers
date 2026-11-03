@@ -2585,7 +2585,9 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         .unwrap()
         .spawn()
         .unwrap();
+    let receiver_known_peers = hub_net::KnownPeerEndpoints::default();
     let receiver_router = HubRouterBuilder::new(receiver_endpoint)
+        .with_known_peers(receiver_known_peers.clone())
         .accept_handler(
             HubProtocol::FriendRequest,
             FriendRequestHandler::new(receiver_ingress),
@@ -2658,6 +2660,11 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         .deliveries()
         .apply_receipt_exchange(&decision_receipt, ACTIVITY_BASE_MS + 3_100)
         .unwrap();
+    // The account runtime promotes accepted devices; this standalone router must too.
+    receiver_known_peers.replace(
+        hub_net::KnownPeerGroup::Account,
+        [sender_router.endpoint().id()],
+    );
     let authored_packet = sender_app
         .friend_packet_authoring()
         .enqueue(

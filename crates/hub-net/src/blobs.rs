@@ -1,6 +1,8 @@
 //! Maintained Iroh Blobs adapter for immutable ciphertext.
 
+mod bounded_get;
 pub mod providers;
+use bounded_get::BoundedGet;
 
 use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc, time::Duration};
 
@@ -16,6 +18,7 @@ use iroh_blobs::{
         blobs::{BlobReader, BlobStatus},
         remote::GetProgressItem,
     },
+    protocol::ChunkRangesExt,
     provider::events::EventSender,
     store::fs::{FsStore, options::Options},
 };
@@ -307,8 +310,20 @@ impl FilesystemBlobStore {
                 .await
                 .map(SpaceBlobFetchPreparation::Local);
         }
-        let get = prepare_space_blob_get(local.missing())
-            .map_err(|error| BlobStoreError::upstream("bound Space attachment download", error))?;
+        let missing = local.missing();
+        let (_, ranges) = missing
+            .ranges
+            .as_single()
+            .ok_or(BlobStoreError::UnexpectedBlobFormat)?;
+        let bounded = ranges
+            & &iroh_blobs::protocol::ChunkRanges::chunks(
+                0..expected_bytes.div_ceil(BLAKE3_CHUNK_BYTES),
+            );
+        let get =
+            prepare_space_blob_get(iroh_blobs::protocol::GetRequest::blob_ranges(hash, bounded))
+                .map_err(|error| {
+                    BlobStoreError::upstream("bound Space attachment download", error)
+                })?;
         Ok(SpaceBlobFetchPreparation::Remote(PreparedSpaceBlobFetch {
             get,
             expected_hash,
@@ -331,7 +346,13 @@ impl FilesystemBlobStore {
         let progress = self
             .inner
             .remote()
-            .execute_get(connection, prepared.get.into_request())
+            .execute_get(
+                BoundedGet {
+                    connection,
+                    expected_bytes: prepared.expected_bytes,
+                },
+                prepared.get.into_request(),
+            )
             .stream();
         let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
         if result.is_err() {
@@ -378,7 +399,10 @@ impl FilesystemBlobStore {
         Ok(SpaceBlobRangesPreparation::Remote(
             parts
                 .into_iter()
-                .map(|get| PreparedSpaceBlobRange { get })
+                .map(|get| PreparedSpaceBlobRange {
+                    get,
+                    expected_bytes,
+                })
                 .collect(),
         ))
     }
@@ -397,7 +421,13 @@ impl FilesystemBlobStore {
         let progress = self
             .inner
             .remote()
-            .execute_get(connection, range.get.into_request())
+            .execute_get(
+                BoundedGet {
+                    connection,
+                    expected_bytes: range.expected_bytes,
+                },
+                range.get.into_request(),
+            )
             .stream();
         let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
         if result.is_err() {
@@ -1204,6 +1234,7 @@ impl std::fmt::Debug for PreparedSpaceBlobFetch {
 /// opaque, as [`PreparedSpaceBlobFetch`]'s does.
 pub struct PreparedSpaceBlobRange {
     get: PreparedSpaceBlobGet,
+    expected_bytes: u64,
 }
 
 impl PreparedSpaceBlobRange {
