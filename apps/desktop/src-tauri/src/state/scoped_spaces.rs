@@ -2346,26 +2346,76 @@ mod tests {
         assert_eq!(listed["spaces"][0]["channelCount"], 2);
     }
 
-    /// Plan slice T15 and test round 1 backlog item D: every new channel
-    /// lands after the ones made before it, so every Space lists the default
-    /// channels in the order they were made, however their random ids fall.
-    /// Several Spaces make a wrong order near certain to show.
+    // Exercise the swarm's create command through the native owner, without
+    // a background permission worker: its settings writes precede the readback.
     #[tokio::test]
-    async fn the_default_channels_list_in_creation_order_in_every_space() {
+    async fn consecutive_space_creation_settings_channels_and_roles_never_return_busy() {
         let (_directory, state) = ready_state().await;
         for round in 0..8 {
             let created = state
                 .scoped_create_space_with_default_channels(format!("Space {round}"))
                 .await
                 .unwrap();
-            let space_id = serde_json::to_value(created).unwrap()["spaceId"]
-                .as_str()
-                .unwrap()
-                .to_owned();
+            assert!(created.default_channels_error.is_none(), "Space {round}");
+            let space_id = created.space_id;
+            state
+                .scoped_set_history_policy(space_id.clone(), "from_grant".to_owned())
+                .await
+                .unwrap();
+            state
+                .scoped_set_join_policy(space_id.clone(), "open".to_owned())
+                .await
+                .unwrap();
             assert_eq!(
                 listed_channels(&state, &space_id).await,
                 ["general-chat:text", "general-voice:voice"],
                 "Space {round}"
+            );
+            state
+                .scoped_create_channel(
+                    space_id.clone(),
+                    "extra".to_owned(),
+                    ScopedChannelAccessChoice::Open,
+                    None,
+                )
+                .await
+                .unwrap();
+            let role = state
+                .scoped_define_role(
+                    space_id.clone(),
+                    "helper".to_owned(),
+                    vec![],
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap();
+            let role_id = serde_json::to_value(role).unwrap()["roleId"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            state
+                .scoped_update_role(
+                    space_id.clone(),
+                    role_id,
+                    "helper".to_owned(),
+                    vec!["add_reactions".to_owned()],
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                listed_channels(&state, &space_id).await,
+                ["general-chat:text", "general-voice:voice", "extra:text"]
+            );
+            let roles = state.scoped_space_roles(space_id).await.unwrap();
+            let roles = serde_json::to_value(roles).unwrap();
+            assert_eq!(
+                roles["roles"][0]["permissions"],
+                serde_json::json!(["add_reactions"])
             );
         }
     }
