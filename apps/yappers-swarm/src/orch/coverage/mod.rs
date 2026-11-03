@@ -278,13 +278,6 @@ pub async fn run(
                 detail,
             });
         }
-        if *rank == 4 {
-            findings.push(Finding {
-                category: "coverage_blocked".into(), hard: false, device: None, account: None,
-                item: Some("expired_request_resend".into()),
-                detail: "Not exercised: request authoring reuses the pending request ID, then author_request rejects its elapsed deadline as Closed; changing that is a production fix.".into(),
-            });
-        }
     }
     findings
 }
@@ -312,6 +305,7 @@ async fn run_rank(
         16 => enrollment::late_store(exec, stores.ok_or("local stores missing")?).await,
         17 => enrollment::manifest_outage(exec, stores.ok_or("local stores missing")?).await,
         18 => enrollment::pair_before_signup(exec, stores.ok_or("local stores missing")?).await,
+        19 => friends::expired_requests(exec, 0).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

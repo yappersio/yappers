@@ -30,19 +30,24 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     for index in 0..if rank == 18 {
         1
     } else if rank == 4 {
-        8
+        if base.activity_ms > 150_000 { 12 } else { 10 }
+    } else if rank == 19 && base.activity_ms > 150_000 {
+        4
     } else if rank == 11 || (rank == 7 && base.activity_ms > 150_000) {
         3
     } else {
         2
     } {
         let id = format!("cov{rank:02}-a{index}");
-        let count =
-            if rank == 18 || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13 | 17)) {
-                2
-            } else {
-                1
-            };
+        let count = if (rank == 19 && index == 2)
+            || (rank == 4 && index == 10)
+            || rank == 18
+            || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13 | 17))
+        {
+            2
+        } else {
+            1
+        };
         let devices: Vec<_> = (1..=count).map(|d| format!("{id}-d{d}")).collect();
         for (index, device) in devices.iter().enumerate() {
             plan.devices.push(PlanDevice {
@@ -119,10 +124,18 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
         let mut initial = account.clone();
-        if exec.plan.coverage == [17] {
+        if matches!(exec.plan.coverage[0], 17 | 19) {
             initial.devices.truncate(1);
         }
         exec.account_setup(&initial).await;
+        if exec.plan.coverage == [19] {
+            super::enrollment::ready(exec, &initial.devices[0], 2).await?;
+            let account_id = exec.real_account(&account.id).ok_or("account missing")?;
+            for joiner in &account.devices[1..] {
+                exec.pair(account, &account.devices[0], joiner, Some(&account_id))
+                    .await;
+            }
+        }
         let id = exec
             .real_account(&account.id)
             .ok_or("fixture account creation failed")?;

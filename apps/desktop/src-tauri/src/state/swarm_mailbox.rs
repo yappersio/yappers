@@ -36,6 +36,29 @@ pub fn mailbox_state(state: &DesktopState) -> Result<Value, String> {
         .is_some();
     Ok(json!({"owner":owner.is_some(), "certificate":certificate, "sources":sources}))
 }
+/// Author a genuinely expired signed request through the normal author at fixture time.
+/// No stored signatures, deadlines or authentication results are rewritten.
+pub async fn expired_request(state: &DesktopState, code: &str) -> Result<Value, String> {
+    let invite = hub_core::friend_invite::FriendInvite::parse(code).map_err(|e| e.to_string())?;
+    let now = hub_core::time::unix_now_ms_saturating();
+    let created = now
+        .checked_sub(hub_crypto::mailbox::REQUEST_LIFETIME_MS + 1)
+        .ok_or("fixture clock too early")?;
+    let name = hub_core::friend::FriendDisplayName::new("expiry fixture".to_owned())
+        .map_err(|e| e.to_string())?;
+    let result = state
+        .network
+        .lock()
+        .await
+        .request_friend_invite(state.app.clone(), invite, name, None, created)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(
+        json!({"requestId":super::encode_id(result.delivery.request_id.as_bytes()),
+        "createdAtMs":created, "expiredAtMs":created + hub_crypto::mailbox::REQUEST_LIFETIME_MS}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

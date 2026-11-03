@@ -118,6 +118,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "dm_activity" => Ok(to_json(&bot.state.recent_activity().await?)?),
+        "coverage_expired_request" => swarm_hooks::expired_request(&bot.state, &a.str("code")?)
+            .await
+            .map_err(|e| CmdError::new("expiry_fixture", e)),
         "coverage_mailbox_state" => {
             swarm_hooks::mailbox_state(&bot.state).map_err(|e| CmdError::new("mailbox_fixture", e))
         }

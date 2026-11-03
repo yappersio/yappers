@@ -48,6 +48,9 @@ pub(super) async fn friends(exec: &Exec) -> Result<(), String> {
         online(exec, a, false).await?;
         online(exec, b, false).await?;
     }
+    if let Err(error) = expired_requests(exec, 8).await {
+        failures.push(error);
+    }
     if failures.is_empty() {
         Ok(())
     } else {
@@ -182,6 +185,53 @@ async fn friend_case(
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         call(exec, &b.devices[0], "unblock", json!({"peer":aid})).await?;
+    }
+    Ok(())
+}
+
+pub(super) async fn expired_requests(exec: &Exec, start: usize) -> Result<(), String> {
+    for (index, accounts) in exec.plan.accounts[start..].chunks_exact(2).enumerate() {
+        let a = &accounts[0];
+        let b = &accounts[1];
+        let aid = exec.real_account(&a.id).ok_or("requester missing")?;
+        let bid = exec.real_account(&b.id).ok_or("recipient missing")?;
+        let code = call(exec, &b.devices[0], "friend_code", json!({"kind":"invite"})).await?;
+        online(exec, b, false).await?;
+        let old = call(
+            exec,
+            &a.devices[0],
+            "coverage_expired_request",
+            json!({"code":code["code"]}),
+        )
+        .await?;
+        wait_contact(exec, &a.devices[0], &bid, "pending").await?;
+        let author = if index == 0 {
+            &a.devices[0]
+        } else {
+            wait_contact(exec, &a.devices[1], &bid, "pending").await?;
+            &a.devices[1]
+        };
+        online(exec, b, true).await?;
+        call(
+            exec,
+            author,
+            "request_friend",
+            json!({"kind":"invite", "code":code["code"],
+            "displayName":a.display_name,"expectedAccountId":bid}),
+        )
+        .await?;
+        wait_contact(exec, &b.devices[0], &aid, "pending").await?;
+        let renewed = contact(exec, author, &bid)
+            .await?
+            .ok_or("renewed contact missing")?;
+        if renewed["requestId"].is_null() || renewed["requestId"] == old["requestId"] {
+            return Err("expired request was not replaced with a new request ID".into());
+        }
+        call(exec, &b.devices[0], "accept_friend", json!({"peer":aid})).await?;
+        for device in &a.devices {
+            wait_contact(exec, device, &bid, "accepted").await?;
+        }
+        wait_contact(exec, &b.devices[0], &aid, "accepted").await?;
     }
     Ok(())
 }
