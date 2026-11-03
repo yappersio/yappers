@@ -305,6 +305,8 @@ pub struct GovernanceState {
     /// scope, whatever its verdict, with how many: each holds a chain there.
     channel_authors: Sharded<RoomChannelId, BTreeMap<AccountId, u32>>,
     pins: Sharded<RoomChannelId, BTreeMap<RoomOperationId, RoomOperationId>>,
+    /// Live, held and pending pins reserve capacity until ended or definitively without effect.
+    pin_reservations: Sharded<RoomChannelId, BTreeSet<RoomOperationId>>,
     /// Each channel to the message revisions an effective approval names,
     /// with those approvals.
     approvals: Sharded<RoomChannelId, BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>>>,
@@ -386,6 +388,7 @@ impl GovernanceState {
             ineffective_epochs: Sharded::default(),
             channel_authors: Sharded::default(),
             pins: Sharded::default(),
+            pin_reservations: Sharded::default(),
             approvals: Sharded::default(),
             word_filter_versions: Arc::new(Vec::new()),
             moderation: Arc::new(SpaceModeration::default()),
@@ -464,6 +467,7 @@ impl GovernanceState {
             ineffective_epochs,
             channel_authors,
             pins,
+            pin_reservations,
             approvals,
             word_filter_versions,
             moderation,
@@ -2227,6 +2231,18 @@ impl GovernanceState {
 
     /// Every live pin of the channel, as (pin, pinned message create),
     /// ascending by pin: an effective pin no effective unpin names.
+    #[must_use]
+    pub fn live_pin_count(&self, channel_id: RoomChannelId) -> usize {
+        self.pins.get(&channel_id).map_or(0, BTreeMap::len)
+    }
+
+    #[must_use]
+    pub fn reserved_pin_count(&self, channel_id: RoomChannelId) -> usize {
+        self.pin_reservations
+            .get(&channel_id)
+            .map_or(0, BTreeSet::len)
+    }
+
     pub fn live_pins(
         &self,
         channel_id: RoomChannelId,

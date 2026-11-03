@@ -1639,6 +1639,7 @@ pub(super) fn landed(app: &HubApp, room_id: RoomId) {
 /// How admission's stage 2 judged one governance candidate.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum GovernanceOutcome {
+    PinCapacity,
     /// Admitted, with effect or without, or held: stored.
     Store,
     /// Waiting on the named records, with the scope each is asked in; an
@@ -1831,8 +1832,25 @@ pub(super) fn admit(
     let mut changed = governance.advance(admission_now_ms(app)?);
     let mut outcomes: Vec<(SignedRoomScopedOperation, Option<GovernanceOutcome>)> = Vec::new();
     let mut inputs: BTreeMap<RoomOperationId, GovernanceInput> = BTreeMap::new();
+    let mut pin_counts = BTreeMap::new();
     for operation in candidates {
         let operation_id = operation.unsigned.operation_id;
+        if governance.evaluator.verdict(operation_id).is_none()
+            && matches!(
+                decode_room_scoped_control_action(&operation),
+                Ok(DecodedRoomScopedControlAction::MessagePinned(_))
+            )
+            && let Some(channel) = operation.unsigned.id_body.scope.channel_id
+        {
+            let count = pin_counts
+                .entry(channel)
+                .or_insert_with(|| governance.state().reserved_pin_count(channel));
+            if *count >= super::pins::MAX_LIVE_PINS_PER_CHANNEL {
+                outcomes.push((operation, Some(GovernanceOutcome::PinCapacity)));
+                continue;
+            }
+            *count += 1;
+        }
         let origin = origins.get(&operation_id);
         if origin.is_some_and(|origin| remaining.get(origin) == Some(&0)) {
             outcomes.push((operation, Some(GovernanceOutcome::Throttled)));

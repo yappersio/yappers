@@ -3499,6 +3499,7 @@ fn gossip_seed(me: AccountId, room_id: RoomId) -> u64 {
 #[cfg(feature = "scale-lab")]
 fn lab_rejection_reason(reason: &ScopedAdmissionRejectReason) -> &'static str {
     match reason {
+        ScopedAdmissionRejectReason::PinLimitReached => "pin-limit",
         ScopedAdmissionRejectReason::Integrity(_) => "integrity",
         ScopedAdmissionRejectReason::WrongRoom => "wrong-room",
         ScopedAdmissionRejectReason::Signature(_) => "signature",

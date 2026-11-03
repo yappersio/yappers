@@ -1,5 +1,6 @@
 // Context-specific EN/TR copy, resolved only by commandErrors.ts.
 export const communicationErrorCopy: readonly (readonly [string, string, string, string])[] = [
+  ["scopedSpaces.errorMessage", "scoped_pins_full", "A channel can have at most 512 pins. Unpin a message to pin another.", "Bir kanalda en fazla 512 sabitlenmiş mesaj olabilir. Yenisini sabitlemek için birini kaldır."],
   ["scopedSpaces.errorMessage", "scoped_join_links_full", "A Space can have at most 64 active links. Revoke one to create another.", "Bir Space'te en fazla 64 etkin bağlantı olabilir. Yenisini oluşturmak için birini iptal et."],
   ["activity.actionError","delivery_not_retryable","This delivery can no longer be retried.","Bu mesaj artık tekrar denenemez."],
   ["activity.actionError","delivery_action_failed","Delivery action could not be completed.","Teslim işlemi yapılamadı."],

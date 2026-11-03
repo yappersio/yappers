@@ -662,6 +662,8 @@ pub struct ScopedChannelNeighbors {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedRoomError {
+    #[error("a channel can have at most 512 live pins; unpin a message first")]
+    PinLimitReached,
     #[error("Space limit reached ({limit}); leave a Space to join another")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]

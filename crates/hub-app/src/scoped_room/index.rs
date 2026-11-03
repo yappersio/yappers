@@ -3346,6 +3346,14 @@ impl<'a> IndexBatch<'a> {
             store_floor,
             ..updated
         };
+        if old.profile != recomputed.profile {
+            self.app
+                .scoped_room_runtime
+                .pin_projection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .chain_changed(self.room_id, chain.key());
+        }
         if let Some((lo, hi, needs)) = reach_changes(&old.profile, &recomputed.profile) {
             self.enqueue_chain(&chain, lo, hi, needs)?;
         }
@@ -5542,6 +5550,7 @@ impl<'a> IndexBatch<'a> {
         let budget = first_chunk_rows(self.app);
         let fallout_left = !self.run_fallout(budget)?;
         self.settle_counters()?;
+        self.note_pin_changes();
         Ok(IndexFinish {
             rows: self.rows.into_delta(),
             fallout_left,
@@ -5640,8 +5649,25 @@ impl<'a> IndexBatch<'a> {
 
     /// Everything this batch writes, with no fallout applied: a worker
     /// transaction's.
+    fn note_pin_changes(&self) {
+        let mut pins = self
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (table, key) in self.rows.writes.keys() {
+            if matches!(table, Table::Messages | Table::MessagePayloadRefs)
+                && let Ok(id) = <[u8; 32]>::try_from(key.as_slice())
+            {
+                pins.target_changed(self.room_id, RoomOperationId::from_bytes(id));
+            }
+        }
+    }
+
     pub(super) fn into_delta(mut self) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
         self.settle_counters()?;
+        self.note_pin_changes();
         Ok(self.rows.into_delta())
     }
 
