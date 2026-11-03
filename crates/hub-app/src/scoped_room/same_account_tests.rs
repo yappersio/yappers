@@ -4936,3 +4936,52 @@ async fn reporting_second_devices_are_admitted_more_than_five_minutes_after_fili
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn empty_sibling_catch_up_keeps_the_first_live_message_unread_after_restart() {
+    let seed = fresh_seed();
+    let first = Device::import("empty-catch-up-first", &seed).await;
+    let sibling = Device::import("empty-catch-up-sibling", &seed).await;
+    let author = Device::create("empty-catch-up-author").await;
+    pair(&first, &sibling);
+    let base = test_now_ms() - 1_000;
+    let (room, channel, _) = room_with_members(&author, &[&first], base);
+    register(&sibling, &author, room);
+    record_directory(&first);
+    sync_account_core(&first, &sibling);
+    import_room(&author, &sibling, room, channel);
+    let topic = index::channel_topic(room, channel).unwrap();
+    sibling
+        .app
+        .scoped_rooms()
+        .note_channel_caught_up_on_exchange(room, topic, true)
+        .unwrap();
+    let marker = sibling
+        .app
+        .store()
+        .room_scoped_read_marker(sibling.account_id(), room, channel)
+        .unwrap();
+    assert_eq!(
+        marker.map(|m| m.created_at_ms),
+        Some(0),
+        "an empty catch-up keeps a durable boundary"
+    );
+    send(&author, room, channel, "first live message", base + 200);
+    for recipient in [&first, &sibling] {
+        import_room(&author, recipient, room, channel);
+    }
+    sibling
+        .app
+        .scoped_rooms()
+        .note_channel_caught_up_on_exchange(room, topic, true)
+        .unwrap();
+    assert_eq!(unread_count(&first, room, channel), 1);
+    assert_eq!(unread_count(&sibling, room, channel), 1);
+    let sibling = sibling.restart().await;
+    sibling
+        .app
+        .scoped_rooms()
+        .note_channel_caught_up_on_exchange(room, topic, true)
+        .unwrap();
+    assert_eq!(unread_count(&sibling, room, channel), 1);
+}
