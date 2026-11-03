@@ -319,30 +319,21 @@ fn audit_sibling_subjects(
     next_seq: u64,
 ) -> Result<u64, MessageArchiveStoreError> {
     let mut subjects = 0;
-    for (table, is_read) in [
-        (schema::MESSAGE_ARCHIVE_READ_THROUGH_MS, true),
-        (schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS, false),
-    ] {
-        for row in read.open_table(table)?.iter()? {
-            let (key, value) = row?;
-            let (account_id, peer_account_id) = decode_conversation_key(key.value())?;
-            if account_id == peer_account_id || value.value() == 0 {
-                return Err(corrupt("invalid sibling conversation watermark"));
-            }
-            let subject = if is_read {
-                LogSubject::Read {
-                    account_id,
-                    peer_account_id,
-                }
-            } else {
-                LogSubject::Clear {
-                    account_id,
-                    peer_account_id,
-                }
-            };
-            audit_subject(log, subject, next_seq)?;
-            subjects += 1;
+    for row in read
+        .open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?
+        .iter()?
+    {
+        let (key, value) = row?;
+        let (account_id, peer_account_id) = decode_conversation_key(key.value())?;
+        if account_id == peer_account_id || value.value() == 0 {
+            return Err(corrupt("invalid sibling conversation watermark"));
         }
+        let subject = LogSubject::Read {
+            account_id,
+            peer_account_id,
+        };
+        audit_subject(log, subject, next_seq)?;
+        subjects += 1;
     }
     let legacy = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
     let copied = read.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;

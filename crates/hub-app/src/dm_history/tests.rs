@@ -823,30 +823,62 @@ async fn a_row_the_server_cannot_open_is_left_out_of_its_page() {
 }
 
 #[tokio::test]
-async fn clear_reaches_sibling_and_blocks_late_backfill() {
+async fn local_clear_keeps_sibling_history_and_rejects_a_full_repull() {
     let fixture = Fixture::new().await;
-    let old = fixture.message(0, 115, LocalMessageDirection::Outgoing);
+    fixture.message(1, 115, LocalMessageDirection::Outgoing);
     fixture.message(1, 116, LocalMessageDirection::Incoming);
-    fixture.apps[1]
-        .message_history()
-        .clear_conversation(fixture.account, fixture.peer)
-        .unwrap();
     fixture.sync().await;
-    assert!(
+    for index in 0..2 {
+        assert_eq!(
+            fixture.apps[index]
+                .message_history()
+                .page(
+                    &fixture.devices[index],
+                    fixture.account,
+                    fixture.peer,
+                    None,
+                    10
+                )
+                .unwrap()
+                .messages
+                .len(),
+            2
+        );
+    }
+    let before = fixture.apps[0]
+        .store()
+        .message_archive()
+        .history_log()
+        .unwrap();
+    assert_eq!(
+        fixture.apps[0]
+            .message_history()
+            .clear_conversation(fixture.account, fixture.peer)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
         fixture.apps[0]
             .store()
             .message_archive()
-            .message(fixture.account, old)
-            .unwrap()
-            .is_none()
+            .history_log()
+            .unwrap(),
+        before
     );
-    let page = fixture.apps[0]
-        .message_history()
-        .page(&fixture.devices[0], fixture.account, fixture.peer, None, 10)
+    // A stale cursor forces a complete sibling pull, as after a history-log replacement.
+    fixture.apps[0]
+        .store()
+        .message_archive()
+        .record_history_cursor(
+            fixture.account,
+            fixture.devices[1].device_id(),
+            1,
+            [0x91; 16],
+            0,
+        )
         .unwrap();
-    assert!(page.messages.is_empty());
-    fixture.message(1, 115, LocalMessageDirection::Outgoing);
-    fixture.sync().await;
+    let report = fixture.sync().await;
+    assert!(report.imported_entries >= 2);
     assert!(
         fixture.apps[0]
             .message_history()
@@ -854,6 +886,15 @@ async fn clear_reaches_sibling_and_blocks_late_backfill() {
             .unwrap()
             .messages
             .is_empty()
+    );
+    assert_eq!(
+        fixture.apps[1]
+            .message_history()
+            .page(&fixture.devices[1], fixture.account, fixture.peer, None, 10)
+            .unwrap()
+            .messages
+            .len(),
+        2
     );
     fixture.router.shutdown().await.unwrap();
 }

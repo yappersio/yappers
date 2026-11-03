@@ -5,8 +5,8 @@ use hub_core::{
     channel_reaction::ChannelReactionEmoji,
     direct_message::DirectMessageText,
     dm_history::{
-        DecodedDmHistoryEntry as Entry, DmHistoryClear, DmHistoryDelete, DmHistoryEdit,
-        DmHistoryEditExt, DmHistoryEntry, DmHistoryMessage, DmHistoryReaction, DmHistoryRead,
+        DecodedDmHistoryEntry as Entry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt,
+        DmHistoryEntry, DmHistoryMessage, DmHistoryReaction, DmHistoryRead,
     },
     wire::{ActivityDirection, ContentType},
 };
@@ -39,7 +39,7 @@ fn sent(marker: u8, direction: ActivityDirection) -> Entry {
 }
 
 #[test]
-fn own_copies_apply_message_edit_reaction_delete_read_clear_without_advancing_live_cursor() {
+fn own_copies_apply_message_edit_reaction_delete_read_without_advancing_live_cursor() {
     let f = Fixture::new();
     let account = f.local.account();
     let peer = f.peer.account();
@@ -164,26 +164,6 @@ fn own_copies_apply_message_edit_reaction_delete_read_clear_without_advancing_li
             .unwrap()
             .read_through_created_at_ms,
         Some(1000)
-    );
-    assert!(
-        apply(
-            &f,
-            7,
-            Entry::Clear(DmHistoryClear {
-                through_created_at_ms: 1000,
-                ext: Default::default()
-            }),
-            118
-        )
-        .changed
-    );
-    assert!(
-        f.store
-            .message_archive()
-            .page_at(account, peer, None, 64, 3000)
-            .unwrap()
-            .messages
-            .is_empty()
     );
     assert_eq!(
         f.store

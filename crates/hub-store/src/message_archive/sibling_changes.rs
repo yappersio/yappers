@@ -23,9 +23,8 @@ use super::{
     },
     model::{MessageArchiveRepository, MessageArchiveStoreError},
     usage::{
-        conversation_records_in_write, load_conversation_usage_in_write,
-        load_global_usage_in_write, metadata_from_record, persist_conversation_usage,
-        persist_global_usage, remove_record_in_write,
+        load_conversation_usage_in_write, load_global_usage_in_write, metadata_from_record,
+        persist_conversation_usage, persist_global_usage, remove_record_in_write,
     },
 };
 
@@ -318,6 +317,15 @@ pub(super) fn suppressed_in_write(
     observed_now_ms: u64,
     apply_clear_floor: bool,
 ) -> Result<bool, MessageArchiveStoreError> {
+    if let Some(cleared) = write
+        .open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARED_DELIVERIES)?
+        .get(delivery_index_key(account, target).as_slice())?
+    {
+        if cleared.value() != peer.as_bytes() {
+            return Err(MessageArchiveStoreError::DeliveryConflict);
+        }
+        return Ok(true);
+    }
     if let Some(tombstone) = copied_tombstone_in_write(write, account, target)? {
         if tombstone.peer_account_id != peer {
             return Err(MessageArchiveStoreError::DeliveryConflict);
@@ -336,17 +344,6 @@ pub(super) fn suppressed_in_write(
         write
             .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?
             .remove(key.as_slice())?;
-        let subject = LogSubject::Clear {
-            account_id: account,
-            peer_account_id: peer,
-        };
-        let present = write
-            .open_table(schema::MESSAGE_ARCHIVE_LOG)?
-            .get(super::keys::log_subject_key(&subject.encode()).as_slice())?
-            .is_some();
-        if present {
-            super::history::remove_log_subject_in_write(write, subject)?;
-        }
         return Ok(false);
     }
     Ok(apply_clear_floor && floor.is_some_and(|floor| created_at_ms <= floor))
@@ -413,102 +410,6 @@ pub(super) fn incoming_prefix_time_in_write(
         }
     }
     Ok(through)
-}
-
-pub(super) fn clear_through_in_write(
-    write: &redb::WriteTransaction,
-    account: AccountId,
-    peer: AccountId,
-    through: u64,
-    max_allowed: u64,
-) -> Result<(u64, bool), MessageArchiveStoreError> {
-    clear_inner_in_write(write, account, peer, through, None, max_allowed)
-}
-
-pub(super) fn clear_snapshot_in_write(
-    write: &redb::WriteTransaction,
-    account: AccountId,
-    peer: AccountId,
-    through: u64,
-    through_seq: u64,
-    now_ms: u64,
-) -> Result<(u64, bool), MessageArchiveStoreError> {
-    clear_inner_in_write(write, account, peer, through, Some(through_seq), now_ms)
-}
-
-fn clear_inner_in_write(
-    write: &redb::WriteTransaction,
-    account: AccountId,
-    peer: AccountId,
-    through: u64,
-    through_seq: Option<u64>,
-    max_allowed: u64,
-) -> Result<(u64, bool), MessageArchiveStoreError> {
-    validate_conversation(account, peer)?;
-    if through == 0 {
-        return Err(MessageArchiveStoreError::InvalidCursor);
-    }
-    let key = conversation_key(account, peer);
-    let mut table = write.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
-    let previous = table.get(key.as_slice())?.map_or(0, |value| value.value());
-    let safe_previous = if previous > max_allowed { 0 } else { previous };
-    let floor = safe_previous.max(through).min(max_allowed);
-    let changed = floor != previous;
-    if !changed && through_seq.is_none() {
-        return Ok((0, false));
-    }
-    table.insert(key.as_slice(), floor)?;
-    drop(table);
-    let mut global = load_global_usage_in_write(write)?;
-    let mut usage = load_conversation_usage_in_write(write, key)?;
-    let mut removed = 0;
-    // The clear already walks the whole conversation, so the incoming tip is rebuilt from the
-    // survivors in the same pass: the removed prefix the old tip summarized is gone, and a
-    // stale tip could over-advance the watermark against a skewed new incoming message.
-    let mut surviving_tip: Option<IncomingTip> = None;
-    for record in conversation_records_in_write(write, account, peer)? {
-        if through_seq.map_or(record.created_at_ms <= floor, |seq| {
-            record.archive_seq <= seq
-        }) {
-            remove_record_in_write(write, &record)?;
-            global.remove(record.encoded_bytes)?;
-            usage.remove(record.encoded_bytes)?;
-            removed += 1;
-        } else if record.direction == LocalMessageDirection::Incoming {
-            surviving_tip = Some(match surviving_tip {
-                Some(tip) => IncomingTip {
-                    seq: tip.seq.max(record.archive_seq),
-                    prefix_max_created_ms: tip.prefix_max_created_ms.max(bounded_record_time(
-                        record.created_at_ms,
-                        record.admitted_at_ms,
-                    )),
-                    grounded: true,
-                },
-                None => IncomingTip {
-                    seq: record.archive_seq,
-                    prefix_max_created_ms: bounded_record_time(
-                        record.created_at_ms,
-                        record.admitted_at_ms,
-                    ),
-                    grounded: true,
-                },
-            });
-        }
-    }
-    write_incoming_tip_in_write(write, key, surviving_tip)?;
-    persist_conversation_usage(write, key, usage)?;
-    persist_global_usage(write, global)?;
-    super::copied_tombstones::prune_floor_in_write(write, account, peer, floor)?;
-    if changed || removed > 0 {
-        append_log_in_write(
-            write,
-            LogSubject::Clear {
-                account_id: account,
-                peer_account_id: peer,
-            },
-        )?;
-    }
-    Ok((removed, changed || removed > 0))
 }
 
 impl MessageArchiveRepository<'_> {
@@ -722,30 +623,6 @@ impl MessageArchiveRepository<'_> {
         let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
         let changed =
             read_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;
-        write.commit()?;
-        Ok(changed)
-    }
-
-    pub fn apply_copied_clear(
-        &self,
-        account: AccountId,
-        peer: AccountId,
-        through: u64,
-    ) -> Result<bool, MessageArchiveStoreError> {
-        self.apply_copied_clear_at(account, peer, through, local_now_ms()?)
-    }
-
-    pub fn apply_copied_clear_at(
-        &self,
-        account: AccountId,
-        peer: AccountId,
-        through: u64,
-        now_ms: u64,
-    ) -> Result<bool, MessageArchiveStoreError> {
-        let write = crate::durable_write(&self.store.database())?;
-        let max_allowed = now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
-        let (_, changed) =
-            clear_through_in_write(&write, account, peer, through.min(max_allowed), max_allowed)?;
         write.commit()?;
         Ok(changed)
     }

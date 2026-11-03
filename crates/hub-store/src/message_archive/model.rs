@@ -350,11 +350,6 @@ pub enum MessageArchiveHistoryEntry {
         peer_account_id: AccountId,
         through_created_at_ms: u64,
     },
-    Clear {
-        history_seq: u64,
-        peer_account_id: AccountId,
-        through_created_at_ms: u64,
-    },
 }
 
 impl MessageArchiveHistoryEntry {
@@ -365,8 +360,7 @@ impl MessageArchiveHistoryEntry {
             | Self::Message { history_seq, .. }
             | Self::Edit { history_seq, .. }
             | Self::Delete { history_seq, .. }
-            | Self::Read { history_seq, .. }
-            | Self::Clear { history_seq, .. } => *history_seq,
+            | Self::Read { history_seq, .. } => *history_seq,
         }
     }
 }
@@ -408,7 +402,6 @@ pub(super) struct RecordMetadata {
     pub delivery_id: DeliveryId,
     pub direction: LocalMessageDirection,
     pub created_at_ms: u64,
-    pub admitted_at_ms: u64,
     pub archive_seq: u64,
     pub encoded_bytes: u64,
 }

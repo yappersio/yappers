@@ -100,37 +100,6 @@ fn copied_tombstones(store: &Store, account: AccountId) -> Vec<(AccountId, Deliv
 }
 
 #[test]
-fn clear_floor_prunes_covered_copied_tombstones() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let (account, peer, other_peer) = (test_account(85), test_account(86), test_account(87));
-    let covered = DeliveryId::from_bytes([1; 16]);
-    let newer = DeliveryId::from_bytes([2; 16]);
-    let elsewhere = DeliveryId::from_bytes([3; 16]);
-    copied_delete(&store, account, peer, covered, 2_000);
-    copied_delete(&store, account, peer, newer, 5_000);
-    copied_delete(&store, account, other_peer, elsewhere, 2_500);
-    assert!(
-        store
-            .message_archive()
-            .apply_copied_clear(account, peer, 3_000)
-            .unwrap()
-    );
-    let remaining = copied_tombstones(&store, account);
-    assert_eq!(remaining.len(), 2, "the floor-covered tombstone was pruned");
-    assert!(
-        remaining
-            .iter()
-            .any(|(stored_peer, target, _)| *stored_peer == peer && *target == newer)
-    );
-    assert!(
-        remaining
-            .iter()
-            .any(|(stored_peer, target, _)| *stored_peer == other_peer && *target == elsewhere)
-    );
-}
-
-#[test]
 fn copied_tombstones_stay_bounded_per_conversation() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -156,84 +125,7 @@ fn copied_tombstones_stay_bounded_per_conversation() {
 }
 
 #[test]
-fn pruned_store_behaves_like_unpruned_on_reimport() {
-    for prune in [true, false] {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let device = test_device(90);
-        let (account, peer) = (test_account(90), test_account(91));
-        let target = DeliveryId::from_bytes([7; 16]);
-        if !prune {
-            store
-                .message_archive()
-                .apply_copied_clear_at(account, peer, 2_500, 4_000)
-                .unwrap();
-        }
-        copied_delete(&store, account, peer, target, 2_000);
-        if prune {
-            assert!(
-                store
-                    .message_archive()
-                    .apply_copied_clear_at(account, peer, 2_500, 4_000)
-                    .unwrap()
-            );
-            assert_eq!(
-                copied_tombstones(&store, account).len(),
-                0,
-                "the floor-covered tombstone was pruned"
-            );
-        }
-        super::super::audit::audit(&store.database()).unwrap();
-        // The sibling's page carries the delete and its target message. The message is newer
-        // than the clear floor, so only the tombstone suppresses it.
-        assert_eq!(
-            copied_delete(&store, account, peer, target, 2_000),
-            prune,
-            "the pruned store re-imports the delete; the unpruned one replays it"
-        );
-        assert!(matches!(
-            store
-                .message_archive()
-                .admit_copied(
-                    &device,
-                    account,
-                    CopiedArchiveMessage {
-                        sibling_device_id: DeviceId::from_bytes([0x5d; 32]),
-                        sibling_device_generation: 1,
-                        peer_account_id: peer,
-                        direction: LocalMessageDirection::Incoming,
-                        delivery_id: target,
-                        packet_id: PacketId::from_bytes([7; 32]),
-                        created_at_ms: 3_000,
-                        content_type: MESSAGE_ARCHIVE_CONTENT_TYPE,
-                        body: b"re-imported",
-                    },
-                    4_000,
-                    &mut TestEntropy(7)
-                )
-                .unwrap(),
-            MessageArchiveInsertOutcome::Deleted
-        ));
-        assert_eq!(
-            store
-                .message_archive()
-                .usage(account, peer)
-                .unwrap()
-                .conversation_messages,
-            0
-        );
-        assert!(
-            store
-                .message_archive()
-                .message(account, target)
-                .unwrap()
-                .is_none()
-        );
-    }
-}
-
-#[test]
-fn copied_read_and_clear_are_monotonic_and_apply_to_late_backfill_after_restart() {
+fn copied_reads_are_monotonic_and_apply_to_late_backfill_after_restart() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     let device = test_device(71);
@@ -278,22 +170,9 @@ fn copied_read_and_clear_are_monotonic_and_apply_to_late_backfill_after_restart(
         vec![DeliveryId::from_bytes([1; 16])]
     );
     assert!(archive.apply_copied_read(account, peer, 600).unwrap());
-    assert!(archive.apply_copied_clear(account, peer, 500).unwrap());
-    assert_eq!(
-        archive
-            .page(account, peer, None, 10)
-            .unwrap()
-            .messages
-            .len(),
-        1
-    );
-    let head = archive.history_log().unwrap();
-    assert!(!archive.apply_copied_clear(account, peer, 500).unwrap());
-    assert!(!archive.apply_copied_clear(account, peer, 300).unwrap());
-    assert_eq!(archive.history_log().unwrap(), head);
     drop(store);
     let reopened = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(
+    assert!(matches!(
         copied(
             &reopened,
             &device,
@@ -303,8 +182,8 @@ fn copied_read_and_clear_are_monotonic_and_apply_to_late_backfill_after_restart(
             400,
             LocalMessageDirection::Incoming
         ),
-        MessageArchiveInsertOutcome::Deleted
-    );
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
     assert!(matches!(
         copied(
             &reopened,
@@ -325,13 +204,6 @@ fn copied_read_and_clear_are_monotonic_and_apply_to_late_backfill_after_restart(
         page.entries
             .iter()
             .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Read { .. }))
-            .count(),
-        1
-    );
-    assert_eq!(
-        page.entries
-            .iter()
-            .filter(|entry| matches!(entry, MessageArchiveHistoryEntry::Clear { .. }))
             .count(),
         1
     );
@@ -612,12 +484,6 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
     assert!(
         store
             .message_archive()
-            .apply_copied_clear(account, peer, 800)
-            .unwrap()
-    );
-    assert!(
-        store
-            .message_archive()
             .admit_copied_delete(account, peer, &body, 3_000)
             .unwrap()
     );
@@ -627,10 +493,6 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
         let write = store.database().begin_write().unwrap();
         for subject in [
             LogSubject::Read {
-                account_id: account,
-                peer_account_id: peer,
-            },
-            LogSubject::Clear {
                 account_id: account,
                 peer_account_id: peer,
             },
@@ -653,7 +515,7 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
         .history_page(account, 0, 64, usize::MAX)
         .unwrap()
         .entries;
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 2);
     let device = test_device(82);
     assert_eq!(
         copied(
@@ -667,7 +529,7 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
         ),
         MessageArchiveInsertOutcome::Deleted
     );
-    assert_eq!(
+    assert!(matches!(
         copied(
             &store,
             &device,
@@ -677,8 +539,8 @@ fn bounded_repair_restores_sibling_subject_indexes_without_losing_watermarks_or_
             700,
             LocalMessageDirection::Incoming
         ),
-        MessageArchiveInsertOutcome::Deleted
-    );
+        MessageArchiveInsertOutcome::Inserted { .. }
+    ));
     assert_eq!(
         store
             .message_archive()

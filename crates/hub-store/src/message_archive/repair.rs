@@ -92,14 +92,13 @@ enum Phase {
     Done,
     SiblingCopiedDeletes,
     SiblingReads,
-    SiblingClears,
     PruneCopiedTombstones,
     PruneReactions,
     ReactionLogFill,
 }
 
 impl Phase {
-    const ALL: [Self; 25] = [
+    const ALL: [Self; 24] = [
         Self::Quarantine,
         Self::PruneConversations,
         Self::PruneDeliveries,
@@ -119,10 +118,8 @@ impl Phase {
         Self::PruneTombstones,
         Self::PrunePending,
         Self::Done,
-        // Append codes: persisted repair phases of older schemas keep their meanings.
         Self::SiblingCopiedDeletes,
         Self::SiblingReads,
-        Self::SiblingClears,
         Self::PruneCopiedTombstones,
         Self::PruneReactions,
         Self::ReactionLogFill,
@@ -142,7 +139,7 @@ impl Phase {
     fn next(self) -> Self {
         match self {
             Self::PrunePending => Self::SiblingCopiedDeletes,
-            Self::SiblingClears => Self::PruneCopiedTombstones,
+            Self::SiblingReads => Self::PruneCopiedTombstones,
             Self::PruneCopiedTombstones => Self::PruneReactions,
             Self::PruneReactions => Self::ReactionLogFill,
             Self::ReactionLogFill => Self::Done,
@@ -309,7 +306,6 @@ fn run_batch(
         Phase::Done => None,
         Phase::SiblingCopiedDeletes => sibling_subjects(&write, cursor, 0)?,
         Phase::SiblingReads => sibling_subjects(&write, cursor, 1)?,
-        Phase::SiblingClears => sibling_subjects(&write, cursor, 2)?,
         Phase::PruneCopiedTombstones => prune_copied_tombstones(&write, cursor)?,
         Phase::PruneReactions => prune_reactions(&write, cursor, &mut state)?,
         Phase::ReactionLogFill => reaction_log_fill(&write, cursor)?,
@@ -1050,16 +1046,8 @@ fn subject_held(
         LogSubject::Read {
             account_id,
             peer_account_id,
-        }
-        | LogSubject::Clear {
-            account_id,
-            peer_account_id,
         } => {
-            let table = if matches!(subject, LogSubject::Read { .. }) {
-                schema::MESSAGE_ARCHIVE_READ_THROUGH_MS
-            } else {
-                schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
-            };
+            let table = schema::MESSAGE_ARCHIVE_READ_THROUGH_MS;
             write
                 .open_table(table)?
                 .get(conversation_key(account_id, peer_account_id).as_slice())?
@@ -1131,11 +1119,7 @@ fn sibling_subjects(
         }
         return Ok(resume_after(&rows));
     }
-    let table = if kind == 1 {
-        schema::MESSAGE_ARCHIVE_READ_THROUGH_MS
-    } else {
-        schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
-    };
+    let table = schema::MESSAGE_ARCHIVE_READ_THROUGH_MS;
     let rows = u64_rows(&write.open_table(table)?, cursor.as_deref())?;
     for (key, value) in &rows {
         let (account_id, peer_account_id) = decode_conversation_key(key)?;
@@ -1146,16 +1130,9 @@ fn sibling_subjects(
         }
         ensure_log_subject(
             write,
-            if kind == 1 {
-                LogSubject::Read {
-                    account_id,
-                    peer_account_id,
-                }
-            } else {
-                LogSubject::Clear {
-                    account_id,
-                    peer_account_id,
-                }
+            LogSubject::Read {
+                account_id,
+                peer_account_id,
             },
         )?;
     }

@@ -2089,10 +2089,7 @@ fn clear_suppression_skips_bad_reaction_only_for_incoming_below_cutoff() {
             ),
         );
         corrupt_pending_reaction_aead(&store);
-        store
-            .message_archive()
-            .apply_copied_clear_at(account, peer, cutoff, 20_000)
-            .unwrap();
+        local_floor(&store, account, peer, cutoff);
         let before = pending_bytes(&store);
         let plan = super::super::admission::prepare_insert(
             &store,
@@ -2134,10 +2131,7 @@ fn copied_outgoing_below_clear_cutoff_suppresses_before_bad_reaction_crypto() {
         ),
     );
     corrupt_pending_reaction_aead(&store);
-    store
-        .message_archive()
-        .apply_copied_clear_at(account, peer, 20_000, 20_000)
-        .unwrap();
+    local_floor(&store, account, peer, 20_000);
     let outcome = store
         .message_archive()
         .admit_copied(
@@ -2649,4 +2643,17 @@ fn parked_reaction_entropy_failure_is_effect_free_and_keeps_original_for_retry()
         vec![parked]
     );
     assert!(read(&store, &device, account, peer, target, peer, "👍").is_none());
+}
+
+fn local_floor(store: &Store, account: AccountId, peer: AccountId, through: u64) {
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+        .unwrap()
+        .insert(
+            super::super::keys::conversation_key(account, peer).as_slice(),
+            through,
+        )
+        .unwrap();
+    write.commit().unwrap();
 }

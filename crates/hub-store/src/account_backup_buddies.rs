@@ -122,6 +122,18 @@ impl BackupBuddyRepository<'_> {
         } else {
             return Err(BackupBuddyStoreError::NotInvolved);
         };
+        let standing = self.trust(local, peer)?;
+        let previous = if unsigned.grantor == local {
+            standing.own
+        } else {
+            standing.peer
+        };
+        if previous
+            .as_ref()
+            .is_some_and(|previous| previous.precedence() >= trust.precedence())
+        {
+            return Ok(BackupTrustRecordOutcome::AlreadyKnown);
+        }
         let encoded =
             encode_canonical_body(trust).map_err(|_| BackupBuddyStoreError::Unverified)?;
         let write = crate::durable_write(&self.store.database())?;

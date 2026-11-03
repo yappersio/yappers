@@ -439,6 +439,12 @@ pub(crate) const MESSAGE_ARCHIVE_QUARANTINE: TableDefinition<&[u8], &[u8]> =
 // Schema 97: monotonic conversation watermarks and author-neutral trusted sibling tombstones.
 pub(crate) const MESSAGE_ARCHIVE_READ_THROUGH_MS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_read_through_ms");
+pub(crate) const MESSAGE_ARCHIVE_LOCAL_CLEARS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_local_clears");
+pub(crate) const MESSAGE_ARCHIVE_LOCAL_CLEAR_JOBS: TableDefinition<&[u8], u64> =
+    TableDefinition::new("message_archive_local_clear_jobs");
+pub(crate) const MESSAGE_ARCHIVE_LOCAL_CLEARED_DELIVERIES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("message_archive_local_cleared_deliveries");
 pub(crate) const MESSAGE_ARCHIVE_CLEAR_THROUGH_MS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_clear_through_ms");
 pub(crate) const MESSAGE_ARCHIVE_COPIED_TOMBSTONES: TableDefinition<&[u8], &[u8]> =

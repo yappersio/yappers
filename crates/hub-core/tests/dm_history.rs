@@ -202,13 +202,6 @@ fn every_entry() -> Vec<DmHistoryEntry> {
                 ext: Default::default(),
             }),
         ),
-        entry(
-            5,
-            DecodedDmHistoryEntry::Clear(DmHistoryClear {
-                through_created_at_ms: 1_700_000_000_000,
-                ext: Default::default(),
-            }),
-        ),
         read(6),
         entry(
             7,
@@ -604,7 +597,6 @@ fn shapes_refuse_zero_ids_unordered_entries_and_bad_cursors() {
             read_payload(1),
         ),
         raw_entry(1, peer(), DmHistoryEntryKind::READ, read_payload(0)),
-        raw_entry(1, peer(), DmHistoryEntryKind::CLEAR, read_payload(0)),
         raw_entry(
             1,
             peer(),
@@ -795,5 +787,20 @@ fn dm_sibling_copy_refuses_trailing_bytes_and_an_invalid_entry() {
     assert!(matches!(
         decode_canonical_body::<DmSiblingCopy>(&raw(DM_HISTORY_ENTRY_PAYLOAD_BYTES + 1)),
         Err(CanonicalWireError::Decode(_))
+    ));
+}
+
+#[test]
+fn cleared_conversations_have_no_shared_wire_kind() {
+    let removed = raw_entry(
+        1,
+        peer(),
+        postcard::from_bytes::<DmHistoryEntryKind>(&[4]).unwrap(),
+        vec![1],
+    );
+    assert!(!removed.kind.is_known());
+    assert!(matches!(
+        removed.decode(),
+        Err(CanonicalWireError::Unknown(UnknownPart::Kind(4)))
     ));
 }

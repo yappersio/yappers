@@ -8,9 +8,8 @@ use crate::{StoreError, StoreResult, repository_usage, schema};
 /// only when a row format breaks. A table missing from an existing store is created empty, and a
 /// table this build does not know is left alone: a dropped table never refuses a store, and an
 /// older build never wipes a newer build's table.
-/// Schema 132 includes SO1 content-resource policy, current outbox and mailbox rows, local cards
-/// and relationship request nodes. Retired transport tables have no reader.
-pub const CURRENT_SCHEMA_VERSION: u64 = 132;
+/// Schema 133 makes DM clears device-local and persists bounded reclamation jobs.
+pub const CURRENT_SCHEMA_VERSION: u64 = 133;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = is_empty(database)?;
@@ -167,6 +166,9 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::MESSAGE_ARCHIVE_QUARANTINE)?;
     write.open_table(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEAR_JOBS)?;
+    write.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARED_DELIVERIES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?;
     write.open_table(schema::MESSAGE_ARCHIVE_INCOMING_TIPS)?;
     write.open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?;

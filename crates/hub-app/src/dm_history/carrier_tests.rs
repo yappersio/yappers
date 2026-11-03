@@ -616,7 +616,7 @@ async fn sibling_that_confirmed_live_within_the_grace_gets_no_mailbox_copy() {
         &account.devices[1],
     );
     install_own_route(&author, &endpoint, &account.devices[0]);
-    // The app's own read and clear paths carry: the account has a sibling.
+    // Read markers carry to the sibling; a local clear does not.
     let seq = incoming(&author, &account.devices[0], account.id(), PEER, 11);
     author
         .message_history()
@@ -634,7 +634,7 @@ async fn sibling_that_confirmed_live_within_the_grace_gets_no_mailbox_copy() {
             .iter()
             .map(|intent| intent.subject.kind())
             .collect::<Vec<_>>(),
-        vec![DmHistoryEntryKind::READ, DmHistoryEntryKind::CLEAR]
+        vec![DmHistoryEntryKind::READ]
     );
 
     let report = sync(

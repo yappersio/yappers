@@ -42,7 +42,7 @@ fn a_clear_keeps_a_visible_slightly_future_dated_original_deleted_on_reimport() 
     assert_eq!(
         store
             .message_archive()
-            .clear_conversation_with_outcome_at(account, peer, now, false)
+            .clear_conversation_with_outcome_at(account, peer, now,)
             .unwrap(),
         (1, true)
     );

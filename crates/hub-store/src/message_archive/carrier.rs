@@ -4,9 +4,8 @@
 //! A local change notes its intent in the same write that appends its history log row, when the
 //! app asks it to carry the change (`carry_to_siblings`: the current own manifest lists another
 //! active device). The local changes are a sent DM, an edit, a delete and an own reaction (the
-//! outbox enqueue, beside the archive change), and a read marker and a clear
-//! ([`MessageArchiveRepository::mark_read_through_with_outcome_at`],
-//! [`MessageArchiveRepository::clear_conversation_with_outcome_at`]). Packet admission, copied
+//! outbox enqueue, beside the archive change), and a read marker
+//! ([`MessageArchiveRepository::mark_read_through_with_outcome_at`]). Packet admission, copied
 //! (sibling) admission and parked replay never note one: a row this device did not author is its
 //! author's to carry. An intent is noted only for a log row the change appended in that very
 //! write ([`CarrierMark`]), so a change that appended none (an older reaction, a read marker that
@@ -70,7 +69,7 @@ const META_CHECKSUM_CONTEXT: &str = "hub.dm-sibling-carrier-meta.v1";
 const CARRIER_DELIVERY_DOMAIN: &[u8] = b"hub.dm-sibling-copy.delivery.v1";
 
 /// What one carrier intent is about: a subject of this device's history log -- a DM, the newest
-/// edit of one, its delete, one own reaction, or a conversation's read or clear marker. The
+/// edit of one, its delete, one own reaction, or a conversation's read marker. The
 /// store makes it; its log encoding is what the copy's delivery id is derived from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmSiblingCarrierSubject(LogSubject);
@@ -98,9 +97,6 @@ impl DmSiblingCarrierSubject {
             | LogSubject::Delete {
                 peer_account_id, ..
             }
-            | LogSubject::Clear {
-                peer_account_id, ..
-            }
             | LogSubject::Read {
                 peer_account_id, ..
             } => peer_account_id,
@@ -115,7 +111,6 @@ impl DmSiblingCarrierSubject {
             LogSubject::Message { .. } => DmHistoryEntryKind::MESSAGE,
             LogSubject::Edit { .. } => DmHistoryEntryKind::EDIT,
             LogSubject::Delete { .. } => DmHistoryEntryKind::DELETE,
-            LogSubject::Clear { .. } => DmHistoryEntryKind::CLEAR,
             LogSubject::Read { .. } => DmHistoryEntryKind::READ,
         }
     }
@@ -400,7 +395,7 @@ impl MessageArchiveRepository<'_> {
         self.carrier_entry_at(intent, super::sibling_changes::local_now_ms()?)
     }
 
-    /// [`Self::carrier_entry`] at `now_ms`: a read or clear marker past it and the allowed skew is
+    /// [`Self::carrier_entry`] at `now_ms`: a read marker past it and the allowed skew is
     /// never carried, as a live page never serves one.
     pub fn carrier_entry_at(
         &self,
