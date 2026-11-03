@@ -619,8 +619,24 @@ impl HubApp {
                 ));
             }
         }
-        let changed =
-            self.adopt_relationship_records(owner, peer, relationship.records.as_slice())?;
+        let mut conflicts = 0;
+        let changed = loop {
+            match self.adopt_relationship_records(owner, peer, relationship.records.as_slice()) {
+                Err(error)
+                    if conflicts < 3
+                        && matches!(
+                            error.downcast_ref::<hub_store::RelationshipStoreError>(),
+                            Some(
+                                hub_store::RelationshipStoreError::RetirementCasConflict
+                                    | hub_store::RelationshipStoreError::PublicationCasConflict
+                            )
+                        ) =>
+                {
+                    conflicts += 1;
+                }
+                result => break result?,
+            }
+        };
         Ok(if changed { new_lanes.len() } else { 0 })
     }
 }

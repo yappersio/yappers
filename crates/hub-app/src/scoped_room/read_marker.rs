@@ -235,11 +235,7 @@ impl ScopedRoomUseCases {
     /// channel" hook `super::registry`'s own catch-up detection calls once
     /// it finds this device holding every head of a channel topic, and a
     /// `TopicPull` that ends complete calls the same way. A no-op once a
-    /// marker already exists (one point read), for a channel with nothing
-    /// listed yet (`None` from [`index::newest_listed`]) -- there is
-    /// nothing to mark caught up to until the channel's first listed
-    /// create arrives, after which this same call (repeated at the next
-    /// catch-up) sets it -- and, per the M1 fix, for any Space this device
+    /// marker already exists (one point read), and for any Space this device
     /// did not sync
     /// ([`hub_store::Store::room_scoped_room_origin`] reads anything but
     /// [`RoomScopedRoomOrigin::Synced`], including no record at all).
@@ -259,8 +255,9 @@ impl ScopedRoomUseCases {
     /// whatever caller triggered the catch-up.
     ///
     /// Returns whether the channel's first catch-up is settled: a marker
-    /// exists now (written by this call or before). `false` for a Space this
-    /// device did not sync, a channel with nothing listed yet, or a fault.
+    /// exists now (written by this call or before). An empty catch-up records
+    /// the minimum valid G9 position so the first live create stays unread,
+    /// also after restart. `false` for a Space this device did not sync or a fault.
     pub(super) fn mark_channel_caught_up(
         &self,
         room_id: RoomId,
@@ -304,10 +301,13 @@ impl ScopedRoomUseCases {
             return Ok(false);
         }
         index::ensure_index_ready(&self.app, room_id)?;
-        let Some((created_at_ms, operation_id)) = index::newest_listed(store, room_id, channel_id)?
-        else {
-            return Ok(false);
-        };
+        let (created_at_ms, operation_id) = index::newest_listed(store, room_id, channel_id)?
+            .unwrap_or_else(|| {
+                // Local read positions require a nonzero id; (0, 1) is their minimum.
+                let mut first_id = [0; 32];
+                first_id[31] = 1;
+                (0, RoomOperationId::from_bytes(first_id))
+            });
         let candidate = RoomScopedReadMarkerPosition::new(created_at_ms, operation_id);
         before_write();
         if store

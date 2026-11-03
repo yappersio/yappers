@@ -65,7 +65,11 @@ const MAX_AWAITING: usize = 256;
 enum Check {
     All(AccountId, Option<AccountId>),
     Peer(AccountId, AccountId),
-    Backup(AccountId, Option<AccountId>),
+    Backup {
+        local: AccountId,
+        after: Option<AccountId>,
+        restart: bool,
+    },
     BackupPeer(AccountId, AccountId),
 }
 
@@ -106,12 +110,16 @@ impl HubApp {
         let worker = tokio::spawn(async move {
             let mut backup_tick = tokio::time::interval(Duration::from_secs(300));
             backup_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut first_backup_tick = true;
             loop {
                 let check = tokio::select! {
                     biased;
                     () = stopped.cancelled() => break,
                     check = receiver.recv() => match check { Some(check) => check, None => break },
-                    _ = backup_tick.tick() => Check::Backup(local, None),
+                    _ = backup_tick.tick() => {
+                        let restart = std::mem::take(&mut first_backup_tick);
+                        Check::Backup { local, after: None, restart }
+                    },
                 };
                 let Some(strong) = Weak::upgrade(&app) else {
                     return;
@@ -158,9 +166,14 @@ impl HubApp {
     }
 
     pub(crate) fn schedule_backup_friend_resync(&self, local: AccountId, peer: Option<AccountId>) {
-        self.queue_friend_resync(peer.map_or(Check::Backup(local, None), |peer| {
-            Check::BackupPeer(local, peer)
-        }));
+        self.queue_friend_resync(peer.map_or(
+            Check::Backup {
+                local,
+                after: None,
+                restart: false,
+            },
+            |peer| Check::BackupPeer(local, peer),
+        ));
     }
 
     fn queue_friend_resync(&self, check: Check) {

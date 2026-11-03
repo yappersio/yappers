@@ -25,11 +25,16 @@ impl HubApp {
                 .as_slice()
                 .iter()
                 .find(|actual| actual.peer_account == contact.peer_account);
-            if actual.is_some_and(|actual| actual.state == ContactState::ACCEPTED) {
+            let accepted = actual.is_some_and(|actual| actual.state == ContactState::ACCEPTED);
+            if accepted {
                 counts.0 += usize::from(contact.state == ContactState::ACCEPTED);
-                self.store()
-                    .remove_pending_backup_friend(owner, contact.peer_account)?;
-                continue;
+                if identity.kind() != hub_store::LocalIdentityKind::Restored {
+                    self.store()
+                        .remove_pending_backup_friend(owner, contact.peer_account)?;
+                    continue;
+                }
+                // The signed friendship is back, but the friend still needs this
+                // restored device's current authority through the normal resync request.
             }
             let failed = snapshot
                 .relationships
@@ -85,7 +90,7 @@ impl HubApp {
                     retry_at_ms: 0,
                 },
             )?;
-            if contact.state == ContactState::ACCEPTED {
+            if !accepted && contact.state == ContactState::ACCEPTED {
                 if failed {
                     counts.2 += 1;
                 } else {
