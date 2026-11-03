@@ -327,6 +327,14 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
                 )}
               </span>
             </SettingsRow>
+            <SettingsRow label={text.receivedUsage}>
+              <span data-type="body">
+                {text.ownUsageValue(
+                  formatBytes(settings.receivedCiphertextBytes, localeTag, messages.common.units),
+                  settings.receivedContentCount,
+                )}
+              </span>
+            </SettingsRow>
           </SettingsGroup>
 
           <SettingsSaveBar

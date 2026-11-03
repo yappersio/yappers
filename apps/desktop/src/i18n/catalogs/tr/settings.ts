@@ -242,7 +242,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   resources: "Kaynaklar",
   cacheSize: "Önbellek boyutu",
   cacheSizeDetail: (used: string): string =>
-    `Açtığın başkalarına ait dosyalar; az kullanılan önce gider. ${used} dolu.`,
+    `Alanlarda açtığın başkalarına ait dosyalar; az kullanılan önce gider. Sohbet dosyaları ayrı tutulur. ${used} dolu.`,
   cacheSizeNone: "Hiç",
   cacheSizeUnlimited: "Sınırsız",
   contentLimit: "Kopya sınırı",
@@ -254,7 +254,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   releaseCopiesTitle: "Bazı kopyalar silinsin mi?",
   contributionStale: "Bu ayarlar değişti. Güncel değerlere bakıp tekrar kaydet.",
   releaseCopiesEstimate: (count: number, bytes: string) =>
-    `Yaklaşık ${count} kopya (${bytes}) silinir. Kendi dosyaların kalır; tekrar indirmek ` +
+    `Yaklaşık ${count} kopya (${bytes}) silinir. Kendi yüklediklerin ve sohbetlerde gelen dosyalar kalır; tekrar indirmek ` +
     `için biri çevrimiçi olmalı.`,
   releaseCopiesConfirm: "Kaydet ve sil",
   releaseCopiesChanged: "Bu arada ayarlar değişti.",
@@ -264,6 +264,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   content: "Kopyalar",
   usageOfLimit: (used: string, limit: string): string => `${used} / ${limit}`,
   ownUsage: "Kendi dosyaların",
+  receivedUsage: "Sohbetlerde gelenler",
   ownUsageValue: (size: string, count: number): string => `${count} dosyada ${size}`,
   networkRequireAllowed: "Yalnızca kotasız ağda",
   networkAllowUnknown: "Kotalı ağda duraklat",

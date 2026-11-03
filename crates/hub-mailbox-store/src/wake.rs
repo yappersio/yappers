@@ -11,7 +11,7 @@ use hub_core::mailbox::{
     replies::{PushState, PushWakeReply},
     requests::{PushSet, SiblingWake},
     storage_types::{
-        data_rows::{CopyMetaRow, WakeRow},
+        data_rows::{CopyMetaRow, PoolKind, WakeRow},
         slots::{SlotRecord, SlotState},
     },
 };
@@ -93,6 +93,10 @@ pub(crate) fn mark_copy_tx(
     now: u64,
 ) -> Result<()> {
     let header = row.header.decode()?;
+    // Stranger pools never acquire call authority, including previously stored rows.
+    if row.pool != PoolKind::ORDINARY && header.wake != Wake::MESSAGE {
+        return Ok(());
+    }
     if header.wake == Wake::NONE || row.author_slot.is_some() {
         return Ok(());
     }

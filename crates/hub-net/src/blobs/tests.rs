@@ -697,3 +697,43 @@ async fn a_collection_gives_way_to_content_in_use_without_holding_reads_back() {
     drop(lease);
     store.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn misleading_descriptor_does_not_remove_a_shared_complete_blob() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("shared.bin");
+    std::fs::write(&source, vec![7; 64 * 1024]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let content_id = ContentId::from_bytes([0x81; 32]);
+    let stored = store
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.prepare_space_blob_fetch(stored.hash, 1024).await,
+        Err(BlobStoreError::SpaceBlobFetchSizeMismatch { .. })
+    ));
+    assert!(matches!(
+        store
+            .prepare_space_blob_ranges(stored.hash, 1024, 256 * 1024)
+            .await,
+        Err(BlobStoreError::SpaceBlobFetchSizeMismatch { .. })
+    ));
+    assert_eq!(
+        store.ciphertext_status(stored.hash).await.unwrap(),
+        CiphertextBlobStatus::Complete {
+            size: stored.ciphertext_size
+        }
+    );
+    assert!(
+        store
+            .list_content_pins()
+            .await
+            .unwrap()
+            .iter()
+            .any(|pin| pin.content_id == content_id)
+    );
+    store.shutdown().await.unwrap();
+}

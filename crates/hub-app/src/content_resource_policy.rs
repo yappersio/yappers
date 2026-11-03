@@ -75,6 +75,9 @@ pub struct ContentResourceUsage {
     /// The user's own uploads, always kept and served.
     pub own_ciphertext_bytes: u64,
     pub own_content_count: u32,
+    /// Received chat files, protected from automatic cache eviction.
+    pub received_ciphertext_bytes: u64,
+    pub received_content_count: u32,
     pub active_serves: u16,
 }
 

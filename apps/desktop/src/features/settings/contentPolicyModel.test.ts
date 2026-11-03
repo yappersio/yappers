@@ -83,6 +83,8 @@ function fixture(): ContentResourceSettings {
     contentCount: 2,
     ownCiphertextBytes: 256,
     ownContentCount: 1,
+    receivedCiphertextBytes: 512,
+    receivedContentCount: 2,
     decision: "allowed",
   };
 }

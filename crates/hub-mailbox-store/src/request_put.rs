@@ -8,6 +8,7 @@ use crate::{
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     mailbox::{
+        copy::{SizeClass, Wake},
         ids::AllocationId,
         provisioning::Plan,
         records::RecoveryEnabled,
@@ -123,12 +124,18 @@ impl Store {
         request: &RequestPut,
         now: u64,
     ) -> Result<Option<RequestAdmission>> {
+        let copy = request.copy.decode()?;
+        let header = copy.header.decode()?;
+        // Independently enforce request notification authority before policy or retained IDs.
+        if header.size_class != SizeClass::KIB_4
+            || (header.wake != Wake::MESSAGE && header.wake != Wake::NONE)
+        {
+            return Err(StoreError::Denied);
+        }
         authority::understood(request)?;
         if context.request_id == [0; 16] {
             return Err(StoreError::Auth);
         }
-        let copy = request.copy.decode()?;
-        let header = copy.header.decode()?;
         let owner = tables::raw_get(tx, schema::REQUEST_INDEX, header.grant_id.as_bytes())?
             .ok_or(StoreError::Denied)?;
         let allocation = AllocationId::from_bytes(

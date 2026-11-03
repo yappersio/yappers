@@ -223,6 +223,8 @@ export function previewContentSettings() {
     contentCount: 37,
     ownCiphertextBytes: 9_437_184,
     ownContentCount: 6,
+    receivedCiphertextBytes: 0,
+    receivedContentCount: 0,
     decision: "allowed",
   };
 }
