@@ -236,7 +236,7 @@ pub type CmdResult = Result<Value, CmdError>;
 
 async fn run(args: BotArgs, started: std::time::Instant) -> ExitCode {
     let out = Output::new();
-    if let Err(error) = crate::mailbox::configure_hints() {
+    if let Err(error) = hub_desktop_lib::runtime_mailbox::configure_hints() {
         out.event(&json!({ "event": protocol::EVENT_FATAL, "error": error }));
         return ExitCode::from(3);
     }

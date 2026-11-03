@@ -63,6 +63,8 @@ mod relay_commands;
 mod reporting_commands;
 #[cfg(feature = "runtime-e2e")]
 mod runtime_e2e;
+#[cfg(any(feature = "runtime-e2e", feature = "swarm-hooks"))]
+pub mod runtime_mailbox;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -204,6 +206,11 @@ pub fn tune_mimalloc() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "runtime-e2e")]
+    if let Err(error) = runtime_mailbox::configure_hints() {
+        eprintln!("runtime mailbox hints: {error}");
+        return;
+    }
     #[cfg(windows)]
     if windows_update::handle_helper() {
         return;

@@ -49,10 +49,16 @@ run(
   [env.npm_execpath, "run", "build:web"],
   path.join(repository, "apps/desktop"),
 );
-if (process.platform === "win32") {
-  // Static command only; cargo.cmd is the machine-wide build-queue wrapper.
-  run("cmd.exe", ["/d", "/s", "/c", `cargo ${runtimeBuildArgs().join(" ")}`]);
-} else run("cargo", runtimeBuildArgs());
+// Keep the local mailbox host beside the runtime client; neither build starts processes.
+for (const buildArgs of [
+  runtimeBuildArgs(),
+  ["build", "--offline", "--release", "-p", "yappers-swarm", "--bin", "yappers-swarm"],
+]) {
+  if (process.platform === "win32") {
+    // Static arguments only; cargo.cmd is the machine-wide build-queue wrapper.
+    run("cmd.exe", ["/d", "/s", "/c", `cargo ${buildArgs.join(" ")}`]);
+  } else run("cargo", buildArgs);
+}
 const source = path.join(
   env.CARGO_TARGET_DIR,
   "release",

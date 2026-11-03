@@ -15,6 +15,7 @@ import {
 } from "node:fs/promises";
 import { existsSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
 import net from "node:net";
+import { startLocalMailbox } from "./local-mailbox.mjs";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -25,8 +26,10 @@ import {
   assertRuntimeE2eExecutable,
   BACKGROUND_BROWSER_ARGUMENTS,
   RUNTIME_BACKGROUND_ENV,
+  runtimeTargetDirectory,
 } from "./runtime-feature.mjs";
 
+const REPOSITORY = fileURLToPath(new URL("../../../..", import.meta.url));
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
 const WEBDRIVER_STARTUP_SCRIPT_TIMEOUT_MS = 5_000;
@@ -121,6 +124,7 @@ export async function createRuntimeRoot(prefix = "hub-desktop-runtime-") {
   const owner = Object.freeze({ path: runtimePath, token });
   runtimeOwners.set(owner, {
     activeProcesses: new Set(),
+    mailbox: null,
     pendingLaunches: 0,
     phase: "active",
     tombstone: null,
@@ -177,6 +181,22 @@ export async function prepareRuntimeClients(owner, clientIds) {
   return clients;
 }
 
+export async function runtimeNetworkEnvironment(owner, mode = NETWORK_MODE) {
+  if (mode === "public") return {};
+  assert.equal(mode, "local");
+  const root = await assertOwnedRuntimeRoot(owner);
+  const state = getOwnerState(owner);
+  state.mailbox ??= startLocalMailbox({
+    directory: path.join(root, "mailbox"),
+    executable: process.env.HUB_SWARM_EXE ?? path.join(
+      runtimeTargetDirectory(REPOSITORY), "release",
+      process.platform === "win32" ? "yappers-swarm.exe" : "yappers-swarm",
+    ),
+  });
+  const mailbox = await state.mailbox;
+  return { ...mailbox.env, HUB_NETWORK_LOCAL_ONLY: "1" };
+}
+
 /**
  * Clients run off-screen and never take the owner's focus unless a caller passes
  * `background: false`, which only an explicit foreground opt-in of a smoke may do.
@@ -184,7 +204,6 @@ export async function prepareRuntimeClients(owner, clientIds) {
 export async function launchDesktopClient({
   client,
   executable,
-  mailboxConfig,
   chromium,
   startupTimeoutMs = 60_000,
   extraEnv = {},
@@ -192,8 +211,6 @@ export async function launchDesktopClient({
 }) {
   assert.ok(client !== null && typeof client === "object", "client spec is required");
   const expectedExe = path.resolve(executable);
-  const mailboxPath =
-    mailboxConfig !== null && mailboxConfig !== undefined ? path.resolve(mailboxConfig) : null;
   const env = { ...process.env, ...extraEnv };
   if (env.HUB_E2E_NOTIFICATION_LOG === undefined) await assertRuntimeE2eExecutable(expectedExe);
   delete env[RUNTIME_BACKGROUND_ENV];
@@ -208,10 +225,10 @@ export async function launchDesktopClient({
     reservation = await reserveLoopbackPort();
     const port = reservation.port;
     delete env.HUB_NETWORK_DISABLED;
-    delete env.HUB_DEFAULT_MAILBOX_CONFIG;
     delete env.HUB_NETWORK_LOCAL_ONLY;
+    delete env.HUB_SWARM_MAILBOX_ENDPOINT_HINTS;
     env.HUB_DATA_DIR = client.dataDir;
-    if (NETWORK_MODE === "local") env.HUB_NETWORK_LOCAL_ONLY = "1";
+    Object.assign(env, await runtimeNetworkEnvironment(client.owner));
     if (IS_LINUX) {
       Object.assign(env, {
         TAURI_WEBDRIVER_PORT: String(port),
@@ -238,7 +255,6 @@ export async function launchDesktopClient({
         WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,
       });
     }
-    if (mailboxPath !== null) env.HUB_DEFAULT_MAILBOX_CONFIG = mailboxPath;
     await reservation.release();
     ownedProcess = await launchOwnedProcess({
       executable: expectedExe,
@@ -749,6 +765,8 @@ export async function removeRuntimeRoot(owner) {
   let renamed = false;
   try {
     const safeRoot = await assertOwnedRuntimeRoot(owner, "deleting");
+    const mailbox = await state.mailbox?.catch(() => null);
+    await mailbox?.stop();
     await assertNoReparsePoints(safeRoot);
     const tombstone = `${safeRoot}.deleting-${randomUUID()}`;
     await renameWithTransientRetry(safeRoot, tombstone);

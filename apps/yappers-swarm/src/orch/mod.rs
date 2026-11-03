@@ -46,6 +46,9 @@ use crate::{config::Config, now_ms};
     about = "Real-network bot swarm test for Yappers: spawns headless bots, drives a seeded scenario, verifies convergence"
 )]
 pub struct SwarmArgs {
+    /// Serve one local mailbox pair until stdin closes, without starting bots.
+    #[arg(long)]
+    pub serve_local_mailbox: Option<PathBuf>,
     /// Directed coverage ranks, after normal convergence (comma separated).
     #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=14))]
     pub coverage: Vec<u8>,
@@ -187,17 +190,28 @@ pub fn clock() -> String {
 pub fn main_entry() -> ExitCode {
     let _ = START.set(Instant::now());
     let args = SwarmArgs::parse();
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if args.serve_local_mailbox.is_some() {
+        builder.worker_threads(2);
+    }
+    let runtime = match builder.enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("yappers-swarm: runtime: {error}");
             return ExitCode::from(2);
         }
     };
-    let code = runtime.block_on(run(args));
+    let code = if let Some(directory) = args.serve_local_mailbox {
+        match runtime.block_on(crate::mailbox::serve(&directory)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("local mailbox: {error}");
+                ExitCode::from(2)
+            }
+        }
+    } else {
+        runtime.block_on(run(args))
+    };
     runtime.shutdown_timeout(Duration::from_secs(5));
     code
 }
