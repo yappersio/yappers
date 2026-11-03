@@ -406,10 +406,9 @@ mod tests {
         assert!(!hidden_to_tray.claim());
     }
 
-    #[tokio::test]
-    async fn a_slow_store_open_does_not_hold_the_window_reveal_watchdog() {
-        // Guard the actual setup wiring as well as exercising the real watchdog below.
-        let source = include_str!("lib.rs");
+    #[test]
+    fn platform_startup_uses_one_shared_nonblocking_open_task() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
         let setup = source
             .split_once(".setup(move |app| {")
             .unwrap()
@@ -419,17 +418,39 @@ mod tests {
             .0;
         assert!(!setup.contains("block_on("));
         assert!(!setup.contains("startup.open().await"));
-        assert!(setup.contains("window_lifecycle::install(app)?"));
-        let ready = source.split_once("app.run(|app, event| {").unwrap().1;
+        assert!(setup.contains(
+            "#[cfg(any(target_os = \"android\", target_os = \"ios\"))]\n            spawn_startup_open(app.handle().clone());"
+        ));
+        assert!(
+            setup.find("window_lifecycle::install(app)?").unwrap()
+                < setup
+                    .find("spawn_startup_open(app.handle().clone())")
+                    .unwrap()
+        );
+        let (ready, worker) = source.split_once("fn spawn_startup_open(").unwrap();
+        let ready = ready.split_once("app.run(|app, event| {").unwrap().1;
+        assert!(ready.contains(
+            "#[cfg(not(any(target_os = \"android\", target_os = \"ios\")))]\n        if ready {"
+        ));
         assert!(
             ready
                 .find("single_instance::release_startup_guard(app)")
                 .unwrap()
-                < ready
-                    .find("tauri::async_runtime::spawn(async move")
-                    .unwrap()
+                < ready.find("spawn_startup_open(app.clone())").unwrap()
         );
+        assert_eq!(worker.matches("startup.open().await").count(), 1);
+        assert!(worker.contains("tauri::async_runtime::spawn(async move"));
+        assert!(
+            worker.find("startup.open().await").unwrap()
+                < worker.find("start_services(&app)").unwrap()
+        );
+        assert!(worker.contains(".backup_exclusion_failed()"));
+        assert!(worker.contains("StartupStoreNotice::ios_backup_exclusion_failed"));
+        assert!(worker.contains("startup.initial_open_done.send_replace(true)"));
+    }
 
+    #[tokio::test]
+    async fn a_slow_store_open_does_not_hold_the_window_reveal_watchdog() {
         let coordinator = QuitCoordinator::default();
         let latch = RevealLatch::default();
         let root = tempfile::tempdir().unwrap();

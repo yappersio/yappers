@@ -361,6 +361,8 @@ pub fn run() {
             // Code review L2: endpoints learn of a changed Android network from native code.
             #[cfg(target_os = "android")]
             android_network::install(app.handle());
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            spawn_startup_open(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -769,32 +771,35 @@ pub fn run() {
         app.manage(startup_guard);
     }
     app.run(|app, event| {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         let ready = matches!(&event, tauri::RunEvent::Ready);
         window_lifecycle::handle_run_event(app, event);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if ready {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
             single_instance::release_startup_guard(app);
-            // Windows cannot move the folder while its startup lock is held. Setup and
-            // the reveal watchdog are ready before any reset, repair or compaction starts.
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let startup = app.state::<startup_recovery::DesktopStartup>();
-                let _busy = startup.busy.lock().await;
-                let opened = startup.open().await;
-                #[cfg(target_os = "ios")]
-                app.manage(startup_notice_commands::StartupStoreNoticeState::new(
-                    startup.backup_exclusion_failed().then(
-                        startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed,
-                    ),
-                ));
-                if let Ok(state) = opened {
-                    app.manage(state);
-                    start_services(&app);
-                }
-                // Failure is retained too: the same Retry/Start-fresh screen handles it.
-                startup.initial_open_done.send_replace(true);
-            });
+            // Windows cannot move the folder while its startup lock is held.
+            spawn_startup_open(app.clone());
         }
+    });
+}
+
+fn spawn_startup_open(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let startup = app.state::<startup_recovery::DesktopStartup>();
+        let _busy = startup.busy.lock().await;
+        let opened = startup.open().await;
+        #[cfg(target_os = "ios")]
+        app.manage(startup_notice_commands::StartupStoreNoticeState::new(
+            startup
+                .backup_exclusion_failed()
+                .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
+        ));
+        if let Ok(state) = opened {
+            app.manage(state);
+            start_services(&app);
+        }
+        // Failure is retained too: the same Retry/Start-fresh screen handles it.
+        startup.initial_open_done.send_replace(true);
     });
 }
 
