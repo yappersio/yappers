@@ -45,9 +45,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             let enabled = args["enabled"].as_bool().unwrap_or(false);
             endpoint.and_then(|endpoint| {
                 hub_net::swarm_inbound::occupy(endpoint, enabled)
-                    .map(|count| {
-                        json!({"held":if enabled {count} else {0},
-                        "released":if enabled {0} else {count}})
+                    .map(|state| {
+                        json!({"held":state.held, "released":state.released,
+                        "limit":state.limit, "unknownRefused":state.unknown_refused})
                     })
                     .map_err(|e| CmdError::new("inbound_fixture", e))
             })

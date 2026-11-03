@@ -23,8 +23,9 @@ pub(super) async fn known_contacts(exec: &Exec) -> Result<(), String> {
         |_| true,
     )
     .await?;
-    if held["held"].as_u64().unwrap_or(0) < 2 {
-        return Err("inbound pressure not established".into());
+    let count = held["held"].as_u64().unwrap_or(0);
+    if count == 0 || Some(count) != held["limit"].as_u64() || held["unknownRefused"] != true {
+        return Err(format!("inbound pressure not established: {held}"));
     }
     let result = async {
         online(exec, &a, true).await?;
