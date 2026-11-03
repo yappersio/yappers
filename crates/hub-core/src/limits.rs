@@ -15,6 +15,8 @@ pub const MAX_EXTENSION_ENTRIES: usize = 32;
 pub const SMALL_EXTENSION_BYTES: usize = 256;
 /// The extension region cap of a profile body.
 pub const PROFILE_EXTENSION_BYTES: usize = 512;
+/// Every live relationship plus the owner; 3,000 friends retain over 1,000 slots of headroom.
+pub const MAX_VISIBLE_PROFILE_ACCOUNTS: usize = MAX_RELATIONSHIP_PEERS + 1;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;

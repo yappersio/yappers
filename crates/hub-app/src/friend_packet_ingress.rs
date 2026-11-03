@@ -7,7 +7,7 @@ use crate::{
     HubApp, StateInvalidationScope, supported_friend_content::SupportedFriendPacketContent,
 };
 use hub_core::{
-    codec::{CanonicalWireError, decode_canonical_body},
+    codec::CanonicalWireError,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     profile_card::ProfileCard,
@@ -248,7 +248,14 @@ impl FriendPacketIngress {
             envelope,
             now_ms,
         )?;
-        let plaintext = verified_packet.plaintext();
+        if content == SupportedFriendPacketContent::ProfileCard {
+            let card = self
+                .app
+                .store()
+                .inbox()
+                .decode_profile_card_carrier(&verified_packet)?;
+            self.cache_profile_card(envelope.to_account, &card, now_ms)?;
+        }
         #[cfg(test)]
         crate::friend_test_hooks::reached(
             crate::friend_test_hooks::Keyed::BeforeStoreReceive,
@@ -480,40 +487,41 @@ impl FriendPacketIngress {
                     .chain([StateInvalidationScope::Activity]),
             );
         }
-        if content == SupportedFriendPacketContent::ProfileCard {
-            self.cache_profile_card(envelope.to_account, plaintext, now_ms);
-        }
         self.prepare_durable_receipt(outcome.receipt)
     }
 
     /// Plan slice S47a: caches the profile card a stored packet carried --
-    /// the receipt is durable whatever happens here, so the sender stops
-    /// resending it. A card that is stale, of a contact no longer accepted, or
+    /// a capacity failure is retryable before the packet's receipt is committed.
+    /// A card that is stale, of a contact no longer accepted, or
     /// that does not verify against the contact's current route is dropped;
     /// a new one refreshes the account projection, whose contacts show it.
     fn cache_profile_card(
         &self,
         local_account: hub_core::ids::AccountId,
-        plaintext: &[u8],
+        card: &ProfileCard,
         now_ms: u64,
-    ) {
-        // The store decoded this card before it took the packet.
-        let Ok(card) = decode_canonical_body::<ProfileCard>(plaintext) else {
-            return;
-        };
+    ) -> Result<(), FriendPacketIngressError> {
         match self
             .app
             .profile_search()
-            .cache_peer_profile_card(local_account, &card, now_ms)
+            .cache_peer_profile_card(local_account, card, now_ms)
         {
             Ok(ProfileCachePutOutcome::Inserted | ProfileCachePutOutcome::Updated) => {
                 self.app.notify_account_projection_changed(local_account);
             }
             Ok(ProfileCachePutOutcome::AlreadyPresent) => {}
+            Err(crate::ProfileSearchError::ProfileCache(
+                hub_store::ProfileCacheStoreError::QuotaExceeded,
+            )) => {
+                // Keep the durable packet, but withhold completion so a recoverable capacity
+                // failure is retried rather than silently losing the only profile publication.
+                return Err(FriendPacketIngressError::ProfileCacheCapacity);
+            }
             Err(error) => {
                 tracing::debug!(?error, "friend profile card: the card was not cached");
             }
         }
+        Ok(())
     }
 
     fn prepare_durable_receipt(
@@ -678,6 +686,8 @@ fn unix_time_ms() -> u64 {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketIngressError {
+    #[error("profile cache capacity is exhausted; retry after contact metadata is reclaimed")]
+    ProfileCacheCapacity,
     #[error("friend packet content is unsupported")]
     UnsupportedFriendPacketContent,
     #[error(transparent)]
@@ -810,7 +820,9 @@ impl FriendPacketIngressError {
             Self::UnsupportedFriendPacketContent | Self::Canonical(_) => {
                 LocalDiagnosticFriendPacketFailure::Payload
             }
-            Self::Inbox(_) => LocalDiagnosticFriendPacketFailure::DurableIngress,
+            Self::Inbox(_) | Self::ProfileCacheCapacity => {
+                LocalDiagnosticFriendPacketFailure::DurableIngress
+            }
             Self::RecipientDeviceInactive
             | Self::RecipientKeyMismatch
             | Self::PreparedReceiptAuthority(_) => {

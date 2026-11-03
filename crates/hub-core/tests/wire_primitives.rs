@@ -184,6 +184,9 @@ fn closed_u16_registries_accept_only_frozen_codes() {
     assert_registry!(DeviceCatalogKind, [
         DeviceCatalogKind::REQUEST => 1,
         DeviceCatalogKind::PAGE => 2,
+        DeviceCatalogKind::MANIFEST_AUTHORITY_PAGE => 3,
+        DeviceCatalogKind::PROFILE_REVISIONS_PAGE => 4,
+        DeviceCatalogKind::PROFILE_CARDS_PAGE => 5,
     ]);
     assert_registry!(PeerGovernanceKind, [
         PeerGovernanceKind::REQUEST => 1,

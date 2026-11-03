@@ -127,6 +127,15 @@ pub(crate) fn record_accepted_contacts_in_write(
         .collect::<Vec<_>>();
     accepted.sort_unstable();
     accepted.dedup();
+    crate::profile_cache::reclaim_in_write(
+        write,
+        account_id,
+        &accepted
+            .iter()
+            .copied()
+            .map(AccountId::from_bytes)
+            .collect(),
+    )?;
     write
         .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
         .insert(account_id.as_bytes().as_slice(), accepted.as_flattened())?;

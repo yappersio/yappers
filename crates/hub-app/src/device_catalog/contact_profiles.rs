@@ -120,6 +120,111 @@ mod tests {
     use super::*;
 
     #[test]
+    fn three_thousand_cached_profiles_all_reach_the_account_projection_and_sibling() {
+        use hub_core::{
+            domain::ProfileDisplayName, ids::IrohEndpointId, profile_card::ProfileCardUnsigned,
+            wire::WireVersion,
+        };
+        use hub_crypto::{
+            AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy,
+            verify_profile_card,
+        };
+        struct SeedEntropy([u8; 32]);
+        impl EntropySource for SeedEntropy {
+            fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+                for (n, byte) in destination.iter_mut().enumerate() {
+                    *byte = self.0[n % 32];
+                }
+                Ok(())
+            }
+        }
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let mut profiles = Vec::new();
+        for n in 1..=3_000_u32 {
+            let root = AccountMnemonic::generate(&mut SeedEntropy(blake3::derive_key(
+                "limits-profile-fixture",
+                &n.to_be_bytes(),
+            )))
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+            let authorization = root
+                .authorize_device(
+                    &device,
+                    IrohEndpointId::from_bytes([40; 32]),
+                    Default::default(),
+                    0,
+                )
+                .unwrap();
+            let operations = [authorization];
+            let manifest = hub_viewbase::reduce_governance(root.account_id(), &operations)
+                .unwrap()
+                .manifest
+                .unwrap();
+            let card = device
+                .sign_profile_card(ProfileCardUnsigned {
+                    version: WireVersion::new(),
+                    account_id: root.account_id(),
+                    manifest_id: manifest.manifest_id,
+                    manifest_generation: manifest.id_body.generation,
+                    signer_device_id: device.device_id(),
+                    signer_device_generation: device.generation(),
+                    signer_public_key: device.signing_key().public_key(),
+                    profile_revision: 1,
+                    display_name: ProfileDisplayName::new(format!("Friend {n}")).unwrap(),
+                    about: None,
+                    status: None,
+                    issued_at_ms: 1,
+                    ext: Default::default(),
+                })
+                .unwrap();
+            let verified = verify_profile_card(&card, &manifest).unwrap();
+            let mut catalog = hub_viewbase::ManifestCatalog::new();
+            catalog.validate_and_insert(&manifest, &operations).unwrap();
+            profiles.push((
+                catalog.validated_manifest(manifest.manifest_id).unwrap(),
+                verified,
+            ));
+        }
+        let (_dir, app, local) = crate::limits_test_support::contacts_with_accounts(
+            profiles
+                .iter()
+                .map(|(_, profile)| profile.card().unsigned.account_id)
+                .collect(),
+        );
+        for (manifest, profile) in &profiles {
+            assert_eq!(
+                app.store()
+                    .profile_cache()
+                    .put(local, manifest, profile, 1)
+                    .unwrap(),
+                ProfileCachePutOutcome::Inserted
+            );
+        }
+        let contacts = app.project_account(local, 1).unwrap().contacts;
+        assert_eq!(contacts.len(), 3_000);
+        assert!(contacts.iter().all(|contact| {
+            contact
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.display_name.starts_with("Friend "))
+        }));
+        assert_eq!(known_revisions(&app, local).unwrap().len(), 3_000);
+        assert_eq!(
+            cards_for(&app, local, &Default::default()).unwrap().len(),
+            3_000
+        );
+        let findings = app.store().run_deferred_audits();
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.table == "profile_cache"
+                    && finding.state == hub_store::StoreTableState::Repaired)
+        );
+        assert_eq!(cached_cards(&app, local).unwrap().len(), 3_000);
+    }
+
+    #[test]
     fn catalog_at_three_thousand_friends_reads_visibility_once() {
         let (_dir, app, local) = crate::limits_test_support::contacts(3_000);
         let view = app.current_account_view(local).unwrap();

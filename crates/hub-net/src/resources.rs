@@ -60,8 +60,9 @@ pub const ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX: Duration = Duration::from_secs(3
 /// Global ceiling for every finite authority exchange.
 pub const AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX: Duration = Duration::from_secs(40 * 60);
 /// DeviceCatalog maximum covers its full admitted request and response at the
-/// production minimum rate, service allowance, and one frame allowance.
-pub const DEVICE_CATALOG_EXCHANGE_HARD_MAX: Duration = Duration::from_secs(32 * 60);
+/// production minimum rate, service allowance, and one frame allowance, including
+/// a full supported contact population's profile pages.
+pub const DEVICE_CATALOG_EXCHANGE_HARD_MAX: Duration = Duration::from_secs(36 * 60);
 /// PeerGovernance maximum covers its full admitted request and response at the
 /// production minimum rate, service allowance, and one frame allowance.
 pub const PEER_GOVERNANCE_EXCHANGE_HARD_MAX: Duration = Duration::from_secs(28 * 60);

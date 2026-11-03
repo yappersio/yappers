@@ -454,6 +454,14 @@ async fn a_blocked_contact_receives_no_more_cards() {
     deliver(&alice, &bob, &from_alice[0]);
     deliver(&bob, &alice, &from_bob[0]);
     assert!(
+        hub_store::profile_cache_retains_for_test(
+            bob.app.store(),
+            bob.account_id,
+            alice.account_id
+        )
+        .unwrap()
+    );
+    assert!(
         bob.app
             .store()
             .profile_card_publications()
@@ -465,6 +473,14 @@ async fn a_blocked_contact_receives_no_more_cards() {
         .friend_private_decisions()
         .block(&bob.device, alice.account_id, 3_000)
         .unwrap();
+    assert!(
+        !hub_store::profile_cache_retains_for_test(
+            bob.app.store(),
+            bob.account_id,
+            alice.account_id
+        )
+        .unwrap()
+    );
     set_name(&bob, "Robert", 3_100);
     let report = bob
         .app

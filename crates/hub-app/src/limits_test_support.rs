@@ -17,6 +17,14 @@ pub(crate) fn account(n: u32) -> AccountId {
 }
 
 pub(crate) fn contacts(count: u32) -> (tempfile::TempDir, HubApp, AccountId) {
+    contacts_with_accounts((1..=count).map(account).collect())
+}
+
+pub(crate) fn contacts_with_accounts(
+    mut peer_accounts: Vec<AccountId>,
+) -> (tempfile::TempDir, HubApp, AccountId) {
+    peer_accounts.sort_unstable();
+    peer_accounts.dedup();
     let dir = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(dir.path())).unwrap();
     let password = hub_crypto::VaultPassword::new("limits projection fixture");
@@ -32,9 +40,10 @@ pub(crate) fn contacts(count: u32) -> (tempfile::TempDir, HubApp, AccountId) {
         .unwrap()
         .unwrap();
     checkpoint.snapshot.id_body.contacts = BoundedVec::new(
-        (1..=count)
-            .map(|n| {
-                let peer = account(n);
+        peer_accounts
+            .iter()
+            .copied()
+            .map(|peer| {
                 let provenance = |event_account| RelationshipEventProvenance {
                     version: WireVersion::new(),
                     event_account,
@@ -59,8 +68,7 @@ pub(crate) fn contacts(count: u32) -> (tempfile::TempDir, HubApp, AccountId) {
     checkpoint.snapshot.view_id = derive_account_view_id(&checkpoint.snapshot.id_body).unwrap();
     let mut documents = checkpoint.frontier.documents.as_slice().to_vec();
     let mut peers = Vec::new();
-    for n in 1..=count {
-        let peer = account(n);
+    for peer in peer_accounts.iter().copied() {
         let descriptor = hub_core::document::SyncDocumentDescriptor::relationship(
             hub_core::document::RelationshipDocumentIdBody {
                 version: WireVersion::new(),
@@ -104,6 +112,17 @@ pub(crate) fn contacts(count: u32) -> (tempfile::TempDir, HubApp, AccountId) {
             local.as_bytes().as_slice(),
             encode_canonical_body(&checkpoint).unwrap().as_slice(),
         )
+        .unwrap();
+    let accepted: Vec<u8> = peer_accounts
+        .iter()
+        .flat_map(|peer| peer.as_bytes().iter().copied())
+        .collect();
+    write
+        .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+            "account_view_accepted_contacts",
+        ))
+        .unwrap()
+        .insert(local.as_bytes().as_slice(), accepted.as_slice())
         .unwrap();
     write.commit().unwrap();
     drop(db);
