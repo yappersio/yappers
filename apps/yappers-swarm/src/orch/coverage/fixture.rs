@@ -190,4 +190,23 @@ mod isolation_tests {
             }
         }
     }
+    #[test]
+    fn round_two_cli_accepts_each_opt_in_rank() {
+        use clap::Parser;
+        for rank in 16..=27 {
+            let args =
+                crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", &rank.to_string()])
+                    .unwrap();
+            assert_eq!(args.coverage, [rank]);
+        }
+    }
+    #[test]
+    fn renewal_and_pairing_fixtures_have_the_required_devices() {
+        let full = crate::orch::plan::generate(&crate::config::Config::default());
+        assert_eq!(fixture_plan(&full, 17).accounts[1].devices.len(), 2);
+        assert_eq!(fixture_plan(&full, 18).accounts[0].devices.len(), 2);
+        assert_eq!(fixture_plan(&full, 19).accounts[2].devices.len(), 2);
+        let smoke = crate::orch::plan::generate(&crate::config::Config::smoke());
+        assert_eq!(fixture_plan(&smoke, 19).accounts.len(), 2);
+    }
 }

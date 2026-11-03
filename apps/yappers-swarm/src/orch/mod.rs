@@ -47,7 +47,7 @@ use crate::{config::Config, now_ms};
 )]
 pub struct SwarmArgs {
     /// Directed coverage ranks, after normal convergence (comma separated).
-    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=14))]
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=27))]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
@@ -1531,7 +1531,12 @@ fn apply_bloat_flags(args: &SwarmArgs, config: &mut Config) -> Result<(), String
 }
 
 fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
-    if run.config.coverage.iter().any(|rank| matches!(rank, 9 | 20)) {
+    if run
+        .config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 9 | 20))
+    {
         for slot in run.fleet.slots() {
             let _ = std::fs::remove_file(slot.work_dir.join("recovery-words"));
         }
