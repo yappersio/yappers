@@ -124,11 +124,11 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
         let mut initial = account.clone();
-        if matches!(exec.plan.coverage[0], 8 | 17 | 19 | 23) {
+        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23) {
             initial.devices.truncate(1);
         }
         exec.account_setup(&initial).await;
-        if matches!(exec.plan.coverage[0], 8 | 19 | 23) {
+        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23) {
             super::enrollment::ready(exec, &initial.devices[0], 2).await?;
             let account_id = exec.real_account(&account.id).ok_or("account missing")?;
             for joiner in &account.devices[1..] {
