@@ -1,3 +1,6 @@
+import manifest from "../../src-tauri/Cargo.toml?raw";
+import mobileCapability from "../../src-tauri/capabilities/mobile.json?raw";
+import shell from "../../src-tauri/src/lib.rs?raw";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -21,6 +24,8 @@ describe("isOpenableUrl", () => {
       "javascript:alert(1)",
       "file:///C:/Windows/notepad.exe",
       "ftp://example.com",
+      "intent://example.com/#Intent;scheme=https;end",
+      "yappers://friend/example",
       "data:text/html,hi",
       "mailto:a@b.example",
       "example.com",
@@ -49,4 +54,15 @@ describe("openExternalUrl", () => {
     vi.mocked(openUrl).mockRejectedValue(new Error("not allowed"));
     await expect(openExternalUrl("https://example.com")).rejects.toThrow("not allowed");
   });
+});
+
+it("mobile grants only scoped web URLs, without automatic link opening", () => {
+  const sharedDependencies = manifest.split("[dependencies]")[1]?.split("\n[")[0];
+  expect(sharedDependencies).toContain('tauri-plugin-opener = "=2.5.5"');
+  const capability = JSON.parse(mobileCapability);
+  expect(capability.permissions.filter((permission: string | { identifier: string }) =>
+    (typeof permission === "string" ? permission : permission.identifier).startsWith("opener:"),
+  )).toEqual([{ identifier: "opener:allow-open-url", allow: [{ url: "http://*" }, { url: "https://*" }] }]);
+  expect(shell).toContain("open_js_links_on_click(false)");
+  expect(shell).not.toMatch(/#\[cfg\(not\(any\(target_os = "android", target_os = "ios"\)\)\)\]\s*let builder = builder\.plugin\(\s*tauri_plugin_opener/u);
 });
