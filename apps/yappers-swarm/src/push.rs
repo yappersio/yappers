@@ -1,4 +1,5 @@
 //! A loopback-only real gateway with a recording provider. No provider credentials.
+pub mod buckets;
 use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
 use hub_push_gateway::{PushFuture, Pusher};
 use serde::{Deserialize, Serialize};
@@ -65,6 +66,13 @@ impl Drop for RecordingGateway {
 }
 impl RecordingGateway {
     pub async fn start() -> Result<Self, String> {
+        Self::with_limits(hub_push_gateway::LimitsSection::default(), &[], None).await
+    }
+    pub async fn with_limits(
+        limits: hub_push_gateway::LimitsSection,
+        mailboxes: &[(hub_core::ids::IrohEndpointId, hub_push_gateway::MailboxRate)],
+        capacity: Option<usize>,
+    ) -> Result<Self, String> {
         let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
             .await
             .map_err(|e| e.to_string())?;
@@ -73,12 +81,12 @@ impl RecordingGateway {
             .map_err(|e| e.to_string())?;
         let key = *secret.public_key().as_bytes();
         let recorder = Arc::new(Recorder::default());
-        let gateway = Arc::new(hub_push_gateway::Gateway::new(
-            vec![secret],
-            recorder.clone(),
-            hub_push_gateway::LimitsSection::default(),
-            &[],
-        ));
+        let mut gateway =
+            hub_push_gateway::Gateway::new(vec![secret], recorder.clone(), limits, mailboxes);
+        if let Some(capacity) = capacity {
+            gateway.swarm_mailbox_capacity(capacity);
+        }
+        let gateway = Arc::new(gateway);
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, hub_push_gateway::router(gateway)).await;
         });

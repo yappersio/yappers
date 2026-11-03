@@ -32,6 +32,8 @@ mem-profile = []
 mimalloc = ["dep:mimalloc", "hub-desktop/mimalloc"]
 
 [dependencies]
+iroh.workspace = true
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 axum.workspace = true
 hub-crypto.workspace = true
 hub-push-gateway = { path = "../hub-push-gateway", features = ["swarm-hooks"] }

@@ -122,6 +122,11 @@ impl Gateway {
         }
     }
 
+    #[cfg(feature = "swarm-hooks")]
+    pub fn swarm_mailbox_capacity(&mut self, capacity: usize) {
+        self.limits().mailboxes = Limiter::new(capacity);
+    }
+
     fn limits(&self) -> std::sync::MutexGuard<'_, Limits> {
         self.state
             .lock()

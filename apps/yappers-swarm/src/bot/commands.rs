@@ -67,6 +67,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
     let a = Args(&args);
     match cmd {
         "ping" => ping(bot),
+        "coverage_push_buckets" => crate::push::buckets::run()
+            .await
+            .map_err(|e| CmdError::new("push_buckets", e)),
         "info" => info(bot).await,
         "privacy" => {
             if let Some(choice) = args.get("choice") {
