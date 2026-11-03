@@ -175,11 +175,11 @@ fn spawn_last_resort_rebind(state: Arc<DesktopState>) {
 /// publishes the friend invite once it runs.
 pub fn spawn_network_start(state: Arc<DesktopState>) {
     tokio::spawn(async move {
-        network_start(&state).await;
+        state.keep_starting_network(|_| {}).await;
     });
 }
 
-/// The body of [`spawn_network_start`], awaited.
+/// One awaited startup for fixture actions; background services retain the retry owner.
 pub async fn network_start(state: &DesktopState) -> Option<u64> {
     let started = state.start_network().await;
     let _ = state.prepare_friend_invite_if_network_running().await;
