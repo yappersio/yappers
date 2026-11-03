@@ -44,3 +44,22 @@ pub fn occupy(endpoint: iroh::EndpointId, enabled: bool) -> Result<usize, String
     }
     Ok(held.len())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn held_capacity_is_real_and_released() {
+        let endpoint = iroh::SecretKey::from_bytes(&[241;32]).public();
+        let runtime = ProtocolRuntime::new(crate::ProtocolLimits::for_protocol(crate::HubProtocol::FriendPacket));
+        register(endpoint, runtime.clone());
+        let held = occupy(endpoint, true).unwrap();
+        assert!(held > 0);
+        assert_eq!(occupy(endpoint, false).unwrap(), 0);
+        let permits: Vec<_> = (0..runtime.limits().max_connections)
+            .map(|_|runtime.try_acquire_connection().unwrap()).collect();
+        assert_eq!(permits.len(), runtime.limits().max_connections);
+        remove(endpoint);
+        assert!(occupy(endpoint, true).is_err());
+    }
+}
