@@ -88,3 +88,11 @@ describe("incoming friend request attention", () => {
     expect(countIncomingFriendRequests([incoming, { ...incoming, accountId: "second-incoming" }])).toBe(2);
   });
 });
+
+it("keeps restored list-only contacts visible without accepted or incoming-request status", () => {
+  const waiting = contact("restoring", "restoring", null, null, null);
+  const groups = buildPeopleLibrary([waiting], "restoring");
+  expect(groups.pending).toEqual([waiting]);
+  expect(groups.accepted).toEqual([]);
+  expect(countIncomingFriendRequests([waiting])).toBe(0);
+});

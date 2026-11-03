@@ -23,6 +23,7 @@
 //! chunk of the decrypt worker first, and asks its session peers for the
 //! states of the messages it shows (`super::reaction_sync::want`).
 
+use super::index::PermissionTarget;
 use std::{collections::BTreeSet, sync::PoisonError};
 
 use hub_core::{
@@ -99,7 +100,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let emoji = reaction_emoji(emoji)?;
-        self.settle_permissions(room_id, Some(channel_id))?;
+        self.settle_permissions(room_id, PermissionTarget::Channel(channel_id))?;
         let account_id = self.local_account_id()?;
         let state = governance::state(&self.app, room_id)?;
         let target_id = self.reaction_target(&state, room_id, channel_id, message_id)?;

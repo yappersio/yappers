@@ -164,7 +164,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
     needsUnlock: "Yedeğin bulundu. Geri yüklemek için kilidi aç.",
     restore: "Geri yükle",
     installed: "Arkadaşlar ve Space'ler döndü",
-    installedDetail: (contacts: number, spaces: number) => `${contacts} arkadaş ve ${spaces} Space geri yüklendi.`,
+    installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) =>
+      `${contacts} arkadaş geri yüklendi, ${waiting} arkadaş bekleniyor, ${failed} doğrulanamadı; ${spaces} Alan geri yüklendi.`,
     continueWithoutBackup: "Yedeksiz devam et",
     continue: "Devam et",
     reviewTitle: "Eski cihazları kaldır",

@@ -553,3 +553,9 @@ pub(crate) const ROOM_SCOPED_OUTGOING_JOINS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_outgoing_joins");
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
+
+pub(crate) const ROOM_SCOPED_WORD_FILTER_ADMISSIONS: TableDefinition<&[u8], &[u8]> =
+    crate::room_scoped_index::WORD_FILTER_ADMISSIONS;
+
+pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_backup_friends");

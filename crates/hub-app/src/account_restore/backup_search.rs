@@ -83,6 +83,8 @@ pub enum RestoreBackupSearchStatus {
     Installed {
         version: u64,
         contacts: usize,
+        contacts_waiting: usize,
+        contacts_failed: usize,
         spaces: usize,
         /// Signed records and lanes this device could not check yet: they stay out until a
         /// friend or device syncs them.
@@ -263,6 +265,8 @@ impl HubApp {
         self.close_restore_backup_search(RestoreBackupSearchStatus::Installed {
             version: adoption.version.counter,
             contacts: adoption.contacts,
+            contacts_waiting: adoption.contacts_waiting,
+            contacts_failed: adoption.contacts_failed,
             spaces: adoption.spaces,
             records_left: adoption
                 .account_records_left

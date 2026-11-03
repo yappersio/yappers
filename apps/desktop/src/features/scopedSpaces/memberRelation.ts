@@ -50,6 +50,7 @@ export function memberRelationActions(relation: MemberRelation): MemberRelationA
   switch (relation) {
     case "accepted":
       return ["message", "removeFriend", "block"];
+    case "restoring":
     case "pending":
       return ["block"];
     case "blocked":

@@ -6,6 +6,7 @@ import type { MessageCatalog } from "../../types";
 
 
 export const peopleMessages: MessageCatalog["people"] = {
+  restoreWaiting: "Geri yüklenen kişinin doğrulanması bekleniyor.",
   title: "Kişiler",
   addFriend: "Arkadaş ekle",
   friendInvite: "Arkadaş daveti",
@@ -159,6 +160,8 @@ export const peopleMessages: MessageCatalog["people"] = {
   contextEmpty: "Profilini görmek için bir kişi seç.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
+      case "restoring":
+        return "Doğrulama bekleniyor";
       case "pending":
         return "Beklemede";
       case "accepted":

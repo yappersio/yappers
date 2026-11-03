@@ -66,6 +66,7 @@
 //! Already committed origins remain ordinary durable publications even if the
 //! final message fails; uncommitted ciphertexts never become own uploads.
 
+use super::index::PermissionTarget;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
@@ -756,7 +757,7 @@ impl ScopedRoomUseCases {
         // message. No `.await` occurs anywhere in this method.
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, Some(channel_id))?;
+        self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
 
         let local_authority = self.local_account_authority(room_id)?;
@@ -797,7 +798,7 @@ impl ScopedRoomUseCases {
         // Test round 1, T34: an honest sender refuses a caption the word
         // filter blocks, before anything is signed; 6e E3: and attachments
         // from a newcomer on probation.
-        self.refuse_blocked_text(&context_state, text, now_ms)?;
+        self.refuse_blocked_text(&context_state, text)?;
         let current_epoch = context_state.channel_key_epoch(channel_id).ok_or(
             ScopedRoomError::NoChannelKeyEpoch {
                 room_id,

@@ -467,6 +467,7 @@ fn a_hold_covers_messages_from_the_rule_on_until_approved_or_deleted() {
         "cheap pills here",
         base + MINUTE_MS,
     );
+    catch_up(&owner, &member, room_id, channel_id);
 
     let rule = entries_rule(vec![entry(
         "pills",
@@ -713,12 +714,12 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
         ),
         Err(ScopedRoomError::WordFilterBlocked { .. })
     ));
-    // Its own message shows to it, waiting.
+    // It was admitted locally before this member knew the rule.
     assert!(
         view_of(&member, room_id, channel_id, unenforced)
-            .expect("its author reads it")
+            .unwrap()
             .review
-            .is_some()
+            .is_none()
     );
 }
 
@@ -850,4 +851,95 @@ fn the_built_in_lists_switch_on_and_off() {
     assert!(view_of(&member, room_id, channel_id, held).is_none());
     // The earlier message is no list's: it shows to the member as sent.
     assert_eq!(member.texts(room_id, channel_id), ["what bullshit"]);
+}
+
+#[test]
+fn backdated_new_content_uses_admission_rule_and_old_decisions_survive_restart() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms();
+    let (room, channel) = room_with_member(&owner, &member, base);
+    let early = send(
+        &member,
+        room,
+        channel,
+        "scam before the rule",
+        base + MINUTE_MS,
+    );
+    catch_up(&member, &owner, room, channel);
+    owner
+        .rooms()
+        .set_word_filter(
+            owner.device(),
+            room,
+            &entries_rule(vec![entry(
+                "scam",
+                RoomWordFilterMatch::WORD,
+                RoomWordFilterAction::BLOCK,
+            )]),
+            base + 10 * MINUTE_MS,
+        )
+        .unwrap();
+    let late = send(
+        &member,
+        room,
+        channel,
+        "scam backdated after the rule",
+        base + 2 * MINUTE_MS,
+    );
+    catch_up(&member, &owner, room, channel);
+    assert!(
+        view_of(&owner, room, channel, early)
+            .unwrap()
+            .review
+            .is_none()
+    );
+    assert_eq!(
+        view_of(&owner, room, channel, late)
+            .unwrap()
+            .review
+            .unwrap()
+            .entries,
+        ["scam"]
+    );
+    // Re-admission and an index rebuild must not replace either durable decision.
+    catch_up(&member, &owner, room, channel);
+    let rebuilt = super::super::index::rebuild(&owner.app, room).unwrap();
+    let mut delta = hub_store::RoomScopedIndexDelta::default();
+    for ((table, key), value) in rebuilt {
+        delta.put(table, &key, &value);
+    }
+    owner.app.store().commit_room_scoped_index(&delta).unwrap();
+    let TestAccount {
+        _dir,
+        app,
+        identity,
+        unlocked,
+    } = owner;
+    drop(unlocked);
+    drop(app);
+    let app = Arc::new(HubApp::open(Some(_dir.path())).unwrap());
+    let unlocked = app
+        .unlock_local_device_password(&VaultPassword::new("owner-password"), 1)
+        .unwrap();
+    let owner = TestAccount {
+        _dir,
+        app,
+        identity,
+        unlocked,
+    };
+    assert!(
+        view_of(&owner, room, channel, early)
+            .unwrap()
+            .review
+            .is_none()
+    );
+    assert_eq!(
+        view_of(&owner, room, channel, late)
+            .unwrap()
+            .review
+            .unwrap()
+            .entries,
+        ["scam"]
+    );
 }

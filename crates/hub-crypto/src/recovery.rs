@@ -159,7 +159,7 @@ mod hosted_read_tests {
                         },
                     )
                 }
-                _ => altered.unsigned.ext = postcard::from_bytes(&[3, 2, 1, 0xaa]).unwrap(),
+                _ => altered.unsigned.ext = postcard::from_bytes(&[3, 4, 1, 0xaa]).unwrap(),
             }
             assert!(verify_friend_recovery_read(&altered, claimant, service).is_err());
         }

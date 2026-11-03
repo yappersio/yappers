@@ -44,14 +44,35 @@ impl FriendRecoveryService for FriendHistoryService {
                 .prepare_peer_account_restore_history(local, &request, claimant, endpoint)
                 .map_err(|_| FriendRecoveryServiceError::Busy)?;
             match history {
-                Some(history) => FriendRecoveryResponse::from_history(
-                    history
+                Some(history) => {
+                    let mut snapshot = history
                         .friend_snapshot()
                         .ok_or(FriendRecoveryServiceError::Busy)?
-                        .clone(),
-                    history.governance(),
-                    limit,
-                ),
+                        .clone();
+                    let accepted = request.unsigned.ext.friend_discovery == Some(true)
+                        && app.current_account_view(local).ok().is_some_and(|view| {
+                            view.snapshot
+                                .id_body
+                                .contacts
+                                .as_slice()
+                                .iter()
+                                .any(|contact| {
+                                    contact.peer_account == request.unsigned.account_id
+                                        && contact.state == hub_core::wire::ContactState::ACCEPTED
+                                })
+                        });
+                    if accepted
+                        && let Ok(catalog) = app.mailbox_catalog()
+                        && let Ok(discovery) =
+                            crate::mailbox::codes::own_discovery(app.store(), local, "", |id| {
+                                catalog.pin(id).map(|pin| pin.service_key())
+                            })
+                    {
+                        snapshot.ext.friend_discovery =
+                            hub_core::codec::CanonicalBytes::from_value(&discovery).ok();
+                    }
+                    FriendRecoveryResponse::from_history(snapshot, history.governance(), limit)
+                }
                 None => Ok(FriendRecoveryResponse::NotFound),
             }
         })

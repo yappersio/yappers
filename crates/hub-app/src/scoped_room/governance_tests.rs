@@ -2798,7 +2798,7 @@ async fn content_buffered_during_permission_work_is_judged_once_it_settles() {
     member
         .app
         .scoped_rooms()
-        .settle_permissions(room_id, Some(channel_id))
+        .settle_permissions(room_id, super::index::PermissionTarget::Channel(channel_id))
         .expect("reconcile the member's permission work");
     held_within_a_sweep(&member, owner_lane, sent).await;
 }

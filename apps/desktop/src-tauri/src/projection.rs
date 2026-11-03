@@ -69,6 +69,7 @@ pub struct ContactProfileSnapshot {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ContactSnapshotState {
+    Restoring,
     Pending,
     Ignored,
     Accepted,
@@ -223,6 +224,7 @@ fn map_projection(
             .map(|contact| ContactSnapshot {
                 account_id: encode_id(contact.account_id.as_bytes()),
                 state: match contact.state {
+                    AccountContactState::Restoring => ContactSnapshotState::Restoring,
                     AccountContactState::Pending => ContactSnapshotState::Pending,
                     AccountContactState::Ignored => ContactSnapshotState::Ignored,
                     AccountContactState::Accepted => ContactSnapshotState::Accepted,

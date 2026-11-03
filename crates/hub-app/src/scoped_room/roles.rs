@@ -106,6 +106,7 @@
 //! as [`ScopedRoomError::Rejected`] with the reason it would lose, so nothing
 //! without effect is ever committed.
 
+use super::index::PermissionTarget;
 use std::{
     collections::BTreeMap,
     sync::{Arc, PoisonError},
@@ -158,7 +159,6 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        super::index::ensure_index_ready_held(&self.app, room_id)?;
         let (author, state) = self.role_author_state(room_id)?;
         require_grantable(&state, author.account_id(), permissions)?;
         let action = hub_core::room_permission_controls::RoomSpaceEveryonePermissionsSetAction {
@@ -191,7 +191,6 @@ impl ScopedRoomUseCases {
         };
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        super::index::ensure_index_ready_held(&self.app, room_id)?;
         let (author, state) = self.role_author_state(room_id)?;
         let account_id = author.account_id();
         super::channel_settings::require_live_channel(&state, channel_id)?;
@@ -663,7 +662,7 @@ impl ScopedRoomUseCases {
         &self,
         room_id: RoomId,
     ) -> Result<(Arc<AcceptedRoomAccountAuthority>, Arc<GovernanceState>), ScopedRoomError> {
-        self.settle_permissions_held(room_id, None)?;
+        self.settle_permissions_held(room_id, PermissionTarget::All)?;
         let author = self.local_account_authority(room_id)?;
         let state = governance::state(&self.app, room_id)?;
         authoring::require_space_member(&state, room_id, author.account_id())?;

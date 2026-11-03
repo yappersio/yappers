@@ -24,44 +24,25 @@ fn empty() -> AccountStateExport {
         relationships: BoundedVec::new(Vec::new()).unwrap(),
         account_carry: BoundedVec::new(Vec::new()).unwrap(),
         applied_checkpoint: None,
+        omitted: Default::default(),
         origin_descriptors: BoundedVec::new(Vec::new()).unwrap(),
         ext: OpaqueExtensions::default(),
     }
 }
 #[test]
-fn own_requested_node_is_a_summary_while_own_acceptance_requires_signed_lane_evidence() {
-    use crate::{
-        ids::{FriendRequestId, ManifestId, RelationshipEventId},
-        view::{ContactView, RelationshipEventProvenance},
-        wire::ContactState,
-    };
+fn a_list_only_contact_is_not_required_to_carry_authority() {
     let mut snapshot = empty();
-    let requested = RelationshipEventProvenance {
-        version: WireVersion::new(),
-        event_id: RelationshipEventId::from_bytes([2; 32]),
-        event_account: snapshot.owner,
-        author_manifest_id: ManifestId::from_bytes([3; 32]),
-        governance_heads: BoundedVec::new(Vec::new()).unwrap(),
-        freeze_governance_ids: BoundedVec::new(Vec::new()).unwrap(),
-    };
-    let contact = ContactView {
-        version: WireVersion::new(),
+    snapshot.contacts = BoundedVec::new(vec![ExportContact {
         peer_account: AccountId::from_bytes([4; 32]),
-        state: ContactState::PENDING,
-        request_id: Some(FriendRequestId::from_bytes([5; 16])),
-        requested: Some(requested.clone()),
-        accepted: None,
-        private_policy_operation_id: None,
-    };
-    snapshot.contacts = BoundedVec::new(vec![contact.clone()]).unwrap();
-    assert!(encode_canonical_body(&snapshot).is_ok());
-    snapshot.contacts = BoundedVec::new(vec![ContactView {
-        state: ContactState::ACCEPTED,
-        accepted: Some(requested),
-        ..contact
+        state: crate::wire::ContactState::ACCEPTED,
+        request_id: None,
     }])
     .unwrap();
-    assert!(encode_canonical_body(&snapshot).is_err());
+    let bytes = encode_canonical_body(&snapshot).unwrap();
+    assert_eq!(
+        decode_canonical_body::<AccountStateExport>(&bytes).unwrap(),
+        snapshot
+    );
 }
 
 #[test]
@@ -102,6 +83,12 @@ fn bare_checkpoint_id_is_not_signed_carry() {
 #[test]
 fn foreign_relationship_descriptor_is_refused() {
     let mut snapshot = empty();
+    snapshot.contacts = BoundedVec::new(vec![ExportContact {
+        peer_account: AccountId::from_bytes([2; 32]),
+        state: crate::wire::ContactState::ACCEPTED,
+        request_id: None,
+    }])
+    .unwrap();
     snapshot.relationships = BoundedVec::new(vec![ExportRelationship {
         descriptor: RelationshipDocumentIdBody {
             version: WireVersion::new(),
@@ -184,8 +171,7 @@ fn oversize_current_record_carry_is_refused_before_output_allocation() {
         Err(CanonicalWireError::BodyTooLarge { .. })
     ));
 }
-#[path = "../tests/support/mailbox_request.rs"]
-mod request_fixture;
+use crate::mailbox_request_fixture as request_fixture;
 
 fn relationship_vector() -> Vec<u8> {
     use crate::{
@@ -232,6 +218,12 @@ fn relationship_vector() -> Vec<u8> {
         },
         device_signature: Ed25519Signature::from_bytes([5; 64]),
     };
+    snapshot.contacts = BoundedVec::new(vec![ExportContact {
+        peer_account: peer,
+        state: crate::wire::ContactState::ACCEPTED,
+        request_id: Some(FriendRequestId::from_bytes(request.request_id)),
+    }])
+    .unwrap();
     snapshot.relationships = BoundedVec::new(vec![ExportRelationship {
         descriptor: RelationshipDocumentIdBody {
             version: WireVersion::new(),
@@ -267,17 +259,17 @@ fn rendered_vector() -> String {
 }
 
 #[test]
-fn account_export_v2_golden() {
-    assert_eq!(ACCOUNT_STATE_EXPORT_SCHEMA, 2);
+fn account_export_v3_golden() {
+    assert_eq!(ACCOUNT_STATE_EXPORT_SCHEMA, 3);
     assert_eq!(
         rendered_vector(),
-        include_str!("../../../testdata/wire-v1/account-state-export-v2.hex")
+        include_str!("../../../testdata/wire-v1/account-state-export-v3.hex")
     );
 }
 
 #[test]
 #[ignore = "manual account export vector regeneration"]
-fn print_account_export_v2_vector() {
+fn print_account_export_v3_vector() {
     std::fs::write(
         std::env::var_os("HUB_GOLDEN_OUTPUT").unwrap(),
         rendered_vector(),

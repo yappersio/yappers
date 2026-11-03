@@ -35,6 +35,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::HubApp;
 
+mod backup;
 mod history;
 mod scan;
 mod worker;
@@ -64,6 +65,8 @@ const MAX_AWAITING: usize = 256;
 enum Check {
     All(AccountId, Option<AccountId>),
     Peer(AccountId, AccountId),
+    Backup(AccountId, Option<AccountId>),
+    BackupPeer(AccountId, AccountId),
 }
 
 #[derive(Default)]
@@ -101,11 +104,14 @@ impl HubApp {
         let cancel = CancellationToken::new();
         let stopped = cancel.clone();
         let worker = tokio::spawn(async move {
+            let mut backup_tick = tokio::time::interval(Duration::from_secs(300));
+            backup_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             loop {
                 let check = tokio::select! {
                     biased;
                     () = stopped.cancelled() => break,
                     check = receiver.recv() => match check { Some(check) => check, None => break },
+                    _ = backup_tick.tick() => Check::Backup(local, None),
                 };
                 let Some(strong) = Weak::upgrade(&app) else {
                     return;
@@ -151,6 +157,12 @@ impl HubApp {
         self.queue_friend_resync(Check::Peer(local, peer));
     }
 
+    pub(crate) fn schedule_backup_friend_resync(&self, local: AccountId, peer: Option<AccountId>) {
+        self.queue_friend_resync(peer.map_or(Check::Backup(local, None), |peer| {
+            Check::BackupPeer(local, peer)
+        }));
+    }
+
     fn queue_friend_resync(&self, check: Check) {
         if let Some(queue) = self
             .friend_resync
@@ -168,6 +180,13 @@ impl HubApp {
     /// account settled): a request that waited for it is checked now, and so is every check
     /// that found the account's view unreadable.
     pub(crate) fn friend_resync_peer_changed(&self, local: AccountId, peer: AccountId) {
+        if self
+            .store()
+            .pending_backup_friend(local, peer)
+            .is_ok_and(|pending| pending.is_some())
+        {
+            self.schedule_backup_friend_resync(local, Some(peer));
+        }
         let waited = self
             .friend_resync
             .awaiting_manifest

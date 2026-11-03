@@ -17,6 +17,14 @@ pub const RECOVERY_READ_PAGE_BYTES: usize = 262_000;
 /// Existing bounded authenticated live-route collection.
 pub type RecoveryRoutes = BoundedVec<DeviceRouteEnvelope, 256>;
 
+crate::codec::extensions! {
+    /// Explicit root-authorized discovery for restoring listed contacts.
+    pub struct RecoveryReadExt {
+        /// Ask an accepted friend for its public request discovery in the reply.
+        2 => friend_discovery: bool,
+    }
+}
+
 /// Root-read proof binds both actual endpoints and one immutable history selection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryReadUnsigned {
@@ -39,7 +47,7 @@ pub struct RecoveryReadUnsigned {
     /// Maximum envelopes in a page, from 1 through 512.
     pub limit: u16,
     /// Exact final E256 region, retained in signatures and rewrites.
-    pub ext: OpaqueExtensions,
+    pub ext: RecoveryReadExt,
 }
 
 /// Root signature over the exact retained unsigned request including its region.
@@ -51,6 +59,22 @@ pub struct RecoveryReadRequest {
     pub unsigned: RecoveryReadUnsigned,
     /// Root Ed25519 proof under the friend-read domain.
     pub root_signature: Ed25519Signature,
+}
+
+impl std::fmt::Debug
+    for crate::codec::CanonicalBytes<crate::mailbox::request::FriendDiscovery, 2105>
+{
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("FriendDiscovery([REDACTED])")
+    }
+}
+
+crate::codec::extensions! {
+    /// Optional public discovery for ordinary friend resync after root recovery.
+    pub struct RecoveryReadSnapshotExt {
+        /// Root-authenticated request bootstrap and authority read capability; grants no friendship.
+        2 => friend_discovery: crate::codec::CanonicalBytes<crate::mailbox::request::FriendDiscovery, 2105>,
+    }
 }
 
 /// Exact committed history and current card bound to the requesting root.
@@ -77,7 +101,7 @@ pub struct RecoveryReadSnapshot {
     /// Current routes independently verified after the complete closure.
     pub routes: RecoveryRoutes,
     /// Exact final E256 region, retained in signatures and rewrites.
-    pub ext: OpaqueExtensions,
+    pub ext: RecoveryReadSnapshotExt,
 }
 
 /// One ordered page of the selected complete immutable account closure.
@@ -226,6 +250,9 @@ impl private::Sealed for RecoveryReadSnapshot {}
 impl CanonicalBody for RecoveryReadSnapshot {
     fn validate_nested_regions(&self) -> Result<(), crate::codec::CanonicalWireError> {
         let value = self;
+        if let Some(discovery) = &self.ext.friend_discovery {
+            discovery.decode()?;
+        }
         crate::codec::validate_nested_body(&value.card)?;
         for nested_0 in value.routes.as_slice() {
             crate::codec::validate_nested_body(nested_0)?;
@@ -235,7 +262,7 @@ impl CanonicalBody for RecoveryReadSnapshot {
 
     const BODY_NAME: &'static str = "recovery-read-snapshot-v1";
     const MAX_BODY_BYTES: usize = RECOVERY_READ_PAGE_BYTES;
-    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = 4096;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
     }

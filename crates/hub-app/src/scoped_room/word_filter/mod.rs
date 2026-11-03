@@ -20,17 +20,10 @@
 //!
 //! - **mask**: the matched text shows as `***` everywhere, for everyone, in
 //!   every message, old ones too -- the current rule decides;
-//! - **hold**: a message revision the rule in force when it was written
-//!   matches waits for review, hidden from everyone but its author and the
-//!   members who hold `moderate_messages`. The rule in force for a revision
-//!   signed at `t` is, of each part, the current record as of the effective
-//!   records signed no later than `t` plus `ALLOWED_CLOCK_SKEW_MS`
-//!   ([`GovernanceState::word_filter_at`]): a revision's content names no
-//!   governance head, so its time stands in for its causal past, and the
-//!   skew favours holding. Among those records the causal order and then
-//!   the conflict order decide, as for the current rule, so a change signed
-//!   after a clock went back still replaces the record it saw. A later
-//!   change of the rule never releases what it held; an approval does;
+//! - **hold**: new revisions use the rule this device holds at admission. Durable
+//!   references to that rule keep earlier admissions unchanged across rule changes,
+//!   restarts and index rebuilds. Sender timestamps do not select the rule.
+//!   A later rule change never releases what it held; an approval does;
 //! - **block**: as hold, and an honest sender's client refuses to send the
 //!   text, naming the entries ([`ScopedRoomError::WordFilterBlocked`]).
 //!
@@ -63,6 +56,7 @@
 //! member holds the channel's keys. The filter keeps honest devices from
 //! showing it, which is what stops a flood reaching the room.
 
+pub(super) mod admission;
 mod matcher;
 mod normalize;
 mod presets;
@@ -299,14 +293,6 @@ impl<'a> FilterRule<'a> {
             settings: state.word_filter_settings(),
             pages: state.word_filter_pages().collect(),
         }
-    }
-
-    /// The filter in force for a revision signed at `created_at_ms` (see the
-    /// module doc).
-    fn at(state: &'a GovernanceState, created_at_ms: u64) -> Self {
-        let (settings, pages) =
-            state.word_filter_at(created_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS));
-        Self { settings, pages }
     }
 
     fn settings(&self) -> Option<&'a RoomWordFilterSetAction> {
@@ -637,6 +623,7 @@ impl ScopedRoomUseCases {
             channel_id,
             revision_operation_id,
         };
+        self.settle_permissions_held(room_id, index::PermissionTarget::Channel(channel_id))?;
         index::ensure_index_ready_held(&self.app, room_id)?;
         let message = self
             .resolve_message(room_id, channel_id, create_operation_id)?
@@ -657,7 +644,7 @@ impl ScopedRoomUseCases {
             | MessageBodyRead::Malformed => return Err(not_held()),
         };
         let now = self.app.scoped_room_runtime.word_filters().now_ms()?;
-        let filtered = self.filter_revision(&state, channel_id, current, text);
+        let filtered = self.filter_revision(&state, channel_id, current, text)?;
         if filtered
             .review
             .is_none_or(|review| now >= review.expires_at_ms)
@@ -789,20 +776,18 @@ impl ScopedRoomUseCases {
                 account_id: local_account_id,
             });
         }
-        let now_ms = self.app.scoped_room_runtime.word_filters().now_ms()?;
-        Ok(self.outgoing_check(&state, text, now_ms))
+        Ok(self.outgoing_check(&state, text))
     }
 
     /// The honest sender's refusal (see the module doc): `text`, about to be
-    /// signed at `now_ms` in `state`'s Space, is refused with
+    /// signed in `state`'s Space, is refused with
     /// [`ScopedRoomError::WordFilterBlocked`] when a block entry matches it.
     pub(super) fn refuse_blocked_text(
         &self,
         state: &GovernanceState,
         text: &str,
-        now_ms: u64,
     ) -> Result<(), ScopedRoomError> {
-        let check = self.outgoing_check(state, text, now_ms);
+        let check = self.outgoing_check(state, text);
         if check.blocked.is_empty() {
             return Ok(());
         }
@@ -812,19 +797,12 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// [`Self::check_outgoing_text`] against `state`, for a revision signed
-    /// at `now_ms`: judged by the filter in force then, as every receiver
-    /// judges it.
-    fn outgoing_check(
-        &self,
-        state: &GovernanceState,
-        text: &str,
-        now_ms: u64,
-    ) -> ScopedOutgoingTextCheck {
+    /// Composer and send use the same current rule as local admission.
+    fn outgoing_check(&self, state: &GovernanceState, text: &str) -> ScopedOutgoingTextCheck {
         if state.word_filter_versions().is_empty() || text.is_empty() {
             return ScopedOutgoingTextCheck::default();
         }
-        let rule = FilterRule::at(state, now_ms);
+        let rule = FilterRule::current(state);
         let filters = self.app.scoped_room_runtime.word_filters();
         let matcher = filters.matcher(rule.key(Purpose::Hold), || {
             Matcher::build(rule.terms(Purpose::Hold))
@@ -878,7 +856,7 @@ impl ScopedRoomUseCases {
                     Some(state) => Arc::clone(state),
                     None => governance::state(&self.app, room_id)?,
                 };
-                let filtered = self.filter_revision(&state, channel_id, revision, text);
+                let filtered = self.filter_revision(&state, channel_id, revision, text)?;
                 let content = ScopedMessageContent::Available {
                     text: filtered.text,
                     attachments,
@@ -891,7 +869,7 @@ impl ScopedRoomUseCases {
 
     /// What the word filter makes of `text`, the text of `revision` of a
     /// message in `channel_id` (see the module doc): masked by the current
-    /// rule, and held by the rule in force when `revision` was signed unless
+    /// rule, and held by the rule captured when this device admitted `revision` unless
     /// an approval in `state` names it. Judged once per revision and rule.
     pub(super) fn filter_revision(
         &self,
@@ -899,23 +877,23 @@ impl ScopedRoomUseCases {
         channel_id: RoomChannelId,
         revision: &SignedRoomScopedOperation,
         text: Option<String>,
-    ) -> FilteredRevision {
+    ) -> Result<FilteredRevision, ScopedRoomError> {
         let Some(text) = text else {
-            return FilteredRevision {
+            return Ok(FilteredRevision {
                 text: None,
                 review: None,
-            };
+            });
         };
         if state.word_filter_versions().is_empty() {
-            return FilteredRevision {
+            return Ok(FilteredRevision {
                 text: Some(text),
                 review: None,
-            };
+            });
         }
         let revision_operation_id = revision.unsigned.operation_id;
         let created_at_ms = revision.unsigned.id_body.created_at_ms;
         let current = FilterRule::current(state);
-        let at = FilterRule::at(state, created_at_ms);
+        let at = FilterRule::admitted(self.app.store(), state, revision)?;
         let key = (
             revision_operation_id,
             current.key(Purpose::Mask),
@@ -950,10 +928,10 @@ impl ScopedRoomUseCases {
             expires_at_ms: created_at_ms
                 .saturating_add(u64::from(current.hold_days()).saturating_mul(DAY_MS)),
         });
-        FilteredRevision {
+        Ok(FilteredRevision {
             text: Some(text),
             review,
-        }
+        })
     }
 
     /// Whether `revision` of a message in `channel_id` is known not to wait
@@ -964,22 +942,23 @@ impl ScopedRoomUseCases {
         state: &GovernanceState,
         channel_id: RoomChannelId,
         revision: &SignedRoomScopedOperation,
-    ) -> bool {
+    ) -> Result<bool, ScopedRoomError> {
         let revision_operation_id = revision.unsigned.operation_id;
         if state.is_approved(channel_id, revision_operation_id) {
-            return true;
+            return Ok(true);
         }
-        let at = FilterRule::at(state, revision.unsigned.id_body.created_at_ms);
+        let at = FilterRule::admitted(self.app.store(), state, revision)?;
         let key = (
             revision_operation_id,
             FilterRule::current(state).key(Purpose::Mask),
             at.key(Purpose::Hold),
         );
-        self.app
+        Ok(self
+            .app
             .scoped_room_runtime
             .word_filters()
             .outcome(&key)
-            .is_some_and(|outcome| outcome.holds.is_empty())
+            .is_some_and(|outcome| outcome.holds.is_empty()))
     }
 
     /// The messages of `channel_id` whose current revision may wait for
@@ -1074,7 +1053,7 @@ impl ScopedRoomUseCases {
         let Some(current) = &message.current else {
             return Ok(None);
         };
-        if message.deleted || self.cleared_revision(state, channel_id, current) {
+        if message.deleted || self.cleared_revision(state, channel_id, current)? {
             return Ok(None);
         }
         let view = self.open_scoped_message_view(device, room_id, channel_id, &message, None)?;

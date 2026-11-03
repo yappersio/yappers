@@ -184,3 +184,7 @@ pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_PEER_GOVERNANCE,
     ALPN_MANIFEST_REFRESH,
 ];
+
+#[cfg(test)]
+#[path = "../tests/support/mailbox_request.rs"]
+pub(crate) mod mailbox_request_fixture;

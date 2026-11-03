@@ -1567,7 +1567,7 @@ impl DesktopState {
                     )
                     .map(|done| (done.sent, true));
             }
-            scoped.refuse_unsendable_text(room_id, &text, now)?;
+            scoped.refuse_unsendable_text(room_id, &text)?;
             scoped.ensure_writer_lane(signing, room_id, channel_id, now)?;
             match reply_to {
                 Some(target) => scoped
