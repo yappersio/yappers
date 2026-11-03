@@ -297,7 +297,7 @@ async fn run_rank(
         6 => governance::governance(exec).await,
         7 => calls::calls(exec).await,
         8 => push::push(exec, gateway).await,
-        9 => restore::restore(exec).await,
+        9 | 20 => restore::restore(exec).await,
         10 => messages::file_safety(exec).await,
         11 => groups::groups(exec).await,
         12 => messages::logs(exec).await,
