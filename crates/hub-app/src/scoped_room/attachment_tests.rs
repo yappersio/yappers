@@ -2361,10 +2361,8 @@ async fn editing_a_message_keeps_its_attachments() {
         .unwrap();
     let current = message.current.expect("the edit shows");
     assert_ne!(current.unsigned.operation_id, sent.operation_id);
-    let publication =
-        hub_core::channel_publication::decode_scoped_channel_publication(&current).unwrap();
     let projection::MessageBodyRead::Opened(body) = scoped
-        .open_message_body(owner.device(), room_id, channel_id, &publication)
+        .open_message_body(owner.device(), room_id, channel_id, &current)
         .unwrap()
     else {
         panic!("the edit's body does not open");

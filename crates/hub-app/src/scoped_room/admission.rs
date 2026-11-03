@@ -1809,6 +1809,15 @@ impl ScopedRoomUseCases {
             let mut next = Vec::new();
             for operation in waiting {
                 let operation_id = operation.unsigned.operation_id;
+                if index_batch.oversized_new_object(&operation, &carried_objects)? {
+                    report.rejected.push(ScopedAdmissionRejection {
+                        operation_id,
+                        reason: ScopedAdmissionRejectReason::Authorization(
+                            hub_room::ScopedRejectReason::InvalidPayload,
+                        ),
+                    });
+                    continue;
+                }
                 match index_batch.judge(&operation)? {
                     ContentJudgment::Store(row) => {
                         index_batch.store(&operation, row)?;

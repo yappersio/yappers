@@ -595,6 +595,179 @@ fn owner_creates_space_and_channel_and_sends_text() {
     assert_eq!(plaintext, Some("hello space".to_string()));
 }
 
+#[test]
+fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
+    for defer in [false, true] {
+        for edit in [false, true] {
+            for (length, accepted) in [(4_000, true), (4_001, false)] {
+                let owner = TestAccount::create("limits-peer-text");
+                let rooms = owner.app.scoped_rooms();
+                let room = rooms
+                    .create_space(owner.device(), "Space", 1_000)
+                    .unwrap()
+                    .room_id;
+                let channel = rooms
+                    .create_channel(owner.device(), room, "general", 1_010)
+                    .unwrap();
+                rooms
+                    .ensure_writer_lane(owner.device(), room, channel, 1_020)
+                    .unwrap();
+                let sent = rooms
+                    .send_text(owner.device(), room, channel, "template", 1_030)
+                    .unwrap();
+                let membership = channel_lane(&owner.app, room, channel, owner.account_id());
+                let scope = authoring::writer_scope(room, channel, owner.account_id(), membership);
+                let template =
+                    authoring::find_scope_operation(owner.app.store(), scope, sent.operation_id)
+                        .unwrap()
+                        .unwrap();
+                let mut publication =
+                    hub_core::channel_publication::decode_scoped_channel_publication(&template)
+                        .unwrap();
+                let key = channel_epoch_key(
+                    &owner.app,
+                    room,
+                    channel,
+                    publication.epoch_id,
+                    owner.device(),
+                );
+                let mut identity = publication.commitment.identity;
+                identity.object_nonce = [21; 32];
+                if edit {
+                    publication.kind = ChannelPublicationKind::MESSAGE_EDITED;
+                    publication.original_create_operation_id = Some(sent.operation_id);
+                } else {
+                    identity.message.as_mut().unwrap().nonce = [22; 32];
+                }
+                let payload = ChannelMessagePayload {
+                    version: WireVersion::new(),
+                    text: Some(
+                        hub_core::channel_message_payload::ChannelMessageText::new(
+                            "x".repeat(length),
+                        )
+                        .unwrap(),
+                    ),
+                    attachments: Default::default(),
+                    ext: Default::default(),
+                };
+                let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
+                    &key,
+                    &identity,
+                    &encode_canonical_body(&payload).unwrap(),
+                    &mut OsEntropy,
+                )
+                .unwrap();
+                publication.commitment = encrypted.commitment.clone();
+                let mut body = template.unsigned.id_body;
+                body.author_seq += 1;
+                body.previous_operation_id = Some(sent.operation_id);
+                body.created_at_ms += 1;
+                body.operation_body =
+                    BoundedBytes::new(encode_canonical_body(&publication).unwrap()).unwrap();
+                let id = derive_room_scoped_operation_id(&body).unwrap();
+                let operation = owner
+                    .device()
+                    .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+                        version: WireVersion::new(),
+                        operation_id: id,
+                        id_body: body,
+                    })
+                    .unwrap();
+                if defer {
+                    owner
+                        .app
+                        .scoped_room_runtime
+                        .forget_cached_channel_epoch_keys_for_test();
+                }
+                let report = rooms
+                    .import_operations(
+                        room,
+                        vec![operation],
+                        vec![hub_store::RoomScopedAdmissionObject {
+                            commitment: encrypted.commitment,
+                            ciphertext: encrypted.ciphertext,
+                        }],
+                    )
+                    .unwrap();
+                assert_eq!(
+                    report.admitted.contains(&id),
+                    accepted || defer,
+                    "{length}: {report:?}"
+                );
+                if defer {
+                    rooms.run_decrypt_chunk(owner.device(), room).unwrap();
+                    if !accepted {
+                        assert_eq!(
+                            owner
+                                .app
+                                .store()
+                                .room_scoped_index_get(
+                                    hub_store::RoomScopedIndexTable::TextAdmissions,
+                                    id.as_bytes()
+                                )
+                                .unwrap(),
+                            Some(vec![2])
+                        );
+                    }
+                    for rebuilt in [false, true] {
+                        if rebuilt {
+                            super::index::force_stale_for_test(owner.app.store(), room).unwrap();
+                            super::test_support::finish_deferred_index(&owner.app, room);
+                        }
+                        let target = if edit { sent.operation_id } else { id };
+                        let resolved = rooms.resolve_message(room, channel, target).unwrap();
+                        if accepted {
+                            assert_eq!(
+                                resolved.unwrap().current.unwrap().unsigned.operation_id,
+                                id
+                            );
+                        } else if edit {
+                            assert_eq!(
+                                resolved.unwrap().current.unwrap().unsigned.operation_id,
+                                sent.operation_id
+                            );
+                        } else {
+                            assert!(resolved.is_none());
+                        }
+                    }
+                    if !accepted {
+                        // Simulate a revision stored before the policy existed: its bytes and
+                        // signature are unchanged, and a rebuild must keep that legacy text.
+                        let mut legacy = hub_store::RoomScopedIndexDelta::for_room(room);
+                        legacy.delete(
+                            hub_store::RoomScopedIndexTable::TextAdmissions,
+                            id.as_bytes(),
+                        );
+                        owner.app.store().commit_room_scoped_index(&legacy).unwrap();
+                        super::index::force_stale_for_test(owner.app.store(), room).unwrap();
+                        super::test_support::finish_deferred_index(&owner.app, room);
+                        let target = if edit { sent.operation_id } else { id };
+                        let resolved = rooms
+                            .resolve_message(room, channel, target)
+                            .unwrap()
+                            .unwrap();
+                        let super::projection::MessageBodyRead::Opened(body) = rooms
+                            .open_shown_message_body(
+                                owner.device(),
+                                room,
+                                channel,
+                                &resolved.create,
+                                resolved.current.as_ref().unwrap(),
+                            )
+                            .unwrap()
+                        else {
+                            panic!("stored legacy text must still open")
+                        };
+                        assert_eq!(body.payload.text.unwrap().as_str().chars().count(), length);
+                    }
+                } else if !accepted {
+                    assert!(report.rejected.iter().any(|r| r.operation_id == id));
+                }
+            }
+        }
+    }
+}
+
 /// ADR 0055 plan slice S23, owner decision 21: `send_text` frames its
 /// plaintext as a `ChannelMessagePayload` now, so the bound on a message's
 /// own text is that payload's `CHANNEL_MESSAGE_TEXT_BYTES` -- not the old

@@ -640,6 +640,7 @@ fn seal_new_record(
     admitted_at_ms: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<(ArchivedMessage, Vec<u8>), MessageArchiveStoreError> {
+    body.validate_new_content()?;
     let archive_seq = global.next_seq;
     archive_seq
         .checked_add(1)
@@ -765,6 +766,22 @@ struct ArchiveBody<'plaintext> {
 }
 
 impl ArchiveBody<'_> {
+    fn validate_new_content(&self) -> Result<(), MessageArchiveStoreError> {
+        let text = match self.kind {
+            ArchivedMessageBody::Text => std::str::from_utf8(&self.sealed)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?
+                .to_owned(),
+            ArchivedMessageBody::Attachments => {
+                decode_canonical_body::<DirectMessageAttachments>(&self.sealed)
+                    .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?
+                    .text
+                    .into_inner()
+            }
+        };
+        hub_core::bounded::check_characters(&text, hub_core::limits::MESSAGE_TEXT_CHARS)
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)
+    }
+
     fn seal(
         &self,
         device: &DeviceKeyBundle,

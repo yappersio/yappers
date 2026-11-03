@@ -73,7 +73,6 @@ use std::{
 
 use hub_core::{
     bounded::BoundedVec,
-    channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES},
     room_permissions::RoomPermissions,
@@ -636,8 +635,7 @@ impl ScopedRoomUseCases {
             }
             _ => return Err(not_held()),
         };
-        let publication = decode_scoped_channel_publication(current)?;
-        let text = match self.open_message_body(device, room_id, channel_id, &publication)? {
+        let text = match self.open_message_body(device, room_id, channel_id, current)? {
             MessageBodyRead::Opened(body) => body.payload.text.map(|text| text.into_inner()),
             MessageBodyRead::ContentPending
             | MessageBodyRead::KeyPending

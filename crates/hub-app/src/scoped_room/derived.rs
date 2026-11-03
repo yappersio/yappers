@@ -845,6 +845,10 @@ impl Worker<'_> {
         let Some(plaintext) = self.open(&item, operation_id, &epoch_key)? else {
             return Ok(Outcome::Done);
         };
+        if self.batch.refuse_oversized_text(operation_id, &plaintext)? {
+            self.channels.insert(item.channel_id);
+            return Ok(Outcome::Done);
+        }
         match item.kind {
             DerivedKind::Revision => {
                 // An edit's attachments and reply are its create's

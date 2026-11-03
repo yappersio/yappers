@@ -232,6 +232,8 @@ pub(crate) fn prepare_edit(
     admitted_at_ms: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<PreparedEdit, MessageArchiveStoreError> {
+    hub_core::bounded::check_characters(change.text, hub_core::limits::MESSAGE_TEXT_CHARS)
+        .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?;
     let direction = if change.author_account_id == account_id {
         LocalMessageDirection::Outgoing
     } else if change.author_account_id == change.peer_account_id {

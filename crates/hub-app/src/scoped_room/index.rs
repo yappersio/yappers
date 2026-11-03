@@ -1473,7 +1473,10 @@ impl<'a> Rows<'a> {
 
     /// The store under a batch's reads of `table`, if any.
     fn base_store(&self, table: Table) -> Option<&'a Store> {
-        if matches!(table, Table::LossSnapshots | Table::WordFilterAdmissions) {
+        if matches!(
+            table,
+            Table::LossSnapshots | Table::WordFilterAdmissions | Table::TextAdmissions
+        ) {
             Some(self.snapshots)
         } else {
             self.index
@@ -2662,6 +2665,16 @@ impl<'a> IndexBatch<'a> {
         created_at_ms: u64,
         original_anchor: Option<&RoomScopedAnchor>,
     ) -> Result<ContentStanding, ScopedRoomError> {
+        if self
+            .rows
+            .get(Table::TextAdmissions, &content_key(operation_id))?
+            .as_deref()
+            == Some(&[2])
+        {
+            return Ok(ContentStanding::NoEffect(
+                ScopedRejectReason::InvalidPayload,
+            ));
+        }
         if self.waits_for_its_time(&chain, kind, created_at_ms)? {
             return Ok(ContentStanding::NotDue);
         }
@@ -3220,6 +3233,12 @@ impl<'a> IndexBatch<'a> {
 
         let state = self.state()?;
         if matches!(row.kind, ContentKind::Create | ContentKind::Edit) {
+            if self.judging == Judging::Admission {
+                let key = content_key(operation_id);
+                if self.rows.get(Table::TextAdmissions, &key)?.is_none() {
+                    self.rows.put(Table::TextAdmissions, &key, vec![1]);
+                }
+            }
             super::word_filter::admission::record(
                 &mut self.rows,
                 self.room_id,
@@ -5626,6 +5645,88 @@ impl<'a> IndexBatch<'a> {
         Ok(self.rows.into_delta())
     }
 
+    /// New opaque content is checked as soon as this device can open it. A refusal is kept
+    /// beside admission policy so a later governance/index rebuild cannot revive the payload.
+    pub(super) fn refuse_oversized_text(
+        &mut self,
+        operation_id: RoomOperationId,
+        plaintext: &[u8],
+    ) -> Result<bool, ScopedRoomError> {
+        let key = content_key(operation_id);
+        if self.rows.get(Table::TextAdmissions, &key)?.is_none() {
+            return Ok(false);
+        }
+        let Ok(body) = ChannelMessageBody::decode(plaintext) else {
+            return Ok(false);
+        };
+        if body.payload.validate_new_content().is_ok() {
+            return Ok(false);
+        }
+        self.rows.put(Table::TextAdmissions, &key, vec![2]);
+        let Some(mut row) = self.content(operation_id)? else {
+            return Ok(true);
+        };
+        row.standing = ContentStanding::NoEffect(ScopedRejectReason::InvalidPayload);
+        self.rows.put(Table::Content, &key, row.encode());
+        match row.kind {
+            ContentKind::Create => {
+                self.counter_stale(row.chain.lane.channel_id);
+                let mut message = self.message(operation_id, &row)?;
+                message.standing = row.standing;
+                self.rows.put(
+                    Table::Messages,
+                    &messages_key(operation_id),
+                    message.encode(),
+                );
+                let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+                self.rows.delete(
+                    Table::Timeline,
+                    &timeline_key(topic, row.created_at_ms, operation_id),
+                );
+                self.write_author_row(topic, operation_id, &row, false);
+                self.derive_message(operation_id, true)?;
+            }
+            ContentKind::Edit => self.recompute_touch(operation_id, &row)?,
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    pub(super) fn oversized_new_object(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        objects: &BTreeMap<ChannelObjectCommitmentDigest, hub_store::RoomScopedAdmissionObject>,
+    ) -> Result<bool, ScopedRoomError> {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            return Ok(false);
+        }
+        let Ok(publication) = decode_scoped_channel_publication(operation) else {
+            return Ok(false);
+        };
+        if publication.kind == ChannelPublicationKind::ATTACHMENT {
+            return Ok(false);
+        }
+        let state = self.state()?;
+        let Some(channel) = operation.unsigned.id_body.scope.channel_id else {
+            return Ok(false);
+        };
+        let Some(key) =
+            super::cached_channel_epoch_key(self.app, &state, channel, publication.epoch_id)?
+        else {
+            return Ok(false);
+        };
+        let Some(plaintext) = derived::open_publication(operation, &key, |digest| {
+            Ok(objects
+                .get(&digest)
+                .map(|object| Cow::Borrowed(object.ciphertext.as_slice())))
+        })?
+        else {
+            return Ok(false);
+        };
+        Ok(ChannelMessageBody::decode(&plaintext)
+            .is_ok_and(|body| body.payload.validate_new_content().is_err()))
+    }
+
     /// Queues `operation_id` for the worker again: stored content whose
     /// object this batch's admission brings only now (ADR 0055 plan slice
     /// S46g's objects-only pull), which the worker dropped while it was
@@ -5703,6 +5804,9 @@ impl<'a> IndexBatch<'a> {
         if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
             && row.chain.lane.account_id == local_account_id
             && !self.may_reference_attachments(&row, operation_id)?
+            && !self
+                .operation(row.chain.lane_scope, operation_id)?
+                .is_some_and(|operation| derived::may_reference_attachments(&operation))
         {
             return Ok(None);
         }
@@ -5830,6 +5934,9 @@ impl<'a> IndexBatch<'a> {
         else {
             return Ok(None);
         };
+        if self.refuse_oversized_text(operation_id, &plaintext)? {
+            return Ok(None);
+        }
         let body = ChannelMessageBody::decode(&plaintext).ok();
         let app = self.app;
         let room_id = self.room_id;

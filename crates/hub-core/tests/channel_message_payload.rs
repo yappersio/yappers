@@ -27,6 +27,24 @@ fn vector(name: &str) -> Vec<u8> {
         .collect()
 }
 
+#[test]
+fn new_content_character_policy_does_not_change_stored_payload_decoding() {
+    for (characters, allowed) in [(4_000, true), (4_001, false)] {
+        let payload = ChannelMessagePayload {
+            version: WireVersion::new(),
+            text: Some(ChannelMessageText::new("ş".repeat(characters)).unwrap()),
+            attachments: Default::default(),
+            ext: Default::default(),
+        };
+        let encoded = hub_core::codec::encode_canonical_body(&payload).unwrap();
+        assert_eq!(
+            decode_canonical_body::<ChannelMessagePayload>(&encoded).unwrap(),
+            payload
+        );
+        assert_eq!(payload.validate_new_content().is_ok(), allowed);
+    }
+}
+
 fn reference_value() -> ChannelMessageAttachmentReference {
     ChannelMessageAttachmentReference {
         version: WireVersion::new(),

@@ -1999,6 +1999,14 @@ impl ScopedRoomRuntime {
         cache.get(&epoch_id).cloned()
     }
 
+    #[cfg(test)]
+    pub(super) fn forget_cached_channel_epoch_keys_for_test(&self) {
+        self.channel_epoch_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+    }
+
     /// Caches `key` for `epoch_id` and returns the shared handle every
     /// caller (this one and any later `cached_channel_epoch_key` lookup)
     /// uses from then on for this process run. A concurrent caller that

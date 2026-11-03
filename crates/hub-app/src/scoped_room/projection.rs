@@ -144,9 +144,7 @@ use hub_core::{
         ChannelMessageAttachmentReference, ChannelMessageBody, ChannelMessagePayload,
     },
     channel_object::{derive_channel_object_commitment_digest, derive_room_scoped_message_id},
-    channel_publication::{
-        ChannelObjectPublication, ChannelPublicationKind, decode_scoped_channel_publication,
-    },
+    channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     fractional_index::OrderKey,
     ids::{
         AccountId, CiphertextBlobHash, ContentId, DeviceId, RoomCategoryId, RoomChannelId, RoomId,
@@ -2426,24 +2424,15 @@ impl ScopedRoomUseCases {
         current: &SignedRoomScopedOperation,
         state: Option<&Arc<GovernanceState>>,
     ) -> Result<MessageBodyRead, ScopedRoomError> {
-        let publication = decode_scoped_channel_publication(current)?;
-        let read =
-            self.open_message_body_in_state(device, room_id, channel_id, &publication, state)?;
+        let read = self.open_message_body_in_state(device, room_id, channel_id, current, state)?;
         let MessageBodyRead::Opened(body) = read else {
             return Ok(read);
         };
         if current.unsigned.operation_id == create.unsigned.operation_id {
             return Ok(MessageBodyRead::Opened(body));
         }
-        let publication = decode_scoped_channel_publication(create)?;
         Ok(MessageBodyRead::Opened(
-            match self.open_message_body_in_state(
-                device,
-                room_id,
-                channel_id,
-                &publication,
-                state,
-            )? {
+            match self.open_message_body_in_state(device, room_id, channel_id, create, state)? {
                 MessageBodyRead::Opened(original) => shown_revision(original, body),
                 MessageBodyRead::ContentPending
                 | MessageBodyRead::KeyPending
@@ -2488,9 +2477,9 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        publication: &ChannelObjectPublication,
+        operation: &SignedRoomScopedOperation,
     ) -> Result<MessageBodyRead, ScopedRoomError> {
-        self.open_message_body_in_state(device, room_id, channel_id, publication, None)
+        self.open_message_body_in_state(device, room_id, channel_id, operation, None)
     }
 
     fn open_message_body_in_state(
@@ -2498,9 +2487,10 @@ impl ScopedRoomUseCases {
         device: &DeviceKeyBundle,
         room_id: RoomId,
         channel_id: RoomChannelId,
-        publication: &ChannelObjectPublication,
+        operation: &SignedRoomScopedOperation,
         state: Option<&Arc<GovernanceState>>,
     ) -> Result<MessageBodyRead, ScopedRoomError> {
+        let publication = decode_scoped_channel_publication(operation)?;
         if !matches!(
             publication.kind,
             ChannelPublicationKind::MESSAGE_CREATED | ChannelPublicationKind::MESSAGE_EDITED
@@ -2544,7 +2534,17 @@ impl ScopedRoomUseCases {
             &object.ciphertext,
         )?;
         Ok(match ChannelMessageBody::decode(&plaintext) {
-            Ok(body) => MessageBodyRead::Opened(body),
+            Ok(body) => {
+                let marker = store.room_scoped_index_get(
+                    hub_store::RoomScopedIndexTable::TextAdmissions,
+                    operation.unsigned.operation_id.as_bytes(),
+                )?;
+                if marker.is_some() && body.payload.validate_new_content().is_err() {
+                    MessageBodyRead::Malformed
+                } else {
+                    MessageBodyRead::Opened(body)
+                }
+            }
             Err(_) => MessageBodyRead::Malformed,
         })
     }

@@ -196,6 +196,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_seal_holders",
     "room_scoped_seal_recipients",
     "room_scoped_touches",
+    "room_scoped_text_admissions",
     "space_private_report_meta",
     "space_private_report_rates",
     "space_private_report_statuses",
@@ -315,7 +316,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            208 + crate::mailbox::schema::TABLES.len()
+            209 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

@@ -373,6 +373,8 @@ pub fn index_meta_key(room: RoomId) -> [u8; INDEX_META_KEY_BYTES] {
 /// Durable local rule references captured with first content admission; never rebuilt.
 pub(crate) const WORD_FILTER_ADMISSIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_word_filter_admissions");
+pub(crate) const TEXT_ADMISSIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_text_admissions");
 
 pub(crate) const LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_loss_snapshots");
@@ -785,6 +787,8 @@ pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
 /// and writes (ADR 0055 plan slice S46d).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RoomScopedIndexTable {
+    /// Admission-time text policy marker; retained across content-index rebuilds.
+    TextAdmissions,
     ChainPositions,
     /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
     LaneAnchors,
@@ -852,6 +856,7 @@ impl RoomScopedIndexTable {
             POSTINGS,
         };
         match self {
+            Self::TextAdmissions => PhysicalTable::alone(TEXT_ADMISSIONS),
             Self::Content => PhysicalTable::tagged(OP_ROWS, OP_CONTENT),
             Self::Messages => PhysicalTable::tagged(OP_ROWS, OP_MESSAGES),
             Self::Timeline => PhysicalTable::tagged(POSTINGS, POSTING_TIMELINE),
