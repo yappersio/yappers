@@ -501,6 +501,7 @@ pub(crate) use voice_links::{
     ScopedVoiceLinks, attach_voice_link_transport, detach_voice_link_transport, voice_link_capacity,
 };
 
+use self::index::PermissionTarget;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, PoisonError},
@@ -1568,7 +1569,7 @@ impl ScopedRoomUseCases {
             .transpose()?;
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, None)?;
+        self.settle_permissions_held(room_id, PermissionTarget::Global)?;
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
@@ -1782,7 +1783,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, Some(channel_id))?;
+        self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
 
         self.grant_channel_access_with_history_locked(
             device, room_id, channel_id, grantee, mode, history, now_ms,
@@ -2025,7 +2026,7 @@ impl ScopedRoomUseCases {
     ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, Some(channel_id))?;
+        self.settle_permissions_held(room_id, PermissionTarget::All)?;
 
         self.revoke_channel_access_locked(device, room_id, channel_id, grant_operation_id, now_ms)
     }
@@ -3032,23 +3033,22 @@ impl ScopedRoomUseCases {
         )
     }
 
-    /// Before a write in `channel` of `room_id` (`None`: in a channel the
-    /// write creates): the permission work an Everyone or channel override
-    /// change left, which every content judgment and read of the dirty scope
-    /// waits on, reconciled under the room lock the caller holds as far as
-    /// [`index::PERMISSION_SETTLE_BUDGET`] allows
-    /// ([`index::settle_permissions_held`]). Clearing the room's last marker
-    /// sweeps the pending buffer at once. A scope still dirty after it waits
-    /// as before: the write is refused as pending.
-    pub(super) fn settle_permissions_held(
+    /// Finishes the action's required owned work before authoring. A genuinely
+    /// large backlog stays Pending after the shared deadline and is safe to retry.
+    fn settle_permissions_held(
         &self,
         room_id: RoomId,
-        channel: Option<RoomChannelId>,
+        target: PermissionTarget,
     ) -> Result<(), ScopedRoomError> {
-        if !index::permission_target_dirty(self.app.store(), room_id, channel)? {
+        if !target.pending(self.app.store(), room_id)? {
             return Ok(());
         }
-        if index::settle_permissions_held(&self.app, room_id, channel)? {
+        if index::settle_permissions_held(
+            &self.app,
+            room_id,
+            target,
+            index::PERMISSION_SETTLE_BUDGET,
+        )? {
             admission::arm_trailing_sweep(&self.app, room_id);
         }
         Ok(())
@@ -3057,17 +3057,17 @@ impl ScopedRoomUseCases {
     /// [`Self::settle_permissions_held`] for a caller that holds no room lock
     /// yet, as one that reads before it locks: takes the lock for exactly
     /// that, and only when there is work.
-    pub(super) fn settle_permissions(
+    fn settle_permissions(
         &self,
         room_id: RoomId,
-        channel: Option<RoomChannelId>,
+        target: PermissionTarget,
     ) -> Result<(), ScopedRoomError> {
-        if !index::permission_target_dirty(self.app.store(), room_id, channel)? {
+        if !target.pending(self.app.store(), room_id)? {
             return Ok(());
         }
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, channel)
+        self.settle_permissions_held(room_id, target)
     }
 
     /// Opens this device's writer lane for `channel_id`
@@ -3095,7 +3095,7 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, Some(channel_id))?;
+        self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();
@@ -3393,7 +3393,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, Some(channel_id))?;
+        self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
 
         let local_authority = self.local_account_authority(room_id)?;
@@ -3634,7 +3634,7 @@ impl ScopedRoomUseCases {
     ) -> Result<ScopedMessageSent, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.settle_permissions_held(room_id, Some(channel_id))?;
+        self.settle_permissions_held(room_id, PermissionTarget::Channel(channel_id))?;
         self.refresh_channel_epoch(device, room_id, channel_id, now_ms)?;
 
         let local_authority = self.local_account_authority(room_id)?;
@@ -3851,7 +3851,7 @@ impl ScopedRoomUseCases {
         create_operation_id: RoomOperationId,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
-        self.settle_permissions(room_id, Some(channel_id))?;
+        self.settle_permissions(room_id, PermissionTarget::Channel(channel_id))?;
         let original_message =
             self.delete_target(device, room_id, channel_id, create_operation_id)?;
         self.ensure_writer_lane(device, room_id, channel_id, now_ms)?;
