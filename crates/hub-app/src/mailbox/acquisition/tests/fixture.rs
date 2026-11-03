@@ -23,6 +23,7 @@ pub(crate) struct Source {
     pub(crate) pages: Vec<Vec<u8>>,
     pub(crate) calls: Mutex<Vec<(Option<[u8; 32]>, u32)>>,
     pub(crate) fail: bool,
+    pub(crate) retry_later: usize,
     pub(crate) delay: std::time::Duration,
     pub(crate) change_latest: bool,
     pub(crate) unknown_head: bool,
@@ -52,6 +53,7 @@ impl Source {
             pages,
             calls: Mutex::new(Vec::new()),
             fail: false,
+            retry_later: 0,
             delay: std::time::Duration::ZERO,
             change_latest: false,
             unknown_head: false,
@@ -81,6 +83,14 @@ impl RecordSource for Source {
         calls.push((record, index));
         if self.fail {
             return Err(ClientError::Timeout);
+        }
+        if calls.len() <= self.retry_later {
+            return Err(ClientError::Refused {
+                code: hub_core::mailbox::error::ErrorCode::RETRY_LATER,
+                retry_after_ms: 1000,
+                current_revision: 0,
+                unsupported_kind: hub_core::mailbox::ops::FrameKind::NONE,
+            });
         }
         let mut head = self.head.clone();
         if self.change_latest && record.is_none() && calls.len() > 1 {
@@ -261,6 +271,7 @@ pub(crate) fn publication_at(f: &Fixture, source_index: usize) -> (Source, Autho
             pages: prepared.pages().to_vec(),
             calls: Mutex::new(Vec::new()),
             fail: false,
+            retry_later: 0,
             delay: std::time::Duration::ZERO,
             change_latest: false,
             unknown_head: false,
