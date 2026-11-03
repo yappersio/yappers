@@ -142,3 +142,8 @@ node tools/prepare_threshold.mjs <iroh-hub-worktree>
 
 The generator reads only desktop theme/art sources. It needs Node 24's TypeScript stripping;
 the ordinary site build still has no dependencies and needs no asset-generation step.
+
+`node tools/check_motion.mjs --module <playwright/index.mjs>` checks live reduced-motion
+changes and restoration, SVG offscreen pausing, scene playback and the responsive story in
+Relay, Open Sky and Threshold, in English and Turkish. On phones and tablets the diagram
+shows a complete overview; with reduced motion the explanation reads as a compact article.
