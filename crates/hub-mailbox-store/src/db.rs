@@ -373,3 +373,20 @@ impl Store {
         Ok(hits)
     }
 }
+
+#[cfg(all(test, feature = "swarm-hooks"))]
+mod swarm_write_tests {
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn write_fault_is_once_and_scoped_to_its_store() {
+        use crate::capacity::BackendEvent;
+        let first = crate::test_support::Fixture::new(1);
+        let other = crate::test_support::Fixture::new(1);
+        let hits = first.store.swarm_fail_next_write().unwrap();
+        other.store.message_disk.notify(BackendEvent::BeforeWrite).unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(first.store.message_disk.notify(BackendEvent::BeforeWrite).is_err());
+        first.store.message_disk.notify(BackendEvent::BeforeWrite).unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}
