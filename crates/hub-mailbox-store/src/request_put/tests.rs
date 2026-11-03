@@ -363,3 +363,40 @@ fn policy_rotation_and_disable_deny_old_authority_without_deleting_custody() {
 mod work_pool;
 
 mod binding;
+
+#[test]
+fn request_wakes_reject_calls_at_canonical_and_store_boundaries() {
+    let fixture = Fixture::new(1);
+    install(&fixture, &policy(&fixture, 9, true), 1);
+    for (id, wake) in [(10, Wake::CALL), (11, Wake::MESSAGE), (12, Wake::NONE)] {
+        let mut request = invitation(&fixture, id, 9, 4);
+        let mut copy = request.copy.decode().unwrap();
+        let mut header = copy.header.decode().unwrap();
+        header.wake = wake;
+        copy.header = CanonicalBytes::from_value(&header).unwrap();
+        request.copy = CanonicalBytes::from_value(&copy).unwrap();
+        assert_eq!(encode_canonical_body(&request).is_ok(), wake != Wake::CALL);
+        let result = fixture
+            .store
+            .request_put(fixture.clock, &fixture.context(0, id), &request);
+        if wake == Wake::CALL {
+            assert!(matches!(result, Err(StoreError::Denied)));
+            assert!(matches!(
+                fixture.store.request_put_verified(
+                    fixture.clock,
+                    &fixture.context(0, id),
+                    &request,
+                    None,
+                ),
+                Err(StoreError::Denied)
+            ));
+        } else {
+            assert!(result.is_ok());
+        }
+    }
+    let usage = fixture
+        .store
+        .read(|tx| counters::allocation_usage(tx, fixture.allocation))
+        .unwrap();
+    assert_eq!(usage.request_invitation_items, 2);
+}
