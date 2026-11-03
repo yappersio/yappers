@@ -323,6 +323,7 @@ async fn run_rank(
         .await
         .map(|_| ()),
         26 => pressure::known_contacts(exec).await,
+        27 => pressure::network_restart(exec).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

@@ -290,3 +290,7 @@ pub fn effective_space_relays(
         })
         .map_err(|error| error.to_string())
 }
+
+mod network_restart;
+pub(crate) use network_restart::fail_network_start;
+pub use network_restart::{arm_network_start_failure, network_start_attempts};

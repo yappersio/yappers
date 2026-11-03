@@ -59,6 +59,20 @@ pub async fn expired_request(state: &DesktopState, code: &str) -> Result<Value, 
     )
 }
 
+pub fn network_start_fault(state: &DesktopState, arm: bool) -> Result<Value, String> {
+    let account = state
+        .app
+        .store()
+        .local_identity()
+        .map_err(|e| e.to_string())?
+        .ok_or("account missing")?
+        .account_id();
+    if arm {
+        hub_app::swarm_hooks::arm_network_start_failure(account);
+    }
+    Ok(json!({"attempts":hub_app::swarm_hooks::network_start_attempts(account)}))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

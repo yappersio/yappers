@@ -629,4 +629,4 @@ pub fn log_export_probe(message_canary: &str) -> Result<serde_json::Value, Strin
     Ok(serde_json::json!({"entries":names,"redacted":true}))
 }
 
-pub use crate::state::swarm_mailbox::{expired_request, mailbox_state};
+pub use crate::state::swarm_mailbox::{expired_request, mailbox_state, network_start_fault};
