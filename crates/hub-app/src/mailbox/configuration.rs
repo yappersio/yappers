@@ -25,13 +25,17 @@ impl HubApp {
         &self,
         account: hub_core::ids::AccountId,
     ) -> crate::DeliveryHealth {
+        let Ok(providers) = self.mailbox_providers() else {
+            return crate::DeliveryHealth::Unknown;
+        };
         self.mailbox_resources
             .get(account)
             .ok()
             .and_then(|r| {
                 r.fetch_wake.lock().ok().map(|w| {
-                    w.as_ref()
-                        .map_or(crate::DeliveryHealth::Unknown, |h| h.delivery_health())
+                    w.as_ref().map_or(crate::DeliveryHealth::Unknown, |h| {
+                        h.delivery_health(&providers)
+                    })
                 })
             })
             .unwrap_or(crate::DeliveryHealth::Unknown)
