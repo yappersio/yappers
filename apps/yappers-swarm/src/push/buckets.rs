@@ -19,24 +19,22 @@ pub async fn run() -> Result<Value, String> {
         return Err("synthetic_push_local_only".into());
     }
     let allowed = iroh::SecretKey::from_bytes(&[91; 32]);
-    let id = IrohEndpointId::from_bytes(*allowed.public().as_bytes());
+    let fresh_allowed = iroh::SecretKey::from_bytes(&[92; 32]);
+    let allowlist = [&allowed, &fresh_allowed].map(|signer| {
+        (
+            IrohEndpointId::from_bytes(*signer.public().as_bytes()),
+            hub_push_gateway::MailboxRate {
+                per_second: 100,
+                burst: 100,
+            },
+        )
+    });
     let limits = hub_push_gateway::LimitsSection {
         message_spacing_ms: 60_000,
         unknown_mailbox_per_day: 1,
         ..Default::default()
     };
-    let gateway = RecordingGateway::with_limits(
-        limits,
-        &[(
-            id,
-            hub_push_gateway::MailboxRate {
-                per_second: 100,
-                burst: 100,
-            },
-        )],
-        Some(4),
-    )
-    .await?;
+    let gateway = RecordingGateway::with_limits(limits, &allowlist, Some(4)).await?;
     let mut failures = Vec::new();
     for (platform, token, environment) in [
         (PushPlatform::FCM, 1, PushEnvironment::SANDBOX),
@@ -87,7 +85,7 @@ pub async fn run() -> Result<Value, String> {
     }
     let trusted = send(
         &gateway,
-        &allowed,
+        &fresh_allowed,
         PushPlatform::FCM,
         21,
         PushEnvironment::PRODUCTION,
