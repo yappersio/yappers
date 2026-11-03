@@ -111,6 +111,7 @@ async fn friend_case(
         }
     }
     if index == 0 {
+        super::mailbox::confirm_handoff(exec, a, b, &aid, &bid).await?;
         online(exec, a, false).await?;
         let prior = call(exec, &b.devices[0], "dm_activity", json!({})).await?;
         let prior: Vec<_> = prior["items"]
@@ -240,6 +241,7 @@ pub(super) async fn block_restart(
     blocker_id: &str,
     peer_id: &str,
 ) -> Result<(), String> {
+    super::mailbox::confirm_handoff(exec, blocker, peer, blocker_id, peer_id).await?;
     online(exec, peer, false).await?;
     let old = call(exec, &blocker.devices[0], "dm_activity", json!({})).await?;
     let prior: Vec<_> = old["items"]
