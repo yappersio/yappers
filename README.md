@@ -157,3 +157,7 @@ run `python tools/contrast_check.py output/batch14/contrast-results.json` afterw
 The invite illustration uses a localized label and QR icon, with no example web endpoint.
 The architecture copy describes sync between online devices and history held by members;
 it does not promise that device-local settings such as appearance sync to other devices.
+
+`--copy-only --capture --widths 375,768,1440` captures just the invite card and the new
+architecture points for focused follow-up measurements. Decorative avatar artwork is
+excluded from text contrast; the invite label and all explanatory text remain measured.
