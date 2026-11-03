@@ -4,7 +4,8 @@ The Yappers website: one page about the app plus a privacy policy, in English, T
 German, Spanish, French and Brazilian Portuguese. The seven worlds are Relay, Open Sky,
 Night Transit, Aperture, Horizon, Pixel City and Threshold; Open Sky, Aperture and Pixel City
 have light and dark looks. Relay is the default. The **Theme** button opens a picker, and the
-choice re-skins the whole page. The choice stays in the browser's local storage only.
+choice re-skins the whole page. The saved preference stays in local storage; page links also
+carry the look.
 
 It is a plain static site: hand-written CSS and JavaScript modules, no framework, no runtime
 dependencies, no cookies, no analytics and no requests to any other host.
@@ -18,7 +19,7 @@ src/i18n/tr.json       Turkish; every available catalog must match the English k
 src/pages/*.html       page templates: index (home), privacy, 404
 src/partials/*         shared pieces: head, header, footer, theme picker, icons, the scroll story
 src/sprites.mjs        Pixel City and Relay pixel art (from the app's Pixel City pack)
-src/boot.js            the one inline script: applies the saved world before first paint
+src/boot.js            the one inline script: applies the linked or saved look before first paint
 src/_headers           Cloudflare Pages headers template (the CSP gets the boot script's hash)
 public/                the deployable site (generated HTML + hand-written assets)
   assets/css/site.css    structure, components, the default tokens, the logo motion
@@ -180,3 +181,36 @@ elements, checks the border geometry and captures actual, hover and keyboard-foc
 Opaque white/black diagnostic paints isolate raster coverage from the surrounding artwork;
 the pixel check checks connectivity and integrated stroke width. Raw crops, exact-pixel
 nearest-neighbour zooms and contact sheets stay in ignored `output/corner-audit-2026-11-03/`.
+
+## Shareable looks, text and preview frames
+
+Page URLs accept `experience` using the picker/boot family names: `relay`, `sky`, `night`,
+`lens`, `horizon`, `pixel`, `threshold`. Add `mode=dark` for a dual look's dark variant;
+omitting mode means light for Sky, Aperture and Pixel City. Single-mode looks remain dark.
+An explicit query wins over storage. Unknown values fall back to Relay. Picking a look uses
+`history.replaceState`, preserves other query values and the hash, and never reloads the page.
+Local page links, language links, help/search links and English help aliases carry the look.
+Help retains its separate light/dark reading preference. The site policy describes URL values
+being sent with page requests; it no longer says that a shared look never leaves the device.
+
+The wordmark symbol owns its stroke padding. Every use starts at an unshifted `(0, 0)`
+viewport, avoiding the double viewBox offset that cut its last letter and descender. Threshold
+preview frames use actual borders above child surfaces, with a single sidebar divider; the
+reference is the desktop `styles/skins/shell-terminal.css`, its terminal palette, and
+`shared/experiences/terminal/PreviewArt.tsx`. Inset-only Horizon window rims were corrected too.
+
+```sh
+python tools/serve.py 8083
+node tools/check_theme_links.mjs --module <playwright/index.mjs>
+node tools/check_type_frames.mjs --module <playwright/index.mjs> --port 8083
+python tools/check_wordmark_pixels.py
+```
+
+The type/frame audit covers all ten looks, EN/TR, 375/768/1440/1920 px and DPR 1/2, plus both
+help appearances. It checks stroked SVG bounds, marketing text ink against clipping ancestors,
+whole preview frames, unread-badge contrast, and scene backdrops. Wordmark pixel probes compare
+the viewport boundary with and without clipping; interior browser rasterization differences
+are retained as diagnostics. All before/after images and reports are ignored under
+`output/theme-text-threshold-2026-11-03/`. The preview server's connection queue supports
+parallel captures. `preview_check.mjs` also accepts `--port`, `--report`, and
+`--contrast-region <selector> --region-name <name> --open-picker` for focused recaptures.
