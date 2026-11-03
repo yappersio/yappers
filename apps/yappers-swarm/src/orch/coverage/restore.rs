@@ -142,9 +142,10 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
             let nonce =
                 crate::nonce::item_nonce(exec.config.seed, &format!("coverage-restored-{file}"));
             let input = json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)});
-            call(exec, source, "send_dm", input).await
+            let sent = call(exec, source, "send_dm", input).await
                 .map_err(|e| format!("post-restore DM after reopened ready network and accepted contact (file={file}): {e}"))?;
-            wait_dm(exec, buddy, &aid, &nonce).await?;
+            wait_dm(exec, buddy, &aid, &nonce).await
+                .map_err(|e| format!("{e}; restored sender reported {sent}"))?;
             Ok(())
         }.await;
         if let Err(error) = result {

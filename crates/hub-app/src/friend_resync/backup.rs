@@ -6,6 +6,7 @@ use hub_core::{
 };
 use hub_store::PendingBackupFriend;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn run_one(
     app: &Arc<HubApp>,
     device: &DeviceKeyBundle,
@@ -14,6 +15,7 @@ pub(super) fn run_one(
     local: AccountId,
     after: Option<AccountId>,
     only: Option<AccountId>,
+    restart: bool,
 ) {
     let pending = match only {
         Some(peer) => app.store().pending_backup_friend(local, peer),
@@ -44,15 +46,13 @@ pub(super) fn run_one(
             .iter()
             .find(|contact| contact.peer_account == peer)
             .map(|contact| contact.state);
-        if matches!(
-            state,
-            Some(ContactState::ACCEPTED | ContactState::BLOCKED | ContactState::IGNORED)
-        ) || app.store().account_blocks(local)?.contains_key(&peer)
+        if matches!(state, Some(ContactState::BLOCKED | ContactState::IGNORED))
+            || app.store().account_blocks(local)?.contains_key(&peer)
         {
             app.store().remove_pending_backup_friend(local, peer)?;
             return Ok(());
         }
-        if row.contact.state != ContactState::ACCEPTED || now < row.retry_at_ms {
+        if row.contact.state != ContactState::ACCEPTED || (!restart && now < row.retry_at_ms) {
             return Ok(());
         }
         row.retry_at_ms = now.saturating_add(300_000);
@@ -63,13 +63,21 @@ pub(super) fn run_one(
                 () = cancel.cancelled() => Ok(()),
                 result = request(app, device, endpoint, local, &row) => result,
             }
-        })
+        })?;
+        if !cancel.is_cancelled() && state == Some(ContactState::ACCEPTED) {
+            app.store().remove_pending_backup_friend(local, peer)?;
+        }
+        Ok(())
     })();
     if let Err(error) = result {
         tracing::debug!(%error, ?peer, "backup contact awaits verified friend resync");
     }
     if !cancel.is_cancelled() && only.is_none() {
-        app.queue_friend_resync(Check::Backup(local, Some(peer)));
+        app.queue_friend_resync(Check::Backup {
+            local,
+            after: Some(peer),
+            restart,
+        });
     }
 }
 

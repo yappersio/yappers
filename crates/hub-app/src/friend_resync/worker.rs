@@ -8,12 +8,25 @@ pub(super) fn run_check(
     check: Check,
 ) {
     let (local, only, after) = match check {
-        Check::Backup(local, after) => {
-            super::backup::run_one(app, device, endpoint, cancel, local, after, None);
+        Check::Backup {
+            local,
+            after,
+            restart,
+        } => {
+            super::backup::run_one(app, device, endpoint, cancel, local, after, None, restart);
             return;
         }
         Check::BackupPeer(local, peer) => {
-            super::backup::run_one(app, device, endpoint, cancel, local, None, Some(peer));
+            super::backup::run_one(
+                app,
+                device,
+                endpoint,
+                cancel,
+                local,
+                None,
+                Some(peer),
+                false,
+            );
             return;
         }
         Check::Peer(local, peer) => (local, Some(peer), None),

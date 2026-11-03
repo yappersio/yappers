@@ -1113,13 +1113,6 @@ async fn joined_friend_restore_fixture() -> JoinedFriendRestoreFixture {
     joined_friend_restore_fixture_with(None, false).await
 }
 
-#[cfg(windows)]
-async fn joined_friend_restore_fixture_with_service(
-    service: Option<&mut crate::service_test_support::CurrentService>,
-) -> JoinedFriendRestoreFixture {
-    joined_friend_restore_fixture_with(service, false).await
-}
-
 /// With `backup`, the lost device first sets a profile and exports an account backup.
 #[cfg(windows)]
 async fn joined_friend_restore_fixture_with(
@@ -1807,11 +1800,15 @@ async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() 
     use tokio::time::{Duration, timeout};
     timeout(Duration::from_secs(240), async {
         let mut mailbox = crate::service_test_support::CurrentService::new(None).await;
-        let fixture = joined_friend_restore_fixture_with_service(Some(&mut mailbox)).await;
+        let fixture = joined_friend_restore_fixture_with(Some(&mut mailbox), true).await;
         let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
         let activated = fixture
             .restored
             .consume_account_restore_local_handoff(handoff)
+            .unwrap();
+        fixture
+            .restored
+            .offer_retrieved_backup_for_restore(fixture.owner_backup.as_ref().unwrap())
             .unwrap();
         let mut network = crate::AccountNetworkRuntime::start(
             Arc::clone(&fixture.restored),
@@ -1884,6 +1881,19 @@ async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() 
                 .unwrap()
                 .is_none()
         );
+        timeout(Duration::from_secs(15), async {
+            loop {
+                if matches!(
+                    fixture.restored.restore_backup_search_status(),
+                    Some(crate::RestoreBackupSearchStatus::Installed { .. })
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("Ready starts the owned search and installs the journaled backup");
         network.shutdown().await.unwrap();
         fixture.holder_router.shutdown().await.unwrap();
         fixture.holder_node.shutdown().await;
