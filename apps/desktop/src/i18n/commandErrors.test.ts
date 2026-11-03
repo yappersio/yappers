@@ -4,6 +4,12 @@ import { trCatalog } from "./catalogs/tr";
 import { classifiedCommandCodes, commandErrorMessage, presentCommandError, serverLinkErrorCode, unclassifiedCommandCodes } from "./commandErrors";
 
 describe("EN/TR command error presentation", () => {
+  it("names the join-link capacity and recovery action in both locales", () => {
+    expect(commandErrorMessage("en", "scoped_join_links_full", "scopedSpaces.errorMessage"))
+      .toMatch(/64 active links.*Revoke/);
+    expect(commandErrorMessage("tr", "scoped_join_links_full", "scopedSpaces.errorMessage"))
+      .toMatch(/64 etkin bağlantı.*iptal et/);
+  });
   it("gives classified codes short human copy in both languages without code or debug text", () => {
     expect(classifiedCommandCodes.length).toBeGreaterThan(180);
     for (const code of classifiedCommandCodes) {

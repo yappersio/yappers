@@ -545,9 +545,10 @@ fn map_scoped_join_link_create_error(error: ScopedJoinLinkCreateError) -> Deskto
     use ScopedJoinLinkCreateError as E;
     let kind = match &error {
         E::Room(inner) => scoped_room_error_kind(inner),
-        E::InvitePermissionDenied { .. }
-        | E::PolicyIsInviteOnly { .. }
-        | E::TooManyLinks { .. } => ScopedErrorKind::Rejected,
+        E::InvitePermissionDenied { .. } | E::PolicyIsInviteOnly { .. } => {
+            ScopedErrorKind::Rejected
+        }
+        E::TooManyLinks { .. } => ScopedErrorKind::JoinLinksFull,
         E::UnknownLink { .. } => ScopedErrorKind::NotFound,
         E::Keys(_) => ScopedErrorKind::StorageUnavailable,
         E::Crypto(_) | E::Canonical(_) => ScopedErrorKind::Internal,
@@ -1577,6 +1578,21 @@ impl DesktopState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_link_capacity_preserves_actionable_code() {
+        let error = map_scoped_join_link_create_error(ScopedJoinLinkCreateError::TooManyLinks {
+            room_id: hub_core::ids::RoomId::from_bytes([1; 32]),
+        });
+        assert!(matches!(
+            error,
+            DesktopStateError::Scoped(ScopedErrorKind::JoinLinksFull)
+        ));
+        assert_eq!(
+            ScopedErrorKind::JoinLinksFull.code(),
+            "scoped_join_links_full"
+        );
+    }
 
     use std::time::Duration;
 

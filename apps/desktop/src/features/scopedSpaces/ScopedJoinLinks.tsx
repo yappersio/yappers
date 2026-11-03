@@ -113,6 +113,11 @@ export function ScopedJoinLinks({
 
   async function create() {
     if (creating) return;
+    if (links !== null && links.filter((link) => link.admits &&
+      (link.expiresAtMs === null || link.expiresAtMs > Date.now())).length >= 64) {
+      setCreateErrorCode("scoped_join_links_full");
+      return;
+    }
     const generation = generationRef.current;
     setCreating(true);
     setCreateErrorCode(null);
