@@ -55,6 +55,8 @@ mod shutdown;
 mod snapshot;
 #[cfg(feature = "swarm-hooks")]
 pub(crate) mod swarm_coverage;
+#[cfg(feature = "swarm-hooks")]
+pub(crate) mod swarm_mailbox;
 pub use groups::{
     CreatedGroupDto, GroupActionDto, GroupApprovalDto, GroupApprovalResultDto, GroupCallDto,
     GroupInfoDto, GroupInvitationDto, GroupLinkCreatedDto, GroupListPageDto,

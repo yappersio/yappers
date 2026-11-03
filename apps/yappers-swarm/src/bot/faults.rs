@@ -34,6 +34,24 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
         "fault_counters" => Ok(json!({ "counters": counters() })),
         "fault_relays" => relays(bot, args).await,
         "fault_endpoint_id" => endpoint_id(bot),
+        "coverage_inbound_pressure" => {
+            let endpoint = endpoint_id(bot).and_then(|v| {
+                v["endpointId"]
+                    .as_str()
+                    .ok_or_else(|| CmdError::bad_args("endpoint missing"))?
+                    .parse::<iroh::EndpointId>()
+                    .map_err(|e| CmdError::bad_args(e.to_string()))
+            });
+            let enabled = args["enabled"].as_bool().unwrap_or(false);
+            endpoint.and_then(|endpoint| {
+                hub_net::swarm_inbound::occupy(endpoint, enabled)
+                    .map(|count| {
+                        json!({"held":if enabled {count} else {0},
+                        "released":if enabled {0} else {count}})
+                    })
+                    .map_err(|e| CmdError::new("inbound_fixture", e))
+            })
+        }
         "pairing_resume" => {
             async {
                 let snapshot =

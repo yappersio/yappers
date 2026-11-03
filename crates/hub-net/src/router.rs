@@ -697,10 +697,15 @@ impl<H> BoundedProtocolHandler<H> {
         authority_transfer_resources: AuthorityTransferResources,
         admission: Arc<Mutex<HandshakeAdmission>>,
     ) -> Self {
+        let runtime = ProtocolRuntime::new(limits);
+        #[cfg(feature = "swarm-hooks")]
+        if protocol == HubProtocol::FriendPacket {
+            crate::swarm_inbound::register(local_endpoint_id, runtime.clone());
+        }
         Self {
             inner,
             local_endpoint_id,
-            runtime: ProtocolRuntime::new(limits),
+            runtime,
             protocol,
             connection_events,
             authority_transfer_resources,
@@ -813,6 +818,10 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
     }
 
     async fn shutdown(&self) {
+        #[cfg(feature = "swarm-hooks")]
+        if self.protocol == HubProtocol::FriendPacket {
+            crate::swarm_inbound::remove(self.local_endpoint_id);
+        }
         self.inner.shutdown().await;
     }
 }

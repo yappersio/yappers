@@ -11,6 +11,17 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
     let source = &a.devices[0];
     let buddy = &b.devices[0];
     let before = call(exec, source, "snapshot", json!({})).await?;
+    let contacts = call(exec, source, "contacts", json!({})).await?;
+    let expected: Vec<_> = contacts["contacts"]
+        .as_array()
+        .ok_or("contacts missing")?
+        .iter()
+        .filter(|c| c["state"] == "accepted")
+        .map(|c| c["accountId"].clone())
+        .collect();
+    if !expected.contains(&json!(bid)) {
+        return Err("backup fixture friendship missing".into());
+    }
     // Restore grants are signed only at network start for contacts already
     // accepted then. A freshly befriended fixture must restart before loss.
     online(exec, &a, false).await?;
@@ -93,7 +104,7 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
             exec.log.write(&json!({"event":"coverage_restore_installed","file":file,"account":a.id,
                 "declaredContacts":installed["contacts"],"visibleContacts":visible["contacts"].as_array().map(Vec::len),
                 "recordsLeft":installed["recordsLeft"],"version":installed["version"],"ciphertextHash":installed["ciphertextHash"]}));
-            if installed["contacts"].as_u64().unwrap_or(0) == 0
+            if installed["contacts"].as_u64() != Some(expected.len() as u64)
                 || installed["settingsSkipped"]
                     .as_array()
                     .is_none_or(|v| !v.is_empty())
@@ -116,8 +127,8 @@ pub(super) async fn restore(exec: &Exec) -> Result<(), String> {
             .await?;
             poll(exec, source, "contacts", json!({}), |v| {
                 v["contacts"].as_array().is_some_and(|rows| {
-                    rows.iter()
-                        .any(|r| r["accountId"] == bid && r["state"] == "accepted")
+                    rows.iter().filter(|r| r["state"] == "accepted").count() == expected.len()
+                        && expected.iter().all(|id| rows.iter().any(|r| r["accountId"] == *id && r["state"] == "accepted"))
                 })
             })
             .await?;

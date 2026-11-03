@@ -50,7 +50,7 @@ pub struct SwarmArgs {
     #[arg(long)]
     pub serve_local_mailbox: Option<PathBuf>,
     /// Directed coverage ranks, after normal convergence (comma separated).
-    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=14))]
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=30))]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
@@ -347,7 +347,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     config.coverage.sort_unstable();
     config.coverage.dedup();
-    if config.coverage.iter().any(|rank| !(1..=14).contains(rank))
+    if config
+        .coverage
+        .iter()
+        .any(|rank| !((1..=14).contains(rank) || (16..=27).contains(rank) || *rank == 30))
         || (config.coverage.contains(&14) && !config.bloat.enabled)
         || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
         || (args.infra_off && !config.coverage.is_empty())
@@ -360,7 +363,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(mailbox) = &args.mailbox {
         config.network.mailbox.clone_from(mailbox);
     }
-    if config.coverage.contains(&8) && config.network.mailbox != "local" {
+    if config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 8 | 23 | 25))
+        && config.network.mailbox != "local"
+    {
         eprintln!("synthetic push requires --mailbox local");
         return ExitCode::from(2);
     }
@@ -588,7 +596,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
         None
     };
 
-    let local_push = if config.coverage.contains(&8) {
+    let local_push = if config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 8 | 23 | 25))
+    {
         if config.network.mailbox != "local" {
             eprintln!("synthetic push requires --mailbox local");
             return ExitCode::from(2);
@@ -698,7 +710,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
             .expect("serializable push capability");
         env.push(("HUB_SWARM_PUSH_LOCAL".into(), cap));
     }
-    if config.coverage.contains(&9) {
+    if config.coverage.iter().any(|rank| matches!(rank, 9 | 20)) {
         env.push(("HUB_SWARM_RESTORE_FIXTURE".into(), "1".into()));
     }
     env.extend(profiled_bot_env());
@@ -1533,7 +1545,12 @@ fn apply_bloat_flags(args: &SwarmArgs, config: &mut Config) -> Result<(), String
 }
 
 fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
-    if run.config.coverage.contains(&9) {
+    if run
+        .config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 9 | 20))
+    {
         for slot in run.fleet.slots() {
             let _ = std::fs::remove_file(slot.work_dir.join("recovery-words"));
         }

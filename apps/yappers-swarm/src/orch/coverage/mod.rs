@@ -9,6 +9,7 @@ use fixture::{fixture, setup};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 mod calls;
+mod enrollment;
 mod fixture;
 mod friends;
 mod governance;
@@ -16,6 +17,8 @@ mod groups;
 mod hidden;
 mod mailbox;
 mod messages;
+mod offline_signup;
+mod pressure;
 mod push;
 mod relay;
 mod restore;
@@ -150,13 +153,85 @@ pub async fn run(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for rank in &exec.config.coverage {
-        let isolated = fixture(exec, *rank).await;
+        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30) {
+            if exec.config.network.mailbox != "local" {
+                findings.push(Finding {
+                    category: format!("coverage_rank_{rank}"),
+                    hard: true,
+                    device: None,
+                    account: None,
+                    item: None,
+                    detail: "run-owned local stores required".into(),
+                });
+                continue;
+            }
+            let root = exec
+                .fleet
+                .slots()
+                .next()
+                .unwrap()
+                .data_dir
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join(format!("coverage-{rank}-mailboxes"));
+            match crate::mailbox::coverage::Stores::start(
+                root,
+                if *rank == 22 { 3 } else { 2 },
+                if exec.config.local_only() {
+                    hub_net::EndpointMode::LocalOnly
+                } else {
+                    hub_net::EndpointMode::Public
+                },
+            )
+            .await
+            {
+                Ok(value) => Some(value),
+                Err(detail) => {
+                    findings.push(Finding {
+                        category: format!("coverage_rank_{rank}"),
+                        hard: true,
+                        device: None,
+                        account: None,
+                        item: None,
+                        detail,
+                    });
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        let initial_outage = async {
+            if matches!(*rank, 16 | 18 | 30) {
+                stores.as_mut().unwrap().down(1).await?;
+            }
+            if matches!(*rank, 18 | 30) {
+                stores.as_mut().unwrap().down(0).await?;
+            }
+            Ok::<(), String>(())
+        }
+        .await;
+        let isolated = fixture(
+            exec,
+            *rank,
+            stores.as_ref().map_or(&[], |s| s.env.as_slice()),
+        )
+        .await;
         let result = match &isolated {
             Err(error) => Err(error.clone()),
             Ok(probe) => {
-                let result = match setup(probe).await {
+                let result = match async {
+                    initial_outage?;
+                    setup(probe).await
+                }
+                .await
+                {
                     Err(error) => Err(format!("fixture: {error}")),
-                    Ok(()) => run_rank(probe, *rank, gateway).await,
+                    Ok(()) => run_rank(probe, *rank, gateway, stores.as_mut()).await,
                 };
                 probe.stop_probes();
                 probe.fleet.stop_all(true).await;
@@ -190,6 +265,12 @@ pub async fn run(
                 result
             }
         };
+        if let Some(stores) = &mut stores
+            && let Err(error) = stores.shutdown().await
+        {
+            exec.log
+                .write(&json!({"event":"coverage_store_shutdown", "rank":rank, "error":error}));
+        }
         ledger::lock(&exec.ledger)
             .coverage
             .insert(*rank, result.is_ok());
@@ -207,13 +288,6 @@ pub async fn run(
                 detail,
             });
         }
-        if *rank == 4 {
-            findings.push(Finding {
-                category: "coverage_blocked".into(), hard: false, device: None, account: None,
-                item: Some("expired_request_resend".into()),
-                detail: "Not exercised: request authoring reuses the pending request ID, then author_request rejects its elapsed deadline as Closed; changing that is a production fix.".into(),
-            });
-        }
     }
     findings
 }
@@ -222,6 +296,7 @@ async fn run_rank(
     exec: &Arc<Exec>,
     rank: u8,
     gateway: Option<&crate::push::RecordingGateway>,
+    stores: Option<&mut crate::mailbox::coverage::Stores>,
 ) -> Result<(), String> {
     match rank {
         1 => mailbox::mailbox(exec).await,
@@ -232,11 +307,33 @@ async fn run_rank(
         6 => governance::governance(exec).await,
         7 => calls::calls(exec).await,
         8 => push::push(exec, gateway).await,
-        9 => restore::restore(exec).await,
+        9 | 20 => restore::restore(exec).await,
         10 => messages::file_safety(exec).await,
         11 => groups::groups(exec).await,
         12 => messages::logs(exec).await,
         13 => messages::mentions(exec).await,
+        16 => enrollment::late_store(exec, stores.ok_or("local stores missing")?).await,
+        17 => enrollment::manifest_outage(exec, stores.ok_or("local stores missing")?).await,
+        18 => enrollment::pair_before_signup(exec, stores.ok_or("local stores missing")?).await,
+        19 => friends::expired_requests(exec, 0).await,
+        21 => {
+            let (a, b, aid, bid) = pair(exec)?;
+            friends::block_restart(exec, &a, &b, &aid, &bid).await
+        }
+        22 => enrollment::custom_store(exec, stores.ok_or("local stores missing")?).await,
+        23 => push::sibling_wake(exec, gateway).await,
+        24 => enrollment::write_recovery(exec, stores.ok_or("local stores missing")?).await,
+        25 => call(
+            exec,
+            &exec.plan.accounts[0].devices[0],
+            "coverage_push_buckets",
+            json!({}),
+        )
+        .await
+        .map(|_| ()),
+        26 => pressure::known_contacts(exec).await,
+        27 => pressure::network_restart(exec).await,
+        30 => offline_signup::run(exec, stores.ok_or("local stores missing")?).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

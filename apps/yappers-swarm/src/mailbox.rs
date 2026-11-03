@@ -1,4 +1,5 @@
 //! Current dedicated mailbox, explicit signed catalog and isolated loopback lookup for headless bots.
+pub mod coverage;
 use hub_core::{codec::CanonicalBytes, mailbox::ids::StoreId};
 use hub_desktop_lib::runtime_mailbox::EndpointHint;
 pub use hub_desktop_lib::runtime_mailbox::HINTS_ENV;
@@ -14,7 +15,7 @@ pub async fn start(
     mode: EndpointMode,
     relays: RelayChoice,
 ) -> Result<(HostedService, PathBuf), String> {
-    start_named(directory, mode, relays, 0x53, None).await
+    start_named(directory, mode, relays, 0x53, None, None).await
 }
 
 async fn start_named(
@@ -23,6 +24,7 @@ async fn start_named(
     relays: RelayChoice,
     id: u8,
     gateway: Option<String>,
+    bind_port: Option<std::num::NonZeroU16>,
 ) -> Result<(HostedService, PathBuf), String> {
     let identity = Arc::new(
         HostIdentity::open(directory, StoreId::from_bytes([id; 16]))
@@ -34,6 +36,7 @@ async fn start_named(
             mode,
             relays,
             push_gateway: gateway,
+            bind_port,
             ..ServeOptions::default()
         },
     )
@@ -95,9 +98,10 @@ pub async fn start_pair(
         relays.clone(),
         0x53,
         gateway.clone(),
+        None,
     )
     .await?;
-    let (b, bp) = match start_named(&directory.join("b"), mode, relays, 0x54, gateway).await {
+    let (b, bp) = match start_named(&directory.join("b"), mode, relays, 0x54, gateway, None).await {
         Ok(value) => value,
         Err(error) => {
             let _ = a.shutdown().await;

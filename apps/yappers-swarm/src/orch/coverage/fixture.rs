@@ -27,15 +27,23 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         moderation: vec![],
         deferred_accounts: vec![],
     };
-    for index in 0..if rank == 4 {
-        8
+    for index in 0..if rank == 18 {
+        1
+    } else if rank == 4 {
+        if base.activity_ms > 150_000 { 12 } else { 10 }
+    } else if rank == 19 && base.activity_ms > 150_000 {
+        4
     } else if rank == 11 || (rank == 7 && base.activity_ms > 150_000) {
         3
     } else {
         2
     } {
         let id = format!("cov{rank:02}-a{index}");
-        let count = if index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13) {
+        let count = if (rank == 19 && index == 2)
+            || (rank == 4 && index == 10)
+            || rank == 18
+            || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23))
+        {
             2
         } else {
             1
@@ -56,7 +64,11 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
             devices,
         });
     }
-    for index in 1..if rank == 4 { 1 } else { plan.accounts.len() } {
+    for index in 1..if matches!(rank, 4 | 16 | 18 | 19 | 25) {
+        1
+    } else {
+        plan.accounts.len()
+    } {
         plan.friendships.push(PlanFriendship {
             id: format!("cov{rank:02}-f{index}"),
             requester: plan.accounts[0].id.clone(),
@@ -77,7 +89,11 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
     plan
 }
 
-pub(super) async fn fixture(base: &Arc<Exec>, rank: u8) -> Result<Arc<Exec>, String> {
+pub(super) async fn fixture(
+    base: &Arc<Exec>,
+    rank: u8,
+    env: &[(String, String)],
+) -> Result<Arc<Exec>, String> {
     let plan = fixture_plan(&base.plan, rank);
     let root = base
         .fleet
@@ -96,6 +112,7 @@ pub(super) async fn fixture(base: &Arc<Exec>, rank: u8) -> Result<Arc<Exec>, Str
             .map(|d| (d.id.clone(), root.join(&d.id)))
             .collect(),
         tx,
+        env,
     )?;
     let ledger = Arc::new(Mutex::new(ledger::Ledger::default()));
     ledger::spawn_recorder(Arc::clone(&ledger), rx, base.log.clone());
@@ -106,18 +123,35 @@ pub(super) async fn fixture(base: &Arc<Exec>, rank: u8) -> Result<Arc<Exec>, Str
 pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
-        exec.account_setup(account).await;
+        let mut initial = account.clone();
+        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23) {
+            initial.devices.truncate(1);
+        }
+        exec.account_setup(&initial).await;
+        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23) {
+            super::enrollment::ready(exec, &initial.devices[0], 2).await?;
+            let account_id = exec.real_account(&account.id).ok_or("account missing")?;
+            for joiner in &account.devices[1..] {
+                exec.pair(account, &account.devices[0], joiner, Some(&account_id))
+                    .await;
+            }
+        }
         let id = exec
             .real_account(&account.id)
             .ok_or("fixture account creation failed")?;
-        for device in &account.devices {
+        for device in &initial.devices {
             poll(exec, device, "info", json!({}), |v| {
                 v["accountReady"] == true && v["accountId"] == id
             })
             .await?;
         }
     }
-    for friendship in &exec.plan.friendships {
+    for friendship in exec
+        .plan
+        .friendships
+        .iter()
+        .filter(|_| exec.plan.coverage != [30])
+    {
         exec.befriend(friendship, "befriend").await;
         for (a, b) in [
             (&friendship.requester, &friendship.target),
@@ -132,7 +166,9 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
                 .ok_or("fixture account missing")?
                 .devices
             {
-                wait_contact(exec, d, &peer, "accepted").await?;
+                if exec.plan.coverage != [17] || d.ends_with("-d1") {
+                    wait_contact(exec, d, &peer, "accepted").await?;
+                }
             }
         }
     }
@@ -146,7 +182,7 @@ mod isolation_tests {
     fn ranks_have_disjoint_accounts_and_no_base_actions() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let mut devices = std::collections::BTreeSet::new();
-        for rank in 1..=13 {
+        for rank in (1..=13).chain(16..=27).chain([30]) {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
                 assert!(devices.insert(device.id.clone()));
@@ -158,5 +194,34 @@ mod isolation_tests {
                 assert!(plan.accounts.iter().any(|a| a.id == friendship.target));
             }
         }
+    }
+    #[test]
+    fn round_two_cli_accepts_each_opt_in_rank() {
+        use clap::Parser;
+        for rank in (16..=27).chain([30]) {
+            let args =
+                crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", &rank.to_string()])
+                    .unwrap();
+            assert_eq!(args.coverage, [rank]);
+        }
+    }
+    #[test]
+    fn renewal_and_pairing_fixtures_have_the_required_devices() {
+        let full = crate::orch::plan::generate(&crate::config::Config::default());
+        assert_eq!(fixture_plan(&full, 17).accounts[1].devices.len(), 2);
+        assert_eq!(fixture_plan(&full, 18).accounts[0].devices.len(), 2);
+        assert_eq!(fixture_plan(&full, 19).accounts[2].devices.len(), 2);
+        let smoke = crate::orch::plan::generate(&crate::config::Config::smoke());
+        assert_eq!(fixture_plan(&smoke, 19).accounts.len(), 2);
+    }
+    #[test]
+    fn offline_signup_starts_two_single_devices_with_a_deferred_friendship() {
+        let base = crate::orch::plan::generate(&crate::config::Config::default());
+        let plan = fixture_plan(&base, 30);
+        assert_eq!(plan.accounts.len(), 2);
+        assert!(plan.accounts.iter().all(|a| a.devices.len() == 1));
+        assert_eq!(plan.friendships.len(), 1);
+        assert_eq!(plan.friendships[0].requester, plan.accounts[0].id);
+        assert_eq!(plan.friendships[0].target, plan.accounts[1].id);
     }
 }
