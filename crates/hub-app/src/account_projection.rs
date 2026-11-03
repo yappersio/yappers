@@ -214,7 +214,7 @@ impl HubApp {
                 .filter(|contact| contact.state == ContactState::ACCEPTED)
                 .map(|contact| contact.peer_account),
         )?;
-        let mut contacts = checkpoint
+        let contacts = checkpoint
             .snapshot
             .id_body
             .contacts
@@ -240,30 +240,15 @@ impl HubApp {
                     can_block: eligibility.can_block,
                 })
             })
-            .collect::<Result<Vec<_>, AccountProjectionError>>()?;
+            .map(|contact| contact.map(|contact| (contact.account_id, contact)))
+            .collect::<Result<std::collections::BTreeMap<_, _>, AccountProjectionError>>()?;
         // P-NO-CAPS D2: an account blocked with nothing else between the two holds no contact
         // entry, only its row of the block index; it is listed blocked, with no request and
         // no profile.
-        for peer_account in self.store().account_blocks(account_id)?.into_keys() {
-            if contacts
-                .iter()
-                .all(|contact| contact.account_id != peer_account)
-            {
-                contacts.push(AccountContact {
-                    account_id: peer_account,
-                    state: AccountContactState::Blocked,
-                    request_id: None,
-                    profile: None,
-                    can_accept: false,
-                    can_ignore: false,
-                    can_block: false,
-                });
-            }
-        }
-        let mut contacts: std::collections::BTreeMap<_, _> = contacts
-            .into_iter()
-            .map(|contact| (contact.account_id, contact))
-            .collect();
+        let mut contacts = merge_blocks(
+            contacts,
+            self.store().account_blocks(account_id)?.into_keys(),
+        );
         for pending in self.store().pending_backup_friends(
             account_id,
             None,
@@ -380,6 +365,26 @@ fn account_peer_profile(snapshot: hub_store::ProfileCacheSnapshot) -> AccountPee
 
 mod request;
 use request::request_profile;
+
+fn merge_blocks(
+    mut contacts: std::collections::BTreeMap<AccountId, AccountContact>,
+    blocks: impl IntoIterator<Item = AccountId>,
+) -> std::collections::BTreeMap<AccountId, AccountContact> {
+    for peer_account in blocks {
+        contacts
+            .entry(peer_account)
+            .or_insert_with(|| AccountContact {
+                account_id: peer_account,
+                state: AccountContactState::Blocked,
+                request_id: None,
+                profile: None,
+                can_accept: false,
+                can_ignore: false,
+                can_block: false,
+            });
+    }
+    contacts
+}
 
 fn contact_state(state: ContactState) -> Result<AccountContactState, AccountProjectionError> {
     if state == ContactState::PENDING {
