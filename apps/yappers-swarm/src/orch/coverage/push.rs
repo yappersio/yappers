@@ -183,12 +183,27 @@ pub(super) async fn sibling_wake(
     let desktop = b.devices.get(1).ok_or("desktop sibling missing")?;
     let token = format!("swarm-{}-{}-first-slot", exec.config.seed, b.id);
     call(exec, phone, "push_test_register", json!({"token":token})).await?;
+    call(
+        exec,
+        phone,
+        "coverage_sibling_interests",
+        json!({"spaceId":space}),
+    )
+    .await?;
+    poll(
+        exec,
+        desktop,
+        "coverage_sibling_interests",
+        json!({}),
+        |v| v["ready"] == true,
+    )
+    .await?;
     let before = gateway.count(token.as_bytes());
     let slot = exec.fleet.slot(phone).ok_or("phone missing")?;
     exec.fleet.quit(&slot, Duration::from_secs(3)).await;
     call(
         exec,
-        desktop,
+        &a.devices[0],
         "send_space",
         json!({"spaceId":space,"channelId":channel,
         "text":"coverage first-slot sibling wake"}),

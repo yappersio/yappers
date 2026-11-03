@@ -381,3 +381,11 @@ fn read(positions: &ReadPositions, candidate: &Candidate) -> bool {
         .get(&(candidate.message.0, candidate.message.1))
         .is_some_and(|position| *position >= (candidate.created_at_ms, candidate.message.2))
 }
+
+#[cfg(feature = "swarm-hooks")]
+impl HubApp {
+    /// Whether the running owner observed another active device's signed wake interests.
+    pub fn swarm_sibling_wake_ready(&self) -> bool {
+        self.sibling_wake.sibling_interests()
+    }
+}

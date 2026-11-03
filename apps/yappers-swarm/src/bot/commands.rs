@@ -128,6 +128,10 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             swarm_hooks::network_start_fault(&bot.state, a.bool_or("arm", false))
                 .map_err(|e| CmdError::new("network_start_fixture", e))
         }
+        "coverage_sibling_interests" => {
+            swarm_hooks::sibling_wake_fixture(&bot.state, a.opt_str("spaceId"))
+                .map_err(|e| CmdError::new("sibling_interests_fixture", e))
+        }
         "coverage_mailbox_state" => {
             swarm_hooks::mailbox_state(&bot.state).map_err(|e| CmdError::new("mailbox_fixture", e))
         }

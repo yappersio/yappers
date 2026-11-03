@@ -73,6 +73,26 @@ pub fn network_start_fault(state: &DesktopState, arm: bool) -> Result<Value, Str
     Ok(json!({"attempts":hub_app::swarm_hooks::network_start_attempts(account)}))
 }
 
+pub fn sibling_wake_fixture(state: &DesktopState, space: Option<String>) -> Result<Value, String> {
+    if let Some(space) = space {
+        let account = state
+            .app
+            .store()
+            .local_identity()
+            .map_err(|e| e.to_string())?
+            .ok_or("account missing")?
+            .account_id();
+        state.sibling_wake_interests(crate::background_notify::WakeInterests {
+            account_id: super::encode_id(account.as_bytes()),
+            enabled: true,
+            all_spaces: vec![space],
+            channels: vec![],
+            muted: vec![],
+        })?;
+    }
+    Ok(json!({"ready":state.app.swarm_sibling_wake_ready()}))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
