@@ -58,10 +58,16 @@ impl StartupStoreNoticeState {
 }
 
 #[tauri::command]
-pub(crate) fn get_startup_store_notice(
-    state: tauri::State<'_, StartupStoreNoticeState>,
+pub(crate) async fn get_startup_store_notice(
+    app: tauri::AppHandle,
 ) -> Result<Option<StartupStoreNotice>, &'static str> {
-    state.pending()
+    use tauri::Manager;
+    if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
+        startup.wait_for_open().await;
+    }
+    app.try_state::<StartupStoreNoticeState>()
+        .ok_or("store_unavailable")?
+        .pending()
 }
 
 #[tauri::command]

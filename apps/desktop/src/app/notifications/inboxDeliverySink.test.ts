@@ -10,6 +10,7 @@ it.each([
   harness.world.focused = false;
   const show = vi.fn();
   const sink = createInboxDeliverySink({
+    accountId: "owner",
     current: () => true,
     preferences: () => harness.preferences.getState().preferences,
     visualNotice: vi.fn(),
@@ -45,6 +46,7 @@ it.each(["friend", "reply", "invite"])(
     harness.deps.environment.pathname = () => path;
     const show = vi.fn();
     const sink = createInboxDeliverySink({
+    accountId: "owner",
       current: () => true,
       preferences: () => harness.preferences.getState().preferences,
       visualNotice: vi.fn(),
@@ -88,6 +90,7 @@ it.each(["en", "tr"])("keeps the buddy OS body in %s without adding row context"
   const show = vi.fn();
   const { inboxCopy } = await import("./inboxCopy");
   const sink = createInboxDeliverySink({
+    accountId: "owner",
     current: () => true,
     preferences: () => harness.preferences.getState().preferences,
     visualNotice: vi.fn(), locale: () => locale,

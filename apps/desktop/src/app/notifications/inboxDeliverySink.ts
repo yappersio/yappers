@@ -27,6 +27,7 @@ function viewingDestination(event: InboxItem, environment: NotificationEnvironme
   return pathname === route || pathname?.startsWith(`${route}/`) === true;
 }
 export function createInboxDeliverySink(options: {
+  accountId: string;
   current(): boolean;
   preferences(): NotificationPreferences;
   visualNotice(): void;
@@ -79,8 +80,7 @@ export function createInboxDeliverySink(options: {
           target,
         }
       : original;
-    options.notifier.show(
-      deliveredNotice(
+    const shown = deliveredNotice(
         {
           windowFocused: options.environment.windowFocused(),
           open: options.environment.openConversation(),
@@ -89,7 +89,11 @@ export function createInboxDeliverySink(options: {
         notice,
         options.environment.copy(),
         options.mobile,
-      ),
+      );
+    options.notifier.show(
+      options.accountId && !options.mobile && target && target.kind !== "person"
+        ? { ...shown, history: { accountId: options.accountId, target } }
+        : shown,
     );
   };
 }

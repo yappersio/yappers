@@ -25,9 +25,8 @@ use crate::state::{AppLockStatusResponse, AppUnlock, DesktopState};
 pub(crate) const APP_LOCK_CHANGED_EVENT: &str = "app-lock-changed";
 
 #[tauri::command]
-pub async fn app_password_status(
-    state: State<'_, DesktopState>,
-) -> Result<AppLockStatusResponse, CommandError> {
+pub async fn app_password_status(app: AppHandle) -> Result<AppLockStatusResponse, CommandError> {
+    let state = crate::commands::opened_state(&app).await?;
     // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
     // worker's other tasks on.
     hub_app::run_store_work(|| state.app_lock_status()).map_err(Into::into)

@@ -12,6 +12,7 @@ import {
   conversationStore,
   type ConversationStore,
 } from "./conversationStore";
+import { clearSystemNotifications } from "../../bridge/notificationBridge";
 import { conversationRowsStale } from "./conversationWindow";
 import { dmPlaceholderStore, loadDmPlaceholders } from "./dmPlaceholderStore";
 
@@ -463,9 +464,15 @@ export class ConversationQueryAdapter {
     if (generation === null) return false;
     try {
       const response = await this.bridge.markRead(peerAccountId, archiveSeq);
-      return this.store
+      const beforeRead = this.store.getState().entries[key]?.readThroughSeq;
+      const applied = this.store
         .getState()
         .applyRead(key, generation, archiveSeq, response);
+      if (applied && this.store.getState().entries[key]?.readThroughSeq !== beforeRead) {
+        void clearSystemNotifications({ accountId, target: { kind: "direct", peerAccountId } })
+          .catch(() => undefined);
+      }
+      return applied;
     } catch {
       return this.store.getState().failRead(key, generation, archiveSeq);
     }

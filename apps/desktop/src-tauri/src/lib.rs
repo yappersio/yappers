@@ -350,15 +350,6 @@ pub fn run() {
             }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
-            // R-DESK-3: a failed open never fails setup; the window opens on the startup error
-            // screen, whose Retry opens the state again (`startup_recovery.rs`).
-            let opened = tauri::async_runtime::block_on(startup.open());
-            #[cfg(target_os = "ios")]
-            app.manage(startup_notice_commands::StartupStoreNoticeState::new(
-                startup
-                    .backup_exclusion_failed()
-                    .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
-            ));
             app.manage(startup);
             #[cfg(target_os = "ios")]
             {
@@ -369,10 +360,26 @@ pub fn run() {
             // Code review L2: endpoints learn of a changed Android network from native code.
             #[cfg(target_os = "android")]
             android_network::install(app.handle());
-            if let Ok(state) = opened {
-                app.manage(state);
-                start_services(app.handle());
-            }
+            // Finish setup first: repair/weekly compaction must never hold the event loop
+            // or delay the reveal watchdog. Existing startup IPC promises publish the outcome.
+            let app = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let startup = app.state::<startup_recovery::DesktopStartup>();
+                let _busy = startup.busy.lock().await;
+                let opened = startup.open().await;
+                #[cfg(target_os = "ios")]
+                app.manage(startup_notice_commands::StartupStoreNoticeState::new(
+                    startup.backup_exclusion_failed().then(
+                        startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed,
+                    ),
+                ));
+                if let Ok(state) = opened {
+                    app.manage(state);
+                    start_services(&app);
+                }
+                // Failure is retained too: the same Retry/Start-fresh screen handles it.
+                startup.initial_open_done.send_replace(true);
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -484,6 +491,8 @@ pub fn run() {
             window_lifecycle::set_tray_locale,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            system_notification::clear_system_notifications,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_logs,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -946,16 +955,9 @@ fn spawn_backup_production(app: AppHandle) {
 
 fn spawn_network_start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        if let Some(revision) = app.state::<state::DesktopState>().start_network().await {
-            commands::emit_revision(&app, revision);
-        }
-        if let Ok(Some(snapshot)) = app
-            .state::<state::DesktopState>()
-            .prepare_friend_invite_if_network_running()
-            .await
-        {
-            commands::emit_revision(&app, snapshot.revision());
-        }
+        app.state::<state::DesktopState>()
+            .keep_starting_network(|revision| commands::emit_revision(&app, revision))
+            .await;
     });
 }
 

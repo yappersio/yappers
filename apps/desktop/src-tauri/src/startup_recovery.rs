@@ -61,7 +61,10 @@ pub(crate) struct DesktopStartup {
     #[cfg(target_os = "ios")]
     backup_exclusion_failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// One open or move at a time: a double click never opens the store twice.
-    busy: AsyncMutex<()>,
+    pub(crate) busy: AsyncMutex<()>,
+    pub(crate) initial_open_done: tokio::sync::watch::Sender<bool>,
+    #[cfg(test)]
+    pub(crate) open_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl DesktopStartup {
@@ -73,7 +76,16 @@ impl DesktopStartup {
             #[cfg(target_os = "ios")]
             backup_exclusion_failed: Default::default(),
             busy: AsyncMutex::new(()),
+            initial_open_done: tokio::sync::watch::channel(false).0,
+            #[cfg(test)]
+            open_gate: Mutex::new(None),
         }
+    }
+
+    /// Initial IPC reads wait without blocking setup or exposing a half-open state.
+    pub(crate) async fn wait_for_open(&self) {
+        let mut done = self.initial_open_done.subscribe();
+        let _ = done.wait_for(|done| *done).await;
     }
 
     /// Why the state is not open; `None` once it is (or before the first open ended).
@@ -101,7 +113,17 @@ impl DesktopStartup {
         let resource_dir = self.resource_dir.clone();
         #[cfg(target_os = "ios")]
         let backup_exclusion_failed = self.backup_exclusion_failed.clone();
+        #[cfg(test)]
+        let open_gate = self
+            .open_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let opened = tauri::async_runtime::spawn_blocking(move || {
+            #[cfg(test)]
+            if let Some(gate) = open_gate {
+                let _ = gate.recv();
+            }
             #[cfg(target_os = "ios")]
             if let Some(path) = data_dir.as_deref() {
                 let protected = crate::ios_backup::prepare_data_dir(
@@ -170,6 +192,7 @@ fn managed_startup(
 #[tauri::command]
 pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
+    startup.wait_for_open().await;
     let _busy = startup.busy.lock().await;
     if app.try_state::<DesktopState>().is_some() {
         return Ok(());
