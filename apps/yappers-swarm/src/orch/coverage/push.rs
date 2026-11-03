@@ -162,5 +162,42 @@ pub(super) async fn push(
     if gateway.count(token.as_bytes()) != before {
         return Err("disabled registration was woken".into());
     }
+    sibling_wake(exec, Some(gateway)).await
+}
+
+pub(super) async fn sibling_wake(
+    exec: &Exec,
+    gateway: Option<&crate::push::RecordingGateway>,
+) -> Result<(), String> {
+    if exec.config.network.mailbox != "local" {
+        return Err("synthetic_push_local_only".into());
+    }
+    let gateway = gateway.ok_or("recording gateway missing")?;
+    let (a, b, _, bid) = pair(exec)?;
+    let (space, channel) = super::spaces::space_pair(exec, &a, &b, &bid).await?;
+    let phone = &b.devices[0];
+    let desktop = b.devices.get(1).ok_or("desktop sibling missing")?;
+    let token = format!("swarm-{}-{}-first-slot", exec.config.seed, b.id);
+    call(exec, phone, "push_test_register", json!({"token":token})).await?;
+    let before = gateway.count(token.as_bytes());
+    let slot = exec.fleet.slot(phone).ok_or("phone missing")?;
+    exec.fleet.quit(&slot, Duration::from_secs(3)).await;
+    call(
+        exec,
+        desktop,
+        "send_space",
+        json!({"spaceId":space,"channelId":channel,
+        "text":"coverage first-slot sibling wake"}),
+    )
+    .await?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    while gateway.count(token.as_bytes()) == before {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("sibling Space message did not wake the first phone slot".into());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    online(exec, &b, true).await?;
+    call(exec, phone, "push_test_register", json!({})).await?;
     Ok(())
 }

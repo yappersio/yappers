@@ -349,7 +349,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(mailbox) = &args.mailbox {
         config.network.mailbox.clone_from(mailbox);
     }
-    if config.coverage.contains(&8) && config.network.mailbox != "local" {
+    if config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 8 | 23 | 25))
+        && config.network.mailbox != "local"
+    {
         eprintln!("synthetic push requires --mailbox local");
         return ExitCode::from(2);
     }
@@ -577,7 +582,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
         None
     };
 
-    let local_push = if config.coverage.contains(&8) {
+    let local_push = if config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 8 | 23 | 25))
+    {
         if config.network.mailbox != "local" {
             eprintln!("synthetic push requires --mailbox local");
             return ExitCode::from(2);

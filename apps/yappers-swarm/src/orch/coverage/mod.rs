@@ -311,6 +311,7 @@ async fn run_rank(
             friends::block_restart(exec, &a, &b, &aid, &bid).await
         }
         22 => enrollment::custom_store(exec, stores.ok_or("local stores missing")?).await,
+        23 => push::sibling_wake(exec, gateway).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }
