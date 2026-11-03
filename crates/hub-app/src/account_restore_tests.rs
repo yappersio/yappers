@@ -1569,7 +1569,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             while !matches!(
                 restored.restore_backup_search_status(),
                 Some(crate::RestoreBackupSearchStatus::ConfirmInstall { holder_account, .. })
-                    if holder_account == holder_account_id
+                    if holder_account == Some(holder_account_id)
             ) {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }

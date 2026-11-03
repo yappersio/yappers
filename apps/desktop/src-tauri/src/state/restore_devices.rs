@@ -29,7 +29,7 @@ pub enum RestoreBackupSearchResponse {
     NeedsUnlock,
     /// After "continue without backup": a friend's copy waits for `confirm_restore_backup`.
     ConfirmInstall {
-        holder_account: String,
+        holder_account: Option<String>,
         holder_name: Option<String>,
         version: String,
         found_at_ms: u64,
@@ -116,7 +116,7 @@ impl DesktopState {
                 version,
                 found_at_ms,
             }) => RestoreBackupSearchResponse::ConfirmInstall {
-                holder_account: encode_id(holder_account.as_bytes()),
+                holder_account: holder_account.map(|account| encode_id(account.as_bytes())),
                 holder_name,
                 version: version.to_string(),
                 found_at_ms,
