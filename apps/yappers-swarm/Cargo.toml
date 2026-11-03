@@ -34,6 +34,8 @@ mimalloc = ["dep:mimalloc", "hub-desktop/mimalloc"]
 [dependencies]
 iroh.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
+# reqwest is built without a TLS provider; the bot installs ring (as the gateway does) before any client.
+rustls = { version = "=0.23.45", default-features = false, features = ["ring", "std"] }
 axum.workspace = true
 hub-crypto.workspace = true
 hub-push-gateway = { path = "../hub-push-gateway", features = ["swarm-hooks"] }

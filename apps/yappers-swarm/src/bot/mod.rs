@@ -83,6 +83,8 @@ pub fn main_entry() -> ExitCode {
         return ExitCode::from(2);
     }
     install_panic_hook(args.name.clone());
+    // The in-process gateway probe builds reqwest clients, which carry no TLS provider of their own.
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(args.worker_threads.max(2))
         .thread_name("bot-worker")
