@@ -20,7 +20,7 @@ pub(crate) struct BackendState {
     probe: Option<CapacityProbe>,
     reserve: AtomicU64,
     failed: AtomicBool,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     fault_hook: std::sync::Mutex<Option<FaultHook>>,
 }
 
@@ -32,7 +32,7 @@ impl BackendState {
             probe,
             reserve: AtomicU64::new(0),
             failed: AtomicBool::new(false),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             fault_hook: std::sync::Mutex::new(None),
         }
     }
@@ -97,7 +97,7 @@ impl BackendState {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     /// Installs a synthetic filesystem failure or process-exit boundary for tests.
     pub(crate) fn set_fault_hook(&self, hook: Option<FaultHook>) -> io::Result<()> {
         *self
@@ -116,7 +116,7 @@ impl BackendState {
             .clone())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "swarm-hooks"))]
     /// Invokes a cloned hook without holding the hook-registration mutex.
     pub(crate) fn notify(&self, event: BackendEvent) -> io::Result<()> {
         let hook = self
@@ -142,11 +142,11 @@ impl Drop for ProtectionGuard<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "swarm-hooks"))]
 /// Deterministic test-only I/O boundary callback, never compiled into production.
 pub(crate) type FaultHook = Arc<dyn Fn(BackendEvent) -> io::Result<()> + Send + Sync>;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "swarm-hooks"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Real file-operation boundaries exposed to crash and failure tests.
 pub(crate) enum BackendEvent {

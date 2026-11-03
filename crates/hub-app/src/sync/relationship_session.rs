@@ -209,11 +209,30 @@ impl RelationshipSyncCore {
         self.app.revalidate_sync_peer(&self.context)?;
         let encoded = incoming.message.as_slice();
         self.budget.charge_bytes(encoded.len())?;
-        let message =
+        let mut message =
             decode_message_exact(encoded, self.budget.limits.max_session_changes as usize)
                 .map_err(RelationshipSyncSessionError::from)?;
         let wire_changes = message.changes.len();
         self.budget.ensure_change_capacity(wire_changes)?;
+        let changes = super::change_chunks::decode_changes(
+            &mut message,
+            hub_viewbase::relationship_document::MAX_RELATIONSHIP_DOCUMENT_BYTES,
+            &|| {
+                self.budget
+                    .ensure_time()
+                    .map_err(|_| super::DocumentError::WorkDeadline)
+            },
+        )
+        .map_err(|error| {
+            RelationshipSyncSessionError::from(DocumentSyncSessionError::Document(error))
+        })?;
+        for change in changes {
+            self.budget.ensure_time()?;
+            hub_viewbase::relationship_document::validate_relationship_document_change(
+                &change,
+                &self.descriptor.id_body,
+            )?;
+        }
         let owner = Arc::clone(&self.owner);
         let _guard = owner
             .lock()

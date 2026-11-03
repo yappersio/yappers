@@ -2,6 +2,7 @@ import { Copy, QrCode, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   FRIEND_CODE_REFRESH_MS,
+  friendCodeStore,
   loadFriendCode,
   loadPermanentFriendCode,
   refreshFriendCode,
@@ -10,7 +11,7 @@ import {
   useFriendCode,
   usePermanentFriendCode,
 } from "../features/people/friendCodeStore";
-import { useFriendCodeMasked } from "../features/people/friendCodeMask";
+import { friendCodeMasked, useFriendCodeMasked } from "../features/people/friendCodeMask";
 import { useI18n } from "../i18n/I18nProvider";
 import { useNetworkPhase } from "../shared/network/useNetworkPhase";
 import { showsNetworkLoader } from "../shared/network/networkPhase";
@@ -34,6 +35,8 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
   const [qrOpen, setQrOpen] = useState(false);
   const [copy, setCopy] = useState<"idle" | "done" | "failed">("idle");
   const alive = useRef(true);
+  const copyGeneration = useRef(0);
+  useEffect(() => { copyGeneration.current++; return () => { copyGeneration.current++; }; }, [accountId]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => { alive.current = true; return () => { alive.current = false; if (timer.current) clearTimeout(timer.current); }; }, []);
   useEffect(() => { if (network !== "connecting") void loadFriendCode(accountId); }, [accountId, network]);
@@ -46,10 +49,14 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
     const load = canonicalStore.getState().loadState;
     return load.kind === "ready" && load.snapshot.account.state === "ready" && load.snapshot.account.accountId === accountId;
   }
-  async function copyCode(code: string) {
+  async function copyCode() {
     if (masked || !current()) return;
+    const generation = copyGeneration.current;
     try {
-      const written = await writeClipboardText(code);
+      await refreshFriendCode(accountId);
+      const fresh = friendCodeStore.getState().entry;
+      if (generation !== copyGeneration.current || !alive.current || !current() || friendCodeMasked() || fresh?.accountId !== accountId || fresh.phase !== "ready") return;
+      const written = await writeClipboardText(fresh.code);
       if (!alive.current || !current()) return;
       setCopy(written ? "done" : "failed");
       if (written) announceMessage(text.copied);
@@ -75,7 +82,7 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
         <p className="mobile-home-code-value" translate="no">{entry.code}</p>
         <p className="mobile-home-caption">{text.friendCodeDetail}</p>
         <div className="mobile-home-code-actions">
-          <HubButton type="button" variant="secondary" icon={<Copy size={18} />} state={copy === "done" ? "done" : copy === "failed" ? "failed" : "idle"} doneLabel={text.copied} onClick={() => void copyCode(entry.code)}>{text.copyCode}</HubButton>
+          <HubButton type="button" variant="secondary" icon={<Copy size={18} />} state={copy === "done" ? "done" : copy === "failed" ? "failed" : "idle"} doneLabel={text.copied} onClick={() => void copyCode()}>{text.copyCode}</HubButton>
           <HubButton type="button" variant="secondary" icon={<QrCode size={18} />} onClick={() => setQrOpen(true)}>{text.showQr}</HubButton>
           <HubButton type="button" variant="quiet" icon={<RefreshCw size={18} />} onClick={changeCode}>{text.changeCode}</HubButton>
         </div>

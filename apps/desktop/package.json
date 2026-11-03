@@ -27,7 +27,7 @@
     "test:webkit": "node e2e/preview/capture.mjs --browser webkit --scenario onboarding,default --route entry,home --look all --viewport 1440x900 --out webkit",
     "test:settings-shell": "node e2e/plan-007-settings-smoke.mjs",
     "test:runtime": "node e2e/runtime-smoke.mjs",
-    "test:runtime-harness": "node e2e/runtime/harness.test.mjs",
+    "test:runtime-harness": "node e2e/runtime/harness.test.mjs && node --test e2e/runtime/local-mailbox.test.mjs",
     "test:runtime-utils": "node e2e/runtime/runtime-feature.test.mjs && node e2e/runtime/notification-smoke-state.test.mjs && node e2e/runtime/smoke-scope-check.mjs",
     "test:onboarding-runtime": "node e2e/onboarding-runtime-smoke.mjs",
     "test:governance-runtime": "node e2e/governance-runtime-smoke.mjs",

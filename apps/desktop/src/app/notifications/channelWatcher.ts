@@ -72,9 +72,8 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
   /** The names the reader is mentioned by in this Space: the profile name and the Space's own. */
   function ownNames(spaceId: string, profileName: string | null): (string | null)[] {
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
-    const local =
-      members?.kind === "members" ? members.members.find((member) => member.isLocal) : undefined;
-    return [profileName, local?.displayName ?? null];
+    const localName = members?.kind === "members" ? scopedMemberNames(members.members).get(context.accountId) : null;
+    return [profileName, localName ?? null];
   }
 
   async function evaluate(spaceId: string, channelId: string, observed: () => void): Promise<void> {

@@ -177,8 +177,16 @@ pub fn compose_initial_state(
             ext: Default::default(),
         });
     }
-    let discovery =
-        super::discovery_binding::compose(&secret, 1, 1, &rosters, sources, Vec::new())?;
+    let discovery = super::discovery_binding::compose(
+        &secret,
+        &secret,
+        1,
+        1,
+        1,
+        &rosters,
+        sources,
+        Vec::new(),
+    )?;
     let bootstrap = root
         .root()
         .sign_mailbox_request_bootstrap(discovery.bootstrap)?;

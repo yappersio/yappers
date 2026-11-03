@@ -392,7 +392,6 @@ fn published_object(
 pub fn import(app: &Arc<HubApp>, room_id: RoomId, carried: Vec<Carried>) -> LabResult<()> {
     let rooms = app.scoped_rooms();
     let mut carried = carried.into_iter().peekable();
-    let mut pending = false;
     while let Some((first, _)) = carried.peek() {
         let tier = scope_tier(first);
         let mut operations = Vec::with_capacity(IMPORT_CHUNK);
@@ -404,22 +403,28 @@ pub fn import(app: &Arc<HubApp>, room_id: RoomId, carried: Vec<Carried>) -> LabR
             operations.push(operation);
             objects.extend(object);
         }
-        let report = rooms
+        let mut report = rooms
             .import_operations(room_id, operations, objects)
             .lab("import operations")?;
-        if !report.rejected.is_empty() {
-            return Err(LabError::new(format!(
-                "an import rejected operations: {report:?}"
-            )));
+        // Synchronous fixtures drive the same bounded work a live room's worker does.
+        // This stays inside the measured import, including any reconciliation cost.
+        for _ in 0..128 {
+            if report.pending.is_empty() || !report.rejected.is_empty() {
+                break;
+            }
+            match rooms.channels(room_id) {
+                Ok(_)
+                | Err(hub_app::ScopedProjectionError::Room(hub_app::ScopedRoomError::Pending {
+                    ..
+                })) => {}
+                result => {
+                    result.lab("advance pending index work")?;
+                }
+            }
+            report = rooms
+                .import_operations(room_id, Vec::new(), Vec::new())
+                .lab("retry pending operations")?;
         }
-        pending = !report.pending.is_empty();
-    }
-    if pending {
-        // What an earlier batch left waiting is retried by every later
-        // import, an empty one included; nothing may still wait after it.
-        let report = rooms
-            .import_operations(room_id, Vec::new(), Vec::new())
-            .lab("retry pending operations")?;
         if !report.rejected.is_empty() || !report.pending.is_empty() {
             return Err(LabError::new(format!(
                 "an import did not admit everything: {report:?}"

@@ -238,7 +238,7 @@ export const settingsMessages = {
   cacheSize: "Cache size",
   /** `used` is the formatted size the copies take now. */
   cacheSizeDetail: (used: string): string =>
-    `Others' files you opened; least used go first. ${used} used.`,
+    `Others' Space files you opened; least used go first. Chat files are kept separately. ${used} used.`,
   cacheSizeNone: "None",
   cacheSizeUnlimited: "Unlimited",
   contentLimit: "Content limit",
@@ -251,7 +251,7 @@ export const settingsMessages = {
   releaseCopiesTitle: "Let go of some copies?",
   contributionStale: "These settings changed. Review the refreshed values and save again.",
   releaseCopiesEstimate: (count: number, bytes: string) =>
-    `About ${count} copies (${bytes}) will be removed. Your files stay; re-downloading needs someone online.`,
+    `About ${count} copies (${bytes}) will be removed. Your uploads and received chat files stay; re-downloading needs someone online.`,
   releaseCopiesConfirm: "Save and let go",
   releaseCopiesChanged: "These settings changed while you were deciding.",
   conditions: "Conditions",
@@ -262,6 +262,7 @@ export const settingsMessages = {
   usageOfLimit: (used: string, limit: string): string => `${used} of ${limit}`,
   ownUsage: "Your files",
   /** `size` is a formatted byte size. */
+  receivedUsage: "Received in chats",
   ownUsageValue: (size: string, count: number): string =>
     count === 1 ? `${size} in 1 file` : `${size} in ${count} files`,
   networkRequireAllowed: "Only on an unmetered network",

@@ -524,6 +524,7 @@ impl ScopedRoomUseCases {
     ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settle_permissions_held(room_id, None)?;
 
         let local_authority = self.local_account_authority(room_id)?;
         let account_id = local_authority.account_id();

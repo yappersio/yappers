@@ -1371,3 +1371,83 @@ async fn a_calls_presence_reads_its_participants_never_the_members() {
         "a participant the book holds nothing of"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn forwarded_blocked_group_participant_never_rings_and_block_changes_refresh_attention() {
+    let caller = TestAccount::create("blocked-group-caller").await;
+    let forwarder = TestAccount::create("group-forwarder").await;
+    let reader = TestAccount::create("group-reader").await;
+    let group = forwarder
+        .app
+        .scoped_rooms()
+        .create_group(&forwarder.device, "Group", 1_000)
+        .unwrap();
+    let room = group.room_id;
+    let voice = group.voice_channel_id;
+    for a in [&caller, &forwarder, &reader] {
+        for b in [&caller, &forwarder, &reader] {
+            if a.account_id() != b.account_id() {
+                a.app.scoped_rooms().register_account_authority(
+                    b.app.scoped_rooms().local_account_authority(room).unwrap(),
+                );
+            }
+        }
+    }
+    invite_and_join(&forwarder, &caller, room, 1_100);
+    invite_and_join(&forwarder, &reader, room, 1_200);
+    super::blocks::set_blocked_for_test(&reader.app, &[caller.account_id()]);
+    let network = MemoryNetwork::new();
+    let (a, b) = session_with_owner(&network, &caller, &forwarder, room, (10, 11)).await;
+    let (c, d) = session_with_owner(&network, &reader, &forwarder, room, (12, 13)).await;
+    let sessions = [&a, &b, &c, &d];
+    assert!(
+        eventually(LIVE_BOUND, &sessions, || knows_channel(
+            &caller, room, voice
+        ) && knows_channel(
+            &reader, room, voice
+        ))
+        .await
+    );
+    caller
+        .app
+        .scoped_rooms()
+        .join_voice(&caller.device, room, voice)
+        .unwrap();
+    assert!(
+        eventually(LIVE_BOUND, &sessions, || in_voice(&reader, room, voice)
+            == [caller.account_id()])
+        .await
+    );
+    let view = reader.app.scoped_rooms().group_call(room).unwrap();
+    assert_eq!(view.participants, [caller.account_id()]);
+    assert!(!view.ringing);
+    assert_eq!(view.ring_until_ms, None);
+    assert!(reader.app.scoped_room_runtime.group_calls().active(room));
+    forwarder
+        .app
+        .scoped_rooms()
+        .join_voice(&forwarder.device, room, voice)
+        .unwrap();
+    assert!(
+        eventually(LIVE_BOUND, &sessions, || reader
+            .app
+            .scoped_rooms()
+            .group_call(room)
+            .unwrap()
+            .ringing)
+        .await
+    );
+    let calls = reader.app.scoped_room_runtime.group_calls();
+    calls.take_dirty();
+    super::blocks::set_blocked_for_test(
+        &reader.app,
+        &[caller.account_id(), forwarder.account_id()],
+    );
+    // Observe the native task's invalidation, without querying group_call to refresh it.
+    assert!(eventually(LIVE_BOUND, &sessions, || calls.take_dirty().contains(&room)).await);
+    assert!(!reader.app.scoped_rooms().group_call(room).unwrap().ringing);
+    assert_eq!(in_voice(&reader, room, voice).len(), 2);
+    for session in [a, b, c, d] {
+        let _ = session.stop().await;
+    }
+}

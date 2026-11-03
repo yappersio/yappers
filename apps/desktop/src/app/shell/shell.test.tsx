@@ -33,7 +33,7 @@ import { shellRouteLabel, shellRouteOf } from "./shellRoute";
 import { StageFrame } from "./StageFrame";
 import { StatusPill, statusDetails } from "./StatusPill";
 import type { SwitcherItem, SwitcherSpaceItem } from "./switcherModel";
-import { SystemNav, unreadDirectMessages } from "./SystemNav";
+import { SystemNav } from "./SystemNav";
 import { Brand } from "./TitleStrip";
 import type { SwitcherItemBindings, SwitcherProps } from "./useSwitcherItem";
 import { WindowChromeStrip } from "./WindowChromeStrip";
@@ -494,27 +494,6 @@ describe("system navigation", () => {
     expect(byRole(html, "link", "Home")?.attrs["aria-current"]).toBeUndefined();
     expect(byRole(html, "link", "Settings")?.attrs.href).toBe("/settings/appearance");
     expect(html).toContain('data-destination="spaces"');
-  });
-
-  it("counts incoming direct messages past each read mark as unread", () => {
-    const message = (direction: "incoming" | "outgoing", archiveSeq: string) => ({ direction, archiveSeq });
-    const entries = {
-      aiko: { readThroughSeq: "9", messages: [message("incoming", "9"), message("incoming", "10"), message("outgoing", "11")] },
-      emre: { readThroughSeq: null, messages: [message("incoming", "1"), message("incoming", "2")] },
-    } as unknown as Parameters<typeof unreadDirectMessages>[0];
-    expect(unreadDirectMessages(entries)).toBe(3);
-    expect(unreadDirectMessages({})).toBe(0);
-    const readOnPhone = {
-      aiko: {
-        readThroughSeq: null,
-        readThroughCreatedAtMs: 2_000,
-        messages: [
-          { direction: "incoming", archiveSeq: "1", createdAtMs: 2_000 },
-          { direction: "incoming", archiveSeq: "2", createdAtMs: 3_000 },
-        ],
-      },
-    } as unknown as Parameters<typeof unreadDirectMessages>[0];
-    expect(unreadDirectMessages(readOnPhone)).toBe(1);
   });
 
   it("keeps Settings current on every section", () => {

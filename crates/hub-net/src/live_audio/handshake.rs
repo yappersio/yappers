@@ -9,7 +9,7 @@ use hub_core::{
         AudioSessionHello, AudioSessionHelloTranscript, AudioSessionProof, AudioSessionReady,
         AudioSessionRole, AudioSessionTranscript,
     },
-    ids::{AudioSessionId, IrohEndpointId},
+    ids::{AccountId, AudioSessionId, IrohEndpointId},
     wire::{AudioSessionNonce, WireVersion},
 };
 use hub_crypto::{
@@ -25,7 +25,7 @@ use crate::{
 const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 const REPLAY_CACHE_ENTRIES: usize = 4_096;
 const PENDING_REPLAYS_PER_ENDPOINT: usize = 16;
-const AUTHENTICATED_REPLAYS_PER_ENDPOINT: usize = 256;
+const AUTHENTICATED_REPLAYS_PER_ACCOUNT: usize = 256;
 
 pub trait AudioSessionResponderAuth: Send + Sync + 'static {
     type Authorization: Send + 'static;
@@ -78,6 +78,9 @@ pub trait AudioSessionInitiatorAuth: Send + Sync + 'static {
 
 pub trait AudioHandshakeAttempt: Send {
     fn commit(&mut self, now_ms: u64) -> Result<(), AudioHandshakeError>;
+
+    /// Last instant this hello can pass admission; guards are retained inclusively.
+    fn replay_deadline_ms(&self) -> u64;
 }
 
 pub struct PreparedAudioResponder<T> {
@@ -105,7 +108,7 @@ type ReplayKey = (AudioSessionId, IrohEndpointId, AudioSessionNonce);
 
 #[derive(Debug, Default)]
 struct ReplayEntries {
-    authenticated: BTreeMap<ReplayKey, u64>,
+    authenticated: BTreeMap<ReplayKey, (AccountId, u64)>,
     pending: BTreeMap<ReplayKey, u64>,
 }
 
@@ -113,6 +116,7 @@ struct ReplayEntries {
 struct ReplayReservation {
     cache: AudioHandshakeReplayCache,
     key: ReplayKey,
+    account_id: AccountId,
     committed: bool,
 }
 
@@ -135,6 +139,11 @@ impl AudioHandshakeReplayCache {
             endpoint_id,
             hello.connection_nonce,
         );
+        let account_id = if hello.role == AudioSessionRole::INITIATOR {
+            hello.parameters.context.offerer.account_id
+        } else {
+            hello.parameters.context.answerer.account_id
+        };
         let mut entries = self
             .entries
             .lock()
@@ -145,8 +154,8 @@ impl AudioHandshakeReplayCache {
         }
         if entries.authenticated.len() + entries.pending.len() >= REPLAY_CACHE_ENTRIES
             || count_endpoint(&entries.pending, endpoint_id) >= PENDING_REPLAYS_PER_ENDPOINT
-            || count_endpoint(&entries.authenticated, endpoint_id)
-                >= AUTHENTICATED_REPLAYS_PER_ENDPOINT
+            || count_account(&entries.authenticated, account_id)
+                >= AUTHENTICATED_REPLAYS_PER_ACCOUNT
         {
             return Err(AudioHandshakeError::ReplayState);
         }
@@ -160,6 +169,7 @@ impl AudioHandshakeReplayCache {
         Ok(ReplayReservation {
             cache: self.clone(),
             key,
+            account_id,
             committed: false,
         })
     }
@@ -179,16 +189,17 @@ impl ReplayReservation {
             .lock()
             .map_err(|_| AudioHandshakeError::ReplayState)?;
         prune(&mut entries, now_ms);
-        let endpoint_id = self.key.1;
         if entries.pending.remove(&self.key).is_none()
             || expiry_ms <= now_ms
             || entries.authenticated.len() >= REPLAY_CACHE_ENTRIES
-            || count_endpoint(&entries.authenticated, endpoint_id)
-                >= AUTHENTICATED_REPLAYS_PER_ENDPOINT
+            || count_account(&entries.authenticated, self.account_id)
+                >= AUTHENTICATED_REPLAYS_PER_ACCOUNT
         {
             return Err(AudioHandshakeError::ReplayState);
         }
-        entries.authenticated.insert(self.key, expiry_ms);
+        entries
+            .authenticated
+            .insert(self.key, (self.account_id, expiry_ms));
         self.committed = true;
         Ok(())
     }
@@ -205,8 +216,17 @@ impl Drop for ReplayReservation {
 }
 
 fn prune(entries: &mut ReplayEntries, now_ms: u64) {
-    entries.authenticated.retain(|_, expiry| *expiry >= now_ms);
+    entries
+        .authenticated
+        .retain(|_, (_, expiry)| *expiry >= now_ms);
     entries.pending.retain(|_, expiry| *expiry >= now_ms);
+}
+
+fn count_account(entries: &BTreeMap<ReplayKey, (AccountId, u64)>, account_id: AccountId) -> usize {
+    entries
+        .values()
+        .filter(|(account, _)| *account == account_id)
+        .count()
 }
 
 fn count_endpoint(entries: &BTreeMap<ReplayKey, u64>, endpoint_id: IrohEndpointId) -> usize {
@@ -267,14 +287,7 @@ pub(super) async fn establish_responder<A: AudioSessionResponderAuth>(
             .await?;
         validate_deadline(transcript.hello_transcript.initiator_hello.parameters)?;
         let now_ms = unix_time_ms()?;
-        reservation.commit(
-            transcript
-                .hello_transcript
-                .initiator_hello
-                .parameters
-                .absolute_deadline_ms,
-            now_ms,
-        )?;
+        reservation.commit(durable_attempt.replay_deadline_ms(), now_ms)?;
         durable_attempt.commit(now_ms)?;
         write_wire_body(
             control.send_mut(),
@@ -346,14 +359,7 @@ pub(super) async fn establish_initiator<A: AudioSessionInitiatorAuth>(
             .map_err(|_| AudioHandshakeError::InvalidReady)?;
         validate_deadline(transcript.hello_transcript.initiator_hello.parameters)?;
         let now_ms = unix_time_ms()?;
-        reservation.commit(
-            transcript
-                .hello_transcript
-                .initiator_hello
-                .parameters
-                .absolute_deadline_ms,
-            now_ms,
-        )?;
+        reservation.commit(durable_attempt.replay_deadline_ms(), now_ms)?;
         durable_attempt.commit(now_ms)?;
         Ok(EstablishedAudioSession {
             authorization,
@@ -489,3 +495,6 @@ pub enum AudioHandshakeError {
     #[error(transparent)]
     Stream(#[from] crate::HubStreamError),
 }
+
+#[cfg(test)]
+mod tests;

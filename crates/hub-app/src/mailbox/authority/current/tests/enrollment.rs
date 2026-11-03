@@ -1,4 +1,4 @@
-//! Attended enrollment adds a real second source while re-sealing the original signed stream.
+//! Additive enrollment preserves access; provider rollover rotates it.
 use super::scripted::Host;
 use super::*;
 
@@ -9,6 +9,12 @@ async fn selecting_a_custom_store_rolls_over_a_full_pair_and_fetches_from_it() {
     let account = node.identity().account_id();
     let custom = host.extra.last().unwrap().0.service().store_id();
     assert_eq!(locator(&app).decode().unwrap().routes.len(), 2);
+    let before = app
+        .store()
+        .mailbox()
+        .current_sync_state(account)
+        .unwrap()
+        .unwrap();
     let catalog = app.mailbox_catalog().unwrap().as_ref().clone();
     app.configure_mailbox_providers(catalog, vec![custom])
         .unwrap();
@@ -47,6 +53,21 @@ async fn selecting_a_custom_store_rolls_over_a_full_pair_and_fetches_from_it() {
         .map(|r| r.decode().unwrap().store.decode().unwrap().store_id)
         .collect::<Vec<_>>();
     assert_eq!(routes, vec![custom]);
+    let after = app
+        .store()
+        .mailbox()
+        .current_sync_state(account)
+        .unwrap()
+        .unwrap();
+    assert!(after.authority_epoch > before.authority_epoch);
+    assert_eq!(
+        after.ext.key_epoch(after.authority_epoch),
+        after.authority_epoch
+    );
+    assert_ne!(
+        after.own_authority.decode().unwrap().seal_key,
+        before.own_authority.decode().unwrap().seal_key
+    );
     assert_eq!(
         app.mailbox_catalog().unwrap().stores().count(),
         3,
@@ -79,9 +100,9 @@ async fn selecting_a_custom_store_rolls_over_a_full_pair_and_fetches_from_it() {
     node.shutdown().await;
     host.shutdown().await;
 }
+mod acceptance;
 #[tokio::test]
-async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishes_the_new_route_once()
- {
+async fn enrollment_preserves_existing_access_and_publishes_only_the_added_route() {
     let host = Host::pair().await;
     let (_directory, app, node, root) = single_source_account(&host).await;
     let now = hub_core::time::unix_now_ms_saturating();
@@ -144,8 +165,8 @@ async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishe
     assert_eq!(after.routes.len(), 2);
     assert_eq!(before.plaintext_hash, after.plaintext_hash);
     assert_eq!(before.manifest_id, after.manifest_id);
-    assert_ne!(before.seal_key, after.seal_key);
-    assert_eq!(host.script.lock().unwrap().puts.len(), 1);
+    assert_eq!(before.seal_key, after.seal_key);
+    assert!(host.script.lock().unwrap().puts.is_empty());
     assert!(
         app.current_manifest_authority(node.identity().account_id())
             .unwrap()
@@ -236,11 +257,11 @@ async fn enrollment_with_unchanged_governance_reseals_the_old_route_and_publishe
             "publication bookkeeping must not keep rearming push"
         );
     }
-    assert_eq!(host.script.lock().unwrap().puts.len(), 1);
+    assert!(host.script.lock().unwrap().puts.is_empty());
     drop(push);
     let (app, node) = super::crash::reopen(app, node, _directory.path(), &host).await;
     assert_eq!(turn(&app, &node).await.authority_pages, 0);
-    assert_eq!(host.script.lock().unwrap().puts.len(), 1);
+    assert!(host.script.lock().unwrap().puts.is_empty());
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     host.shutdown().await;

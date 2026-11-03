@@ -46,8 +46,11 @@ use crate::{config::Config, now_ms};
     about = "Real-network bot swarm test for Yappers: spawns headless bots, drives a seeded scenario, verifies convergence"
 )]
 pub struct SwarmArgs {
+    /// Serve one local mailbox pair until stdin closes, without starting bots.
+    #[arg(long)]
+    pub serve_local_mailbox: Option<PathBuf>,
     /// Directed coverage ranks, after normal convergence (comma separated).
-    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=14))]
+    #[arg(long, value_delimiter = ',', value_parser = clap::value_parser!(u8).range(1..=30))]
     pub coverage: Vec<u8>,
     /// The small preset: about 5 people on 8 processes, a few minutes.
     /// `--spam-smoke` and `--faults` start from it anyway; `--chaos` is a
@@ -187,17 +190,28 @@ pub fn clock() -> String {
 pub fn main_entry() -> ExitCode {
     let _ = START.set(Instant::now());
     let args = SwarmArgs::parse();
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    if args.serve_local_mailbox.is_some() {
+        builder.worker_threads(2);
+    }
+    let runtime = match builder.enable_all().build() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("yappers-swarm: runtime: {error}");
             return ExitCode::from(2);
         }
     };
-    let code = runtime.block_on(run(args));
+    let code = if let Some(directory) = args.serve_local_mailbox {
+        match runtime.block_on(crate::mailbox::serve(&directory)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("local mailbox: {error}");
+                ExitCode::from(2)
+            }
+        }
+    } else {
+        runtime.block_on(run(args))
+    };
     runtime.shutdown_timeout(Duration::from_secs(5));
     code
 }
@@ -333,7 +347,10 @@ async fn run(args: SwarmArgs) -> ExitCode {
     }
     config.coverage.sort_unstable();
     config.coverage.dedup();
-    if config.coverage.iter().any(|rank| !(1..=14).contains(rank))
+    if config
+        .coverage
+        .iter()
+        .any(|rank| !((1..=14).contains(rank) || (16..=27).contains(rank) || *rank == 30))
         || (config.coverage.contains(&14) && !config.bloat.enabled)
         || (config.bloat.enabled && config.coverage.iter().any(|rank| *rank != 14))
         || (args.infra_off && !config.coverage.is_empty())
@@ -346,7 +363,12 @@ async fn run(args: SwarmArgs) -> ExitCode {
     if let Some(mailbox) = &args.mailbox {
         config.network.mailbox.clone_from(mailbox);
     }
-    if config.coverage.contains(&8) && config.network.mailbox != "local" {
+    if config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 8 | 23 | 25))
+        && config.network.mailbox != "local"
+    {
         eprintln!("synthetic push requires --mailbox local");
         return ExitCode::from(2);
     }
@@ -574,7 +596,11 @@ async fn run(args: SwarmArgs) -> ExitCode {
         None
     };
 
-    let local_push = if config.coverage.contains(&8) {
+    let local_push = if config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 8 | 23 | 25))
+    {
         if config.network.mailbox != "local" {
             eprintln!("synthetic push requires --mailbox local");
             return ExitCode::from(2);
@@ -684,7 +710,7 @@ async fn run(args: SwarmArgs) -> ExitCode {
             .expect("serializable push capability");
         env.push(("HUB_SWARM_PUSH_LOCAL".into(), cap));
     }
-    if config.coverage.contains(&9) {
+    if config.coverage.iter().any(|rank| matches!(rank, 9 | 20)) {
         env.push(("HUB_SWARM_RESTORE_FIXTURE".into(), "1".into()));
     }
     env.extend(profiled_bot_env());
@@ -992,6 +1018,9 @@ async fn flow(run: &Arc<Run>, exec: &Arc<Exec>) {
     phase("files");
     verify_files(run).await;
     if !run.config.coverage.is_empty() {
+        // Base snapshots and file checks are complete. Free its discovery
+        // ports and background traffic before the independent probe fleets.
+        run.fleet.stop_all(true).await;
         phase("coverage");
         let findings = coverage::run(exec, run.push.as_ref()).await;
         run.outcome
@@ -1516,7 +1545,12 @@ fn apply_bloat_flags(args: &SwarmArgs, config: &mut Config) -> Result<(), String
 }
 
 fn finish(run: &Arc<Run>, interrupted: bool) -> ExitCode {
-    if run.config.coverage.contains(&9) {
+    if run
+        .config
+        .coverage
+        .iter()
+        .any(|rank| matches!(rank, 9 | 20))
+    {
         for slot in run.fleet.slots() {
             let _ = std::fs::remove_file(slot.work_dir.join("recovery-words"));
         }

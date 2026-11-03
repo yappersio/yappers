@@ -13,8 +13,8 @@ use hub_core::{
         DirectMessageText,
     },
     dm_history::{
-        DecodedDmHistoryEntry, DmHistoryClear, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt,
-        DmHistoryEntry, DmHistoryMessage, DmHistoryReaction, DmHistoryRead,
+        DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
+        DmHistoryMessage, DmHistoryReaction, DmHistoryRead,
     },
     ids::{AccountId, ContentId, DeliveryId, PacketId},
     packet::PacketEnvelope,
@@ -759,18 +759,6 @@ impl<'app> MessageHistoryUseCases<'app> {
                     ext: Default::default(),
                 }),
             )?),
-            MessageArchiveHistoryEntry::Clear {
-                history_seq,
-                peer_account_id,
-                through_created_at_ms,
-            } => Ok(DmHistoryEntry::encode(
-                *history_seq,
-                *peer_account_id,
-                &DecodedDmHistoryEntry::Clear(DmHistoryClear {
-                    through_created_at_ms: *through_created_at_ms,
-                    ext: Default::default(),
-                }),
-            )?),
         }
     }
 
@@ -813,15 +801,15 @@ impl<'app> MessageHistoryUseCases<'app> {
             .app
             .store()
             .message_archive()
-            .clear_conversation_with_outcome_at(
-                local_account,
-                peer,
-                message_history_now_ms()?,
-                crate::dm_history::carries_to_siblings(self.app, local_account),
-            )?;
+            .clear_conversation_with_outcome_at(local_account, peer, message_history_now_ms()?)?;
         self.app.request_dm_pin_cleanup();
         if changed {
-            self.app.notify_dm_history_changed(local_account);
+            let _ = self.app.publish_state_invalidation(
+                local_account,
+                [crate::StateInvalidationScope::Conversation {
+                    peer_account_id: peer,
+                }],
+            );
         }
         Ok(removed)
     }

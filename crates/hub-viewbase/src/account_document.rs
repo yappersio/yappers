@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use automerge::{
-    AutoCommit, ReadDoc, ScalarValue,
+    AutoCommit, Change, ReadDoc, ScalarValue,
     legacy::{Key, ObjectId, OpType},
 };
 use data_encoding::HEXLOWER;
@@ -685,6 +685,65 @@ pub fn carries_core_origin(
     })
 }
 
+/// Checks incoming changes' append-only schema and aggregate decode limits
+/// before Automerge applies them, including changes with missing dependencies.
+pub fn validate_account_document_changes(
+    changes: &[Change],
+    descriptor: &AccountDocumentDescriptor,
+    limits: DocumentLimits,
+    catalog: Option<&crate::domain::DocumentCatalog>,
+    check_work: &impl Fn() -> Result<(), DocumentError>,
+) -> Result<(), DocumentError> {
+    if changes.len() > limits.max_changes {
+        return Err(DocumentError::ChangesLimit {
+            actual: changes.len(),
+            limit: limits.max_changes,
+        });
+    }
+    let operations = changes
+        .iter()
+        .fold(0_usize, |total, change| total.saturating_add(change.len()));
+    if operations > limits.max_operations {
+        return Err(DocumentError::OperationsLimit {
+            actual: operations,
+            limit: limits.max_operations,
+        });
+    }
+    let origins = carried_origins(descriptor);
+    let mut canonical_bytes = 0_usize;
+    for (change_index, change) in changes.iter().enumerate() {
+        check_work()?;
+        for (operation_index, operation) in change.decode().operations.into_iter().enumerate() {
+            check_work()?;
+            if let OpType::Put(ScalarValue::Bytes(bytes)) = &operation.action {
+                canonical_bytes = canonical_bytes.saturating_add(bytes.len());
+                if canonical_bytes > limits.max_canonical_bytes {
+                    return Err(DocumentError::CanonicalBytesLimit {
+                        actual: canonical_bytes,
+                        limit: limits.max_canonical_bytes,
+                    });
+                }
+            }
+            if matches!(
+                classify_operation(
+                    operation,
+                    descriptor,
+                    OperationLocation {
+                        change_index,
+                        operation_index
+                    },
+                    catalog,
+                    origins.as_ref()
+                ),
+                ClassifiedOperation::Rejected(_)
+            ) {
+                return Err(DocumentError::SchemaViolations { count: 1 });
+            }
+        }
+    }
+    Ok(())
+}
+
 fn classify_operation(
     operation: automerge::legacy::Op,
     descriptor: &AccountDocumentDescriptor,
@@ -850,6 +909,8 @@ pub enum RejectedDocumentOperationReason {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DocumentError {
+    #[error("document worker deadline elapsed")]
+    WorkDeadline,
     #[error("document descriptor cannot be canonically derived")]
     InvalidDescriptor,
     #[error("document id does not match descriptor")]

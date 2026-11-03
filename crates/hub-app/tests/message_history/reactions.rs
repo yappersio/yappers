@@ -115,9 +115,8 @@ async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_ope
             .reactors,
         vec![fixture.peer_account_id()]
     );
-    // A valid own event older than the retained removal is sent as a no-op.
-    // It must not report that the still-visible target disappeared.
-    let stale = DirectMessageReaction {
+    // A later user action wins even when the local clock moved backwards.
+    let after_clock_change = DirectMessageReaction {
         version: WireVersion::new(),
         target,
         emoji: ChannelReactionEmoji::new("👍".to_owned()).unwrap(),
@@ -126,20 +125,38 @@ async fn reactions_send_for_both_target_directions_receive_peer_receipts_and_ope
     };
     fixture.send_outgoing_as(
         DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
-        &encode_canonical_body(&stale).unwrap(),
+        &encode_canonical_body(&after_clock_change).unwrap(),
         2500,
         122,
     );
     let retained = conversation(&fixture);
+    let reactors: BTreeSet<_> = retained
+        .iter()
+        .find(|message| message.delivery_id == target)
+        .unwrap()
+        .reactions[0]
+        .reactors
+        .iter()
+        .copied()
+        .collect();
     assert_eq!(
-        retained
-            .iter()
-            .find(|message| message.delivery_id == target)
-            .unwrap()
-            .reactions[0]
-            .reactors,
-        vec![fixture.peer_account_id()]
+        reactors,
+        BTreeSet::from([fixture.local_account_id(), fixture.peer_account_id()])
     );
+    let own = fixture
+        .app
+        .store()
+        .message_archive()
+        .reactions(
+            fixture.local_account_id(),
+            fixture.peer_account_id(),
+            target,
+        )
+        .unwrap()
+        .into_iter()
+        .find(|reaction| reaction.reactor() == fixture.local_account_id())
+        .unwrap();
+    assert!(own.reacted_at_ms() > 5_000);
     assert!(matches!(
         fixture.app.message_history().reaction_draft(
             &fixture.local.device,

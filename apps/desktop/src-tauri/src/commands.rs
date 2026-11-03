@@ -262,20 +262,24 @@ const fn profile_avatar_code(error: hub_core::profile_avatar::SmallAvatarError) 
 /// the UI thread.
 #[tauri::command]
 pub async fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
-    match app.try_state::<DesktopState>() {
-        Some(state) => state.snapshot().map_err(Into::into),
-        None => Err(CommandError {
-            code: app
-                .try_state::<crate::startup_recovery::DesktopStartup>()
+    opened_state(&app).await?.snapshot().map_err(Into::into)
+}
+
+/// The two initial reads (snapshot and lock status) must not race the background open.
+pub(crate) async fn opened_state(app: &AppHandle) -> Result<State<'_, DesktopState>, CommandError> {
+    if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
+        startup.wait_for_open().await;
+    }
+    app.try_state::<DesktopState>().ok_or_else(|| {
+        CommandError::from_code(
+            app.try_state::<crate::startup_recovery::DesktopStartup>()
                 .and_then(|startup| startup.failure())
                 .map_or(
                     "store_unavailable",
                     crate::state::DesktopStartupFailure::code,
                 ),
-            entry: None,
-            retry_at_ms: None,
-        }),
-    }
+        )
+    })
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]

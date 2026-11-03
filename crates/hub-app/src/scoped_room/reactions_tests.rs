@@ -273,6 +273,7 @@ fn view_of(account: &TestAccount, message: Message) -> ScopedMessageView {
         message_id,
         ..
     } = message;
+    super::test_support::finish_deferred_index(&account.app, room_id);
     let page = ScopedMessagePageRequest {
         before: None,
         limit: 50,
@@ -490,8 +491,8 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
     assert_eq!(
         derived::message_rows(store, topic, view.create_operation_id)
             .expect("count the message's derived rows"),
-        2,
-        "the reaction's state and chip"
+        3,
+        "the reaction's state, chip and ordered entry"
     );
 
     rooms
@@ -1425,8 +1426,8 @@ async fn two_stores_fed_in_different_orders_derive_equal_rows() {
     assert_eq!(
         derived::message_rows(owner.app.store(), topic, with_file.create_operation_id)
             .expect("count the attachment message's rows"),
-        3,
-        "a reaction's state and chip, and the references"
+        4,
+        "a reaction's state, chip and ordered entry, and the references"
     );
     assert!(queue_states(&owner, room_id).is_empty());
     assert!(queue_states(&observer, room_id).is_empty());
@@ -2132,6 +2133,7 @@ fn session_catch_up(asker: &TestAccount, holder: &TestAccount, room_id: RoomId) 
             topic,
             &targets,
             &mut budget,
+            None,
         );
     }
     let mut carried = 0;
@@ -2195,6 +2197,12 @@ fn a_sessions_answers_stop_at_its_budget() {
     assert_eq!(budget.take(400, start), 400);
     assert_eq!(budget.take(400, start), 112, "the rest of the burst of 512");
     assert_eq!(budget.take(400, start), 0);
+    for tenth in 1..10 {
+        assert_eq!(
+            budget.take(400, start + std::time::Duration::from_millis(tenth * 100)),
+            0
+        );
+    }
     let later = start + std::time::Duration::from_secs(2);
     assert_eq!(budget.take(400, later), 64, "two seconds at 32 a second");
     let much_later = later + std::time::Duration::from_secs(3_600);
@@ -2322,4 +2330,52 @@ fn a_kicked_reactors_reactions_go_everywhere_and_come_back_after_a_rejoin() {
 #[test]
 fn a_leaving_reactors_reactions_go_everywhere_and_come_back_after_a_rejoin() {
     a_departed_reactors_reactions_go_everywhere(true);
+}
+
+#[test]
+fn a_backdated_reaction_counts_no_earlier_than_its_target_message() {
+    let owner = TestAccount::create("reaction-time-owner");
+    let reader = TestAccount::create("reaction-time-reader");
+    let (room, channel) = room_with_member(&owner, &reader, 1_000);
+    let message = send(&owner, room, channel, "target", 2_000);
+    catch_up(&owner, &reader, room, channel);
+    react(&owner, message, THUMBS_UP, true, 1);
+    let signed = records(&owner, room, channel);
+    reader
+        .app
+        .scoped_rooms()
+        .receive_reaction_states(room, signed)
+        .unwrap();
+    assert_eq!(
+        view_of(&reader, message).reactions,
+        [chip(THUMBS_UP, 1, false)]
+    );
+    let topic = index::channel_topic(room, channel).unwrap();
+    let stored = reaction_states::stored(
+        reader.app.store(),
+        topic,
+        message.create_operation_id,
+        owner.account_id(),
+    )
+    .unwrap()
+    .unwrap();
+    let target_time = index::IndexBatch::new(&reader.app, room)
+        .reaction_target(message.create_operation_id)
+        .unwrap()
+        .unwrap()
+        .created_at_ms;
+    assert!(target_time >= 2_000);
+    assert_eq!(stored.set, [(THUMBS_UP.to_owned(), target_time)]);
+    assert_eq!(
+        reaction_states::stored(
+            owner.app.store(),
+            topic,
+            message.create_operation_id,
+            owner.account_id()
+        )
+        .unwrap()
+        .unwrap()
+        .set,
+        stored.set
+    );
 }

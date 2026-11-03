@@ -14,7 +14,7 @@ const MAX_RETIREMENT_HEADS: usize = 32;
 #[derive(Default)]
 struct RemovalScan {
     after: Option<DeliveryId>,
-    found: bool,
+    found: Option<DeliveryId>,
 }
 
 struct PeerState {
@@ -81,7 +81,7 @@ impl RouteReconcileBook {
         projection: &hub_viewbase::ValidatedAccountViewCheckpoint,
         peer: AccountId,
         now: u64,
-    ) -> Result<Option<bool>, AccountNetworkRuntimeError> {
+    ) -> Result<Option<Option<DeliveryId>>, AccountNetworkRuntimeError> {
         let local = projection.checkpoint().account_id;
         let scan = self.removal_scans.entry(peer).or_default();
         let (page, next) = app
@@ -95,7 +95,7 @@ impl RouteReconcileBook {
             self.work.removal_rows += page.len();
         }
         for delivery in page {
-            scan.found |= crate::queued_friend_control::is_owned_pending_removal_with_projection(
+            if crate::queued_friend_control::is_owned_pending_removal_with_projection(
                 app,
                 device,
                 local,
@@ -106,7 +106,9 @@ impl RouteReconcileBook {
                 DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
                     Box::new(error),
                 ))
-            })?;
+            })? {
+                scan.found.get_or_insert(delivery.envelope.delivery_id);
+            }
         }
         scan.after = next;
         if next.is_some() {
@@ -414,8 +416,8 @@ async fn reconcile_inner(
         }
         let ordinary = contact
             .is_some_and(|c| c.state == ContactState::PENDING || c.state == ContactState::ACCEPTED);
-        let mut removal_only = false;
-        if !ordinary && contact.is_none_or(|c| c.state != ContactState::BLOCKED) {
+        let mut removal = None;
+        if !ordinary {
             let found = match runtime.route_reconcile.scan_removal(
                 &runtime.app,
                 &runtime.server.signing_device(),
@@ -432,8 +434,9 @@ async fn reconcile_inner(
             let Some(found) = found else {
                 continue;
             };
-            removal_only = found;
+            removal = found;
         }
+        let removal_only = removal.is_some();
         let mut planned = match plan_peer(
             &runtime.app,
             identity,
@@ -443,7 +446,7 @@ async fn reconcile_inner(
             contact,
             peer,
             ordinary,
-            removal_only,
+            removal,
             now,
             &mut runtime.route_reconcile,
         ) {
@@ -748,11 +751,12 @@ fn plan_peer(
     contact: Option<&hub_core::view::ContactView>,
     peer: AccountId,
     ordinary: bool,
-    removal_only: bool,
+    removal: Option<DeliveryId>,
     now: u64,
     book: &mut RouteReconcileBook,
 ) -> Result<PointPlan, AccountNetworkRuntimeError> {
     let local = identity.account_id();
+    let removal_only = removal.is_some();
     let planned = if ordinary || removal_only {
         #[cfg(test)]
         {
@@ -782,8 +786,8 @@ fn plan_peer(
                 let mut route = route;
                 let direct_only = false;
                 route = route.with_mailbox(app, Arc::clone(&device))?;
-                if removal_only {
-                    route = route.for_owned_removals();
+                if let Some(delivery) = removal {
+                    route = route.for_owned_removal(delivery);
                 }
                 let mut hash = blake3::Hasher::new();
                 hash.update(
@@ -802,6 +806,9 @@ fn plan_peer(
                 }
                 hash.update(authority.manifest().manifest_id.as_bytes());
                 hash.update(&[u8::from(removal_only)]);
+                if let Some(delivery) = removal {
+                    hash.update(delivery.as_bytes());
+                }
                 if let Some(expires) = expires {
                     book.deadline(peer, expires);
                 }
@@ -835,11 +842,10 @@ fn plan_peer(
             }
             Err(error) if is_unresolved_contact_route(&error) => {
                 let chosen = BTreeSet::from([peer]);
-                let removals = if removal_only {
-                    chosen.clone()
-                } else {
-                    BTreeSet::new()
-                };
+                let removals = removal
+                    .map(|delivery| (peer, delivery))
+                    .into_iter()
+                    .collect();
                 let routes = build_routes_selected(
                     app,
                     identity,

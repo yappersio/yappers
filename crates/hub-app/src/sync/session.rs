@@ -531,11 +531,19 @@ impl OwnedDocumentSyncSession {
             return (Err(error), CachedUpdate::Unchanged);
         }
         let mut candidate_state = self.peer_state.clone();
-        let received = match peer.document.receive_sync_message(
+        let received = match peer.document.receive_sync_message_checked(
             &mut candidate_state,
             message,
             peer.summary.map(|summary| summary.byte_len),
             peer.summary.is_some() && self.app.document_cache.enabled(),
+            || {
+                self.ensure_active()
+                    .map_err(|_| super::DocumentError::WorkDeadline)?;
+                if Instant::now() >= self.budget.deadline() {
+                    return Err(super::DocumentError::WorkDeadline);
+                }
+                Ok(())
+            },
         ) {
             Ok(received) => received,
             Err(error) => {

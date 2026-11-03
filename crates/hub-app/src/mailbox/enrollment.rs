@@ -154,6 +154,7 @@ fn rollover(
             introduction: retained.store.clone(),
             ext: retained.ext.clone(),
         }],
+        None,
     )?;
     state.publisher_revision = state
         .publisher_revision

@@ -720,6 +720,192 @@ async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs
     assert!(state.shutdown_network().await.is_clean());
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_transient_restart_recovers_through_startup_retries_and_keeps_its_failure() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mailbox = super::mailbox_test_support::Mailbox::new().await;
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            DesktopState::open_with_network(
+                Some(directory.path()),
+                Some(DesktopNetworkConfig::local()),
+            )
+            .unwrap(),
+        );
+        state.create_account().await.unwrap();
+        mailbox.configure(&state).await;
+        let owner = state.clone();
+        let published = Arc::new(Mutex::new(Vec::new()));
+        let observed = published.clone();
+        let runner = tokio::spawn(async move {
+            owner
+                .keep_starting_network(|_| observed.lock().unwrap().push(owner.network_condition()))
+                .await;
+        });
+        while state.network_condition().status != NetworkStatus::Ready {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let account = state.event_account_id().unwrap();
+        let generation = state.network_generation_value.load(Ordering::Acquire);
+        crate::network::set_full_network_start_error(
+            account,
+            generation,
+            hub_app::AccountNetworkSupervisorError::AuthorityUnstable,
+        );
+        let during_retry = Arc::new(Mutex::new(None));
+        let observed = during_retry.clone();
+        let probe = state.clone();
+        crate::network::set_before_full_network_start_hook(
+            account,
+            generation + 1,
+            Box::new(move || {
+                *observed.lock().unwrap() = Some(probe.network_condition());
+                true
+            }),
+        );
+        {
+            let _transition = state.network_owner_transition.lock().await;
+            let mut network = state.network.lock().await;
+            assert!(
+                !state
+                    .restart_network_for_settings(&mut network, generation)
+                    .await
+            );
+            assert!(!network.is_running());
+        }
+        let failure = state.network_condition();
+        assert_eq!(failure.status, NetworkStatus::Starting);
+        assert!(failure.failure.is_some());
+        // A concurrent diagnostic/refresh must not replace the cause with "runtime unavailable".
+        state.set_runtime_network_status_for_generation(generation, true, false, None);
+        assert_eq!(state.network_condition(), failure);
+        state.set_runtime_network_status_for_generation(generation, true, true, None);
+        assert_eq!(state.network_condition(), failure);
+        while state.network_condition().status != NetworkStatus::Ready {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(*during_retry.lock().unwrap(), Some(failure));
+        assert!(published.lock().unwrap().contains(&failure));
+        assert_eq!(state.network_failure_code(), None);
+        assert_eq!(state.network.lock().await.owner_kind(), Some("full"));
+
+        // Permanent replacement failures retain their error, without requesting another start.
+        let generation = state.network_generation_value.load(Ordering::Acquire);
+        let before = *state.network_start_retry.borrow();
+        crate::network::set_full_network_start_error(
+            account,
+            generation,
+            hub_app::AccountNetworkSupervisorError::Stopped,
+        );
+        {
+            let _transition = state.network_owner_transition.lock().await;
+            let mut network = state.network.lock().await;
+            assert!(
+                !state
+                    .restart_network_for_settings(&mut network, generation)
+                    .await
+            );
+        }
+        assert_eq!(state.network_condition().status, NetworkStatus::Error);
+        assert_eq!(*state.network_start_retry.borrow(), before);
+        assert!(state.shutdown_network().await.is_clean());
+        runner.await.unwrap();
+        mailbox.shutdown().await;
+    })
+    .await
+    .expect("restart recovery must finish");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_restart_retry_is_cancelled_by_a_new_generation_or_shutdown() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        for shutdown in [false, true] {
+            let mailbox = super::mailbox_test_support::Mailbox::new().await;
+            let directory = tempfile::tempdir().unwrap();
+            let state = Arc::new(
+                DesktopState::open_with_network(
+                    Some(directory.path()),
+                    Some(DesktopNetworkConfig::local()),
+                )
+                .unwrap(),
+            );
+            state.create_account().await.unwrap();
+            mailbox.configure(&state).await;
+            let owner = state.clone();
+            let (waiting, in_backoff) = tokio::sync::oneshot::channel();
+            let runner = tokio::spawn(async move {
+                let mut waiting = Some(waiting);
+                owner
+                    .keep_starting_network(|_| {
+                        if owner.network_condition().failure.is_some()
+                            && owner.network_start_retry.borrow().is_some()
+                            && let Some(waiting) = waiting.take()
+                        {
+                            let _ = waiting.send(());
+                        }
+                    })
+                    .await;
+            });
+            while state.network_condition().status != NetworkStatus::Ready {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let generation = state.network_generation_value.load(Ordering::Acquire);
+            let account = state.event_account_id().unwrap();
+            crate::network::set_full_network_start_error(
+                account,
+                generation,
+                hub_app::AccountNetworkSupervisorError::AuthorityUnstable,
+            );
+            {
+                let _transition = state.network_owner_transition.lock().await;
+                let mut network = state.network.lock().await;
+                assert!(
+                    !state
+                        .restart_network_for_settings(&mut network, generation)
+                        .await
+                );
+            }
+            let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let count = starts.clone();
+            crate::network::set_before_full_network_start_hook(
+                account,
+                generation + 1,
+                Box::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    true
+                }),
+            );
+            in_backoff.await.unwrap();
+            assert!(state.operations.try_lock().is_ok());
+            assert!(state.network.try_lock().is_ok());
+            if shutdown {
+                assert!(state.shutdown_network().await.is_clean());
+            } else {
+                // Supersede it even after its timer fires, while it waits for operations.
+                let operations = state.operations.lock().await;
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+                let next = state.begin_network_generation();
+                drop(operations);
+                tokio::task::yield_now().await;
+                assert_eq!(state.network_generation_value.load(Ordering::Acquire), next);
+            }
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert_eq!(starts.load(Ordering::SeqCst), 0);
+            assert!(!state.network.lock().await.is_running());
+            crate::network::clear_before_full_network_start_hook(account, generation + 1);
+            if !shutdown {
+                assert!(state.shutdown_network().await.is_clean());
+            }
+            runner.await.unwrap();
+            mailbox.shutdown().await;
+        }
+    })
+    .await
+    .expect("restart cancellation must finish");
+}
+
 // The desktop account helper uses the real platform vault. Linux coverage belongs
 // in the native smoke harness, which snapshots and restores Secret Service.
 #[cfg(windows)]

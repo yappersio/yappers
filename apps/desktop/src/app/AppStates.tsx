@@ -130,7 +130,7 @@ const FRESH_START_CODES: ReadonlySet<string> = new Set([
   "store_open_failed",
 ]);
 
-function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
+export function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   const { messages, locale } = useI18n();
   const confirm = useConfirm();
   const [retrying, setRetrying] = useState(false);

@@ -242,7 +242,7 @@ fn a_late_kick_retracts_a_tombstone_without_losing_existing_reactions() {
     let signed_reactions = owner
         .app
         .scoped_rooms()
-        .reaction_states_for(room, channel, observer.id, &[sent.operation_id])
+        .reaction_states_for(room, channel, observer.id, &[sent.operation_id], (None, 65))
         .unwrap();
     assert_eq!(signed_reactions.len(), 1);
     observer
@@ -309,7 +309,7 @@ fn a_late_kick_retracts_a_tombstone_without_losing_existing_reactions() {
         account
             .app
             .scoped_rooms()
-            .reaction_states_for(room, channel, observer.id, &[sent.operation_id])
+            .reaction_states_for(room, channel, observer.id, &[sent.operation_id], (None, 65))
             .unwrap()
     };
     assert_eq!(retained(&observer), retained(&owner));

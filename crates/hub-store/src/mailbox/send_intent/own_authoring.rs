@@ -61,22 +61,6 @@ impl MailboxRepository<'_> {
             )
             .map_err(Into::into)
     }
-    /// Clears a conversation and stages its exact own-history carrier in that writer.
-    pub fn clear_with_own_history(
-        &self,
-        device: &DeviceKeyBundle,
-        account: AccountId,
-        peer: AccountId,
-        now_ms: u64,
-        composer: &dyn OwnHistoryComposer,
-    ) -> MailboxResult<(u64, bool)> {
-        self.require_own_history_actor(device, account)?;
-        let author = self.prepare_own_history_author(device, composer)?;
-        self.store
-            .message_archive()
-            .clear_with_author(account, peer, now_ms, author.is_some(), author.as_ref())
-            .map_err(Into::into)
-    }
     fn require_own_history_actor(
         &self,
         device: &DeviceKeyBundle,
@@ -192,8 +176,7 @@ fn prepare_draft(
         | MessageArchiveHistoryEntry::Edit { history_seq, .. }
         | MessageArchiveHistoryEntry::Delete { history_seq, .. }
         | MessageArchiveHistoryEntry::Reaction { history_seq, .. }
-        | MessageArchiveHistoryEntry::Read { history_seq, .. }
-        | MessageArchiveHistoryEntry::Clear { history_seq, .. } => *history_seq,
+        | MessageArchiveHistoryEntry::Read { history_seq, .. } => *history_seq,
     };
     if sequence != intent.history_seq {
         return Err(MailboxError::ImmutableConflict);
@@ -223,9 +206,7 @@ fn prepare_draft(
         MessageArchiveHistoryEntry::Edit { edit, .. } => edit.target(),
         MessageArchiveHistoryEntry::Delete { target, .. } => *target,
         MessageArchiveHistoryEntry::Reaction { reaction, .. } => reaction.target(),
-        MessageArchiveHistoryEntry::Read { .. } | MessageArchiveHistoryEntry::Clear { .. } => {
-            intent.delivery_id
-        }
+        MessageArchiveHistoryEntry::Read { .. } => intent.delivery_id,
     };
     CompactSend::own_history(
         &composed.packet,

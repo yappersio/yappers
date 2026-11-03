@@ -54,10 +54,12 @@ pub struct ContentResourceSettingsResponse {
     /// and content limits govern (test round 1, T38).
     ciphertext_bytes: u64,
     content_count: u32,
-    /// The user's own: uploads and every DM file, received ones included;
-    /// always kept, never counted against the limits.
+    /// Own uploads, protected from automatic cache eviction.
     own_ciphertext_bytes: u64,
     own_content_count: u32,
+    /// Received chat files are protected too, and accounted for separately.
+    received_ciphertext_bytes: u64,
+    received_content_count: u32,
     decision: ContentDecisionSnapshot,
 }
 
@@ -381,6 +383,8 @@ impl DesktopState {
             content_count: evaluation.usage.content_count,
             own_ciphertext_bytes: evaluation.usage.own_ciphertext_bytes,
             own_content_count: evaluation.usage.own_content_count,
+            received_ciphertext_bytes: evaluation.usage.received_ciphertext_bytes,
+            received_content_count: evaluation.usage.received_content_count,
             decision: evaluation.decision.into(),
         })
     }

@@ -1379,6 +1379,8 @@ export function mockState() {
       contentCount: 2,
       ownCiphertextBytes: 131_072,
       ownContentCount: 1,
+      receivedCiphertextBytes: 0,
+      receivedContentCount: 0,
       decision: "allowed",
     },
   };

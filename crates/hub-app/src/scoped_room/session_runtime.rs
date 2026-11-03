@@ -3809,6 +3809,7 @@ async fn run(
                                 }
                             }
                             Some(OutboundAttemptOutcome::Redemption(Ok(handle))) => {
+                                refresh_directory(&app, local_account_id, &directory);
                                 let issuer = key.1.member().unwrap_or(local_account_id);
                                 let peer = SessionPeer::of(
                                     issuer,

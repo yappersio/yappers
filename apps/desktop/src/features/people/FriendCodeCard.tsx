@@ -1,5 +1,5 @@
 import { QrCode, RefreshCw } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -12,9 +12,10 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { ShortCodeCard } from "../shortCodes/ShortCodeCard";
 
-import { useFriendCodeMasked } from "./friendCodeMask";
+import { friendCodeMasked, useFriendCodeMasked } from "./friendCodeMask";
 import {
   FRIEND_CODE_REFRESH_MS,
+  friendCodeStore,
   loadFriendCode,
   refreshFriendCode,
   rotateFriendCode,
@@ -73,6 +74,8 @@ export function FriendCodeCard({
   const confirm = useConfirm();
   const entry = useFriendCode(accountId);
   const [qrOpen, setQrOpen] = useState(false);
+  const copyGeneration = useRef(0);
+  useEffect(() => { copyGeneration.current++; return () => { copyGeneration.current++; }; }, [accountId]);
   const masked = useFriendCodeMasked();
   const changeCode = () =>
     void confirm(
@@ -145,6 +148,13 @@ export function FriendCodeCard({
     body = (
       <>
         <ShortCodeCard
+          copyValue={async () => {
+            const generation = copyGeneration.current;
+            await refreshFriendCode(accountId);
+            if (generation !== copyGeneration.current) return null;
+            const fresh = friendCodeStore.getState().entry;
+            return !friendCodeMasked() && fresh?.accountId === accountId && fresh.phase === "ready" ? fresh.code : null;
+          }}
           kind="friend"
           code={code}
           caption={text.friendCodeDetail}

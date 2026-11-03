@@ -34,9 +34,17 @@ mailbox_body! {
         entry_id: [u8; 16],
     }
 }
+crate::codec::extensions! {
+    /// Root approval of a content version distinct from authority-key generation.
+    pub struct RequestBootstrapExtensions {
+        /// Absent binds the authority version through its KDF generation.
+        4 => authority_epoch: u32,
+    }
+}
+
 mailbox_body! {
     /// Root-signed request keys and authority-access binding.
-    RequestBootstrap, max=456, ext=64, {
+    RequestBootstrap, max=456, ext=64, ext_type=RequestBootstrapExtensions, {
         /// Request epoch, independent of ordinary allocation encryption epoch.
         epoch: u32,
         /// Root-pinned X25519 request encryption public key.

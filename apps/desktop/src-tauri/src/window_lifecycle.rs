@@ -89,6 +89,11 @@ impl RevealLatch {
     fn mark(&self) {
         self.revealed.store(true, Ordering::Release);
     }
+
+    async fn watchdog(&self, coordinator: &QuitCoordinator) -> bool {
+        tokio::time::sleep(REVEAL_WATCHDOG).await;
+        coordinator.phase() == QuitPhase::Running && self.claim()
+    }
 }
 
 struct TrayMenuItems {
@@ -182,10 +187,9 @@ pub fn install(app: &mut App) -> tauri::Result<()> {
 
 fn spawn_reveal_watchdog(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(REVEAL_WATCHDOG).await;
-        if app.state::<QuitCoordinator>().phase() != QuitPhase::Running
-            || !app.state::<RevealLatch>().claim()
-        {
+        let latch = app.state::<RevealLatch>();
+        let coordinator = app.state::<QuitCoordinator>();
+        if !latch.watchdog(&coordinator).await {
             return;
         }
         if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
@@ -204,14 +208,17 @@ pub fn reveal_main_window(app: AppHandle, red: u8, green: u8, blue: u8) {
         return;
     };
     let _ = window.set_background_color(Some(Color(red, green, blue, 255)));
-    if app.state::<QuitCoordinator>().phase() == QuitPhase::Running
-        && app.state::<RevealLatch>().claim()
-    {
+    if app.state::<QuitCoordinator>().phase() != QuitPhase::Running {
+        return;
+    }
+    if app.state::<RevealLatch>().claim() {
         let _ = window.show();
         let _ = window.eval("window.dispatchEvent(new Event('yappers-main-visible'))");
-        #[cfg(windows)]
-        let _ = crate::windows_update::configuration_ready(&app);
     }
+    // The watchdog may have revealed it already. A real frontend first frame still
+    // acknowledges the update even while the store is being repaired.
+    #[cfg(windows)]
+    let _ = crate::windows_update::configuration_ready(&app);
 }
 
 /// Brings the main window back, unminimised, shown and focused, as the tray's
@@ -397,6 +404,72 @@ mod tests {
         let hidden_to_tray = RevealLatch::default();
         hidden_to_tray.mark();
         assert!(!hidden_to_tray.claim());
+    }
+
+    #[test]
+    fn platform_startup_uses_one_shared_nonblocking_open_task() {
+        let source = include_str!("lib.rs").replace("\r\n", "\n");
+        let setup = source
+            .split_once(".setup(move |app| {")
+            .unwrap()
+            .1
+            .split_once(".invoke_handler(")
+            .unwrap()
+            .0;
+        assert!(!setup.contains("block_on("));
+        assert!(!setup.contains("startup.open().await"));
+        assert!(setup.contains(
+            "#[cfg(any(target_os = \"android\", target_os = \"ios\"))]\n            spawn_startup_open(app.handle().clone());"
+        ));
+        assert!(
+            setup.find("window_lifecycle::install(app)?").unwrap()
+                < setup
+                    .find("spawn_startup_open(app.handle().clone())")
+                    .unwrap()
+        );
+        let (ready, worker) = source.split_once("fn spawn_startup_open(").unwrap();
+        let ready = ready.split_once("app.run(|app, event| {").unwrap().1;
+        assert!(ready.contains(
+            "#[cfg(not(any(target_os = \"android\", target_os = \"ios\")))]\n        if ready {"
+        ));
+        assert!(
+            ready
+                .find("single_instance::release_startup_guard(app)")
+                .unwrap()
+                < ready.find("spawn_startup_open(app.clone())").unwrap()
+        );
+        assert_eq!(worker.matches("startup.open().await").count(), 1);
+        assert!(worker.contains("tauri::async_runtime::spawn(async move"));
+        assert!(
+            worker.find("startup.open().await").unwrap()
+                < worker.find("start_services(&app)").unwrap()
+        );
+        assert!(worker.contains(".backup_exclusion_failed()"));
+        assert!(worker.contains("StartupStoreNotice::ios_backup_exclusion_failed"));
+        assert!(worker.contains("startup.initial_open_done.send_replace(true)"));
+    }
+
+    #[tokio::test]
+    async fn a_slow_store_open_does_not_hold_the_window_reveal_watchdog() {
+        let coordinator = QuitCoordinator::default();
+        let latch = RevealLatch::default();
+        let root = tempfile::tempdir().unwrap();
+        let startup = std::sync::Arc::new(crate::startup_recovery::DesktopStartup::new(
+            Some(root.path().to_owned()),
+            None,
+        ));
+        let (release, gate) = std::sync::mpsc::channel();
+        *startup.open_gate.lock().unwrap() = Some(gate);
+        let opener = startup.clone();
+        let opening = tauri::async_runtime::spawn(async move { opener.open().await });
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), latch.watchdog(&coordinator))
+                .await
+                .expect("the watchdog must reveal while open is held")
+        );
+        assert!(!opening.inner().is_finished());
+        release.send(()).unwrap();
+        assert!(opening.await.unwrap().is_ok());
     }
 
     #[test]

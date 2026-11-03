@@ -6,6 +6,9 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+swarm-hooks = []
+
 [dependencies]
 hub-core.workspace = true
 hub-crypto.workspace = true

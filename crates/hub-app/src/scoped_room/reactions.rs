@@ -206,6 +206,7 @@ impl ScopedRoomUseCases {
             sealed,
             ext: ReactionStateExt::default(),
         })?;
+        let set = reaction_states::entries_of(&payload, found.created_at_ms);
         let old = held
             .as_ref()
             .map(reaction_states::StoredState::counted_entries)

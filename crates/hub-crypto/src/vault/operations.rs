@@ -847,10 +847,7 @@ impl VaultRecord {
                 throttle.reset();
                 Ok(session)
             }
-            Err(_) => {
-                throttle.record_failure(now_ms);
-                Err(VaultError::UnlockFailed)
-            }
+            Err(_) => Err(VaultError::InvalidPayload),
         }
     }
 
@@ -867,10 +864,7 @@ impl VaultRecord {
                 throttle.reset();
                 session.bind_opened_record(self)
             }
-            Err(_) => {
-                throttle.record_failure(now_ms);
-                Err(VaultError::UnlockFailed)
-            }
+            Err(_) => Err(VaultError::InvalidPayload),
         }
     }
 
@@ -893,10 +887,7 @@ impl VaultRecord {
                 throttle.reset();
                 Ok(dek)
             }
-            Err(_) => {
-                throttle.record_failure(now_ms);
-                Err(VaultError::UnlockFailed)
-            }
+            Err(_) => Err(VaultError::InvalidPayload),
         }
     }
 
@@ -1269,10 +1260,7 @@ impl VaultRecord {
             &payload_aad(self.kind, self.account_id, self.protector_kind())?,
         ) {
             Ok(value) => Ok(Zeroizing::new(value)),
-            Err(_) => {
-                throttle.record_failure(now_ms);
-                Err(VaultError::UnlockFailed)
-            }
+            Err(_) => Err(VaultError::InvalidPayload),
         }
     }
 

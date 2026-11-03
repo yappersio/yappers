@@ -630,13 +630,17 @@ impl DesktopState {
         let held = lock(&self.screen_share.share)
             .as_ref()
             .map(|slot| (slot.gate.generation(), slot.sound.is_some()));
+        let generation = held.map(|(generation, _)| generation).unwrap_or(0);
         let started = match held {
             Some((generation, false)) if settings.stream.audio => Some((
                 generation,
                 SoundCapture::start(&self.screen_share.sound, &self.app).await?,
             )),
             Some((_, true)) if !settings.stream.audio => {
-                if let Some(slot) = lock(&self.screen_share.share).as_mut() {
+                if let Some(slot) = lock(&self.screen_share.share)
+                    .as_mut()
+                    .filter(|slot| slot.gate.generation() == generation)
+                {
                     slot.sound = None;
                 }
                 None
@@ -645,7 +649,7 @@ impl DesktopState {
         };
         self.app
             .screen_share()
-            .update_share(settings)
+            .update_share(generation, settings)
             .await
             .map_err(map_screen_share_error)?;
         // The capture joins its share only while that share is still held.

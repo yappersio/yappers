@@ -180,6 +180,16 @@ pub struct CatalogIdBody {
     pub ext: crate::codec::OpaqueExtensions,
 }
 
+pub const MAX_CATALOG_PAGE_BACKUP_STATEMENTS: usize = 64;
+pub type CatalogBackupStatements =
+    BoundedVec<crate::account_backup_buddy::SignedBackupTrust, MAX_CATALOG_PAGE_BACKUP_STATEMENTS>;
+extensions! {
+    /// Original root-signed buddy statements relayed only between own devices.
+    pub struct CatalogPageExt {
+        2 => backup_statements: CatalogBackupStatements,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogPageUnsigned {
     pub version: WireVersion,
@@ -201,7 +211,7 @@ pub struct CatalogPageUnsigned {
     pub next_manifest_cursor: Option<CatalogManifestRef>,
     pub next_hub_card_cursor: Option<CatalogHubCardRef>,
     pub complete: bool,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: CatalogPageExt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -284,9 +294,32 @@ impl CatalogPageUnsigned {
         validate_manifests(self.account_id, self.manifests.as_slice())?;
         validate_hub_cards(self.account_id, self.hub_cards.as_slice())?;
         validate_summaries(self.account_id, self.peer_governance_summaries.as_slice())?;
+        let has_backup = self
+            .ext
+            .backup_statements
+            .as_ref()
+            .is_some_and(|statements| !statements.is_empty());
+        if let Some(statements) = &self.ext.backup_statements {
+            let key = |statement: &crate::account_backup_buddy::SignedBackupTrust| {
+                (statement.unsigned.grantor, statement.unsigned.grantee)
+            };
+            if statements.is_empty()
+                || !statements
+                    .as_slice()
+                    .windows(2)
+                    .all(|pair| key(&pair[0]) < key(&pair[1]))
+                || statements.as_slice().iter().any(|statement| {
+                    statement.unsigned.grantor != self.account_id
+                        && statement.unsigned.grantee != self.account_id
+                })
+            {
+                return Err(DeviceCatalogShapeError::InvalidPage);
+            }
+        }
         let populated_page_kinds = usize::from(!self.entries.is_empty())
             + usize::from(!self.manifests.is_empty())
-            + usize::from(!self.hub_cards.is_empty());
+            + usize::from(!self.hub_cards.is_empty())
+            + usize::from(has_backup);
         if populated_page_kinds > 1
             || (self.page_index > 0
                 && populated_page_kinds > 0
@@ -338,7 +371,7 @@ impl CatalogPageUnsigned {
                         && self.next_cursor.is_none()
                         && self.next_manifest_cursor.is_none() => {}
                 (None, None, None)
-                    if !self.peer_governance_summaries.is_empty()
+                    if (!self.peer_governance_summaries.is_empty() || has_backup)
                         && self.next_cursor.is_none()
                         && self.next_manifest_cursor.is_none()
                         && self.next_hub_card_cursor.is_none() => {}
@@ -753,8 +786,11 @@ canonical_body!(
     "catalog-page-unsigned-v1",
     MAX_CATALOG_SELECTED_BODY_BYTES,
     CatalogPageUnsigned::validate_shape;
-    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    ext = DEVICE_CATALOG_EXTENSION_BYTES;
     nested = |value: &CatalogPageUnsigned| {
+if let Some(statements) = &value.ext.backup_statements {
+    for statement in statements.as_slice() { crate::codec::validate_nested_body(statement)?; }
+}
 for nested_0 in value.hub_cards.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;
 }

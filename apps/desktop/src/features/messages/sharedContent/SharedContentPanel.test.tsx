@@ -31,7 +31,7 @@ const idle = (): SharedKindState<Row> => ({
   cursor: null,
   status: "idle",
   errorCode: null,
-  failedFirst: false,
+  failedFirst: false, startPage: 0, readingPrevious: false,
   dry: 0,
 });
 
@@ -58,7 +58,7 @@ function scripted(
     store: createStore<SharedContentState<Row>>()(() => state),
     select: vi.fn(),
     setQuery: vi.fn(),
-    loadMore: vi.fn(),
+    loadMore: vi.fn(), loadPrevious: vi.fn(),
     retry: vi.fn(),
     refreshNewest: vi.fn(),
   };

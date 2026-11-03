@@ -193,12 +193,6 @@ impl PairingRecoveryIngress {
         request: PairingRecoveryRequest,
         exporter: PairingRecoveryExporterSecret,
     ) -> Result<PreparedRecovery, PairingRecoveryServiceError> {
-        if !self.admission.charge(peer_endpoint_id) {
-            return Err(recovery_unavailable(
-                "recovery admission",
-                "AdmissionLimitOrUnavailable",
-            ));
-        }
         if peer_endpoint_id != request.unsigned.requester_endpoint_id {
             return Err(recovery_unavailable(
                 "recovery peer binding",
@@ -225,6 +219,12 @@ impl PairingRecoveryIngress {
             );
             PairingRecoveryServiceError::Unavailable
         })?;
+        if !self.admission.charge(peer_endpoint_id) {
+            return Err(recovery_unavailable(
+                "recovery admission",
+                "AdmissionLimitOrUnavailable",
+            ));
+        }
         crate::pairing_approval::trace_pairing_activation(
             "recovery prepare request activation",
             request.unsigned.activation.is_some(),
@@ -717,6 +717,50 @@ mod tests {
             wrong_key,
             Err(PairingRecoveryServiceError::Unavailable)
         ));
+    }
+
+    #[test]
+    fn invalid_requests_do_not_consume_recovery_admission() {
+        let (fixture, _directory, ingress) = authorized_ingress();
+        let valid = request(&fixture, source_selector(&fixture), source_endpoint());
+        let peer = fixture.transcript().offer.initiator_endpoint_id;
+        for byte in 1..=80 {
+            if IrohEndpointId::from_bytes([byte; 32]) == peer {
+                continue;
+            }
+            assert!(
+                ingress
+                    .prepare_for_peer(
+                        IrohEndpointId::from_bytes([byte; 32]),
+                        valid.clone(),
+                        PairingRecoveryExporterSecret::try_from_bytes([121; 32]).unwrap(),
+                    )
+                    .is_err()
+            );
+            assert!(
+                ingress
+                    .prepare_for_peer(
+                        peer,
+                        valid.clone(),
+                        PairingRecoveryExporterSecret::try_from_bytes([122; 32]).unwrap(),
+                    )
+                    .is_err()
+            );
+        }
+        let state = ingress.admission.state.lock().unwrap();
+        assert_eq!(state.global_attempts, 0);
+        assert!(state.subjects.is_empty());
+        drop(state);
+        assert!(
+            ingress
+                .prepare_for_peer(
+                    peer,
+                    valid,
+                    PairingRecoveryExporterSecret::try_from_bytes([121; 32]).unwrap(),
+                )
+                .is_ok()
+        );
+        assert_eq!(ingress.admission.state.lock().unwrap().global_attempts, 1);
     }
 
     #[test]

@@ -54,6 +54,8 @@ interface ConversationState {
   entries: Record<string, ConversationEntry>;
   activateAccount(accountId: string): void;
   reset(): void;
+  /** An open reader pins its window; release is idempotent and account-scoped. */
+  retain(key: string): () => void;
   applyDeletedMessage(accountId: string, peerAccountId: string, deliveryId: string): boolean;
   beginNewest(
     key: string,
@@ -146,7 +148,14 @@ export function conversationKey(accountId: string, peerAccountId: string): strin
   return `${accountId}:${peerAccountId}`;
 }
 
-export function createConversationStore(): ConversationStore {
+export const CONVERSATION_ROW_BUDGET = 2_000;
+export const CONVERSATION_ENTRY_BUDGET = 64;
+
+export function createConversationStore(budget = { rows: CONVERSATION_ROW_BUDGET, entries: CONVERSATION_ENTRY_BUDGET }): ConversationStore {
+  const leases = new Map<string, number>();
+  const used = new Map<string, number>();
+  let clock = 0, epoch = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   let lastOperationId = 0;
   const nextOperationId = () => {
     if (lastOperationId === Number.MAX_SAFE_INTEGER) {
@@ -155,7 +164,8 @@ export function createConversationStore(): ConversationStore {
     lastOperationId += 1;
     return lastOperationId;
   };
-  return createStore<ConversationState>()((set, get) => ({
+  const newEntry = () => ({ ...emptyEntry(), clearGeneration: nextOperationId() });
+  const store = createStore<ConversationState>()((set, get) => ({
     accountId: null,
     entries: {},
     activateAccount: (accountId) =>
@@ -165,6 +175,19 @@ export function createConversationStore(): ConversationStore {
           : { accountId, entries: {} },
       ),
     reset: () => set({ accountId: null, entries: {} }),
+    retain: (key) => {
+      const heldEpoch = epoch;
+      leases.set(key, (leases.get(key) ?? 0) + 1);
+      used.set(key, ++clock);
+      let released = false;
+      return () => {
+        if (released || heldEpoch !== epoch) return;
+        released = true;
+        const count = (leases.get(key) ?? 1) - 1;
+        if (count > 0) leases.set(key, count); else leases.delete(key);
+        evict();
+      };
+    },
     applyDeletedMessage: (accountId, peerAccountId, deliveryId) => {
       if (get().accountId !== accountId) return false;
       const key = conversationKey(accountId, peerAccountId);
@@ -190,7 +213,7 @@ export function createConversationStore(): ConversationStore {
       return true;
     },
     beginNewest: (key, strategy, invalidationRevision) => {
-      const current = get().entries[key] ?? emptyEntry();
+      const current = get().entries[key] ?? newEntry();
       if (current.clear.status === "pending") return null;
       if (
         invalidationRevision !== undefined &&
@@ -402,7 +425,7 @@ export function createConversationStore(): ConversationStore {
         };
       }),
     beginOlder: (key, cursor) => {
-      const current = get().entries[key] ?? emptyEntry();
+      const current = get().entries[key] ?? newEntry();
       if (
         current.clear.status === "pending" ||
         current.nextBeforeSeq !== cursor
@@ -496,7 +519,7 @@ export function createConversationStore(): ConversationStore {
       return true;
     },
     beginRead: (key, archiveSeq) => {
-      const current = get().entries[key] ?? emptyEntry();
+      const current = get().entries[key] ?? newEntry();
       if (current.clear.status === "pending") return null;
       const generation = nextOperationId();
       set((state) => ({
@@ -554,7 +577,7 @@ export function createConversationStore(): ConversationStore {
       return true;
     },
     beginClear: (key) => {
-      const current = get().entries[key] ?? emptyEntry();
+      const current = get().entries[key] ?? newEntry();
       const generation = nextOperationId();
       set((state) => ({
         entries: {
@@ -641,6 +664,34 @@ export function createConversationStore(): ConversationStore {
       return true;
     },
   }));
+
+  function evict() {
+    const state = store.getState();
+    const entries = { ...state.entries };
+    let rows = Object.values(entries).reduce((sum, entry) => sum + entry.messages.length, 0);
+    let count = Object.keys(entries).length;
+    let changed = false;
+    for (const key of [...used.keys()].sort((a, b) => used.get(a)! - used.get(b)!)) {
+      if (rows <= budget.rows && count <= budget.entries) break;
+      const entry = entries[key];
+      if (!entry || leases.has(key) || entry.status === "loading" || entry.status === "refreshing" ||
+        entry.older.status === "loading" || entry.read.status === "pending" || entry.clear.status === "pending") continue;
+      rows -= entry.messages.length; count--; changed = true;
+      delete entries[key]; used.delete(key);
+    }
+    if (changed) store.setState({ entries });
+  }
+  store.subscribe((state, before) => {
+    if (state.accountId !== before.accountId) {
+      epoch++; leases.clear(); used.clear();
+    }
+    for (const [key, entry] of Object.entries(state.entries)) {
+      if (entry !== before.entries[key]) used.set(key, ++clock);
+    }
+    // Let notification readers consume a completed page before reclaiming its unleased window.
+    if (timer === null) timer = setTimeout(() => { timer = null; evict(); }, 0);
+  });
+  return store;
 }
 
 export const conversationStore = createConversationStore();

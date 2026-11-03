@@ -164,3 +164,14 @@ export function scopedGranteeName(
     }
   }
 }
+
+/** Mirrors the native replacement preflight; incomplete local rosters defer to the backend. */
+export function replacementKeepsEditorAccess(grants: readonly ScopedChannelAccessGrant[], grantId: string,
+  local: ScopedSpaceMember | undefined): boolean {
+  if (!local || local.isOwner || local.isAdmin) return true;
+  return grants.some(grant => grant.grantId !== grantId && (
+    grant.grantee.kind === "everyone" ||
+    (grant.grantee.kind === "role" && local.roleIds.includes(grant.grantee.roleId)) ||
+    (grant.grantee.kind === "member" && grant.grantee.accountId === local.accountId &&
+      grant.grantee.membershipOperationId === local.membershipOperationId)));
+}

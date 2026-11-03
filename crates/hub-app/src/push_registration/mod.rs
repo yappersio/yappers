@@ -54,6 +54,8 @@ struct Machine {
     record: PushRecord,
     mobile: bool,
     privacy: bool,
+    /// This device's presentation policy; never overwrites its saved push choice.
+    notifications_allowed: bool,
     native: bool,
     revision: u64,
     generation: u64,
@@ -71,7 +73,8 @@ struct Machine {
 
 impl Machine {
     fn enabled(&self) -> bool {
-        effective_push_setting(self.record.push_choice, self.mobile, self.privacy)
+        self.notifications_allowed
+            && effective_push_setting(self.record.push_choice, self.mobile, self.privacy)
     }
     fn snapshot(&self) -> PushSnapshot {
         PushSnapshot {
@@ -139,16 +142,22 @@ impl PushRegistration {
         storage: Arc<dyn PushSettingsStorage>,
         mobile: bool,
         privacy: bool,
+        notifications_allowed: Option<bool>,
     ) -> io::Result<Self> {
         let record = storage
             .load()?
             .map(|bytes| PushRecord::decode(&bytes))
             .transpose()?
             .unwrap_or_default();
+        // A cold native wake has no WebView policy yet. The existing durable
+        // off/unregister state retains suppression without a settings-schema change.
+        let notifications_allowed = notifications_allowed
+            .unwrap_or(!record.unregister_pending && record.state != PushState::Off);
         let mut machine = Machine {
             record,
             mobile,
             privacy,
+            notifications_allowed,
             native: false,
             revision: 0,
             generation: 0,
@@ -221,8 +230,29 @@ impl PushRegistration {
                 if m.record.state != PushState::Unsupported(PushUnsupported::MailboxNoPush) {
                     m.record.state = PushState::Off;
                 }
-                m.record.unregister_pending = !enabled;
+                m.record.unregister_pending = !enabled || !m.notifications_allowed;
                 m.rearm(enabled);
+            },
+            true,
+        )
+    }
+
+    /// Reconciles remote delivery with notification enable/DND without changing
+    /// the durable push choice or its privacy default. Uses the normal off/on path.
+    pub fn set_notifications_allowed(&self, allowed: bool) -> io::Result<PushSnapshot> {
+        self.change(
+            |m| {
+                let before = m.enabled();
+                m.notifications_allowed = allowed;
+                if before == m.enabled() {
+                    return;
+                }
+                m.intent_generation += 1;
+                if m.record.state != PushState::Unsupported(PushUnsupported::MailboxNoPush) {
+                    m.record.state = PushState::Off;
+                }
+                m.record.unregister_pending = !m.enabled();
+                m.rearm(m.enabled());
             },
             true,
         )

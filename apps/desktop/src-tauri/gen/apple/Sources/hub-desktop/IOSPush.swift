@@ -36,8 +36,18 @@ private final class PushAppDelegate: NSObject, UIApplicationDelegate {
     original.application?(application, didRegisterForRemoteNotificationsWithDeviceToken: token)
   }
   func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
-    IOSPush.shared.registrationFailed()
+    IOSPush.shared.registrationFailed(error)
     original.application?(application, didFailToRegisterForRemoteNotificationsWithError: error)
+  }
+  func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void) {
+    DispatchQueue.main.async {
+      // The foreground MESSAGE path, including its ten-second reply deadline.
+      IOSPush.shared.send(["kind": "wake", "class": 1], seconds: 10) { value in
+        guard let timedOut = value["timedOut"] as? Bool, !timedOut else { completion(.failed); return }
+        completion((value["fetchedItems"] as? Int ?? 0) > 0 ? .newData : .noData)
+      }
+    }
   }
 }
 
@@ -124,12 +134,20 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     enabling = nil
     rustPushReply(id, status)
   }
-  func registrationFailed() {
+  func registrationFailed(_ error: Error) {
     enabled = false
     UserDefaults.standard.set(false, forKey: "yappers.nativePushRegistered")
     registry?.desiredPushTypes = []; registry = nil
     alert = nil; voip = nil
-    finishEnable(2)
+    let failure = error as NSError
+    if failure.domain == UNErrorDomain && failure.code == UNError.Code.notificationsNotAllowed.rawValue {
+      finishEnable(1)
+    } else if failure.domain == NSCocoaErrorDomain && (failure.code == 3000 || failure.code == 3010) {
+      // Missing aps-environment entitlement, or remote notifications unsupported.
+      finishEnable(4)
+    } else {
+      finishEnable(2)
+    }
   }
   private func startRegistry() {
     guard registry == nil else { return }
@@ -162,7 +180,7 @@ final class IOSPush: NSObject, PKPushRegistryDelegate, UNUserNotificationCenterD
     UserDefaults.standard.set(true, forKey: "yappers.nativePushRegistered")
     finishEnable(0)
   }
-  private func send(_ payload: [String: Any], seconds: Double = 0, reply: (([String: Any]) -> Void)? = nil) {
+  fileprivate func send(_ payload: [String: Any], seconds: Double = 0, reply: (([String: Any]) -> Void)? = nil) {
     guard let data = try? JSONSerialization.data(withJSONObject: payload), let json = String(data: data, encoding: .utf8) else { return }
     var id: UInt64 = 0
     if let reply {

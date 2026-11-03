@@ -29,7 +29,8 @@ export type DmTrayWork =
   /** A pasted or dropped file is being added (`adopt`). */
   | { kind: "adding" }
   | { kind: "removing"; index: number }
-  | { kind: "clearing" };
+  | { kind: "clearing" }
+  | { kind: "sending" };
 
 export interface DmTray {
   /** The backend's latest confirmed snapshot of the picked files, or none. */
@@ -101,6 +102,8 @@ export interface DmTrayController {
    * send to consume (a failed send keeps it for a retry).
    */
   takeForSend(target: DmTrayTarget): DmTrayTake;
+  /** Session-only selections stay visible and locked until the native send accepts them. */
+  send(target: DmTrayTarget, send: (files: DmSendFiles) => Promise<void>): Promise<boolean>;
 }
 
 export function createDmTray(dependencies: DmTrayDependencies): DmTrayController {
@@ -214,6 +217,21 @@ export function createDmTray(dependencies: DmTrayDependencies): DmTrayController
           };
         },
       );
+    },
+    async send(target, send) {
+      const held = trayOf(dmTrayKey(target));
+      if (held.work !== null || held.selection === null) return false;
+      const selection = held.selection;
+      if (selection.files.some(file => trayProblem(Number(file.sizeBytes)) !== null)) return false;
+      let accepted = false;
+      await run(target, { kind: "sending" }, async () => {
+        await send({ selection: { selectionToken: selection.selectionToken, generation: selection.generation },
+          files: selection.files.map(file => ({ fileName: file.fileName, sizeBytes: Number(file.sizeBytes) })) });
+      }, (tray, result) => {
+        accepted = result.ok;
+        return result.ok ? IDLE_TRAY : { ...tray, errorCode: result.code };
+      });
+      return accepted;
     },
     takeForSend(target) {
       const key = dmTrayKey(target);

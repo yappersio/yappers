@@ -8,7 +8,7 @@ use hub_core::{
     direct_message::{
         DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE, DIRECT_MESSAGE_DELETE_CONTENT_TYPE,
         DIRECT_MESSAGE_EDIT_CONTENT_TYPE, DIRECT_MESSAGE_REACTION_CONTENT_TYPE,
-        DIRECT_MESSAGE_REPLY_CONTENT_TYPE,
+        DIRECT_MESSAGE_REPLY_CONTENT_TYPE, DirectMessageReaction,
     },
     friend::{FRIEND_DECISION_CONTENT_TYPE, FriendDecisionPayload},
     ids::{AccountId, DeliveryId},
@@ -193,6 +193,28 @@ impl<'app> FriendPacketAuthoring<'app> {
             crate::message_clock::dm_stamp(self.app, local_account, peer_account, created_at_ms)
         } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_EDIT_CONTENT_TYPE {
             crate::message_clock::dm_edit_stamp(self.app, local_account, payload, created_at_ms)
+        } else if archive_text && content_type.as_str() == DIRECT_MESSAGE_REACTION_CONTENT_TYPE {
+            let reaction = decode_canonical_body::<DirectMessageReaction>(payload)?;
+            let mut greatest = None;
+            for winner in self
+                .app
+                .store()
+                .message_archive()
+                .reactions(local_account, peer_account, reaction.target)
+                .map_err(hub_store::OutboxStoreError::from)?
+            {
+                if winner.reactor() == local_account
+                    && winner
+                        .open(device)
+                        .map_err(hub_store::OutboxStoreError::from)?
+                        .emoji
+                        == reaction.emoji
+                {
+                    greatest = Some(greatest.unwrap_or(0).max(winner.reacted_at_ms()));
+                }
+            }
+            let now = self.app.message_clock.now_ms(created_at_ms);
+            greatest.map_or(now, |seen| now.max(seen.saturating_add(1)))
         } else {
             created_at_ms
         };

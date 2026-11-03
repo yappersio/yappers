@@ -67,6 +67,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
     let a = Args(&args);
     match cmd {
         "ping" => ping(bot),
+        "coverage_push_buckets" => crate::push::buckets::run()
+            .await
+            .map_err(|e| CmdError::new("push_buckets", e)),
         "info" => info(bot).await,
         "privacy" => {
             if let Some(choice) = args.get("choice") {
@@ -103,6 +106,11 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             Ok(json!({}))
         }
         "mailbox_catalog" => mailbox_catalog(bot).await,
+        "coverage_directory_left" => {
+            swarm_hooks::directory_left_fixture(&bot.state, a.str("spaceId")?)
+                .await
+                .map_err(|e| CmdError::new("directory_fixture", e))
+        }
         "dm_find" => view::find_dm(bot, &a.str("peer")?, &a.str("nonce")?).await,
         "receipt_preferences" => Ok(
             json!({"previous": swarm_hooks::receipt_preference(&bot.state, args["enabled"].as_bool()).map_err(|e| CmdError::new("receipt_policy", e))?}),
@@ -113,7 +121,26 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "dm_activity" => Ok(to_json(&bot.state.recent_activity().await?)?),
+        "coverage_expired_request" => swarm_hooks::expired_request(&bot.state, &a.str("code")?)
+            .await
+            .map_err(|e| CmdError::new("expiry_fixture", e)),
+        "coverage_network_start_fault" => {
+            swarm_hooks::network_start_fault(&bot.state, a.bool_or("arm", false))
+                .map_err(|e| CmdError::new("network_start_fixture", e))
+        }
+        "coverage_sibling_interests" => {
+            swarm_hooks::sibling_wake_fixture(&bot.state, a.opt_str("spaceId"))
+                .map_err(|e| CmdError::new("sibling_interests_fixture", e))
+        }
+        "coverage_mailbox_state" => {
+            swarm_hooks::mailbox_state(&bot.state).map_err(|e| CmdError::new("mailbox_fixture", e))
+        }
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
+        "mailbox_set" => {
+            let setting =
+                serde_json::from_value(args).map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(&bot.state.set_mailbox_settings(setting).await?)?)
+        }
         "dm_page" => Ok(to_json(
             &bot.state.conversation_page(a.str("peer")?, None).await?,
         )?),

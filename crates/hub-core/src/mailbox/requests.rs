@@ -308,7 +308,13 @@ fn validate_work(value: &WorkChallenge) -> Result<(), CanonicalShapeError> {
 }
 fn validate_request_put(value: &RequestPut) -> Result<(), CanonicalShapeError> {
     let copy = value.copy.decode().map_err(child_error)?;
-    if copy.header.decode().map_err(child_error)?.size_class != SizeClass::KIB_4 {
+    let header = copy.header.decode().map_err(child_error)?;
+    if header.wake != Wake::MESSAGE && header.wake != Wake::NONE {
+        return Err(CanonicalShapeError::new(
+            "request copy may only wake MESSAGE or NONE",
+        ));
+    }
+    if header.size_class != SizeClass::KIB_4 {
         return Err(CanonicalShapeError::new(
             "request copy must use the 4 KiB class",
         ));

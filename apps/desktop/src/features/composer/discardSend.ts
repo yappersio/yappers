@@ -7,6 +7,7 @@
 
 import type { MessageCatalog } from "../../i18n/types";
 import type { Confirm } from "../../shared/ui/overlay/useConfirm";
+import { toast } from "../../shared/ui/overlay/toast";
 import type { SendQueue } from "../../state/sendQueue";
 
 /** Whether the queue still holds `localId` as a failed row, the only kind Discard is offered on. */
@@ -32,15 +33,22 @@ export async function askDiscardSend<Target>(
     description: text.discardSendDetail,
     confirmLabel: text.discardSendConfirm,
     tone: "danger",
+    action: async () => {
+      if (!isFailedSend(queue, localId)) return { ok: false, message: text.discardSendChanged };
+      try {
+        const discarded = await queue.discard(localId);
+        return discarded ? { ok: true, value: true } : { ok: false, message: text.discardSendChanged };
+      } catch {
+        if (!isFailedSend(queue, localId)) return { ok: false, message: text.discardSendChanged };
+        toast.show({ tone: "danger", title: text.discardSendFailed, dedupeKey: `discard-send:${localId}` });
+        return { ok: false, message: text.discardSendFailed };
+      }
+    },
     target: {
       key: `discard-send:${localId}`,
       isCurrent: () => isFailedSend(queue, localId),
       invalidatedMessage: text.discardSendChanged,
     },
   });
-  if (answer.status !== "confirmed") return false;
-  // The row is read again now that the person said yes: it may have been sent again meanwhile.
-  if (!isFailedSend(queue, localId)) return false;
-  queue.discard(localId);
-  return true;
+  return answer.status === "confirmed" && answer.value === true;
 }

@@ -101,11 +101,24 @@ impl HubApp {
             granted,
             ext: OpaqueExtensions::default(),
         })?;
-        self.store()
-            .backup_buddies()
-            .record_trust(local, &statement)?;
-        self.backup_buddy_wake.notify_one();
+        self.record_backup_trust(local, &statement)?;
         Ok(())
+    }
+
+    pub(crate) fn record_backup_trust(
+        &self,
+        local: AccountId,
+        statement: &hub_core::account_backup_buddy::SignedBackupTrust,
+    ) -> Result<hub_store::BackupTrustRecordOutcome, BackupBuddyStoreError> {
+        let outcome = self
+            .store()
+            .backup_buddies()
+            .record_trust(local, statement)?;
+        if outcome == hub_store::BackupTrustRecordOutcome::Recorded {
+            self.backup_buddy_wake.notify_one();
+            self.notify_account_projection_changed(local);
+        }
+        Ok(outcome)
     }
 
     /// Keeps `file` -- a backup this account's unlocked root just sealed -- as the newest copy
@@ -179,3 +192,7 @@ impl HubApp {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "account_backup_buddies/tests/sync.rs"]
+mod sync_tests;

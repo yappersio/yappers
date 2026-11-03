@@ -319,6 +319,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   permissionNotHeldHint: "Bu izne sahip değilsin, bu yüzden veremezsin.",
   roleAllPermissions: "Tüm izinler",
   roleAllPermissionsDetail: "Tüm izinleri seçer. Yöneticiyi yalnızca Space sahibi atayabilir.",
+  roleMaskRestrictedTitle: "Rol kaydedilemiyor",
+  roleMaskRestricted: "Kaydetmek için sahip olmadığın seçili izinleri kaldır veya bu izinlere sahip birinden yardım iste.",
   roleAllPermissionsNotHeld: "Bu kısayolu kullanmak için tüm izinlere sahip olmalısın.",
   permissionGroupLabel: (group: "general" | "voice" | "moderation" | "management"): string => {
     switch (group) {
@@ -409,6 +411,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   editAccessLabel: (name: string) => `${name} i\u00e7in eri\u015fimi d\u00fczenle`,
   editAccessTitle: (name: string) => `${name} i\u00e7in eri\u015fim`,
   saveAccess: "Kaydet",
+  editAccessNeedsAnotherGrant: "Bu kuralı düzenlemeden önce kendin için başka bir erişim kuralı bırak.",
   editAccessRegrantFailed: (message: string) =>
     `Eski kural kaldırıldı ama yenisi eklenemedi. ${message} Tekrar kaydet.`,
   addAccessHistoryLabel: "Önceki mesajları görebilir",

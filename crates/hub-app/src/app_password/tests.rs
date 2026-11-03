@@ -432,3 +432,52 @@ mod windows {
         }
     }
 }
+
+#[tokio::test]
+async fn authenticated_payload_damage_is_unreadable_not_a_bad_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let (app, identity) = password_account(directory.path(), "right password");
+    let key = device_key(identity);
+    let sealed = app.store().vault().load(key).unwrap();
+    let mut encoded = sealed.record().encode().unwrap();
+    // Decode the record prefix, then the ciphertext length; change only its first payload byte.
+    let (_, tail) = postcard::take_from_bytes::<(
+        u16,
+        hub_crypto::VaultRecordKind,
+        hub_core::ids::AccountId,
+        [u8; 24],
+    )>(&encoded[8..])
+    .unwrap();
+    let (_, payload) = postcard::take_from_bytes::<u64>(tail).unwrap();
+    let offset = encoded.len() - payload.len();
+    encoded[offset] ^= 1;
+    let damaged = hub_crypto::VaultRecord::decode(&encoded).unwrap();
+    app.store()
+        .vault()
+        .replace_exact(&sealed, &damaged)
+        .unwrap();
+    assert!(matches!(
+        app.unlock_app_password(password("right password"), 10_000)
+            .await,
+        Err(AppPasswordError::Vault(VaultError::InvalidPayload))
+    ));
+    let status = app.app_password_status().unwrap();
+    assert!(status.keys_sealed());
+    assert_eq!(
+        app.store()
+            .vault()
+            .load(key)
+            .unwrap()
+            .throttle()
+            .consecutive_failures(),
+        0
+    );
+    assert!(matches!(
+        app.unlock_app_password(password("wrong password"), 10_000)
+            .await,
+        Err(AppPasswordError::Wrong {
+            retry_at_ms: 10_250
+        })
+    ));
+    assert!(app.app_password_status().unwrap().keys_sealed());
+}

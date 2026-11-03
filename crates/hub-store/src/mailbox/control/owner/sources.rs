@@ -26,7 +26,10 @@ pub(super) fn retain(
         request_mrs: prepared.request_mrs,
         authority: state.own_authority.clone(),
         bootstrap: state.root_bootstrap.clone(),
-        ext: Default::default(),
+        ext: hub_core::mailbox::sync_types::AuthorityKeyGeneration {
+            key_epoch: state.ext.key_epoch,
+            ..Default::default()
+        },
     };
     for (is_authority, epoch) in [(true, state.authority_epoch), (false, state.request_epoch)] {
         let key = key(state.account, is_authority, epoch);
@@ -42,6 +45,8 @@ pub(super) fn retain(
             }
             if is_authority {
                 if old.authority_epoch != epoch
+                    || old.ext.key_epoch(old.authority_epoch)
+                        != incoming.ext.key_epoch(incoming.authority_epoch)
                     || old.authority_mrs != incoming.authority_mrs
                     || components::access_hash(&old.authority.decode()?)?
                         != components::access_hash(&incoming.authority.decode()?)?
@@ -60,7 +65,7 @@ pub(super) fn retain(
             if old.authority_epoch >= incoming.authority_epoch {
                 continue;
             }
-            row.ext = old.ext;
+            row.ext.unknown = old.ext.unknown;
         }
         persistence::put(
             tx,

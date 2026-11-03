@@ -90,12 +90,19 @@ fn usage_counts_space_copies_apart_from_own_uploads_and_dm_files() {
     let usage = usage(&app, 1).unwrap();
     assert_eq!(usage.ciphertext_bytes, 100);
     assert_eq!(usage.content_count, 1);
-    assert_eq!(usage.own_ciphertext_bytes, 900);
-    assert_eq!(usage.own_content_count, 3);
+    assert_eq!(usage.own_ciphertext_bytes, 500);
+    assert_eq!(usage.own_content_count, 2);
+    assert_eq!(
+        (
+            usage.received_ciphertext_bytes,
+            usage.received_content_count
+        ),
+        (400, 1)
+    );
     assert_eq!(usage.active_serves, 1);
 }
 
-/// A received DM file is the user's own data: its sender may be gone, so it
+/// A received DM file stays protected: its sender may be gone, so it
 /// could never be fetched again. No limit releases it.
 #[tokio::test]
 async fn a_received_dm_file_is_never_released() {
@@ -108,7 +115,14 @@ async fn a_received_dm_file_is_never_released() {
     assert_eq!(report.released_count, 0);
     assert!(held(&app, 1) && held(&app, 2));
     let usage = usage(&app, 0).unwrap();
-    assert_eq!((usage.content_count, usage.own_content_count), (0, 2));
+    assert_eq!(
+        (
+            usage.content_count,
+            usage.own_content_count,
+            usage.received_content_count
+        ),
+        (0, 1, 1)
+    );
 }
 
 #[tokio::test]
@@ -146,7 +160,7 @@ async fn the_least_recently_used_copies_go_first_and_own_uploads_never() {
     assert_eq!((usage.ciphertext_bytes, usage.content_count), (0, 0));
     assert_eq!(
         (usage.own_ciphertext_bytes, usage.own_content_count),
-        (2_100, 3)
+        (2_000, 2)
     );
 }
 
@@ -212,7 +226,14 @@ async fn own_uploads_and_mirrored_files_outlast_every_cache_limit() {
     assert!(held(&app, 2), "a mirrored Space keeps everything");
     assert!(!held(&app, 3));
     let usage = usage(&app, 0).unwrap();
-    assert_eq!((usage.content_count, usage.own_content_count), (0, 2));
+    assert_eq!(
+        (
+            usage.content_count,
+            usage.own_content_count,
+            usage.received_content_count
+        ),
+        (0, 2, 0)
+    );
 }
 
 /// R4-A-01: releases commit in batches, and every planned copy goes.
@@ -346,7 +367,14 @@ async fn zero_custody_limits_release_recent_copies_but_preserve_owned_uploads_an
         );
         assert_eq!(
             (remaining.own_content_count, remaining.own_ciphertext_bytes),
-            (5, 200)
+            (4, 180)
+        );
+        assert_eq!(
+            (
+                remaining.received_content_count,
+                remaining.received_ciphertext_bytes
+            ),
+            (1, 20)
         );
         app.store()
             .physical_blobs()
@@ -689,4 +717,48 @@ async fn arrivals_over_the_limit_release_copies_in_one_pass() {
     tokio::time::advance(ARRIVAL_PASS_DELAY * 4).await;
     tokio::task::yield_now().await;
     assert_eq!(*passes.borrow(), 2, "nothing over the limit, no pass");
+}
+
+#[test]
+fn shared_content_references_count_once_and_own_upload_takes_precedence() {
+    let (_directory, app) = open();
+    hold_dm_file(&app, 1, 100, ContentPinReason::ReceivedCopy, HOUR_MS);
+    for (owner, reason) in [
+        (2, ContentPinReason::ReceivedCopy),
+        (3, ContentPinReason::OutgoingTransfer),
+    ] {
+        app.store()
+            .content_pins()
+            .add_reference(
+                ContentId::from_bytes([1; 32]),
+                CiphertextBlobHash::from_bytes([1; 32]),
+                100,
+                ContentPinReference {
+                    owner_id: ContentPinOwnerId::from_bytes([owner; 16]),
+                    reason,
+                    created_at_ms: HOUR_MS,
+                    expires_at_ms: None,
+                    retain_until_ms: HOUR_MS,
+                },
+                HOUR_MS,
+            )
+            .unwrap();
+        let current = usage(&app, 0).unwrap();
+        assert_eq!(current.ciphertext_bytes, 0);
+        assert_eq!(
+            (
+                current.own_ciphertext_bytes,
+                current.received_ciphertext_bytes
+            ),
+            if reason == ContentPinReason::OutgoingTransfer {
+                (100, 0)
+            } else {
+                (0, 100)
+            }
+        );
+        assert_eq!(
+            current.own_content_count + current.received_content_count,
+            1
+        );
+    }
 }

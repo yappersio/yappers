@@ -3,7 +3,7 @@
 
 mod positional;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "swarm-hooks"))]
 use crate::capacity::BackendEvent;
 use crate::capacity::{BackendState, CapacityProbe};
 use redb::StorageBackend;
@@ -89,7 +89,7 @@ impl StorageBackend for FileBackend {
         self.state.record_io((|| {
             self.state
                 .check_growth(self.file.metadata()?.len(), length)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             self.state.notify(BackendEvent::BeforeResize)?;
             self.file.set_len(length)
         })())
@@ -97,10 +97,10 @@ impl StorageBackend for FileBackend {
 
     fn sync_data(&self) -> io::Result<()> {
         self.state.record_io((|| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             self.state.notify(BackendEvent::BeforeSync)?;
             self.file.sync_data()?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             self.state.notify(BackendEvent::AfterSync)?;
             Ok(())
         })())
@@ -119,7 +119,7 @@ impl StorageBackend for FileBackend {
             })?;
             self.state.check_growth(self.file.metadata()?.len(), end)?;
             self.state.check_write(length)?;
-            #[cfg(test)]
+            #[cfg(any(test, feature = "swarm-hooks"))]
             self.state.notify(BackendEvent::BeforeWrite)?;
             positional::write_all(&self.file, offset, bytes)
         })())

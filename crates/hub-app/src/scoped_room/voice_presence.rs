@@ -1761,6 +1761,7 @@ pub(super) fn set_streaming(
 /// outside it.
 enum RoomStep {
     Admission(Result<ScopedLiveAdmission, broadcast::error::RecvError>),
+    Blocks(Result<crate::StateInvalidation, broadcast::error::RecvError>),
     Woken,
     Due,
 }
@@ -1774,6 +1775,13 @@ async fn run_room(
     mut live: broadcast::Receiver<ScopedLiveAdmission>,
     wake: Arc<Notify>,
 ) {
+    let Some(owner) = app.upgrade() else { return };
+    let mut invalidations = owner.subscribe_state_invalidations();
+    let local = owner
+        .scoped_room_runtime
+        .local_account_id(owner.store())
+        .ok();
+    drop(owner);
     loop {
         let due = {
             let Some(app) = app.upgrade() else {
@@ -1795,6 +1803,7 @@ async fn run_room(
         let step = tokio::select! {
             biased;
             admission = live.recv() => RoomStep::Admission(admission),
+            invalidation = invalidations.recv() => RoomStep::Blocks(invalidation),
             () = wake.notified() => RoomStep::Woken,
             () = timer_due(due) => RoomStep::Due,
         };
@@ -1802,6 +1811,15 @@ async fn run_room(
             return;
         };
         match step {
+            RoomStep::Blocks(Ok(event)) => {
+                if local.is_some_and(|local| super::blocks::changes_blocks(&event, local)) {
+                    app.scoped_room_runtime.group_calls().refresh(&app, room_id);
+                }
+            }
+            RoomStep::Blocks(Err(broadcast::error::RecvError::Lagged(_))) => {
+                app.scoped_room_runtime.group_calls().refresh(&app, room_id);
+            }
+            RoomStep::Blocks(Err(broadcast::error::RecvError::Closed)) => return,
             RoomStep::Admission(Ok(admission)) => {
                 let may_change_standing = admission
                     .operations

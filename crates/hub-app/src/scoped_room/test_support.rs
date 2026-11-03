@@ -6,7 +6,7 @@
 //! `crate::sync::room_network::test_support`'s own precedent for exposing a
 //! `scoped_room`-internal, test-only read across that exact boundary.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
     ids::{AccountId, RoomId},
@@ -55,4 +55,32 @@ pub(crate) fn text_of_bytes(prefix: &str, bytes: usize) -> String {
     text.extend(std::iter::repeat_n('\u{1f600}', rest / 4));
     text.extend(std::iter::repeat_n('x', rest % 4));
     text
+}
+
+/// Drives the permission worker and its trailing admission pass in synchronous fixtures.
+pub(super) fn finish_deferred_index(app: &Arc<HubApp>, room: RoomId) {
+    let lock = app.scoped_rooms().room_owner(room).unwrap();
+    for _ in 0..128 {
+        let step = {
+            let _guard = lock.lock().unwrap();
+            if !super::index::reconcile_index_upgrade_chunk(app, room).unwrap() {
+                continue;
+            }
+            super::index::reconcile_permission_chunk(app, room).unwrap()
+        };
+        if !step.pending {
+            if !app.scoped_room_runtime.pending_ids(room).is_empty()
+                && (step.settled
+                    || app
+                        .scoped_room_runtime
+                        .pending_sweep_due(room, tokio::time::Instant::now()))
+            {
+                app.scoped_rooms()
+                    .import_operations(room, Vec::new(), Vec::new())
+                    .unwrap();
+            }
+            return;
+        }
+    }
+    panic!("fixture permission work did not finish");
 }

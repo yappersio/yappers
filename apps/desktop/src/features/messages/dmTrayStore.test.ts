@@ -356,3 +356,20 @@ describe("adopting the selection a staging command answers with (test round 1, w
     expect(of(KENJI)?.selection?.files[0]?.fileName).toBe("for-kenji.txt");
   });
 });
+
+it("keeps session-only files visible until native acceptance and retains them after failure", async () => {
+  const { controller, dependencies, of } = tray();
+  const selected = selection(["photo.png"]);
+  dependencies.pick.mockResolvedValue(selected); await controller.pick(AIKO);
+  const first = manual<void>();
+  const sending = controller.send(AIKO, () => first.promise);
+  expect(of()?.selection).toBe(selected);
+  expect(of()?.work?.kind).toBe("sending");
+  expect(await controller.send(AIKO, async () => {})).toBe(false);
+  first.reject({ code: "send_failed" });
+  expect(await sending).toBe(false);
+  expect(of()?.selection).toBe(selected);
+  expect(of()?.work).toBeNull();
+  expect(await controller.send(AIKO, async () => {})).toBe(true);
+  expect(of()?.selection ?? null).toBeNull();
+});

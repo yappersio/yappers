@@ -4,7 +4,7 @@ use hub_core::{
     codec::{WireBody, encode_canonical_body},
     frame::FRAME_HEADER_LEN,
     friend::{FriendPacketBody, ReceiptBody},
-    limits::{ARTIFACT_AUTHORITY_SESSION_BYTES, PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES},
+    limits::{ARTIFACT_AUTHORITY_SESSION_BYTES, RECEIPT_CARRIER_BODY_BYTES},
     message::MessageType,
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityPage, ArtifactAuthorityPagePlan,
@@ -36,10 +36,8 @@ use super::{
 mod receipt_privacy;
 
 use crate::resources::STREAM_FINISH_TIMEOUT as FINISH_TIMEOUT;
-const MAX_PACKET_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + PACKET_BODY_BYTES as u64;
 const MAX_RECEIPT_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + RECEIPT_CARRIER_BODY_BYTES as u64;
-const MAX_FRIEND_PACKET_REQUEST_BYTES: u64 =
-    MAX_PACKET_FRAME_BYTES + ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
+const MAX_FRIEND_PACKET_REQUEST_BYTES: u64 = crate::resources::FRIEND_PACKET_REQUEST_BYTES as u64;
 const MAX_FRIEND_PACKET_RESPONSE_BYTES: u64 =
     MAX_RECEIPT_FRAME_BYTES + ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
 const MAX_FRIEND_PACKET_EXCHANGE_BYTES: u64 = ARTIFACT_AUTHORITY_SESSION_BYTES as u64;
@@ -450,9 +448,8 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         let first_request_deadline = deadline
             .cumulative_deadline(0, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
-        let mut request_budget = AuthorityExchangeFrameBudget::new(
-            usize::try_from(MAX_FRIEND_PACKET_REQUEST_BYTES).map_err(AcceptError::from_err)?,
-        );
+        let mut request_budget =
+            AuthorityExchangeFrameBudget::new(crate::resources::FRIEND_PACKET_REQUEST_BYTES);
         let frame = match read_frame_with_authority_exchange_budget(
             stream.recv_mut(),
             &[MessageType::Packet, MessageType::DmTyping],
@@ -522,7 +519,7 @@ impl<S: FriendPacketService> FriendPacketHandler<S> {
         let request_deadline = deadline
             .cumulative_deadline(request_wire_allowance, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
-        let mut authority_admission = connection.begin_authority_transfer();
+        let mut authority_admission = connection.begin_friend_packet_authority_transfer();
         let inbound = timeout_at(
             request_deadline,
             read_request_artifact_authority_pages(
@@ -814,9 +811,13 @@ mod outbound_authority_byte_tests {
             version: WireVersion::new(),
             account_id: AccountId::from_bytes([1; 32]),
             target_manifest_id: ManifestId::from_bytes([manifest; 32]),
-            target_manifest_generation: 1,
-            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([4; 32])])
-                .unwrap(),
+            target_manifest_generation: 100_000,
+            target_governance_heads: GovernanceRefs::new(
+                (1..=hub_core::limits::GOVERNANCE_HEADS_PARENTS)
+                    .map(|index| GovernanceOpId::from_bytes([index as u8; 32]))
+                    .collect(),
+            )
+            .unwrap(),
             evidence_set_hash: hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([5; 32]),
             operation_count: 100_000,
             aggregate_closure_byte_count: 64 * 1024 * 1024,
@@ -874,6 +875,9 @@ mod outbound_authority_byte_tests {
 
         assert!(allowance > crate::AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT);
         assert!(allowance <= ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT);
+        let packet =
+            (hub_core::limits::PACKET_BODY_BYTES + hub_core::frame::FRAME_HEADER_LEN) as u64;
+        assert!(packet + allowance <= super::MAX_FRIEND_PACKET_REQUEST_BYTES);
     }
 }
 

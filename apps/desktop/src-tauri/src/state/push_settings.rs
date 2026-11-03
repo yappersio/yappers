@@ -44,6 +44,8 @@ impl DesktopPushSettings {
             Arc::new(SettingsFile(data_dir.join("push-settings.json"))),
             cfg!(any(target_os = "android", target_os = "ios")),
             privacy,
+            // iOS cold wakes retain saved delivery until the WebView supplies its policy.
+            (!cfg!(target_os = "ios")).then_some(true),
         );
         if let Err(error) = &registration {
             tracing::warn!(%error, "push settings could not be opened");
@@ -78,6 +80,7 @@ impl DesktopState {
             channels,
             muted,
         }: crate::background_notify::WakeInterests,
+        notifications_allowed: bool,
     ) -> Result<(), String> {
         let account =
             super::parse_account_id(&account_id).map_err(|_| "invalid_wake_selector".to_owned())?;
@@ -118,7 +121,14 @@ impl DesktopState {
             .collect::<Result<Vec<_>, _>>()?;
         self.app
             .set_sibling_wake_space_interests(account, enabled, all_spaces, channels, muted)
-            .map_err(str::to_owned)
+            .map_err(str::to_owned)?;
+        if cfg!(target_os = "ios") {
+            self.push_registration()
+                .map_err(|_| "push_notification_policy_unavailable".to_owned())?
+                .set_notifications_allowed(notifications_allowed)
+                .map_err(|_| "push_notification_policy_unavailable".to_owned())?;
+        }
+        Ok(())
     }
 }
 

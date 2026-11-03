@@ -46,7 +46,7 @@ fn no_current_owner_has_no_secret_snapshot() {
 fn full_state_keeps_parent_headroom_and_exact_ledger_children() {
     let f = Fixture::new();
     let mut source = owner_publication_image(&f, 2, 1, 1);
-    source.ext = extension(2, 77, 200);
+    source.ext.unknown = extension(2, 77, 200).unknown;
     let mut ledger = source.grants.as_slice()[0].decode().unwrap();
     ledger.ext = extension(2, 88, 40);
     let mut ledgers = source.grants.as_slice().to_vec();
@@ -72,7 +72,7 @@ fn full_state_keeps_parent_headroom_and_exact_ledger_children() {
 fn empty_earlier_reader_envelope_cannot_erase_a_larger_even_region() {
     let f = Fixture::new();
     let mut source = owner_publication_image(&f, 1, 1, 1);
-    source.ext = extension(2, 77, 200);
+    source.ext.unknown = extension(2, 77, 200).unknown;
     install(&f, source.clone()).unwrap();
     let mut earlier = source.clone();
     earlier.ext = Default::default();
@@ -87,11 +87,11 @@ fn empty_earlier_reader_envelope_cannot_erase_a_larger_even_region() {
 fn conflicting_future_envelope_cannot_partially_advance_owner_rows() {
     let f = Fixture::new();
     let mut source = owner_publication_image(&f, 1, 1, 1);
-    source.ext = extension(2, 77, 200);
+    source.ext.unknown = extension(2, 77, 200).unknown;
     install(&f, source).unwrap();
     let before = encode_canonical_body(&snapshot(&f)).unwrap();
     let mut conflict = owner_publication_image(&f, 2, 1, 1);
-    conflict.ext = extension(2, 78, 200);
+    conflict.ext.unknown = extension(2, 78, 200).unknown;
     assert!(matches!(install(&f, conflict), Err(MailboxError::Conflict)));
     assert_eq!(encode_canonical_body(&snapshot(&f)).unwrap(), before);
 }

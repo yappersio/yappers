@@ -63,6 +63,8 @@ mod relay_commands;
 mod reporting_commands;
 #[cfg(feature = "runtime-e2e")]
 mod runtime_e2e;
+#[cfg(any(feature = "runtime-e2e", feature = "swarm-hooks"))]
+pub mod runtime_mailbox;
 mod save_file_commands;
 mod scoped_attachment_commands;
 mod scoped_channel_access_commands;
@@ -204,6 +206,11 @@ pub fn tune_mimalloc() {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(feature = "runtime-e2e")]
+    if let Err(error) = runtime_mailbox::configure_hints() {
+        eprintln!("runtime mailbox hints: {error}");
+        return;
+    }
     #[cfg(windows)]
     if windows_update::handle_helper() {
         return;
@@ -305,7 +312,6 @@ pub fn run() {
     // Opening a link in the default browser: the capability allows only http and https URLs. The
     // plugin's own opening of `target="_blank"` links stays off, so a link opens only when the
     // frontend calls for it, after the user confirmed it.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(
         tauri_plugin_opener::Builder::new()
             .open_js_links_on_click(false)
@@ -343,22 +349,8 @@ pub fn run() {
             let resource_dir = app.path().resource_dir().ok();
             #[cfg(any(target_os = "android", target_os = "ios"))]
             let startup_data_dir = Some(app.path().app_data_dir()?);
-            if let Ok(data_dir) = hub_store::DataDir::resolve(startup_data_dir.as_deref())
-                && log_capture::persist(data_dir.path()).is_err()
-            {
-                tracing::warn!("persistent logs are unavailable");
-            }
             let _ = startup_recovery::PHASE_APP.set(app.handle().clone());
             let startup = startup_recovery::DesktopStartup::new(startup_data_dir, resource_dir);
-            // R-DESK-3: a failed open never fails setup; the window opens on the startup error
-            // screen, whose Retry opens the state again (`startup_recovery.rs`).
-            let opened = tauri::async_runtime::block_on(startup.open());
-            #[cfg(target_os = "ios")]
-            app.manage(startup_notice_commands::StartupStoreNoticeState::new(
-                startup
-                    .backup_exclusion_failed()
-                    .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
-            ));
             app.manage(startup);
             #[cfg(target_os = "ios")]
             {
@@ -369,10 +361,8 @@ pub fn run() {
             // Code review L2: endpoints learn of a changed Android network from native code.
             #[cfg(target_os = "android")]
             android_network::install(app.handle());
-            if let Ok(state) = opened {
-                app.manage(state);
-                start_services(app.handle());
-            }
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            spawn_startup_open(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -484,6 +474,8 @@ pub fn run() {
             window_lifecycle::set_tray_locale,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            system_notification::clear_system_notifications,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_logs,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -651,6 +643,7 @@ pub fn run() {
             scoped_channel_access_commands::scoped_channel_access,
             scoped_channel_access_commands::scoped_grant_channel_access,
             scoped_channel_access_commands::scoped_revoke_channel_access,
+            scoped_channel_access_commands::scoped_replace_channel_access,
             scoped_channel_permission_commands::scoped_channel_permissions,
             scoped_channel_permission_commands::scoped_set_channel_permission_override,
             scoped_voice_commands::scoped_voice_devices,
@@ -784,7 +777,29 @@ pub fn run() {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         if ready {
             single_instance::release_startup_guard(app);
+            // Windows cannot move the folder while its startup lock is held.
+            spawn_startup_open(app.clone());
         }
+    });
+}
+
+fn spawn_startup_open(app: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let startup = app.state::<startup_recovery::DesktopStartup>();
+        let _busy = startup.busy.lock().await;
+        let opened = startup.open().await;
+        #[cfg(target_os = "ios")]
+        app.manage(startup_notice_commands::StartupStoreNoticeState::new(
+            startup
+                .backup_exclusion_failed()
+                .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
+        ));
+        if let Ok(state) = opened {
+            app.manage(state);
+            start_services(&app);
+        }
+        // Failure is retained too: the same Retry/Start-fresh screen handles it.
+        startup.initial_open_done.send_replace(true);
     });
 }
 
@@ -945,16 +960,9 @@ fn spawn_backup_production(app: AppHandle) {
 
 fn spawn_network_start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
-        if let Some(revision) = app.state::<state::DesktopState>().start_network().await {
-            commands::emit_revision(&app, revision);
-        }
-        if let Ok(Some(snapshot)) = app
-            .state::<state::DesktopState>()
-            .prepare_friend_invite_if_network_running()
-            .await
-        {
-            commands::emit_revision(&app, snapshot.revision());
-        }
+        app.state::<state::DesktopState>()
+            .keep_starting_network(|revision| commands::emit_revision(&app, revision))
+            .await;
     });
 }
 

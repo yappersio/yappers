@@ -32,6 +32,8 @@ use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof, sync::AccountDocumentDescriptor};
 
+mod backup_trust;
+pub(crate) use backup_trust::adopt as adopt_catalog_backup_trust;
 mod contact_profiles;
 pub(crate) use contact_profiles::adopt_cards as adopt_catalog_profile_cards;
 #[cfg(test)]
@@ -269,7 +271,7 @@ impl DeviceCatalogIngress {
             peer_governance_summaries: summaries.clone(),
         };
         let catalog_id = derive_catalog_id(&catalog_body)?;
-        let pages = build_catalog_pages(
+        let mut pages = build_catalog_pages(
             request,
             &entries,
             &historical_manifests,
@@ -278,6 +280,12 @@ impl DeviceCatalogIngress {
             catalog_id,
             current_manifest.manifest_id,
             &self.local_device,
+        )?;
+        backup_trust::append_pages(
+            &self.app,
+            unsigned.account_id,
+            &self.local_device,
+            &mut pages,
         )?;
         ensure_governance_frontier(&self.app, unsigned.account_id, &before)?;
         Ok(pages)

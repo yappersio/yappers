@@ -182,6 +182,7 @@ export const deviceMessages = {
     removeIncomplete: "Some devices were not removed. Try again from Devices.",
     confirmTitle: "Your backup was found",
     confirmBody: (holder: string, date: string) => `Your backup was found at ${holder} (${date}). Restore it?`,
+    confirmPendingBody: "A backup is waiting on this device. Restore it?",
     notNow: "Not now",
     unused: (count: number) =>
       count === 1

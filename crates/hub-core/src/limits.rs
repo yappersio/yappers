@@ -6,7 +6,7 @@ pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 /// P-FORWARD-COMPAT D9: the format this build reads. It rises when a build learns a kind or a
 /// field an older one parked as unknown, so the parked rows run again once at startup.
-pub const FORMAT_LEVEL: u32 = 2;
+pub const FORMAT_LEVEL: u32 = 3;
 /// The most fields one extension region holds, known and unknown together.
 pub const MAX_EXTENSION_ENTRIES: usize = 32;
 /// The extension region cap of a governance action, an account operation, a writer action and a

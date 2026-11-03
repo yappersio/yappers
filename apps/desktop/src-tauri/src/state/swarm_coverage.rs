@@ -51,6 +51,28 @@ pub async fn ensure_space_session(
     Ok(sessions.swarm_ensure_session(room, peer).await)
 }
 
+/// Arrange directory-before-governance arrival through the real signed account writer.
+pub async fn directory_left_fixture(
+    state: &DesktopState,
+    space: String,
+) -> Result<serde_json::Value, String> {
+    let room =
+        super::scoped_spaces::parse_scoped_room_id(&space).map_err(|_| "invalid Space ID")?;
+    let device = state
+        .bind_device_for_write(
+            super::DesktopStateError::DeviceUnlock,
+            super::scoped_spaces::scoped_stale_binding,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let incarnation = state.app.scoped_rooms().swarm_directory_left(
+        device.signing_device(),
+        room,
+        hub_core::time::unix_now_ms_saturating(),
+    )?;
+    Ok(serde_json::json!({"membershipOperationId":super::encode_id(incarnation.as_bytes())}))
+}
+
 /// Read-only view of the actual relay plan, not a reimplementation of trust policy.
 pub fn effective_space_relays(state: &DesktopState) -> Result<Vec<String>, String> {
     hub_app::swarm_hooks::effective_space_relays(
@@ -180,6 +202,7 @@ pub async fn push_test_register(
             Arc::new(Storage(state.app.store().data_dir().join("swarm-push.bin"))),
             true,
             false,
+            Some(true),
         )
         .map_err(|e| e.to_string())?,
     );

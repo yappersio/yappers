@@ -71,7 +71,7 @@ pub fn prepare_space_blob_get(
 /// Splits one raw-root missing-data request into GETs of one window each
 /// (P-ATTACHMENT-SWARM): window `k` asks for the missing data among chunks
 /// `k * window_chunks .. (k + 1) * window_chunks` of a blob of `size_chunks`
-/// BLAKE3 chunks, the last window for everything from its start on. Windows
+/// BLAKE3 chunks, the last window ending at the expected final chunk. Windows
 /// with nothing missing are left out. Each part is its own GET under its own
 /// preflight intent, so several holders can serve one blob at once.
 pub fn split_space_blob_get(
@@ -93,11 +93,8 @@ pub fn split_space_blob_get(
     let mut parts = Vec::new();
     for window in 0..windows {
         let start = window * window_chunks;
-        let bounds = if window + 1 == windows {
-            ChunkRanges::chunks(start..)
-        } else {
-            ChunkRanges::chunks(start..start + window_chunks)
-        };
+        let bounds =
+            ChunkRanges::chunks(start..start.saturating_add(window_chunks).min(size_chunks));
         let part = missing & &bounds;
         if part.is_empty() {
             continue;
@@ -261,7 +258,7 @@ mod tests {
     }
 
     /// P-ATTACHMENT-SWARM: a missing blob splits into one GET per window,
-    /// the last one open-ended; a partly held blob asks only for what is
+    /// the last one bounded by the expected size; a partly held blob asks only for what is
     /// missing in each window, and a window it holds whole is left out.
     #[test]
     fn splitting_asks_each_window_for_its_missing_chunks() {
@@ -275,7 +272,7 @@ mod tests {
             [
                 vec![range(0, Some(256))],
                 vec![range(256, Some(512))],
-                vec![range(512, None)],
+                vec![range(512, Some(600))],
             ]
         );
 
@@ -291,14 +288,17 @@ mod tests {
             [
                 vec![range(100, Some(256))],
                 vec![range(256, Some(300))],
-                vec![range(520, None)],
+                vec![range(520, Some(600))],
             ]
         );
 
         // One window: a small blob is one GET.
         let small = split_space_blob_get(GetRequest::blob(hash()), 3, 256).unwrap();
         assert_eq!(small.len(), 1);
-        assert_eq!(small[0].intent().chunk_ranges.as_slice(), &[range(0, None)]);
+        assert_eq!(
+            small[0].intent().chunk_ranges.as_slice(),
+            &[range(0, Some(3))]
+        );
     }
 
     #[test]

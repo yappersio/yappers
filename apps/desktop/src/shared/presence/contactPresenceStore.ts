@@ -1,11 +1,26 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { getContactPresence, type ContactPresenceSnapshot } from "../../bridge/contactPresenceBridge";
 import { listenForInvalidations, type AppInvalidatedEvent } from "../../bridge/stateEvents";
+import type { ContactSnapshot } from "../../bridge/backend";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { currentSessions, useCurrentSession, type CurrentSession, type SessionIdentity } from "../../state/session/currentSession";
 import { useI18n } from "../../i18n/I18nProvider";
 import { createContactPresenceQuery, presenceBindingKey, type ContactPresenceQueryState } from "./contactPresenceQuery";
 import { personPresenceLabel, type PersonPresence } from "./personPresence";
+// Immutable source arrays share one index across every visible person's hook.
+const contactIndexes = new WeakMap<readonly ContactSnapshot[], ReadonlyMap<string, ContactSnapshot>>();
+const presenceIndexes = new WeakMap<ContactPresenceSnapshot["people"], ReadonlyMap<string, PersonPresence>>();
+export function contactIndex(contacts: readonly ContactSnapshot[]): ReadonlyMap<string, ContactSnapshot> {
+  let index = contactIndexes.get(contacts);
+  if (!index) { index = new Map(contacts.map(contact => [contact.accountId, contact])); contactIndexes.set(contacts, index); }
+  return index;
+}
+export function contactPresenceIndex(people: ContactPresenceSnapshot["people"]): ReadonlyMap<string, PersonPresence> {
+  let index = presenceIndexes.get(people);
+  if (!index) { index = new Map(people.map(person => [person.accountId, person])); presenceIndexes.set(people, index); }
+  return index;
+}
+const NO_PRESENCE: ReadonlyMap<string, PersonPresence> = new Map();
 const empty: ContactPresenceQueryState = { snapshot: null, stale: false };
 const entries = new Map<string, ReturnType<typeof entryFor>>();
 function networkReady() {
@@ -100,15 +115,17 @@ export function usePersonPresenceLookup(readerAccountId?: string | null) {
   useEffect(() => entry?.hold(), [entry]);
   const state = useSyncExternalStore(entry?.query.subscribe ?? (() => () => undefined),
     entry?.query.getSnapshot ?? (() => empty), entry?.query.getSnapshot ?? (() => empty));
-  return useMemo(() => (peer: string, requestedStatus?: string | null) => {
+  const people = valid && session?.current() && state.snapshot !== null && !state.stale
+    ? contactPresenceIndex(state.snapshot.people) : NO_PRESENCE;
+  return useMemo(() => Object.assign((peer: string, requestedStatus?: string | null) => {
     // The lane owns staleness: its last good reading shows until reads have failed for a while.
     const now = Date.now(), snapshot = state.snapshot;
     const usable = valid && session !== null && session.current() && snapshot !== null && !state.stale;
-    const presence: PersonPresence | null = usable ? snapshot.people.find(row => row.accountId === peer) ?? null : null;
+    const presence: PersonPresence | null = usable ? people.get(peer) ?? null : null;
     const load = canonicalStore.getState().loadState;
     const contact = valid && session !== null && load.kind === "ready" && load.snapshot.account.state === "ready" && load.snapshot.account.accountId === session.accountId
-      ? load.snapshot.account.contacts.find(contact => contact.accountId === peer) : null;
+      ? contactIndex(load.snapshot.account.contacts).get(peer) : null;
     const chosenStatus = requestedStatus === undefined ? contact?.state === "accepted" ? contact.profile?.status ?? null : null : requestedStatus;
     return { ...personPresenceLabel(presence, chosenStatus, now, localeTag, messages.spaceAdmin), presence, chosenStatus };
-  }, [state, key, session, valid, localeTag, messages.spaceAdmin]);
+  }, { people }), [state, key, session, valid, localeTag, messages.spaceAdmin, people]);
 }

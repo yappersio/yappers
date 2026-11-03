@@ -723,7 +723,7 @@ impl Exec {
         }
     }
 
-    async fn pair(
+    pub(super) async fn pair(
         &self,
         account: &PlanAccount,
         primary: &str,

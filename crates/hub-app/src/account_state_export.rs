@@ -4,7 +4,7 @@ use crate::{DeviceAuthorityStatus, HubApp};
 use hub_core::{
     account_state_export::{
         ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportBlock, ExportContactReachability,
-        ExportOwnLane, ExportPreferences,
+        ExportPreferences, ExportRelationship,
     },
     bounded::BoundedVec,
     codec::{OpaqueExtensions, encode_canonical_body},
@@ -12,7 +12,6 @@ use hub_core::{
 };
 use hub_crypto::{EntropySource, RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupVersionError};
-use hub_viewbase::RelationshipLaneSelector;
 use std::{collections::BTreeMap, io::Write, path::Path};
 use zeroize::Zeroizing;
 
@@ -180,121 +179,38 @@ impl HubApp {
             .prepare_rebuilt_account_view(identity.account_id())
             .map_err(|_| AccountStateExportError::Incomplete)?;
         let body = &prepared.checkpoint.checkpoint().snapshot.id_body;
-        let local_governance = hub_viewbase::validate_complete_governance(
-            identity.account_id(),
-            prepared.evidence.governance(),
-        )
-        .map_err(|_| AccountStateExportError::Incomplete)?;
-        let mut local_manifests = hub_viewbase::ManifestCatalog::new();
-        for manifest in prepared.evidence.manifests() {
-            local_manifests
-                .validate_and_insert(manifest, prepared.evidence.governance())
-                .map_err(|_| AccountStateExportError::Incomplete)?;
-        }
-        let mut own_lanes = Vec::new();
-        for head in body
-            .relationship_heads
-            .as_slice()
-            .iter()
-            .filter(|head| head.event_account == identity.account_id())
-        {
-            let selector = RelationshipLaneSelector {
-                event_account: head.event_account,
-                peer_account: head.peer_account,
-                device_id: head.device_id,
-                device_generation: head.device_generation,
+        let mut relationships = Vec::new();
+        for document in prepared.evidence.documents() {
+            let Some(descriptor) = &document.descriptor.relationship else {
+                continue;
             };
-            let lane = self
-                .store()
-                .relationships()
-                .load_lane(identity.account_id(), selector)
-                .map_err(|_| AccountStateExportError::Incomplete)?
-                .ok_or(AccountStateExportError::Incomplete)?;
-            let descriptor = prepared
+            let mut saved =
+                hub_viewbase::RelationshipDocument::load(descriptor.clone(), &document.bytes)
+                    .map_err(|_| AccountStateExportError::Incomplete)?;
+            let peer = prepared
                 .evidence
-                .reservations()
+                .peer_governance()
                 .iter()
-                .find(|entry| entry.descriptor.peer_account == head.peer_account)
-                .ok_or(AccountStateExportError::Incomplete)?
-                .descriptor
-                .clone();
-            let mut openings = Vec::new();
-            for document in
-                prepared.evidence.documents().iter().filter(|document| {
-                    document.descriptor.relationship.as_ref() == Some(&descriptor)
-                })
-            {
-                let mut relationship =
-                    hub_viewbase::RelationshipDocument::load(descriptor.clone(), &document.bytes)
-                        .map_err(|_| AccountStateExportError::Incomplete)?;
-                for record in relationship
-                    .records()
-                    .map_err(|_| AccountStateExportError::Incomplete)?
-                {
-                    if record.record_kind
-                        == hub_core::relationship_publication::RelationshipDocumentRecordKind::FREEZE_OPENING
-                    {
-                        let opening = hub_core::codec::decode_canonical_body::<
-                            hub_core::relationship_smt::RelationshipLaneFreezeOpening,
-                        >(record.value.as_slice())
-                        .map_err(|_| AccountStateExportError::Incomplete)?;
-                        if opening.lane_head.account_id == head.event_account
-                            && opening.lane_head.peer_account == head.peer_account
-                            && opening.lane_head.device_id == head.device_id
-                            && opening.lane_head.device_generation == head.device_generation
-                        {
-                            openings.push(opening);
-                        }
-                    }
-                }
-            }
-            let reduced =
-                hub_viewbase::reduce_relationship_lane(hub_viewbase::RelationshipLaneInput {
-                    selector,
-                    governance: &local_governance,
-                    events: &lane.events,
-                    freeze_openings: &openings,
-                    manifests: &local_manifests,
-                    quarantine: hub_viewbase::RelationshipLaneQuarantine::default(),
-                })
-                .map_err(|_| AccountStateExportError::Incomplete)?;
-            if reduced.accepted_head() != Some(head.event_id) {
-                return Err(AccountStateExportError::Incomplete);
-            }
-            let mut events = reduced.accepted().to_vec();
-            events.sort_by_key(|event| event.unsigned.id_body.lane_seq);
-            let verified_openings = reduced.verified_freeze_openings().to_vec();
-            let cut_floor = verified_openings
-                .iter()
-                .min_by_key(|opening| (opening.lane_head.lane_seq, opening.lane_head.event_id))
-                .map(|opening| opening.lane_head.clone());
-            let mut freeze_ids = reduced
-                .effective_freezes()
-                .iter()
-                .map(|freeze| freeze.governance_op_id)
-                .collect::<Vec<_>>();
-            freeze_ids.sort();
-            freeze_ids.dedup();
-            own_lanes.push(ExportOwnLane {
-                descriptor,
-                head: head.clone(),
-                governance_heads: BoundedVec::new(reduced.governance_heads().to_vec())
-                    .map_err(|_| AccountStateExportError::Snapshot)?,
-                freeze_governance_ids: BoundedVec::new(freeze_ids)
-                    .map_err(|_| AccountStateExportError::Snapshot)?,
-                freeze_openings: BoundedVec::new(verified_openings)
-                    .map_err(|_| AccountStateExportError::Snapshot)?,
-                cut_floor,
-                events: BoundedVec::new(events).map_err(|_| AccountStateExportError::Snapshot)?,
+                .find(|peer| peer.peer_account == descriptor.peer_account);
+            relationships.push(ExportRelationship {
+                descriptor: descriptor.clone(),
+                records: BoundedVec::new(
+                    saved
+                        .records()
+                        .map_err(|_| AccountStateExportError::Incomplete)?,
+                )
+                .map_err(|_| AccountStateExportError::Snapshot)?,
+                peer_governance: BoundedVec::new(
+                    peer.map_or_else(Vec::new, |peer| peer.operations.clone()),
+                )
+                .map_err(|_| AccountStateExportError::Snapshot)?,
+                peer_manifests: BoundedVec::new(
+                    peer.map_or_else(Vec::new, |peer| peer.manifests.clone()),
+                )
+                .map_err(|_| AccountStateExportError::Snapshot)?,
             });
         }
-        own_lanes.sort_by_key(|lane| {
-            (
-                lane.head.peer_account,
-                lane.head.device_id,
-                lane.head.device_generation,
-            )
-        });
+        relationships.sort_by_key(|relationship| relationship.descriptor.peer_account);
         let applied_checkpoint = prepared
             .applied_checkpoint
             .as_ref()
@@ -431,7 +347,8 @@ impl HubApp {
             )
             .map_err(|_| AccountStateExportError::Snapshot)?,
             preferences,
-            own_lanes: BoundedVec::new(own_lanes).map_err(|_| AccountStateExportError::Snapshot)?,
+            relationships: BoundedVec::new(relationships)
+                .map_err(|_| AccountStateExportError::Snapshot)?,
             account_carry: BoundedVec::new(carry.into_values().collect())
                 .map_err(|_| AccountStateExportError::Snapshot)?,
             applied_checkpoint,

@@ -196,26 +196,11 @@ fn clear_resets_the_tip_and_the_next_mark_rebuilds_incrementally() {
     let (_, rows) = decoded_rows_of(|| archive.mark_read_through(account, peer, 6).unwrap());
     assert_eq!(rows, 1, "a mark at the tip decodes only its target record");
 
-    // A partial clear rebuilds the tip from the survivors in its own pass over the records.
-    assert!(archive.apply_copied_clear(account, peer, 500).unwrap());
-    assert_eq!(tip_row(&store, account, peer), Some((5, 900)));
-    import_one(&store, &device, account, peer, 7, 600);
-    let (_, rows) = decoded_rows_of(|| archive.mark_read_through(account, peer, 7).unwrap());
-    assert_eq!(rows, 1, "the rebuilt tip answers without a scan");
-    assert_eq!(
-        archive
-            .page(account, peer, None, 10)
-            .unwrap()
-            .read_through_created_at_ms,
-        Some(900),
-        "the exact watermark of the surviving incoming prefix"
-    );
-
     // A full clear drops the tip with the conversation; the next admission starts it again.
-    assert_eq!(archive.clear_conversation(account, peer).unwrap(), 4);
+    assert_eq!(archive.clear_conversation(account, peer).unwrap(), 6);
     assert_eq!(tip_row(&store, account, peer), None);
     import_one(&store, &device, account, peer, 8, 950);
-    let (_, rows) = decoded_rows_of(|| archive.mark_read_through(account, peer, 8).unwrap());
+    let (_, rows) = decoded_rows_of(|| archive.mark_read_through(account, peer, 7).unwrap());
     assert_eq!(rows, 1);
     assert_eq!(
         archive

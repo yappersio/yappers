@@ -15,7 +15,7 @@ default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 webdriver = ["runtime-e2e", "dep:tauri-plugin-wdio-webdriver"]
 # Unsigned local runtime harnesses only; build.rs refuses product/signing builds.
-runtime-e2e = []
+runtime-e2e = ["hub-net/swarm-hooks"]
 # Headless access for the bot swarm test harness (`apps/yappers-swarm`,
 # `src/swarm_hooks.rs`), with hub-app's modified-client switches for its
 # spammer bots (off until a bot sets them); no product build turns it on.
@@ -49,6 +49,7 @@ reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-n
 serde.workspace = true
 serde_json.workspace = true
 tauri = { version = "=2.11.5", features = ["tray-icon"] }
+tauri-plugin-opener = "=2.5.5"
 thiserror.workspace = true
 # `net` resolves a link image's host itself; `io-util` serves its tests.
 tokio = { workspace = true, features = ["net", "io-util"] }
@@ -67,7 +68,6 @@ tauri-plugin-process = "=2.3.1"
 tauri-plugin-dialog = "=2.7.2"
 tauri-plugin-global-shortcut = "=2.3.2"
 tauri-plugin-notification = "=2.4.0"
-tauri-plugin-opener = "=2.5.5"
 tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]

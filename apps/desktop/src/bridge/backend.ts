@@ -346,6 +346,8 @@ export interface ContentResourceSettings {
   /** The user's own uploads, always kept and served. */
   ownCiphertextBytes: number;
   ownContentCount: number;
+  receivedCiphertextBytes: number;
+  receivedContentCount: number;
   /** Whether this device reshares copies right now. */
   decision:
     | "allowed"
@@ -634,7 +636,7 @@ export type RestoreBackupSearch =
   | { kind: "needs_unlock" }
   | {
       kind: "confirm_install";
-      holderAccount: string;
+      holderAccount: string | null;
       holderName: string | null;
       version: string;
       foundAtMs: number;

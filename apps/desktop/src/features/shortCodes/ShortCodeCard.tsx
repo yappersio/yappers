@@ -64,9 +64,11 @@ export function ShortCodeCard({
   qrSize,
   actions,
   utility,
+  copyValue,
 }: {
   kind: "friend" | "space";
   code: string;
+  copyValue?: () => Promise<string | null>;
   caption: ReactNode;
   /** The QR's size beside the code; none for a narrow column, which opens it instead. */
   qrSize?: number;
@@ -115,7 +117,7 @@ export function ShortCodeCard({
             data-state={copyCode.state}
             icon={copyCode.state === "busy" ? <BusyIcon aria-hidden="true" size={16} /> : copyCode.state === "failed" ? <AlertIcon aria-hidden="true" size={16} /> : <Copy aria-hidden="true" size={16} />}
             iconAlt={<SuccessIcon aria-hidden="true" size={16} />}
-            onClick={() => copyCode.copy(code)}
+            onClick={() => copyCode.copy(copyValue ?? code)}
           /> : <HubButton
             type="button"
             variant="primary"
@@ -124,7 +126,7 @@ export function ShortCodeCard({
             state={copyCode.state}
             doneLabel={text.copied}
             aria-label={`${text.copyCode} ${code}`}
-            onClick={() => copyCode.copy(code)}
+            onClick={() => copyCode.copy(copyValue ?? code)}
           >
             {text.copyCode}
           </HubButton>}

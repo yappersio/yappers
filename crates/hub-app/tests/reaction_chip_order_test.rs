@@ -264,7 +264,7 @@ fn concurrent_new_chips(seed_count: usize) {
     let initial = owner
         .app
         .scoped_rooms()
-        .reaction_states_for(room, channel, member.id, &[sent.operation_id])
+        .reaction_states_for(room, channel, member.id, &[sent.operation_id], (None, 65))
         .unwrap();
     assert_eq!(
         member
@@ -314,12 +314,12 @@ fn concurrent_new_chips(seed_count: usize) {
     let left = owner
         .app
         .scoped_rooms()
-        .reaction_states_for(room, channel, member.id, &[sent.operation_id])
+        .reaction_states_for(room, channel, member.id, &[sent.operation_id], (None, 65))
         .unwrap();
     let right = member
         .app
         .scoped_rooms()
-        .reaction_states_for(room, channel, owner.id, &[sent.operation_id])
+        .reaction_states_for(room, channel, owner.id, &[sent.operation_id], (None, 65))
         .unwrap();
     owner
         .app
@@ -336,7 +336,7 @@ fn concurrent_new_chips(seed_count: usize) {
     let common = owner
         .app
         .scoped_rooms()
-        .reaction_states_for(room, channel, member.id, &[sent.operation_id])
+        .reaction_states_for(room, channel, member.id, &[sent.operation_id], (None, 65))
         .unwrap();
     assert_eq!(common.len(), 2);
     assert_eq!(
@@ -344,7 +344,7 @@ fn concurrent_new_chips(seed_count: usize) {
         member
             .app
             .scoped_rooms()
-            .reaction_states_for(room, channel, owner.id, &[sent.operation_id])
+            .reaction_states_for(room, channel, owner.id, &[sent.operation_id], (None, 65))
             .unwrap(),
         "source records must converge before comparing derived chips"
     );

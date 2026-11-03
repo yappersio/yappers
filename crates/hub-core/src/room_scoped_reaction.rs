@@ -445,6 +445,7 @@ mod tests {
             frame(RoomScopedFrameKind::ReactionStates {
                 topic,
                 states: RoomScopedReactionStates::new(states).unwrap(),
+                next: None,
             })
         };
         let ordered = states(vec![first.clone(), second.clone()]);
@@ -471,6 +472,7 @@ mod tests {
             frame(RoomScopedFrameKind::ReactionStatesWant {
                 topic,
                 targets: RoomScopedReactionTargets::new(targets).unwrap(),
+                cursor: None,
                 ext: Default::default(),
             })
         };
@@ -485,6 +487,67 @@ mod tests {
             targets(vec![summary(2), summary(1)])
                 .validate_shape()
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn reaction_pagination_codec_vectors() {
+        use crate::room_scoped_session::*;
+        let record = state();
+        let topic = record.unsigned.topic().unwrap();
+        let target = record.unsigned.target_create_operation_id;
+        let cursor = RoomScopedReactionCursor {
+            target,
+            reactor: AccountId::from_bytes([9; 32]),
+        };
+        let targets = RoomScopedReactionTargets::new(vec![RoomScopedReactionSummary {
+            target,
+            count: 1,
+            digest: [2; 16],
+        }])
+        .unwrap();
+        let frame = |kind| RoomScopedFrame {
+            version: WireVersion::new(),
+            kind,
+        };
+        let mut summaries = vec![1];
+        summaries.extend(target.as_bytes());
+        summaries.push(1);
+        summaries.extend([2; 16]);
+        let mut key = target.as_bytes().to_vec();
+        key.extend([9; 32]);
+        let want = frame(RoomScopedFrameKind::ReactionStatesWant {
+            topic,
+            targets: targets.clone(),
+            cursor: Some(cursor),
+            ext: Default::default(),
+        });
+        let mut expected = vec![1, 61];
+        expected.extend(topic.as_bytes());
+        expected.extend(&summaries);
+        expected.push(1);
+        expected.extend(&key);
+        assert_eq!(encode_canonical_body(&want).unwrap(), expected);
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&expected).unwrap(),
+            want
+        );
+        let answer = frame(RoomScopedFrameKind::ReactionStates {
+            topic,
+            states: RoomScopedReactionStates::new(vec![record.clone()]).unwrap(),
+            next: Some(RoomScopedReactionContinuation { targets, cursor }),
+        });
+        let mut expected = vec![1, 60];
+        expected.extend(topic.as_bytes());
+        expected.push(1);
+        expected.extend(encode_canonical_body(&record).unwrap());
+        expected.push(1);
+        expected.extend(&summaries);
+        expected.extend(&key);
+        assert_eq!(encode_canonical_body(&answer).unwrap(), expected);
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&expected).unwrap(),
+            answer
         );
     }
 

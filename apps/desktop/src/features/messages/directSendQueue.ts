@@ -158,6 +158,21 @@ export const directSendQueue: SendQueue<DirectSendTarget> = createSendQueue({
   heldAtStart: true,
 });
 
+/** Files have no restartable selection token: callers keep their tray until native acceptance. */
+export function sendDirectFiles(target: DirectSendTarget, text: string): Promise<void> {
+  const id = directSendQueue.enqueue(target, text);
+  return new Promise((resolve, reject) => {
+    const stop = directSendQueue.store.subscribe(state => {
+      const status = state.status[id];
+      if (status === undefined) { stop(); reject({ code: "send_cancelled" }); }
+      else if (status.state === "sent") { stop(); resolve(); }
+      else if (status?.state === "failed") {
+        stop(); directSendQueue.discard(id); reject({ code: status.errorCode });
+      }
+    });
+  });
+}
+
 const NO_ROWS: readonly DirectPendingSend[] = [];
 
 /** One conversation's pending rows, in the order written. */

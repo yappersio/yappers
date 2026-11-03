@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ScopedMessageSentResponse } from "../bridge/scopedMessagesBridge";
 import { scopedSendDependencies, type ScopedSendTarget } from "../features/scopedSpaces/scopedSendQueue";
 
-import { createSendQueue, type HydratedSend, type SendQueueDurability } from "./sendQueue";
+import { createSendQueue, SEND_DISCARD_FAILED, type HydratedSend, type SendQueueDurability } from "./sendQueue";
 
 vi.mock("../features/scopedSpaces/scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
@@ -154,14 +154,14 @@ describe("the durable send queue (FE-02)", () => {
     await settle();
     calls[0]?.reject({ code: "scoped_storage_unavailable" });
     await settle();
-    queue.discard(queue.store.getState().rows[KEY]?.[0]?.localId ?? "");
+    await queue.discard(queue.store.getState().rows[KEY]?.[0]?.localId ?? "");
     await settle();
     expect(store.discarded).toEqual(["r1"]);
     expect(rows().map((row) => row.text)).toEqual(["second"]);
     expect(calls.map((call) => call.text)).toEqual(["first", "second"]);
   });
 
-  it("puts kept rows back in their order and state, before this session's rows, once each", async () => {
+  it("restores persisted states before this session's rows, once each", async () => {
     const { queue, calls, rows } = durableQueue();
     await queue.submit(TARGET, "written after the restart");
     await settle();
@@ -200,7 +200,7 @@ describe("the durable send queue (FE-02)", () => {
     ]);
   });
 
-  it("sends nothing before the launch reload ends, then the kept rows first and this session's after", async () => {
+  it("automatically resumes recovered queued rows before this session's work", async () => {
     const { queue, calls, store, rows } = durableQueue(undefined, true);
     // Typed while the reload runs: kept and queued, so the composer clears, but not sent.
     await queue.submit(TARGET, "typed at launch");
@@ -220,6 +220,7 @@ describe("the durable send queue (FE-02)", () => {
     expect(calls).toEqual([]);
     expect(rows().map((row) => row.text)).toEqual(["kept before the quit", "kept behind it", "typed at launch"]);
 
+    expect(rows().every(row => row.state === "queued")).toBe(true);
     queue.release();
     for (let index = 0; index < 3; index += 1) {
       await settle();
@@ -255,4 +256,93 @@ describe("the durable send queue (FE-02)", () => {
     expect(rows()).toEqual([]);
     expect(queue.store.getState().status).toEqual({});
   });
+});
+
+
+describe("acknowledged durable cancellation", () => {
+  it("reports failed deletion and keeps the live row blocked, but resumes a queued record if both cancellation writes failed", async () => {
+    const records: HydratedSend<string>[] = [];
+    const send = vi.fn<() => Promise<string>>(async () => { throw { code: "send_failed" }; });
+    const durability: SendQueueDurability<string> = {
+      keeps: () => true, newRequestId: () => "request",
+      put: async (requestId, target, text) => { records.push({ requestId, target, text, createdAtMs: 1, state: "queued", errorCode: null }); },
+      mark: async () => { throw { code: "storage_failed" }; },
+      discard: vi.fn(async () => { throw { code: "storage_failed" }; }),
+    };
+    let id = 0;
+    const make = () => createSendQueue({ keyOf: (target: string) => target, send,
+      confirmationIdOf: () => "sent", onSent: () => {}, errorCodeOf: () => "storage_failed",
+      now: () => 1, newLocalId: () => String(++id), durability });
+    const queue = make(); const localId = await queue.submit("peer", "private text"); await settle();
+    await expect(queue.discard(localId)).rejects.toEqual({ code: "storage_failed" });
+    expect(durability.discard).toHaveBeenCalledTimes(1);
+    expect(queue.store.getState().rows.peer).toHaveLength(1);
+    expect(queue.store.getState().status[localId]).toMatchObject({ state: "failed", discard: "failed", errorCode: "storage_failed" });
+    queue.retry(localId); await settle();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(records[0]!.state).toBe("queued"); // Neither native write succeeded.
+    send.mockResolvedValueOnce("sent");
+    const restarted = make(); restarted.hydrate(records); restarted.release(); await settle();
+    expect(Object.values(restarted.store.getState().status)).toEqual([
+      { state: "sent", errorCode: null, confirmationId: "sent" },
+    ]);
+    expect(send).toHaveBeenCalledTimes(2);
+    durability.discard = vi.fn(async () => { records.splice(0); });
+    expect(await queue.discard(localId)).toBe(true);
+    expect(records).toEqual([]);
+    expect(queue.store.getState().rows.peer).toBeUndefined();
+  });
+
+  it("serializes the earlier failure mark with cancellation, coalesces clicks and waits for deletion acknowledgement", async () => {
+    const { queue, calls, store } = durableQueue();
+    let finishMark!: () => void, finishDelete!: () => void;
+    const order: string[] = [];
+    store.durability.mark = vi.fn(async (_id, _failed, code) => {
+      order.push(code!);
+      if (code !== SEND_DISCARD_FAILED) await new Promise<void>(resolve => { finishMark = resolve; });
+    });
+    store.durability.discard = vi.fn(async () => {
+      order.push("delete"); await new Promise<void>(resolve => { finishDelete = resolve; });
+    });
+    const id = await queue.submit(TARGET, "first");
+    await queue.submit(TARGET, "second");
+    calls[0]!.reject({ code: "scoped_storage_unavailable" }); await settle();
+    const first = queue.discard(id), second = queue.discard(id);
+    expect(first).toBe(second);
+    queue.retry(id); await settle();
+    expect(order).toEqual(["scoped_storage_unavailable"]);
+    expect(queue.store.getState().rows[KEY]).toHaveLength(2);
+    finishMark(); await settle();
+    expect(order).toEqual(["scoped_storage_unavailable", SEND_DISCARD_FAILED, "delete"]);
+    expect(calls).toHaveLength(1);
+    expect(queue.store.getState().status[id]?.discard).toBe("pending");
+    finishDelete(); await expect(first).resolves.toBe(true); await settle();
+    expect(queue.store.getState().rows[KEY]).toHaveLength(1);
+    expect(calls.map(call => call.text)).toEqual(["first", "second"]);
+  });
+
+  it.each(["queued", "failed"] as const)("keeps a persisted cancellation marker blocked even when its record says %s", async state => {
+    const { queue, calls } = durableQueue(undefined, true);
+    queue.hydrate([{ requestId: "cancelled", target: TARGET, text: "private", createdAtMs: 1,
+      state, errorCode: SEND_DISCARD_FAILED }]);
+    queue.release();
+    const id = queue.store.getState().rows[KEY]![0]!.localId;
+    expect(queue.store.getState().status[id]?.discard).toBe("failed");
+    queue.retry(id); await settle();
+    expect(calls).toEqual([]);
+  });
+});
+
+it("does not start a delayed native deletion after the queue's account was reset", async () => {
+  const { queue, calls, store } = durableQueue();
+  let finishMark!: () => void;
+  store.durability.mark = async () => new Promise<void>(resolve => { finishMark = resolve; });
+  const discard = vi.spyOn(store.durability, "discard");
+  const id = await queue.submit(TARGET, "private");
+  calls[0]!.reject({ code: "scoped_storage_unavailable" }); await settle();
+  const cancellation = queue.discard(id);
+  queue.reset(); finishMark();
+  await expect(cancellation).rejects.toEqual({ code: "send_target_changed" });
+  expect(discard).not.toHaveBeenCalled();
+  expect(queue.store.getState().rows).toEqual({});
 });

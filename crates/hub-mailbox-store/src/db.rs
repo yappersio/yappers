@@ -369,3 +369,63 @@ mod identity_tests;
 
 #[cfg(test)]
 mod reopen_tests;
+
+#[cfg(feature = "swarm-hooks")]
+impl Store {
+    /// Fail exactly one physical message-database write; the returned counter proves injection.
+    pub fn swarm_fail_next_write(
+        &self,
+    ) -> std::io::Result<std::sync::Arc<std::sync::atomic::AtomicU64>> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
+        let hits = Arc::new(AtomicU64::new(0));
+        let observed = hits.clone();
+        self.message_disk
+            .set_fault_hook(Some(Arc::new(move |event| {
+                if event == crate::capacity::BackendEvent::BeforeWrite
+                    && observed
+                        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    return Err(std::io::Error::other(
+                        "swarm one-shot mailbox write failure",
+                    ));
+                }
+                Ok(())
+            })))?;
+        Ok(hits)
+    }
+}
+
+#[cfg(all(test, feature = "swarm-hooks"))]
+mod swarm_write_tests {
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn write_fault_is_once_and_scoped_to_its_store() {
+        use crate::capacity::BackendEvent;
+        let first = crate::test_support::Fixture::new(1);
+        let other = crate::test_support::Fixture::new(1);
+        let hits = first.store.swarm_fail_next_write().unwrap();
+        other
+            .store
+            .message_disk
+            .notify(BackendEvent::BeforeWrite)
+            .unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            first
+                .store
+                .message_disk
+                .notify(BackendEvent::BeforeWrite)
+                .is_err()
+        );
+        first
+            .store
+            .message_disk
+            .notify(BackendEvent::BeforeWrite)
+            .unwrap();
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+}

@@ -1155,6 +1155,7 @@ pub(super) fn remove_log_if_present(
 }
 
 enum PreparedReactionSuppression {
+    LocalClear,
     Native(Vec<u8>),
     Copied(Vec<u8>),
     PendingDelete(super::changes::PendingAuthorDeleteSnapshot),
@@ -1163,6 +1164,9 @@ enum PreparedReactionSuppression {
 impl PreparedReactionSuppression {
     fn update_fingerprint(&self, hash: &mut blake3::Hasher) {
         match self {
+            Self::LocalClear => {
+                hash.update(&[5]);
+            }
             Self::Native(bytes) => {
                 hash.update(&[1]);
                 hash.update(bytes);
@@ -1197,6 +1201,10 @@ impl PreparedPendingReactions {
         };
         let key = super::keys::delivery_index_key(self.account, self.target);
         let current = match proof {
+            PreparedReactionSuppression::LocalClear => write
+                .open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARED_DELIVERIES)?
+                .get(key.as_slice())?
+                .is_some_and(|value| value.value() == self.peer.as_bytes()),
             PreparedReactionSuppression::Native(expected) => write
                 .open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?
                 .get(key.as_slice())?

@@ -37,14 +37,13 @@ const LOG_META_KEY: &[u8] = b"log";
 const MESSAGE_KIND: u8 = 1;
 const EDIT_KIND: u8 = 2;
 const DELETE_KIND: u8 = 3;
-const CLEAR_KIND: u8 = 4;
 const READ_KIND: u8 = 5;
 const REACTION_KIND: u8 = 6;
 const SUBJECT_HEADER_BYTES: usize = 1 + ACCOUNT_BYTES * 2;
 
 /// What one history log row is about. Its encoding is the row's value and, behind a tag, its
 /// subject index key: the kind, the account and the peer, then the delivery for a subject about
-/// one DM. A subject about a whole conversation (a clear or read marker, in a later slice) ends
+/// one DM. A subject about a whole conversation (a read marker) ends
 /// at the peer, so its newer event replaces the older one per conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LogSubject {
@@ -74,10 +73,6 @@ pub(super) enum LogSubject {
         peer_account_id: AccountId,
         target: DeliveryId,
     },
-    Clear {
-        account_id: AccountId,
-        peer_account_id: AccountId,
-    },
     Read {
         account_id: AccountId,
         peer_account_id: AccountId,
@@ -91,7 +86,6 @@ impl LogSubject {
             | Self::Message { account_id, .. }
             | Self::Edit { account_id, .. }
             | Self::Delete { account_id, .. }
-            | Self::Clear { account_id, .. }
             | Self::Read { account_id, .. } => *account_id,
         }
     }
@@ -119,10 +113,6 @@ impl LogSubject {
                 peer_account_id,
                 target,
             } => (DELETE_KIND, account_id, peer_account_id, Some(target)),
-            Self::Clear {
-                account_id,
-                peer_account_id,
-            } => (CLEAR_KIND, account_id, peer_account_id, None),
             Self::Read {
                 account_id,
                 peer_account_id,
@@ -161,10 +151,6 @@ impl LogSubject {
         }
         if encoded.len() == SUBJECT_HEADER_BYTES {
             return match encoded[0] {
-                CLEAR_KIND => Ok(Self::Clear {
-                    account_id,
-                    peer_account_id,
-                }),
                 READ_KIND => Ok(Self::Read {
                     account_id,
                     peer_account_id,
@@ -335,9 +321,9 @@ pub(super) struct HistoryEntryTables {
     edits: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     tombstones: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     copied_tombstones: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
+    cleared: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     reactions: redb::ReadOnlyTable<&'static [u8], &'static [u8]>,
     read_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
-    clear_watermarks: redb::ReadOnlyTable<&'static [u8], u64>,
 }
 
 impl HistoryEntryTables {
@@ -351,13 +337,13 @@ impl HistoryEntryTables {
             tombstones: open(schema::MESSAGE_ARCHIVE_TOMBSTONES)?,
             copied_tombstones: open(schema::MESSAGE_ARCHIVE_COPIED_TOMBSTONES)?,
             reactions: open(schema::MESSAGE_ARCHIVE_REACTIONS)?,
+            cleared: open(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
             read_watermarks: open_u64(schema::MESSAGE_ARCHIVE_READ_THROUGH_MS)?,
-            clear_watermarks: open_u64(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?,
         })
     }
 
     /// What the log row at `history_seq` records about `subject`, with the stored bytes it
-    /// reads; `None` for a read or clear marker past `now_ms` and the allowed skew, which is
+    /// reads; `None` for a read marker past `now_ms` and the allowed skew, which is
     /// never served. A row whose subject the archive does not hold is corrupt.
     pub(super) fn entry(
         &self,
@@ -365,6 +351,35 @@ impl HistoryEntryTables {
         subject: LogSubject,
         now_ms: u64,
     ) -> Result<Option<(MessageArchiveHistoryEntry, usize)>, MessageArchiveStoreError> {
+        let target = match subject {
+            LogSubject::Message {
+                account_id,
+                peer_account_id,
+                delivery_id,
+            } => Some((account_id, peer_account_id, delivery_id)),
+            LogSubject::Edit {
+                account_id,
+                peer_account_id,
+                target,
+            }
+            | LogSubject::Reaction {
+                account_id,
+                peer_account_id,
+                target,
+                ..
+            } => Some((account_id, peer_account_id, target)),
+            _ => None,
+        };
+        if let Some((account, peer, target)) = target {
+            let cut = super::local_clear::boundary(&self.cleared, account, peer)?.through_seq;
+            if let Some(seq) = self
+                .deliveries
+                .get(delivery_index_key(account, target).as_slice())?
+                && decode_sequence(seq.value())? <= cut
+            {
+                return Ok(None);
+            }
+        }
         Ok(Some(match subject {
             LogSubject::Reaction {
                 account_id,
@@ -505,17 +520,8 @@ impl HistoryEntryTables {
             LogSubject::Read {
                 account_id,
                 peer_account_id,
-            }
-            | LogSubject::Clear {
-                account_id,
-                peer_account_id,
             } => {
-                let is_read = matches!(subject, LogSubject::Read { .. });
-                let table = if is_read {
-                    &self.read_watermarks
-                } else {
-                    &self.clear_watermarks
-                };
+                let table = &self.read_watermarks;
                 let through_created_at_ms = table
                     .get(super::keys::conversation_key(account_id, peer_account_id).as_slice())?
                     .map(|value| value.value())
@@ -531,18 +537,10 @@ impl HistoryEntryTables {
                     return Ok(None);
                 }
                 (
-                    if is_read {
-                        MessageArchiveHistoryEntry::Read {
-                            history_seq,
-                            peer_account_id,
-                            through_created_at_ms,
-                        }
-                    } else {
-                        MessageArchiveHistoryEntry::Clear {
-                            history_seq,
-                            peer_account_id,
-                            through_created_at_ms,
-                        }
+                    MessageArchiveHistoryEntry::Read {
+                        history_seq,
+                        peer_account_id,
+                        through_created_at_ms,
                     },
                     8,
                 )

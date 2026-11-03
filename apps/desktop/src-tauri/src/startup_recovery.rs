@@ -1,4 +1,4 @@
-//! A start whose desktop state did not open (R-DESK-3). Every open error becomes a
+//! Startup recovery for unreadable data (R-DESK-3). Every open error becomes a
 //! [`DesktopStartupFailure`] with a stable code, logged in full first so "Save logs" holds it, and
 //! the window opens on the startup error screen, which `get_app_snapshot` feeds that code. Setup
 //! never fails for it: Tauri would end the process with no window and no word.
@@ -34,6 +34,7 @@ use crate::state::{DesktopStartupFailure, DesktopState};
 
 /// How many siblings a move tries when the time-named one is taken.
 const MOVE_ASIDE_ATTEMPTS: u32 = 100;
+const FRESH_START_MARKER: &str = ".start-fresh-confirmed";
 
 pub(crate) static PHASE_APP: OnceLock<AppHandle> = OnceLock::new();
 static OPTIMIZING: AtomicBool = AtomicBool::new(false);
@@ -59,9 +60,12 @@ pub(crate) struct DesktopStartup {
     resource_dir: Option<PathBuf>,
     failure: Mutex<Option<DesktopStartupFailure>>,
     #[cfg(target_os = "ios")]
-    backup_exclusion_failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    backup_exclusion_failed: std::sync::atomic::AtomicBool,
     /// One open or move at a time: a double click never opens the store twice.
-    busy: AsyncMutex<()>,
+    pub(crate) busy: AsyncMutex<()>,
+    pub(crate) initial_open_done: tokio::sync::watch::Sender<bool>,
+    #[cfg(test)]
+    pub(crate) open_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 impl DesktopStartup {
@@ -73,15 +77,35 @@ impl DesktopStartup {
             #[cfg(target_os = "ios")]
             backup_exclusion_failed: Default::default(),
             busy: AsyncMutex::new(()),
+            initial_open_done: tokio::sync::watch::channel(false).0,
+            #[cfg(test)]
+            open_gate: Mutex::new(None),
         }
     }
 
-    /// Why the state is not open; `None` once it is (or before the first open ended).
+    /// Initial IPC reads wait without blocking setup or exposing a half-open state.
+    pub(crate) async fn wait_for_open(&self) {
+        let mut done = self.initial_open_done.subscribe();
+        let _ = done.wait_for(|done| *done).await;
+    }
+
+    /// The open failure, or a managed vault proven unreadable by an authenticated unlock.
     pub(crate) fn failure(&self) -> Option<DesktopStartupFailure> {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_failure(&self, failure: Option<DesktopStartupFailure>) {
+    pub(crate) fn record_unlock_failure(&self, error: &crate::state::DesktopStateError) {
+        if matches!(
+            error,
+            crate::state::DesktopStateError::AppLock(
+                crate::state::AppLockErrorKind::UnreadablePayload
+            )
+        ) {
+            self.set_failure(Some(DesktopStartupFailure::StoreCorrupt));
+        }
+    }
+
+    pub(crate) fn set_failure(&self, failure: Option<DesktopStartupFailure>) {
         *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
     }
 
@@ -99,26 +123,16 @@ impl DesktopStartup {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         let resource_dir = self.resource_dir.clone();
-        #[cfg(target_os = "ios")]
-        let backup_exclusion_failed = self.backup_exclusion_failed.clone();
+        #[cfg(test)]
+        let open_gate = self
+            .open_gate
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         let opened = tauri::async_runtime::spawn_blocking(move || {
-            #[cfg(target_os = "ios")]
-            if let Some(path) = data_dir.as_deref() {
-                let protected = crate::ios_backup::prepare_data_dir(
-                    path,
-                    crate::ios_backup::exclude_from_backup,
-                )
-                .map_err(|error| {
-                    tracing::error!(%error, "iOS data directory could not be created");
-                    DesktopStartupFailure::StoreIo
-                })?;
-                backup_exclusion_failed.store(!protected, std::sync::atomic::Ordering::Relaxed);
-                if !protected {
-                    tracing::warn!(
-                        code = "ios_backup_exclusion_failed",
-                        "iOS backup protection failed; continuing startup with a visible warning"
-                    );
-                }
+            #[cfg(test)]
+            if let Some(gate) = open_gate {
+                let _ = gate.recv();
             }
             let open = DesktopState::open_runtime(data_dir.as_deref(), resource_dir.as_deref());
             tauri::async_runtime::block_on(open).map_err(|error| {
@@ -138,6 +152,11 @@ impl DesktopStartup {
             tracing::error!(%error, "desktop state open did not finish");
             Err(DesktopStartupFailure::StoreOpen)
         });
+        #[cfg(target_os = "ios")]
+        if let Ok(state) = &opened {
+            self.backup_exclusion_failed
+                .store(state.backup_exclusion_failed, Ordering::Relaxed);
+        }
         set_startup_phase(false); // Also clear a phase left by an open worker panic.
         self.set_failure(opened.as_ref().err().copied());
         opened
@@ -170,6 +189,7 @@ fn managed_startup(
 #[tauri::command]
 pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
+    startup.wait_for_open().await;
     let _busy = startup.busy.lock().await;
     if app.try_state::<DesktopState>().is_some() {
         return Ok(());
@@ -185,12 +205,14 @@ pub async fn retry_startup_open(app: AppHandle) -> Result<(), StartupCommandErro
 }
 
 /// Moves the data folder aside and restarts the app (see the module doc). Refused unless the
-/// state is not open and its failure allows a fresh start; the folder is renamed, never deleted.
+/// failure allows a fresh start. An authenticated unreadable vault restarts before the move,
+/// so the next process has no managed database handles. Nothing is deleted.
 #[tauri::command]
 pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCommandError> {
     let startup = managed_startup(&app)?;
     let _busy = startup.busy.lock().await;
-    if app.try_state::<DesktopState>().is_some()
+    let managed = app.try_state::<DesktopState>().is_some();
+    if (managed && startup.failure() != Some(DesktopStartupFailure::StoreCorrupt))
         || !startup
             .failure()
             .is_some_and(DesktopStartupFailure::allows_fresh_start)
@@ -210,12 +232,21 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
                 .path()
                 .to_path_buf(),
         };
-        move_data_aside(&data_dir, unix_seconds())
+        if managed {
+            // Restart closes every managed store handle before the next process moves the folder.
+            fs::File::create(data_dir.join(FRESH_START_MARKER))?.sync_all()?;
+            Ok(None)
+        } else {
+            move_data_aside(&data_dir, unix_seconds()).map(Some)
+        }
     })
     .await;
     match moved {
         Ok(Ok(target)) => {
-            tracing::warn!(to = %target.display(), "data folder moved aside; restarting");
+            tracing::warn!(
+                moved = target.is_some(),
+                "confirmed fresh start; restarting"
+            );
             // As the deadhand's restart: the answer never comes, so the screen stays busy.
             app.request_restart();
             std::future::pending().await
@@ -228,6 +259,17 @@ pub async fn move_data_aside_and_restart(app: AppHandle) -> Result<(), StartupCo
             tracing::error!(%error, "data folder move did not finish");
             Err(StartupCommandError::new("startup_fresh_start_failed"))
         }
+    }
+}
+
+pub(crate) fn finish_pending_fresh_start(data_dir: &Path) -> io::Result<()> {
+    match fs::metadata(data_dir.join(FRESH_START_MARKER)) {
+        Ok(_) => {
+            let moved = move_data_aside(data_dir, unix_seconds())?;
+            fs::remove_file(moved.join(FRESH_START_MARKER))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     }
 }
 
@@ -276,6 +318,88 @@ fn unix_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_authenticated_unreadable_payload_enables_managed_recovery() {
+        use crate::state::{AppLockErrorKind, DesktopStateError};
+        let startup = DesktopStartup::new(None, None);
+        startup.record_unlock_failure(&DesktopStateError::AppLock(AppLockErrorKind::Wrong {
+            retry_at_ms: 250,
+        }));
+        assert_eq!(startup.failure(), None);
+        startup.record_unlock_failure(&DesktopStateError::AppLock(
+            AppLockErrorKind::UnreadablePayload,
+        ));
+        assert_eq!(startup.failure(), Some(DesktopStartupFailure::StoreCorrupt));
+    }
+
+    #[tokio::test]
+    async fn a_pending_wipe_takes_precedence_over_a_confirmed_fresh_start() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("store");
+        let app = hub_app::HubApp::open(Some(&data)).unwrap();
+        fs::write(data.join(FRESH_START_MARKER), []).unwrap();
+        fs::write(data.join("private-probe"), b"must be wiped").unwrap();
+        app.begin_deadhand_wipe().await.unwrap();
+        drop(app);
+        let state = DesktopState::open_runtime_with_options(
+            Some(&data),
+            true,
+            hub_net::EndpointMode::LocalOnly,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        assert!(state.deadhand_wiped_at_start());
+        assert!(!data.join("private-probe").exists());
+        assert!(!data.join(FRESH_START_MARKER).exists());
+        assert_eq!(
+            fs::read_dir(root.path()).unwrap().count(),
+            1,
+            "no archive bypasses the wipe"
+        );
+    }
+
+    #[test]
+    fn confirmed_managed_recovery_moves_data_only_after_the_store_closes() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("store");
+        let state = DesktopState::open(Some(&data)).unwrap();
+        fs::File::create(data.join(FRESH_START_MARKER))
+            .unwrap()
+            .sync_all()
+            .unwrap();
+        assert!(data.join("hub.redb").exists());
+        drop(state);
+        // Match Ready: release the startup guard before consuming the reset request.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let guard = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(data.join(crate::single_instance::STARTUP_LOCK_FILE))
+            .unwrap();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        guard.lock().unwrap();
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        drop(guard);
+        finish_pending_fresh_start(&data).unwrap();
+        assert!(!data.exists());
+        let moved = fs::read_dir(root.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(moved.join("hub.redb").exists());
+        assert!(!moved.join(FRESH_START_MARKER).exists());
+        let fresh = DesktopState::open(Some(&data)).unwrap();
+        finish_pending_fresh_start(&data).unwrap();
+        assert!(!data.join(FRESH_START_MARKER).exists());
+        drop(fresh);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
 
     /// 2026-09-21 14:13:20 UTC.
     const MOVED_AT: u64 = 1_790_000_000;

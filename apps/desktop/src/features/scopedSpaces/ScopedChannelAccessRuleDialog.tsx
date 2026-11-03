@@ -15,8 +15,8 @@ import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/Hu
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 
-import { grantScopedChannelAccessAction, revokeScopedChannelAccessAction } from "./scopedChannelAccessActions";
-import { scopedGrantableOptions, scopedGranteeKey } from "./scopedChannelAccessModel";
+import { grantScopedChannelAccessAction } from "./scopedChannelAccessActions";
+import { scopedGrantableOptions, scopedGranteeKey, replacementKeepsEditorAccess } from "./scopedChannelAccessModel";
 import { ScopedGranteeChips, ScopedGranteePicker, type PickedGrantee } from "./ScopedGranteePicker";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
@@ -65,12 +65,8 @@ export interface ScopedChannelAccessEditTarget {
  * explicit history. The combobox and the select carry no caption, only
  * their accessible names: their placeholder and value say what they are.
  *
- * Editing keeps the grantee and changes the permission or the history
- * choice the only way the backend allows, by revoking the grant and granting
- * again (`scopedGrantChannelAccess`). If the revocation lands but the new
- * grant is refused, the dialog says so and stays open as an add of the same
- * grantee, so Save grants again. The list changes only once the backend
- * confirms. The settings panel is keyed by channel, so nothing carries over.
+ * Editing keeps the grantee. The backend checks the replacement before revoking,
+ * under the room-owner lock; an edit that would lock its editor out is refused.
  */
 export function ScopedChannelAccessRuleDialog({
   open,
@@ -101,8 +97,6 @@ export function ScopedChannelAccessRuleDialog({
   const [historyAllRetained, setHistoryAllRetained] = useState(true);
   const [historyTouched, setHistoryTouched] = useState(false);
   const [granteeError, setGranteeError] = useState<string | null>(null);
-  // The edited rule's grantee once its revocation landed and the new grant still has to.
-  const [regrant, setRegrant] = useState<ScopedChannelGrantee | null>(null);
   const historyGenerationRef = useRef(0);
   // Never offered: the grantees a rule names already, and the owner and the Admins, who read every
   // channel anyway.
@@ -110,7 +104,9 @@ export function ScopedChannelAccessRuleDialog({
     keys: new Set(grants.map((grant) => scopedGranteeKey(grant.grantee))),
     member: (member: ScopedSpaceMember) => member.isOwner || member.isAdmin,
   }), [grants]);
-  const fixed = regrant ?? editing?.grant.grantee ?? null;
+  const fixed = editing?.grant.grantee ?? null;
+  const keepsAccess = editing === null || replacementKeepsEditorAccess(grants, editing.grant.grantId,
+    members.find(member => member.isLocal));
   const selected = fixed ?? picked?.grantee;
   const showHistoryChoice = selected === undefined || selected.kind !== "everyone";
 
@@ -132,25 +128,19 @@ export function ScopedChannelAccessRuleDialog({
   }, [open, spaceId]);
 
   async function submit(): Promise<FormSubmitResult> {
+    if (!keepsAccess) return { ok: false, message: text.editAccessNeedsAnotherGrant };
     if (selected === undefined) {
       setGranteeError(text.addAccessGranteeRequired);
       return;
     }
     const history: ScopedHistoryPolicy | null =
       selected.kind === "everyone" ? null : historyAllRetained ? "all_retained" : "from_grant";
-    if (editing !== null && regrant === null) {
+    if (editing !== null) {
       // Nothing to change: no revocation for a rule that stays the same.
       if (mode === editing.grant.mode && !historyTouched) {
         onClose();
         return;
       }
-      const revoked = await revokeScopedChannelAccessAction(
-        scopedSpaceQueryStore,
-        spaceId,
-        channelId,
-        editing.grant.grantId,
-      );
-      if (!revoked.ok) return { ok: false, message: text.errorMessage(revoked.errorCode) };
     }
     const granted = await grantScopedChannelAccessAction(
       scopedSpaceQueryStore,
@@ -159,12 +149,10 @@ export function ScopedChannelAccessRuleDialog({
       selected,
       mode,
       history,
+      editing?.grant.grantId,
     );
-    if (!granted.ok) {
-      if (editing === null) return { ok: false, message: text.errorMessage(granted.errorCode) };
-      setRegrant(selected);
-      return { ok: false, message: text.editAccessRegrantFailed(text.errorMessage(granted.errorCode)) };
-    }
+    if (!granted.ok) return { ok: false, message: editing !== null && granted.errorCode === "scoped_no_channel_access"
+      ? text.editAccessNeedsAnotherGrant : text.errorMessage(granted.errorCode) };
     onClose();
   }
 
@@ -178,6 +166,9 @@ export function ScopedChannelAccessRuleDialog({
       title={title}
       submitLabel={editing === null ? text.addAccess : text.saveAccess}
       dirty={editing === null ? picked !== null : mode !== editing.grant.mode || historyTouched}
+      submitDisabled={!keepsAccess}
+      feedback={!keepsAccess ? <p data-scope="dialog" data-part="feedback-notice" role="status"
+        className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice">{text.editAccessNeedsAnotherGrant}</p> : null}
       onSubmit={submit}
     >
       {fixed === null && (

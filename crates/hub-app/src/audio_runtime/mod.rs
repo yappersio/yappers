@@ -146,6 +146,7 @@ enum AuthorityBasis {
 
 pub struct HubAudioHandshakeAttempt {
     authority: HubAudioAuthority,
+    replay_deadline_ms: u64,
 }
 
 impl AudioSessionResponderAuthService {
@@ -315,6 +316,7 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         Ok(PreparedAudioResponder::new(
             responder,
             HubAudioHandshakeAttempt {
+                replay_deadline_ms: initiator.parameters.absolute_deadline_ms,
                 authority: snapshot.authority(self.app.clone(), Arc::clone(&self.local_device)),
             },
         ))
@@ -426,6 +428,7 @@ impl AudioSessionInitiatorAuth for AudioSessionInitiatorAuthService {
             self.transport_epoch,
         )?;
         Ok(HubAudioHandshakeAttempt {
+            replay_deadline_ms: initiator.parameters.absolute_deadline_ms,
             authority: snapshot.authority(self.app.clone(), Arc::clone(&self.local_device)),
         })
     }
@@ -473,6 +476,10 @@ impl AudioSessionInitiatorAuth for AudioSessionInitiatorAuthService {
 }
 
 impl AudioHandshakeAttempt for HubAudioHandshakeAttempt {
+    fn replay_deadline_ms(&self) -> u64 {
+        self.replay_deadline_ms
+    }
+
     fn commit(&mut self, now_ms: u64) -> Result<(), AudioHandshakeError> {
         self.authority
             .revalidate_at(now_ms)

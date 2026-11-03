@@ -35,6 +35,9 @@ export const composerMessages = {
   discardSendDetail:
     "It wasn't sent and has no other copy. This can't be undone.",
   discardSendConfirm: "Discard message",
+  discardSendFailed: "Could not discard. Try discarding this message again.",
+  discardSendPending: "Discarding message…",
+  discardSendRetry: "Retry discard",
   discardSendChanged: "That message changed while you were deciding.",
 
   // Mentions (T22).
@@ -43,6 +46,7 @@ export const composerMessages = {
   emojiSuggestionLabel: "Emoji suggestions",
 
   // Files that are pasted or dropped (X4, B4).
+  attachmentWaiting: "Retry or discard the earlier failed message first. Your files and caption are still here.",
   filesBusy: "Another file action is still running. Try again in a moment.",
   // A photo whose location data could not be removed before sending.
   unstrippedPhotos: {

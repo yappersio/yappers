@@ -11,8 +11,7 @@ pub(super) fn reduce_devices<F: Family>(
     work: &mut usize,
     only_device: Option<DeviceId>,
 ) -> Result<Vec<DeviceGovernanceState<F::Authorization>>, GovernanceReduceError> {
-    let accepted: BTreeSet<_> = accepted_ids.iter().copied().collect();
-    let mut reachability = Reachability::<F>::new(nodes, &accepted, max_ancestry_steps);
+    let mut reachability = Reachability::<F>::new(nodes, max_ancestry_steps);
     reachability.steps = *work;
     let mut authorizations: AuthorizationGroups<F::Authorization> = BTreeMap::new();
     let mut revocations: BTreeMap<(DeviceId, u32), Vec<Revocation>> = BTreeMap::new();

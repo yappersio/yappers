@@ -17,6 +17,20 @@ use super::ticket::ContactTicket;
 use super::ticket::DeviceCertificate;
 use crate::codec::CanonicalBytes;
 
+crate::codec::extensions! {
+    /// Separates authority-access ordering from the KDF generation when a store is added.
+    pub struct AuthorityKeyGeneration {
+        /// Explicit preserved/rotated generation. Absent uses the authority content epoch.
+        1 => key_epoch: u32,
+    }
+}
+impl AuthorityKeyGeneration {
+    /// Resolves the key generation independently of a later additive content version.
+    pub fn key_epoch(&self, authority_epoch: u32) -> u32 {
+        self.key_epoch.unwrap_or(authority_epoch)
+    }
+}
+
 mailbox_body! {
     /// Retained mailbox secret needed until its last frozen copy deadline.
     RetainedSecret, max = 111, ext = 64, {
@@ -43,7 +57,7 @@ mailbox_body! {
 
 mailbox_body! {
     /// Complete mailbox state transferred after bootstrap by DeviceSync kind 5.
-    MailboxSyncState, max = 55311386, ext = 256, {
+    MailboxSyncState, max = 55311386, ext = 256, ext_type=AuthorityKeyGeneration, {
         /// Owning account authenticated by the DeviceSync session.
         account: AccountId,
         /// Publication revision; it does not override individual contact policy.
@@ -52,7 +66,7 @@ mailbox_body! {
         mrs: [u8; 32],
         /// Current outer encryption epoch.
         epoch: u32,
-        /// Explicit authority-read derivation epoch.
+        /// Monotonic authority-access content version.
         authority_epoch: u32,
         /// Explicit request-key derivation epoch.
         request_epoch: u32,

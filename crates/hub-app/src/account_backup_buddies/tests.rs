@@ -25,7 +25,7 @@ fn preferences() -> ExportPreferences {
     }
 }
 
-fn account() -> (Arc<HubApp>, tempfile::TempDir) {
+pub(super) fn account() -> (Arc<HubApp>, tempfile::TempDir) {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     app.create_account(InitialVaultProtector::Password(&VaultPassword::new(
@@ -35,7 +35,7 @@ fn account() -> (Arc<HubApp>, tempfile::TempDir) {
     (app, directory)
 }
 
-fn root(app: &HubApp) -> RootVaultSession {
+pub(super) fn root(app: &HubApp) -> RootVaultSession {
     let account = app.store().local_identity().unwrap().unwrap().account_id();
     app.store()
         .vault()
@@ -47,7 +47,7 @@ fn root(app: &HubApp) -> RootVaultSession {
         .unwrap()
 }
 
-fn now_ms() -> u64 {
+pub(super) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -56,7 +56,7 @@ fn now_ms() -> u64 {
         .unwrap()
 }
 
-async fn bounded<F: std::future::Future>(future: F) -> F::Output {
+pub(super) async fn bounded<F: std::future::Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(60), future)
         .await
         .expect("backup buddy fixture deadline")
@@ -111,13 +111,13 @@ fn the_backup_handed_out_only_moves_forward() {
     assert_eq!(own.received_at_ms, 10);
 }
 
-struct BuddyServer {
-    node: crate::LocalDeviceNode,
+pub(super) struct BuddyServer {
+    pub(super) node: crate::LocalDeviceNode,
     router: hub_net::HubRouter,
 }
 
 impl BuddyServer {
-    async fn start(app: Arc<HubApp>) -> Self {
+    pub(super) async fn start(app: Arc<HubApp>) -> Self {
         let node = app
             .unlock_local_device_password(&VaultPassword::new(PASSWORD), now_ms())
             .unwrap()
@@ -164,6 +164,15 @@ impl BuddyServer {
                 .unwrap();
         let router = hub_net::HubRouterBuilder::new(node.endpoint().clone())
             .accept_handler(
+                hub_net::HubProtocol::DeviceSync,
+                crate::sync::DeviceSyncHandler::new(
+                    app.clone(),
+                    node.shared_signing_device(),
+                    crate::sync::DeviceSyncRuntimeConfig::production(),
+                ),
+            )
+            .unwrap()
+            .accept_handler(
                 hub_net::HubProtocol::AccountBackup,
                 BackupBuddyHandler::new(
                     Arc::clone(&app),
@@ -197,17 +206,17 @@ impl BuddyServer {
         Self { node, router }
     }
 
-    fn account(&self) -> AccountId {
+    pub(super) fn account(&self) -> AccountId {
         self.node.identity().account_id()
     }
 
-    async fn shutdown(self) {
+    pub(super) async fn shutdown(self) {
         self.router.shutdown().await.unwrap();
         self.node.shutdown().await;
     }
 }
 
-async fn befriend(
+pub(super) async fn befriend(
     owner: &HubApp,
     owner_server: &BuddyServer,
     friend: &HubApp,
@@ -623,4 +632,62 @@ async fn an_offer_waits_for_the_holders_work_permits() {
     bounded(stranger.close()).await;
     bounded(server.shutdown()).await;
     bounded(mailbox.close()).await;
+}
+
+mod restore;
+
+/// Recovery/pairing installs signed own-account authority before any account-data restore.
+pub(super) fn fresh_sibling(owner: &HubApp) -> (Arc<HubApp>, tempfile::TempDir) {
+    let directory = tempfile::tempdir().unwrap();
+    let sibling = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    sibling
+        .create_seeded_account_fixture(
+            &root(owner).backup_words(),
+            InitialVaultProtector::Password(&VaultPassword::new(PASSWORD)),
+        )
+        .unwrap();
+    let local = owner
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let original = owner.current_manifest_authority(local).unwrap();
+    let mut governance = original.operations().to_vec();
+    governance.extend_from_slice(
+        sibling
+            .current_manifest_authority(local)
+            .unwrap()
+            .operations(),
+    );
+    let complete = hub_viewbase::validate_complete_governance(local, &governance).unwrap();
+    let current = complete.authority_snapshot().unwrap();
+    let mut manifests = hub_viewbase::ManifestCatalog::new();
+    manifests
+        .validate_and_insert(current.manifest(), &governance)
+        .unwrap();
+    manifests
+        .validate_and_insert(original.manifest(), original.operations())
+        .unwrap();
+    for app in [owner, sibling.as_ref()] {
+        app.store()
+            .merge_governance_with_manifest(
+                &governance,
+                &manifests
+                    .validated_manifest(current.manifest().manifest_id)
+                    .unwrap(),
+            )
+            .unwrap();
+        app.store()
+            .manifests()
+            .put_trusted(
+                &manifests
+                    .validated_manifest(original.manifest().manifest_id)
+                    .unwrap(),
+            )
+            .unwrap();
+        app.rebuild_current_account_authority(local).unwrap();
+        app.rebuild_account_view(local).unwrap();
+    }
+    (sibling, directory)
 }

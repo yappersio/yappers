@@ -732,10 +732,12 @@ impl ShareLink for DesktopLink {
     }
 
     fn stream_changed(&self, settings: ShareSettings) -> BoxFuture<Result<(), DesktopStateError>> {
+        let generation = self.with_slot(|slot| slot.gate.generation());
         let app = Arc::clone(&self.app);
         Box::pin(async move {
+            let generation = generation.ok_or_else(not_live)?;
             app.screen_share()
-                .update_share(settings)
+                .update_share(generation, settings)
                 .await
                 .map_err(map_screen_share_error)
         })

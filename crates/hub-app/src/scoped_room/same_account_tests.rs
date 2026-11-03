@@ -1617,6 +1617,113 @@ async fn a_rejoin_on_another_device_unhides_the_space() {
     let _ = owner_runtime.shutdown().await;
 }
 
+#[tokio::test(start_paused = true)]
+async fn hidden_space_invite_rejoin_converges_after_leave() {
+    hidden_space_invite_rejoin(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn hidden_space_invite_rejoin_converges_when_issuer_still_sees_member() {
+    hidden_space_invite_rejoin(false).await;
+}
+
+async fn hidden_space_invite_rejoin(leave: bool) {
+    let owner_seed = fresh_seed();
+    let member_seed = fresh_seed();
+    let owner = Device::import("rejoin-owner", &owner_seed).await;
+    let owner_sibling = Device::import("rejoin-owner-sibling", &owner_seed).await;
+    let member = Device::import("rejoin-member", &member_seed).await;
+    let member_sibling = Device::import("rejoin-member-sibling", &member_seed).await;
+    pair(&owner, &owner_sibling);
+    pair(&member, &member_sibling);
+    let base = test_now_ms() - 10_000;
+    let (room, channel, _) = room_with_members(&owner, &[&member], base);
+    for sibling in [&owner_sibling, &member_sibling] {
+        register(sibling, &owner, room);
+        register(sibling, &member, room);
+        import_room(&owner, sibling, room, channel);
+    }
+    let old = space_state(&member, room)
+        .membership(member.account_id())
+        .unwrap();
+    record_directory(&member);
+    sync_account_core(&member, &member_sibling);
+    if leave {
+        member_sibling
+            .app
+            .scoped_rooms()
+            .leave_space(&member_sibling.device, room, base + 1_000)
+            .unwrap();
+        import_scope(&member_sibling, &owner, room, authoring::space_scope(room));
+    } else {
+        member_sibling
+            .app
+            .scoped_rooms()
+            .record_space_left(&member_sibling.device, room, old, base + 1_000)
+            .unwrap();
+    }
+    sync_account_core(&member_sibling, &member);
+    assert!(!lists_space(&member, room));
+    assert_eq!(
+        space_state(&member, room).membership(member.account_id()),
+        Some(old)
+    );
+    let mut ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room, member.account_id(), base + 2_000)
+        .unwrap();
+    ticket.issuer_endpoint_hint = Some(loopback_endpoint_hint(owner.endpoint_id()));
+    let (network, links) = counted_network();
+    // Keep the issuer accepting so an unrelated simultaneous-dial tie cannot
+    // cancel the redemption before its response.
+    let owner_runtime = ScopedRoomSessionRuntime::spawn_with_fanout(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        super::session_runtime::ScopedSessionFanout {
+            outbound_target_per_room: 0,
+            ..Default::default()
+        },
+    );
+    let member_runtime = spawn_runtime(&member, &network);
+    assert_eq!(member_runtime.redeem_invite(ticket).await.unwrap(), room);
+    wait_for(|| {
+        let incarnation = space_state(&member, room).membership(member.account_id());
+        lists_space(&member, room)
+            && incarnation.is_some()
+            && incarnation != Some(old)
+            && incarnation == space_state(&owner, room).membership(member.account_id())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(link_count(&links), 1, "the redemption session stays up");
+    let rejoined = space_state(&member, room)
+        .membership(member.account_id())
+        .unwrap();
+    sync_account_core(&member, &member_sibling);
+    sync_account_core(&owner, &owner_sibling);
+    let owner_sibling_runtime = spawn_runtime(&owner_sibling, &network);
+    let member_sibling_runtime = spawn_runtime(&member_sibling, &network);
+    wait_for(|| {
+        [&owner, &owner_sibling, &member, &member_sibling]
+            .into_iter()
+            .all(|device| {
+                space_state(device, room).membership(member.account_id()) == Some(rejoined)
+                    && lists_space(device, room)
+            })
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!member_runtime.connected_peers(room).await.is_empty());
+    let _ = member_sibling_runtime.shutdown().await;
+    let _ = owner_sibling_runtime.shutdown().await;
+    let _ = member_runtime.shutdown().await;
+    let _ = owner_runtime.shutdown().await;
+}
+
 /// ADR 0055 plan slices S37c and S37d (C3-2): a device that admitted its
 /// account's kick holds the Space but is no member there; once the account
 /// rejoins on another device, it fetches the rejoin from that sibling, which

@@ -52,10 +52,10 @@ it("rejects completions from an earlier A to B to A activation", async () => {
   expect(friendCodeStore.getState().entry).toMatchObject({ accountId: "a", code: "new-a" });
 });
 
-it("keeps the shown code on refresh failure", async () => {
+it("hides a code whose validity could not be refreshed", async () => {
   vi.mocked(friendShortCode).mockRejectedValue({ code: "unavailable" });
   await refreshFriendCode("a");
-  expect(friendCodeStore.getState().entry).toMatchObject({ code: "old" });
+  expect(friendCodeStore.getState().entry).toMatchObject({ phase: "failed", errorCode: "unavailable" });
 });
 
 it("does not let a refresh started during rotation replace the rotated code", async () => {

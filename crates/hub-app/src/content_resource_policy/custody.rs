@@ -3,8 +3,8 @@
 //! doc for what is a copy and what is the user's own.
 //!
 //! Only a copy of another account's Space attachment or avatar is ever
-//! released. Every DM file -- sent, received or kept for reseeding -- is the
-//! user's own: its sender may be gone for good, so it could never be fetched
+//! released. Every DM file -- sent, received or kept for reseeding -- is
+//! protected: its sender may be gone for good, so it could never be fetched
 //! again. So is every upload of the local account and every file of a
 //! mirrored Space.
 //!
@@ -23,7 +23,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use hub_core::ids::{CiphertextBlobHash, ContentId, RoomChannelId, RoomId};
 use hub_store::{
-    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval,
+    ContentPinReason, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobOwnerRemoval,
 };
 
 use super::{ContentResourcePolicyError, ContentResourceUsage};
@@ -321,7 +322,7 @@ fn copy_entries(
         .into_iter()
         .filter_map(|entry| match entry.holding {
             Holding::Copy(copy_owners) => Some((entry.blob, copy_owners)),
-            Holding::Own | Holding::Pending => None,
+            Holding::Own | Holding::Received | Holding::Pending => None,
         })
         .collect::<Vec<_>>();
     copies.sort_by_key(|(blob, _)| (blob.last_used_at_ms, blob.key));
@@ -381,6 +382,8 @@ pub(super) fn usage(
         content_count: 0,
         own_ciphertext_bytes: 0,
         own_content_count: 0,
+        received_ciphertext_bytes: 0,
+        received_content_count: 0,
         active_serves,
     };
     for entry in custody_entries(app)? {
@@ -388,6 +391,10 @@ pub(super) fn usage(
             Holding::Own => (
                 &mut usage.own_ciphertext_bytes,
                 &mut usage.own_content_count,
+            ),
+            Holding::Received => (
+                &mut usage.received_ciphertext_bytes,
+                &mut usage.received_content_count,
             ),
             Holding::Copy(_) => (&mut usage.ciphertext_bytes, &mut usage.content_count),
             Holding::Pending => continue,
@@ -416,8 +423,10 @@ struct CustodyEntry {
 
 enum Holding {
     /// The user's own: a Space attachment or avatar the local account
-    /// authored, or any DM file, sent, received or kept for reseeding.
+    /// authored, or a locally owned DM file.
     Own,
+    /// Received DM files stay protected, but are not the user's uploads.
+    Received,
     /// A copy of another account's Space attachment or avatar, with the
     /// content ids of the copy owners that keep it.
     Copy(Vec<ContentId>),
@@ -431,13 +440,31 @@ fn custody_entries(app: &HubApp) -> Result<Vec<CustodyEntry>, ContentResourcePol
     let mut entries = Vec::new();
     for custody in app.store().physical_blobs().custody()? {
         let mut own = false;
+        let mut received = false;
         let mut copy_owners = Vec::new();
         for owner in custody.owners {
             match owner {
                 PhysicalBlobOwnerKind::ScopedAttachment(_)
-                | PhysicalBlobOwnerKind::Content(_)
                 | PhysicalBlobOwnerKind::ScopedAttachmentMirror(_) => {
                     own = true;
+                }
+                PhysicalBlobOwnerKind::Content(content_id) => {
+                    let pin = app.store().content_pins().get(content_id)?;
+                    let references = pin
+                        .as_ref()
+                        .map(|pin| pin.references.as_slice())
+                        .unwrap_or_default();
+                    if references
+                        .iter()
+                        .any(|r| r.reason == ContentPinReason::ReceivedCopy)
+                        && !references
+                            .iter()
+                            .any(|r| r.reason == ContentPinReason::OutgoingTransfer)
+                    {
+                        received = true;
+                    } else {
+                        own = true;
+                    }
                 }
                 PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id) => {
                     copy_owners.push(content_id);
@@ -446,6 +473,8 @@ fn custody_entries(app: &HubApp) -> Result<Vec<CustodyEntry>, ContentResourcePol
         }
         let holding = if own {
             Holding::Own
+        } else if received {
+            Holding::Received
         } else if copy_owners.is_empty() {
             Holding::Pending
         } else {

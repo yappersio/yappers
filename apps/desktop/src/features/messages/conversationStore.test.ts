@@ -789,3 +789,47 @@ function seedArchive(
   }
   expect(store.getState().entries[key]?.window.mode).toBe("archive");
 }
+
+
+describe("account-wide unleased conversation budget", () => {
+  it("evicts least recently used closed windows, pins multiple readers, and reloads evicted history", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createConversationStore({ rows: 3, entries: 3 });
+      const bridge = bridgeMock(); bridge.getPage.mockResolvedValue(page(["2", "1"], null));
+      const adapter = new ConversationQueryAdapter(store, bridge);
+      await adapter.open("account", "a");
+      await adapter.open("account", "a");
+      await adapter.loadNewest("account", "b");
+      await vi.runAllTimersAsync();
+      expect(store.getState().entries[conversationKey("account", "a")]?.messages).toHaveLength(2);
+      expect(store.getState().entries[conversationKey("account", "b")]).toBeUndefined();
+      adapter.close("account", "a"); await Promise.resolve();
+      await adapter.loadNewest("account", "c"); await vi.runAllTimersAsync();
+      expect(store.getState().entries[conversationKey("account", "a")]).toBeDefined();
+      adapter.close("account", "a"); await Promise.resolve();
+      await adapter.open("account", "b"); await vi.runAllTimersAsync();
+      expect(store.getState().entries[conversationKey("account", "a")]).toBeUndefined();
+      expect(store.getState().entries[conversationKey("account", "b")]?.messages).toHaveLength(2);
+      expect(bridge.getPage.mock.calls.filter(call => call[0] === "b")).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
+  });
+  it("rejects a revalidation from an evicted lifetime and bounds empty entries too", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = createConversationStore({ rows: 1, entries: 1 });
+      const a = conversationKey("account", "a"), b = conversationKey("account", "b");
+      seedTail(store, a, ["1"], null);
+      const old = store.getState().beginRevalidate(a)!;
+      seedTail(store, b, ["2"], null);
+      await vi.runAllTimersAsync();
+      expect(store.getState().entries[a]).toBeUndefined();
+      seedTail(store, a, [], null);
+      expect(store.getState().applyRevalidation(a, old, { ...page(["1"], null), nextAfterSeq: null, targetFound: true } as never)).toBe(false);
+      await vi.runAllTimersAsync();
+      expect(Object.keys(store.getState().entries)).toHaveLength(1);
+      store.getState().activateAccount("other");
+      expect(store.getState().entries).toEqual({});
+    } finally { vi.useRealTimers(); }
+  });
+});

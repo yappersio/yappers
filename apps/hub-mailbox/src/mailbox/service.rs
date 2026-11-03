@@ -294,3 +294,14 @@ impl Shared {
         Ok(())
     }
 }
+
+#[cfg(feature = "swarm-hooks")]
+impl Service {
+    /// Arms one physical write failure on this service's owned message database.
+    pub fn swarm_fail_next_write(&self) -> std::io::Result<Arc<std::sync::atomic::AtomicU64>> {
+        self.shared
+            .store()
+            .map_err(std::io::Error::other)?
+            .swarm_fail_next_write()
+    }
+}

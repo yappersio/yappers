@@ -109,6 +109,7 @@ export function createDesktopNotificationEngine(
       owner = accountId;
       uninstall = installInboxDelivery(
         createInboxDeliverySink({
+          accountId,
           current: () => owner === accountId,
           preferences: () => notificationPreferencesStore.getState().preferences,
           visualNotice: () => inboxLogoNotice(accountId),

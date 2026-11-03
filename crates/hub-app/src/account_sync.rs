@@ -293,6 +293,10 @@ impl AccountSyncUseCases {
                 entropy,
             )
             .await?;
+        // Root-signed buddy state is catalog metadata, even on an otherwise unchanged pass.
+        let backup_changed = crate::run_store_work(|| {
+            crate::device_catalog::adopt_catalog_backup_trust(&self.app, &fetched, &authority)
+        })?;
         let background_plan = if coordinate_background {
             self.classify_background_sync(&fetched)?
         } else {
@@ -349,7 +353,7 @@ impl AccountSyncUseCases {
                     0,
                     &adoption,
                     &documents,
-                ),
+                ) || backup_changed,
                 documents,
                 account_core_document_id: Some(core_document_id),
                 disposition: AccountSyncDisposition::DeferredToPeer,
@@ -492,7 +496,7 @@ impl AccountSyncUseCases {
             refreshed_peer_governance,
             &adoption,
             &reports,
-        );
+        ) || backup_changed;
         Ok(AccountSyncReport {
             account_id: identity.account_id(),
             manifest_id,

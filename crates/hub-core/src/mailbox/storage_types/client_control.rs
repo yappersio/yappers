@@ -64,7 +64,7 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Current owner secrets and separately root-authenticated discovery material.
-    ClientControlRow,max=3523,ext=64,{
+    ClientControlRow,max=3523,ext=64,ext_type=super::super::sync_types::AuthorityKeyGeneration,{
         /// Owning account.
         account:AccountId,
         /// Secret mailbox root material, never an account root signing seed.
@@ -75,7 +75,7 @@ mailbox_body! {
         request_mrs:[u8;32],
         /// Current outer encryption epoch.
         epoch:u32,
-        /// Explicit authority-read derivation epoch.
+        /// Monotonic authority-access content version.
         authority_epoch:u32,
         /// Explicit first-contact derivation epoch.
         request_epoch:u32,
@@ -141,10 +141,10 @@ mailbox_body! {
 
 mailbox_body! {
     /// One original coherent root binding, retained separately from independently converged current components.
-    ClientDiscoverySourceRow,max=2049,ext=64,{
+    ClientDiscoverySourceRow,max=2049,ext=64,ext_type=super::super::sync_types::AuthorityKeyGeneration,{
         /// Owning account.
         account:AccountId,
-        /// Original authority derivation epoch.
+        /// Original authority-access content version.
         authority_epoch:u32,
         /// Original request derivation epoch.
         request_epoch:u32,

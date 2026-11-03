@@ -133,3 +133,12 @@ export async function scopedRevokeChannelAccess(
     parseScopedOperationResponse,
   );
 }
+
+/** Replacement is checked under the native room-owner lock before the old rule is revoked. */
+export async function scopedReplaceChannelAccess(spaceId: string, channelId: string, grantId: string,
+  mode: ScopedChannelMode, history: ScopedHistoryPolicy | null): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId"); assertScopedId(channelId, "channelId"); assertScopedId(grantId, "grantId");
+  assertClosedValue(mode, SCOPED_CHANNEL_MODES, "mode");
+  if (history !== null) assertClosedValue(history, SCOPED_HISTORY_POLICIES, "history");
+  return invoke<unknown>("scoped_replace_channel_access", { spaceId, channelId, grantId, mode, history }).then(parseScopedOperationResponse);
+}

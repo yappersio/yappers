@@ -80,7 +80,7 @@ impl AccountFixture {
             ext: Default::default(),
             version: WireVersion::new(),
             account_id: root.account_id(),
-            generation: 1,
+            generation: u32::try_from(operation_count).unwrap(),
             governance_heads: GovernanceRefs::new(vec![previous.unwrap()]).unwrap(),
             active_devices: ActiveDevices::new(vec![device_entry(&device, endpoint_id)]).unwrap(),
         };
@@ -576,6 +576,41 @@ async fn small_inline_friend_packet_round_trips_on_default_deadlines() {
     router.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn unknown_sender_can_send_authority_larger_than_a_selected_page_and_metadata() {
+    use hub_core::account_governance::{
+        MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES, MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES,
+        MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES,
+    };
+    let sender =
+        AccountFixture::with_operation_count(151, 4 * MAX_ACCOUNT_GOVERNANCE_PAGE_ENVELOPES);
+    let receiver = AccountFixture::new(152);
+    let (packet, plan) = packet_body(&sender, &receiver, false);
+    assert!(
+        plan.exact_framed_bytes().unwrap()
+            > MAX_ACCOUNT_GOVERNANCE_SELECTED_BODY_BYTES
+                + MAX_ACCOUNT_GOVERNANCE_PAGE_METADATA_BYTES
+    );
+    let (response, _) = receipt_body(&packet, &receiver, true);
+    let (server, client) = endpoints(153, 154).await;
+    // No known-peer group is installed: the real inbound path classifies the sender as unknown.
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(FixedPacketService::new(&response, &receiver, true)),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let received = FriendPacketClient::new()
+        .send(&client, router.endpoint().addr(), &packet, &plan)
+        .await
+        .unwrap();
+    assert_eq!(received.body, response);
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
 /// How many connections `receiver` saw dialed so far.
 fn dialed_connections(
     receiver: &mut tokio::sync::broadcast::Receiver<HubConnectionEvent>,
@@ -679,7 +714,13 @@ async fn closing_an_endpoints_pooled_connections_keeps_another_endpoints() {
         .bind()
         .await
         .unwrap();
+    let known = hub_net::KnownPeerEndpoints::default();
+    known.replace(
+        hub_net::KnownPeerGroup::Account,
+        [stopping.id(), staying.id()],
+    );
     let router = HubRouterBuilder::new(server)
+        .with_known_peers(known)
         .accept_handler(
             HubProtocol::FriendPacket,
             FriendPacketHandler::new(FixedPacketService::new(&response_body, &receiver, true)),

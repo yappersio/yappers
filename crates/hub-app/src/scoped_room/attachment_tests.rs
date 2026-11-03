@@ -1518,8 +1518,8 @@ async fn a_tombstoned_message_drops_its_chips_and_references() {
     let topic = index::channel_topic(room_id, channel_id).unwrap();
     assert_eq!(
         derived::message_rows(store, topic, sent.operation_id).unwrap(),
-        3,
-        "a reaction's state and chip, and the references"
+        4,
+        "a reaction's state, chip and ordered entry, and the references"
     );
     assert_eq!(
         derived::referencing_creates(store, topic, origin_operation_id).unwrap(),

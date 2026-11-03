@@ -61,6 +61,7 @@ fn read_current(
     state.mrs = owner.mrs;
     state.epoch = owner.epoch;
     state.authority_epoch = owner.authority_epoch;
+    state.ext.key_epoch = owner.ext.key_epoch;
     state.request_epoch = owner.request_epoch;
     state.own_authority = owner.own_authority;
     state.root_bootstrap = owner.root_bootstrap;

@@ -332,6 +332,10 @@ impl AccountNetworkRuntime {
             .activate_local_account()?
             .ok_or(AccountNetworkRuntimeError::AccountNotInitialized)?
             .account_id();
+        #[cfg(feature = "swarm-hooks")]
+        if crate::swarm_hooks::fail_network_start(local_account) {
+            return Err(AccountNetworkRuntimeError::ClockUnavailable);
+        }
         let mut relationship_publication = RelationshipPublicationRuntime::spawn(
             Arc::clone(&app),
             local_account,
