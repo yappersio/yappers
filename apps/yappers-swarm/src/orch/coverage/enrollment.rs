@@ -32,7 +32,25 @@ pub(super) async fn late_store(exec: &Exec, stores: &mut Stores) -> Result<(), S
     .await?;
     wait_contact(exec, &b.devices[0], &aid, "pending").await?;
     stores.up(1).await?;
-    ready(exec, &a.devices[0], 2).await?;
+    for account in [a, b] {
+        poll(
+            exec,
+            &account.devices[0],
+            "coverage_mailbox_state",
+            json!({}),
+            |v| v["certificate"] == true && v["sources"].as_array().map(Vec::len) == Some(2),
+        )
+        .await?;
+        // Opening the normal share UI confirms the new record; it never resends the pending R.
+        call(
+            exec,
+            &account.devices[0],
+            "friend_code",
+            json!({"kind":"invite"}),
+        )
+        .await?;
+        ready(exec, &account.devices[0], 2).await?;
+    }
     call(exec, &b.devices[0], "accept_friend", json!({"peer":aid})).await?;
     wait_contact(exec, &a.devices[0], &bid, "accepted").await?;
     wait_contact(exec, &b.devices[0], &aid, "accepted").await
