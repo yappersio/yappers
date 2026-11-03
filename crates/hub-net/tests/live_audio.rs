@@ -140,9 +140,13 @@ impl Fixture {
     }
 }
 
-struct Attempt(Arc<AtomicUsize>);
+struct Attempt(Arc<AtomicUsize>, u64);
 
 impl AudioHandshakeAttempt for Attempt {
+    fn replay_deadline_ms(&self) -> u64 {
+        self.1
+    }
+
     fn commit(&mut self, _now_ms: u64) -> Result<(), AudioHandshakeError> {
         self.0.fetch_add(1, Ordering::AcqRel);
         Ok(())
@@ -196,7 +200,10 @@ impl LiveAudioResponderService for TestResponder {
         }
         Ok(PreparedAudioResponder::new(
             responder,
-            Attempt(self.commits.clone()),
+            Attempt(
+                self.commits.clone(),
+                self.fixture.parameters.absolute_deadline_ms,
+            ),
         ))
     }
 
@@ -292,7 +299,10 @@ impl AudioSessionInitiatorAuth for TestInitiator {
             .parameters
             .validate_exact(self.fixture.parameters)
             .map_err(|_| AudioHandshakeError::Rejected("durable parameters differ"))?;
-        Ok(Attempt(self.commits.clone()))
+        Ok(Attempt(
+            self.commits.clone(),
+            self.fixture.parameters.absolute_deadline_ms,
+        ))
     }
 
     async fn authorize_responder(

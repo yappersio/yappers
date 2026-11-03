@@ -786,7 +786,17 @@ pub(super) async fn ring_responder(
             .map_err(|_| AudioHandshakeError::Rejected("entropy unavailable"))?,
     };
     let authority = snapshot.authority(app, local_account_id, local_device);
-    Ok((responder, HubAudioHandshakeAttempt { authority }))
+    Ok((
+        responder,
+        HubAudioHandshakeAttempt {
+            authority,
+            // check_ring accepts this timestamp through the inclusive clock-skew boundary.
+            replay_deadline_ms: initiator
+                .parameters
+                .accepted_at_ms
+                .saturating_add(ALLOWED_CLOCK_SKEW_MS),
+        },
+    ))
 }
 
 /// This device's responder proof of an admitted ring.
@@ -902,6 +912,7 @@ impl AudioSessionInitiatorAuth for RingInitiatorAuthService {
     ) -> Result<Self::Attempt, AudioHandshakeError> {
         let snapshot = self.current(initiator.parameters)?;
         Ok(HubAudioHandshakeAttempt {
+            replay_deadline_ms: initiator.parameters.absolute_deadline_ms,
             authority: self.authority(&snapshot),
         })
     }

@@ -8,7 +8,8 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hub_core::governance::{GovernanceEnvelope, GovernanceRefs};
-use hub_net::IrohSecretKey;
+use hub_core::wire::AudioSessionNonce;
+use hub_net::{IrohSecretKey, live_audio::AudioHandshakeAttempt};
 
 use super::*;
 use crate::account_network_runtime::sibling_failover_tests::{
@@ -322,4 +323,43 @@ fn offline_sibling_own_refresh_runs_once_per_account_per_interval() {
         "accounts are independent"
     );
     assert!(gate.admit(first, start + LOCAL_REFRESH_INTERVAL));
+}
+
+#[tokio::test]
+async fn incoming_ring_replay_guard_covers_the_full_admission_window() {
+    let (caller, callee) = contacts("ring-replay-window", 181);
+    let now_ms = clock();
+    for accepted_at_ms in [now_ms, now_ms + ALLOWED_CLOCK_SKEW_MS - 1_000] {
+        let parameters = ring_from(&caller, &caller.device, &callee, accepted_at_ms);
+        let hello = AudioSessionHello {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            role: HandshakeRole::INITIATOR,
+            parameters,
+            connection_nonce: AudioSessionNonce::from_bytes([1; 32]),
+        };
+        let (_, mut attempt) = ring_responder(
+            Arc::clone(&callee.app),
+            None,
+            callee.root.account_id(),
+            Arc::clone(&callee.device),
+            AuthenticatedTransportPeer::from_endpoint_id(caller.endpoint()),
+            &hello,
+        )
+        .await
+        .unwrap();
+        attempt.commit(now_ms).unwrap();
+        assert_eq!(
+            attempt.replay_deadline_ms(),
+            accepted_at_ms + ALLOWED_CLOCK_SKEW_MS
+        );
+        assert!(attempt.replay_deadline_ms() < parameters.absolute_deadline_ms);
+    }
+    let expired = ring_from(
+        &caller,
+        &caller.device,
+        &callee,
+        now_ms - ALLOWED_CLOCK_SKEW_MS - 1,
+    );
+    assert!(!admits_now(&callee, expired));
 }
