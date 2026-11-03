@@ -89,7 +89,7 @@
   gap: var(--hub-space-1-5);
 }
 
-/* Off-screen entries cost nothing to keep: a long history stays a plain list. */
+/* Small lists stay in flow; large lists mount only the viewport and focused row. */
 .hub-scope-shared-list.hub-part-entry {
   min-width: 0;
   content-visibility: auto;
@@ -404,4 +404,15 @@
   .hub-scope-shared-item.hub-part-state-glyph {
     border: 1px solid CanvasText;
   }
+}
+
+.hub-scope-shared-list[data-windowed] {
+  position: relative;
+  overflow-anchor: none;
+}
+.hub-scope-shared-list.hub-part-entry[data-virtual] {
+  position: absolute;
+  top: 0;
+  content-visibility: visible;
+  contain-intrinsic-size: none;
 }

@@ -13,6 +13,10 @@ import { useStore } from "zustand";
 
 import type { ScopedJoinRequestCount, ScopedPendingJoin } from "../../bridge/scopedJoinBridge";
 
+export function scopedJoinKey(join: Pick<ScopedPendingJoin, "spaceId" | "requestedAtMs">): string {
+  return `${join.spaceId}:${join.requestedAtMs}`;
+}
+
 export interface ScopedJoinsRead {
   pending: readonly ScopedPendingJoin[];
   counts: readonly ScopedJoinRequestCount[];
@@ -42,8 +46,8 @@ export function diffScopedJoins(
     if (join.status !== "waiting") continue;
     const next = now.get(join.spaceId);
     if (next === undefined) {
-      if (!cancelled.has(join.spaceId)) changes.push({ kind: "answered", spaceId: join.spaceId, spaceName: join.spaceName });
-    } else if (next.status === "declined") {
+      if (!cancelled.has(scopedJoinKey(join))) changes.push({ kind: "answered", spaceId: join.spaceId, spaceName: join.spaceName });
+    } else if (next.requestedAtMs === join.requestedAtMs && next.status === "declined") {
       changes.push({ kind: "declined", spaceId: join.spaceId, spaceName: next.spaceName ?? join.spaceName });
     }
   }

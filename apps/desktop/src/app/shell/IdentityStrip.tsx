@@ -122,7 +122,10 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
     if (current.phase === "ready" && current.code !== null) {
       busy.current = true;
       setCopying(true);
-      void copyIdentityFriendCode(accountId, current.code, readCode).then((result) => {
+      void currentFriendCodes.read(accountId, true).then(() => {
+        const fresh = readCode();
+        return !presenceOwner.live || fresh.code === null ? "stale" as const : copyIdentityFriendCode(accountId, fresh.code, readCode);
+      }).then((result) => {
         if (result !== "stale") toast.show({ tone: result === "copied" ? "positive" : "warning",
           title: result === "copied" ? text.friendCodeCopied : text.friendCodeCopyFailed,
           dedupeKey: "shell:friend-code-copy", owner: "shell" });

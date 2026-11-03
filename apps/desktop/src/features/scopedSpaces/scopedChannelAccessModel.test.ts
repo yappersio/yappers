@@ -1,3 +1,4 @@
+import { replacementKeepsEditorAccess } from "./scopedChannelAccessModel";
 import { describe, expect, it } from "vitest";
 
 import type { ScopedChannelAccessGrant } from "../../bridge/scopedChannelAccessBridge";
@@ -208,4 +209,15 @@ describe("scopedGranteeName", () => {
       "Deniz (you)",
     );
   });
+});
+
+it("requires an independent grant when replacing a non-admin editor's only access", () => {
+  const local = { accountId: "me", membershipOperationId: "joined", roleIds: ["manager"], isLocal: true,
+    isOwner: false, isAdmin: false } as ScopedSpaceMember;
+  const everyone = { grantId: "everyone", grantee: { kind: "everyone" }, mode: "read_write" } as const;
+  expect(replacementKeepsEditorAccess([everyone], "everyone", local)).toBe(false);
+  const other = { grantId: "role", grantee: { kind: "role", roleId: "manager" }, mode: "read_only" } as const;
+  expect(replacementKeepsEditorAccess([everyone, other], "everyone", local)).toBe(true);
+  expect(replacementKeepsEditorAccess([other], "role", local)).toBe(false);
+  expect(replacementKeepsEditorAccess([everyone], "everyone", { ...local, isAdmin: true })).toBe(true);
 });

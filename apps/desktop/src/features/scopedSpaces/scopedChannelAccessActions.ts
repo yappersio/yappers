@@ -13,6 +13,7 @@
 
 import {
   scopedGrantChannelAccess,
+  scopedReplaceChannelAccess,
   scopedRevokeChannelAccess,
   type ScopedChannelGrantee,
   type ScopedChannelMode,
@@ -31,9 +32,11 @@ export async function grantScopedChannelAccessAction(
   grantee: ScopedChannelGrantee,
   mode: ScopedChannelMode,
   history: ScopedHistoryPolicy | null,
+  replaceGrantId?: string,
 ): Promise<ScopedActionResult> {
   try {
-    await scopedGrantChannelAccess(spaceId, channelId, grantee, mode, history);
+    if (replaceGrantId !== undefined) await scopedReplaceChannelAccess(spaceId, channelId, replaceGrantId, mode, history);
+    else await scopedGrantChannelAccess(spaceId, channelId, grantee, mode, history);
     await Promise.all([
       fetchScopedChannelAccess(store, spaceId, channelId),
       fetchScopedSpaceChannels(store, spaceId),

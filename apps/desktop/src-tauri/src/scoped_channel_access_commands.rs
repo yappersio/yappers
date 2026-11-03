@@ -50,3 +50,18 @@ pub async fn scoped_revoke_channel_access(
         .await
         .map_err(Into::into)
 }
+
+#[tauri::command]
+pub async fn scoped_replace_channel_access(
+    space_id: String,
+    channel_id: String,
+    grant_id: String,
+    mode: String,
+    history: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_replace_channel_access(space_id, channel_id, grant_id, mode, history)
+        .await
+        .map_err(Into::into)
+}

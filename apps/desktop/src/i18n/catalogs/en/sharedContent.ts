@@ -44,6 +44,7 @@ export const sharedContentMessages = {
         : `Links shared in ${where} appear here.`;
   },
   noMatch: (query: string) => `Nothing matches “${query}” in what has loaded.`,
+  newerItems: "Newer items",
   keepLooking: "Keep looking",
   lookingOlder: "Looking through older messages…",
   moreFailed: "The next part didn't load.",

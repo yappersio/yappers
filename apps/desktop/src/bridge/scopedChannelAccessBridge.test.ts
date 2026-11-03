@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   scopedChannelAccess,
+  scopedReplaceChannelAccess,
   scopedGrantChannelAccess,
   scopedRevokeChannelAccess,
   type ScopedChannelGrantee,
@@ -211,4 +212,16 @@ describe("scopedRevokeChannelAccess", () => {
       code: "scoped_not_found",
     });
   });
+});
+
+it("encodes the checked replacement command and rejects malformed replacements before IPC", async () => {
+  vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+  expect(await scopedReplaceChannelAccess(SPACE_ID, CHANNEL_ID, GRANT_ID, "read_only", "from_grant"))
+    .toEqual({ operationId: OPERATION_ID });
+  expect(invoke).toHaveBeenCalledWith("scoped_replace_channel_access", {
+    spaceId: SPACE_ID, channelId: CHANNEL_ID, grantId: GRANT_ID, mode: "read_only", history: "from_grant",
+  });
+  vi.mocked(invoke).mockClear();
+  await expect(scopedReplaceChannelAccess(SPACE_ID, CHANNEL_ID, "bad", "read_only", null)).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
 });

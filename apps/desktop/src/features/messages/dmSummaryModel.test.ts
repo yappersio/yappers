@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ConversationPageResponse } from "../../bridge/backend";
 import { freshChatPreferences, orderedChats, type ChatRow } from "../groups/chatModel";
-import { acceptDmSummary, DM_PREVIEW_CHARACTERS, type DmSummary } from "./dmSummaryModel";
+import { acceptDmSummary, unreadDmSummaries, DM_PREVIEW_CHARACTERS, type DmSummary } from "./dmSummaryModel";
 import { SummaryFreshness } from "./dmSummaryRefresh";
 
 function page(peer: string, at: number, revision = 1): ConversationPageResponse {
@@ -51,4 +51,14 @@ it("bounds stored previews without splitting Unicode or changing a message", () 
   expect(preview.endsWith("\u2026")).toBe(true);
   expect(preview).not.toContain("\ufffd");
   expect(original.messages[0]!.text).toHaveLength(2000);
+});
+
+it("badges retain unread metadata without retaining any messages and honour both read marks", () => {
+  let entries = acceptDmSummary({}, "a", page("a", 500));
+  entries = acceptDmSummary(entries, "b", page("b", 600));
+  expect(unreadDmSummaries(entries)).toBe(2);
+  expect(entries.a).not.toHaveProperty("messages");
+  entries = acceptDmSummary(entries, "a", { ...page("a", 500, 2), readThroughSeq: "1" });
+  entries = acceptDmSummary(entries, "b", { ...page("b", 600, 2), readThroughCreatedAtMs: 600 });
+  expect(unreadDmSummaries(entries)).toBe(0);
 });

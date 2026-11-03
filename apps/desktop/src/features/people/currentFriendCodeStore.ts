@@ -4,7 +4,8 @@ import { createStore } from "zustand/vanilla";
 
 import { commandErrorCode } from "../../bridge/backend";
 import { currentFriendShortCode, friendShortCode, type CurrentFriendShortCodeResponse } from "../../bridge/shortCodesBridge";
-import { adoptFriendCode, friendCodeStore } from "./friendCodeStore";
+import { listenForInvalidations } from "../../bridge/stateEvents";
+import { FRIEND_CODE_REFRESH_MS, adoptFriendCode, friendCodeStore } from "./friendCodeStore";
 
 export type CurrentFriendCodeEntry =
   | { accountId: string; phase: "loading" | "creating" }
@@ -78,7 +79,22 @@ export function useCurrentFriendCode(accountId: string): CurrentFriendCodeEntry 
   const changedCode = useStore(friendCodeStore, (state) =>
     state.entry?.accountId === accountId && state.entry.phase === "ready" ? state.entry.code : null);
   const previous = useRef({ accountId, code: changedCode });
-  useEffect(() => { void currentFriendCodes.read(accountId); }, [accountId]);
+  useEffect(() => {
+    let live = true, stop: (() => void) | null = null;
+    const refresh = () => { if (live) void currentFriendCodes.read(accountId, true); };
+    const visible = () => { if (document.visibilityState !== "hidden") refresh(); };
+    refresh();
+    // Local peeks never publish. Native expiry returns null; native renewals replace the shown code.
+    const timer = setInterval(visible, FRIEND_CODE_REFRESH_MS);
+    document.addEventListener("visibilitychange", visible);
+    window.addEventListener("focus", visible);
+    void listenForInvalidations(event => {
+      if ((event.accountId === null || event.accountId === accountId) &&
+        (event.full || event.scopes.some(scope => scope.kind === "account"))) refresh();
+    }).then(unlisten => { if (live) stop = unlisten; else unlisten(); }, () => undefined);
+    return () => { live = false; clearInterval(timer); stop?.();
+      document.removeEventListener("visibilitychange", visible); window.removeEventListener("focus", visible); };
+  }, [accountId]);
   useEffect(() => {
     const before = previous.current;
     previous.current = { accountId, code: changedCode };

@@ -43,6 +43,7 @@ export const composerMessages = {
   emojiSuggestionLabel: "Emoji suggestions",
 
   // Files that are pasted or dropped (X4, B4).
+  attachmentWaiting: "Retry or discard the earlier failed message first. Your files and caption are still here.",
   filesBusy: "Another file action is still running. Try again in a moment.",
   // A photo whose location data could not be removed before sending.
   unstrippedPhotos: {

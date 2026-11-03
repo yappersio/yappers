@@ -856,3 +856,95 @@ fn channel_access_use_cases_refuse_before_signing() {
         BTreeMap::from([(general, READ_WRITE)])
     );
 }
+
+#[test]
+fn replacement_refuses_self_lockout_before_revoking_and_allows_independent_access() {
+    let owner = TestAccount::create("replacement-owner");
+    let manager = TestAccount::create("replacement-manager");
+    let room = space_with_members(&owner, &[&manager], 1_000);
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room,
+            "Manager",
+            RoomPermissions::MANAGE_CHANNELS,
+            Default::default(),
+            2_000,
+        )
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room, role, manager.account_id(), 2_100)
+        .unwrap();
+    let channel = rooms
+        .create_channel(owner.device(), room, "general", 2_200)
+        .unwrap();
+    import_space(&owner, &manager, room);
+    import_channel(&owner, &manager, room, channel);
+    let state = space_state(&manager, room);
+    let grants = state.live_access_grants(channel);
+    let everyone = *grants
+        .iter()
+        .find(|(_, (grantee, _))| *grantee == RoomChannelAccessGrantee::Everyone)
+        .unwrap()
+        .0;
+    let scope = authoring::channel_scope(room, channel);
+    let before = authoring::fetch_scope_operations(manager.app.store(), scope)
+        .unwrap()
+        .len();
+    assert!(matches!(
+        manager.app.scoped_rooms().replace_channel_access(
+            manager.device(),
+            room,
+            channel,
+            everyone,
+            READ_ONLY,
+            None,
+            2_300
+        ),
+        Err(ScopedRoomError::NoChannelAccess { .. })
+    ));
+    assert_eq!(
+        space_state(&manager, room).live_access_grants(channel),
+        grants
+    );
+    assert_eq!(
+        authoring::fetch_scope_operations(manager.app.store(), scope)
+            .unwrap()
+            .len(),
+        before
+    );
+    rooms
+        .grant_channel_access(
+            owner.device(),
+            room,
+            channel,
+            member_grantee(&owner, room, &manager),
+            READ_WRITE,
+            2_400,
+        )
+        .unwrap();
+    import_channel(&owner, &manager, room, channel);
+    manager
+        .app
+        .scoped_rooms()
+        .replace_channel_access(
+            manager.device(),
+            room,
+            channel,
+            everyone,
+            READ_ONLY,
+            None,
+            2_500,
+        )
+        .unwrap();
+    let after = space_state(&manager, room).live_access_grants(channel);
+    assert!(!after.contains_key(&everyone));
+    assert!(after.values().any(
+        |(grantee, mode)| *grantee == RoomChannelAccessGrantee::Everyone && *mode == READ_ONLY
+    ));
+    assert_eq!(
+        space_state(&manager, room).channel_access(manager.account_id(), channel),
+        Some(READ_WRITE)
+    );
+}

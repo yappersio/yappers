@@ -8,7 +8,7 @@ import {
   roleFormAllPermissions,
   roleFormDirty,
   roleFormLook,
-  roleFormPermissions,
+  roleFormGrantable,
   roleFormValuesOf,
   roleSync,
 } from "./roleFormModel";
@@ -100,34 +100,20 @@ describe("roleFormLook", () => {
   });
 });
 
-describe("roleFormPermissions", () => {
-  it("keeps what is ticked and held, or already carried by the role", () => {
-    expect(roleFormPermissions(["kick", "ban"], ["kick"], ["ban"])).toEqual(["kick", "ban"]);
-    expect(roleFormPermissions(["kick"], [], [])).toEqual([]);
+describe("the complete resulting role mask", () => {
+  it("blocks a cosmetic edit carrying an unheld permission, until explicitly removed", () => {
+    expect(roleFormGrantable(["kick", "ban"], ["manage_roles", "kick"])).toBe(false);
+    expect(roleFormGrantable(["kick"], ["manage_roles", "kick"])).toBe(true);
+    expect(roleFormGrantable([], ["kick"])).toBe(false);
   });
-
-  it("unticks a permission ticked while it was held and lost since, which the box can no longer take back", () => {
-    expect(roleFormPermissions(["kick", "unban"], ["kick", "manage_roles"], ["kick"])).toEqual(["kick"]);
-    expect(roleFormPermissions(["kick", "unban"], ["manage_roles"], ["kick"])).toEqual(["kick"]);
-  });
-});
-
-describe("roleFormAllPermissions", () => {
-  it("selects and clears the full mask without changing the Admin class", () => {
-    expect(roleFormAllPermissions(["kick"], SCOPED_PERMISSIONS, [], true)).toEqual(SCOPED_PERMISSIONS);
-    expect(roleFormAllPermissions(SCOPED_PERMISSIONS, SCOPED_PERMISSIONS, [], false)).toEqual([]);
-  });
-
-  it("cannot add missing bits or bulk-clear carried bits after the issuer loses permission", () => {
+  it("preserves every selected permission when the manager loses authority", () => {
+    const ticked = roleFormAllPermissions([], SCOPED_PERMISSIONS, true);
     for (const checked of [true, false]) {
-      expect(roleFormAllPermissions(["kick", "ban", "unban"], ["kick"], ["ban"], checked)).toEqual([
-        "kick", "ban",
-      ]);
+      expect(roleFormAllPermissions(ticked, ["manage_roles"], checked)).toEqual(ticked);
     }
-    const all = roleFormAllPermissions([], SCOPED_PERMISSIONS, [], true);
-    expect(roleFormPermissions(all, ["view_channel", "manage_roles"], [])).toEqual([
-      "manage_roles", "view_channel",
-    ]);
+    expect(roleFormGrantable(ticked, ["manage_roles"])).toBe(false);
+    expect(roleFormGrantable(ticked, SCOPED_PERMISSIONS)).toBe(true);
+    expect(roleFormAllPermissions(ticked, SCOPED_PERMISSIONS, false)).toEqual([]);
   });
 });
 

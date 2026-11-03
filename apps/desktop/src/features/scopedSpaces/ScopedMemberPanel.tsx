@@ -239,7 +239,7 @@ export function ScopedMemberPanel({
   const projectPeoplePresence = useMemo(() => createMemberPersonPresenceProjection(), []);
   const allViews = useMemo(
     () =>
-      projectPeoplePresence(viewsOf(members, presence, naming, roles), peer => personPresenceOf(peer).presence),
+      projectPeoplePresence(viewsOf(members, presence, naming, roles), personPresenceOf.people),
     [members, naming, presence, roles, viewsOf, personPresenceOf, projectPeoplePresence],
   );
   const loadedIds = useMemo(() => new Set(loadedMembers.map(member => member.accountId)), [loadedMembers]);

@@ -12,13 +12,14 @@ import { scopedCancelPendingJoin, scopedJoinRequestCounts, scopedPendingJoins } 
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { useI18n } from "../../i18n/I18nProvider";
 
-import { diffScopedJoins, scopedJoinsStore, type ScopedJoinsChange } from "./scopedJoins";
+import { scopedJoinKey, diffScopedJoins, scopedJoinsStore, type ScopedJoinsChange } from "./scopedJoins";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 /** The Spaces this device stopped waiting on itself, so their rows leave without a word. */
 const cancelledHere = new Set<string>();
 const removedHere = new Set<string>();
+let mutationGeneration = 0, ownerGeneration = 0;
 let refreshJoins: () => void = () => undefined;
 
 /** Reads both lists again now (a request just sent, a request just answered here). */
@@ -27,20 +28,25 @@ export function refreshScopedJoins(): void {
 }
 
 /** Stops waiting on `spaceId` (or dismisses its refusal); the row leaves silently. */
-export async function cancelScopedPendingJoin(spaceId: string): Promise<void> {
-  const owner = scopedJoinsStore.getState().accountId;
-  cancelledHere.add(spaceId);
+export async function cancelScopedPendingJoin(spaceId: string, requestedAtMs: number): Promise<void> {
+  const owner = scopedJoinsStore.getState().accountId, session = ownerGeneration;
+  const key = scopedJoinKey({ spaceId, requestedAtMs });
+  const shown = scopedJoinsStore.getState().read?.pending.find(join => join.spaceId === spaceId);
+  if (shown?.requestedAtMs !== requestedAtMs) return;
+  mutationGeneration++;
+  cancelledHere.add(key);
   try {
     await scopedCancelPendingJoin(spaceId);
   } catch (error) {
-    if (scopedJoinsStore.getState().accountId === owner) cancelledHere.delete(spaceId);
+    if (ownerGeneration === session && scopedJoinsStore.getState().accountId === owner) cancelledHere.delete(key);
     throw error;
   }
   const state = scopedJoinsStore.getState();
-  if (state.accountId !== owner) return;
-  removedHere.add(spaceId);
+  if (state.accountId !== owner || ownerGeneration !== session) return;
+  mutationGeneration++;
+  removedHere.add(key);
   if (state.read !== null) state.apply({ ...state.read,
-    pending: state.read.pending.filter(join => join.spaceId !== spaceId) });
+    pending: state.read.pending.filter(join => scopedJoinKey(join) !== key) });
   refreshJoins();
 }
 
@@ -60,6 +66,7 @@ export function useScopedJoinsOwner(accountId: string): void {
   latest.current = messages;
 
   useEffect(() => {
+    ownerGeneration++;
     scopedJoinsStore.getState().activate(accountId);
     cancelledHere.clear();
     removedHere.clear();
@@ -91,12 +98,14 @@ export function useScopedJoinsOwner(accountId: string): void {
       try {
         do {
           again = false;
+          const generation = mutationGeneration;
           const [pending, counts] = await Promise.all([scopedPendingJoins(), scopedJoinRequestCounts()]);
           if (!alive || scopedJoinsStore.getState().accountId !== accountId) return;
+          if (generation !== mutationGeneration || again) { again = true; continue; }
           const before = scopedJoinsStore.getState().read;
-          const next = { pending: pending.filter(join => !removedHere.has(join.spaceId)), counts };
+          const next = { pending: pending.filter(join => !removedHere.has(scopedJoinKey(join))), counts };
           const changes = diffScopedJoins(before, next, cancelledHere);
-          for (const id of removedHere) if (!pending.some(row => row.spaceId === id)) {
+          for (const id of removedHere) if (!pending.some(row => scopedJoinKey(row) === id)) {
             cancelledHere.delete(id);
             removedHere.delete(id);
           }
@@ -110,6 +119,7 @@ export function useScopedJoinsOwner(accountId: string): void {
         }
       } finally {
         running = false;
+        if (again && alive) void read();
       }
     };
     refreshJoins = () => void read();
@@ -132,6 +142,7 @@ export function useScopedJoinsOwner(accountId: string): void {
 
     return () => {
       alive = false;
+      ownerGeneration++;
       unlisten?.();
       stopList();
       refreshJoins = () => undefined;

@@ -370,6 +370,21 @@ export function governanceHandlers(context) {
       );
       return { operationId: grantId };
     },
+    scoped_replace_channel_access(args) {
+      const { space, channel } = accessChannel(args);
+      const grant = channel.grants.find(grant => grant.grantId === args.grantId);
+      if (!grant) refuse("scoped_not_found");
+      const local = findMember(space, context.localAccountId());
+      const reaches = ({ grantee }) => grantee.kind === "everyone" ||
+        (grantee.kind === "role" && local.roleIds.includes(grantee.roleId)) ||
+        (grantee.kind === "member" && grantee.accountId === local.accountId && grantee.membershipOperationId === local.membershipOperationId);
+      if (space.ownerAccountId !== local.accountId && !local.isAdmin &&
+        !channel.grants.some(other => other.grantId !== args.grantId && reaches(other))) refuse("scoped_no_channel_access");
+      const grantId = context.nextId("grant");
+      channel.grants = channel.grants.map(other => other === grant ? { ...grant, grantId, mode: args.mode } : other);
+      context.invalidate(scope.channel(space.spaceId, channel.channelId), scope.space(space.spaceId));
+      return { operationId: grantId };
+    },
     scoped_revoke_channel_access(args) {
       const { space, channel } = accessChannel(args);
       const before = channel.grants.length;

@@ -1,3 +1,4 @@
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { anatomyProps } from "../../../shared/ui/anatomy";
 // The shared-content panel (test round 1, T23), as Telegram's: a panel from the right of a
 // conversation with Media, Files and Links tabs, a search over what is read, and the lists paged on
@@ -11,7 +12,7 @@ import { anatomyProps } from "../../../shared/ui/anatomy";
 // offers "Keep looking", and a failed page offers Try again -- nothing repeats by itself.
 
 import { ArrowLeft, RotateCcw } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useContextEscape } from "../../../app/shell/contextEscape";
@@ -155,25 +156,6 @@ function useSkeletonDelay(loading: boolean): boolean {
   return shown;
 }
 
-/** Arrow keys move between a list's main buttons; Home and End go to its ends. */
-function moveFocus(event: KeyboardEvent<HTMLElement>): void {
-  const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
-  const back = event.key === "ArrowUp" || event.key === "ArrowLeft";
-  if (!forward && !back && event.key !== "Home" && event.key !== "End") return;
-  const buttons = Array.from(
-    event.currentTarget.querySelectorAll<HTMLElement>(
-      '[data-scope="shared-item"][data-part="primary"]',
-    ),
-  );
-  const at = buttons.findIndex((button) => button === document.activeElement);
-  if (at < 0) return;
-  const last = buttons.length - 1;
-  const step = Math.min(last, Math.max(0, at + (forward ? 1 : -1)));
-  const next = event.key === "Home" ? 0 : event.key === "End" ? last : step;
-  event.preventDefault();
-  buttons[next]?.focus();
-}
-
 function SharedKindList<Row extends SharedRow<unknown, unknown>>({
   kind,
   scope,
@@ -204,6 +186,85 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
   const layout = kind === "media" ? "tile" : "row";
   const body = useRef<HTMLDivElement>(null);
   const sentinel = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const [geometry, setGeometry] = useState({ columns: 1, width: 0, gap: 0, origin: 0 });
+  const [focused, setFocused] = useState<string | null>(null);
+  const pendingFocus = useRef<string | null>(null);
+  const anchor = useRef<{ key: string; offset: number } | null>(null);
+  const previousRows = useRef(rows);
+  const windowed = rows.length > 40;
+  const focusedIndex = rows.findIndex(row => row.key === focused);
+  const virtualizer = useVirtualizer<HTMLDivElement, HTMLLIElement>({
+    count: rows.length, enabled: windowed,
+    getScrollElement: () => body.current,
+    getItemKey: index => rows[index]!.key,
+    estimateSize: () => kind === "media" ? 112 : 72,
+    lanes: geometry.columns, gap: geometry.gap, scrollMargin: geometry.origin,
+    overscan: 4, initialRect: { width: 320, height: 700 },
+    rangeExtractor: range => {
+      const indexes = defaultRangeExtractor(range);
+      if (focusedIndex >= 0 && !indexes.includes(focusedIndex)) indexes.push(focusedIndex);
+      return indexes.sort((a, b) => a - b);
+    },
+  });
+  useLayoutEffect(() => {
+    const node = list.current, root = body.current;
+    if (!node || !root) return;
+    const measure = () => {
+      if (node.clientWidth === 0) return;
+      const css = getComputedStyle(node);
+      const columns = kind === "media" ? css.gridTemplateColumns.split(" ").length : 1;
+      const next = { columns, width: node.clientWidth, gap: parseFloat(css.rowGap) || 0,
+        origin: node.getBoundingClientRect().top - root.getBoundingClientRect().top + root.scrollTop };
+      setGeometry(old => Object.keys(next).every(key => next[key as keyof typeof next] === old[key as keyof typeof old]) ? old : next);
+    };
+    measure(); const observer = new ResizeObserver(measure);
+    observer.observe(node); observer.observe(root);
+    return () => observer.disconnect();
+  }, [kind, view.kind, state.startPage]);
+  useLayoutEffect(() => { virtualizer.measure(); }, [geometry.columns, geometry.width, geometry.gap]);
+  useLayoutEffect(() => {
+    if (previousRows.current === rows) return;
+    previousRows.current = rows;
+    const held = anchor.current;
+    if (!held || !windowed) return;
+    const index = rows.findIndex(row => row.key === held.key);
+    const offset = index < 0 ? undefined : virtualizer.getOffsetForIndex(index, "start");
+    if (offset) virtualizer.scrollToOffset(Math.max(0, offset[0] - held.offset));
+  }, [rows, windowed, virtualizer]);
+  function rememberAnchor() {
+    const root = body.current;
+    if (!root) return;
+    const top = root.getBoundingClientRect().top;
+    for (const node of root.querySelectorAll<HTMLElement>("[data-shared-key]")) {
+      if (node.getBoundingClientRect().bottom > top) {
+        anchor.current = { key: node.dataset.sharedKey!, offset: node.getBoundingClientRect().top - top }; break;
+      }
+    }
+  }
+  function moveFocus(event: KeyboardEvent<HTMLElement>) {
+    const button = document.activeElement;
+    if (!(button instanceof HTMLElement) || !button.matches('[data-scope="shared-item"][data-part="primary"]')) return;
+    const key = button.closest<HTMLElement>("[data-shared-key]")?.dataset.sharedKey;
+    const index = rows.findIndex(row => row.key === key);
+    const step = event.key === "ArrowDown" ? geometry.columns : event.key === "ArrowUp" ? -geometry.columns
+      : event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (index < 0 || (!step && event.key !== "Home" && event.key !== "End")) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
+      : Math.max(0, Math.min(rows.length - 1, index + step));
+    const nextKey = rows[next]!.key;
+    pendingFocus.current = nextKey; setFocused(nextKey);
+    if (windowed) virtualizer.scrollToIndex(next, { align: "auto" });
+    for (const node of list.current?.querySelectorAll<HTMLElement>("[data-shared-key]") ?? []) {
+      if (node.dataset.sharedKey === nextKey) {
+        node.querySelector<HTMLElement>('[data-part="primary"]')?.focus(); pendingFocus.current = null; break;
+      }
+    }
+  }
+  const visible = windowed ? virtualizer.getVirtualItems().map(item => ({ row: rows[item.index]!, item }))
+    : rows.map(row => ({ row, item: null }));
+
 
   // Infinite scroll: whenever the list settles with more to read, an observer waits for its end to
   // come near. A new observer reports at once, so a page that did not fill the panel asks for the next.
@@ -230,11 +291,16 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
   return (
     <div
       ref={body}
+      onScroll={rememberAnchor}
       data-scope="shared-list"
       data-part="body"
       data-kind={kind}
       aria-busy={state.status === "loading" || state.status === "more" || undefined} className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-body"
     >
+      {state.startPage > 0 && <HubButton variant="secondary" size="sm"
+        disabled={state.status === "more" || state.status === "error"} onClick={() => content.loadPrevious(kind)}>
+        {text.newerItems}
+      </HubButton>}
       {view.kind === "loading" && skeletons && (
         <HubSkeletonGroup label={text.loading}>
           <span data-scope="shared-list" data-part="skeleton" data-layout={layout} className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-skeleton">
@@ -288,6 +354,11 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
 
       {view.kind === "rows" && (
         <ul
+          ref={list}
+          data-windowed={windowed || undefined}
+          style={windowed ? { height: virtualizer.getTotalSize() } : undefined}
+          onFocusCapture={event => setFocused((event.target as HTMLElement).closest<HTMLElement>("[data-shared-key]")?.dataset.sharedKey ?? null)}
+          onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocused(null); }}
           {...anatomyProps("ul", {
 "data-scope": "shared-list",
 "data-part": kind === "media" ? "grid" : "list",
@@ -295,8 +366,21 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
 "onKeyDown": moveFocus
 })}
         >
-          {rows.map((row) => (
-            <li key={row.key} data-scope="shared-list" data-part="entry" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-entry">
+          {visible.map(({ row, item }) => (
+            <li key={row.key} data-shared-key={row.key} data-index={item?.index}
+              data-virtual={item !== null || undefined}
+              ref={node => {
+                if (item !== null) virtualizer.measureElement(node);
+                if (node && pendingFocus.current === row.key) {
+                  pendingFocus.current = null; node.querySelector<HTMLElement>('[data-part="primary"]')?.focus();
+                }
+              }}
+              style={item === null ? undefined : {
+                width: (geometry.width - (geometry.columns - 1) * geometry.gap) / geometry.columns,
+                insetInlineStart: item.lane * (geometry.width + geometry.gap) / geometry.columns,
+                transform: `translateY(${item.start - geometry.origin}px)`,
+              }}
+              data-scope="shared-list" data-part="entry" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-entry">
               {renderRow(row, layout)}
             </li>
           ))}
@@ -307,7 +391,7 @@ function SharedKindList<Row extends SharedRow<unknown, unknown>>({
         {footer === "looking" && (
           <p data-scope="shared-list" data-part="looking" data-type="caption" role="status" className="hub-has-scope hub-scope-shared-list hub-has-part hub-part-looking">
             <HubSpinner size={16} />
-            <span>{text.lookingOlder}</span>
+            <span>{state.readingPrevious ? text.loading : text.lookingOlder}</span>
           </p>
         )}
         {footer === "failed" && (

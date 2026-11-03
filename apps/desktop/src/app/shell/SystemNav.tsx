@@ -18,11 +18,8 @@ import { useRef, type HTMLAttributes, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { useStore } from "zustand";
 
-import {
-  conversationStore,
-  type ConversationEntry,
-} from "../../features/messages/conversationStore";
-import { compareDecimalStrings } from "../../features/messages/messagesModel";
+import { dmSummaryStore } from "../../features/messages/useDmSummaries";
+import { unreadDmSummaries } from "../../features/messages/dmSummaryModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -73,29 +70,8 @@ function isUnder(pathname: string, path: string): boolean {
   return pathname === path || pathname.startsWith(`${path}/`);
 }
 
-/**
- * Unread direct messages in the conversations this session has loaded:
- * incoming messages past each conversation's read marks -- the archive
- * sequence one and the creation time another device read through -- (all of
- * them where none was ever read). A conversation not loaded yet adds nothing:
- * the count never claims more than the app knows.
- */
-export function unreadDirectMessages(entries: Readonly<Record<string, ConversationEntry>>): number {
-  let count = 0;
-  for (const entry of Object.values(entries)) {
-    const mark = entry.readThroughSeq;
-    const readThroughMs = entry.readThroughCreatedAtMs;
-    for (const message of entry.messages) {
-      if (message.direction !== "incoming") continue;
-      if (readThroughMs != null && message.createdAtMs <= readThroughMs) continue;
-      if (mark === null || compareDecimalStrings(message.archiveSeq, mark) > 0) count += 1;
-    }
-  }
-  return count;
-}
-
 /** What needs the user at each destination: requests, unread messages, the inbox. */
-function useNavCounts(activity: number): Partial<Record<Destination, number>> {
+function useNavCounts(accountId: string, activity: number): Partial<Record<Destination, number>> {
   const people = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.contacts.filter(
@@ -103,7 +79,7 @@ function useNavCounts(activity: number): Partial<Record<Destination, number>> {
         ).length
       : 0,
   );
-  const messages = useStore(conversationStore, (state) => unreadDirectMessages(state.entries));
+  const messages = useStore(dmSummaryStore, state => state.accountId === accountId ? unreadDmSummaries(state.entries) : 0);
   return { people, messages, activity };
 }
 
@@ -237,7 +213,7 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const root = useRef<HTMLElement>(null);
   const capacity = useVerticalNavFit(root, vertical, DESTINATIONS.length + 1);
   const bell = useInboxBell();
-  const counts = useNavCounts(bell.count);
+  const counts = useNavCounts(accountId, bell.count);
   const fit = useHorizontalNavFit(root, !vertical, labels, [locale, experience, pathname,
     counts.people, counts.messages, counts.activity].join(":"));
   const compact = vertical ? compactNav : fit.icons;
