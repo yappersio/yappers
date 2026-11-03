@@ -109,9 +109,9 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
     let (_, b, _, _) = super::pair(exec)?;
     ready(exec, &b.devices[0], 2).await?;
     let source = &stores.sources[2];
-    let store_id = source["storeId"]
-        .as_str()
-        .ok_or("custom store ID missing")?;
+    let id: hub_core::mailbox::ids::StoreId = serde_json::from_value(source["storeId"].clone())
+        .map_err(|e|e.to_string())?;
+    let store_id = crate::hex(id.as_bytes());
     call(
         exec,
         &b.devices[0],
