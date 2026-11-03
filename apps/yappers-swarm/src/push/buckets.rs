@@ -37,17 +37,39 @@ pub async fn run() -> Result<Value, String> {
         Some(4),
     )
     .await?;
-    let first = send(&gateway, &allowed, 1, PushEnvironment::PRODUCTION).await?;
-    let alias = send(&gateway, &allowed, 1, PushEnvironment::SANDBOX).await?;
-    if first != json!([PushWakeResult::SENT.0]) || alias != json!([PushWakeResult::RATE_LIMITED.0])
-    {
-        return Err(format!(
-            "destination aliases used different buckets: {first}, {alias}"
-        ));
+    let mut failures = Vec::new();
+    for (platform, token, environment) in [
+        (PushPlatform::FCM, 1, PushEnvironment::SANDBOX),
+        (PushPlatform::APNS, 2, PushEnvironment(42)),
+    ] {
+        let first = send(
+            &gateway,
+            &allowed,
+            platform,
+            token,
+            PushEnvironment::PRODUCTION,
+        )
+        .await?;
+        let alias = send(&gateway, &allowed, platform, token, environment).await?;
+        if first != json!([PushWakeResult::SENT.0])
+            || alias != json!([PushWakeResult::RATE_LIMITED.0])
+        {
+            failures.push(format!(
+                "platform {} destination aliases: {first}, {alias}",
+                platform.0
+            ));
+        }
     }
     for marker in 1..=4 {
         let signer = iroh::SecretKey::from_bytes(&[marker; 32]);
-        let result = send(&gateway, &signer, marker + 10, PushEnvironment::PRODUCTION).await?;
+        let result = send(
+            &gateway,
+            &signer,
+            PushPlatform::FCM,
+            marker + 10,
+            PushEnvironment::PRODUCTION,
+        )
+        .await?;
         if result != json!([PushWakeResult::SENT.0]) {
             return Err(format!("pressure not admitted: {result}"));
         }
@@ -55,6 +77,7 @@ pub async fn run() -> Result<Value, String> {
     let overflow = send(
         &gateway,
         &iroh::SecretKey::from_bytes(&[5; 32]),
+        PushPlatform::FCM,
         20,
         PushEnvironment::PRODUCTION,
     )
@@ -62,9 +85,19 @@ pub async fn run() -> Result<Value, String> {
     if overflow != json!(429) {
         return Err(format!("unknown table was not full: {overflow}"));
     }
-    let trusted = send(&gateway, &allowed, 21, PushEnvironment::PRODUCTION).await?;
+    let trusted = send(
+        &gateway,
+        &allowed,
+        PushPlatform::FCM,
+        21,
+        PushEnvironment::PRODUCTION,
+    )
+    .await?;
     if trusted != json!([PushWakeResult::SENT.0]) {
         return Err(format!("allowlisted mailbox starved: {trusted}"));
+    }
+    if !failures.is_empty() {
+        return Err(failures.join("; "));
     }
     Ok(json!({"aliasesShareBucket":true,"unknownTableFull":true,"allowlistedDelivered":true}))
 }
@@ -72,15 +105,24 @@ pub async fn run() -> Result<Value, String> {
 async fn send(
     gateway: &RecordingGateway,
     signer: &iroh::SecretKey,
+    platform: PushPlatform,
     token: u8,
     environment: PushEnvironment,
 ) -> Result<Value, String> {
     let mailbox = IrohEndpointId::from_bytes(*signer.public().as_bytes());
     let plain = PushRegistrationPlain {
         version: WireVersion::new(),
-        platform: PushPlatform::FCM,
+        platform,
         environment,
-        token: BoundedBytes::new(vec![token; 40]).map_err(|e| e.to_string())?,
+        token: BoundedBytes::new(vec![
+            token;
+            if platform == PushPlatform::APNS {
+                32
+            } else {
+                40
+            }
+        ])
+        .map_err(|e| e.to_string())?,
         voip_token: None,
         created_at_ms: crate::now_ms(),
         ext: Default::default(),
