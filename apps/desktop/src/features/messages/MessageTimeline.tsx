@@ -1,4 +1,3 @@
-import { SEND_RECOVERY_REQUIRED } from "../../state/sendQueue";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { fnv1a32 } from "../../shared/ui/art/seed";
@@ -1080,7 +1079,6 @@ const DirectMessageRow = memo(function DirectMessageRow({
                 >
                   {pending.discard === "pending" ? composerText.discardSendPending
                     : pending.discard === "failed" ? composerText.discardSendFailed
-                    : failedCode === SEND_RECOVERY_REQUIRED ? composerText.sendRecoveryRequired
                     : files.length > 0 ? messages.dmFiles.sendFailed(failedCode) : text.sendFailed(failedCode)}
                 </span>
                 {pending.discard === undefined && (files.length === 0 || dmSendRetryable(failedCode)) && (

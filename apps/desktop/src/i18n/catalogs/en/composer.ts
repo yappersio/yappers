@@ -38,7 +38,6 @@ export const composerMessages = {
   discardSendFailed: "Could not discard. Try discarding this message again.",
   discardSendPending: "Discarding message…",
   discardSendRetry: "Retry discard",
-  sendRecoveryRequired: "Not sent before restart. Review this message before sending again.",
   discardSendChanged: "That message changed while you were deciding.",
 
   // Mentions (T22).

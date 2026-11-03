@@ -15,7 +15,7 @@ import { HubMessageRow, type MessageRowContent } from "../../shared/ui/composite
 import { toast } from "../../shared/ui/overlay/toast";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { SEND_RECOVERY_REQUIRED, sendTick, type SendStatus } from "../../state/sendQueue";
+import { sendTick, type SendStatus } from "../../state/sendQueue";
 import { HubContextMenuLayer, type ContextMenuPosition } from "../../shared/ui/primitive/HubMenu";
 import { HubToolbar, type HubToolbarItem } from "../../shared/ui/primitive/HubToolbar";
 import { announceMessage } from "../../shared/ui/primitive/liveAnnouncer";
@@ -600,7 +600,6 @@ export function pendingMessageRow(
             <span data-scope="space-message" data-part="failed-text" className="hub-has-scope hub-scope-space-message hub-has-part hub-part-failed-text">
               {status.discard === "pending" ? extras.composer.discardSendPending
                 : status.discard === "failed" ? extras.composer.discardSendFailed
-                : status.errorCode === SEND_RECOVERY_REQUIRED ? extras.composer.sendRecoveryRequired
                 : text.sendFailed(text.errorMessage(status.errorCode))}
             </span>
             {status.discard === undefined && <HubButton variant="link" size="xs" onClick={() => scopedSendQueue.retry(localId)}>

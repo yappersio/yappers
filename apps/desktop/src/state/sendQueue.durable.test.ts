@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { ScopedMessageSentResponse } from "../bridge/scopedMessagesBridge";
 import { scopedSendDependencies, type ScopedSendTarget } from "../features/scopedSpaces/scopedSendQueue";
 
-import { createSendQueue, SEND_DISCARD_FAILED, SEND_RECOVERY_REQUIRED, type HydratedSend, type SendQueueDurability } from "./sendQueue";
+import { createSendQueue, SEND_DISCARD_FAILED, type HydratedSend, type SendQueueDurability } from "./sendQueue";
 
 vi.mock("../features/scopedSpaces/scopedChannelMessagesQuery", () => ({
   loadScopedChannelMessages: vi.fn(),
@@ -161,7 +161,7 @@ describe("the durable send queue (FE-02)", () => {
     expect(calls.map((call) => call.text)).toEqual(["first", "second"]);
   });
 
-  it("restores kept rows for review before this session's rows, once each", async () => {
+  it("restores persisted states before this session's rows, once each", async () => {
     const { queue, calls, rows } = durableQueue();
     await queue.submit(TARGET, "written after the restart");
     await settle();
@@ -186,7 +186,7 @@ describe("the durable send queue (FE-02)", () => {
     await settle();
     expect(rows()).toEqual([
       { text: "failed before the quit", requestId: "k1", state: "failed", errorCode: "scoped_storage_unavailable" },
-      { text: "waiting behind it", requestId: "k2", state: "failed", errorCode: SEND_RECOVERY_REQUIRED },
+      { text: "waiting behind it", requestId: "k2", state: "queued", errorCode: null },
       { text: "written after the restart", requestId: "r1", state: "failed", errorCode: "send_paced" },
     ]);
     // The failed first row still holds the rows behind it.
@@ -200,7 +200,7 @@ describe("the durable send queue (FE-02)", () => {
     ]);
   });
 
-  it("requires fresh consent for recovered rows before this session's work follows", async () => {
+  it("automatically resumes recovered queued rows before this session's work", async () => {
     const { queue, calls, store, rows } = durableQueue(undefined, true);
     // Typed while the reload runs: kept and queued, so the composer clears, but not sent.
     await queue.submit(TARGET, "typed at launch");
@@ -220,12 +220,9 @@ describe("the durable send queue (FE-02)", () => {
     expect(calls).toEqual([]);
     expect(rows().map((row) => row.text)).toEqual(["kept before the quit", "kept behind it", "typed at launch"]);
 
+    expect(rows().every(row => row.state === "queued")).toBe(true);
     queue.release();
-    await settle();
-    expect(calls).toEqual([]);
     for (let index = 0; index < 3; index += 1) {
-      const row = queue.store.getState().rows[KEY]?.[index];
-      if (row) queue.retry(row.localId);
       await settle();
       calls[index]?.resolve(sent(index));
     }
@@ -263,9 +260,9 @@ describe("the durable send queue (FE-02)", () => {
 
 
 describe("acknowledged durable cancellation", () => {
-  it("reports failed deletion, keeps the row blocked, and never auto-sends an unchanged queued record after restart", async () => {
+  it("reports failed deletion and keeps the live row blocked, but resumes a queued record if both cancellation writes failed", async () => {
     const records: HydratedSend<string>[] = [];
-    const send = vi.fn(async () => { throw { code: "send_failed" }; });
+    const send = vi.fn<() => Promise<string>>(async () => { throw { code: "send_failed" }; });
     const durability: SendQueueDurability<string> = {
       keeps: () => true, newRequestId: () => "request",
       put: async (requestId, target, text) => { records.push({ requestId, target, text, createdAtMs: 1, state: "queued", errorCode: null }); },
@@ -284,11 +281,12 @@ describe("acknowledged durable cancellation", () => {
     queue.retry(localId); await settle();
     expect(send).toHaveBeenCalledTimes(1);
     expect(records[0]!.state).toBe("queued"); // Neither native write succeeded.
+    send.mockResolvedValueOnce("sent");
     const restarted = make(); restarted.hydrate(records); restarted.release(); await settle();
     expect(Object.values(restarted.store.getState().status)).toEqual([
-      { state: "failed", errorCode: SEND_RECOVERY_REQUIRED, confirmationId: null },
+      { state: "sent", errorCode: null, confirmationId: "sent" },
     ]);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(2);
     durability.discard = vi.fn(async () => { records.splice(0); });
     expect(await queue.discard(localId)).toBe(true);
     expect(records).toEqual([]);
@@ -323,10 +321,11 @@ describe("acknowledged durable cancellation", () => {
     expect(calls.map(call => call.text)).toEqual(["first", "second"]);
   });
 
-  it("preserves an acknowledged cancellation marker through hydration and refuses Send again", async () => {
-    const { queue, calls } = durableQueue();
+  it.each(["queued", "failed"] as const)("keeps a persisted cancellation marker blocked even when its record says %s", async state => {
+    const { queue, calls } = durableQueue(undefined, true);
     queue.hydrate([{ requestId: "cancelled", target: TARGET, text: "private", createdAtMs: 1,
-      state: "failed", errorCode: SEND_DISCARD_FAILED }]);
+      state, errorCode: SEND_DISCARD_FAILED }]);
+    queue.release();
     const id = queue.store.getState().rows[KEY]![0]!.localId;
     expect(queue.store.getState().status[id]?.discard).toBe("failed");
     queue.retry(id); await settle();

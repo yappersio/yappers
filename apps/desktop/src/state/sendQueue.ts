@@ -16,8 +16,8 @@
 // and a retry of a request that committed answers with that message instead of
 // sending another. A failure, a retry and a discard are recorded on the kept
 // row, and after a restart `hydrate` puts the kept rows back in their order.
-// Recovered intents require explicit Retry: an unacknowledged cancellation
-// is indistinguishable from a queued record when all persistence writes failed.
+// Queued records resume automatically; failed records and persisted cancellation
+// markers stay blocked until the user retries the appropriate action.
 // A queue that starts `heldAtStart` sends nothing until `release`: the launch
 // reload of the kept messages ends first, so a kept row never goes out after a
 // row written meanwhile. Submitting still keeps and queues at once, so the
@@ -47,7 +47,6 @@ export interface PendingSend<Target> {
 }
 
 export const SEND_DISCARD_FAILED = "send_discard_failed";
-export const SEND_RECOVERY_REQUIRED = "send_recovery_required";
 
 export interface SendStatus {
   /** Cancellation owns this row until deletion is acknowledged; Send again is forbidden. */
@@ -348,12 +347,11 @@ export function createSendQueue<Target, Result>(
           text: send.text,
           createdAtMs: send.createdAtMs,
         });
-        // A queued native record may be an unacknowledged cancellation: even its failure mark
-        // may have failed. No surviving intent is sent after restart without a fresh Retry.
-        status[localId] = { state: "failed", confirmationId: null,
-          errorCode: send.state === "failed" ? send.errorCode : SEND_RECOVERY_REQUIRED,
-          ...(send.errorCode === SEND_DISCARD_FAILED ? { discard: "failed" as const } : {}),
-        };
+        status[localId] = send.errorCode === SEND_DISCARD_FAILED
+          ? { state: "failed", discard: "failed", errorCode: SEND_DISCARD_FAILED, confirmationId: null }
+          : send.state === "failed"
+            ? { state: "failed", errorCode: send.errorCode, confirmationId: null }
+            : { state: "queued", errorCode: null, confirmationId: null };
       }
       const keys = Object.keys(kept);
       if (keys.length === 0) return;

@@ -2,13 +2,13 @@
 // app quit or crashed come back into the send queues when the account is
 // ready: the native store keeps them sealed on this device for the ready
 // account (`bridge/pendingSendsBridge.ts`), and they return in the order they
-// were written, held for explicit Retry or Discard. A surviving Queued record may be a
-// cancellation whose native deletion and failure mark both failed; it cannot auto-send. When
+// were written: queued records resume, while failed records and cancellation markers
+// remain blocked for explicit Retry or Retry discard. When
 // another account becomes the ready one, the queues forget the previous
 // account's rows first, so nothing of one account is shown or sent under
 // another. The queues send nothing until that reload ends -- they start held,
 // and an account switch holds them again -- so a kept row always goes out
-// before a row written meanwhile; the reload's end releases this session's work, and so does
+// before a row written meanwhile; the reload's end releases the queues, and so does
 // its failure, so this session's rows still go.
 
 import { useEffect } from "react";
