@@ -14,7 +14,7 @@
 //
 // The lock screen renders into a root of its own, above every layer root.
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -43,7 +43,9 @@ function useLockRoot(): HTMLElement | null {
   return root;
 }
 
-export function AppLockOwner({ children }: { children: ReactNode }) {
+export function AppLockOwner({ children, unreadable }: { children: ReactNode; unreadable: ReactNode }) {
+  const unlock = useSyncExternalStore(unlockController.subscribe, unlockController.getState, unlockController.getState);
+  const damaged = unlock.problem?.code === "store_corrupt";
   const { messages } = useI18n();
   const phase = useAppLockPhase();
   const passwordSet = usePasswordSet();
@@ -66,13 +68,13 @@ export function AppLockOwner({ children }: { children: ReactNode }) {
   useLockShortcut();
   useIdleLock(phase === "open" && passwordSet);
   // The panic prompt (test round 1, T44) covers an open app the way the lock does.
-  useCoverApp((phase !== "open" && !startupScreen) || panicOpen);
+  useCoverApp((phase !== "open" && !startupScreen && !damaged) || panicOpen);
   useAnswerAfterUnlock(phase);
 
   return (
     <>
-      {(phase === "open" || phase === "locked" || startupScreen) && children}
-      {root !== null && !(startupScreen && !panicOpen) && createPortal(<LockScreen phase={phase} />, root)}
+      {damaged ? unreadable : (phase === "open" || phase === "locked" || startupScreen) && children}
+      {root !== null && (!damaged || panicOpen) && !(startupScreen && !panicOpen) && createPortal(<LockScreen phase={phase} />, root)}
     </>
   );
 }

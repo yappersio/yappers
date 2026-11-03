@@ -268,3 +268,13 @@ fn activity_persistence_refusal_has_its_own_code_without_password_backoff() {
     assert_eq!(value["code"], "app_password_activity_not_saved");
     assert!(value["retryAtMs"].is_null());
 }
+
+#[test]
+fn authenticated_unreadable_payload_is_not_a_password_failure() {
+    let error = map_app_password_error(AppPasswordError::Vault(
+        hub_crypto::VaultError::InvalidPayload,
+    ));
+    assert_refused::<()>(Err(error), AppLockErrorKind::UnreadablePayload);
+    assert_eq!(AppLockErrorKind::UnreadablePayload.code(), "store_corrupt");
+    assert_eq!(AppLockErrorKind::UnreadablePayload.retry_at_ms(), None);
+}

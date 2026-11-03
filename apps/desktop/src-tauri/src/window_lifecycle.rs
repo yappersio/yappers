@@ -418,9 +418,14 @@ mod tests {
             .unwrap()
             .0;
         assert!(!setup.contains("block_on("));
+        assert!(!setup.contains("startup.open().await"));
+        assert!(setup.contains("window_lifecycle::install(app)?"));
+        let ready = source.split_once("app.run(|app, event| {").unwrap().1;
         assert!(
-            setup.find("window_lifecycle::install(app)?").unwrap()
-                < setup
+            ready
+                .find("single_instance::release_startup_guard(app)")
+                .unwrap()
+                < ready
                     .find("tauri::async_runtime::spawn(async move")
                     .unwrap()
         );

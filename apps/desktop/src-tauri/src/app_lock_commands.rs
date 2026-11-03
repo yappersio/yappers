@@ -71,11 +71,19 @@ pub async fn app_unlock(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppLockStatusResponse, CommandError> {
-    match state.app_unlock(password).await? {
+    let outcome = state.app_unlock(password).await.inspect_err(|error| {
+        if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
+            startup.record_unlock_failure(error);
+        }
+    })?;
+    match outcome {
         AppUnlock::Unlocked {
             status,
             keys_opened,
         } => {
+            if let Some(startup) = app.try_state::<crate::startup_recovery::DesktopStartup>() {
+                startup.set_failure(None);
+            }
             emit(&app, status);
             emit_deadhand_status(&app);
             if keys_opened {

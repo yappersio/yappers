@@ -278,6 +278,8 @@ pub use short_codes::{
 };
 
 pub struct DesktopState {
+    #[cfg(target_os = "ios")]
+    pub(crate) backup_exclusion_failed: bool,
     app: Arc<HubApp>,
     session_id: u64,
     revision: AtomicU64,
@@ -1354,8 +1356,32 @@ impl DesktopState {
     }
     async fn open_runtime_base(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
         let wiped = deadhand::prepare_deadhand_start(data_dir, now_ms().unwrap_or(0)).await?;
+        let resolved = hub_store::DataDir::resolve(data_dir)?;
+        // A pending wipe wins; only surviving, explicitly confirmed data may be preserved.
+        crate::startup_recovery::finish_pending_fresh_start(resolved.path())
+            .map_err(hub_store::StoreError::DataDir)?;
+        #[cfg(target_os = "ios")]
+        let backup_exclusion_failed = !crate::ios_backup::prepare_data_dir(
+            resolved.path(),
+            crate::ios_backup::exclude_from_backup,
+        )
+        .map_err(hub_store::StoreError::DataDir)?;
+        #[cfg(target_os = "ios")]
+        if backup_exclusion_failed {
+            tracing::warn!(
+                code = "ios_backup_exclusion_failed",
+                "iOS backup protection failed; continuing startup with a visible warning"
+            );
+        }
+        if crate::log_capture::persist(resolved.path()).is_err() {
+            tracing::warn!("persistent logs are unavailable");
+        }
         let mut state = Self::open_with_network(data_dir, None)?;
         state.deadhand = DesktopDeadhand::new(wiped);
+        #[cfg(target_os = "ios")]
+        {
+            state.backup_exclusion_failed = backup_exclusion_failed;
+        }
         Ok(state)
     }
     async fn finish_open_runtime(
@@ -1461,6 +1487,8 @@ impl DesktopState {
         // No selection outlives a run, so the copies an earlier one staged for pasted files go.
         composer_attachments::sweep_staged_files(app.store().data_dir());
         let state = Self {
+            #[cfg(target_os = "ios")]
+            backup_exclusion_failed: false,
             app,
             session_id,
             revision: AtomicU64::new(0),
