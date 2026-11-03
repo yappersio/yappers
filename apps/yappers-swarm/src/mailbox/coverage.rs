@@ -6,6 +6,7 @@ pub struct Stores {
     root: PathBuf,
     services: Vec<Option<HostedService>>,
     ports: Vec<NonZeroU16>,
+    pub catalog: PathBuf,
     pub sources: Vec<serde_json::Value>,
     pub env: Vec<(String, String)>,
 }
@@ -69,6 +70,7 @@ impl Stores {
             services,
             ports,
             sources,
+            catalog,
             env,
         })
     }

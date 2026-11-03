@@ -106,8 +106,16 @@ pub(super) async fn pair_before_signup(exec: &Exec, stores: &mut Stores) -> Resu
 }
 
 pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
-    let (_, b, _, _) = super::pair(exec)?;
+    let (a, b, _, _) = super::pair(exec)?;
     ready(exec, &b.devices[0], 2).await?;
+    // The sender must independently trust the third service's pin before it can route there.
+    std::fs::write(
+        &stores.catalog,
+        serde_json::to_vec(&stores.sources).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    super::online(exec, &a, false).await?;
+    super::online(exec, &a, true).await?;
     let source = &stores.sources[2];
     let id: hub_core::mailbox::ids::StoreId =
         serde_json::from_value(source["storeId"].clone()).map_err(|e| e.to_string())?;
