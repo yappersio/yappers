@@ -1891,6 +1891,7 @@ enum LoopStep {
     Tick,
     OpeningRefresh,
     BundleDue,
+    ReactionDue,
     HistoryDue,
     HistoryWake,
     HistoryCapacity,
@@ -2234,6 +2235,11 @@ async fn run_scoped_sync_loop_body(
         // anticipate -- surfaces as a typed `Protocol` error here, at this
         // exact step, instead of hanging the session silently.
         let bundle_due = next_bundle_due(&peer);
+        let reaction_due = peer
+            .reaction_continuations
+            .values()
+            .map(|(due, _)| *due)
+            .min();
         let history_due = peer.history_session.as_ref().and_then(|session| {
             app.scoped_room_runtime.history_backfill().next_due(
                 room_id,
@@ -2270,6 +2276,7 @@ async fn run_scoped_sync_loop_body(
                 _ = app.sibling_wake.catchup.notified() => LoopStep::Tick,
                 _ = peer.opening.refresh_due() => LoopStep::OpeningRefresh,
                 _ = wait_bundle_due(bundle_due) => LoopStep::BundleDue,
+                _ = wait_history_due(reaction_due) => LoopStep::ReactionDue,
                 _ = wait_history_due(history_due), if history_active => LoopStep::HistoryDue,
                 _ = history_wake.notified(), if history_active => LoopStep::HistoryWake,
                 _ = queue.capacity_changed(), if history_blocked => LoopStep::HistoryCapacity,
@@ -2335,6 +2342,35 @@ async fn run_scoped_sync_loop_body(
                         .unblocked(room_id, session.id);
                 }
                 drive_ranged_history(app, room_id, queue, &mut peer)?;
+            }
+            LoopStep::ReactionDue => {
+                let now = tokio::time::Instant::now();
+                let ready: Vec<_> = peer
+                    .reaction_continuations
+                    .iter()
+                    .filter_map(|(topic, (due, _))| (*due <= now).then_some(*topic))
+                    .collect();
+                for topic in ready {
+                    let (_, next) = peer
+                        .reaction_continuations
+                        .remove(&topic)
+                        .expect("due continuation");
+                    if gossip.peer_may_read(&topic) {
+                        let queued = queue.enqueue_live(RoomScopedFrame {
+                            version: WireVersion::new(),
+                            kind: RoomScopedFrameKind::ReactionStatesWant {
+                                topic,
+                                targets: next.targets.clone(),
+                                cursor: Some(next.cursor),
+                                ext: Default::default(),
+                            },
+                        })?;
+                        if !queued {
+                            peer.reaction_continuations
+                                .insert(topic, (now + Duration::from_secs(1), next));
+                        }
+                    }
+                }
             }
             LoopStep::BundleDue => {
                 drive_bundle_due(
@@ -2749,14 +2785,16 @@ async fn handle_inbound_frame(
                 }
             }
             if gossip.peer_may_read(&topic) && let Some(next) = next {
-                // A budget-only response resumes after refill, never in a tight loop.
-                if exhausted { tokio::time::sleep(std::time::Duration::from_secs(1)).await; }
-                queue.enqueue_live(RoomScopedFrame {
-                    version: WireVersion::new(),
-                    kind: RoomScopedFrameKind::ReactionStatesWant {
-                        topic, targets: next.targets, cursor: Some(next.cursor), ext: Default::default(),
-                    },
-                })?;
+                // One continuation per topic, owned and cancelled by this session.
+                let due = tokio::time::Instant::now()
+                    + if exhausted { Duration::from_secs(1) } else { Duration::ZERO };
+                match peer.reaction_continuations.get_mut(&topic) {
+                    Some((scheduled, pending)) => {
+                        *scheduled = (*scheduled).min(due);
+                        *pending = next;
+                    }
+                    None => { peer.reaction_continuations.insert(topic, (due, next)); }
+                }
             }
             Ok(LoopControl::Continue)
         }
@@ -7816,6 +7854,13 @@ struct PeerKnowledge {
     history_budget: HistoryBudget,
     /// #51: the reaction states this session may still be answered.
     reaction_answers: super::reaction_sync::AnswerBudget,
+    reaction_continuations: BTreeMap<
+        RoomScopeId,
+        (
+            tokio::time::Instant,
+            hub_core::room_scoped_session::RoomScopedReactionContinuation,
+        ),
+    >,
     history_session: Option<HistorySession>,
     bundle_headers: super::key_bundle::Headers,
     bundle_due: BTreeSet<(tokio::time::Instant, [u8; 32])>,

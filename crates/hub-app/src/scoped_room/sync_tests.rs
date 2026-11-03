@@ -5369,3 +5369,93 @@ async fn member_learns_its_grant_to_a_private_channel_was_revoked_and_receives_n
     let _ = member_handle.stop().await;
     let _ = owner_handle.stop().await;
 }
+
+#[tokio::test(start_paused = true)]
+async fn reaction_budget_continuation_does_not_block_inbound_requests() {
+    use hub_core::room_scoped_session::{
+        RoomScopedReactionContinuation, RoomScopedReactionCursor, RoomScopedReactionStates,
+        RoomScopedReactionSummary, RoomScopedReactionTargets,
+    };
+    let owner = TestAccount::create("reaction-delay-owner").await;
+    let member = TestAccount::create("reaction-delay-member").await;
+    let (room, channel) = setup_pending_channel(&owner, &member, 1_000);
+    let network = MemoryNetwork::new();
+    let (dialer, acceptor) = dial_account_pair(&network, &member, &owner).await;
+    let (init, acc) = tokio::join!(
+        scoped_session_initiate(&member.app, dialer.clone(), room, member.device(), 2_000),
+        scoped_session_accept(&owner.app, acceptor.clone(), owner.device(), 2_000),
+    );
+    let handle = sync::spawn_scoped_sync(
+        owner.app.clone(),
+        acceptor,
+        acc.unwrap(),
+        owner.device_arc(),
+    );
+    let (mut send, mut recv) = sync::establish_sync_stream(&dialer, &init.unwrap())
+        .await
+        .unwrap();
+    let topic = super::index::channel_topic(room, channel).unwrap();
+    let target = RoomOperationId::from_bytes([0x35; 32]);
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::ReactionStates {
+            topic,
+            states: RoomScopedReactionStates::new(Vec::new()).unwrap(),
+            next: Some(RoomScopedReactionContinuation {
+                targets: RoomScopedReactionTargets::new(vec![RoomScopedReactionSummary {
+                    target,
+                    count: 0,
+                    digest: [0; 16],
+                }])
+                .unwrap(),
+                cursor: RoomScopedReactionCursor {
+                    target,
+                    reactor: member.account_id(),
+                },
+            }),
+        },
+    };
+    let started = tokio::time::Instant::now();
+    for _ in 0..8 {
+        write_frame_generic(
+            &mut send,
+            MessageType::RoomScoped,
+            &encode_canonical_body(&frame).unwrap(),
+            TEST_TIMEOUT,
+        )
+        .await
+        .unwrap();
+    }
+    tokio::time::timeout(
+        Duration::from_millis(100),
+        request_attachment_permit(
+            &mut send,
+            &mut recv,
+            target,
+            RoomScopedAttachmentPermitNonce::from_bytes([9; 32]),
+        ),
+    )
+    .await
+    .expect("unrelated inbound requests must not wait for reaction refill");
+    let mut continuations = 0;
+    while let Ok(Ok(frame)) = tokio::time::timeout_at(
+        started + Duration::from_millis(1_100),
+        read_frame_generic(&mut recv, &[MessageType::RoomScoped], TEST_TIMEOUT),
+    )
+    .await
+    {
+        let decoded: RoomScopedFrame = decode_canonical_body(frame.body()).unwrap();
+        if let RoomScopedFrameKind::ReactionStatesWant {
+            cursor: Some(_), ..
+        } = decoded.kind
+        {
+            assert!(started.elapsed() >= Duration::from_secs(1));
+            continuations += 1;
+        }
+    }
+    assert_eq!(
+        continuations, 1,
+        "repeated answers coalesce per topic and peer"
+    );
+    let _ = handle.stop().await;
+}
