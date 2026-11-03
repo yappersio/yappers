@@ -95,6 +95,17 @@ impl Stores {
         }
         Ok(())
     }
+    pub fn fail_next_write(
+        &self,
+        index: usize,
+    ) -> Result<std::sync::Arc<std::sync::atomic::AtomicU64>, String> {
+        self.services[index]
+            .as_ref()
+            .ok_or("store stopped")?
+            .service()
+            .swarm_fail_next_write()
+            .map_err(|e| e.to_string())
+    }
     pub async fn shutdown(&mut self) -> Result<(), String> {
         for index in 0..self.services.len() {
             self.down(index).await?;

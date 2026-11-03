@@ -312,6 +312,7 @@ async fn run_rank(
         }
         22 => enrollment::custom_store(exec, stores.ok_or("local stores missing")?).await,
         23 => push::sibling_wake(exec, gateway).await,
+        24 => enrollment::write_recovery(exec, stores.ok_or("local stores missing")?).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

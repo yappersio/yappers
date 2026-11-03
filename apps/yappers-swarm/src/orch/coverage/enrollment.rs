@@ -141,3 +141,28 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
     stores.down(1).await?;
     offline_delivery(exec).await
 }
+
+pub(super) async fn write_recovery(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
+    let (a, b, _, bid) = super::pair(exec)?;
+    ready(exec, &a.devices[0], 2).await?;
+    ready(exec, &b.devices[0], 2).await?;
+    stores.down(1).await?;
+    super::online(exec, &b, false).await?;
+    let hits = stores.fail_next_write(0)?;
+    call(
+        exec,
+        &a.devices[0],
+        "send_dm",
+        json!({"peer":bid,"text":"coverage I/O trigger"}),
+    )
+    .await?;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while hits.load(std::sync::atomic::Ordering::SeqCst) != 1 {
+        if tokio::time::Instant::now() >= deadline {
+            return Err("write fault was never exercised".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    // Neither store is reopened: the next independent write must recover in place.
+    offline_delivery(exec).await
+}

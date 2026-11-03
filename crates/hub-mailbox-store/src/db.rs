@@ -344,3 +344,32 @@ mod durability_tests;
 
 #[cfg(test)]
 mod identity_tests;
+
+#[cfg(feature = "swarm-hooks")]
+impl Store {
+    /// Fail exactly one physical message-database write; the returned counter proves injection.
+    pub fn swarm_fail_next_write(
+        &self,
+    ) -> std::io::Result<std::sync::Arc<std::sync::atomic::AtomicU64>> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        };
+        let hits = Arc::new(AtomicU64::new(0));
+        let observed = hits.clone();
+        self.message_disk
+            .set_fault_hook(Some(Arc::new(move |event| {
+                if event == crate::capacity::BackendEvent::BeforeWrite
+                    && observed
+                        .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                {
+                    return Err(std::io::Error::other(
+                        "swarm one-shot mailbox write failure",
+                    ));
+                }
+                Ok(())
+            })))?;
+        Ok(hits)
+    }
+}
