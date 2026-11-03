@@ -330,6 +330,7 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
           "inline",
           enCatalog.scopedSpaces,
           {
+            composer: enCatalog.composer,
             body: { text: "on my way", body: undefined, embeds: undefined, mentionsReader: false },
             reply: undefined,
             discard: () => undefined,
@@ -378,7 +379,8 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
       "inline",
       enCatalog.scopedSpaces,
       {
-        body: { text: "on my way", body: undefined, embeds: undefined, mentionsReader: false },
+        composer: enCatalog.composer,
+            body: { text: "on my way", body: undefined, embeds: undefined, mentionsReader: false },
         reply: undefined,
         discard,
       },

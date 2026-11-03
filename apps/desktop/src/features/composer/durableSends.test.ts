@@ -72,7 +72,7 @@ describe("the kept messages a restart puts back (FE-02)", () => {
       ["01", "dm one", ACCOUNT],
       ["04", "dm two", ACCOUNT],
     ]);
-    expect(dmRows.map((row) => direct.status[row.localId]?.state)).toEqual(["failed", "queued"]);
+    expect(dmRows.map((row) => direct.status[row.localId]?.state)).toEqual(["failed", "failed"]);
     const spaceRows = target.scoped.store.getState().rows[scopedSendKey(SPACE, CHANNEL)] ?? [];
     expect(spaceRows.map((row) => row.text)).toEqual(["space"]);
     expect(discard).toHaveBeenCalledWith("03");
@@ -93,6 +93,10 @@ describe("the kept messages a restart puts back (FE-02)", () => {
     expect(sent).toEqual([]);
     finish([record("01", encodeSendIntent({ kind: "space", spaceId: SPACE, channelId: CHANNEL, text: "kept" }))]);
     await reload;
+    await settle();
+    expect(sent).toEqual([]);
+    const row = target.scoped.store.getState().rows[scopedSendKey(SPACE, CHANNEL)]![0]!;
+    target.scoped.retry(row.localId);
     await settle();
     expect(sent).toEqual(["kept"]);
   });

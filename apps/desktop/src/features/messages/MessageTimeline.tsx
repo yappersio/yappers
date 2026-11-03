@@ -1,3 +1,4 @@
+import { SEND_RECOVERY_REQUIRED } from "../../state/sendQueue";
 import { packPalette } from "../../shared/theme/packRegistry";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { fnv1a32 } from "../../shared/ui/art/seed";
@@ -1077,11 +1078,12 @@ const DirectMessageRow = memo(function DirectMessageRow({
                     "hub-part-failed-text"
                   }
                 >
-                  {files.length > 0
-                    ? messages.dmFiles.sendFailed(failedCode)
-                    : text.sendFailed(failedCode)}
+                  {pending.discard === "pending" ? composerText.discardSendPending
+                    : pending.discard === "failed" ? composerText.discardSendFailed
+                    : failedCode === SEND_RECOVERY_REQUIRED ? composerText.sendRecoveryRequired
+                    : files.length > 0 ? messages.dmFiles.sendFailed(failedCode) : text.sendFailed(failedCode)}
                 </span>
-                {(files.length === 0 || dmSendRetryable(failedCode)) && (
+                {pending.discard === undefined && (files.length === 0 || dmSendRetryable(failedCode)) && (
                   <HubButton
                     variant="link"
                     size="xs"
@@ -1093,24 +1095,25 @@ const DirectMessageRow = memo(function DirectMessageRow({
                 <HubButton
                   variant="link"
                   size="xs"
+                  disabled={pending.discard === "pending"}
                   onClick={() =>
                     void askDiscardSend(confirm, directSendQueue, pendingId, composerText)
                   }
                 >
-                  {text.discardMessage}
+                  {pending.discard === "failed" ? composerText.discardSendRetry : text.discardMessage}
                 </HubButton>
               </p>
             ) : undefined
           }
         />
-        {pending.state === "failed" && menu !== null && (
+        {pending.state === "failed" && pending.discard !== "pending" && menu !== null && (
           <HubContextMenuLayer
             label={text.messageActions}
             position={menu.position}
             anchor={menu.anchor}
             onClose={() => setMenu(null)}
             items={[
-              ...(files.length === 0 || dmSendRetryable(failedCode)
+              ...(pending.discard === undefined && (files.length === 0 || dmSendRetryable(failedCode))
                 ? [
                     {
                       id: "retry-send",
@@ -1122,7 +1125,7 @@ const DirectMessageRow = memo(function DirectMessageRow({
                 : []),
               {
                 id: "discard-send",
-                label: text.discardMessage,
+                label: pending.discard === "failed" ? composerText.discardSendRetry : text.discardMessage,
                 tone: "danger",
                 icon: <Trash2 aria-hidden="true" />,
                 onSelect: () =>

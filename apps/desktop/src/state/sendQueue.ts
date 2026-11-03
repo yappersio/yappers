@@ -15,8 +15,9 @@
 // a crash. The send names the request, so the commit drops it in the same write
 // and a retry of a request that committed answers with that message instead of
 // sending another. A failure, a retry and a discard are recorded on the kept
-// row, and after a restart `hydrate` puts the kept rows back in their order with
-// their state: a failed first row still holds the ones after it, which wait.
+// row, and after a restart `hydrate` puts the kept rows back in their order.
+// Recovered intents require explicit Retry: an unacknowledged cancellation
+// is indistinguishable from a queued record when all persistence writes failed.
 // A queue that starts `heldAtStart` sends nothing until `release`: the launch
 // reload of the kept messages ends first, so a kept row never goes out after a
 // row written meanwhile. Submitting still keeps and queues at once, so the
@@ -45,7 +46,12 @@ export interface PendingSend<Target> {
   createdAtMs: number;
 }
 
+export const SEND_DISCARD_FAILED = "send_discard_failed";
+export const SEND_RECOVERY_REQUIRED = "send_recovery_required";
+
 export interface SendStatus {
+  /** Cancellation owns this row until deletion is acknowledged; Send again is forbidden. */
+  discard?: "pending" | "failed";
   state: SendItemState;
   errorCode: string | null;
   /** The sent message's own id (its page key), once the backend confirmed it. */
@@ -63,7 +69,7 @@ export interface SendQueueState<Target> {
 
 /**
  * Where a queue keeps its messages beyond this session (FE-02): the native
- * store, sealed on this device. Every call but `put` is best effort.
+ * store, sealed on this device. Deletion must be acknowledged before a row leaves.
  */
 export interface SendQueueDurability<Target> {
   /** Whether a message for `target` is kept (a message with picked files is not: its files are this session's). */
@@ -128,8 +134,8 @@ export interface SendQueue<Target> {
   release(): void;
   /** Sends a failed row again (and what waited behind it). */
   retry(localId: string): void;
-  /** Drops a failed or waiting row; what waited behind it goes on. */
-  discard(localId: string): void;
+  /** Durable deletion is acknowledged first; rejection keeps the row blocked for another discard. */
+  discard(localId: string): Promise<boolean>;
   /** Removes the sent rows whose messages `confirmedIds` (the page's message ids) now holds. */
   settle(key: string, confirmedIds: ReadonlySet<string>): void;
 }
@@ -158,6 +164,8 @@ export function createSendQueue<Target, Result>(
   // Transient retries a row has had, by local id; cleared once it is sent or fails.
   const transientRetries = new Map<string, number>();
   let held = dependencies.heldAtStart === true;
+  const writes = new Map<string, Promise<unknown>>();
+  const discards = new Map<string, Promise<boolean>>();
 
   function setStatus(localId: string, status: SendStatus) {
     store.setState((state) => ({ status: { ...state.status, [localId]: status } }));
@@ -262,8 +270,8 @@ export function createSendQueue<Target, Result>(
           }
           transientRetries.delete(next.localId);
           if (store.getState().status[next.localId] !== undefined) {
-            setStatus(next.localId, { state: "failed", errorCode, confirmationId: null });
             keep((durability) => durability.mark(next.requestId ?? "", true, errorCode), next);
+            setStatus(next.localId, { state: "failed", errorCode, confirmationId: null });
           }
           return;
         }
@@ -277,11 +285,22 @@ export function createSendQueue<Target, Result>(
     }
   }
 
-  /** Records a change on the row's kept send request, best effort: the row itself already changed. */
+  /** Serialize status writes and deletion for one durable request, including failed writes. */
+  function persist(row: PendingSend<Target>, change: (durability: SendQueueDurability<Target>) => Promise<unknown>): Promise<unknown> {
+    const requestId = row.requestId!;
+    const operation = (writes.get(requestId) ?? Promise.resolve()).catch(() => undefined).then(() => {
+      if (rowOf(row.localId) !== row) throw { code: "send_target_changed" };
+      return change(dependencies.durability!);
+    });
+    writes.set(requestId, operation);
+    const clean = () => { if (writes.get(requestId) === operation) writes.delete(requestId); };
+    void operation.then(clean, clean);
+    return operation;
+  }
+
   function keep(change: (durability: SendQueueDurability<Target>) => Promise<unknown>, row: PendingSend<Target>) {
-    const durability = dependencies.durability;
-    if (durability === undefined || row.requestId === null) return;
-    void change(durability).catch(() => undefined);
+    if (dependencies.durability === undefined || row.requestId === null) return;
+    void persist(row, change).catch(() => undefined);
   }
 
   function queue(target: Target, text: string, requestId: string | null): string {
@@ -329,10 +348,12 @@ export function createSendQueue<Target, Result>(
           text: send.text,
           createdAtMs: send.createdAtMs,
         });
-        status[localId] =
-          send.state === "failed"
-            ? { state: "failed", errorCode: send.errorCode, confirmationId: null }
-            : { state: "queued", errorCode: null, confirmationId: null };
+        // A queued native record may be an unacknowledged cancellation: even its failure mark
+        // may have failed. No surviving intent is sent after restart without a fresh Retry.
+        status[localId] = { state: "failed", confirmationId: null,
+          errorCode: send.state === "failed" ? send.errorCode : SEND_RECOVERY_REQUIRED,
+          ...(send.errorCode === SEND_DISCARD_FAILED ? { discard: "failed" as const } : {}),
+        };
       }
       const keys = Object.keys(kept);
       if (keys.length === 0) return;
@@ -354,18 +375,43 @@ export function createSendQueue<Target, Result>(
     },
     retry(localId) {
       const row = rowOf(localId);
-      if (row === undefined || store.getState().status[localId]?.state !== "failed") return;
-      setStatus(localId, { state: "queued", errorCode: null, confirmationId: null });
+      const status = store.getState().status[localId];
+      if (row === undefined || status?.state !== "failed" || status.discard !== undefined) return;
       keep((durability) => durability.mark(row.requestId ?? "", false, null), row);
+      setStatus(localId, { state: "queued", errorCode: null, confirmationId: null });
       void drain(row.key);
     },
     discard(localId) {
+      const pending = discards.get(localId);
+      if (pending) return pending;
       const row = rowOf(localId);
       const state = store.getState().status[localId]?.state;
-      if (row === undefined || (state !== "failed" && state !== "queued")) return;
-      remove(row.key, new Set([localId]));
-      keep((durability) => durability.discard(row.requestId ?? ""), row);
-      void drain(row.key);
+      if (row === undefined || (state !== "failed" && state !== "queued")) return Promise.resolve(false);
+      if (row.requestId === null) {
+        remove(row.key, new Set([localId]));
+        void drain(row.key);
+        return Promise.resolve(true);
+      }
+      const operation = persist(row, async durability => {
+        // Preserve a cancellation marker where possible, but still try deletion if this write fails.
+        await durability.mark(row.requestId!, true, SEND_DISCARD_FAILED).catch(() => undefined);
+        if (rowOf(localId) !== row) throw { code: "send_target_changed" };
+        await durability.discard(row.requestId!);
+      }).then(() => {
+        if (rowOf(localId) !== row) return false;
+        remove(row.key, new Set([localId]));
+        void drain(row.key);
+        return true;
+      }, error => {
+        if (rowOf(localId) === row) setStatus(localId, { state: "failed", discard: "failed",
+          errorCode: dependencies.errorCodeOf(error), confirmationId: null });
+        throw error;
+      });
+      discards.set(localId, operation);
+      setStatus(localId, { state: "failed", discard: "pending", errorCode: null, confirmationId: null });
+      const clean = () => { if (discards.get(localId) === operation) discards.delete(localId); };
+      void operation.then(clean, clean);
+      return operation;
     },
     settle(key, confirmedIds) {
       const { rows, status } = store.getState();
