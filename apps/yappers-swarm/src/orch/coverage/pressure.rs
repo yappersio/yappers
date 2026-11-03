@@ -1,0 +1,59 @@
+use super::{call, online, pair, wait_dm};
+use crate::orch::exec::Exec;
+use serde_json::json;
+
+pub(super) async fn known_contacts(exec: &Exec) -> Result<(), String> {
+    let (a, b, aid, bid) = pair(exec)?;
+    // Warm both route directions, then force a fresh inbound connection.
+    let nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-pressure-warm");
+    call(
+        exec,
+        &a.devices[0],
+        "send_dm",
+        json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)}),
+    )
+    .await?;
+    wait_dm(exec, &b.devices[0], &aid, &nonce).await?;
+    online(exec, &a, false).await?;
+    let held = call(
+        exec,
+        &b.devices[0],
+        "coverage_inbound_pressure",
+        json!({"enabled":true}),
+    )
+    .await?;
+    if held["held"].as_u64().unwrap_or(0) < 2 {
+        return Err("inbound pressure not established".into());
+    }
+    let result = async {
+        online(exec, &a, true).await?;
+        // Refuse both mailboxes, so mailbox fallback cannot hide a failed inbound path.
+        let catalog = call(exec, &a.devices[0], "mailbox_catalog", json!({})).await?;
+        let deny: Vec<_> = catalog["stores"]
+            .as_array()
+            .ok_or("stores missing")?
+            .iter()
+            .flat_map(|store| store["endpoints"].as_array().into_iter().flatten().cloned())
+            .collect();
+        call(exec, &a.devices[0], "coverage_deny", json!({"deny":deny})).await?;
+        let nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-pressure-known");
+        call(
+            exec,
+            &a.devices[0],
+            "send_dm",
+            json!({"peer":bid,"text":crate::nonce::item_marker(&nonce)}),
+        )
+        .await?;
+        wait_dm(exec, &b.devices[0], &aid, &nonce).await?;
+        Ok(())
+    }
+    .await;
+    call(
+        exec,
+        &b.devices[0],
+        "coverage_inbound_pressure",
+        json!({"enabled":false}),
+    )
+    .await?;
+    result
+}

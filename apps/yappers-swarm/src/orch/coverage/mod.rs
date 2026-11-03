@@ -17,6 +17,7 @@ mod groups;
 mod hidden;
 mod mailbox;
 mod messages;
+mod pressure;
 mod push;
 mod relay;
 mod restore;
@@ -321,6 +322,7 @@ async fn run_rank(
         )
         .await
         .map(|_| ()),
+        26 => pressure::known_contacts(exec).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

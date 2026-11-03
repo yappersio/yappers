@@ -200,3 +200,6 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         _ => None,
     }
 }
+
+#[cfg(feature = "swarm-hooks")]
+pub mod swarm_inbound;
