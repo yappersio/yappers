@@ -734,3 +734,68 @@ fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
     asking_page.ext.profile_revisions = Some(CatalogProfileRevisions::new(Vec::new()).unwrap());
     assert!(encode_canonical_body(&asking_page).is_err());
 }
+
+fn backup_page_vector() -> Vec<u8> {
+    use hub_core::{
+        account_backup_buddy::{BackupTrustUnsigned, SignedBackupTrust},
+        device_catalog::CatalogBackupStatements,
+    };
+    let request = request();
+    let account = request.unsigned.account_id;
+    let peer = AccountId::from_bytes([0xf0; 32]);
+    let mut page = page(&request, true);
+    page.unsigned.entries = BoundedVec::new(vec![]).unwrap();
+    page.unsigned.manifests = BoundedVec::new(vec![]).unwrap();
+    page.unsigned.hub_cards = BoundedVec::new(vec![]).unwrap();
+    page.unsigned.peer_governance_summaries = BoundedVec::new(vec![]).unwrap();
+    page.unsigned.ext.backup_statements = Some(
+        CatalogBackupStatements::new(vec![SignedBackupTrust {
+            version: WireVersion::new(),
+            unsigned: BackupTrustUnsigned {
+                version: WireVersion::new(),
+                grantor: account,
+                grantee: peer,
+                sequence: 2,
+                granted: false,
+                ext: Default::default(),
+            },
+            root_signature: Ed25519Signature::from_bytes([0x39; 64]),
+        }])
+        .unwrap(),
+    );
+    page.page_id = derive_catalog_page_id(&page.unsigned).unwrap();
+    let encoded = hub_core::codec::encode_canonical_body(&page).unwrap();
+    assert_eq!(
+        decode_canonical_body::<CatalogPage>(&encoded).unwrap(),
+        page
+    );
+    let mut wrong = page.clone();
+    wrong.unsigned.account_id = AccountId::from_bytes([0xfe; 32]);
+    assert!(wrong.unsigned.validate_shape().is_err());
+    encoded
+}
+fn backup_page_hex() -> String {
+    use std::fmt::Write;
+    let mut hex = String::new();
+    for byte in backup_page_vector() {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex.push('\n');
+    hex
+}
+#[test]
+fn buddy_statement_extension_has_exact_codec_vector() {
+    assert_eq!(
+        backup_page_hex(),
+        include_str!("../../../testdata/wire-v1/catalog-backup-trust.hex")
+    );
+}
+#[test]
+#[ignore = "manual buddy statement catalog vector regeneration"]
+fn print_catalog_backup_trust_vector() {
+    std::fs::write(
+        std::env::var_os("HUB_GOLDEN_OUTPUT").unwrap(),
+        backup_page_hex(),
+    )
+    .unwrap();
+}

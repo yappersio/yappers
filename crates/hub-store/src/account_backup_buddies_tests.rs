@@ -240,3 +240,48 @@ fn holder_checks_keep_the_newest_verified_version() {
     buddies.record_holder_check(check(2, 300)).unwrap();
     assert_eq!(buddies.holder_checks().unwrap(), vec![check(2, 300)]);
 }
+
+#[test]
+fn equal_sequence_statements_converge_independently_of_arrival_order() {
+    let signer = owner_root();
+    let peer = holder_root().account_id();
+    let a = statement(&signer, peer, 1, true);
+    let mut unsigned = a.unsigned.clone();
+    unsigned.ext = postcard::from_bytes(&[3, 2, 1, 9]).unwrap();
+    let b = signer.sign_backup_trust(unsigned).unwrap();
+    let expected = if a.precedence() > b.precedence() {
+        &a
+    } else {
+        &b
+    };
+    for order in [[&a, &b], [&b, &a]] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        for statement in order {
+            store
+                .backup_buddies()
+                .record_trust(signer.account_id(), statement)
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .backup_buddies()
+                .trust(signer.account_id(), peer)
+                .unwrap()
+                .own
+                .as_ref(),
+            Some(expected)
+        );
+        store
+            .backup_buddies()
+            .record_trust(signer.account_id(), &statement(&signer, peer, 1, false))
+            .unwrap();
+        assert!(
+            !store
+                .backup_buddies()
+                .trust(signer.account_id(), peer)
+                .unwrap()
+                .own_granted()
+        );
+    }
+}

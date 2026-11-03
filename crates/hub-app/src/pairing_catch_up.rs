@@ -184,6 +184,13 @@ impl<'app> PairingCatchUpUseCases<'app> {
                 writer_manifest_id,
                 fetched,
             )?;
+            crate::run_store_work(|| {
+                crate::device_catalog::adopt_catalog_backup_trust(
+                    self.app,
+                    fetched,
+                    local_authority,
+                )
+            })?;
             return Ok(PairingCatchUpReport {
                 catalog_id: fetched.catalog_id(),
                 ready,
@@ -210,6 +217,9 @@ impl<'app> PairingCatchUpUseCases<'app> {
             .pairing_bootstraps()
             .mark_catching_up(session_id, fetched.account_id())?;
         self.install_sync_authority(local_authority)?;
+        crate::run_store_work(|| {
+            crate::device_catalog::adopt_catalog_backup_trust(self.app, fetched, local_authority)
+        })?;
 
         let mut refreshed_peer_governance = 0_u32;
         for requirement in fetched.refresh_requirements() {

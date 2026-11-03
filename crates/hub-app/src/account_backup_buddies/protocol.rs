@@ -205,13 +205,8 @@ fn admit(
     crate::profile_photo::authorize(app, local, local_endpoint, requester, remote)
         .map_err(|_| BackupExchangeError::Unauthorized)?;
     let buddies = app.store().backup_buddies();
-    if buddies
-        .record_trust(local, trust)
-        .map_err(|_| BackupExchangeError::Invalid)?
-        == hub_store::BackupTrustRecordOutcome::Recorded
-    {
-        app.backup_buddy_wake.notify_one();
-    }
+    app.record_backup_trust(local, trust)
+        .map_err(|_| BackupExchangeError::Invalid)?;
     let standing = buddies
         .trust(local, requester)
         .map_err(|_| BackupExchangeError::State)?;
@@ -419,9 +414,7 @@ async fn meet_device(
         if trust.unsigned.grantor != peer || trust.unsigned.grantee != local {
             return Err(BackupExchangeError::Invalid);
         }
-        app.store()
-            .backup_buddies()
-            .record_trust(local, trust)
+        app.record_backup_trust(local, trust)
             .map_err(|_| BackupExchangeError::Invalid)?;
     }
     let Some((held, file)) = own_copy.filter(|_| response.outcome == BackupBuddyOutcome::OK) else {

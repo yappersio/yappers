@@ -60,10 +60,15 @@ pub struct SignedBackupTrust {
 
 impl SignedBackupTrust {
     /// Order of one grantor's statements about one grantee: the higher sequence stands, and
-    /// at an equal sequence a revocation outranks a grant.
+    /// at an equal sequence a revocation outranks a grant. Signature bytes break otherwise
+    /// equivalent ties identically on every device.
     #[must_use]
-    pub const fn precedence(&self) -> (u64, bool) {
-        (self.unsigned.sequence, !self.unsigned.granted)
+    pub const fn precedence(&self) -> (u64, bool, [u8; 64]) {
+        (
+            self.unsigned.sequence,
+            !self.unsigned.granted,
+            *self.root_signature.as_bytes(),
+        )
     }
 
     pub fn validate_shape(&self) -> Result<(), CanonicalShapeError> {

@@ -3,6 +3,8 @@
 #[derive(Debug, thiserror::Error)]
 pub enum DeviceCatalogError {
     #[error(transparent)]
+    BackupTrust(#[from] hub_store::BackupBuddyStoreError),
+    #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
@@ -92,6 +94,7 @@ impl DeviceCatalogError {
             Self::InvalidPeerGovernanceTarget => "invalid_peer_governance_target",
             Self::InvalidAccountCore => "invalid_account_core",
             Self::Store(_) => "document_store",
+            Self::BackupTrust(_) => "backup_trust_store",
             Self::AccountView(_) => "account_view",
             Self::AccountViewCheckpoint(_) => "account_view_checkpoint",
             Self::GovernanceStore(_) => "governance_store",
