@@ -391,11 +391,18 @@ fn member_of(account: &TestAccount, room_id: RoomId, subject: AccountId) -> Scop
 }
 
 fn roles_of(account: &TestAccount, room_id: RoomId) -> Vec<ScopedRoleSummary> {
-    account
+    GovernanceState::take_member_visits_for_test();
+    let roles = account
         .app
         .scoped_rooms()
         .space_roles(room_id)
-        .expect("list the Space's roles")
+        .expect("list the Space's roles");
+    assert_eq!(
+        GovernanceState::take_member_visits_for_test(),
+        0,
+        "Roles must not walk the roster"
+    );
+    roles
 }
 
 fn role_name(name: &str) -> RoomChannelName {

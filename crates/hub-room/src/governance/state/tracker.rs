@@ -1135,7 +1135,7 @@ impl Book {
         state.report_moderators -=
             usize::from(before.is_some_and(Member::grants_report_moderation));
         state.report_moderators += usize::from(after.is_some_and(Member::grants_report_moderation));
-        state.members.set(account, standing);
+        state.replace_member(account, standing);
         state
             .open_invites
             .set(account, (!open.is_empty()).then_some(open));

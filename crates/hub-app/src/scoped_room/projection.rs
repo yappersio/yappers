@@ -1779,12 +1779,6 @@ impl ScopedRoomUseCases {
         if roles.is_empty() {
             return Ok(Vec::new());
         }
-        let mut member_counts: BTreeMap<RoomOperationId, usize> = BTreeMap::new();
-        for (account_id, _) in state.members() {
-            for role_id in state.member_roles(account_id) {
-                *member_counts.entry(role_id).or_default() += 1;
-            }
-        }
         Ok(roles
             .into_iter()
             .map(|role| ScopedRoleSummary {
@@ -1794,7 +1788,7 @@ impl ScopedRoomUseCases {
                 color: role.color,
                 badge: role.badge,
                 hoist: role.hoist,
-                member_count: member_counts.get(&role.role_id).copied().unwrap_or(0),
+                member_count: state.role_member_count(role.role_id),
             })
             .collect())
     }

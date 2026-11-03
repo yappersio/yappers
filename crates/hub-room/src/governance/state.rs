@@ -337,6 +337,8 @@ pub struct GovernanceState {
     /// Every account with an effective incarnation, to its incarnations.
     incarnations: Sharded<AccountId, BTreeSet<RoomOperationId>>,
     members: Sharded<AccountId, Member>,
+    /// Distinct current incarnations holding each role, maintained with member replacement.
+    role_member_counts: Sharded<RoomOperationId, usize>,
     report_moderators: usize,
     bans: Sharded<AccountId, BTreeSet<RoomOperationId>>,
     /// Each account to the effective invites to it, neither accepted nor
@@ -398,6 +400,7 @@ impl GovernanceState {
             placements: Sharded::default(),
             incarnations: Sharded::default(),
             members: Sharded::default(),
+            role_member_counts: Sharded::default(),
             report_moderators: 0,
             bans: Sharded::default(),
             open_invites: Sharded::default(),
@@ -475,6 +478,7 @@ impl GovernanceState {
             placements,
             incarnations,
             members,
+            role_member_counts,
             report_moderators,
             bans,
             open_invites,
@@ -1077,7 +1081,7 @@ impl GovernanceState {
             .expect("loss takes the holder")
             .clone();
         for account in accounts {
-            state.members.insert(account, member.clone());
+            state.replace_member(account, Some(member.clone()));
             takes.accounts.insert(account, taken.clone());
         }
         state.takes.insert(loss, takes);
@@ -1618,6 +1622,34 @@ impl GovernanceState {
             .get(&account_id)
             .map(|member| member.roles.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Constant-time keyed read; Roles queries never enumerate the member roster.
+    #[must_use]
+    pub fn role_member_count(&self, role_id: RoomOperationId) -> usize {
+        self.role_member_counts.get(&role_id).copied().unwrap_or(0)
+    }
+
+    fn replace_member(&mut self, account: AccountId, member: Option<Member>) {
+        let before = self.members.get(&account);
+        let old_roles: BTreeSet<_> = before
+            .into_iter()
+            .flat_map(|m| m.roles.keys().copied())
+            .collect();
+        let new_roles: BTreeSet<_> = member
+            .iter()
+            .flat_map(|m| m.roles.keys().copied())
+            .collect();
+        for role in old_roles.difference(&new_roles) {
+            let count = self.role_member_count(*role) - 1;
+            self.role_member_counts
+                .set(*role, (count != 0).then_some(count));
+        }
+        for role in new_roles.difference(&old_roles) {
+            self.role_member_counts
+                .insert(*role, self.role_member_count(*role) + 1);
+        }
+        self.members.set(account, member);
     }
 
     /// One standing role: its current name and mask. `None` for an id no
@@ -2479,6 +2511,54 @@ mod member_range_tests {
             appointments: BTreeSet::new(),
             roles: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn role_counts_track_distinct_members_incarnations_and_removal_without_query_walks() {
+        let role = RoomOperationId::from_bytes([42; 32]);
+        let mut state = GovernanceState::empty(RoomId::from_bytes([9; 32]));
+        for n in 1..=20_000_u32 {
+            let mut bytes = [0; 32];
+            bytes[..4].copy_from_slice(&n.to_be_bytes());
+            let key = AccountId::from_bytes(bytes);
+            let mut m = member(key);
+            m.roles.insert(
+                role,
+                BTreeSet::from([role, RoomOperationId::from_bytes([43; 32])]),
+            );
+            state.replace_member(key, Some(m));
+            if n == 5_000 || n == 20_000 {
+                GovernanceState::take_member_visits_for_test();
+                let start = std::time::Instant::now();
+                let old_count = state
+                    .members()
+                    .filter(|(id, _)| state.member_roles(*id).contains(&role))
+                    .count();
+                let before = start.elapsed();
+                assert_eq!(GovernanceState::take_member_visits_for_test(), n as usize);
+                let start = std::time::Instant::now();
+                assert_eq!(state.role_member_count(role), old_count);
+                let after = start.elapsed();
+                assert_eq!(GovernanceState::take_member_visits_for_test(), 0);
+                eprintln!(
+                    "LIMIT-04 members={n} old_member_visits={n} new_member_visits=0 before={before:?} after={after:?}"
+                );
+            }
+        }
+        let key = AccountId::from_bytes({
+            let mut b = [0; 32];
+            b[..4].copy_from_slice(&1_u32.to_be_bytes());
+            b
+        });
+        let snapshot = state.clone();
+        let same_member = state.members.get(&key).unwrap().clone();
+        state.replace_member(key, Some(same_member));
+        assert_eq!(state.role_member_count(role), 20_000);
+        state.replace_member(key, None);
+        assert_eq!(state.role_member_count(role), 19_999);
+        state.replace_member(key, Some(member(key))); // rejoin without old roles
+        assert_eq!(state.role_member_count(role), 19_999);
+        assert_eq!(snapshot.role_member_count(role), 20_000);
     }
 
     #[test]
