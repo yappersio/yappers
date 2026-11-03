@@ -107,10 +107,13 @@ pub(crate) async fn import(
     let peer = discovery.account_id;
     // Hold the application-wide two-fetch/per-contact admission from before dial
     // through every blocking verification job, including cancellation.
-    let lease = context.acquisition.enter(local, peer)?;
-    let resources = context.resources.get(local)?;
     let began = Instant::now();
     let deadline = began + super::fetch::MAX_FETCH_TIME;
+    let lease = context
+        .acquisition
+        .enter_until(local, peer, deadline)
+        .await?;
+    let resources = context.resources.get(local)?;
     let locator = discovery.authority.decode()?;
     let attempt = attempt_id(local, verified.exact().as_bytes());
     let sources = sources(
@@ -120,7 +123,7 @@ pub(crate) async fn import(
         &locator,
         now_ms,
         began,
-        began + super::fetch::MAX_FETCH_TIME / 2,
+        store_turn_deadline(deadline, 2)?,
     )
     .await;
     if sources.is_empty() {

@@ -272,7 +272,8 @@ impl HubApp {
         let locator = verified.discovery()?.authority.decode()?;
         let admission = self
             .mailbox_acquisition
-            .enter_fetch(opportunity, event.peer)?;
+            .enter_fetch_until(opportunity, event.peer)
+            .await?;
         let resources = self
             .mailbox_resources
             .get(event.account)

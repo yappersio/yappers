@@ -283,3 +283,33 @@ fn shared_clones_allow_one_contact_and_two_global_fetches_until_last_job_release
     drop(second);
     assert!(clone.enter(account, peer).is_ok());
 }
+
+#[tokio::test(start_paused = true)]
+async fn foreground_wait_keeps_original_deadline_and_detached_contact_guard() {
+    let coordinator = AcquisitionCoordinator::new();
+    let account = hub_core::ids::AccountId::from_bytes([1; 32]);
+    let peer = hub_core::ids::AccountId::from_bytes([2; 32]);
+    let held = coordinator.enter(account, peer).unwrap();
+    let detached = held.clone();
+    drop(held);
+    let deadline = tokio::time::Instant::now() + super::super::fetch::MAX_FETCH_TIME;
+    let waiting = coordinator.enter_until(account, peer, deadline);
+    tokio::pin!(waiting);
+    std::future::poll_fn(|cx| {
+        assert!(waiting.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    drop(detached);
+    let admitted = waiting.await.unwrap();
+    assert_eq!(admitted.deadline, deadline);
+    assert!(matches!(
+        coordinator.enter_until(account, peer, deadline).await,
+        Err(AcquisitionError::Transport(
+            hub_net::protocols::mailbox::ClientError::Timeout
+        ))
+    ));
+    drop(admitted);
+    assert!(coordinator.enter(account, peer).is_ok());
+}

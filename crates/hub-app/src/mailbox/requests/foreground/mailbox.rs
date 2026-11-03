@@ -204,7 +204,8 @@ impl HubApp {
         };
         let admission = self
             .mailbox_acquisition
-            .enter_fetch(opportunity, job.peer)?;
+            .enter_fetch_until(opportunity, job.peer)
+            .await?;
         let resources = self
             .mailbox_resources
             .get(job.account)
