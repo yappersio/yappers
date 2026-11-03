@@ -312,7 +312,6 @@ pub fn run() {
     // Opening a link in the default browser: the capability allows only http and https URLs. The
     // plugin's own opening of `target="_blank"` links stays off, so a link opens only when the
     // frontend calls for it, after the user confirmed it.
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(
         tauri_plugin_opener::Builder::new()
             .open_js_links_on_click(false)
