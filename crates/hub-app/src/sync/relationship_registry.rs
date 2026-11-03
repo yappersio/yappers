@@ -267,3 +267,73 @@ impl From<crate::account_view_publication::AccountViewPublicationError>
         Self::Publication(Box::new(error))
     }
 }
+
+impl HubApp {
+    /// Restore original records through the same authority, quota and CAS gate as sibling sync.
+    pub(crate) fn adopt_relationship_records(
+        &self,
+        local: hub_core::ids::AccountId,
+        peer: hub_core::ids::AccountId,
+        records: &[hub_core::relationship_publication::RelationshipDocumentRecord],
+    ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let body = hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: local,
+            peer_account: peer,
+            generation: 1,
+        };
+        let descriptor = RelationshipDocumentDescriptor::new(body.clone())?;
+        let store = self.store();
+        let snapshot = store.documents().get_relationship(&descriptor)?;
+        let mut candidate = match &snapshot {
+            Some(snapshot) => RelationshipDocument::load(body.clone(), &snapshot.bytes)?,
+            None => RelationshipDocument::new(body.clone())?,
+        };
+        let before = candidate.records()?.len();
+        candidate.apply_records(records)?;
+        let records = candidate.records()?;
+        if records.len() == before {
+            return Ok(false);
+        }
+        let authority =
+            PeerCommitAuthority::new(store.governance().persisted_frontier_token(local)?)?;
+        let usage = store.relationships().prepare_sync_usage_guard(local)?;
+        let evidence = store
+            .account_views()
+            .load_relationship_sync_candidate(local, peer)?;
+        let reductions = crate::account_view_publication::validate_synced_relationship_records(
+            local, &body, &records, &evidence,
+        )?;
+        let peer_frontier = evidence
+            .peer_governance()
+            .iter()
+            .find(|state| state.peer_account == peer)
+            .and_then(|state| state.frontier.as_ref());
+        let reservation = evidence
+            .reservations()
+            .iter()
+            .find(|reservation| reservation.document_id == descriptor.document_id);
+        let growth_view =
+            crate::account_view_publication::prepare_growth_account_view(store, local, Some(peer))?;
+        let growth = store.relationships().prepare_growth_admission(
+            &growth_view.evidence,
+            &growth_view.checkpoint,
+            peer,
+        )?;
+        store.relationships().commit_adopted_history(
+            &descriptor,
+            snapshot.as_ref().map(|snapshot| snapshot.revision),
+            &authority,
+            peer_frontier,
+            evidence.quarantine_frontier(),
+            reservation,
+            &usage,
+            &mut candidate,
+            &reductions,
+            &growth,
+        )?;
+        self.account_view_after_write(local)?;
+        self.notify_peer_account_state_changed(local, peer);
+        Ok(true)
+    }
+}

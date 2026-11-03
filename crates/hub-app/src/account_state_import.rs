@@ -2,9 +2,9 @@
 //!
 //! The file must verify as this account's root-signed backup and decrypt under the unlocked
 //! root. Adoption only merges ORIGINAL signed records -- account-document operations and own
-//! relationship-lane events -- whose signatures verify under authority this device already
-//! holds, through the same idempotent paths sibling sync uses. Newer local evidence therefore
-//! always stands, and a backup never creates a device authorization, a contact acceptance or a
+//! relationship records -- verified against recovered own authority and root-verified peer
+//! evidence, through the same idempotent paths sibling sync uses. Newer local evidence therefore
+//! always stands, and a backup never synthesizes a device authorization, a contact acceptance or a
 //! Space membership. Records without verifiable evidence here stay out and are counted.
 //!
 //! A pending row in the Store journal keeps the exact file from before the first merge until
@@ -18,19 +18,16 @@ use crate::{
 use hub_core::{
     account_backup::{AccountBackupVersion, MAX_ACCOUNT_BACKUP_BYTES, decode_account_backup},
     account_state_export::{
-        ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportOwnLane, ExportPreferences,
+        ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportPreferences, ExportRelationship,
     },
     codec::{CanonicalWireError, decode_canonical_body},
     governance::SignedOp,
-    ids::{AccountId, DocumentId, OperationId, RelationshipEventId},
-    relationship::SignedRelationshipEvent,
+    ids::{AccountId, DocumentId, OperationId},
     wire::DocumentKind,
 };
 use hub_crypto::{RootVaultSession, account_backup::verify_account_backup};
 use hub_store::{LocalIdentity, OwnAccountBackupSignedFloor, PendingAccountBackupAdoption};
-use hub_viewbase::{
-    CompleteGovernance, DocumentCatalog, ManifestCatalog, RelationshipLaneSelector,
-};
+use hub_viewbase::{CompleteGovernance, DocumentCatalog, ManifestCatalog};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::Read,
@@ -314,10 +311,35 @@ impl HubApp {
         let evidence = self.backup_adoption_evidence(owner);
         let (account_records_merged, account_records_left) =
             self.merge_backup_account_records(identity, &snapshot, evidence.as_ref());
-        let (lanes_merged, lanes_left) = match evidence.as_ref() {
-            Some(evidence) => self.merge_backup_own_lanes(owner, &snapshot, evidence),
-            None => (0, snapshot.own_lanes.as_slice().len()),
-        };
+        let mut lanes_merged = 0;
+        let mut lanes_left = 0;
+        for relationship in snapshot.relationships.as_slice() {
+            let lanes = relationship
+                .records
+                .as_slice()
+                .iter()
+                .filter_map(|record| {
+                    let event = decode_canonical_body::<
+                        hub_core::relationship::SignedRelationshipEvent,
+                    >(record.value.as_slice())
+                    .ok()?;
+                    let body = event.unsigned.id_body;
+                    Some((
+                        body.account_id,
+                        body.author_device_id,
+                        body.author_device_generation,
+                    ))
+                })
+                .collect::<BTreeSet<_>>()
+                .len();
+            match self.merge_backup_relationship(owner, relationship) {
+                Ok(merged) => lanes_merged += merged,
+                Err(error) => {
+                    tracing::warn!(?error, peer = ?relationship.descriptor.peer_account, "backup relationship not restored");
+                    lanes_left += lanes;
+                }
+            }
+        }
         crate::account_view_publication::retry_view_publication(|| {
             self.rebuild_account_view(owner)
         })?;
@@ -329,12 +351,31 @@ impl HubApp {
                 StateInvalidationScope::NetworkRoutes,
             ],
         );
+        let restored = self.current_account_view(owner)?;
+        let contacts = snapshot
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| {
+                contact.state == hub_core::wire::ContactState::ACCEPTED
+                    && restored
+                        .snapshot
+                        .id_body
+                        .contacts
+                        .as_slice()
+                        .iter()
+                        .any(|actual| {
+                            actual.peer_account == contact.peer_account
+                                && actual.state == hub_core::wire::ContactState::ACCEPTED
+                        })
+            })
+            .count();
         Ok(AccountBackupAdoption {
             owner,
             version,
             ciphertext_hash,
             relation,
-            contacts: snapshot.contacts.as_slice().len(),
+            contacts,
             blocks: snapshot.blocks.as_slice().len(),
             spaces: snapshot.spaces.as_slice().len(),
             account_records_merged,
@@ -503,83 +544,67 @@ impl HubApp {
         (merged, left)
     }
 
-    /// Appends each own lane the local evidence verifies, unioned with the lane as stored.
-    fn merge_backup_own_lanes(
+    fn merge_backup_relationship(
         &self,
         owner: AccountId,
-        snapshot: &AccountStateExport,
-        evidence: &AdoptionEvidence,
-    ) -> (usize, usize) {
-        let mut merged = 0;
-        let mut left = 0;
-        for lane in snapshot.own_lanes.as_slice() {
-            match self.merge_backup_own_lane(owner, lane, evidence) {
-                Some(true) => merged += 1,
-                Some(false) => {}
-                None => left += 1,
-            }
-        }
-        (merged, left)
-    }
-
-    /// Some(whether events were added), or None when the lane stays as it is here: its events
-    /// disagree with the stored ones, or the local evidence does not verify the backup's head.
-    fn merge_backup_own_lane(
-        &self,
-        owner: AccountId,
-        lane: &ExportOwnLane,
-        evidence: &AdoptionEvidence,
-    ) -> Option<bool> {
-        let selector = RelationshipLaneSelector {
-            event_account: owner,
-            peer_account: lane.head.peer_account,
-            device_id: lane.head.device_id,
-            device_generation: lane.head.device_generation,
-        };
-        let mut events = BTreeMap::<RelationshipEventId, SignedRelationshipEvent>::new();
-        if let Some(stored) = self
-            .store()
-            .relationships()
-            .load_lane(owner, selector)
-            .ok()?
-        {
-            for event in stored.events {
-                events.insert(event.unsigned.event_id, event);
-            }
-        }
-        for event in lane.events.as_slice() {
-            match events.get(&event.unsigned.event_id) {
-                Some(stored) if stored != event => return None,
-                Some(_) => {}
-                None => {
-                    events.insert(event.unsigned.event_id, event.clone());
+        relationship: &ExportRelationship,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        let peer = relationship.descriptor.peer_account;
+        if !relationship.peer_governance.is_empty() {
+            self.store().peer_governance().merge_verified_closure(
+                owner,
+                peer,
+                relationship.peer_governance.as_slice(),
+            )?;
+            let governance = hub_viewbase::validate_complete_governance(
+                peer,
+                relationship.peer_governance.as_slice(),
+            )?;
+            let current = governance.authority_snapshot()?;
+            let mut manifests = ManifestCatalog::new();
+            manifests.seed_from_complete_governance(
+                current.manifest(),
+                relationship.peer_governance.as_slice(),
+                &governance,
+            )?;
+            let anchor = manifests.trusted_manifest_anchor(current.manifest().manifest_id)?;
+            manifests.validate_and_insert_from_trusted_anchor_batch(
+                relationship
+                    .peer_manifests
+                    .as_slice()
+                    .iter()
+                    .filter(|manifest| manifest.manifest_id != current.manifest().manifest_id),
+                &anchor,
+            )?;
+            for manifest in relationship.peer_manifests.as_slice() {
+                if let Some(validated) = manifests.validated_manifest(manifest.manifest_id) {
+                    self.store().manifests().put_trusted(&validated)?;
                 }
             }
         }
-        let mut events = events.into_values().collect::<Vec<_>>();
-        events.sort_by_key(|event| event.unsigned.id_body.lane_seq);
-        let reduced = hub_viewbase::reduce_relationship_lane(hub_viewbase::RelationshipLaneInput {
-            selector,
-            governance: &evidence.governance,
-            events: &events,
-            freeze_openings: lane.freeze_openings.as_slice(),
-            manifests: &evidence.manifests,
-            quarantine: hub_viewbase::RelationshipLaneQuarantine::default(),
-        })
-        .ok()?;
-        if !reduced
-            .accepted()
-            .iter()
-            .any(|event| event.unsigned.event_id == lane.head.event_id)
-        {
-            return None;
+        let mut new_lanes = BTreeSet::new();
+        for record in relationship.records.as_slice() {
+            if record.record_kind != hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT { continue; }
+            let event = decode_canonical_body::<hub_core::relationship::SignedRelationshipEvent>(
+                record.value.as_slice(),
+            )?;
+            if self
+                .store()
+                .relationships()
+                .load_event(owner, event.unsigned.event_id)?
+                .is_none()
+            {
+                let body = event.unsigned.id_body;
+                new_lanes.insert((
+                    body.account_id,
+                    body.author_device_id,
+                    body.author_device_generation,
+                ));
+            }
         }
-        let outcome = self
-            .store()
-            .relationships()
-            .append_verified_lane(owner, &reduced)
-            .ok()?;
-        Some(outcome.inserted_events > 0)
+        let changed =
+            self.adopt_relationship_records(owner, peer, relationship.records.as_slice())?;
+        Ok(if changed { new_lanes.len() } else { 0 })
     }
 }
 

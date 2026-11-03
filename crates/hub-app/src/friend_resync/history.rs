@@ -19,64 +19,6 @@ pub(crate) fn adopt_history(
         }
         records.push(RelationshipDocumentRecord::relationship_event(event)?);
     }
-    let body = RelationshipDocumentIdBody {
-        version: WireVersion::new(),
-        owner_account: local,
-        peer_account: peer,
-        generation: 1,
-    };
-    let descriptor = hub_store::RelationshipDocumentDescriptor::new(body.clone())?;
-    let store = app.store();
-    let snapshot = store
-        .documents()
-        .get_relationship(&descriptor)?
-        .ok_or("the friendship's document is not here yet")?;
-    let mut candidate = hub_viewbase::RelationshipDocument::load(body.clone(), &snapshot.bytes)?;
-    let before = candidate.records()?.len();
-    candidate.apply_records(&records)?;
-    let records = candidate.records()?;
-    if records.len() == before {
-        return Ok(());
-    }
-    let authority =
-        hub_store::PeerCommitAuthority::new(store.governance().persisted_frontier_token(local)?)?;
-    let usage = store.relationships().prepare_sync_usage_guard(local)?;
-    let evidence = store
-        .account_views()
-        .load_relationship_sync_candidate(local, peer)?;
-    let reductions = crate::account_view_publication::validate_synced_relationship_records(
-        local, &body, &records, &evidence,
-    )?;
-    let peer_frontier = evidence
-        .peer_governance()
-        .iter()
-        .find(|state| state.peer_account == peer)
-        .and_then(|state| state.frontier.as_ref());
-    let reservation = evidence
-        .reservations()
-        .iter()
-        .find(|reservation| reservation.document_id == descriptor.document_id);
-    let growth_view =
-        crate::account_view_publication::prepare_growth_account_view(store, local, Some(peer))?;
-    let growth = store.relationships().prepare_growth_admission(
-        &growth_view.evidence,
-        &growth_view.checkpoint,
-        peer,
-    )?;
-    store.relationships().commit_adopted_history(
-        &descriptor,
-        Some(snapshot.revision),
-        &authority,
-        peer_frontier,
-        evidence.quarantine_frontier(),
-        reservation,
-        &usage,
-        &mut candidate,
-        &reductions,
-        &growth,
-    )?;
-    app.account_view_after_write(local)?;
-    app.notify_peer_account_state_changed(local, peer);
-    tracing::info!("friend re-sync: adopted this account's older events from the friend");
+    app.adopt_relationship_records(local, peer, &records)?;
     Ok(())
 }
