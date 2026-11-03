@@ -346,6 +346,8 @@ export interface ContentResourceSettings {
   /** The user's own uploads, always kept and served. */
   ownCiphertextBytes: number;
   ownContentCount: number;
+  receivedCiphertextBytes: number;
+  receivedContentCount: number;
   /** Whether this device reshares copies right now. */
   decision:
     | "allowed"
