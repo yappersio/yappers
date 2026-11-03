@@ -142,12 +142,20 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
     poll(exec, &b.devices[0], "mailbox_status", json!({}), |v| {
         v["choice"] == "custom"
             && v["status"] == "configured"
-            && v["configuredStores"] == json!([store_id])
+            && v["customSources"] == json!([source])
+            && v["configuredStores"]
+                .as_array()
+                .is_some_and(|ids| ids.contains(&json!(store_id)))
     })
     .await?;
     stores.down(0).await?;
     stores.down(1).await?;
-    offline_delivery(exec).await
+    offline_delivery(exec).await?;
+    poll(exec, &b.devices[0], "mailbox_status", json!({}), |v| {
+        v["status"] == "configured" && v["deliveryHealth"] == "healthy"
+    })
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn write_recovery(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
