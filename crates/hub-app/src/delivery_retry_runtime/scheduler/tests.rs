@@ -614,3 +614,36 @@ async fn idle_sweeps_double_to_the_cap_and_a_known_retry_wakes_them_sooner() {
         "found work starts the idle doubling over"
     );
 }
+
+#[tokio::test]
+async fn changed_route_cancels_old_flush_and_requeues_without_overlapping_owners() {
+    let key = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let mut owners = PeerOwnerQueue::default();
+    owners.queue([key], DeliveryRetryTrigger::Startup);
+    assert_eq!(owners.take_available(1, |_| Some("old"))[0].2, "old");
+    let (cancel, cancelled) = tokio::sync::oneshot::channel();
+    let mut cancellations = std::collections::BTreeMap::from([(key, cancel)]);
+    super::replace_active_route(key, &mut cancellations, &mut owners);
+    cancelled
+        .await
+        .expect("the obsolete flush must be cancelled");
+    assert!(
+        owners.take_available(2, |_| Some("new")).is_empty(),
+        "the replacement must wait for the cancelled future to drop"
+    );
+    assert!(
+        owners.active.contains(&key),
+        "retirement must still join the cancelled owner"
+    );
+    owners.complete(key);
+    let replacement = owners.take_available(1, |_| Some("new"));
+    assert_eq!(replacement.len(), 1);
+    assert_eq!(replacement[0].1, DeliveryRetryTrigger::NewWork);
+    assert_eq!(replacement[0].2, "new");
+    // Replacing an idle route must not invent another delivery opportunity.
+    super::replace_active_route(key, &mut cancellations, &mut owners);
+    assert!(owners.pending.is_empty());
+}
