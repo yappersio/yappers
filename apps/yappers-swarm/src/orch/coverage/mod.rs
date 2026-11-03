@@ -177,8 +177,16 @@ pub async fn run(
                 .parent()
                 .unwrap()
                 .join(format!("coverage-{rank}-mailboxes"));
-            match crate::mailbox::coverage::Stores::start(root, if *rank == 22 { 3 } else { 2 })
-                .await
+            match crate::mailbox::coverage::Stores::start(
+                root,
+                if *rank == 22 { 3 } else { 2 },
+                if exec.config.local_only() {
+                    hub_net::EndpointMode::LocalOnly
+                } else {
+                    hub_net::EndpointMode::Public
+                },
+            )
+            .await
             {
                 Ok(value) => Some(value),
                 Err(detail) => {

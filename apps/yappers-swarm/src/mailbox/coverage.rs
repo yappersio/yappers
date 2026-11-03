@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 
 pub struct Stores {
     root: PathBuf,
+    mode: EndpointMode,
     services: Vec<Option<HostedService>>,
     ports: Vec<NonZeroU16>,
     pub catalog: PathBuf,
@@ -11,7 +12,7 @@ pub struct Stores {
     pub env: Vec<(String, String)>,
 }
 impl Stores {
-    pub async fn start(root: PathBuf, count: usize) -> Result<Self, String> {
+    pub async fn start(root: PathBuf, count: usize, mode: EndpointMode) -> Result<Self, String> {
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let mut services = Vec::new();
         let mut ports = Vec::new();
@@ -20,7 +21,7 @@ impl Stores {
         for index in 0..count {
             let (service, path) = super::start_named(
                 &root.join(index.to_string()),
-                EndpointMode::LocalOnly,
+                mode,
                 RelayChoice::Default,
                 0x61 + index as u8,
                 None,
@@ -38,10 +39,12 @@ impl Stores {
                 )
                 .ok_or("zero bind port")?,
             );
-            addresses.extend(
-                serde_json::from_str::<Vec<EndpointHint>>(&super::hints(&service)?)
-                    .map_err(|e| e.to_string())?,
-            );
+            if mode == EndpointMode::LocalOnly {
+                addresses.extend(
+                    serde_json::from_str::<Vec<EndpointHint>>(&super::hints(&service)?)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
             let values: Vec<serde_json::Value> =
                 serde_json::from_slice(&std::fs::read(path).map_err(|e| e.to_string())?)
                     .map_err(|e| e.to_string())?;
@@ -67,6 +70,7 @@ impl Stores {
         ];
         Ok(Self {
             root,
+            mode,
             services,
             ports,
             sources,
@@ -84,7 +88,7 @@ impl Stores {
         if self.services[index].is_none() {
             let (service, _) = super::start_named(
                 &self.root.join(index.to_string()),
-                EndpointMode::LocalOnly,
+                self.mode,
                 RelayChoice::Default,
                 0x61 + index as u8,
                 None,
