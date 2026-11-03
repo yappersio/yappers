@@ -162,7 +162,11 @@ pub(super) async fn push(
     if gateway.count(token.as_bytes()) != before {
         return Err("disabled registration was woken".into());
     }
-    sibling_wake(exec, Some(gateway)).await
+    if exec.config.activity.duration_s > 150 {
+        sibling_wake(exec, Some(gateway)).await?;
+        call(exec, &a.devices[0], "coverage_push_buckets", json!({})).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn sibling_wake(

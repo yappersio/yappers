@@ -123,6 +123,10 @@ impl Gateway {
     }
 
     #[cfg(feature = "swarm-hooks")]
+    #[allow(
+        dead_code,
+        reason = "used by the swarm library surface, not the gateway binary"
+    )]
     pub fn swarm_mailbox_capacity(&mut self, capacity: usize) {
         self.limits().mailboxes = Limiter::new(capacity);
     }
