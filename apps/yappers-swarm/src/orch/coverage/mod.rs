@@ -195,9 +195,16 @@ pub async fn run(
         } else {
             None
         };
-        if *rank == 16 {
-            stores.as_mut().unwrap().down(1).await.unwrap();
+        let initial_outage = async {
+            if matches!(*rank, 16 | 18) {
+                stores.as_mut().unwrap().down(1).await?;
+            }
+            if *rank == 18 {
+                stores.as_mut().unwrap().down(0).await?;
+            }
+            Ok::<(), String>(())
         }
+        .await;
         let isolated = fixture(
             exec,
             *rank,
@@ -207,7 +214,12 @@ pub async fn run(
         let result = match &isolated {
             Err(error) => Err(error.clone()),
             Ok(probe) => {
-                let result = match setup(probe).await {
+                let result = match async {
+                    initial_outage?;
+                    setup(probe).await
+                }
+                .await
+                {
                     Err(error) => Err(format!("fixture: {error}")),
                     Ok(()) => run_rank(probe, *rank, gateway, stores.as_mut()).await,
                 };
@@ -299,6 +311,7 @@ async fn run_rank(
         13 => messages::mentions(exec).await,
         16 => enrollment::late_store(exec, stores.ok_or("local stores missing")?).await,
         17 => enrollment::manifest_outage(exec, stores.ok_or("local stores missing")?).await,
+        18 => enrollment::pair_before_signup(exec, stores.ok_or("local stores missing")?).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

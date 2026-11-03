@@ -76,3 +76,23 @@ pub(super) async fn manifest_outage(exec: &Exec, stores: &mut Stores) -> Result<
     }
     Ok(())
 }
+
+pub(super) async fn pair_before_signup(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
+    let account = &exec.plan.accounts[0];
+    for device in &account.devices {
+        let state = call(exec, device, "coverage_mailbox_state", json!({})).await?;
+        if state["certificate"] != false {
+            return Err("pair-before-signup fixture already has mailbox access".into());
+        }
+    }
+    stores.up(0).await?;
+    stores.up(1).await?;
+    for device in &account.devices {
+        ready(exec, device, 2).await?;
+        poll(exec, device, "mailbox_status", json!({}), |v| {
+            v["status"] == "configured" && v["configuredStores"].as_array().map(Vec::len) == Some(2)
+        })
+        .await?;
+    }
+    Ok(())
+}

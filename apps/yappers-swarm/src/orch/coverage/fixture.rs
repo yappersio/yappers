@@ -27,7 +27,9 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         moderation: vec![],
         deferred_accounts: vec![],
     };
-    for index in 0..if rank == 4 {
+    for index in 0..if rank == 18 {
+        1
+    } else if rank == 4 {
         8
     } else if rank == 11 || (rank == 7 && base.activity_ms > 150_000) {
         3
@@ -35,11 +37,12 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         2
     } {
         let id = format!("cov{rank:02}-a{index}");
-        let count = if index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13 | 17) {
-            2
-        } else {
-            1
-        };
+        let count =
+            if rank == 18 || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 11 | 13 | 17)) {
+                2
+            } else {
+                1
+            };
         let devices: Vec<_> = (1..=count).map(|d| format!("{id}-d{d}")).collect();
         for (index, device) in devices.iter().enumerate() {
             plan.devices.push(PlanDevice {
