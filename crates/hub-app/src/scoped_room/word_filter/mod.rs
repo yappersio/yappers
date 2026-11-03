@@ -623,6 +623,7 @@ impl ScopedRoomUseCases {
             channel_id,
             revision_operation_id,
         };
+        self.settle_permissions_held(room_id, index::PermissionTarget::Channel(channel_id))?;
         index::ensure_index_ready_held(&self.app, room_id)?;
         let message = self
             .resolve_message(room_id, channel_id, create_operation_id)?

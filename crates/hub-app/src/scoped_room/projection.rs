@@ -1280,6 +1280,11 @@ impl ScopedRoomUseCases {
         if state.is_archived() {
             return Ok(Vec::new());
         }
+        if state.channels().any(|(id, channel)| {
+            channel.archived.is_none() && state.channel_access(local_account_id, id).is_some()
+        }) {
+            self.settle_permissions(room_id, index::PermissionTarget::All)?;
+        }
         let mut entries: Vec<(ChannelSortKey, ScopedChannelSummary)> = Vec::new();
         for (channel_id, channel) in state.channels() {
             // ADR 0055 plan slice S41c: nor is a deleted channel listed.

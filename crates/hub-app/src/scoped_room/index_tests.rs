@@ -9,6 +9,7 @@
 //! doc comment about copying rather than sharing helpers across sibling test
 //! modules.
 
+use super::index::PermissionTarget;
 use std::{collections::BTreeSet, sync::Arc};
 
 use hub_core::{
@@ -2859,9 +2860,6 @@ fn finish_index_upgrade(app: &Arc<HubApp>, room: RoomId) {
 #[test]
 fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_without_history_vector()
 {
-    use hub_core::{
-        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
-    };
     let owner = TestAccount::create("7f-upgrade-cold-owner");
     let member = TestAccount::create("7f-upgrade-cold-member");
     let (room, channel) = room_with_member(&owner, &member, &[]);
@@ -2912,20 +2910,10 @@ fn stale_index_rebuild_resumes_after_cold_open_and_resets_on_source_change_witho
         .room_scoped_index_get(RoomScopedIndexTable::IndexMeta, &job)
         .unwrap()
         .unwrap();
-    // A permission override waits for a ready index while the upgrade runs
-    // (`ensure_index_ready_held`), and so do lane records. A signed Space
-    // rename reads no lane and still moves the source the job was recorded
-    // against.
+    // Serving must not trust a half-rebuilt index. A metadata-only rename
+    // can still change the source while the owned upgrade is in progress.
     assert!(matches!(
-        owner.app.scoped_rooms().set_channel_permission_override(
-            owner.device(),
-            room,
-            channel,
-            RoomPermissionOverrideTarget::Everyone,
-            RoomPermissions::NONE,
-            RoomPermissions::ADD_REACTIONS,
-            2_000,
-        ),
+        index::require_scope_permission_fresh(owner.app.store(), room, channel),
         Err(super::ScopedRoomError::Pending { .. })
     ));
     owner
@@ -3614,7 +3602,9 @@ fn an_admin_gain_recounts_a_retained_reaction_without_a_new_state() {
             1_300,
         )
         .unwrap();
-    rooms.settle_permissions(room, Some(channel)).unwrap();
+    rooms
+        .settle_permissions(room, PermissionTarget::Channel(channel))
+        .unwrap();
     assert!(chip_counts(&owner, message).is_empty());
     rooms
         .appoint_admin(owner.device(), room, member.account_id(), 1_400)
@@ -3708,7 +3698,9 @@ fn a_role_grant_does_not_scan_5000_unrelated_writer_lanes() {
             1_200,
         )
         .unwrap();
-    rooms.settle_permissions(room, Some(channel)).unwrap();
+    rooms
+        .settle_permissions(room, PermissionTarget::Channel(channel))
+        .unwrap();
     let topic = index::channel_topic(room, channel).unwrap();
     let mut delta = hub_store::RoomScopedIndexDelta::default();
     for n in 1..=5_000_u32 {
@@ -3744,5 +3736,70 @@ fn a_role_grant_does_not_scan_5000_unrelated_writer_lanes() {
             .count()
             < 10,
         "no fingerprints for unrelated writers"
+    );
+}
+
+#[test]
+fn foreground_permission_settle_is_bounded_and_role_retry_finishes_channel_work() {
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("foreground-permission-owner");
+    let member = TestAccount::create("foreground-permission-member");
+    let (room, channel) = room_with_member(&owner, &member, &[]);
+    send(&owner, room, channel, "retained", 1_100);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_channel_permission_override(
+            owner.device(),
+            room,
+            channel,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::NONE,
+            RoomPermissions::ADD_REACTIONS,
+            1_200,
+        )
+        .unwrap();
+    assert!(!index::permission_target_dirty(owner.app.store(), room, None).unwrap());
+    assert!(index::permission_target_dirty(owner.app.store(), room, Some(channel)).unwrap());
+    let revision = owner.app.store().room_scoped_revision(room).unwrap();
+    let lock = rooms.room_owner(room).unwrap();
+    {
+        let _guard = lock.lock().unwrap();
+        assert!(matches!(
+            index::settle_permissions_held(
+                &owner.app,
+                room,
+                PermissionTarget::All,
+                std::time::Duration::ZERO
+            ),
+            Err(super::ScopedRoomError::Pending { missing: 0 })
+        ));
+    }
+    assert_eq!(
+        owner.app.store().room_scoped_revision(room).unwrap(),
+        revision
+    );
+    assert!(index::permission_target_dirty(owner.app.store(), room, Some(channel)).unwrap());
+    // No background worker exists in this fixture. The real authoring preflight
+    // must finish the channel marker, not just look for a room-wide marker.
+    rooms
+        .define_role(
+            owner.device(),
+            room,
+            "retry",
+            RoomPermissions::NONE,
+            super::ScopedRoleLook::default(),
+            1_300,
+        )
+        .unwrap();
+    assert!(
+        !PermissionTarget::All
+            .pending(owner.app.store(), room)
+            .unwrap()
+    );
+    assert_eq!(
+        owner.app.store().room_scoped_revision(room).unwrap(),
+        revision + 1
     );
 }

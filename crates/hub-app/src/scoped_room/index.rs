@@ -7207,31 +7207,55 @@ pub(super) fn reconcile_permission_chunk(
 pub(super) const PERMISSION_SETTLE_BUDGET: std::time::Duration =
     std::time::Duration::from_millis(1_000);
 
-/// Before a write in `channel` of `room_id` (`None`: in a channel created by the
-/// write itself, so only the Space's marker can stand): the permission work a
-/// change of the Everyone mask or of a channel override left, which every
-/// content judgment and read of the dirty scopes waits on, reconciled chunk by
-/// chunk until that scope is clean or [`PERMISSION_SETTLE_BUDGET`] passed. The
-/// caller holds the room lock. Returns whether it cleared the room's last
-/// marker. A scope still dirty is left to the worker; the write then waits as
-/// before.
+/// Which owned permission work a foreground action needs.
+#[derive(Clone, Copy)]
+pub(super) enum PermissionTarget {
+    /// A new channel needs the room-wide work, not unrelated channel work.
+    Global,
+    Channel(RoomChannelId),
+    /// Roles and removals can seal or rotate keys in every channel.
+    All,
+}
+
+impl PermissionTarget {
+    pub(super) fn pending(self, store: &Store, room: RoomId) -> Result<bool, ScopedRoomError> {
+        if !index_ready(store, room) {
+            return Ok(true);
+        }
+        match self {
+            Self::Global => permission_target_dirty(store, room, None),
+            Self::Channel(channel) => permission_target_dirty(store, room, Some(channel)),
+            Self::All => {
+                let (start, end) = permission_marker_range(room);
+                Ok(!store
+                    .room_scoped_index_range(Table::IndexMeta, &start, &end, 1)?
+                    .is_empty())
+            }
+        }
+    }
+}
+
+/// Foreground work uses the same durable chunks as the worker, under the room
+/// owner. The deadline is shared across upgrades and permission reconciliation.
+/// A timeout leaves resumable cursors and signs no user operation.
 pub(super) fn settle_permissions_held(
     app: &HubApp,
     room_id: RoomId,
-    channel: Option<RoomChannelId>,
+    target: PermissionTarget,
+    budget: std::time::Duration,
 ) -> Result<bool, ScopedRoomError> {
     let started = std::time::Instant::now();
     let mut settled = false;
-    while permission_target_dirty(app.store(), room_id, channel)? {
+    while target.pending(app.store(), room_id)? {
+        if started.elapsed() >= budget {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
         if !reconcile_index_upgrade_chunk(app, room_id)? {
-            break;
+            continue;
         }
         let chunk = reconcile_permission_chunk(app, room_id)?;
         derived::publish_channels(app, room_id, &chunk.channels);
         settled |= chunk.settled;
-        if !chunk.pending || started.elapsed() >= PERMISSION_SETTLE_BUDGET {
-            break;
-        }
     }
     Ok(settled)
 }

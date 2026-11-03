@@ -250,6 +250,7 @@ impl ScopedRoomUseCases {
             && !state.is_archived()
             && let Some(history) = state.channel_history(local, text)
         {
+            self.settle_permissions(room, index::PermissionTarget::Channel(text))?;
             index::ensure_index_ready(&self.app, room)?;
             unread_count = Some(self.unread_badge(room, text, local, history)?);
             latest = self
