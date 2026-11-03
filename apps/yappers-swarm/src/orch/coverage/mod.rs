@@ -264,11 +264,11 @@ pub async fn run(
                 result
             }
         };
-        if let Some(stores) = &mut stores {
-            if let Err(error) = stores.shutdown().await {
-                exec.log
-                    .write(&json!({"event":"coverage_store_shutdown", "rank":rank, "error":error}));
-            }
+        if let Some(stores) = &mut stores
+            && let Err(error) = stores.shutdown().await
+        {
+            exec.log
+                .write(&json!({"event":"coverage_store_shutdown", "rank":rank, "error":error}));
         }
         ledger::lock(&exec.ledger)
             .coverage
