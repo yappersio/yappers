@@ -481,6 +481,13 @@ impl Device {
                 sync.report.last_peer_governance_failure
             );
         }
+        if let Some(retry) = self
+            .network
+            .as_ref()
+            .and_then(|network| network.delivery_retry_snapshot())
+        {
+            let _ = write!(line, " retry={retry:?}");
+        }
         let peer_state = self
             .app
             .store()
@@ -608,7 +615,18 @@ async fn drive_for(devices: &mut [&mut Device], length: Duration) {
 fn describe(devices: &[&mut Device], peer: AccountId) -> String {
     devices
         .iter()
-        .map(|device| device.summary(peer))
+        .map(|device| {
+            let peer = if device.account() == peer {
+                devices
+                    .iter()
+                    .map(|other| other.account())
+                    .find(|account| *account != peer)
+                    .unwrap_or(peer)
+            } else {
+                peer
+            };
+            device.summary(peer)
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }
