@@ -47,12 +47,13 @@ pub(super) fn build_routes(
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     let checkpoint = app.rebuild_account_view(identity.account_id())?;
     let removal_peers =
-        crate::queued_friend_control::owned_removal_peers(app, &device, identity.account_id())
-            .map_err(|error| {
+        crate::queued_friend_control::owned_removals(app, &device, identity.account_id()).map_err(
+            |error| {
                 DeliveryRetryRuntimeError::Delivery(crate::DeliveryRetryError::OwnedControlSource(
                     Box::new(error),
                 ))
-            })?;
+            },
+        )?;
     build_routes_selected(
         app,
         identity,
@@ -73,7 +74,7 @@ pub(super) fn build_routes_selected(
     authority: &crate::CurrentManifestAuthority,
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     selected: Option<&BTreeSet<AccountId>>,
-    removal_peers: &BTreeSet<AccountId>,
+    removal_peers: &BTreeMap<AccountId, hub_core::ids::DeliveryId>,
     include_siblings: bool,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     let manifest = authority.manifest();
@@ -130,7 +131,11 @@ pub(super) fn build_routes_selected(
     let mut skipped_removal_peers = 0_usize;
     for peer_account in ordinary_peers
         .iter()
-        .chain(removal_peers.difference(&ordinary_peers))
+        .chain(
+            removal_peers
+                .keys()
+                .filter(|peer| !ordinary_peers.contains(peer)),
+        )
         .copied()
     {
         if !ordinary_peers.contains(&peer_account)
@@ -319,7 +324,7 @@ pub(super) fn build_routes_selected(
                 Err(error) => return Err(error.into()),
             };
             let route = if removal_only {
-                route.for_owned_removals()
+                route.for_owned_removal(removal_peers[&peer_account])
             } else {
                 route
             };

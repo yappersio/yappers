@@ -264,6 +264,172 @@ async fn blocking_a_friend_ends_the_friendship_on_both_sides() {
     );
 }
 
+#[tokio::test]
+async fn blocked_peer_receives_only_the_queued_removal_through_retry_after_restart() {
+    use crate::{DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig};
+    use hub_net::{EndpointMode, FriendRequestHandler, HubProtocol, HubRouterBuilder};
+    let Friends { alice, mut bob } = friends().await;
+    let now = hub_core::time::unix_now_ms_saturating();
+    // Timestamp-seeded fixture IDs put a full pending page before the removal.
+    let base = now - now % 251 + 1;
+    let ordinary: Vec<_> = (0..101)
+        .map(|offset| queue_dm(&bob, &alice, "must not be sent", base + offset))
+        .collect();
+    bob.app
+        .friend_private_decisions()
+        .block(&bob.device, alice.account_id, now + 1)
+        .unwrap();
+    let ended = bob
+        .app
+        .friend_authoring()
+        .end_friendship(
+            &*bob.device,
+            bob.authority.clone(),
+            &bob.card,
+            alice.account_id,
+            now + 2,
+            &mut PatternEntropy(210),
+        )
+        .unwrap();
+    let removal_id = ended[0].delivery.envelope.delivery_id;
+    assert!(
+        ordinary
+            .iter()
+            .all(|delivery| delivery.envelope.delivery_id < removal_id)
+    );
+    assert!(
+        bob.app
+            .friend_private_decisions()
+            .block_ending_friendship(&bob.device, alice.account_id, now + 3)
+            .unwrap()
+            .ended
+            .is_empty()
+    );
+    drop(ended);
+    drop(bob.app);
+    bob.app = Arc::new(HubApp::open(Some(bob._directory.path())).unwrap());
+    let selected =
+        crate::queued_friend_control::owned_removals(&bob.app, &bob.device, bob.account_id)
+            .unwrap();
+    assert_eq!(selected.get(&alice.account_id), Some(&removal_id));
+    let prefix = bob
+        .app
+        .store()
+        .outbox()
+        .pending_due_for_route(u64::MAX, bob.account_id, alice.account_id, 100)
+        .unwrap();
+    assert_eq!(prefix.len(), 100);
+    assert!(
+        prefix
+            .iter()
+            .all(|delivery| delivery.envelope.delivery_id != removal_id)
+    );
+    let receiver = alice
+        .app
+        .unlock_local_device_password(&VaultPassword::new("s40c-alice"), now + 2)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let ingress = FriendRequestIngress::new_with_authority(
+        Arc::clone(&alice.app),
+        Arc::clone(&alice.device),
+        alice.authority.clone(),
+    )
+    .unwrap();
+    let router = HubRouterBuilder::new(receiver.endpoint().clone())
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let sender = bob
+        .app
+        .unlock_local_device_password(&VaultPassword::new("s40c-bob"), now + 2)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+    lookup.add_endpoint_info(receiver.endpoint().addr());
+    sender.endpoint().address_lookup().unwrap().add(lookup);
+    let route = DeliveryRetryRoute::new(
+        &bob.app,
+        Arc::clone(&bob.device),
+        bob.account_id,
+        alice.account_id,
+        now + 2,
+    )
+    .unwrap()
+    .for_owned_removal(selected[&alice.account_id]);
+    let mut retry = DeliveryRetryRuntime::spawn(
+        Arc::clone(&bob.app),
+        sender.endpoint().clone(),
+        Arc::clone(&bob.device),
+        vec![route],
+        DeliveryRetryRuntimeConfig::default(),
+    )
+    .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), retry.wait_startup())
+        .await
+        .unwrap()
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(15), async {
+        loop {
+            let settled = bob
+                .app
+                .store()
+                .outbox()
+                .get(removal_id)
+                .unwrap()
+                .is_none_or(|delivery| delivery.state == hub_store::OutboxState::Delivered);
+            if settled
+                && contact_state(&alice, bob.account_id) != Some(AccountContactState::Accepted)
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the retry actor delivers the queued removal");
+    assert!(
+        bob.app
+            .store()
+            .outbox()
+            .get(removal_id)
+            .unwrap()
+            .is_none_or(|delivery| delivery.state == hub_store::OutboxState::Delivered)
+    );
+    assert!(ordinary.iter().all(|delivery| {
+        bob.app
+            .store()
+            .outbox()
+            .get(delivery.envelope.delivery_id)
+            .unwrap()
+            .is_none_or(|queued| queued.state != hub_store::OutboxState::Delivered)
+    }));
+    assert_ne!(
+        contact_state(&alice, bob.account_id),
+        Some(AccountContactState::Accepted)
+    );
+    assert_eq!(
+        contact_state(&bob, alice.account_id),
+        Some(AccountContactState::Blocked)
+    );
+    assert!(
+        crate::queued_friend_control::owned_removals(&bob.app, &bob.device, bob.account_id)
+            .unwrap()
+            .is_empty()
+    );
+    retry.shutdown().await.unwrap();
+    router.shutdown().await.unwrap();
+    receiver.shutdown().await;
+    sender.shutdown().await;
+}
+
 /// Owner, 2026-09-28 ("adding a friend has no unfriend"): removing a friend
 /// ends the friendship on both sides with the removal a block sends, and
 /// records no block; removing again, or removing a non-friend, is refused.

@@ -400,7 +400,11 @@ impl DeliveryRetryBatch {
         Self::exact_delivery(now_ms, delivery_id, true)
     }
 
-    const fn exact_delivery(now_ms: u64, delivery_id: DeliveryId, reset_backoff: bool) -> Self {
+    pub(crate) const fn exact_delivery(
+        now_ms: u64,
+        delivery_id: DeliveryId,
+        reset_backoff: bool,
+    ) -> Self {
         Self {
             now_ms,
             limit: 1,
