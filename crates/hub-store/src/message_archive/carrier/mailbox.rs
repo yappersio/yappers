@@ -55,34 +55,22 @@ pub(crate) fn load_in_write(
         delivery_id: delivery_id(&meta.key, &encoded),
     }))
 }
-/// Stages a read/clear packet against the actual watermark inside its source writer.
-pub(crate) fn stage_marker_in_write(
+/// Stages a read packet against the actual watermark inside its source writer.
+pub(crate) fn stage_read_marker_in_write(
     store: &crate::Store,
     write: &redb::WriteTransaction,
     author: &crate::mailbox::send_intent::OwnHistoryAuthor<'_>,
     account_id: AccountId,
     peer_account_id: AccountId,
-    is_read: bool,
 ) -> Result<(), MessageArchiveStoreError> {
-    let subject = DmSiblingCarrierSubject(if is_read {
-        LogSubject::Read {
-            account_id,
-            peer_account_id,
-        }
-    } else {
-        LogSubject::Clear {
-            account_id,
-            peer_account_id,
-        }
+    let subject = DmSiblingCarrierSubject(LogSubject::Read {
+        account_id,
+        peer_account_id,
     });
     let Some(intent) = load_in_write(write, subject)? else {
         return Ok(());
     };
-    let definition = if is_read {
-        schema::MESSAGE_ARCHIVE_READ_THROUGH_MS
-    } else {
-        schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS
-    };
+    let definition = schema::MESSAGE_ARCHIVE_READ_THROUGH_MS;
     let key = super::super::keys::conversation_key(account_id, peer_account_id);
     let through = write
         .open_table(definition)?
@@ -96,18 +84,10 @@ pub(crate) fn stage_marker_in_write(
     {
         return Ok(());
     }
-    let entry = if is_read {
-        MessageArchiveHistoryEntry::Read {
-            history_seq: intent.history_seq,
-            peer_account_id,
-            through_created_at_ms: through,
-        }
-    } else {
-        MessageArchiveHistoryEntry::Clear {
-            history_seq: intent.history_seq,
-            peer_account_id,
-            through_created_at_ms: through,
-        }
+    let entry = MessageArchiveHistoryEntry::Read {
+        history_seq: intent.history_seq,
+        peer_account_id,
+        through_created_at_ms: through,
     };
     crate::mailbox::send_intent::stage_own_history_entry_in_write(
         store, write, author, &intent, &entry,

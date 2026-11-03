@@ -173,28 +173,6 @@ fn prune_window_in_write(
     }
 }
 
-pub(super) fn prune_floor_in_write(
-    write: &redb::WriteTransaction,
-    account: AccountId,
-    peer: AccountId,
-    floor: u64,
-) -> Result<(), MessageArchiveStoreError> {
-    let start = order_key(account, peer, 0, DeliveryId::from_bytes([0; 16]));
-    let end = order_key(account, peer, floor, DeliveryId::from_bytes([255; 16]));
-    let rows = write
-        .open_table(schema::MESSAGE_ARCHIVE_COPIED_ORDER)?
-        .range(start.as_slice()..=end.as_slice())?
-        .map(|row| {
-            let (key, _) = row?;
-            decode_order(key.value())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    for (_, _, _, target) in rows {
-        drop_in_write(write, account, peer, target)?;
-    }
-    Ok(())
-}
-
 /// Repair backstop visits at most 512 primary rows, and each pruning lookup ranges only
 /// within that row's indexed conversation. It never scans an account once for each peer.
 pub(super) fn repair_batch(

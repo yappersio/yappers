@@ -339,7 +339,7 @@ impl DmServeContext {
         let Some(state) = archive.attachment_index_backfill().map_err(|_| ())? else {
             return Ok(false);
         };
-        let (page, _) = archive
+        let (page, next) = archive
             .scan_account_page(
                 self.account,
                 (state.after_seq > 0).then_some(state.after_seq),
@@ -359,12 +359,7 @@ impl DmServeContext {
                 files.push((message.delivery_id(), refs));
             }
         }
-        let scanned_through = match page.last() {
-            Some(last) if page.len() == BACKFILL_PAGE && last.archive_seq() < state.through_seq => {
-                last.archive_seq()
-            }
-            _ => state.through_seq,
-        };
+        let scanned_through = next.unwrap_or(state.through_seq).min(state.through_seq);
         let left = archive
             .index_backfilled_attachments(self.account, state, scanned_through, &files)
             .map_err(|_| ())?;

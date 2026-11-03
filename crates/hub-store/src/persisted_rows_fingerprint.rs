@@ -67,6 +67,8 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "message_archive_deliveries",
     "message_archive_edits",
     "message_archive_incoming_tips",
+    "message_archive_local_cleared_deliveries",
+    "message_archive_local_clears",
     "message_archive_log",
     "message_archive_log_meta",
     "message_archive_pending",
@@ -231,6 +233,7 @@ impl Store {
                 | "document_recovery"
                 | "message_archive_clear_through_ms"
                 | "message_archive_copied_counts"
+                | "message_archive_local_clear_jobs"
                 | "message_archive_own_floors"
                 | "message_archive_read_cursors"
                 | "message_archive_read_through_ms"
@@ -310,7 +313,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            203 + crate::mailbox::schema::TABLES.len()
+            206 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

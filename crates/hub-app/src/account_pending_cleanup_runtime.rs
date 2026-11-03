@@ -25,7 +25,14 @@ impl AccountPendingCleanupRuntime {
         let cancel = CancellationToken::new();
         let stopped = cancel.clone();
         let (progress_tx, progress) = watch::channel((true, 0, 0));
-        let task = tokio::spawn(run(store, account, notices, stopped, progress_tx));
+        let task = tokio::spawn(run(
+            store,
+            Arc::downgrade(app),
+            account,
+            notices,
+            stopped,
+            progress_tx,
+        ));
         #[cfg(not(test))]
         let _ = progress;
         Self {
@@ -49,6 +56,7 @@ impl Drop for AccountPendingCleanupRuntime {
 }
 async fn run(
     store: Weak<Store>,
+    owner: Weak<HubApp>,
     account: AccountId,
     mut notices: broadcast::Receiver<StateInvalidation>,
     cancel: CancellationToken,
@@ -75,10 +83,18 @@ async fn run(
                 if request {
                     store.message_archive().request_pending_cleanup(account)?;
                 }
-                store.message_archive().progress_pending_cleanup(account)
+                let mut progress = store.message_archive().progress_pending_cleanup(account)?;
+                let (removed, more) = store.message_archive().reclaim_cleared_batch(account)?;
+                progress.removed_sources += removed;
+                progress.scanned_sources += removed;
+                progress.more |= more;
+                Ok::<_, hub_store::MessageArchiveStoreError>((progress, removed > 0 && !more))
             });
             match job.await {
-                Ok(Ok(progress)) => {
+                Ok(Ok((progress, finished_clear))) => {
+                    if finished_clear && let Some(app) = owner.upgrade() {
+                        app.request_dm_pin_cleanup();
+                    }
                     working = progress.more;
                     removed += progress.removed_sources;
                     scanned += progress.scanned_sources;
@@ -279,3 +295,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "account_pending_cleanup_runtime_clear_tests.rs"]
+mod clear_tests;

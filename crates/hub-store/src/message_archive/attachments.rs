@@ -278,6 +278,10 @@ pub(crate) fn dm_source_revision(
     if let Some(value) = usage.get(GLOBAL_USAGE_KEY)? {
         revision.extend_from_slice(value.value());
     }
+    revision.push(0xFE);
+    if let Some(value) = usage.get(super::local_clear::REVISION_KEY)? {
+        revision.extend_from_slice(value.value());
+    }
     revision.push(0xFF);
     if let Some(value) = attachments.get(BACKFILL_KEY)? {
         revision.extend_from_slice(value.value());
@@ -304,10 +308,24 @@ impl MessageArchiveRepository<'_> {
         let start = audience_key(hash, account_id, [0; DELIVERY_BYTES]);
         let end = audience_key(hash, account_id, [u8::MAX; DELIVERY_BYTES]);
         let mut audience = Vec::new();
+        let deliveries = read.open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)?;
+        let cleared = read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?;
         for row in table.range(start.as_slice()..=end.as_slice())? {
             let (key, value) = row?;
             if let Some(row) = decode_audience_row(key.value(), value.value())? {
-                audience.push(row.audience);
+                let seq = deliveries
+                    .get(delivery_index_key(account_id, row.audience.delivery_id).as_slice())?
+                    .map(|value| decode_sequence(value.value()))
+                    .transpose()?;
+                let cut = super::local_clear::boundary(
+                    &cleared,
+                    account_id,
+                    row.audience.peer_account_id,
+                )?
+                .through_seq;
+                if seq.is_some_and(|seq| seq > cut) {
+                    audience.push(row.audience);
+                }
             }
         }
         Ok(audience)

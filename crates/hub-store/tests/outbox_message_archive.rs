@@ -102,7 +102,7 @@ fn future_incoming_clear_keeps_native_outbox_sends_but_honors_explicit_deletes()
     assert_eq!(
         store
             .message_archive()
-            .clear_conversation_with_outcome_at(sender.account_id, peer, 1_000, false)
+            .clear_conversation_with_outcome_at(sender.account_id, peer, 1_000,)
             .unwrap(),
         (1, true)
     );

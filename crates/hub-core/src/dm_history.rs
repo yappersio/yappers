@@ -1,5 +1,5 @@
 //! The DM history log session (P-MULTI-DEVICE-DM, D2): how the current
-//! devices of one account hand each other the DMs, edits, deletes, clears and
+//! devices of one account hand each other the DMs, edits, deletes and
 //! read markers each one holds, over `/hub/dm-history/1`.
 //!
 //! Each device keeps an append-only log over its message archive; every row
@@ -98,7 +98,7 @@ pub const DM_HISTORY_REACTION_ENTRY_BYTES: usize = 2 * DeliveryId::BYTE_LEN
     + 10
     + SMALL_EXTENSION_BYTES;
 
-/// One encoded [`DmHistoryClear`]'s or [`DmHistoryRead`]'s bound: the time
+/// One encoded [`DmHistoryRead`]'s bound: the time
 /// (10) + the extension region.
 const DM_HISTORY_THROUGH_ENTRY_BYTES: usize = 10 + SMALL_EXTENSION_BYTES;
 
@@ -146,7 +146,7 @@ const _: () = assert!(
 );
 
 /// One history log row the sending device authored -- a sent DM, an edit, a delete, an own
-/// reaction, a read marker or a clear -- exactly as a live session serves it: `entry.seq` is its
+/// reaction, or a read marker -- exactly as a live session serves it: `entry.seq` is its
 /// place in the sender's log. The plaintext of a [`DM_SIBLING_COPY_CONTENT_TYPE`] packet, which
 /// a sibling admits as it admits a live page's entry. An entry of a kind this build does not know
 /// keeps the copy valid (P-FORWARD-COMPAT); the receiver decides what to do with it.
@@ -242,7 +242,6 @@ impl DmHistoryEntryKind {
     pub const MESSAGE: Self = Self(1);
     pub const EDIT: Self = Self(2);
     pub const DELETE: Self = Self(3);
-    pub const CLEAR: Self = Self(4);
     pub const READ: Self = Self(5);
     pub const REACTION: Self = Self(6);
 
@@ -254,7 +253,7 @@ impl DmHistoryEntryKind {
     /// Whether this build knows the kind.
     #[must_use]
     pub const fn is_known(self) -> bool {
-        matches!(self.0, 1..=6)
+        matches!(self.0, 1..=3 | 5 | 6)
     }
 }
 
@@ -298,9 +297,6 @@ impl DmHistoryEntry {
             DecodedDmHistoryEntry::Delete(body) => {
                 (DmHistoryEntryKind::DELETE, encode_canonical_body(body)?)
             }
-            DecodedDmHistoryEntry::Clear(body) => {
-                (DmHistoryEntryKind::CLEAR, encode_canonical_body(body)?)
-            }
             DecodedDmHistoryEntry::Read(body) => {
                 (DmHistoryEntryKind::READ, encode_canonical_body(body)?)
             }
@@ -335,9 +331,6 @@ impl DmHistoryEntry {
             DmHistoryEntryKind::DELETE => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::Delete)
             }
-            DmHistoryEntryKind::CLEAR => {
-                decode_canonical_body(payload).map(DecodedDmHistoryEntry::Clear)
-            }
             DmHistoryEntryKind::READ => {
                 decode_canonical_body(payload).map(DecodedDmHistoryEntry::Read)
             }
@@ -367,7 +360,6 @@ pub enum DecodedDmHistoryEntry {
     Message(DmHistoryMessage),
     Edit(DmHistoryEdit),
     Delete(DmHistoryDelete),
-    Clear(DmHistoryClear),
     Read(DmHistoryRead),
     Reaction(DmHistoryReaction),
 }
@@ -475,19 +467,6 @@ impl DmHistoryDelete {
     }
 }
 
-/// The conversation was cleared through this creation time.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DmHistoryClear {
-    pub through_created_at_ms: u64,
-    pub ext: OpaqueExtensions,
-}
-
-impl DmHistoryClear {
-    pub fn validate_shape(&self) -> Result<(), DmHistoryShapeError> {
-        validate_through(self.through_created_at_ms)
-    }
-}
-
 /// The conversation was read through this creation time.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DmHistoryRead {
@@ -562,13 +541,6 @@ canonical_body!(
     "dm-history-delete-v1",
     DM_HISTORY_DELETE_ENTRY_BYTES,
     DmHistoryDelete::validate_shape;
-    ext = SMALL_EXTENSION_BYTES
-);
-canonical_body!(
-    DmHistoryClear,
-    "dm-history-clear-v1",
-    DM_HISTORY_THROUGH_ENTRY_BYTES,
-    DmHistoryClear::validate_shape;
     ext = SMALL_EXTENSION_BYTES
 );
 canonical_body!(

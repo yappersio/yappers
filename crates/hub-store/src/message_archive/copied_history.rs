@@ -40,7 +40,6 @@ enum Effect {
     Reaction(Box<reactions::PreparedCopiedReaction>),
     Delete(DmHistoryDelete),
     Read(u64),
-    Clear(u64),
 }
 
 /// Durable semantic outcome; caller publishes notifications only after its commit.
@@ -114,7 +113,6 @@ pub(crate) fn prepare_copied_history(
         }
         DecodedDmHistoryEntry::Delete(delete) => Effect::Delete(delete.clone()),
         DecodedDmHistoryEntry::Read(read) => Effect::Read(read.through_created_at_ms),
-        DecodedDmHistoryEntry::Clear(clear) => Effect::Clear(clear.through_created_at_ms),
     };
     Ok(PreparedCopiedHistory { source, effect })
 }
@@ -168,17 +166,6 @@ pub(crate) fn apply_copied_history_in_write(
                 (*through).min(max),
                 max,
             )?
-        }
-        Effect::Clear(through) => {
-            let max = source.admitted_at_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS);
-            sibling_changes::clear_through_in_write(
-                write,
-                source.account,
-                source.peer,
-                (*through).min(max),
-                max,
-            )?
-            .1
         }
     };
     Ok(CopiedHistoryCommit { changed, cancelled })

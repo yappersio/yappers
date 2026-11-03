@@ -168,18 +168,6 @@ pub(super) async fn apply_entry(
             read.through_created_at_ms,
             now,
         )?,
-        DecodedDmHistoryEntry::Clear(clear) => {
-            let changed = archive.apply_copied_clear_at(
-                identity.account_id(),
-                entry.peer,
-                clear.through_created_at_ms,
-                now,
-            )?;
-            if changed {
-                app.request_dm_pin_cleanup();
-            }
-            changed
-        }
     };
     Ok(changed)
 }

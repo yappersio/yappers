@@ -73,6 +73,15 @@ fn read_suppression(
     apply_clear: bool,
 ) -> Result<Option<PreparedReactionSuppression>, MessageArchiveStoreError> {
     let key = super::super::keys::delivery_index_key(message.account_id, message.delivery_id);
+    if let Some(cleared) = read
+        .open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARED_DELIVERIES)?
+        .get(key.as_slice())?
+    {
+        if cleared.value() != message.peer_account_id.as_bytes() {
+            return Err(MessageArchiveStoreError::DeliveryConflict);
+        }
+        return Ok(Some(PreparedReactionSuppression::LocalClear));
+    }
     let native = read.open_table(schema::MESSAGE_ARCHIVE_TOMBSTONES)?;
     if let Some(value) = native.get(key.as_slice())? {
         let proof = super::super::changes::decode_tombstone(value.value())?;

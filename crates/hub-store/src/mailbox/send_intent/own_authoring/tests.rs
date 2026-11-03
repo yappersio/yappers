@@ -33,18 +33,6 @@ impl OwnHistoryComposer for Composer<'_> {
                     ext: Default::default(),
                 }),
             )?,
-            MessageArchiveHistoryEntry::Clear {
-                history_seq,
-                peer_account_id,
-                through_created_at_ms,
-            } => DmHistoryEntry::encode(
-                *history_seq,
-                *peer_account_id,
-                &DecodedDmHistoryEntry::Clear(hub_core::dm_history::DmHistoryClear {
-                    through_created_at_ms: *through_created_at_ms,
-                    ext: Default::default(),
-                }),
-            )?,
             MessageArchiveHistoryEntry::Message {
                 history_seq,
                 message,
@@ -263,20 +251,13 @@ fn dropping_the_source_writer_rolls_back_history_and_all_own_material() {
 }
 
 #[test]
-fn clear_and_read_markers_stage_the_actual_new_log_sequence_in_their_source_commit() {
+fn local_clear_has_no_carrier_and_read_markers_keep_their_source_sequence() {
     let f = fixture();
     stage(&f, true);
-    let composer = Composer(&f.local.device);
     assert!(
         f.store
-            .mailbox()
-            .clear_with_own_history(
-                &f.local.device,
-                f.local.account(),
-                f.peer.account(),
-                2000,
-                &composer
-            )
+            .message_archive()
+            .clear_conversation_with_outcome_at(f.local.account(), f.peer.account(), 2000)
             .unwrap()
             .1
     );
@@ -288,9 +269,9 @@ fn clear_and_read_markers_stage_the_actual_new_log_sequence_in_their_source_comm
         .rows;
     assert!(
         rows.iter()
-            .any(|row| row.kind == InnerKind::OWN_HISTORY && row.source_revision == 2)
+            .all(|row| row.kind != InnerKind::OWN_HISTORY || row.source_revision != 2)
     );
-    assert_eq!(f.store.message_archive().history_log().unwrap().1, 2);
+    assert_eq!(f.store.message_archive().history_log().unwrap().1, 1);
 
     let f = fixture();
     let packet = hub_crypto::encrypt_mailbox_packet(

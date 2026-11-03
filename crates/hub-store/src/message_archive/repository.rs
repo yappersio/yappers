@@ -18,9 +18,7 @@ use super::{
         ArchivedMessage, MAX_MESSAGE_ARCHIVE_PAGE, MessageArchiveCursor, MessageArchivePage,
         MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
     },
-    usage::{
-        conversation_records_in_write, load_conversation_usage_in_read, load_global_usage_in_read,
-    },
+    usage::{load_conversation_usage_in_read, load_global_usage_in_read},
 };
 
 /// LOW-1: how many rows dated past the due bound a conversation page looks at for this
@@ -54,8 +52,18 @@ impl MessageArchiveRepository<'_> {
         let read = self.store.database().begin_read()?;
         let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
         let mut messages = Vec::with_capacity(limit);
+        let mut next = None;
         let mut has_more = false;
-        for row in records.range(start.as_slice()..=end.as_slice())? {
+        let cleared = read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?;
+        for (scanned, row) in records
+            .range(start.as_slice()..=end.as_slice())?
+            .take(limit + 1)
+            .enumerate()
+        {
+            if scanned == limit {
+                has_more = true;
+                break;
+            }
             let (key, value) = row?;
             let (stored_account, sequence) = super::keys::decode_record_key(key.value())?;
             if stored_account != account_id {
@@ -64,19 +72,15 @@ impl MessageArchiveRepository<'_> {
                 ));
             }
             let message = decode_record(stored_account, sequence, value.value())?;
-            if messages.len() == limit {
-                has_more = true;
-                break;
+            next = Some(sequence);
+            if sequence
+                > super::local_clear::boundary(&cleared, account_id, message.peer_account_id)?
+                    .through_seq
+            {
+                messages.push(message);
             }
-            messages.push(message);
         }
-        let next = has_more.then(|| {
-            messages
-                .last()
-                .expect("nonempty bounded page")
-                .archive_seq()
-        });
-        Ok((messages, next))
+        Ok((messages, if has_more { next } else { None }))
     }
 
     /// The newest-first page of the conversation with `peer_account_id` older than `before` in
@@ -122,6 +126,19 @@ impl MessageArchiveRepository<'_> {
         let read = self.store.database().begin_read()?;
         let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
         let records = read.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
+        let cleared = super::local_clear::boundary(
+            &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+            account_id,
+            peer_account_id,
+        )?;
+        let empty = cleared.through_seq != 0
+            && load_conversation_usage_in_read(
+                &read,
+                conversation_key(account_id, peer_account_id),
+            )?
+            .unwrap_or_default()
+            .records
+                == cleared.remaining_records;
         let (start, conversation_end) = timeline_range(account_id, peer_account_id);
         let due = timeline_key(
             account_id,
@@ -167,7 +184,9 @@ impl MessageArchiveRepository<'_> {
             Some(end) => Some(Bound::Excluded(end.as_slice())),
             None => Some(Bound::Included(conversation_end.as_slice())),
         };
-        if let Some(ahead_end) = ahead_end {
+        if let Some(ahead_end) = ahead_end
+            && !empty
+        {
             let mut own = Vec::new();
             for row in timeline
                 .range::<&[u8]>((Bound::Excluded(due.as_slice()), ahead_end))?
@@ -175,7 +194,9 @@ impl MessageArchiveRepository<'_> {
             {
                 let (key, delivery) = row?;
                 let message = message_of(key.value(), delivery.value())?;
-                if message.direction == LocalMessageDirection::Outgoing {
+                if message.archive_seq > cleared.through_seq
+                    && message.direction == LocalMessageDirection::Outgoing
+                {
                     own.push(message);
                 }
             }
@@ -187,7 +208,7 @@ impl MessageArchiveRepository<'_> {
                 messages.push(message);
             }
         }
-        if !has_more {
+        if !has_more && !empty {
             let rows = match before {
                 Some(end) if end <= due => timeline.range(start.as_slice()..end.as_slice()),
                 _ => timeline.range(start.as_slice()..=due.as_slice()),
@@ -195,6 +216,9 @@ impl MessageArchiveRepository<'_> {
             for row in rows.rev() {
                 let (key, delivery) = row?;
                 let message = message_of(key.value(), delivery.value())?;
+                if message.archive_seq <= cleared.through_seq {
+                    continue;
+                }
                 if messages.len() == limit {
                     has_more = true;
                     break;
@@ -291,7 +315,12 @@ impl MessageArchiveRepository<'_> {
                 "delivery index does not match its record",
             ));
         }
-        Ok(Some(message))
+        let cleared = super::local_clear::boundary(
+            &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+            account_id,
+            message.peer_account_id,
+        )?;
+        Ok((message.archive_seq > cleared.through_seq).then_some(message))
     }
 
     /// The newest-first page of the conversation with `peer_account_id` that
@@ -329,21 +358,29 @@ impl MessageArchiveRepository<'_> {
             );
             let (_, end) = timeline_range(account_id, peer_account_id);
             let mut before = None;
+            let cut = super::local_clear::boundary(
+                &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+                account_id,
+                peer_account_id,
+            )?
+            .through_seq;
+            let mut position = 0;
             // The target's own row first, then its newer neighbours: the one
             // just past the newest the page keeps bounds the page.
-            for (position, row) in timeline
-                .range(start.as_slice()..=end.as_slice())?
-                .enumerate()
-            {
+            for row in timeline.range(start.as_slice()..=end.as_slice())? {
                 let (key, _) = row?;
+                let (_, _, created_at_ms, archive_seq) = decode_timeline_key(key.value())?;
+                if archive_seq <= cut {
+                    continue;
+                }
                 if position > newer_limit {
-                    let (_, _, created_at_ms, archive_seq) = decode_timeline_key(key.value())?;
                     before = Some(MessageArchiveCursor {
                         created_at_ms,
                         archive_seq,
                     });
                     break;
                 }
+                position += 1;
             }
             before
         };
@@ -362,11 +399,18 @@ impl MessageArchiveRepository<'_> {
         let conversation =
             load_conversation_usage_in_read(&read, conversation_key(account_id, peer_account_id))?
                 .unwrap_or_default();
+        let cleared = super::local_clear::boundary(
+            &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+            account_id,
+            peer_account_id,
+        )?;
         Ok(MessageArchiveUsage {
             total_messages: global.records,
             total_encoded_bytes: global.bytes,
-            conversation_messages: conversation.records,
-            conversation_encoded_bytes: conversation.bytes,
+            conversation_messages: conversation
+                .records
+                .saturating_sub(cleared.remaining_records),
+            conversation_encoded_bytes: conversation.bytes.saturating_sub(cleared.remaining_bytes),
         })
     }
 
@@ -523,13 +567,12 @@ impl MessageArchiveRepository<'_> {
             )?;
         }
         if let Some(author) = own_author {
-            super::carrier::mailbox::stage_marker_in_write(
+            super::carrier::mailbox::stage_read_marker_in_write(
                 self.store,
                 &write,
                 author,
                 account_id,
                 peer_account_id,
-                true,
             )?;
         }
         write.commit()?;
@@ -554,90 +597,7 @@ impl MessageArchiveRepository<'_> {
             account_id,
             peer_account_id,
             super::sibling_changes::local_now_ms()?,
-            false,
         )
-    }
-
-    /// Clears the conversation through its newest message. With `carry_to_siblings`
-    /// (P-SIBLING-MAILBOX-CARRIER), a clear that changed something notes its sibling carrier
-    /// intent in the same write.
-    pub fn clear_conversation_with_outcome_at(
-        &self,
-        account_id: AccountId,
-        peer_account_id: AccountId,
-        now_ms: u64,
-        carry_to_siblings: bool,
-    ) -> Result<(u64, bool), MessageArchiveStoreError> {
-        self.clear_with_author(account_id, peer_account_id, now_ms, carry_to_siblings, None)
-    }
-    pub(crate) fn clear_with_author(
-        &self,
-        account_id: AccountId,
-        peer_account_id: AccountId,
-        now_ms: u64,
-        carry_to_siblings: bool,
-        own_author: Option<&crate::mailbox::send_intent::OwnHistoryAuthor<'_>>,
-    ) -> Result<(u64, bool), MessageArchiveStoreError> {
-        validate_conversation(account_id, peer_account_id)?;
-        let write = crate::durable_write(&self.store.database())?;
-        let carrier = carry_to_siblings
-            .then(|| super::carrier::carrier_mark_in_write(&write))
-            .transpose()?;
-        let records = conversation_records_in_write(&write, account_id, peer_account_id)?;
-        // D1-02: the floor the siblings and later copies are cleared through covers the
-        // messages the conversation shows now that are stamped a little ahead, up to the causal
-        // floor a new message's stamp reaches (`hub_core::message_clock::FLOOR_AHEAD_MS`), or
-        // the clear would let an identical copy of such a cleared message back. Past that, a
-        // message written after the clear could stamp under the floor and be dropped as
-        // cleared, so a message stamped further ahead, or not shown yet, never moves the
-        // floor past this device's clock.
-        let ahead_ms = now_ms.saturating_add(hub_core::message_clock::FLOOR_AHEAD_MS);
-        let (removed, changed) =
-            if let Some(newest) = records.iter().map(|record| record.created_at_ms).max() {
-                let shown = records
-                    .iter()
-                    .map(|record| record.created_at_ms)
-                    .filter(|created_at_ms| *created_at_ms <= ahead_ms)
-                    .max()
-                    .unwrap_or(0);
-                super::sibling_changes::clear_snapshot_in_write(
-                    &write,
-                    account_id,
-                    peer_account_id,
-                    newest.min(now_ms).max(shown),
-                    records
-                        .iter()
-                        .map(|record| record.archive_seq)
-                        .max()
-                        .unwrap_or(0),
-                    ahead_ms,
-                )?
-            } else {
-                (0, false)
-            };
-        if let Some(mark) = carrier {
-            super::carrier::note_subject_in_write(
-                &write,
-                mark,
-                LogSubject::Clear {
-                    account_id,
-                    peer_account_id,
-                },
-                now_ms,
-            )?;
-        }
-        if let Some(author) = own_author {
-            super::carrier::mailbox::stage_marker_in_write(
-                self.store,
-                &write,
-                author,
-                account_id,
-                peer_account_id,
-                false,
-            )?;
-        }
-        write.commit()?;
-        Ok((removed, changed))
     }
 }
 
@@ -645,8 +605,7 @@ impl MessageArchiveRepository<'_> {
     /// #37: the newest stamp the conversation with `peer_account_id` shows at `due_ms` (this
     /// device's time plus the skew bound), or its clear floor when that is newer and due: what
     /// a new message's stamp follows, so a message written after a clear is never under the
-    /// floor its siblings drop copies through (D1-02). One bounded reverse read of the
-    /// timeline's keys and one floor read.
+    /// device-local floor. Cleared index rows are ignored until reclamation removes them.
     pub fn newest_shown_created_at(
         &self,
         account_id: AccountId,
@@ -658,15 +617,30 @@ impl MessageArchiveRepository<'_> {
         let timeline = read.open_table(schema::MESSAGE_ARCHIVE_TIMELINE)?;
         let (start, _) = timeline_range(account_id, peer_account_id);
         let due = timeline_key(account_id, peer_account_id, due_ms, u64::MAX);
-        let newest = timeline
-            .range(start.as_slice()..=due.as_slice())?
-            .next_back()
-            .transpose()?;
-        let newest = newest
-            .map(|(key, _)| {
-                decode_timeline_key(key.value()).map(|(_, _, created_at_ms, _)| created_at_ms)
-            })
-            .transpose()?;
+        let cleared = super::local_clear::boundary(
+            &read.open_table(schema::MESSAGE_ARCHIVE_LOCAL_CLEARS)?,
+            account_id,
+            peer_account_id,
+        )?;
+        let mut newest = None;
+        let empty = cleared.through_seq != 0
+            && load_conversation_usage_in_read(
+                &read,
+                conversation_key(account_id, peer_account_id),
+            )?
+            .unwrap_or_default()
+            .records
+                == cleared.remaining_records;
+        if !empty {
+            for row in timeline.range(start.as_slice()..=due.as_slice())?.rev() {
+                let (key, _) = row?;
+                let (_, _, time, seq) = decode_timeline_key(key.value())?;
+                if seq > cleared.through_seq {
+                    newest = Some(time);
+                    break;
+                }
+            }
+        }
         let floor = read
             .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)?
             .get(conversation_key(account_id, peer_account_id).as_slice())?

@@ -313,7 +313,7 @@ fn outbox_count(store: &Store) -> u64 {
 }
 
 /// Every local DM change -- a sent DM, an edit, an own reaction and a delete through the outbox,
-/// a read marker and a clear -- notes its intent with the history log row it appends, in that
+/// a read marker -- notes its intent with the history log row it appends, in that
 /// write, only when the app asks to carry it. The intent names the row and the next revision,
 /// and carries the entry a live page serves.
 #[test]
@@ -403,26 +403,16 @@ fn send_with_carry_writes_the_intent_in_the_same_commit() {
     };
     assert_eq!(target, second);
 
-    // A clear is the last local change: it notes its own intent, and the DMs it removed leave
-    // their intents naming rows that are gone.
+    // Local cleanup never adds a sibling intent; obsolete message intents lose their source.
+    let before_clear = head(&store);
     let (removed, changed) = store
         .message_archive()
-        .clear_conversation_with_outcome_at(fixture.account, fixture.peer, NOW, true)
+        .clear_conversation_with_outcome_at(fixture.account, fixture.peer, NOW)
         .unwrap();
     assert!(removed > 0 && changed);
     let carried = intents(&store, &fixture);
-    assert_eq!(carried.len(), 6);
-    let clear = carried[5];
-    assert_eq!(clear.subject.kind(), DmHistoryEntryKind::CLEAR);
-    assert_eq!(clear.revision, 6);
-    assert_eq!(clear.history_seq, head(&store));
-    assert!(matches!(
-        store
-            .message_archive()
-            .carrier_entry_at(&clear, NOW)
-            .unwrap(),
-        Some(MessageArchiveHistoryEntry::Clear { .. })
-    ));
+    assert_eq!(carried.len(), 5);
+    assert_eq!(head(&store), before_clear);
     assert_eq!(
         store
             .message_archive()
@@ -711,13 +701,11 @@ fn inbox_copied_and_parked_admissions_write_no_intent() {
     );
     // A read this device marks without the flag is local, but carries nothing either.
     fixture.read(&store, incoming, NOW, false);
-    assert!(
-        archive
-            .apply_copied_clear_at(fixture.account, fixture.peer, 3_150, NOW)
-            .unwrap()
-    );
-    assert!(head(&store) > head_after_inbox + 5);
-
+    let before_clear = head(&store);
+    archive
+        .clear_conversation_with_outcome_at(fixture.account, fixture.peer, NOW)
+        .unwrap();
+    assert_eq!(head(&store), before_clear);
     assert!(intents(&store, &fixture).is_empty());
     // Not even the carrier key: no note ran.
     let read = store.database().begin_read().unwrap();

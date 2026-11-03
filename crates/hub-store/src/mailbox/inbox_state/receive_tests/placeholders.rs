@@ -27,7 +27,7 @@ fn opaque(f: &Fixture) -> PacketCase {
 }
 
 #[test]
-fn paired_peer_delete_copied_delete_and_clear_hide_placeholders_but_keep_full_inner() {
+fn paired_peer_delete_copied_delete_and_local_clear_hide_placeholders_but_keep_full_inner() {
     for policy in 0..3 {
         let f = Fixture::new();
         let case = opaque(&f);
@@ -86,10 +86,15 @@ fn paired_peer_delete_copied_delete_and_clear_hide_placeholders_but_keep_full_in
                     .unwrap();
             }
             _ => {
-                f.store
-                    .message_archive()
-                    .apply_copied_clear_at(f.local.account(), f.peer.account(), 1500, 2000)
+                let write = f.store.database().begin_write().unwrap();
+                let mut key = f.local.account().as_bytes().to_vec();
+                key.extend_from_slice(f.peer.account().as_bytes());
+                write
+                    .open_table(crate::schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+                    .unwrap()
+                    .insert(key.as_slice(), 1500)
                     .unwrap();
+                write.commit().unwrap();
             }
         }
         assert!(

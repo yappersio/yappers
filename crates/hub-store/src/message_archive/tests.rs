@@ -1,5 +1,6 @@
 mod account_scan_tests;
 mod copied_atomic;
+mod local_clear_tests;
 mod reaction_audit_tests;
 mod reaction_known_target_tests;
 

@@ -17,8 +17,7 @@ use super::{
     history::{LogSubject, initialize_log_in_write, remove_log_subject_in_write},
     keys::{
         CONVERSATION_KEY_BYTES, conversation_index_key, conversation_index_range, conversation_key,
-        decode_conversation_index_key, decode_delivery_marker, delivery_index_key, record_key,
-        timeline_key,
+        decode_conversation_index_key, delivery_index_key, record_key, timeline_key,
     },
     model::{
         ArchivedMessage, ConversationUsage, GlobalUsage, MessageArchiveStoreError, RecordMetadata,
@@ -113,46 +112,6 @@ pub(super) fn persist_conversation_usage(
     Ok(())
 }
 
-pub(super) fn conversation_records_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    peer_account_id: AccountId,
-) -> Result<Vec<RecordMetadata>, MessageArchiveStoreError> {
-    let index = write.open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)?;
-    let records = write.open_table(schema::MESSAGE_ARCHIVE_RECORDS)?;
-    let (start, end) = conversation_index_range(account_id, peer_account_id);
-    let mut found = Vec::new();
-    for row in index.range(start.as_slice()..=end.as_slice())? {
-        let (key, delivery) = row?;
-        let (stored_account, stored_peer, archive_seq) =
-            decode_conversation_index_key(key.value())?;
-        let delivery_id = decode_delivery_marker(delivery.value())?;
-        let record_key = record_key(stored_account, archive_seq);
-        let value =
-            records
-                .get(record_key.as_slice())?
-                .ok_or(MessageArchiveStoreError::Corrupt(
-                    "conversation index record is missing",
-                ))?;
-        let message = decode_record(stored_account, archive_seq, value.value())?;
-        if stored_account != account_id
-            || stored_peer != peer_account_id
-            || message.peer_account_id != peer_account_id
-            || message.delivery_id != delivery_id
-        {
-            return Err(MessageArchiveStoreError::Corrupt(
-                "conversation index does not match its record",
-            ));
-        }
-        found.push(metadata_from_record(
-            &message,
-            u64::try_from(value.value().len())
-                .map_err(|_| MessageArchiveStoreError::Corrupt("archive byte count overflow"))?,
-        ));
-    }
-    Ok(found)
-}
-
 /// Removes one record and every row derived from it: its indexes, timeline row, history log
 /// row, edit overlay with its log row, file audience rows, and the read cursor or own-message
 /// floor that named it. The caller updates the usage counters.
@@ -160,6 +119,7 @@ pub(super) fn remove_record_in_write(
     write: &redb::WriteTransaction,
     record: &RecordMetadata,
 ) -> Result<(), MessageArchiveStoreError> {
+    super::local_clear::record_removed(write, record)?;
     if record.direction == LocalMessageDirection::Incoming {
         super::sibling_changes::invalidate_incoming_tip_in_write(
             write,
@@ -321,7 +281,6 @@ pub(super) fn metadata_from_record(
         delivery_id: message.delivery_id,
         direction: message.direction,
         created_at_ms: message.created_at_ms,
-        admitted_at_ms: message.admitted_at_ms,
         archive_seq: message.archive_seq,
         encoded_bytes,
     }

@@ -137,16 +137,10 @@ fn stage(
             .carrier_entry_at(intent, now_ms);
         if matches!(&entry, Ok(None))
             && now_ms.saturating_sub(intent.created_at_ms) < MAX_UNFROZEN_AGE_MS
-            && let Some(
-                hub_store::MessageArchiveHistoryEntry::Read {
-                    through_created_at_ms,
-                    ..
-                }
-                | hub_store::MessageArchiveHistoryEntry::Clear {
-                    through_created_at_ms,
-                    ..
-                },
-            ) = app
+            && let Some(hub_store::MessageArchiveHistoryEntry::Read {
+                through_created_at_ms,
+                ..
+            }) = app
                 .store()
                 .message_archive()
                 .carrier_entry_at(intent, u64::MAX)?

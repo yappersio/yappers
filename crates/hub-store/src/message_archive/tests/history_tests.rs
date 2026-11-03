@@ -44,8 +44,7 @@ fn logged(store: &Store, account: AccountId) -> Vec<(u64, u64)> {
             MessageArchiveHistoryEntry::Reaction { .. }
             | MessageArchiveHistoryEntry::Edit { .. }
             | MessageArchiveHistoryEntry::Delete { .. }
-            | MessageArchiveHistoryEntry::Read { .. }
-            | MessageArchiveHistoryEntry::Clear { .. } => None,
+            | MessageArchiveHistoryEntry::Read { .. } => None,
         })
         .collect()
 }
@@ -529,7 +528,7 @@ fn log_keeps_one_row_per_subject() {
         1
     );
 
-    // A clear removes each DM's row but keeps its durable conversation cutoff in the log.
+    // A local clear removes each DM's row without publishing its suppression boundary.
     store
         .message_archive()
         .clear_conversation(account, peer)
@@ -544,12 +543,8 @@ fn log_keeps_one_row_per_subject() {
         .map(|packet| packet.created_at_ms)
         .max()
         .unwrap();
-    assert!(
-        matches!(drained.entries.as_slice(), [MessageArchiveHistoryEntry::Clear {
-        history_seq: 5, peer_account_id, through_created_at_ms,
-    }] if *peer_account_id == peer && *through_created_at_ms == cutoff)
-    );
-    assert_eq!((drained.next_seq, drained.head_seq), (5, 5));
+    assert!(drained.entries.is_empty());
+    assert_eq!((drained.next_seq, drained.head_seq), (4, 4));
     let suppressed = store
         .message_archive()
         .admit_copied(
@@ -566,7 +561,7 @@ fn log_keeps_one_row_per_subject() {
         )
         .unwrap();
     assert_eq!(suppressed, MessageArchiveInsertOutcome::Deleted);
-    assert_eq!(store.message_archive().history_log().unwrap().1, 5);
+    assert_eq!(store.message_archive().history_log().unwrap().1, 4);
     assert_eq!(logged(&store, account), [(3, 3)]);
     let mut newer = envelope(&device, account, peer, LocalMessageDirection::Outgoing, 58);
     newer.created_at_ms = cutoff + 1;
@@ -589,8 +584,8 @@ fn log_keeps_one_row_per_subject() {
             .unwrap(),
         MessageArchiveInsertOutcome::Inserted { archive_seq: 4 }
     ));
-    assert_eq!(logged(&store, account), [(3, 3), (6, 4)]);
-    assert_eq!(log_rows(&store).len(), 3);
+    assert_eq!(logged(&store, account), [(3, 3), (5, 4)]);
+    assert_eq!(log_rows(&store).len(), 2);
 
     // Another account's rows are skipped.
     assert!(

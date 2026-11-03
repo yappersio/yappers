@@ -69,7 +69,7 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
     assert_eq!(
         store
             .message_archive()
-            .clear_conversation_with_outcome_at(account, peer, 1_000, false)
+            .clear_conversation_with_outcome_at(account, peer, 1_000,)
             .unwrap(),
         (1, true)
     );
@@ -78,13 +78,11 @@ fn future_message_cannot_poison_local_clear_or_drop_fresh_own_sends() {
         .history_page_at(account, 0, 64, usize::MAX, 1_000)
         .unwrap()
         .entries;
-    assert!(entries.iter().any(|entry| matches!(
-        entry,
-        MessageArchiveHistoryEntry::Clear {
-            through_created_at_ms: 1_000,
-            ..
-        }
-    )));
+    assert!(
+        entries
+            .iter()
+            .all(|entry| matches!(entry, MessageArchiveHistoryEntry::Read { .. }))
+    );
     for (marker, created) in [(2, 1_000), (3, 999)] {
         let mut outgoing = envelope(
             &device,
@@ -164,9 +162,7 @@ fn imported_clock_bounds_and_floors_past_a_clock_rollback_are_tolerated() {
     archive
         .apply_copied_read_at(account, peer, u64::MAX, 1_000)
         .unwrap();
-    archive
-        .apply_copied_clear_at(account, peer, u64::MAX, 1_000)
-        .unwrap();
+
     assert_eq!(
         archive
             .page_at(account, peer, None, 10, 1_000)
@@ -180,9 +176,17 @@ fn imported_clock_bounds_and_floors_past_a_clock_rollback_are_tolerated() {
     archive
         .apply_copied_read_at(account, peer, u64::MAX, ahead)
         .unwrap();
-    archive
-        .apply_copied_clear_at(account, peer, u64::MAX, ahead)
+    // A persisted device-local floor written before the clock correction.
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_CLEAR_THROUGH_MS)
+        .unwrap()
+        .insert(
+            conversation_key(account, peer).as_slice(),
+            ahead + ALLOWED_CLOCK_SKEW_MS,
+        )
         .unwrap();
+    write.commit().unwrap();
     let key = conversation_key(account, peer);
     let read = store.database().begin_read().unwrap();
     for table in [
