@@ -730,7 +730,7 @@ impl Worker<'_> {
             stored.set = hub_crypto::open_reaction_set(&epoch_key, &stored.record.unsigned)
                 .ok()
                 .and_then(|plaintext| decode_canonical_body::<ReactionSetPayload>(&plaintext).ok())
-                .map(|payload| reaction_states::entries_of(&payload))
+                .map(|payload| reaction_states::entries_of(&payload, found.created_at_ms))
                 .unwrap_or_default();
             stored.pending = false;
         }
