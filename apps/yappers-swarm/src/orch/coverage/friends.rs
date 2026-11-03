@@ -158,10 +158,7 @@ async fn friend_case(
         })
         .await?;
     } else if index == 1 {
-        online(exec, a, false).await?;
-        call(exec, &b.devices[0], "block", json!({"peer":aid})).await?;
-        wait_contact(exec, &b.devices[0], &aid, "blocked").await?;
-        online(exec, a, true).await?;
+        block_restart(exec, b, a, &bid, &aid).await?;
         let nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-block");
         let _ = call(
             exec,
@@ -234,4 +231,48 @@ pub(super) async fn expired_requests(exec: &Exec, start: usize) -> Result<(), St
         wait_contact(exec, &b.devices[0], &aid, "accepted").await?;
     }
     Ok(())
+}
+
+pub(super) async fn block_restart(
+    exec: &Exec,
+    blocker: &PlanAccount,
+    peer: &PlanAccount,
+    blocker_id: &str,
+    peer_id: &str,
+) -> Result<(), String> {
+    online(exec, peer, false).await?;
+    let old = call(exec, &blocker.devices[0], "dm_activity", json!({})).await?;
+    let prior: Vec<_> = old["items"]
+        .as_array()
+        .ok_or("activity missing")?
+        .iter()
+        .map(|item| item["deliveryId"].clone())
+        .collect();
+    call(exec, &blocker.devices[0], "block", json!({"peer":peer_id})).await?;
+    online(exec, blocker, false).await?;
+    online(exec, blocker, true).await?;
+    wait_contact(exec, &blocker.devices[0], peer_id, "blocked").await?;
+    poll(exec, &blocker.devices[0], "dm_activity", json!({}), |v| {
+        v["items"].as_array().is_some_and(|items| {
+            items.iter().any(|item| {
+                item["peerAccountId"] == peer_id
+                    && item["direction"] == "outgoing"
+                    && item["packetKind"] == "friend_decision"
+                    && !prior.contains(&item["deliveryId"])
+                    && item["localDelivery"]["progress"] == "sent"
+            })
+        })
+    })
+    .await?;
+    online(exec, blocker, false).await?;
+    online(exec, peer, true).await?;
+    poll(exec, &peer.devices[0], "contacts", json!({}), |v| {
+        v["contacts"].as_array().is_some_and(|rows| {
+            !rows
+                .iter()
+                .any(|c| c["accountId"] == blocker_id && c["state"] == "accepted")
+        })
+    })
+    .await?;
+    online(exec, blocker, true).await
 }

@@ -306,6 +306,10 @@ async fn run_rank(
         17 => enrollment::manifest_outage(exec, stores.ok_or("local stores missing")?).await,
         18 => enrollment::pair_before_signup(exec, stores.ok_or("local stores missing")?).await,
         19 => friends::expired_requests(exec, 0).await,
+        21 => {
+            let (a, b, aid, bid) = pair(exec)?;
+            friends::block_restart(exec, &a, &b, &aid, &bid).await
+        }
         _ => Err("coverage rank not implemented".into()),
     }
 }
