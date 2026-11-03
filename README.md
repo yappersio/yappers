@@ -1,11 +1,10 @@
 # yappers.io
 
-The Yappers website: one page about the app plus a privacy policy, in English and Turkish, in the
-app's six worlds (Relay, Open Sky, Night Transit, Aperture, Horizon, Pixel City; Open Sky, Aperture
-and Pixel City in light and dark). Relay is the default; the **Theme** button in the header opens a
-picker, and the choice re-skins the whole page (type, colour, textures, art, the logo and mascot,
-dividers, buttons, motion) with that world's own transition. The choice is kept in the browser's
-local storage only.
+The Yappers website: one page about the app plus a privacy policy, in English, Turkish,
+German, Spanish, French and Brazilian Portuguese. The seven worlds are Relay, Open Sky,
+Night Transit, Aperture, Horizon, Pixel City and Threshold; Open Sky, Aperture and Pixel City
+have light and dark looks. Relay is the default. The **Theme** button opens a picker, and the
+choice re-skins the whole page. The choice stays in the browser's local storage only.
 
 It is a plain static site: hand-written CSS and JavaScript modules, no framework, no runtime
 dependencies, no cookies, no analytics and no requests to any other host.
@@ -23,7 +22,7 @@ src/boot.js            the one inline script: applies the saved world before fir
 src/_headers           Cloudflare Pages headers template (the CSP gets the boot script's hash)
 public/                the deployable site (generated HTML + hand-written assets)
   assets/css/site.css    structure, components, the default tokens, the logo motion
-  assets/css/worlds.css  the six worlds: tokens, furniture, portals
+  assets/css/worlds.css  the seven worlds: tokens, furniture, portals
   assets/js/site.js      theme picker, world switch, reveal, scroll story, scenes, pointer details
   assets/js/mesh.js      the hero's peer mesh (canvas 2D)
   assets/js/motion.js    the yappers mark in motion (after the logo set's yappers-motion.js)
@@ -98,8 +97,8 @@ python tools/contrast_check.py output/batch14/preview-results.json output/batch1
 node tools/check_languages.mjs --module <absolute-path-to-playwright/index.mjs>
 ```
 
-The preview script checks rendered node, label and chip boxes in all nine looks, both languages,
-at 375, 768, 1440 and 1920 pixels. It checks the packet clearance masks, the canvas reservations,
+The preview script checks rendered node, label and chip boxes in all ten looks, both languages,
+at 320, 375, 768, 1024, 1440 and 1920 pixels. It checks the packet clearance masks, the canvas reservations,
 the app scenes and both small feature illustrations. It exits with a failure for overlaps,
 horizontal overflow, browser errors, cookies or external requests. Captures sample the SVG's
 24-second combined cycle, the scenes' 10-second cycle and the hero mesh's delivery/fallback cycle.
@@ -108,8 +107,7 @@ footer hover states, and reports the worst pixel per text element. Results and s
 under ignored `output/batch14/`. `--quick` checks three looks at two widths; `--contrast-only`
 skips the scene sweep. `--header-only` also captures and measures the open native language menu.
 
-The language roster also reserves `es`, `pt-BR`, `de` and `fr`; their JSON files are not included
-until translations are ready. English stays at `/`, and other languages use their lowercase
+All six language catalogs (`en`, `tr`, `de`, `es`, `fr`, `pt-BR`) are included. English stays at `/`, and other languages use their lowercase
 path (`/pt-br/` for `pt-BR`). Every available language gets home, privacy and 404 pages, a native
 HTML language picker, hreflang alternates and sitemap entries. The language check temporarily
 copies English into missing catalogs, verifies the build and native picker, then removes only
@@ -124,3 +122,22 @@ those fixtures and their generated pages in `finally`. The 404 pages stay out of
 - App claims were checked against iroh-hub revision `4701bb43f`: regional relays and pkarr,
   relay-only DHT address publication, sealed short-code DHT records, n0 relay fallback, mobile
   wake-up push and Private/Standard modes. Re-read the policy whenever these change.
+
+## November polish verification
+
+`node tools/preview_check.mjs --module <playwright/index.mjs> --reduced-motion` repeats
+all ten looks at all six widths with reduced motion. `--contrast-only --capture` includes
+the privacy benefits and open theme picker. Captures remain under ignored `output/`;
+before/after reviews for this change are in `output/polish-2026-11-03/`.
+
+Threshold uses the desktop pack internally named `terminal`, displayed as **Threshold**.
+Its black/white/grey palette comes from `styles/tokens/looks/terminal-dark.css` and
+`styles/tokens/experiences/terminal.css`; the custom grid font, one-bit logo and deterministic
+planet renderer come from `shared/experiences/terminal/`. To refresh the site assets:
+
+```sh
+node tools/prepare_threshold.mjs <iroh-hub-worktree>
+```
+
+The generator reads only desktop theme/art sources. It needs Node 24's TypeScript stripping;
+the ordinary site build still has no dependencies and needs no asset-generation step.
