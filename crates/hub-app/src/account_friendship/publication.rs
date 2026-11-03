@@ -99,6 +99,19 @@ pub(super) async fn confirm_current(
         loop {
             let card =
                 app.prepare_local_hub_card_for_active_device(identity, endpoint, device, now_ms)?;
+            let repo = app.store().mailbox();
+            if repo
+                .confirmed_authority_locator(
+                    identity.account_id(),
+                    card.card().unsigned.manifest_id,
+                )
+                .is_ok()
+                && repo
+                    .discovery_publication_confirmed(identity.account_id())
+                    .map_err(mailbox_error)?
+            {
+                return Ok(());
+            }
             match app
                 .publish_prepared_authority(identity, endpoint, device, &card, now_ms)
                 .await
@@ -107,12 +120,21 @@ pub(super) async fn confirm_current(
                     app.signal_mailbox_work(identity.account_id());
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
-                // Discovery needs a confirmed authority source; recovery continues independently.
-                Ok(report) if report.published > 0 => return Ok(()),
                 Ok(_) => {
-                    return Err(LocalHubCardError::Publication(Box::new(
-                        AuthorityPublishError::Pending,
-                    )));
+                    if app
+                        .store()
+                        .mailbox()
+                        .discovery_publication_confirmed(identity.account_id())
+                        .map_err(mailbox_error)?
+                    {
+                        return Ok(());
+                    }
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                Err(LocalHubCardError::Publication(error))
+                    if matches!(error.as_ref(), AuthorityPublishError::Pending) =>
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
                 }
                 Err(LocalHubCardError::Publication(error))
                     if matches!(error.as_ref(), AuthorityPublishError::Fetch(error)

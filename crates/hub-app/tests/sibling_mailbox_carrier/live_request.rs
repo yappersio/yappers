@@ -57,16 +57,15 @@ async fn first_contact_fails_over_from_an_offline_card_device_to_its_online_sibl
             preferred.device_id, offline_device,
             "the canonical card device is offline"
         );
-        assert!(
-            LIVE_REQUEST_COMPLETIONS.load(Ordering::SeqCst) > completions,
-            "the online sibling completed the live request exchange"
-        );
         until(
             &mut [&mut online, &mut requester],
             sender,
             "live first contact at the sibling",
             SIBLING_BOUND,
-            |devices| devices[0].contact(sender) == Some(ContactState::PENDING),
+            |devices| {
+                devices[0].pending_request(sender) == Some(report.delivery.request_id)
+                    && LIVE_REQUEST_COMPLETIONS.load(Ordering::SeqCst) > completions
+            },
         )
         .await;
         online

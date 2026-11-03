@@ -133,14 +133,9 @@ pub(crate) fn authority_template(
     manifest_id: hub_core::ids::ManifestId,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<Ed25519PublicKey>,
 ) -> Result<OfflineAuthority, MaterializeError> {
-    let owner = store
+    let locator = store
         .mailbox()
-        .current_control_image(account)?
-        .ok_or(MailboxError::PendingAuthority)?;
-    let locator = owner.row().own_authority.decode()?;
-    if locator.is_latest() || locator.manifest_id != manifest_id.into_bytes() {
-        return Err(MailboxError::PendingAuthority.into());
-    }
+        .confirmed_authority_locator(account, manifest_id)?;
     let certificate = store
         .mailbox()
         .preferred_device_certificate(account, device.device_id())?

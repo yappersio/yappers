@@ -146,7 +146,7 @@ impl Shared {
         let result = match operation {
             Operation::Request(request) => {
                 let work = self
-                    .store
+                    .store()?
                     .prepare_request_work(sample, context, request)?
                     .map(|work| self.work.verify(WorkPurpose::REQUEST, sample.wall_ms, work))
                     .transpose();
@@ -164,7 +164,7 @@ impl Shared {
                     require_work: self.work_bits(WorkPurpose::SIGNUP, sample.wall_ms)? > 0,
                 };
                 let work = self
-                    .store
+                    .store()?
                     .prepare_signup_work(context, request, options, sample)?
                     .map(|work| self.work.verify(WorkPurpose::SIGNUP, sample.wall_ms, work))
                     .transpose();

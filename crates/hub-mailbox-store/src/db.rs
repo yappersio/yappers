@@ -5,6 +5,7 @@
 
 mod operations;
 mod preflight;
+mod reopen;
 
 use crate::transaction::WriteTransaction;
 use crate::{
@@ -66,8 +67,24 @@ impl Store {
         sample: ClockSample,
         fresh_incarnation: [u8; 16],
     ) -> Result<Self> {
-        let message_path = message_path.as_ref();
-        let ledger_path = ledger_path.as_ref();
+        Self::open_images(
+            message_path.as_ref(),
+            ledger_path.as_ref(),
+            config,
+            sample,
+            fresh_incarnation,
+            true,
+        )
+    }
+
+    fn open_images(
+        message_path: &Path,
+        ledger_path: &Path,
+        config: StoreConfig,
+        sample: ClockSample,
+        fresh_incarnation: [u8; 16],
+        create: bool,
+    ) -> Result<Self> {
         if message_path == ledger_path
             || fresh_incarnation == [0; 16]
             || config.store_id.is_zero()
@@ -84,15 +101,18 @@ impl Store {
         let mut builder = Database::builder();
         builder.set_cache_size(ledger_cache);
         let (backend, ledger_disk) =
-            crate::backend::FileBackend::open(ledger_path, config.capacity_probe.clone())?;
+            crate::backend::FileBackend::open(ledger_path, config.capacity_probe.clone(), create)?;
         let ledger = builder.create_with_backend(backend)?;
         let mut builder = Database::builder();
         builder.set_cache_size(config.cache_bytes - ledger_cache);
         let (backend, message_disk) =
-            crate::backend::FileBackend::open(message_path, config.capacity_probe.clone())?;
+            crate::backend::FileBackend::open(message_path, config.capacity_probe.clone(), create)?;
         let db = builder.create_with_backend(backend)?;
         let ledger_empty = is_empty(&ledger)?;
         let message_empty = is_empty(&db)?;
+        if !create && (ledger_empty || message_empty) {
+            return Err(StoreError::Integrity);
+        }
         if !message_empty && ledger_empty {
             return Err(StoreError::LedgerMissing);
         }
@@ -202,6 +222,7 @@ impl Store {
         } else {
             0
         });
+        self.message_disk.check_write(tx.preflight_bytes()?)?;
         #[cfg(test)]
         self.checkpoint(crate::test_hooks::CommitPoint::BeforeMessage)?;
         tx.commit()?;
@@ -266,6 +287,7 @@ impl Store {
         } else {
             0
         });
+        self.ledger_disk.check_write(tx.preflight_bytes()?)?;
         #[cfg(test)]
         self.checkpoint(crate::test_hooks::CommitPoint::BeforeLedger)?;
         tx.commit()?;
@@ -344,6 +366,9 @@ mod durability_tests;
 
 #[cfg(test)]
 mod identity_tests;
+
+#[cfg(test)]
+mod reopen_tests;
 
 #[cfg(feature = "swarm-hooks")]
 impl Store {

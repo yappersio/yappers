@@ -26,7 +26,14 @@ struct SlowReaders {
 impl SlowReaders {
     fn new(f: &Fixture) -> Self {
         let network = MemoryNetwork::with_stream_window(1);
-        let endpoint = f.service.shared.store.config().endpoint_key.into_bytes();
+        let endpoint = f
+            .service
+            .shared
+            .store()
+            .unwrap()
+            .config()
+            .endpoint_key
+            .into_bytes();
         let listener = network.listen(IrohEndpointId::from_bytes(endpoint), hub_core::ALPN_MAILBOX);
         let handler = MailboxHandler::new(Arc::clone(&f.service));
         let server = tokio::spawn(async move {
@@ -242,7 +249,13 @@ async fn unread_signup_challenge_and_valid_contact_record_get_do_not_pin_victim_
     // Establish that this contact proof really retrieves the victim's current record.
     let contact = connect(
         &f.network,
-        f.service.shared.store.config().endpoint_key.into_bytes(),
+        f.service
+            .shared
+            .store()
+            .unwrap()
+            .config()
+            .endpoint_key
+            .into_bytes(),
         174,
     )
     .await;

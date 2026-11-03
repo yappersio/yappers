@@ -4,7 +4,6 @@ use hub_core::{
     codec::CanonicalBytes,
     mailbox::{
         provisioning::{RootSlotRoster, RosterSlot},
-        replies::DescribeReply,
         storage_types::client_enrollment::ClientPendingEnrollment,
     },
     wire::Ed25519Signature,
@@ -15,7 +14,7 @@ use hub_crypto::mailbox::{
 use hub_store::mailbox::MailboxError;
 
 /// Completes one attended enrollment; a missing/offline device stays pending without a roster write.
-/// Adding a source preserves authority access; the root-signed discovery version still advances.
+/// Additions preserve authority access; removing a selected source rotates it.
 pub fn complete_store_enrollment(
     app: &HubApp,
     root: &RootVaultSession,
@@ -35,23 +34,7 @@ pub fn complete_store_enrollment(
     }
     let catalog = app.mailbox_catalog()?;
     let pin = catalog.pin(store).ok_or(InitialSetupError::Binding)?;
-    let route = hub_net::mailbox_probe::verify_description(
-        pin,
-        &DescribeReply {
-            descriptor: pending.descriptor.clone(),
-            introduction: pending.introduction.clone(),
-            certificate: Some(pending.certificate.clone()),
-            server_time_ms: None,
-            ext: Default::default(),
-        },
-        now_ms,
-    )?;
-    super::super::initial_setup::InitialStore::verified(
-        root,
-        &route,
-        pending.certificate.clone(),
-        now_ms,
-    )?;
+    super::super::initial_setup::InitialStore::from_pending(root, pin, &pending, now_ms)?;
     let authority = app
         .store()
         .mailbox()
@@ -60,7 +43,14 @@ pub fn complete_store_enrollment(
     let manifest = authority
         .manifest()
         .map_err(|_| InitialSetupError::Binding)?;
-    let Some(slots) = validated_slots(app, account, store, manifest, &pending)? else {
+    let proofs = app.store().mailbox().enrollment_proposals(account)?;
+    let batches = proofs
+        .iter()
+        .filter(|row| row.store == store)
+        .flat_map(|row| row.proposals.as_slice())
+        .map(|value| value.decode())
+        .collect::<Result<Vec<_>, _>>()?;
+    let Some(slots) = validated_slots(manifest, &pending, &batches)? else {
         return Ok(false);
     };
     let mut state = app
@@ -96,7 +86,13 @@ pub fn complete_store_enrollment(
         .current_control_image(account)?
         .ok_or(MailboxError::PendingAuthority)?;
     let authority_secret = MailboxSecret::from_bytes(owner.row().authority_mrs.into());
-    add_discovery_source(root, &mut state, &pending, &authority_secret)?;
+    add_discovery_source(
+        root,
+        &mut state,
+        &pending,
+        &app.mailbox_providers()?,
+        &authority_secret,
+    )?;
     let prepared_authority = app
         .store()
         .mailbox()
@@ -110,6 +106,7 @@ pub fn complete_store_enrollment(
     app.store()
         .install_pairing_mailbox(prepared_authority, Some(prepared))?;
     app.signal_mailbox_work(account);
+    app.notify_account_state_changed(account);
     app.wake_account_sync_from_sibling(account);
     Ok(true)
 }
@@ -118,26 +115,48 @@ fn add_discovery_source(
     root: &RootVaultSession,
     state: &mut hub_core::mailbox::sync_types::MailboxSyncState,
     pending: &ClientPendingEnrollment,
+    providers: &[StoreId],
     authority_secret: &MailboxSecret,
 ) -> Result<(), InitialSetupError> {
     let locator = state.own_authority.decode()?;
-    let old_bootstrap = state.root_bootstrap.decode()?;
     let mut sources = Vec::new();
+    let mut included = false;
     for value in locator.routes.as_slice() {
         let route = value.decode()?;
         if route.store.decode()?.store_id == pending.store {
-            return Ok(());
+            included = true;
         }
+        if !providers.contains(&pending.store)
+            || providers.contains(&route.store.decode()?.store_id)
+        {
+            sources.push(super::super::discovery_binding::DiscoverySource {
+                introduction: route.store,
+                ext: route.ext,
+            });
+        }
+    }
+    if included && sources.len() == locator.routes.len() {
+        return Ok(());
+    }
+    if !included {
         sources.push(super::super::discovery_binding::DiscoverySource {
-            introduction: route.store,
-            ext: route.ext,
+            introduction: pending.introduction.clone(),
+            ext: Default::default(),
         });
     }
-    sources.push(super::super::discovery_binding::DiscoverySource {
-        introduction: pending.introduction.clone(),
-        ext: Default::default(),
-    });
-    state.ext.key_epoch = Some(state.ext.key_epoch(state.authority_epoch));
+    let additive = sources.len() == locator.routes.len() + 1;
+    rebind_discovery(root, state, sources, additive.then_some(authority_secret))
+}
+
+pub(super) fn rebind_discovery(
+    root: &RootVaultSession,
+    state: &mut hub_core::mailbox::sync_types::MailboxSyncState,
+    sources: Vec<super::super::discovery_binding::DiscoverySource>,
+    preserved_authority: Option<&MailboxSecret>,
+) -> Result<(), InitialSetupError> {
+    let locator = state.own_authority.decode()?;
+    let old_bootstrap = state.root_bootstrap.decode()?;
+    let previous_key_epoch = state.ext.key_epoch(state.authority_epoch);
     state.authority_epoch = state
         .authority_epoch
         .checked_add(1)
@@ -147,8 +166,13 @@ fn add_discovery_source(
         .checked_add(1)
         .ok_or(InitialSetupError::Binding)?;
     let secret = MailboxSecret::from_bytes(state.mrs.into());
+    state.ext.key_epoch = Some(if preserved_authority.is_some() {
+        previous_key_epoch
+    } else {
+        state.authority_epoch
+    });
     let mut binding = super::super::discovery_binding::compose(
-        authority_secret,
+        preserved_authority.unwrap_or(&secret),
         &secret,
         state.authority_epoch,
         state.ext.key_epoch(state.authority_epoch),
@@ -169,27 +193,12 @@ fn add_discovery_source(
     Ok(())
 }
 
-fn validated_slots(
-    app: &HubApp,
-    account: hub_core::ids::AccountId,
-    store: StoreId,
+pub(in crate::mailbox) fn validated_slots(
     manifest: &hub_core::manifest::DeviceManifest,
     pending: &ClientPendingEnrollment,
+    batches: &[hub_core::mailbox::bootstrap::SlotProposalBatch],
 ) -> Result<Option<Vec<hub_core::mailbox::bootstrap::SlotProposal>>, InitialSetupError> {
-    let proofs = app
-        .store()
-        .mailbox()
-        .enrollment_proposals(account)?
-        .into_iter()
-        .find(|row| row.store == store)
-        .ok_or(MailboxError::PendingAuthority)?;
     let context = SlotProposalContext::enrollment(&pending.certificate.decode()?)?;
-    let batches = proofs
-        .proposals
-        .as_slice()
-        .iter()
-        .map(|value| value.decode())
-        .collect::<Result<Vec<_>, _>>()?;
     let verified = batches
         .iter()
         .filter(|batch| {
@@ -215,7 +224,7 @@ fn validated_slots(
     Ok(Some(slots))
 }
 
-fn approve_roster(
+pub(in crate::mailbox) fn approve_roster(
     root: &RootVaultSession,
     service_key: hub_core::wire::Ed25519PublicKey,
     epoch: u32,

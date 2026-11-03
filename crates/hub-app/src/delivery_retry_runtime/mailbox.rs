@@ -42,6 +42,7 @@ pub(super) struct MailboxRetryCursor {
     phase: Phase,
     root_setup_after: Option<Instant>,
     root_setup_failures: u8,
+    setup_recovery: u64,
 }
 
 #[derive(Default)]
@@ -71,6 +72,16 @@ impl MailboxRetryCursor {
         account: AccountId,
         device: Arc<DeviceKeyBundle>,
     ) -> (Self, MailboxResumeReport) {
+        if let Ok(resources) = app.mailbox_resources.get(account) {
+            let recovery = resources
+                .setup_recovery
+                .load(std::sync::atomic::Ordering::Acquire);
+            if self.setup_recovery != recovery {
+                self.setup_recovery = recovery;
+                self.root_setup_after = None;
+                self.root_setup_failures = 0;
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut setup_started = false;
         let phase = std::mem::take(&mut self.phase);

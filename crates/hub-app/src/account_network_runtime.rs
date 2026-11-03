@@ -235,7 +235,10 @@ pub struct AccountNetworkRuntime {
     /// backoff ([`Self::degradations`]).
     mailbox_poll: Option<MailboxPollRuntime>,
     mailbox_poll_config: MailboxPollRuntimeConfig,
-    mailbox_configuration: Option<(Arc<hub_net::mailbox_catalog::MailboxCatalog>, u64)>,
+    mailbox_configuration: Option<(
+        Arc<hub_net::mailbox_catalog::MailboxCatalog>,
+        crate::mailbox::account_fetch::ReceiveSource,
+    )>,
     restore_service: Option<AccountRestoreServiceRuntime>,
     /// R-NET-4: the optional subsystems this runtime runs without.
     degradations: Degradations,
@@ -1224,11 +1227,22 @@ impl AccountNetworkRuntime {
             return false;
         }
         let source = self.app.mailbox_catalog().and_then(|catalog| {
-            self.app
+            let control = self
+                .app
                 .store()
                 .mailbox()
-                .own_control_revision(account_id)
-                .map(|revision| (catalog, revision))
+                .own_control_revision(account_id)?;
+            let evidence = self
+                .app
+                .store()
+                .account_views()
+                .evidence_revision(account_id)?;
+            let projection = self
+                .app
+                .network_route_changes
+                .published(account_id)
+                .map(|(_, receipt)| receipt.generation());
+            Ok((catalog, (control, evidence, projection)))
         });
         let (catalog, revision) = match source {
             Ok(source) => source,
@@ -1264,7 +1278,13 @@ impl AccountNetworkRuntime {
     pub async fn reconcile_routes(
         &mut self,
     ) -> Result<AccountNetworkReconcileReport, AccountNetworkRuntimeError> {
-        let report = route_reconcile::reconcile(self).await?;
+        let mut report = route_reconcile::reconcile(self).await?;
+        report.mailbox_destinations_changed = self
+            .replace_mailbox_destinations(self.identity().account_id())
+            .await;
+        if let Some(publication) = self.route_publication.as_ref() {
+            let _ = publication.wake()?;
+        }
         // The retry runtime completes mailbox sends and controls; a route refresh only
         // wakes it, so an unreachable mailbox never holds up pairing or authority changes.
         self.app.signal_mailbox_work(self.identity().account_id());
@@ -1318,9 +1338,6 @@ impl AccountNetworkRuntime {
         let delivery_routes_applied = routes.delivery.len() as u16;
         let manifest_routes_applied = armed_manifest.len() as u16;
         let account_sync_routes_applied = routes.account_sync.len() as u16;
-        let mailbox_destinations_changed = self
-            .replace_mailbox_destinations(identity.account_id())
-            .await;
         // Stale routes go first, so the new ones fit under the cap.
         for peer_account in &stale_delivery {
             self.delivery_retry
@@ -1363,12 +1380,9 @@ impl AccountNetworkRuntime {
         self.route_report = routes.report;
         self.delivery_peers = routes.delivery_peers;
         self.manifest_routes = routes.manifest_refresh;
-        if let Some(publication) = self.route_publication.as_ref() {
-            let _ = publication.wake()?;
-        }
         Ok(AccountNetworkReconcileReport {
             routes: self.route_report,
-            mailbox_destinations_changed,
+            mailbox_destinations_changed: false,
             delivery_routes_applied,
             delivery_routes_removed: stale_delivery.len() as u16,
             manifest_routes_applied,

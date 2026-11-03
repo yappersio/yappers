@@ -174,4 +174,28 @@ async fn kind_six_waits_for_offline_sibling_then_root_approves_only_its_proven_s
                 .any(|value| value.decode().unwrap().slot_key == key.public_key().into_bytes())
         );
     }
+    let first = f.local.device(0);
+    for _ in 0..64 {
+        let [mut source, mut recipient] = sessions(&f, &replica, budget).await;
+        while let Some(record) = source.next_mailbox_record_on_cpu().await.unwrap() {
+            recipient
+                .receive_mailbox_record_on_cpu(record)
+                .await
+                .unwrap();
+        }
+        source.finish_mailbox_on_cpu().await.unwrap();
+        recipient.finish_mailbox_on_cpu().await.unwrap();
+        if replica
+            .store()
+            .mailbox()
+            .approved_slot_proposals(account)
+            .unwrap()
+            .iter()
+            .flat_map(|row| row.proposals.as_slice())
+            .any(|exact| exact.decode().unwrap().device == first.device_id())
+        {
+            return;
+        }
+    }
+    panic!("completed enrollment must sync the first device's verified slot mapping");
 }

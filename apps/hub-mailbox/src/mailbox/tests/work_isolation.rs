@@ -186,7 +186,13 @@ async fn nonzero_public_argon_preparation_does_not_block_ordinary_put_or_ack() {
         .unwrap();
     let fresh = connect(
         &f.network,
-        f.service.shared.store.config().endpoint_key.into_bytes(),
+        f.service
+            .shared
+            .store()
+            .unwrap()
+            .config()
+            .endpoint_key
+            .into_bytes(),
         98,
     )
     .await;

@@ -103,7 +103,13 @@ async fn run(cli: cli::Cli) -> Result<(), RunError> {
         "mailbox_describe_reply={}",
         data_encoding::HEXLOWER.encode(&hub_core::codec::encode_canonical_body(&description)?)
     );
-    shutdown.await;
+    tokio::select! {
+        () = &mut shutdown => {},
+        () = service.service().storage_failed() => {
+            service.shutdown().await?;
+            return Err(std::io::Error::other("mailbox database reopen failed").into());
+        }
+    }
     service.shutdown().await?;
     Ok(())
 }

@@ -19,6 +19,8 @@ mod candidate;
 mod materialize;
 mod park;
 mod policy;
+#[cfg(test)]
+pub(crate) use policy::confirm_policy_for_test;
 mod reconcile;
 mod recovery;
 mod routes;
@@ -257,7 +259,7 @@ pub(crate) async fn publish(
             }
         }
     }
-    if confirmed.len() == report.stores {
+    if !confirmed.is_empty() {
         let db = Arc::clone(&store);
         let selected = blocking(&resources, &opportunity, move || {
             db.mailbox()

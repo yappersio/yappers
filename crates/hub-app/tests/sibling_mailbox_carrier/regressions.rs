@@ -93,29 +93,19 @@ async fn a_blocked_friend_can_be_accepted_again_and_exchange_dms() {
             )
             .await
             .unwrap();
+        let mut request = None;
         until(
             &mut [&mut d1, &mut friend],
             peer,
             "new request at the peer",
             SIBLING_BOUND,
-            |devices| devices[1].contact(account) == Some(ContactState::PENDING),
+            |devices| {
+                request = devices[1].pending_request(account);
+                request.is_some()
+            },
         )
         .await;
-        let request = friend
-            .app
-            .store()
-            .account_views()
-            .load_current_checkpoint(peer)
-            .unwrap()
-            .unwrap()
-            .snapshot
-            .id_body
-            .contacts
-            .as_slice()
-            .iter()
-            .find(|c| c.peer_account == account)
-            .and_then(|c| c.request_id)
-            .unwrap();
+        let request = request.unwrap();
         friend
             .network()
             .accept_friend(request, now_ms())

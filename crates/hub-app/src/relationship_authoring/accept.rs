@@ -85,6 +85,12 @@ impl FriendRequestAuthoring<'_> {
                 error.as_ref(),
                 hub_store::mailbox::MailboxError::StateChanged
             ),
+            Err(AcceptFriendRequestError::MailboxRequest(error)) => matches!(
+                error.as_ref(),
+                crate::mailbox::requests::RequestAuthorError::Ticket(error)
+                    if matches!(error.as_ref(), crate::mailbox::tickets::TicketIssueError::Repository(
+                        hub_store::mailbox::MailboxError::StateChanged))
+            ),
             Err(AcceptFriendRequestError::Outbox(error)) => {
                 matches!(error.as_ref(), OutboxStoreError::Mailbox(error)
                     if matches!(error.as_ref(), hub_store::mailbox::MailboxError::StateChanged))

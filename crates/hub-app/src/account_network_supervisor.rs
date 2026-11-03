@@ -181,6 +181,8 @@ impl AccountNetworkSupervisor {
             return false;
         };
         runtime.endpoint().network_change().await;
+        self.app
+            .recover_mailbox_setup(runtime.identity().account_id());
         self.app.wake_mailbox_receive(
             runtime.identity().account_id(),
             crate::MailboxPollTrigger::Reconnect,

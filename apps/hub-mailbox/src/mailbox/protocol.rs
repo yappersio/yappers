@@ -109,42 +109,46 @@ impl Shared {
                 one!(self.describe(context, &request, sample, prepared)?)
             }
             Operation::Auth(request) => {
-                let (actor, body) = self.store.authenticate(context, &request, sample)?;
+                let (actor, body) = self.store()?.authenticate(context, &request, sample)?;
                 authenticated = Some(actor);
                 one!(body)
             }
             Operation::Allocate(request) => one!(
-                self.store
+                self.store()?
                     .allocate(context, &request, sample)?
                     .into_outcome()
             ),
             Operation::SlotSet(request) => one!(
-                self.store
+                self.store()?
                     .slot_set(context, &request, sample)?
                     .into_outcome()
             ),
             Operation::Reset(request) => {
-                one!(self.store.reset(context, &request, sample)?.into_outcome())
+                one!(
+                    self.store()?
+                        .reset(context, &request, sample)?
+                        .into_outcome()
+                )
             }
             Operation::Plan(request) => one!(
-                self.store
+                self.store()?
                     .plan_set(context, &request, sample)?
                     .into_outcome()
             ),
             Operation::RecordGet(request) => {
-                one!(self.store.record_get(sample, actor, context, &request)?)
+                one!(self.store()?.record_get(sample, actor, context, &request)?)
             }
             Operation::Status(request) => {
-                one!(self.store.status(sample, actor, context, &request)?)
+                one!(self.store()?.status(sample, actor, context, &request)?)
             }
-            Operation::Pending(request) => one!(self.store.pending(
+            Operation::Pending(request) => one!(self.store()?.pending(
                 sample,
                 actor.ok_or(StoreError::Auth)?,
                 context,
                 &request
             )?),
             Operation::Get(request) => self
-                .store
+                .store()?
                 .get(sample, actor.ok_or(StoreError::Auth)?, context, &request)?
                 .into_iter()
                 .map(|result| match result {
@@ -153,7 +157,7 @@ impl Shared {
                 })
                 .collect::<Result<Vec<_>, _>>()?,
             Operation::Request(request) => one!(
-                self.store
+                self.store()?
                     .request_put_verified(sample, context, &request, prepared.work())?
                     .into_outcome()
             ),
@@ -161,7 +165,7 @@ impl Shared {
                 self.work_offer(
                     context,
                     &request,
-                    self.store
+                    self.store()?
                         .time_for_reply(sample)?
                         .ok_or(StoreError::Clock)?
                 )?
@@ -174,7 +178,7 @@ impl Shared {
                     request,
                 };
                 let mut outcomes = self
-                    .store
+                    .store()?
                     .commit_group(sample, &[ready])?
                     .into_outcome()
                     .into_iter();

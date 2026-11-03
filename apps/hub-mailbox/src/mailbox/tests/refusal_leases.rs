@@ -47,7 +47,14 @@ async fn bad_proofs_with_blocked_replies_release_every_operation_counter() {
     // Each unread refusal keeps only its exact response bytes charged. Work,
     // source, allocation and grant counters are already free.
     let network = MemoryNetwork::with_stream_window(1);
-    let endpoint = f.service.shared.store.config().endpoint_key.into_bytes();
+    let endpoint = f
+        .service
+        .shared
+        .store()
+        .unwrap()
+        .config()
+        .endpoint_key
+        .into_bytes();
     let listener = network.listen(IrohEndpointId::from_bytes(endpoint), hub_core::ALPN_MAILBOX);
     let handler = MailboxHandler::new(Arc::clone(&f.service));
     let server = tokio::spawn(async move {

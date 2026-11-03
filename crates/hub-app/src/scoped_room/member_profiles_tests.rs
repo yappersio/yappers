@@ -1398,8 +1398,15 @@ async fn install_local_card(account: &TestAccount, password: &str) {
         node.signing_device(),
         authority.operations(),
     );
-    node.prepare_local_hub_card(&account.app, system_now_ms())
+    let card = node
+        .prepare_local_hub_card(&account.app, system_now_ms())
         .expect("install the local card");
+    crate::friend_test_support::publish_own_discovery(
+        &account.app,
+        node.signing_device(),
+        card.card(),
+        system_now_ms(),
+    );
     node.shutdown().await;
 }
 

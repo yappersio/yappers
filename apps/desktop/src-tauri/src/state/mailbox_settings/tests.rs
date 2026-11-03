@@ -2,6 +2,69 @@
 use super::*;
 use catalog_tests::source;
 
+#[test]
+fn retained_pins_do_not_hide_duplicate_selected_catalog_entries() {
+    let directory = tempfile::tempdir().unwrap();
+    let owner = DesktopMailboxSettings::open(directory.path(), CatalogSources::default());
+    let app = hub_app::HubApp::open(Some(directory.path())).unwrap();
+    let entry = source(44);
+    *owner.trusted.lock().unwrap() = CatalogSources::new(vec![entry.clone()]).unwrap();
+    let setting = MailboxSetting::Custom {
+        sources: CatalogSources::new(vec![entry.clone(), entry.clone()]).unwrap(),
+    };
+    let load = catalog::compile(&owner.trusted_sources(&app, &setting).unwrap()).unwrap();
+    assert!(load.catalog.pin(entry.store_id).is_none());
+    assert_eq!(load.issues.len(), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn selecting_a_new_provider_preserves_trusted_pins_and_reports_pending() {
+    let mailbox = super::super::mailbox_test_support::Mailbox::new().await;
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(crate::network::DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    mailbox.configure(&state).await;
+    state.start_network().await.unwrap();
+    state.prepare_friend_invite().await.unwrap();
+    let old = state
+        .app
+        .mailbox_catalog()
+        .unwrap()
+        .stores()
+        .map(|s| s.pin().store_id())
+        .collect::<Vec<_>>();
+    let custom = source(44);
+    let settings = state
+        .set_mailbox_settings(MailboxSetting::Custom {
+            sources: CatalogSources::new(vec![custom.clone()]).unwrap(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        settings.configured_stores,
+        vec![encode_id(custom.store_id.as_bytes())]
+    );
+    assert_eq!(settings.status, MailboxConfigurationStatus::SetupPending);
+    let catalog = state.app.mailbox_catalog().unwrap();
+    assert!(old.iter().all(|store| catalog.pin(*store).is_some()));
+    let reopened = DesktopMailboxSettings::open(directory.path(), CatalogSources::default());
+    let saved = catalog::compile(
+        &reopened
+            .trusted_sources(&state.app, &reopened.choice())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(old.iter().all(|store| saved.catalog.pin(*store).is_some()));
+    assert_eq!(reopened.selected(&reopened.choice()), &[custom]);
+    state.shutdown_network().await;
+    mailbox.shutdown().await;
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn settings_refuse_removing_a_root_bound_store_and_keep_its_saved_pin() {
@@ -90,7 +153,7 @@ async fn explicit_catalog_persists_and_reopens_with_identical_pins_and_signed_by
 }
 
 #[tokio::test]
-async fn custom_sources_add_to_operator_pins_and_operator_selection_removes_unused_custom_pins() {
+async fn provider_selection_is_separate_from_retained_trusted_pins() {
     let directory = tempfile::tempdir().unwrap();
     let mut future = source(45);
     future.catalog_entry = serde_json::from_value(serde_json::json!([0])).unwrap();
@@ -108,10 +171,7 @@ async fn custom_sources_add_to_operator_pins_and_operator_selection_removes_unus
         .unwrap();
     assert_eq!(
         settings.configured_stores,
-        vec![
-            encode_id(healthy.store_id.as_bytes()),
-            encode_id(source(47).store_id.as_bytes())
-        ]
+        vec![encode_id(healthy.store_id.as_bytes())]
     );
     assert_eq!(
         settings.unavailable_stores,
@@ -144,6 +204,10 @@ async fn custom_sources_add_to_operator_pins_and_operator_selection_removes_unus
             .unwrap()
             .pin(healthy.store_id)
             .is_none()
+    );
+    assert_eq!(
+        state.app.mailbox_providers().unwrap(),
+        vec![source(47).store_id]
     );
 }
 

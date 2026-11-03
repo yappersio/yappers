@@ -311,6 +311,19 @@ impl AccountSyncUseCases {
             )?;
             // Contact cards are catalog data, not a document delta: a deferred pass adopts them.
             self.adopt_profile_cards(identity.account_id(), &fetched)?;
+            // Mailbox state can change without changing any document heads.
+            let (documents, core_document_id, _) = self
+                .sync_documents(
+                    node,
+                    destination,
+                    peer_device_id,
+                    peer_device_generation,
+                    &authority,
+                    &fetched,
+                    self.app
+                        .account_core_target_generation(identity.account_id())?,
+                )
+                .await?;
             let mut scopes = adoption.invalidation_scopes();
             // Each adopted peer was notified precisely at its durable commit.
             // Keep projection publication without manufacturing an unknown route audit.
@@ -330,8 +343,6 @@ impl AccountSyncUseCases {
                 catalog_id: fetched.catalog_id(),
                 manifest_refreshed,
                 refreshed_peer_governance: 0,
-                documents: Vec::new(),
-                account_core_document_id: None,
                 changed: pass_changed(
                     initial_revision,
                     self.app
@@ -341,8 +352,10 @@ impl AccountSyncUseCases {
                     manifest_refreshed,
                     0,
                     &adoption,
-                    &[],
+                    &documents,
                 ) || backup_changed,
+                documents,
+                account_core_document_id: Some(core_document_id),
                 disposition: AccountSyncDisposition::DeferredToPeer,
                 skipped_contacts: adoption.skipped_contacts,
                 superseded_contacts: adoption.superseded_contacts,

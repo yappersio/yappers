@@ -10,24 +10,25 @@ fn exclusive_open_preserves_existing_bytes_and_releases_on_drop() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("database");
     std::fs::write(&path, b"existing").unwrap();
-    let (backend, _) = FileBackend::open(&path, None).unwrap();
+    let (backend, _) = FileBackend::open(&path, None, true).unwrap();
     assert_eq!(backend.len().unwrap(), 8);
     let mut bytes = [0; 8];
     backend.read(0, &mut bytes).unwrap();
     assert_eq!(&bytes, b"existing");
     assert_eq!(
-        FileBackend::open(&path, None).err().unwrap().kind(),
+        FileBackend::open(&path, None, true).err().unwrap().kind(),
         io::ErrorKind::WouldBlock
     );
     drop(backend);
-    let (reopened, _) = FileBackend::open(&path, None).unwrap();
+    let (reopened, _) = FileBackend::open(&path, None, true).unwrap();
     assert_eq!(reopened.len().unwrap(), 8);
 }
 
 #[test]
 fn missing_probe_refuses_protected_writes_but_allows_reads_and_inbox_growth() {
     let directory = tempfile::tempdir().unwrap();
-    let (backend, state) = FileBackend::open(&directory.path().join("database"), None).unwrap();
+    let (backend, state) =
+        FileBackend::open(&directory.path().join("database"), None, true).unwrap();
     backend.write(0, b"ordinary").unwrap();
     {
         let _protected = state.protect(8 * 1024 * 1024 * 1024);
@@ -60,7 +61,7 @@ fn growth_requires_delta_plus_reserve_and_nested_guards_restore_policy() {
     let sampled = Arc::clone(&available);
     let probe: CapacityProbe = Arc::new(move |_| Ok(sampled.load(Ordering::SeqCst)));
     let (backend, state) =
-        FileBackend::open(&directory.path().join("database"), Some(probe)).unwrap();
+        FileBackend::open(&directory.path().join("database"), Some(probe), true).unwrap();
     let outer = state.protect(100);
     backend.set_len(5).unwrap();
     assert_eq!(
@@ -88,7 +89,8 @@ fn growth_requires_delta_plus_reserve_and_nested_guards_restore_policy() {
 #[test]
 fn injected_write_resize_and_sync_failures_cross_real_file_boundaries() {
     let directory = tempfile::tempdir().unwrap();
-    let (backend, state) = FileBackend::open(&directory.path().join("database"), None).unwrap();
+    let (backend, state) =
+        FileBackend::open(&directory.path().join("database"), None, true).unwrap();
     backend.write(0, b"persisted").unwrap();
     backend.sync_data().unwrap();
     for boundary in [
@@ -127,7 +129,7 @@ fn preallocated_logical_eof_cannot_bypass_fresh_physical_headroom_probe() {
     let sampled = Arc::clone(&available);
     let probe: CapacityProbe = Arc::new(move |_| Ok(sampled.load(Ordering::SeqCst)));
     let (backend, state) =
-        FileBackend::open(&directory.path().join("database"), Some(probe)).unwrap();
+        FileBackend::open(&directory.path().join("database"), Some(probe), true).unwrap();
     backend.set_len(4096).unwrap();
     let _protected = state.protect(100);
     assert_eq!(
@@ -150,7 +152,7 @@ fn preallocated_logical_eof_cannot_bypass_fresh_physical_headroom_probe() {
 #[test]
 fn concurrent_positional_reads_and_writes_do_not_share_a_seek_cursor() {
     let directory = tempfile::tempdir().unwrap();
-    let (backend, _) = FileBackend::open(&directory.path().join("positional"), None).unwrap();
+    let (backend, _) = FileBackend::open(&directory.path().join("positional"), None, true).unwrap();
     let backend = Arc::new(backend);
     backend.set_len(8 * 4096).unwrap();
     std::thread::scope(|scope| {

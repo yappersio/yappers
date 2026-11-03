@@ -37,7 +37,7 @@ impl std::fmt::Debug for PreparedLocalHubCard {
 }
 
 #[derive(Clone, Debug)]
-/// Every named source confirmed the account's frozen current authority snapshot.
+/// Current authority has a confirmed source; missing mirrors keep retrying.
 /// The prepared card separately retains this caller's current local live route.
 pub struct PublishedLocalHubCard {
     prepared: PreparedLocalHubCard,
@@ -90,14 +90,22 @@ impl HubApp {
                 AuthorityPublishError::AuthorityChanged,
             )));
         }
-        if report.owner_sync_needed {
+        if report.published == 0
+            || self
+                .store()
+                .mailbox()
+                .confirmed_authority_locator(
+                    identity.account_id(),
+                    prepared.card.unsigned.manifest_id,
+                )
+                .is_err()
+        {
             return Err(LocalHubCardError::Publication(Box::new(
-                AuthorityPublishError::Unreadable,
-            )));
-        }
-        if !report.complete() {
-            return Err(LocalHubCardError::Publication(Box::new(
-                AuthorityPublishError::Pending,
+                if report.owner_sync_needed {
+                    AuthorityPublishError::Unreadable
+                } else {
+                    AuthorityPublishError::Pending
+                },
             )));
         }
         Ok(PublishedLocalHubCard {
@@ -131,7 +139,16 @@ impl HubApp {
             .mailbox_catalog()
             .map_err(AuthorityPublishError::from)
             .map_err(|error| LocalHubCardError::Publication(Box::new(error)))?;
-        publish(
+        let confirmed = || {
+            self.store()
+                .mailbox()
+                .discovery_publication_confirmed(identity.account_id())
+                .map_err(|error| {
+                    LocalHubCardError::Publication(Box::new(AuthorityPublishError::from(error)))
+                })
+        };
+        let before = confirmed()?;
+        let result = publish(
             self,
             catalog,
             resources,
@@ -140,8 +157,11 @@ impl HubApp {
             prepared.card.clone(),
             self.message_clock().now_ms(now_ms),
         )
-        .await
-        .map_err(|error| LocalHubCardError::Publication(Box::new(error)))
+        .await;
+        if !before && confirmed()? {
+            self.notify_account_state_changed(identity.account_id());
+        }
+        result.map_err(|error| LocalHubCardError::Publication(Box::new(error)))
     }
 }
 #[derive(Debug, thiserror::Error)]
@@ -218,7 +238,7 @@ pub(crate) async fn publish_for_test(app: &HubApp, network: &crate::AccountNetwo
         let now = hub_core::time::unix_now_ms_saturating();
         let card = app.prepared_local_hub_card(now).unwrap().unwrap();
         if app
-            .publish_local_hub_card_for_active_device(
+            .publish_prepared_authority(
                 runtime.identity(),
                 runtime.endpoint(),
                 &runtime.signing_device(),
@@ -226,7 +246,7 @@ pub(crate) async fn publish_for_test(app: &HubApp, network: &crate::AccountNetwo
                 now,
             )
             .await
-            .is_ok()
+            .is_ok_and(|report| report.complete())
         {
             return;
         }

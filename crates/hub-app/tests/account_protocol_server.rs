@@ -211,11 +211,9 @@ async fn account_network_supervisor_applies_a_sibling_authority_change_in_place(
     client.close().await;
 }
 
-/// R-NET-4: the account's mailbox route going unreadable stops nothing: the
-/// refresh reconciles, the running network runs on and `recover` finds it
-/// running.
+/// Removing the local card preserves the running account and endpoint (R-NET-4).
 #[tokio::test]
-async fn an_unreadable_mailbox_route_keeps_the_network_running() {
+async fn a_missing_local_card_keeps_the_network_running() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     app.create_account(InitialVaultProtector::WindowsUser)
@@ -231,12 +229,10 @@ async fn an_unreadable_mailbox_route_keeps_the_network_running() {
 
     let endpoint = supervisor.endpoint_addr().unwrap().id;
 
-    let AccountNetworkRefresh::Reconciled(report) =
-        supervisor.refresh_after_mutation().await.unwrap()
+    let AccountNetworkRefresh::Reconciled(_) = supervisor.refresh_after_mutation().await.unwrap()
     else {
-        panic!("an unreadable mailbox route is no reason to stop or restart");
+        panic!("a missing local card is no reason to stop or restart");
     };
-    assert!(!report.mailbox_destinations_changed);
     assert_eq!(supervisor.identity(), Some(identity));
     assert_eq!(supervisor.endpoint_addr().unwrap().id, endpoint);
     assert_eq!(supervisor.restart_count(), 0);

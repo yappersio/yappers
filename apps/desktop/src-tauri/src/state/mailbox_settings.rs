@@ -7,11 +7,9 @@ use hub_net::{
     EndpointMode, RelayChoice,
     mailbox_probe::{ProbeError, ProbeRequest, probe_mailbox},
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
-    io::Read,
-    path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, atomic::Ordering},
+    sync::{PoisonError, atomic::Ordering},
     time::Duration,
 };
 #[cfg(test)]
@@ -19,133 +17,19 @@ use std::{
 pub(crate) mod catalog_tests;
 pub use catalog::{CatalogSources, MailboxCatalogSource};
 
-const SETTINGS_FILE: &str = "mailbox-settings.json";
-pub(super) const CATALOG_ENV: &str = "HUB_MAILBOX_CATALOG";
-const CATALOG_RESOURCE: &str = "mailbox-catalog.json";
-const BUNDLED_CATALOG: &[u8] = include_bytes!("../../operator/mailbox-catalog.json");
-
-/// Explicit local configuration; endpoint-only routes confer no service authority.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "choice", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MailboxSetting {
-    #[default]
-    Operator,
-    Custom {
-        sources: CatalogSources,
-    },
-}
-impl MailboxSetting {
-    fn code(&self) -> &'static str {
-        match self {
-            Self::Operator => "operator",
-            Self::Custom { .. } => "custom",
-        }
-    }
-}
-
-pub(super) struct DesktopMailboxSettings {
-    path: PathBuf,
-    operator: CatalogSources,
-    choice: Mutex<MailboxSetting>,
-    probe: tokio::sync::Mutex<()>,
-}
-impl DesktopMailboxSettings {
-    pub(super) fn open(data_dir: &Path, operator: CatalogSources) -> Self {
-        let path = data_dir.join(SETTINGS_FILE);
-        let choice = read_setting(&path).unwrap_or_else(|error| {
-            tracing::warn!(%error, "mailbox configuration could not be read");
-            MailboxSetting::default()
-        });
-        Self {
-            path,
-            operator,
-            choice: Mutex::new(choice),
-            probe: tokio::sync::Mutex::new(()),
-        }
-    }
-    fn choice(&self) -> MailboxSetting {
-        self.choice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-    fn sources(&self, choice: &MailboxSetting) -> Vec<MailboxCatalogSource> {
-        let mut result = self.operator.as_slice().to_vec();
-        if let MailboxSetting::Custom { sources } = choice {
-            result.extend(
-                sources
-                    .as_slice()
-                    .iter()
-                    .filter(|source| {
-                        !self
-                            .operator
-                            .as_slice()
-                            .iter()
-                            .any(|operator| operator.store_id == source.store_id)
-                    })
-                    .cloned(),
-            );
-        }
-        result
-    }
-    pub(super) fn install(&self, app: &hub_app::HubApp) -> Result<(), DesktopStateError> {
-        let choice = self.choice();
-        let load = catalog::compile(&self.sources(&choice))
-            .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
-        app.configure_mailbox_catalog(load.catalog)
-            .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)
-    }
-}
-fn read_setting(path: &Path) -> Result<MailboxSetting, catalog::CatalogFileError> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(MailboxSetting::default());
-        }
-        Err(error) => return Err(error.into()),
-    };
-    let mut bytes = Vec::new();
-    file.take((catalog::MAX_CATALOG_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > catalog::MAX_CATALOG_FILE_BYTES {
-        return Err(catalog::CatalogFileError::Limit);
-    }
-    Ok(serde_json::from_slice(&bytes)?)
-}
-
-/// APK assets use the compiled installed catalog; other shells prefer their resource file.
-pub(crate) fn installed_catalog(resource_dir: Option<&Path>) -> CatalogSources {
-    if cfg!(target_os = "android") {
-        return bundled_catalog();
-    }
-    let path = std::env::var_os(CATALOG_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| resource_dir.map(|dir| dir.join(CATALOG_RESOURCE)));
-    let Some(path) = path else {
-        return bundled_catalog();
-    };
-    match catalog::read(&path) {
-        Ok(Some(sources)) => sources,
-        Ok(None) => bundled_catalog(),
-        Err(error) => {
-            tracing::warn!(%error, "installed mailbox catalog could not be read");
-            bundled_catalog()
-        }
-    }
-}
-fn bundled_catalog() -> CatalogSources {
-    catalog::decode(BUNDLED_CATALOG).unwrap_or_else(|error| {
-        tracing::warn!(%error, "bundled mailbox catalog could not be read");
-        CatalogSources::default()
-    })
-}
+mod configuration;
+pub(super) use configuration::DesktopMailboxSettings;
+pub use configuration::MailboxSetting;
+use configuration::TRUSTED_FILE;
+pub(crate) use configuration::installed_catalog;
+#[cfg(test)]
+use configuration::{BUNDLED_CATALOG, SETTINGS_FILE, bundled_catalog, read_setting};
 
 impl DesktopState {
     /// Reports configuration, independently of durable signup and active account placement.
     pub async fn mailbox_settings(&self) -> Result<MailboxSettingsResponse, DesktopStateError> {
         let choice = self.mailbox_settings.choice();
-        let load = catalog::compile(&self.mailbox_settings.sources(&choice))
+        let load = catalog::compile(self.mailbox_settings.selected(&choice))
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let operator = catalog::compile(self.mailbox_settings.operator.as_slice())
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
@@ -180,6 +64,7 @@ impl DesktopState {
             configured_stores: load
                 .catalog
                 .stores()
+                .take(2)
                 .map(|store| encode_id(store.pin().store_id().as_bytes()))
                 .collect(),
             unavailable_stores: load
@@ -212,6 +97,18 @@ impl DesktopState {
             Ok(locator) => locator,
             Err(_) => return MailboxConfigurationStatus::Unavailable,
         };
+        let installed = locator
+            .routes
+            .as_slice()
+            .iter()
+            .map(|route| route.decode()?.store.decode().map(|store| store.store_id))
+            .collect::<Result<Vec<_>, _>>();
+        let (Ok(installed), Ok(providers)) = (installed, self.app.mailbox_providers()) else {
+            return MailboxConfigurationStatus::Unavailable;
+        };
+        if installed != providers {
+            return MailboxConfigurationStatus::SetupPending;
+        }
         let current = match self.app.current_manifest_authority(identity.account_id()) {
             Ok(current) => current,
             Err(_) => return MailboxConfigurationStatus::Unavailable,
@@ -237,8 +134,28 @@ impl DesktopState {
         relays: Option<RelayChoice>,
     ) -> Result<(), DesktopStateError> {
         self.require_app_unlocked()?;
-        let load = catalog::compile(&self.mailbox_settings.sources(&setting))
+        let sources = self.mailbox_settings.trusted_sources(&self.app, &setting)?;
+        let load = catalog::compile(&sources)
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
+        let providers = self.mailbox_settings.providers(&setting, &load.catalog)?;
+        if providers.is_empty()
+            && self
+                .app
+                .store()
+                .local_identity()
+                .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?
+                .is_some_and(|identity| {
+                    self.app
+                        .store()
+                        .mailbox()
+                        .current_control_image(identity.account_id())
+                        .ok()
+                        .flatten()
+                        .is_some()
+                })
+        {
+            return Err(DesktopStateError::MailboxSettingsInUse);
+        }
         let generation = {
             let _operation = self.operations.lock().await;
             if self.shutting_down.load(Ordering::Acquire) {
@@ -259,6 +176,14 @@ impl DesktopState {
                     }
                     _ => DesktopStateError::MailboxSettingsUnavailable,
                 })?;
+            self.app
+                .check_mailbox_provider_change(&providers)
+                .map_err(|error| match error {
+                    hub_store::mailbox::MailboxError::StoreLimit => {
+                        DesktopStateError::MailboxSettingsInUse
+                    }
+                    _ => DesktopStateError::MailboxSettingsUnavailable,
+                })?;
             let mut network = self.network.lock().await;
             self.require_app_unlocked()?;
             let previous_relays = self.relay_settings.choice();
@@ -266,7 +191,12 @@ impl DesktopState {
                 Some(relays) => self.relay_settings.apply_changed(relays, &mut network)?,
                 None => false,
             };
-            if write_settings_file(&self.mailbox_settings.path, &setting).is_err() {
+            let trusted = CatalogSources::new(sources)
+                .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
+            let trusted_path = self.mailbox_settings.path.with_file_name(TRUSTED_FILE);
+            if write_settings_file(&trusted_path, &trusted).is_err()
+                || write_settings_file(&self.mailbox_settings.path, &setting).is_err()
+            {
                 if relays_changed {
                     self.relay_settings
                         .apply_changed(previous_relays, &mut network)?;
@@ -278,8 +208,13 @@ impl DesktopState {
                 .choice
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = setting;
+            *self
+                .mailbox_settings
+                .trusted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = trusted;
             self.app
-                .configure_mailbox_catalog(load.catalog)
+                .configure_mailbox_providers(load.catalog, providers)
                 .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
             self.push_settings.network_changed();
             self.restart_network_for_settings(&mut network, generation)

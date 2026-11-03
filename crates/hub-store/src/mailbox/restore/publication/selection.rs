@@ -9,7 +9,7 @@ use hub_core::{
 use std::collections::BTreeMap;
 
 impl MailboxRepository<'_> {
-    /// Selects one complete frozen snapshot for every existing authority source.
+    /// Selects a confirmed snapshot; only a fully replicated selection replaces root-bound discovery.
     /// Keys, services, introductions and read grants remain byte-exact. Every
     /// candidate must still have its original current-local ownership and fully
     /// committed pages. Existing handles remain usable because authority ownership
@@ -19,6 +19,15 @@ impl MailboxRepository<'_> {
         &self,
         account: AccountId,
         publications: &[&DurablePublication],
+    ) -> MailboxResult<AuthorityLocator> {
+        self.bind_authority_publications(account, publications, true)
+    }
+
+    pub(super) fn bind_authority_publications(
+        &self,
+        account: AccountId,
+        publications: &[&DurablePublication],
+        install: bool,
     ) -> MailboxResult<AuthorityLocator> {
         if publications.is_empty() || publications.len() > 2 {
             return Err(MailboxError::InvalidInput(
@@ -90,30 +99,27 @@ impl MailboxRepository<'_> {
             .transpose()?
             .ok_or(MailboxError::PendingAuthority)?;
         let mut locator = previous.own_authority.decode()?;
-        if previous.account != account || selected.len() != locator.routes.len() {
+        if previous.account != account || selected.len() > locator.routes.len() {
             return Err(MailboxError::StateChanged);
         }
         if seal_key != Some(locator.seal_key) {
             return Err(MailboxError::StateChanged);
         }
+        let complete = selected.len() == locator.routes.len();
         let access = control::authority_access_hash(&locator)?;
-        locator.routes = BoundedVec::new(
-            locator
-                .routes
-                .as_slice()
-                .iter()
-                .map(|exact| {
-                    let mut route = exact.decode()?;
-                    let service = route.store.decode()?.store_id;
-                    route.record_id = selected
-                        .remove(&service)
-                        .ok_or(MailboxError::StateChanged)?;
-                    CanonicalBytes::from_value(&route).map_err(Into::into)
-                })
-                .collect::<MailboxResult<Vec<_>>>()?,
-        )
-        .map_err(|_| MailboxError::InvalidInput("authority source count"))?;
-        if !selected.is_empty() || control::authority_access_hash(&locator)? != access {
+        let mut routes = Vec::new();
+        for exact in locator.routes.as_slice() {
+            let mut route = exact.decode()?;
+            let service = route.store.decode()?.store_id;
+            if let Some(record) = selected.remove(&service) {
+                route.record_id = record;
+                routes.push(CanonicalBytes::from_value(&route)?);
+            }
+        }
+        locator.routes = BoundedVec::new(routes)
+            .map_err(|_| MailboxError::InvalidInput("authority source count"))?;
+        if !selected.is_empty() || (complete && control::authority_access_hash(&locator)? != access)
+        {
             return Err(MailboxError::StateChanged);
         }
         let (manifest, revision, hash) = binding.ok_or(MailboxError::PendingAuthority)?;
@@ -121,7 +127,7 @@ impl MailboxRepository<'_> {
         locator.revision = revision;
         locator.plaintext_hash = hash;
         let exact = CanonicalBytes::from_value(&locator)?;
-        if exact != previous.own_authority {
+        if install && complete && exact != previous.own_authority {
             let mut row = previous;
             row.own_authority = exact;
             row.publisher_revision = row
@@ -136,7 +142,9 @@ impl MailboxRepository<'_> {
             )?;
             control::revision::bump(&tx, account)?;
         }
-        tx.commit()?;
+        if install && complete {
+            tx.commit()?;
+        }
         Ok(locator)
     }
 }

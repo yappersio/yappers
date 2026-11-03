@@ -128,7 +128,8 @@ async fn gateway_batch_refusals_and_count_mismatches_preserve_the_bounded_durabl
         assert!(
             f.service
                 .shared
-                .store
+                .store()
+                .unwrap()
                 .take_wakes(before)
                 .unwrap()
                 .into_outcome()
@@ -139,7 +140,8 @@ async fn gateway_batch_refusals_and_count_mismatches_preserve_the_bounded_durabl
         assert_eq!(
             f.service
                 .shared
-                .store
+                .store()
+                .unwrap()
                 .take_wakes(before)
                 .unwrap()
                 .into_outcome()

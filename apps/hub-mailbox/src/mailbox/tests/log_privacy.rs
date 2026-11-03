@@ -131,7 +131,8 @@ async fn service_worker_logs_contain_no_content_account_token_or_secret_canaries
     // The existing injected clock then observes a freeze until it is corrected.
     f.service
         .shared
-        .store
+        .store()
+        .unwrap()
         .acknowledge_clock_correction(hub_mailbox_store::ClockSample {
             wall_ms: f.clock.wall_ms + 600_000,
             monotonic_ms: f.clock.monotonic_ms,
@@ -146,7 +147,8 @@ async fn service_worker_logs_contain_no_content_account_token_or_secret_canaries
     let _: PendingReply = call(&f.session, FrameKind::PENDING, 153, &pending).await;
     f.service
         .shared
-        .store
+        .store()
+        .unwrap()
         .acknowledge_clock_correction(f.clock)
         .unwrap()
         .into_outcome();

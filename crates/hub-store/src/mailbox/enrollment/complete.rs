@@ -52,6 +52,12 @@ pub(in crate::mailbox) fn complete_in_write(
             }
         }
     }
+    put(
+        tx,
+        &key(b"approved-slots/", account, roster.store_id),
+        &proposals,
+        &prefix(b"approved-slots/", account),
+    )?;
     control::persistence::remove(tx, schema::MAILBOX_CONTROL, &target_key)?;
     control::persistence::remove(tx, schema::MAILBOX_CONTROL, &proposals_key)
 }

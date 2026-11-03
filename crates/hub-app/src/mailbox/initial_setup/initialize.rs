@@ -59,11 +59,10 @@ pub(in crate::mailbox) async fn initialize_current(
     let current = app
         .current_manifest_authority(identity.account_id())
         .map_err(|_| InitialSetupError::Binding)?;
-    if current.operations().len() != 1
-        || current
-            .operations()
-            .first()
-            .is_none_or(|op| op.unsigned.governance_op_id.into_bytes() != pending.authorization)
+    if !current
+        .operations()
+        .iter()
+        .any(|op| op.unsigned.governance_op_id.into_bytes() == pending.authorization)
     {
         return Err(InitialSetupError::Binding);
     }
@@ -96,11 +95,17 @@ async fn initialize_authorized(
             .to_vec(),
     )
     .map_err(|_| InitialSetupError::Binding)?;
-    if authority.operations().len() != 1 {
-        return Err(InitialSetupError::Binding);
-    }
+    let prepared = app
+        .store()
+        .mailbox()
+        .prepare_control_authority(account, authority.clone())?;
+    app.store().mailbox().install_control_authority(prepared)?;
     let catalog = app.mailbox_catalog()?;
-    let selected = catalog.stores().take(2).collect::<Vec<_>>();
+    let providers = app.mailbox_providers()?;
+    let selected = providers
+        .iter()
+        .filter_map(|store| catalog.get(*store))
+        .collect::<Vec<_>>();
     if selected.is_empty() {
         return Err(InitialSetupError::Binding);
     }
@@ -108,8 +113,17 @@ async fn initialize_authorized(
     let mut opportunity = resources.fetch.begin_wait().await?;
     let began = Instant::now();
     let mut admitted = Vec::new();
+    let pending = app.store().mailbox().pending_store_enrollments(account)?;
     let admission_end = store_turn_deadline(opportunity.deadline(), 2)?;
     for (index, configured) in selected.iter().enumerate() {
+        if let Some(row) = pending
+            .iter()
+            .find(|row| row.store == configured.pin().store_id())
+            && let Ok(store) = InitialStore::from_pending(root, configured.pin(), row, now_ms)
+        {
+            admitted.push(store);
+            continue;
+        }
         let deadline = store_turn_deadline(admission_end, selected.len() - index)?;
         if let Ok(store) = admit(
             root,
@@ -132,11 +146,24 @@ async fn initialize_authorized(
     if Instant::now() >= opportunity.deadline() {
         return Err(FetchError::Deadline.into());
     }
+    for store in &admitted {
+        super::super::enrollment::stage_admission(app, device, store)?;
+    }
+    app.wake_account_sync_from_sibling(account);
+    let proposals = app
+        .store()
+        .mailbox()
+        .enrollment_proposals(account)?
+        .into_iter()
+        .flat_map(|row| row.proposals.into_inner())
+        .map(|value| value.decode())
+        .collect::<Result<Vec<_>, _>>()?;
     let state = compose_initial_state(
         root,
         device,
         &authority,
         &admitted,
+        &proposals,
         &mut hub_crypto::OsEntropy,
     )?;
     let prepared_authority = app

@@ -15,6 +15,9 @@ mod replay;
 #[cfg(test)]
 mod tests;
 
+/// Control, account evidence and committed projection revisions for receive bookkeeping.
+pub(crate) type ReceiveSource = (u64, u64, Option<u64>);
+
 /// Account opportunity observations; setup never implies recipient persistence.
 pub struct AccountFetchReport {
     /// One/two selected current or retained services, independent of dial success.
@@ -49,7 +52,7 @@ pub struct AccountMailboxFetch {
     format_first: bool,
     keys_pending: bool,
     last_keys: Option<(u64, u64)>,
-    binding_source: Option<(u64, u64)>,
+    binding_source: Option<ReceiveSource>,
     binding_after: Option<hub_store::mailbox::control::ReceiveBindingCursor>,
 }
 impl AccountMailboxFetch {
@@ -125,6 +128,12 @@ impl AccountMailboxFetch {
         let endpoint_id = *endpoint.id().as_bytes();
         let maintenance = Arc::clone(&resources);
         let lease = opportunity.lease();
+        // A checkpoint may commit after an earlier repair saw no view at this evidence revision.
+        let projection = self
+            .app
+            .network_route_changes
+            .published(self.account)
+            .map(|(_, receipt)| receipt.generation());
         let binding_source = self.binding_source;
         let binding_after = self.binding_after;
         let load = tokio::task::spawn_blocking(move || {
@@ -147,10 +156,11 @@ impl AccountMailboxFetch {
                     store.mailbox().own_control_revision(account)?,
                     store.account_views().evidence_revision(account)?,
                 );
-                let bindings = if binding_source != Some(keys) || binding_after.is_some() {
+                let source = (keys.0, keys.1, projection);
+                let bindings = if binding_source != Some(source) || binding_after.is_some() {
                     store.mailbox().repair_receive_bindings(
                         account,
-                        if binding_source == Some(keys) {
+                        if binding_source == Some(source) {
                             binding_after
                         } else {
                             None
@@ -165,17 +175,24 @@ impl AccountMailboxFetch {
                     keys,
                     maintenance_issues,
                     bindings,
+                    source,
                 ))
             })();
             drop(store);
             result
         });
-        let (identity, headers, keys, (maintenance_issues, maintenance_more), bindings) =
-            timeout_at(opportunity.deadline(), load)
-                .await
-                .map_err(|_| FetchError::Deadline)?
-                .map_err(|_| FetchError::Poisoned)??;
-        self.binding_source = Some(keys);
+        let (
+            identity,
+            headers,
+            keys,
+            (maintenance_issues, maintenance_more),
+            bindings,
+            binding_source,
+        ) = timeout_at(opportunity.deadline(), load)
+            .await
+            .map_err(|_| FetchError::Deadline)?
+            .map_err(|_| FetchError::Poisoned)??;
+        self.binding_source = Some(binding_source);
         self.binding_after = bindings.after;
         self.keys_pending |= bindings.changed;
         if self.receiver.is_none() {

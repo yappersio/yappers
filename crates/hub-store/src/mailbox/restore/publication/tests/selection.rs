@@ -142,7 +142,7 @@ fn select_frozen_authority_preserves_access_and_keeps_original_page_handles_vali
 }
 
 #[test]
-fn select_frozen_authority_refuses_partial_duplicate_and_mixed_snapshots_atomically() {
+fn partial_confirmation_keeps_replication_targets_and_rejects_mixed_snapshots() {
     let (f, _) = setup();
     let account = f.local.account();
     let first = frozen(&f, 0, 2);
@@ -160,7 +160,36 @@ fn select_frozen_authority_refuses_partial_duplicate_and_mixed_snapshots_atomica
         .unwrap()
         .unwrap()
         .fingerprint();
-    for publications in [vec![&first], vec![&first, &first], vec![&first, &other]] {
+    let usable = f
+        .store
+        .mailbox()
+        .select_authority_publications(account, &[&first])
+        .unwrap();
+    assert_eq!(usable.routes.len(), 1);
+    assert_eq!(
+        f.store
+            .mailbox()
+            .current_control_image(account)
+            .unwrap()
+            .unwrap()
+            .fingerprint(),
+        before
+    );
+    assert_eq!(
+        f.store
+            .mailbox()
+            .current_control_image(account)
+            .unwrap()
+            .unwrap()
+            .row()
+            .own_authority
+            .decode()
+            .unwrap()
+            .routes
+            .len(),
+        2
+    );
+    for publications in [vec![&first, &first], vec![&first, &other]] {
         assert!(
             f.store
                 .mailbox()

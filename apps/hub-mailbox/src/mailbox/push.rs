@@ -4,7 +4,7 @@ use super::Service;
 use crate::push::gateway::{BatchError, GatewayClient, WakeSink};
 use hub_core::push::PushWakeResult;
 use hub_mailbox_store::StoreError;
-use std::{fmt, sync::Arc, time::Duration};
+use std::{fmt, time::Duration};
 
 /// Existing HTTPS gateway connection with one bounded dispatch turn at a time.
 pub struct PushGateway {
@@ -53,7 +53,7 @@ impl PushGateway {
     pub async fn flush(&self, service: &Service) -> Result<usize, PushAdapterError> {
         let _turn = self.turn.try_lock().map_err(|_| PushAdapterError::Busy)?;
         if !service.shared.config.push_enabled
-            || self.endpoint != service.shared.store.config().endpoint_key.into_bytes()
+            || self.endpoint != service.shared.config.endpoint_key.public_key().into_bytes()
         {
             return Err(PushAdapterError::Configuration(
                 "gateway signer does not match this service".into(),
@@ -67,7 +67,7 @@ pub(super) async fn flush_with(
     sink: &impl WakeSink,
     service: &Service,
 ) -> Result<usize, PushAdapterError> {
-    let store = Arc::clone(&service.shared.store);
+    let store = service.shared.store()?;
     let sample = (service.shared.config.clock)().ok_or(PushAdapterError::Clock)?;
     let claims = tokio::task::spawn_blocking(move || {
         store.take_wakes(sample).map(|value| value.into_outcome())
@@ -90,7 +90,7 @@ pub(super) async fn flush_with(
             u32::try_from(wait.min(Duration::from_secs(60)).as_millis()).unwrap_or(60_000),
         ),
     };
-    let store = Arc::clone(&service.shared.store);
+    let store = service.shared.store()?;
     let sample = (service.shared.config.clock)().ok_or(PushAdapterError::Clock)?;
     let count = claims.len();
     tokio::task::spawn_blocking(move || {

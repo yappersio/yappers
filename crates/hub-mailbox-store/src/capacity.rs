@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -19,6 +19,7 @@ pub(crate) struct BackendState {
     path: PathBuf,
     probe: Option<CapacityProbe>,
     reserve: AtomicU64,
+    failed: AtomicBool,
     #[cfg(any(test, feature = "swarm-hooks"))]
     fault_hook: std::sync::Mutex<Option<FaultHook>>,
 }
@@ -30,9 +31,21 @@ impl BackendState {
             path,
             probe,
             reserve: AtomicU64::new(0),
+            failed: AtomicBool::new(false),
             #[cfg(any(test, feature = "swarm-hooks"))]
             fault_hook: std::sync::Mutex::new(None),
         }
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn record_io<T>(&self, result: io::Result<T>) -> io::Result<T> {
+        if result.is_err() {
+            self.failed.store(true, Ordering::Release);
+        }
+        result
     }
 
     /// The store's serialized writer holds this guard until commit completes.

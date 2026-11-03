@@ -107,20 +107,11 @@ impl FriendRequestAuthoring<'_> {
                 .requested_node(account, peer, node.event_id)?
                 .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?
                 .decode()?;
-            let certificate = request.certificate.decode()?;
-            if certificate.device_id != device.device_id()
-                || certificate.device_generation != device.generation()
-            {
-                return Err(AcceptFriendRequestError::RequestOwnedBySibling);
-            }
-            let intent = self
-                .app
-                .store()
-                .mailbox()
-                .request_intent(account, request.request_id)
-                .map_err(crate::mailbox::requests::RequestAuthorError::from)?
+            let not_after = request
+                .created_at
+                .checked_add(hub_crypto::mailbox::REQUEST_LIFETIME_MS)
                 .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
-            if created_at_ms >= intent.not_after {
+            if created_at_ms >= not_after {
                 let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
                     self.app, account, peer,
                 )
@@ -149,14 +140,35 @@ impl FriendRequestAuthoring<'_> {
                     created_at_ms,
                     entropy,
                 )?;
-                self.app
+                if self
+                    .app
                     .store()
                     .mailbox()
-                    .cancel_request_intent(account, request.request_id)
-                    .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
+                    .request_intent(account, request.request_id)
+                    .map_err(crate::mailbox::requests::RequestAuthorError::from)?
+                    .is_some()
+                {
+                    self.app
+                        .store()
+                        .mailbox()
+                        .cancel_request_intent(account, request.request_id)
+                        .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
+                }
                 self.app.account_view_after_write(account)?;
                 None
             } else {
+                let certificate = request.certificate.decode()?;
+                if certificate.device_id != device.device_id()
+                    || certificate.device_generation != device.generation()
+                {
+                    return Err(AcceptFriendRequestError::RequestOwnedBySibling);
+                }
+                self.app
+                    .store()
+                    .mailbox()
+                    .request_intent(account, request.request_id)
+                    .map_err(crate::mailbox::requests::RequestAuthorError::from)?
+                    .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
                 Some(request.request_id)
             }
         } else {

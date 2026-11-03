@@ -55,9 +55,11 @@ impl PushHost for Host {
                 let state = self.0.state::<DesktopState>();
                 let (generation, _, context) = state.push_network_context().await;
                 let context = context.ok_or(PushAttemptError::Retry)?;
+                let selection = context.registration_selection().await?;
                 let result = context.register(tokens, issued_at_ms).await;
-                let (current, _, _) = state.push_network_context().await;
-                if generation != current {
+                let (current, _, next) = state.push_network_context().await;
+                let next = next.ok_or(PushAttemptError::Retry)?;
+                if generation != current || selection != next.registration_selection().await? {
                     Err(PushAttemptError::Retry)
                 } else {
                     result
@@ -95,7 +97,15 @@ pub(crate) async fn run(
         }
         (generation, privacy, context) = state.push_network_context().await;
     }
-    let mut previous = (generation, privacy, context.is_some());
+    let selection = context
+        .as_ref()
+        .expect("running account context")
+        .registration_selection()
+        .await
+        .ok()
+        .flatten();
+    let mut previous = (generation, privacy, context.is_some(), selection);
+    let mut account_changes = state.subscribe_state_invalidations();
     if let Err(error) = registration.start(privacy, native_available(&app)) {
         tracing::warn!(%error, "push registration could not start");
         return;
@@ -104,9 +114,25 @@ pub(crate) async fn run(
     let result = tokio::select! {
         result = registration.run(&host) => result,
         result = async {
-            while changes.changed().await.is_ok() {
+            loop {
+                tokio::select! {
+                    changed = changes.changed() => { if changed.is_err() { break; } },
+                    changed = account_changes.recv() => {
+                        match changed {
+                            Ok(change) if change.scopes.as_slice().iter().any(|scope|
+                                matches!(scope, hub_app::StateInvalidationScope::AccountProjection | hub_app::StateInvalidationScope::NetworkRoutes)) => {},
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                            _ => continue,
+                        }
+                    }
+                }
                 let (generation, privacy, context) = state.push_network_context().await;
-                let next = (generation, privacy, context.is_some());
+                let selection = match context.as_ref() {
+                    Some(context) => context.registration_selection().await.unwrap_or(previous.3),
+                    None => None,
+                };
+                let next = (generation, privacy, context.is_some(), selection);
                 if next != previous { registration.network_changed(privacy)?; previous = next; }
             }
             Ok::<_, std::io::Error>(())

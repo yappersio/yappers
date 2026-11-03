@@ -138,6 +138,15 @@ impl DeliveryRetryWakeRegistry {
 }
 
 impl HubApp {
+    pub(crate) fn recover_mailbox_setup(&self, account: AccountId) {
+        if let Ok(resources) = self.mailbox_resources.get(account) {
+            resources
+                .setup_recovery
+                .fetch_add(1, std::sync::atomic::Ordering::Release);
+            self.signal_mailbox_work(account);
+        }
+    }
+
     pub(crate) fn signal_mailbox_work(&self, account: AccountId) {
         self.delivery_retry_wakes.signal_account(account);
     }

@@ -232,18 +232,42 @@ impl Device {
     }
 
     fn authority_ready(&self) -> bool {
-        let Some(owner) = self
-            .app
+        let authority = self.app.current_manifest_authority(self.account()).unwrap();
+        self.app
             .store()
             .mailbox()
-            .current_control_image(self.account())
-            .unwrap()
-        else {
+            .confirmed_authority_locator(self.account(), authority.manifest().manifest_id)
+            .is_ok()
+            && self
+                .app
+                .store()
+                .mailbox()
+                .discovery_publication_confirmed(self.account())
+                .unwrap()
+    }
+
+    fn receive_keys_ready(&self, peer: AccountId) -> bool {
+        let repo = self.app.store().mailbox();
+        let Some(image) = repo.current_control_image(self.account()).unwrap() else {
             return false;
         };
-        let locator = owner.row().own_authority.decode().unwrap();
-        let authority = self.app.current_manifest_authority(self.account()).unwrap();
-        !locator.is_latest() && locator.manifest_id == authority.manifest().manifest_id.into_bytes()
+        image
+            .row()
+            .own_authority
+            .decode()
+            .unwrap()
+            .routes
+            .as_slice()
+            .iter()
+            .all(|exact| {
+                let store = exact.decode().unwrap().store.decode().unwrap().store_id;
+                let control = repo.store_control(self.account(), store).unwrap().unwrap();
+                let allocation = control.roster.decode().unwrap().allocation;
+                let secret = hub_crypto::mailbox::MailboxSecret::from_bytes(image.row().mrs.into());
+                let grant = secret.grant_id(store, allocation, peer).unwrap();
+                repo.receive_key_candidates(self.account(), store, grant, image.row().epoch)
+                    .is_ok_and(|keys| keys.iter().any(|key| key.peer() == peer))
+            })
     }
 
     fn active_devices(&self) -> usize {
@@ -287,6 +311,23 @@ impl Device {
             })
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    fn pending_request(&self, peer: AccountId) -> Option<hub_core::ids::FriendRequestId> {
+        let checkpoint = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(self.account())
+            .unwrap()?;
+        checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == peer && contact.state == ContactState::PENDING)
+            .and_then(|contact| contact.request_id)
     }
 
     fn contact(&self, peer: AccountId) -> Option<ContactState> {
@@ -522,7 +563,7 @@ async fn until(
     peer: AccountId,
     what: &str,
     bound: Duration,
-    done: impl Fn(&[&mut Device]) -> bool,
+    mut done: impl FnMut(&[&mut Device]) -> bool,
 ) -> Duration {
     let started = Instant::now();
     let mut reported = started;
@@ -587,9 +628,9 @@ async fn wait_sibling_authority(devices: &mut [&mut Device], peer: AccountId) {
     until(
         devices,
         peer,
-        "current authority on every sibling",
+        "current authority on every device",
         Duration::from_secs(60),
-        |devices| devices[..3].iter().all(|device| device.authority_ready()),
+        |devices| devices.iter().all(|device| device.authority_ready()),
     )
     .await;
 }
@@ -665,29 +706,19 @@ async fn befriend(devices: &mut [&mut Device]) {
         )
         .await
         .unwrap();
+    let mut request_id = None;
     until(
         devices,
         friend_account,
         "friend request on the first device",
         SIBLING_BOUND,
-        |devices| devices[0].contact(friend_account) == Some(ContactState::PENDING),
+        |devices| {
+            request_id = devices[0].pending_request(friend_account);
+            request_id.is_some()
+        },
     )
     .await;
-    let request_id = devices[0]
-        .app
-        .store()
-        .account_views()
-        .load_current_checkpoint(account)
-        .unwrap()
-        .unwrap()
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .find(|contact| contact.peer_account == friend_account)
-        .and_then(|contact| contact.request_id)
-        .expect("friend request id");
+    let request_id = request_id.unwrap();
     devices[0]
         .network()
         .accept_friend(request_id, now_ms())
@@ -703,6 +734,22 @@ async fn befriend(devices: &mut [&mut Device]) {
                 .iter()
                 .all(|device| device.contact(friend_account) == Some(ContactState::ACCEPTED))
                 && devices[last].contact(account) == Some(ContactState::ACCEPTED)
+        },
+    )
+    .await;
+    until(
+        devices,
+        friend_account,
+        "mailbox receive keys on every device",
+        Duration::from_secs(60),
+        |devices| {
+            devices.iter().all(|device| {
+                device.receive_keys_ready(if device.account() == account {
+                    friend_account
+                } else {
+                    account
+                })
+            })
         },
     )
     .await;
@@ -1188,7 +1235,7 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
         peer,
         "request reaches d2 only",
         SIBLING_BOUND,
-        |devices| devices[0].contact(peer) == Some(ContactState::PENDING),
+        |devices| devices[0].pending_request(peer) == Some(requested.delivery.request_id),
     )
     .await;
     assert_eq!(d1.contact(peer), None);
@@ -1205,7 +1252,7 @@ async fn accept_on_a_different_sibling(mailbox_down: bool) {
         peer,
         "pending request reaches d1",
         SIBLING_BOUND,
-        |devices| devices[0].contact(peer) == Some(ContactState::PENDING),
+        |devices| devices[0].pending_request(peer) == Some(requested.delivery.request_id),
     )
     .await;
     d2.stop().await;

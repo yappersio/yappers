@@ -13,6 +13,7 @@ use hub_core::{
 use hub_crypto::mailbox::{SlotProposalContext, enrollment_readiness, verify_slot_proposal_batch};
 use redb::{ReadableDatabase, ReadableTable};
 
+mod approved;
 mod complete;
 mod limit;
 mod retention;
@@ -37,6 +38,7 @@ impl MailboxRepository<'_> {
         let read = self.store.database().begin_read()?;
         rows(&read, &prefix(b"slot-proposals/", account))
     }
+
     /// Persists one attended signup target and its original device proof before siblings are online.
     /// No roster, discovery route or ready state is created by this write.
     pub fn begin_store_enrollment(
@@ -100,7 +102,7 @@ impl MailboxRepository<'_> {
             &pending,
             &prefix(b"enrollment/", pending.account),
         )?;
-        merge(&tx, pending.account, pending.store, own)?;
+        merge(&tx, pending.account, pending.store, own, b"slot-proposals/")?;
         tx.commit()?;
         Ok(())
     }
@@ -136,9 +138,11 @@ impl MailboxRepository<'_> {
             let context = SlotProposalContext::enrollment(&pending.certificate.decode()?)?;
             verify_slot_proposal_batch(&batch, &context, manifest)?;
         } else if complete::already_enrolled(&tx, account, target, &batch)? {
-            return Ok(false);
+            let changed = merge(&tx, account, target, batch, b"approved-slots/")?;
+            tx.commit()?;
+            return Ok(changed);
         }
-        let changed = merge(&tx, account, target, batch)?;
+        let changed = merge(&tx, account, target, batch, b"slot-proposals/")?;
         tx.commit()?;
         Ok(changed)
     }
@@ -255,11 +259,12 @@ fn merge(
     account: AccountId,
     store: StoreId,
     batch: SlotProposalBatch,
+    kind: &[u8],
 ) -> MailboxResult<bool> {
     if target(&batch)? != store {
         return Err(MailboxError::InvalidInput("enrollment store"));
     }
-    let id = key(b"slot-proposals/", account, store);
+    let id = key(kind, account, store);
     let mut row = get::<ClientEnrollmentProposals>(tx, &id)?.unwrap_or(ClientEnrollmentProposals {
         account,
         store,
@@ -269,7 +274,22 @@ fn merge(
         ext: Default::default(),
     });
     if row.context != batch.context {
-        return Err(MailboxError::Conflict);
+        if kind != b"approved-slots/" {
+            return Err(MailboxError::Conflict);
+        }
+        row.context = batch.context;
+        row.proposals = BoundedVec::new(Vec::new())
+            .map_err(|_| MailboxError::Capacity(MailboxPool::Control))?;
+    }
+    if kind == b"approved-slots/" {
+        let mut retained = Vec::new();
+        for exact in row.proposals.into_inner() {
+            if complete::already_enrolled(tx, account, store, &exact.decode()?)? {
+                retained.push(exact);
+            }
+        }
+        row.proposals =
+            BoundedVec::new(retained).map_err(|_| MailboxError::Capacity(MailboxPool::Control))?;
     }
     let mut proposals = row.proposals.into_inner();
     let exact = CanonicalBytes::from_value(&batch)?;
@@ -289,7 +309,7 @@ fn merge(
     proposals.sort_by_key(|value| value.decode().map(|value| value.device).ok());
     row.proposals =
         BoundedVec::new(proposals).map_err(|_| MailboxError::Capacity(MailboxPool::Control))?;
-    put(tx, &id, &row, &prefix(b"slot-proposals/", account))?;
+    put(tx, &id, &row, &prefix(kind, account))?;
     Ok(true)
 }
 fn prefix(kind: &[u8], account: AccountId) -> Vec<u8> {

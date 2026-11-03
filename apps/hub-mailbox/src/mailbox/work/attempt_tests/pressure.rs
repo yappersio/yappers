@@ -47,7 +47,7 @@ async fn invalid_solutions_over_fresh_offers_never_contribute_to_either_difficul
             };
             let verified = hub_crypto::mailbox::verify_work_offer_bindings(
                 f.roster.store_id,
-                f.service.shared.store.config().endpoint_key,
+                f.service.shared.store().unwrap().config().endpoint_key,
                 &context.remote_endpoint,
                 f.clock.wall_ms,
                 &binding,

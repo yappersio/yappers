@@ -26,9 +26,10 @@ impl FileBackend {
     pub(crate) fn open(
         path: &Path,
         probe: Option<CapacityProbe>,
+        create: bool,
     ) -> io::Result<(Self, Arc<BackendState>)> {
         let file = OpenOptions::new()
-            .create(true)
+            .create(create)
             .truncate(false)
             .read(true)
             .write(true)
@@ -39,6 +40,12 @@ impl FileBackend {
             }
             TryLockError::Error(error) => error,
         })?;
+        if !create && file.metadata()?.len() == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "mailbox database is empty",
+            ));
+        }
         Ok(Self::from_locked_file(file, path, probe))
     }
 
@@ -70,45 +77,52 @@ impl fmt::Debug for FileBackend {
 
 impl StorageBackend for FileBackend {
     fn len(&self) -> io::Result<u64> {
-        Ok(self.file.metadata()?.len())
+        self.state.record_io(self.file.metadata().map(|m| m.len()))
     }
 
     fn read(&self, offset: u64, output: &mut [u8]) -> io::Result<()> {
-        positional::read_exact(&self.file, offset, output)
+        self.state
+            .record_io(positional::read_exact(&self.file, offset, output))
     }
 
     fn set_len(&self, length: u64) -> io::Result<()> {
-        self.state
-            .check_growth(self.file.metadata()?.len(), length)?;
-        #[cfg(any(test, feature = "swarm-hooks"))]
-        self.state.notify(BackendEvent::BeforeResize)?;
-        self.file.set_len(length)
+        self.state.record_io((|| {
+            self.state
+                .check_growth(self.file.metadata()?.len(), length)?;
+            #[cfg(any(test, feature = "swarm-hooks"))]
+            self.state.notify(BackendEvent::BeforeResize)?;
+            self.file.set_len(length)
+        })())
     }
 
     fn sync_data(&self) -> io::Result<()> {
-        #[cfg(any(test, feature = "swarm-hooks"))]
-        self.state.notify(BackendEvent::BeforeSync)?;
-        self.file.sync_data()?;
-        #[cfg(any(test, feature = "swarm-hooks"))]
-        self.state.notify(BackendEvent::AfterSync)?;
-        Ok(())
+        self.state.record_io((|| {
+            #[cfg(any(test, feature = "swarm-hooks"))]
+            self.state.notify(BackendEvent::BeforeSync)?;
+            self.file.sync_data()?;
+            #[cfg(any(test, feature = "swarm-hooks"))]
+            self.state.notify(BackendEvent::AfterSync)?;
+            Ok(())
+        })())
     }
 
     fn write(&self, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        if bytes.is_empty() {
-            return Ok(());
-        }
-        let length = u64::try_from(bytes.len()).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "file write length exceeds u64")
-        })?;
-        let end = offset.checked_add(length).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "file write offset overflows")
-        })?;
-        self.state.check_growth(self.file.metadata()?.len(), end)?;
-        self.state.check_write(length)?;
-        #[cfg(any(test, feature = "swarm-hooks"))]
-        self.state.notify(BackendEvent::BeforeWrite)?;
-        positional::write_all(&self.file, offset, bytes)
+        self.state.record_io((|| {
+            if bytes.is_empty() {
+                return Ok(());
+            }
+            let length = u64::try_from(bytes.len()).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "file write length exceeds u64")
+            })?;
+            let end = offset.checked_add(length).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "file write offset overflows")
+            })?;
+            self.state.check_growth(self.file.metadata()?.len(), end)?;
+            self.state.check_write(length)?;
+            #[cfg(any(test, feature = "swarm-hooks"))]
+            self.state.notify(BackendEvent::BeforeWrite)?;
+            positional::write_all(&self.file, offset, bytes)
+        })())
     }
 }
 
