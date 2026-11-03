@@ -179,16 +179,16 @@ async fn requested_nodes_install_no_ticket_and_only_a_matching_decision_establis
 }
 
 #[test]
-fn current_discovery_uses_verified_advanced_components_without_replacing_the_live_card() {
+fn unpublished_discovery_advances_without_exposing_an_invite_or_replacing_the_live_card() {
     let alice = Account::new(ALICE, 33);
-    let first = alice
-        .app
-        .current_friend_invite(&alice.device, "Alice")
-        .unwrap();
-    assert_eq!(
-        first.discovery().unwrap().bootstrap.decode().unwrap().epoch,
-        1
-    );
+    let current = || {
+        hub_app::mailbox::codes::own_discovery(alice.app.store(), alice.id, "Alice", |_| {
+            Some(hub_store::mailbox::test_support::owner_service().public_key())
+        })
+        .unwrap()
+    };
+    let first = current();
+    assert_eq!(first.bootstrap.decode().unwrap().epoch, 1);
     current_account::setup::advance_epoch(
         &alice.app,
         &alice.mnemonic,
@@ -196,14 +196,19 @@ fn current_discovery_uses_verified_advanced_components_without_replacing_the_liv
         &alice.operations,
         2,
     );
-    let next = alice
-        .app
-        .current_friend_invite(&alice.device, "Alice")
-        .unwrap();
-    let discovery = next.discovery().unwrap();
+    let discovery = current();
     assert_eq!(discovery.bootstrap.decode().unwrap().epoch, 2);
     assert!(discovery.authority.decode().unwrap().is_latest());
-    assert_ne!(first.discovery_bytes(), next.discovery_bytes());
+    assert_ne!(
+        hub_core::codec::encode_canonical_body(&first).unwrap(),
+        hub_core::codec::encode_canonical_body(&discovery).unwrap()
+    );
+    assert!(matches!(
+        alice.app.current_friend_invite(&alice.device, "Alice"),
+        Err(hub_app::mailbox::codes::CodeError::Repository(
+            hub_store::mailbox::MailboxError::PendingAuthority
+        ))
+    ));
     hub_crypto::mailbox::verify_bootstrap_access(
         alice.id,
         &discovery.bootstrap.decode().unwrap(),

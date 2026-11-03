@@ -19,6 +19,8 @@ mod candidate;
 mod materialize;
 mod park;
 mod policy;
+#[cfg(test)]
+pub(crate) use policy::confirm_policy_for_test;
 mod reconcile;
 mod recovery;
 mod routes;

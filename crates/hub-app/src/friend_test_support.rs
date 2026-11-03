@@ -95,6 +95,41 @@ pub fn publish_own_authority(
         .unwrap();
 }
 
+/// Confirms both components needed for a shareable invite through scripted service results.
+#[cfg(test)]
+pub fn publish_own_discovery(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    card: &hub_core::hub_card::HubCard,
+    now_ms: u64,
+) {
+    publish_own_authority(app, device, card, now_ms);
+    let image = app
+        .store()
+        .mailbox()
+        .current_control_image(card.unsigned.account_id)
+        .unwrap()
+        .unwrap();
+    for exact in image
+        .row()
+        .own_authority
+        .decode()
+        .unwrap()
+        .routes
+        .as_slice()
+    {
+        let service = exact.decode().unwrap().store.decode().unwrap().store_id;
+        crate::mailbox::authority::current::confirm_policy_for_test(
+            app.store(),
+            device,
+            card.unsigned.account_id,
+            service,
+            now_ms,
+        )
+        .unwrap();
+    }
+}
+
 /// Stages R, verifies its complete sender authority and publishes its node through real gates.
 /// Fixture time is explicit. No receipt, received ticket or acceptance is fabricated.
 /// An already retained semantic event returns None without claiming a new admission.

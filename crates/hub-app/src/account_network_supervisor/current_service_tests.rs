@@ -132,35 +132,7 @@ async fn run() {
     .expect("the retry owner commits the decision while Alice is offline");
     let mut a = start(&alice, &service).await;
     wait_contact(&alice, &mut a, bob_id, ContactState::ACCEPTED).await;
-    let inbox = crate::MailboxInbox::new(
-        Arc::clone(&alice),
-        alice_id,
-        a.active_runtime().unwrap().signing_device(),
-    );
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while alice
-            .store()
-            .mailbox()
-            .load_ticket(alice_id, bob_id)
-            .unwrap()
-            .is_none()
-        {
-            b.refresh_after_mutation().await.unwrap();
-            let _ = inbox.fetch(a.active_runtime().unwrap().endpoint()).await;
-            a.refresh_after_mutation().await.unwrap();
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("foreground fetch and verified ticket control must converge");
-    assert!(
-        alice
-            .store()
-            .mailbox()
-            .load_ticket(alice_id, bob_id)
-            .unwrap()
-            .is_some()
-    );
+    wait_ticket(&alice, &mut a, &mut b, bob_id).await;
     for (app, network, peer, bytes) in [
         (&alice, &a, bob_id, b"Alice DM".as_slice()),
         (&bob, &b, alice_id, b"Bob DM".as_slice()),
@@ -248,6 +220,38 @@ async fn run() {
     a.shutdown().await.unwrap();
     b.shutdown().await.unwrap();
     service.shutdown().await;
+}
+
+async fn wait_ticket(
+    app: &Arc<HubApp>,
+    network: &mut AccountNetworkSupervisor,
+    peer: &mut AccountNetworkSupervisor,
+    peer_id: AccountId,
+) {
+    let account = network.identity().unwrap().account_id();
+    let inbox = crate::MailboxInbox::new(
+        Arc::clone(app),
+        account,
+        network.active_runtime().unwrap().signing_device(),
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while app
+            .store()
+            .mailbox()
+            .load_ticket(account, peer_id)
+            .unwrap()
+            .is_none()
+        {
+            peer.refresh_after_mutation().await.unwrap();
+            let _ = inbox
+                .fetch(network.active_runtime().unwrap().endpoint())
+                .await;
+            network.refresh_after_mutation().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("foreground fetch and verified ticket control must converge");
 }
 
 async fn start(app: &Arc<HubApp>, service: &CurrentService) -> AccountNetworkSupervisor {

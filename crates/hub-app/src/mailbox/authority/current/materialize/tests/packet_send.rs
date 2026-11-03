@@ -117,7 +117,7 @@ pub(super) fn confirm(f: &Fixture, publication: &DurablePublication) {
 }
 
 #[test]
-fn first_freeze_requires_both_exact_publications_then_retries_the_same_whole_inner() {
+fn first_freeze_uses_one_confirmed_source_and_replication_keeps_the_same_inner() {
     let f = Fixture::new();
     setup(&f);
     let publications = prepare(&f.store, &f.local.device, &card(&f, 1), 100).unwrap();
@@ -135,7 +135,7 @@ fn first_freeze_requires_both_exact_publications_then_retries_the_same_whole_inn
         Err(MaterializeError::Repository(MailboxError::PendingAuthority))
     ));
     confirm(&f, publications.first().unwrap());
-    assert!(
+    assert_eq!(
         freeze(
             &f.store,
             &f.local.device,
@@ -144,8 +144,10 @@ fn first_freeze_requires_both_exact_publications_then_retries_the_same_whole_inn
             3000,
             Wake::MESSAGE
         )
-        .is_err()
+        .unwrap(),
+        key
     );
+    let first = f.store.mailbox().load_send(key).unwrap().unwrap().inner;
     for publication in publications.iter().skip(1) {
         confirm(&f, publication);
     }
@@ -166,12 +168,14 @@ fn first_freeze_requires_both_exact_publications_then_retries_the_same_whole_inn
         key
     );
     let original = f.store.mailbox().load_send(key).unwrap().unwrap();
+    assert_eq!(original.inner, first);
     let inner: Inner = decode_canonical_body(original.inner.as_ref().unwrap()).unwrap();
     assert_eq!(
         inner.artifact.as_slice(),
         hub_core::codec::encode_canonical_body(&packet).unwrap()
     );
     let proof = inner.authority.unwrap().decode().unwrap();
+    assert_eq!(proof.account.decode().unwrap().routes.len(), 1);
     assert_eq!(
         proof.account.decode().unwrap().manifest_id,
         packet.sender_manifest_id.into_bytes()

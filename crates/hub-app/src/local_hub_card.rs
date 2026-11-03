@@ -238,7 +238,7 @@ pub(crate) async fn publish_for_test(app: &HubApp, network: &crate::AccountNetwo
         let now = hub_core::time::unix_now_ms_saturating();
         let card = app.prepared_local_hub_card(now).unwrap().unwrap();
         if app
-            .publish_local_hub_card_for_active_device(
+            .publish_prepared_authority(
                 runtime.identity(),
                 runtime.endpoint(),
                 &runtime.signing_device(),
@@ -246,7 +246,7 @@ pub(crate) async fn publish_for_test(app: &HubApp, network: &crate::AccountNetwo
                 now,
             )
             .await
-            .is_ok()
+            .is_ok_and(|report| report.complete())
         {
             return;
         }

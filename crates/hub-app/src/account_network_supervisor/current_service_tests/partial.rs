@@ -25,29 +25,15 @@ async fn pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_health
         .await
         .unwrap();
     wait_contact(&bob, &mut b, alice_id, ContactState::PENDING).await;
+    a.shutdown().await.unwrap();
     b.accept_friend(requested.delivery.request_id, now())
         .await
         .unwrap();
+    publish(&bob, &b).await;
+    b.refresh_after_mutation().await.unwrap();
+    let mut a = start(&alice, &service).await;
     wait_contact(&alice, &mut a, bob_id, ContactState::ACCEPTED).await;
-    let inbox = crate::MailboxInbox::new(
-        Arc::clone(&alice),
-        alice_id,
-        a.active_runtime().unwrap().signing_device(),
-    );
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while alice
-            .store()
-            .mailbox()
-            .load_ticket(alice_id, bob_id)
-            .unwrap()
-            .is_none()
-        {
-            let _ = inbox.fetch(a.active_runtime().unwrap().endpoint()).await;
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap();
+    wait_ticket(&alice, &mut a, &mut b, bob_id).await;
     b.shutdown().await.unwrap();
     a.shutdown().await.unwrap();
     service.pause().await;
@@ -112,17 +98,32 @@ async fn pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_health
             &mut OsEntropy,
         )
         .unwrap();
-    let report = a
-        .retry_delivery(bob_id, packet.envelope.delivery_id, now())
-        .await
-        .unwrap();
-    assert!(report.mailbox_acknowledged > 0);
     let key = hub_store::mailbox::send_intent::SendKey {
         account: alice_id,
         logical_id: packet.envelope.delivery_id,
         revision: 0,
         kind: hub_core::mailbox::copy::InnerKind::PACKET,
     };
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            a.retry_delivery(bob_id, packet.envelope.delivery_id, now())
+                .await
+                .unwrap();
+            let intent = alice.store().mailbox().load_send(key).unwrap().unwrap();
+            if intent
+                .row
+                .destinations
+                .as_slice()
+                .iter()
+                .any(|destination| destination.decode().unwrap().ever_committed)
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the healthy store confirms durable custody while its mirror stays offline");
     let frozen = alice
         .store()
         .mailbox()

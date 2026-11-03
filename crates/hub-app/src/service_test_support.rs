@@ -114,7 +114,31 @@ impl CurrentService {
             loop {
                 let now = hub_core::time::unix_now_ms_saturating();
                 let card = node.prepare_local_hub_card(app, now).unwrap();
-                if node.publish_local_hub_card(app, &card, now).await.is_ok() {
+                let published = node.publish_local_hub_card(app, &card, now).await.is_ok();
+                let repo = app.store().mailbox();
+                let complete = self.catalog.stores().all(|source| {
+                    [
+                        hub_core::mailbox::records::RecordKind::ACCOUNT_AUTHORITY,
+                        hub_core::mailbox::records::RecordKind::REQUEST_POLICY,
+                        hub_core::mailbox::records::RecordKind::RECOVERY,
+                    ]
+                    .into_iter()
+                    .all(|kind| {
+                        let job = hub_store::mailbox::restore::publication_job(
+                            node.identity().account_id(),
+                            node.identity().device_id(),
+                            node.identity().device_generation(),
+                            source.pin().store_id(),
+                            kind,
+                        );
+                        repo.current_publication(node.identity().account_id(), job)
+                            .unwrap()
+                            .is_some_and(|p| {
+                                p.published() && repo.publication_source_current(&p).unwrap()
+                            })
+                    })
+                });
+                if published && complete {
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(25)).await;

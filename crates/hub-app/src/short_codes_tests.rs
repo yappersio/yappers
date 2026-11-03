@@ -325,7 +325,7 @@ async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
     let friend = alice
         .app
         .short_codes()
-        .friend_code(&registry.inner, &alice.invite(), now)
+        .friend_code(&registry.inner, &alice.published_invite(), now)
         .await
         .unwrap();
     let space = alice
@@ -357,6 +357,7 @@ async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
             alice.authority.operations(),
             index + 2,
         );
+        let _ = alice.published_invite();
         sender.send(Arc::clone(&alice.device)).unwrap();
         registry
             .wait_for_seed(friend_seed, index as usize + 2)
@@ -377,6 +378,7 @@ async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
             alice.authority.operations(),
             index + 8,
         );
+        let _ = alice.published_invite();
         sender.send(Arc::clone(&alice.device)).unwrap();
         registry
             .wait_for_seed(friend_seed, index as usize + 9)
@@ -457,7 +459,14 @@ struct LocalAccount {
 }
 
 impl LocalAccount {
-    fn invite(&self) -> FriendInvite {
+    /// Confirms mailbox publications before returning a shareable fixture invite.
+    fn published_invite(&self) -> FriendInvite {
+        crate::friend_test_support::publish_own_discovery(
+            &self.app,
+            &self.device,
+            &self.card,
+            NOW_MS,
+        );
         let label = self.app.short_codes().local_label(self.account_id);
         self.app
             .current_friend_invite(&self.device, label.as_deref().unwrap_or(""))
@@ -466,7 +475,7 @@ impl LocalAccount {
 
     /// Exact current discovery shared by permanent and temporary friend codes.
     fn code_invite(&self) -> FriendInvite {
-        self.invite()
+        self.published_invite()
     }
 }
 
@@ -498,7 +507,7 @@ async fn a_friend_code_stands_for_the_invite_and_a_request_goes_out() {
     let registry = MemoryShortCodeRegistry::default();
     name_profile(&alice, "Alice");
 
-    let invite = alice.invite();
+    let invite = alice.published_invite();
     let text = invite.encode();
     let binary = ticket_binary(ShortTicketKind::FriendInvite, &text).unwrap();
     let code = alice
@@ -559,7 +568,7 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
     let alice = local_account(ALICE_WORDS, "rf1-alice", 47).await;
     let bob = local_account(BOB_WORDS, "rf1-bob", 71).await;
     let registry = MemoryShortCodeRegistry::default();
-    let invite = alice.invite();
+    let invite = alice.published_invite();
     let code = alice
         .app
         .short_codes()
@@ -570,7 +579,7 @@ async fn another_account_cannot_publish_for_someone_elses_code() {
     // Bob's own invite, sealed under Alice's code with Bob's own key, as
     // anyone holding the code can.
     let attacker = ShortCodePublisher::generate(&mut PatternEntropy(0x61)).unwrap();
-    let bob_text = bob.invite().encode();
+    let bob_text = bob.published_invite().encode();
     let bob_ticket = ticket_binary(ShortTicketKind::FriendInvite, &bob_text).unwrap();
     let forge = |secret| {
         seal_short_ticket(
@@ -643,7 +652,7 @@ async fn a_short_friend_code_expires_after_a_day_and_is_made_anew() {
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
     let code = codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     let ends = NOW_MS + crate::FRIEND_CODE_LIFETIME_MS;
@@ -690,7 +699,7 @@ async fn the_permanent_friend_code_round_trips_and_rotates() {
     let alice = local_account(ALICE_WORDS, "rf1-permanent-alice", 57).await;
     let bob = local_account(BOB_WORDS, "rf1-permanent-bob", 77).await;
     let registry = MemoryShortCodeRegistry::default();
-    let invite = alice.invite();
+    let invite = alice.published_invite();
     let permanent = alice
         .app
         .short_codes()
@@ -845,7 +854,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     let friend = alice
         .app
         .short_codes()
-        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     let lasting = alice
@@ -911,11 +920,11 @@ async fn a_rotated_friend_code_replaces_the_old_one() {
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
     let old = codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     let new = codes
-        .rotate_friend_code(&registry, &alice.invite(), NOW_MS)
+        .rotate_friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     assert_ne!(old, new);
@@ -946,7 +955,7 @@ async fn a_request_by_an_invite_resolved_before_a_rotation_still_arrives() {
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
     let old = codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     let ResolvedShortCode::FriendInvite {
@@ -962,7 +971,7 @@ async fn a_request_by_an_invite_resolved_before_a_rotation_still_arrives() {
     };
 
     codes
-        .rotate_friend_code(&registry, &alice.invite(), NOW_MS)
+        .rotate_friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     registry.clear();
@@ -989,7 +998,7 @@ async fn the_friend_code_follows_current_discovery_components() {
     let bob = local_account(BOB_WORDS, "t33-follow-bob", 59).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    let initial = alice.invite();
+    let initial = alice.published_invite();
     let code = codes
         .friend_code(&registry, &initial, NOW_MS)
         .await
@@ -1002,6 +1011,7 @@ async fn the_friend_code_follows_current_discovery_components() {
         alice.authority.operations(),
         2,
     );
+    let _ = alice.published_invite();
     let stranger = DeviceKeyBundle::generate(1, &mut PatternEntropy(0x71)).unwrap();
     assert!(codes.follow_current_card(&stranger, NOW_MS).is_err());
     assert!(codes.follow_current_card(&alice.device, NOW_MS).unwrap());
@@ -1018,7 +1028,7 @@ async fn the_friend_code_follows_current_discovery_components() {
     else {
         panic!("expected friend discovery");
     };
-    let current = alice.invite();
+    let current = alice.published_invite();
     assert_eq!(resolved.discovery_bytes(), current.discovery_bytes());
     assert_ne!(resolved.discovery_bytes(), initial.discovery_bytes());
     assert_eq!(
@@ -1040,7 +1050,7 @@ async fn a_large_live_card_keeps_discovery_bounded_and_can_still_be_befriended()
     let bob = local_account(BOB_WORDS, "t33-large-bob", 61).await;
     let registry = MemoryShortCodeRegistry::default();
     let codes = alice.app.short_codes();
-    let before = alice.invite();
+    let before = alice.published_invite();
     let code = codes.friend_code(&registry, &before, NOW_MS).await.unwrap();
     let large = rotated_card(&alice, 2, padding_relay_urls(&alice));
     assert!(encode_canonical_body(&large).unwrap().len() > QR_HUB_CARD_PAYLOAD_BYTES);
@@ -1680,12 +1690,12 @@ async fn the_asked_for_friend_code_goes_out_first_and_alone() {
     let registry = PkarrShortCodeRegistry::over_simulated(&[&relay]);
     let codes = alice.app.short_codes();
     let permanent = codes
-        .permanent_friend_code(&registry, &alice.invite(), NOW_MS)
+        .permanent_friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     let permanent_records = relay.taken().len();
     let short = codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     let short_records = relay.taken().len() - permanent_records;
@@ -1706,12 +1716,12 @@ async fn the_asked_for_friend_code_goes_out_first_and_alone() {
         NOW_MS + 240_000,
     );
     assert_ne!(renewed, alice.card);
-    let before_renewal = alice.invite();
+    let before_renewal = alice.published_invite();
     alice
         .app
         .install_local_hub_card(&renewed, NOW_MS + 240_000)
         .unwrap();
-    let after_renewal = alice.invite();
+    let after_renewal = alice.published_invite();
     assert_eq!(
         before_renewal.discovery_bytes(),
         after_renewal.discovery_bytes()
@@ -1724,7 +1734,7 @@ async fn the_asked_for_friend_code_goes_out_first_and_alone() {
     );
     assert_eq!(
         codes
-            .permanent_friend_code(&registry, &alice.invite(), NOW_MS)
+            .permanent_friend_code(&registry, &alice.published_invite(), NOW_MS)
             .await,
         Ok(permanent)
     );
@@ -1734,7 +1744,7 @@ async fn the_asked_for_friend_code_goes_out_first_and_alone() {
     // the short one publishes it alone, and the permanent one follows.
     name_profile(&alice, "Alice");
     codes
-        .friend_code(&registry, &alice.invite(), NOW_MS)
+        .friend_code(&registry, &alice.published_invite(), NOW_MS)
         .await
         .unwrap();
     assert_eq!(relay.taken().len(), permanent_records + 2 * short_records);

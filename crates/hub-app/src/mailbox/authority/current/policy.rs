@@ -162,3 +162,39 @@ impl PolicySource {
         })
     }
 }
+
+#[cfg(test)]
+pub(crate) fn confirm_policy_for_test(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account: hub_core::ids::AccountId,
+    service: StoreId,
+    now: u64,
+) -> Result<(), AuthorityPublishError> {
+    let repo = store.mailbox();
+    let job = hub_store::mailbox::restore::publication_job(
+        account,
+        device.device_id(),
+        device.generation(),
+        service,
+        RecordKind::REQUEST_POLICY,
+    );
+    let previous = repo.current_publication(account, job)?;
+    let publication = match previous {
+        Some(publication) if repo.publication_source_current(&publication)? => publication,
+        previous => {
+            let head = previous.as_ref().map(|p| p.head().decode()).transpose()?;
+            prepare(store, device, account, service)?.persist(
+                store,
+                head,
+                previous.as_ref(),
+                now,
+            )?
+        }
+    };
+    let count = publication.head().decode()?.page_count;
+    for index in publication.next_page()..count {
+        repo.record_publication_result(&publication, index, index + 1 == count)?;
+    }
+    Ok(())
+}
