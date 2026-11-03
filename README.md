@@ -146,3 +146,14 @@ the ordinary site build still has no dependencies and needs no asset-generation 
 changes and restoration, SVG offscreen pausing, scene playback and the responsive story in
 Relay, Open Sky and Threshold, in English and Turkish. On phones and tablets the diagram
 shows a complete overview; with reduced motion the explanation reads as a compact article.
+
+## Invite and architecture copy checks
+
+Use `--widths 375,768,1440` with `tools/preview_check.mjs` to focus the viewport sweep.
+The checker includes the invite card and the architecture points in rendered geometry and
+contrast captures. For contrast at those three widths, add `--contrast-only --capture` and
+run `python tools/contrast_check.py output/batch14/contrast-results.json` afterward.
+
+The invite illustration uses a localized label and QR icon, with no example web endpoint.
+The architecture copy describes sync between online devices and history held by members;
+it does not promise that device-local settings such as appearance sync to other devices.
