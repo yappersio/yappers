@@ -22,6 +22,24 @@ pub(super) async fn from_grant(
     let mut earlier = vec![(before, sent)];
     let mut previous_floor = None;
     for phase in ["join", "rejoin"] {
+        let latest = earlier.iter().try_fold(0u64, |latest, (_, sent)| {
+            sent["createdAtMs"]
+                .as_u64()
+                .map(|created| latest.max(created))
+                .ok_or("signed pre-anchor message time missing")
+        })?;
+        // All bots share this clock. Establish the ordering before signing the join;
+        // exclusion is still checked against the actual signed anchor, without grace.
+        let budget =
+            std::time::Duration::from_millis(hub_core::limits::ALLOWED_CLOCK_SKEW_MS + 1_000);
+        if !exec.wait_until(budget, || crate::now_ms() > latest).await {
+            return Err(format!(
+                "{phase}: joining clock did not pass pre-anchor message time {latest}"
+            ));
+        }
+        exec.log
+            .write(&json!({"event":"coverage_history_ready", "phase":phase,
+            "latestPreCreatedAtMs":latest, "nowMs":crate::now_ms()}));
         let evidence = join(exec, owner, member, member_id, space).await?;
         let channel_id = channel.as_str().ok_or("channel ID missing")?;
         let history = &evidence["channels"][channel_id];
