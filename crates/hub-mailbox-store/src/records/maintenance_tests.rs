@@ -180,3 +180,74 @@ fn truncated_candidate_and_gc_head_are_integrity_failures() {
         );
     }
 }
+
+#[test]
+fn a_large_retired_record_keeps_bounded_cleanup_prompt_across_other_domains() {
+    let mut plan = Plan::DEFAULT_CERTIFICATE;
+    plan.authority_max_snapshots = 2;
+    let f = Fixture::with_plan(1, plan);
+    publish(
+        &f,
+        &publication(
+            &f,
+            RecordKind::ACCOUNT_AUTHORITY,
+            1,
+            1,
+            None,
+            &vec![vec![1; MAX_RECORD_PAGE_BYTES]; 20],
+        ),
+    );
+    for id in [2, 3] {
+        publish(
+            &f,
+            &publication(
+                &f,
+                RecordKind::ACCOUNT_AUTHORITY,
+                id,
+                u64::from(id),
+                Some([id - 1; 32]),
+                &[vec![id; 40]],
+            ),
+        );
+    }
+    let key = schema::record_key(f.allocation, RecordKind::ACCOUNT_AUTHORITY, &[1; 32]);
+    let mut cursor = crate::MaintenanceCursor::default();
+    let mut cleanup_turns = 0;
+    for turn in 0..40 {
+        let outcome = f.store.maintenance_turn(f.clock, &mut cursor).unwrap();
+        let remains = f
+            .store
+            .read(|tx| tables::raw_get(tx, schema::RECORD_GC, &key))
+            .unwrap()
+            .is_some();
+        if !remains {
+            break;
+        }
+        if turn > 0 {
+            assert!(
+                outcome.more_due_work,
+                "record cleanup was throttled by another domain"
+            );
+        }
+        if turn % 4 == 1 {
+            cleanup_turns += 1;
+            assert!(outcome.processed > 0 && outcome.processed <= 5);
+        }
+    }
+    assert!(cleanup_turns >= 2);
+    assert!(
+        f.store
+            .read(|tx| tables::raw_get(tx, schema::RECORD_GC, &key))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        get(&f, RecordKind::ACCOUNT_AUTHORITY, None, 0)
+            .unwrap()
+            .head
+            .decode()
+            .unwrap()
+            .record_id,
+        [3; 32]
+    );
+}

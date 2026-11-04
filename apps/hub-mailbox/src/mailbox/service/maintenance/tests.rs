@@ -42,8 +42,27 @@ async fn failed_clock_with_pending_hints_never_spins_and_retries_after_one_secon
     backoff(false).await;
 }
 #[tokio::test(start_paused = true)]
-async fn an_idle_turn_with_pending_hints_also_backs_off() {
+async fn an_idle_turn_without_hints_backs_off() {
     backoff(true).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn pending_work_crosses_empty_phases_then_idle_backs_off() {
+    let f = Fixture::new(46).await;
+    let sample = f.clock;
+    let shared = shared(&f, Arc::new(move || Some(sample)));
+    shared.maintenance.lock().unwrap().hint(f.roster.allocation);
+    for _ in 0..3 {
+        assert_eq!(
+            scheduler::maintain(&shared).await,
+            tokio::time::Instant::now()
+        );
+    }
+    assert_eq!(
+        scheduler::maintain(&shared).await - tokio::time::Instant::now(),
+        std::time::Duration::from_secs(1)
+    );
+    f.close().await;
 }
 async fn backoff(healthy: bool) {
     let f = Fixture::new(47).await;
@@ -57,7 +76,9 @@ async fn backoff(healthy: bool) {
             healthy.then_some(sample)
         }),
     );
-    shared.maintenance.lock().unwrap().hint(f.roster.allocation);
+    if !healthy {
+        shared.maintenance.lock().unwrap().hint(f.roster.allocation);
+    }
     let deadline = scheduler::maintain(&shared).await;
     assert_eq!(count.load(Ordering::SeqCst), 1);
     assert_eq!(

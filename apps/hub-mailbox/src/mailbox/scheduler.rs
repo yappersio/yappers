@@ -211,8 +211,9 @@ async fn run(
             receiver.recv().await
         } else {
             tokio::select! {
-                job=receiver.recv()=>job,
+                biased;
                 _=stopped.changed()=>{receiver.close();closing=true;receiver.recv().await},
+                job=receiver.recv()=>job,
                 _=tokio::time::sleep_until(next_maintenance)=>{
                     next_maintenance = maintain(&shared).await;
                     continue;
@@ -251,10 +252,11 @@ async fn run(
 
 pub(super) async fn maintain(shared: &Arc<Shared>) -> Instant {
     let maintenance = Arc::clone(shared);
-    let progressed = tokio::task::spawn_blocking(move || maintenance.maintain())
+    let more_due_work = tokio::task::spawn_blocking(move || maintenance.maintain())
         .await
         .unwrap_or(false);
-    if progressed && shared.maintenance_pending() {
+    if more_due_work {
+        tokio::task::yield_now().await;
         Instant::now()
     } else {
         Instant::now() + MAINTENANCE_BACKOFF

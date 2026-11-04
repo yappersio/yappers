@@ -4,7 +4,8 @@
 
 use super::{HostError, HostIdentity, LEDGER_FILE, MESSAGE_FILE};
 use crate::{
-    PushGateway, Service, ServiceConfigError, ServiceStartError, mailbox::PushAdapterError,
+    PushGateway, Service, ServiceConfigError, ServiceStartError,
+    mailbox::{PushAdapterError, PushDispatchTurn},
 };
 use hub_mailbox_store::{Store, StoreError};
 use hub_net::{
@@ -18,6 +19,8 @@ use tokio::{sync::watch, task::JoinHandle};
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 const STOP_TIMEOUT: Duration = Duration::from_secs(12);
 
+#[cfg(test)]
+mod push_tests;
 #[cfg(test)]
 mod tests;
 
@@ -241,27 +244,50 @@ impl Drop for HostedService {
 fn spawn_push(
     gateway: PushGateway,
     service: Arc<Service>,
-    mut cancel: watch::Receiver<bool>,
+    cancel: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(1));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tokio::select! {
-                biased;
-                _ = cancel.changed() => break,
-                _ = interval.tick() => {
-                    tokio::select! {
-                        biased;
-                        _ = cancel.changed() => break,
-                        result = gateway.flush(&service) => {
-                            if let Err(error) = result {
-                                tracing::warn!(error = ?error, "mailbox wake dispatch failed");
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        run_push(|| gateway.flush_turn(&service), cancel).await;
     })
+}
+
+async fn run_push<F, Fut>(mut flush: F, mut cancel: watch::Receiver<bool>)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<PushDispatchTurn, PushAdapterError>>,
+{
+    let mut delay = Duration::ZERO;
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancel.changed() => break,
+            _ = async {
+                if delay.is_zero() {
+                    // Give cancellation, custody and other foreground tasks a turn
+                    // between bounded batches, even with a continuously full queue.
+                    tokio::task::yield_now().await;
+                } else {
+                    tokio::time::sleep(delay).await;
+                }
+            } => {}
+        }
+        let result = tokio::select! {
+            biased;
+            _ = cancel.changed() => break,
+            result = flush() => result,
+        };
+        delay = match result {
+            Ok(turn) => turn.retry_after.unwrap_or_else(|| {
+                if turn.attempted == 0 {
+                    Duration::from_secs(1)
+                } else {
+                    Duration::ZERO
+                }
+            }),
+            Err(error) => {
+                tracing::warn!(error = ?error, "mailbox wake dispatch failed");
+                Duration::from_secs(1)
+            }
+        };
+    }
 }

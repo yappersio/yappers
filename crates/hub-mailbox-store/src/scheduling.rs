@@ -10,7 +10,7 @@ use hub_core::mailbox::{
 use crate::{Result, Store, StoreError, schema, tables};
 
 mod maintenance;
-pub use maintenance::MaintenanceCursor;
+pub use maintenance::{MaintenanceCursor, MaintenanceOutcome};
 
 impl Store {
     /// Whether charged current/candidate/retired records reached the 75% pressure gate.
