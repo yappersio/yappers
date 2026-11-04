@@ -904,6 +904,44 @@ fn new_member_wait_holds_a_new_members_first_messages() {
     assert_eq!(owner.texts(room_id, channel_id), texts(&["welcome"]));
 }
 
+#[test]
+fn backdated_creates_keep_their_causal_wait_and_slow_mode() {
+    let owner = TestAccount::create("causal-pacing-owner");
+    let member = TestAccount::create("causal-pacing-member");
+    let (room, channel) = room_with_members(&owner, &[&member], 1_000);
+    member.send(room, channel, "historical", 5_000);
+    owner
+        .app
+        .scoped_rooms()
+        .set_new_member_wait(owner.device(), room, 10, 1_000_000)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .set_channel_slow_mode(owner.device(), room, channel, 30, 1_000_001)
+        .unwrap();
+    sync_governance(&owner, &member, room, channel);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(true));
+    member.send(room, channel, "before wait", 10_000);
+    member.send(room, channel, "after wait", 650_000);
+    member.send(room, channel, "too soon", 650_001);
+    pacing::MODIFIED_CLIENT.with(|modified| modified.set(false));
+    import_scope(
+        &member,
+        &owner,
+        room,
+        lane_of(&member, room, channel, member.account_id()),
+    );
+    assert_eq!(
+        owner.texts(room, channel),
+        texts(&["historical", "after wait"])
+    );
+    assert_eq!(
+        member.texts(room, channel),
+        texts(&["historical", "after wait"])
+    );
+}
+
 /// P-MODERATION-SCALE section 1: what a device held of pruned content is
 /// deleted a page at a time behind a cursor kept in its index, each commit
 /// taking the next page, until a fingerprint marks every job done.

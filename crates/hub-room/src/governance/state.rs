@@ -58,7 +58,7 @@ use hub_core::{
         RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
         RoomWordFilterSetAction, derive_space_key_line_id,
     },
-    room_scoped_governance::{SpaceField, SubjectKey},
+    room_scoped_governance::SubjectKey,
     wire::Ed25519PublicKey,
 };
 
@@ -925,25 +925,23 @@ fn level_of(mode: RoomChannelAccessMode) -> u8 {
 }
 
 impl GovernanceEvaluator {
-    /// Each word-filter part at a signed anchor, using the ordinary subject resolver.
+    /// Current records of selected subjects at the writer's signed anchor.
     #[must_use]
-    pub fn word_filter_records_at(&self, heads: &[RoomOperationId]) -> Vec<RoomOperationId> {
+    pub fn records_at(
+        &self,
+        heads: &[RoomOperationId],
+        subjects: &[SubjectKey],
+    ) -> Vec<RoomOperationId> {
         let ctx = self.quiet();
-        std::iter::once(SubjectId::of(&SubjectKey::SpaceField(
-            SpaceField::WordFilter,
-        )))
-        .chain(
-            (0..hub_core::limits::ROOM_WORD_FILTER_PAGES)
-                .filter_map(|page| u8::try_from(page).ok())
-                .map(SubjectId::WordFilterPage),
-        )
-        .filter_map(|subject| {
-            current_among(&ctx, subject, |node| {
-                self.anchor_holds(heads, ctx.graph().nodes[node].id())
+        subjects
+            .iter()
+            .filter_map(|key| {
+                current_among(&ctx, SubjectId::of(key), |node| {
+                    self.anchor_holds(heads, ctx.graph().nodes[node].id())
+                })
             })
-        })
-        .map(|node| ctx.graph().nodes[node].id())
-        .collect()
+            .map(|node| ctx.graph().nodes[node].id())
+            .collect()
     }
 
     /// The governance every read goes through, from the current verdicts

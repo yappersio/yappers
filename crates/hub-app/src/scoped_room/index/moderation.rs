@@ -293,10 +293,60 @@ impl IndexBatch<'_> {
             .map(|previous| previous.created_at_ms))
     }
 
+    fn pacing_at(
+        &mut self,
+        position: LanePosition,
+        created: u64,
+    ) -> Result<(u16, u16), ScopedRoomError> {
+        let state = self.state()?;
+        let rules = state.moderation();
+        let channel = position.chain.channel_id;
+        if rules.pacing_versions(channel).next().is_none() {
+            return Ok((0, 0));
+        }
+        let current = (
+            rules.slow_mode_seconds(channel),
+            rules.new_member_wait_minutes(),
+        );
+        let chain = IndexChain::of(self.room_id, position.chain)?;
+        let (start, _) = chain.positions(0, 0);
+        let end = chain.position_key(position.author_seq, RoomOperationId::from_bytes(MAX_ID));
+        let Some((key, value)) = self.rows.last(Table::LaneAnchors, &start, &end)? else {
+            return Ok((
+                rules.slow_mode_seconds_at(channel, created),
+                rules.new_member_wait_minutes_at(created),
+            ));
+        };
+        let (_, anchor_id) = position_of(&key)?;
+        let anchored = self.content(anchor_id)?.ok_or_else(corrupt)?.created_at_ms;
+        if !super::super::moderation::anchor_is_fresh(created, anchored) {
+            return Ok(current);
+        }
+        let anchor = decode_canonical_body::<RoomScopedAnchor>(&value)?;
+        let heads = anchor_heads(&anchor);
+        for version in rules.pacing_versions(channel) {
+            if super::super::moderation::omitted_rule_is_stale(created, version.created_at_ms)
+                && !governance::anchor_holds(self.app, self.room_id, &heads, version.operation_id)?
+            {
+                return Ok(current);
+            }
+        }
+        use hub_core::room_scoped_governance::{ChannelField, SpaceField, SubjectKey};
+        let subjects = [
+            SubjectKey::ChannelField {
+                channel_id: channel,
+                field: ChannelField::SlowMode,
+            },
+            SubjectKey::SpaceField(SpaceField::NewMemberWait),
+        ];
+        let records = governance::records_at(self.app, self.room_id, &heads, &subjects)?;
+        Ok(rules.pacing_values(channel, &records))
+    }
+
     /// 6e E3: whether the create stored as `row` was signed while its author
     /// was a newcomer on probation (`super::super::probation`): within a day
-    /// of its incarnation's join, under the new-member wait in force at its
-    /// signed time, and not exempt where its lane rests -- judged at the
+    /// of its incarnation's join, under the new-member wait at its causal
+    /// position, and not exempt where its lane rests -- judged at the
     /// create's own position, never by current state.
     pub(super) fn newcomer_at(&mut self, row: &ContentRow) -> Result<bool, ScopedRoomError> {
         if self.rows.mirror.is_some() {
@@ -313,7 +363,7 @@ impl IndexBatch<'_> {
         created_at_ms: u64,
     ) -> Result<Option<u64>, ScopedRoomError> {
         let state = self.state()?;
-        let minutes = state.moderation().new_member_wait_minutes_at(created_at_ms);
+        let (_, minutes) = self.pacing_at(position, created_at_ms)?;
         let Some(joined) = state.joined_at(position.chain.membership) else {
             return Ok(None);
         };
@@ -393,14 +443,13 @@ impl IndexBatch<'_> {
         if exempt || !moderation.has_pacing_settings() {
             return Ok(None);
         }
-        let seconds = moderation.slow_mode_seconds_at(lane.channel_id, row.created_at_ms);
+        let (seconds, minutes) = self.pacing_at(lane.at(row.seq), row.created_at_ms)?;
         if seconds > 0 {
             let previous = self.previous_creates(operation_id, row, 0, 1)?;
             if within_slow_mode(row.created_at_ms, previous.first().copied(), seconds) {
                 return Ok(Some(ModerationCover::SlowMode));
             }
         }
-        let minutes = moderation.new_member_wait_minutes_at(row.created_at_ms);
         if minutes > 0
             && let Some(joined_at_ms) = state.joined_at(lane.membership)
             && within_new_member_wait(row.created_at_ms, joined_at_ms, minutes)
