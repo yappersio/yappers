@@ -61,6 +61,18 @@ pub(super) async fn run(exec: &Exec, stores: &mut Stores) -> Result<(), String> 
         .await?;
         enrollment::ready(exec, &account.devices[0], 2).await?;
     }
+    // Signup must acquire peer tickets without an explicit foreground transition.
+    for (account, peer) in [(&a, &bid), (&b, &aid)] {
+        poll(
+            exec,
+            &account.devices[0],
+            "coverage_mailbox_state",
+            json!({"peer":peer}),
+            |v| v["peerTicket"]["current"] == true && v["peerTicket"]["ticket"] == true,
+        )
+        .await?;
+    }
+    super::mailbox::confirm_handoff(exec, &a, &b, &aid, &bid).await?;
     // The existing check requires Sent before stopping the sender and restarting the recipient.
     enrollment::offline_delivery(exec).await
 }

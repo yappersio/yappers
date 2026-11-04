@@ -154,6 +154,25 @@ async fn fresh_accounts_use_direct_contact_during_signup_outage_and_then_mailbox
                         .unwrap().is_some()
                     && devices[1].app.store().mailbox().load_ticket(peer, account)
                         .unwrap().is_some()
+                    && devices.iter().all(|device| {
+                        let pin = mailbox.catalog.stores().next().unwrap().pin();
+                        let repo = device.app.store().mailbox();
+                        let snapshot = repo
+                            .prepare_slot(
+                                device.account(),
+                                device.keys(),
+                                pin.store_id(),
+                                pin.service_key(),
+                                None,
+                            )
+                            .unwrap()
+                            .own_grant_snapshot(device.app.store(), device.keys())
+                            .unwrap();
+                        // Local tickets alone do not prove the store installed their grants.
+                        repo.store_control(device.account(), pin.store_id())
+                            .unwrap()
+                            .is_some_and(|row| row.ready && row.grant_digest == snapshot.digest())
+                    })
             },
         )
         .await;

@@ -271,14 +271,19 @@ impl ManifestRefreshIngress {
                 }
                 let catalog = self.app.mailbox_catalog()?;
                 let before = repo.own_control_revision(account)?;
-                crate::mailbox::tickets::prepare_reply_grants(
+                let grants = crate::mailbox::tickets::prepare_reply_grants(
                     false,
                     self.app.store(),
                     account,
                     unsigned.requester_account,
                     &self.local_device,
                     |id| catalog.pin(id).map(|pin| pin.service_key()),
-                )?;
+                );
+                if before != repo.own_control_revision(account)? {
+                    self.app.signal_mailbox_work(account);
+                    self.app.notify_account_state_changed(account);
+                }
+                grants?;
                 let certificate = repo
                     .preferred_device_certificate(account, self.local_device.device_id())?
                     .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
@@ -295,9 +300,6 @@ impl ManifestRefreshIngress {
                     &certificate,
                     |id| catalog.pin(id).map(|pin| pin.service_key()),
                 )?;
-                if before != repo.own_control_revision(account)? {
-                    self.app.signal_mailbox_work(account);
-                }
                 Ok(Some(hub_core::codec::CanonicalBytes::from_value(
                     &exchange,
                 )?))
@@ -1020,6 +1022,10 @@ pub enum ManifestRefreshNetworkError {
     #[error("friend packet refresh failed: {0}")]
     FriendPacket(Box<crate::FriendPacketAuthoringError>),
 }
+
+#[cfg(test)]
+#[path = "network/grant_publication_tests.rs"]
+mod grant_publication_tests;
 
 #[cfg(test)]
 mod tests {
