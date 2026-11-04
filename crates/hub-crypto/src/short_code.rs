@@ -355,7 +355,7 @@ impl std::fmt::Debug for ShortCode {
 }
 
 /// What a publisher seals under a code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ShortTicket<'a> {
     pub kind: ShortTicketKind,
     /// The ticket's binary form.
@@ -371,7 +371,7 @@ pub struct ShortTicket<'a> {
 }
 
 /// A ticket opened from its chunks and checked against its code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OpenedShortTicket {
     pub kind: ShortTicketKind,
     pub ticket: Vec<u8>,
@@ -382,6 +382,28 @@ pub struct OpenedShortTicket {
     /// The work its owner asks of a friend request from a stranger, as it
     /// signed it; `0` for none.
     pub friend_request_work_bits: u8,
+}
+
+impl std::fmt::Debug for ShortTicket<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ShortTicket")
+            .field("kind", &self.kind)
+            .field("ticket_bytes", &self.ticket.len())
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for OpenedShortTicket {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OpenedShortTicket")
+            .field("kind", &self.kind)
+            .field("ticket_bytes", &self.ticket.len())
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
 }
 
 /// Seals `ticket` under the short code `code`, which [`ShortCode::bind`]
