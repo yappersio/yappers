@@ -534,7 +534,11 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         if let Some(delay) = report.retry_in {
                             // A persisted request deadline is independent of the
                             // ordinary idle interval; never postpone due startup work.
-                            sweeps.at = sweeps.at.min(tokio::time::Instant::now() + delay.max(std::time::Duration::from_millis(1)));
+                            // The short floor keeps a deadline left in the past from spinning.
+                            sweeps.at = sweeps.at.min(
+                                tokio::time::Instant::now()
+                                    + delay.max(std::time::Duration::from_millis(250)),
+                            );
                         }
                         if let Some(error) = report.issue {
                             tracing::debug!(?error, "request continuation remains pending");
