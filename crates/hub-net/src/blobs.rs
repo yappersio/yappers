@@ -1,6 +1,10 @@
 //! Maintained Iroh Blobs adapter for immutable ciphertext.
 
 mod bounded_get;
+mod journal;
+#[cfg(any(test, feature = "test-support"))]
+pub use journal::BlobReconciliationMetrics;
+pub use journal::{CheckedCiphertext, CiphertextInventory, ContentPinMutationObserver};
 pub mod providers;
 use bounded_get::BoundedGet;
 
@@ -64,6 +68,10 @@ pub struct FilesystemBlobStore {
     /// it) among themselves, without excluding the reads `operations` admits:
     /// installing a fetched file's pin never waits for a serve to finish.
     pin_writes: Arc<tokio::sync::Mutex<()>>,
+    pin_journal: Arc<journal::PinJournal>,
+    #[cfg(any(test, feature = "test-support"))]
+    reconciliation_metrics: Arc<journal::ReconciliationMetrics>,
+    pin_observer: Arc<std::sync::OnceLock<Arc<dyn ContentPinMutationObserver>>>,
     stream_capacity: Arc<tokio::sync::Semaphore>,
     connection_capacity: Arc<tokio::sync::Semaphore>,
 }
@@ -74,6 +82,7 @@ impl FilesystemBlobStore {
         // Iroh Blobs builds and drops its own runtime when the store actor fails to open,
         // which does not return promptly for an unusable root; reject that root first.
         std::fs::create_dir_all(root).map_err(|error| BlobStoreError::upstream("root", error))?;
+        let pin_journal = journal::PinJournal::load(root.to_path_buf()).await?;
         let gc = BlobGcController::new();
         let mut options = Options::new(root);
         options.gc = Some(gc.config());
@@ -85,6 +94,10 @@ impl FilesystemBlobStore {
             gc,
             operations: Arc::new(tokio::sync::RwLock::new(())),
             pin_writes: Arc::new(tokio::sync::Mutex::new(())),
+            pin_journal,
+            #[cfg(any(test, feature = "test-support"))]
+            reconciliation_metrics: Arc::new(Default::default()),
+            pin_observer: Arc::new(std::sync::OnceLock::new()),
             stream_capacity: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_BLOB_STREAMS)),
             connection_capacity: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_BLOB_CONNECTIONS,
@@ -134,6 +147,10 @@ impl FilesystemBlobStore {
         &self,
         hash: CiphertextBlobHash,
     ) -> Result<CiphertextBlobStatus, BlobStoreError> {
+        #[cfg(any(test, feature = "test-support"))]
+        let _status_probe = self.reconciliation_metrics.check();
+        #[cfg(any(test, feature = "test-support"))]
+        self.reconciliation_metrics.delay().await;
         let _operation = self.operations.read().await;
         let status = self
             .inner
@@ -529,6 +546,7 @@ impl FilesystemBlobStore {
                 return Err(BlobStoreError::IncompleteScopedAttachment);
             }
         }
+        self.pin_journal.record_blob(expected_hash).await?;
         Ok(VerifiedSpaceBlobDownload {
             stored: StoredCiphertextBlob {
                 hash: expected_hash,
@@ -592,14 +610,17 @@ impl FilesystemBlobStore {
             if existing.format != BlobFormat::Raw || existing.hash != hash {
                 return Err(BlobStoreError::ScopedAttachmentPinConflict(pin.content_id));
             }
+            self.after_scoped_change(pin, Some(stored.ciphertext_size))?;
             return Ok(SpaceAttachmentPinInstall::Existing);
         }
+        self.before_scoped_change(pin)?;
         self.inner
             .tags()
             .set(name, hash)
             .await
             .map_err(|error| BlobStoreError::upstream("write scoped attachment pin", error))?;
         self.persist_pins().await?;
+        self.after_scoped_change(pin, Some(stored.ciphertext_size))?;
         Ok(SpaceAttachmentPinInstall::Inserted)
     }
 
@@ -656,12 +677,20 @@ impl FilesystemBlobStore {
             }
             return Ok(false);
         }
+        self.before_pin_change(ContentPin {
+            content_id,
+            hash: stored.hash,
+        })
+        .await?;
         self.inner
             .tags()
             .set(name, hash)
             .await
             .map_err(|error| BlobStoreError::upstream("write content pin", error))?;
         self.persist_pins().await?;
+        self.pin_journal
+            .installed(content_id, Some(stored.hash))
+            .await?;
         Ok(true)
     }
 
@@ -711,12 +740,18 @@ impl FilesystemBlobStore {
     pub async fn unpin(&self, content_id: ContentId) -> Result<bool, BlobStoreError> {
         let _operation = self.operations.read().await;
         let _pins = self.pin_writes.lock().await;
+        let Some(pin) = self.content_pin(content_id).await? else {
+            return Ok(false);
+        };
+        self.before_pin_change(pin).await?;
         let removed = self
             .inner
             .tags()
             .delete(content_pin_name(content_id))
             .await
-            .map_err(|error| BlobStoreError::upstream("remove content pin", error))?;
+            .map_err(|e| BlobStoreError::upstream("remove content pin", e))?;
+        self.persist_pins().await?;
+        self.pin_journal.installed(content_id, None).await?;
         Ok(removed != 0)
     }
 
@@ -799,12 +834,15 @@ impl FilesystemBlobStore {
         {
             return Err(BlobStoreError::ContentPinChanged(pin.content_id));
         }
+        self.before_pin_change(pin).await?;
         let removed = self
             .inner
             .tags()
             .delete(name)
             .await
             .map_err(|error| BlobStoreError::upstream("remove content pin", error))?;
+        self.persist_pins().await?;
+        self.pin_journal.installed(pin.content_id, None).await?;
         Ok(removed != 0)
     }
 
@@ -987,7 +1025,8 @@ impl FilesystemBlobStore {
         self.inner
             .shutdown()
             .await
-            .map_err(|error| BlobStoreError::upstream("shutdown", error))
+            .map_err(|error| BlobStoreError::upstream("shutdown", error))?;
+        self.pin_journal.close_clean().await
     }
 
     async fn verified_space_blob_download_owned(
@@ -1020,6 +1059,7 @@ impl FilesystemBlobStore {
             .temp_tag(HashAndFormat::raw(hash))
             .await
             .map_err(|error| BlobStoreError::upstream("tag verified Space attachment", error))?;
+        self.pin_journal.record_blob(expected_hash).await?;
         Ok(VerifiedSpaceBlobDownload {
             stored: StoredCiphertextBlob {
                 hash: expected_hash,
@@ -1041,16 +1081,28 @@ impl FilesystemBlobStore {
             .map_err(|error| BlobStoreError::upstream("read content pin", error))?
         {
             if existing.format != BlobFormat::Raw || existing.hash != hash {
+                self.pin_journal
+                    .record_blob(CiphertextBlobHash::from_bytes(*hash.as_bytes()))
+                    .await?;
                 return Err(BlobStoreError::ContentPinConflict(content_id));
             }
             return Ok(());
         }
+        let physical_hash = CiphertextBlobHash::from_bytes(*hash.as_bytes());
+        self.before_pin_change(ContentPin {
+            content_id,
+            hash: physical_hash,
+        })
+        .await?;
         self.inner
             .tags()
             .set(pin_name, hash)
             .await
             .map_err(|error| BlobStoreError::upstream("write content pin", error))?;
-        self.persist_pins().await
+        self.persist_pins().await?;
+        self.pin_journal
+            .installed(content_id, Some(physical_hash))
+            .await
     }
 
     /// SW-22: Iroh Blobs answers a tag write before the write batch holding
@@ -1108,12 +1160,15 @@ impl FilesystemBlobStore {
         {
             return Err(BlobStoreError::ScopedAttachmentPinChanged(pin.content_id));
         }
+        self.before_scoped_change(pin)?;
         let removed = self
             .inner
             .tags()
             .delete(name)
             .await
             .map_err(|error| BlobStoreError::upstream("remove scoped attachment pin", error))?;
+        self.persist_pins().await?;
+        self.after_scoped_change(pin, None)?;
         Ok(removed != 0)
     }
 
@@ -1154,29 +1209,15 @@ impl FilesystemBlobStore {
     }
 
     async fn list_content_pins_owned(&self) -> Result<Vec<ContentPin>, BlobStoreError> {
-        let stream = self
-            .inner
-            .tags()
-            .list_prefix(CONTENT_PIN_PREFIX)
-            .await
-            .map_err(|error| BlobStoreError::upstream("list content pins", error))?;
-        tokio::pin!(stream);
         let mut pins = Vec::new();
-        while let Some(item) = stream.next().await {
-            let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
-            if item.format != BlobFormat::Raw {
-                return Err(BlobStoreError::UnexpectedBlobFormat);
+        let mut cursor = None;
+        loop {
+            let (page, next) = self.pin_journal.page(false, cursor, 64).await?;
+            pins.extend(page);
+            cursor = next;
+            if cursor.is_none() {
+                break;
             }
-            let content_id: [u8; 32] = item
-                .name
-                .as_ref()
-                .strip_prefix(CONTENT_PIN_PREFIX)
-                .and_then(|suffix| suffix.try_into().ok())
-                .ok_or(BlobStoreError::InvalidContentPin)?;
-            pins.push(ContentPin {
-                content_id: ContentId::from_bytes(content_id),
-                hash: CiphertextBlobHash::from_bytes(*item.hash.as_bytes()),
-            });
         }
         Ok(pins)
     }

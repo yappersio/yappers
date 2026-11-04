@@ -381,12 +381,7 @@ function launchApp(dataDir, label, reservedPort = null) {
   const env = { ...process.env };
   delete env.HUB_DEFAULT_MAILBOX_CONFIG;
   env.HUB_NETWORK_DISABLED = "1";
-  delete env.HUB_DATA_DIR;
-  if (dataDir === null) {
-    env.LOCALAPPDATA = path.join(tempRoot, "local-app-data");
-  } else {
-    env.HUB_DATA_DIR = dataDir;
-  }
+  env.HUB_DATA_DIR = dataDir ?? path.join(tempRoot, "default-test-store");
   Object.assign(env, {
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --lang=en-US`,
     WEBVIEW2_USER_DATA_FOLDER: webviewData,

@@ -323,6 +323,8 @@ pub(crate) const ACCOUNT_EVIDENCE_REVISION: TableDefinition<&[u8], u64> =
 // MEDIUM-4: per account, the peers its last published account view shows Accepted, kept while
 // only relationship peers' own evidence changes, and the pairs whose evidence changed since
 // (see `account_evidence`).
+pub(crate) const ACCOUNT_VIEW_ACCEPTED_PEERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_accepted_peers");
 pub(crate) const ACCOUNT_VIEW_ACCEPTED_CONTACTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_accepted_contacts");
 pub(crate) const ACCOUNT_VIEW_TOUCHED_PAIRS: TableDefinition<&[u8], &[u8]> =
@@ -556,3 +558,9 @@ pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";
 
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_backup_friends");
+
+pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("dm_file_references");
+
+pub(crate) const CONTENT_PIN_RECONCILIATION: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_pin_reconciliation");

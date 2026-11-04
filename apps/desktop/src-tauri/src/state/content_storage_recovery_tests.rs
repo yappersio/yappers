@@ -109,6 +109,11 @@ async fn a_pin_record_without_its_blob_store_pin_is_repaired_and_the_network_sta
         .unwrap();
         state.create_account().await.unwrap();
         state.initialize_content_storage().await.unwrap();
+        // Assemble the interrupted write without the live repair worker racing the fault.
+        if let Some(runtime) = state.content_reconciliation.lock().await.take() {
+            runtime.shutdown().await.unwrap();
+        }
+
         let source = directory.path().join("upload.bin");
         std::fs::write(&source, [62_u8; 4096]).unwrap();
         let blobs = state.content_blobs.lock().await.clone().unwrap();
@@ -148,6 +153,30 @@ async fn a_pin_record_without_its_blob_store_pin_is_repaired_and_the_network_sta
     assert_network_runs(&state).await;
     assert!(!state.snapshot().unwrap().backend.content_storage_degraded);
     let blobs = state.content_blobs.lock().await.clone().unwrap();
+    // Messaging is ready independently of the background check for this particular file.
+    tokio::time::timeout(START_WAIT, async {
+        loop {
+            let record = state
+                .app
+                .store()
+                .content_pins()
+                .get(content_id)
+                .unwrap()
+                .unwrap();
+            if state
+                .app
+                .store()
+                .content_pins()
+                .content_pin_verified(&record)
+                .unwrap()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(
         blobs.list_content_pins().await.unwrap(),
         vec![ContentPin {
@@ -165,4 +194,109 @@ async fn a_pin_record_without_its_blob_store_pin_is_repaired_and_the_network_sta
             .unwrap()
             .has_live_reference(2)
     );
+}
+
+#[tokio::test]
+async fn network_initialization_does_not_wait_for_a_slow_pin_audit() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(directory.path()),
+        Some(DesktopNetworkConfig::local()),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    if let Some(runtime) = state.content_reconciliation.lock().await.take() {
+        runtime.shutdown().await.unwrap();
+    }
+    let existing = state.content_blobs.lock().await.as_ref().cloned();
+    let blobs = match existing {
+        Some(blobs) => blobs,
+        None => hub_net::FilesystemBlobStore::load(directory.path().join(CONTENT_BLOB_DIRECTORY))
+            .await
+            .unwrap(),
+    };
+    let source = directory.path().join("pin-audit-ciphertext");
+    std::fs::write(&source, [41; 128]).unwrap();
+    let content = ContentId::from_bytes([42; 32]);
+    let stored = blobs
+        .import_pinned_ciphertext(&source, content)
+        .await
+        .unwrap();
+    blobs.unpin(content).await.unwrap();
+    let now = super::now_ms().unwrap();
+    let record = state
+        .app
+        .store()
+        .content_pins()
+        .add_reference(
+            content,
+            stored.hash,
+            stored.ciphertext_size,
+            ContentPinReference {
+                owner_id: ContentPinOwnerId::from_bytes([43; 16]),
+                reason: ContentPinReason::User,
+                created_at_ms: now,
+                expires_at_ms: None,
+                retain_until_ms: now,
+            },
+            now,
+        )
+        .unwrap();
+    blobs.set_reconciliation_status_delay_for_test(4_000);
+    blobs.take_reconciliation_metrics();
+    state
+        .network
+        .lock()
+        .await
+        .install_content_runtime(hub_app::AccountContentRuntimeConfig::new(
+            blobs.clone(),
+            state.content_resource_signals.subscribe(),
+        ));
+    state
+        .network_content_installed
+        .store(true, std::sync::atomic::Ordering::Release);
+    *state.content_blobs.lock().await = Some(blobs.clone());
+    let report = tokio::time::timeout(Duration::from_secs(2), state.initialize_content_storage())
+        .await
+        .expect("startup waited for a file status audit")
+        .unwrap();
+    assert_eq!(
+        report.content_pins.repinned, 0,
+        "startup must hand the work to the background worker"
+    );
+    assert!(
+        !state
+            .app
+            .store()
+            .content_pins()
+            .content_pin_verified(&record)
+            .unwrap()
+    );
+    assert_network_runs(&state).await;
+    blobs.set_reconciliation_status_delay_for_test(0);
+    tokio::time::timeout(START_WAIT, async {
+        loop {
+            if state
+                .app
+                .store()
+                .content_pins()
+                .content_pin_verified(&record)
+                .unwrap()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        blobs.content_pin(content).await.unwrap(),
+        Some(ContentPin {
+            content_id: content,
+            hash: stored.hash
+        })
+    );
+    let _ = state.shutdown_network().await;
+    state.shutdown_content_storage().await.unwrap();
 }

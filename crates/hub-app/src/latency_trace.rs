@@ -93,6 +93,12 @@ impl fmt::Display for Scopes<'_> {
                     write!(formatter, "delivery:{}", Short(delivery_id.as_bytes()))?;
                 }
                 StateInvalidationScope::SpaceList => formatter.write_str("spaceList")?,
+                StateInvalidationScope::SpacesDashboard => {
+                    formatter.write_str("spacesDashboard")?
+                }
+                StateInvalidationScope::SpaceDashboard { room_id } => {
+                    write!(formatter, "spaceDashboard:{}", Short(room_id.as_bytes()))?
+                }
                 StateInvalidationScope::Space { room_id } => {
                     write!(formatter, "space:{}", Short(room_id.as_bytes()))?;
                 }

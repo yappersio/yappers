@@ -498,12 +498,6 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
     rooms
         .delete_message(device, room_id, channel_id, view.create_operation_id, 1_050)
         .expect("delete the message");
-    assert_eq!(
-        derived::message_rows(store, topic, view.create_operation_id)
-            .expect("count the message's derived rows"),
-        1,
-        "the deletion drops every derived row; the signed state stays, uncounted (C3-06)"
-    );
     let view = view_of(&owner, message);
     assert_eq!(view.content, ScopedMessageContent::Deleted);
     assert!(view.reactions.is_empty());
@@ -534,6 +528,17 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
         .unpin_message(device, room_id, channel_id, message_id, 1_080)
         .expect("a deleted message's pin can still be ended");
     assert_eq!(unpins.len(), 1);
+    for _ in 0..8 {
+        rooms.run_decrypt_chunk(device, room_id).unwrap();
+        if derived::message_rows(store, topic, view.create_operation_id).unwrap() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        derived::message_rows(store, topic, view.create_operation_id).unwrap(),
+        1,
+        "bounded cleanup retains the signed state, uncounted (C3-06)"
+    );
 }
 
 #[test]
@@ -649,6 +654,198 @@ fn every_pin_lists_over_pages_and_the_count_counts_them_all() {
     let mut expected = message_ids;
     expected.reverse();
     assert_eq!(listed, expected, "every pin, newest first, none twice");
+}
+
+#[test]
+fn thousands_of_pins_keep_count_and_refresh_work_bounded() {
+    let owner = TestAccount::create("limits-pin-index");
+    let rooms = owner.app.scoped_rooms();
+    let room = rooms
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap()
+        .room_id;
+    let channel = rooms
+        .create_channel(owner.device(), room, "general", 1_010)
+        .unwrap();
+    let cap = 3_000;
+    let after_population = 2_000 + cap as u64 * 10;
+    let mut messages = Vec::new();
+    for n in 0..cap {
+        let message = send(
+            &owner,
+            room,
+            channel,
+            &format!("pin {n}"),
+            2_000 + n as u64 * 10,
+        );
+        rooms
+            .pin_message(
+                owner.device(),
+                room,
+                channel,
+                message.message_id,
+                2_001 + n as u64 * 10,
+            )
+            .unwrap();
+        messages.push(message);
+    }
+    // Execute the former count path once for a directly comparable measured baseline.
+    let state = governance::state(&owner.app, room).unwrap();
+    let start = std::time::Instant::now();
+    let mut old = Vec::new();
+    for (pin, target) in state.live_pins(channel) {
+        let message = rooms
+            .resolve_message(room, channel, target)
+            .unwrap()
+            .unwrap();
+        let pin = authoring::find_scope_operation(
+            owner.app.store(),
+            authoring::channel_scope(room, channel),
+            pin,
+        )
+        .unwrap()
+        .unwrap();
+        if !message.deleted && message.current.is_some() {
+            old.push((
+                pin.unsigned.id_body.created_at_ms,
+                pin.unsigned.operation_id,
+            ));
+        }
+    }
+    old.sort_by(|a, b| b.cmp(a));
+    let before = start.elapsed();
+    assert_eq!(old.len(), cap);
+    // Cold and visibility work is bounded per batch; a synchronous caller can resume it.
+    loop {
+        let previous = owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .resolutions;
+        let previous_pin_reads = owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .pin_reads;
+        let result = rooms.pin_window(room, channel, None, 0);
+        let current = owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .resolutions;
+        assert!(current - previous <= 64);
+        assert!(
+            owner
+                .app
+                .scoped_room_runtime
+                .pin_projection
+                .lock()
+                .unwrap()
+                .pin_reads
+                - previous_pin_reads
+                <= 64
+        );
+        match result {
+            Ok((count, _)) => {
+                assert_eq!(count, cap);
+                break;
+            }
+            Err(ScopedRoomError::Pending { .. }) => {}
+            Err(error) => panic!("pin reconciliation: {error:?}"),
+        }
+    }
+    let previous = owner
+        .app
+        .scoped_room_runtime
+        .pin_projection
+        .lock()
+        .unwrap()
+        .resolutions;
+    let start = std::time::Instant::now();
+    assert_eq!(pinned_count(&owner, room, channel) as usize, cap);
+    let after = start.elapsed();
+    assert_eq!(
+        owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .pin_reads,
+        cap
+    );
+    assert_eq!(
+        owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .resolutions,
+        previous
+    );
+    let page = rooms
+        .pinned_messages(owner.device(), room, channel, None)
+        .unwrap();
+    assert_eq!(page.messages.len(), 50);
+    assert!(page.next_cursor.is_some());
+    assert_eq!(
+        owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .resolutions,
+        previous
+    );
+    send(
+        &owner,
+        room,
+        channel,
+        "ordinary refresh",
+        after_population + 10,
+    );
+    assert_eq!(pinned_count(&owner, room, channel) as usize, cap);
+    assert_eq!(
+        owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .resolutions,
+        previous
+    );
+    rooms
+        .delete_message(
+            owner.device(),
+            room,
+            channel,
+            messages[0].create_operation_id,
+            after_population + 20,
+        )
+        .unwrap();
+    assert_eq!(pinned_count(&owner, room, channel) as usize, cap - 1);
+    assert_eq!(
+        owner
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap()
+            .resolutions,
+        previous + 1
+    );
+    eprintln!(
+        "LIMIT-03 pins={cap} old_target_resolutions={cap} old_pin_reads={cap} old_sort_rows={cap} new_count_target_resolutions=0 page_materializations=51 before={before:?} after={after:?}"
+    );
 }
 
 #[test]

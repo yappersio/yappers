@@ -20,6 +20,43 @@ use hub_store::{AccountViewCheckpointStoreError, LocalIdentity};
 
 const FRIEND_DIRECT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// Only the direct opportunity uses this deadline; local commits and refresh are separate.
+async fn direct_opportunity<T>(
+    operation: impl std::future::Future<Output = T>,
+) -> Result<T, tokio::time::error::Elapsed> {
+    tokio::time::timeout(FRIEND_DIRECT_WAIT, operation).await
+}
+
+#[cfg(test)]
+mod direct_window_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unresponsive_peer_gets_exactly_one_three_second_window() {
+        let began = tokio::time::Instant::now();
+        assert!(
+            direct_opportunity(std::future::pending::<()>())
+                .await
+                .is_err()
+        );
+        assert_eq!(began.elapsed(), std::time::Duration::from_secs(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_direct_answer_returns_without_spending_the_remaining_window() {
+        let began = tokio::time::Instant::now();
+        let answer = direct_opportunity(async {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            42
+        })
+        .await
+        .unwrap();
+        assert_eq!(answer, 42);
+        assert_eq!(began.elapsed(), std::time::Duration::from_secs(1));
+    }
+}
+
 /// Bounded transport observation; it does not establish friendship or imply a request receipt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FriendDeliveryPath {

@@ -22,9 +22,36 @@ const INDEX_SEPARATOR: u8 = 0xff;
 const INDEX_MARKER: &[u8] = &[1];
 const MAX_NORMALIZED_QUERY_BYTES: usize = 512;
 
-pub const MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT: usize = 513;
-pub const MAX_PROFILE_CACHE_ENTRIES_TOTAL: usize = 4_096;
+/// All supported live relationships and the owner, with room for convergent overshoot.
+pub const MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT: usize =
+    hub_core::limits::MAX_VISIBLE_PROFILE_ACCOUNTS;
+pub const MAX_PROFILE_CACHE_ENTRIES_TOTAL: usize = 65_536;
 pub const MAX_PROFILE_SEARCH_RESULTS: usize = 50;
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static VISIBILITY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Visibility checkpoint reads on this thread, resetting the cost-test counter.
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_profile_cache_visibility_reads_for_test() -> usize {
+    VISIBILITY_READS.with(|reads| reads.replace(0))
+}
+
+/// Inspect physical reclamation independently of visibility filtering in integration tests.
+#[cfg(any(test, feature = "test-support"))]
+pub fn profile_cache_retains_for_test(
+    store: &Store,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<bool, ProfileCacheStoreError> {
+    let read = store.database().begin_read()?;
+    Ok(read
+        .open_table(schema::PROFILE_CACHE)?
+        .get(cache_key(local, peer).as_slice())?
+        .is_some())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileCachePutOutcome {
@@ -73,9 +100,6 @@ impl<'store> ProfileCacheRepository<'store> {
         }
         let card = verified.card();
         let profile_account = card.unsigned.account_id;
-        if !visible_accounts(self.store, local_account)?.contains(&profile_account) {
-            return Err(ProfileCacheStoreError::ProfileNotVisible);
-        }
         let key = cache_key(local_account, profile_account);
         let encoded = encode_value(card, cached_at_ms)?;
         let normalized = normalize(card.unsigned.display_name.as_str());
@@ -90,7 +114,7 @@ impl<'store> ProfileCacheRepository<'store> {
 
         let existing = {
             let table = write.open_table(schema::PROFILE_CACHE)?;
-            audit_cache_table(&table)?;
+            // Full signature/index auditing belongs to the deferred audit, not every insert.
             table
                 .get(key.as_slice())?
                 .map(|value| decode_value(value.value(), local_account, profile_account))
@@ -134,6 +158,28 @@ impl<'store> ProfileCacheRepository<'store> {
             .get(cache_key(local_account, profile_account).as_slice())?
             .map(|value| decode_value(value.value(), local_account, profile_account))
             .transpose()
+    }
+
+    /// Current visibility from the publication's accepted-contact index. Its own-evidence and
+    /// pair invalidation fences are the same ones used by accepted packet admission (MEDIUM-4).
+    pub fn is_visible(
+        &self,
+        local_account: AccountId,
+        profile_account: AccountId,
+    ) -> Result<bool, ProfileCacheStoreError> {
+        if local_account == profile_account {
+            return Ok(true);
+        }
+        let read = self.store.database().begin_read()?;
+        if crate::account_evidence::accepted_since_published_in_read(
+            &read,
+            local_account,
+            profile_account,
+        )? {
+            return Ok(true);
+        }
+        drop(read);
+        Ok(visible_accounts(self.store, local_account)?.contains(&profile_account))
     }
 
     /// [`Self::get`] for many accounts at once: one visibility read of the account checkpoint and
@@ -324,6 +370,13 @@ fn require_visible_contact(
     if local_account == profile_account {
         return Ok(());
     }
+    if crate::account_evidence::accepted_since_published_in_write(
+        write,
+        local_account,
+        profile_account,
+    )? {
+        return Ok(());
+    }
     let table = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
     let checkpoint = table
         .get(local_account.as_bytes().as_slice())?
@@ -354,6 +407,8 @@ fn visible_accounts(
     store: &Store,
     local_account: AccountId,
 ) -> Result<BTreeSet<AccountId>, ProfileCacheStoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    VISIBILITY_READS.with(|reads| reads.set(reads.get() + 1));
     let mut allowed = BTreeSet::from([local_account]);
     if let Some(checkpoint) = store
         .account_views()
@@ -425,16 +480,55 @@ fn enforce_quota(
         return Err(ProfileCacheStoreError::QuotaExceeded);
     }
     let mut count = 0_usize;
-    for entry in table.iter()? {
-        let (key, _) = entry?;
-        if key.value().starts_with(local_account.as_bytes()) {
-            count = count
-                .checked_add(1)
-                .ok_or(ProfileCacheStoreError::QuotaExceeded)?;
+    let start = cache_key(local_account, AccountId::from_bytes([0; 32]));
+    let end = cache_key(local_account, AccountId::from_bytes([u8::MAX; 32]));
+    for entry in table.range(start.as_slice()..=end.as_slice())? {
+        entry?;
+        count += 1;
+        if count >= MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT {
+            break;
         }
     }
     if count >= MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT {
         return Err(ProfileCacheStoreError::QuotaExceeded);
+    }
+    Ok(())
+}
+
+/// Reclaim a former contact's card and search row in the checkpoint publication transaction.
+/// A temporarily stale/missing checkpoint never evicts visible cards.
+pub(crate) fn reclaim_in_write(
+    write: &redb::WriteTransaction,
+    local: AccountId,
+    accepted: &BTreeSet<AccountId>,
+) -> Result<(), StoreError> {
+    let start = cache_key(local, AccountId::from_bytes([0; 32]));
+    let end = cache_key(local, AccountId::from_bytes([u8::MAX; 32]));
+    let mut cache = write.open_table(schema::PROFILE_CACHE)?;
+    let mut index = write.open_table(schema::PROFILE_SEARCH_INDEX)?;
+    let obsolete = cache
+        .range(start.as_slice()..=end.as_slice())?
+        .map(|row| {
+            let (key, value) = row?;
+            let (_, peer) = decode_cache_key(key.value())
+                .map_err(|_| StoreError::Corrupt("profile cache key"))?;
+            if peer == local || accepted.contains(&peer) {
+                return Ok(None);
+            }
+            let snapshot = decode_value(value.value(), local, peer)
+                .map_err(|_| StoreError::Corrupt("profile cache value"))?;
+            let search = index_key(
+                local,
+                peer,
+                &normalize(snapshot.card.unsigned.display_name.as_str()),
+            )
+            .map_err(|_| StoreError::Corrupt("profile search key"))?;
+            Ok(Some((key.value().to_vec(), search)))
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    for (key, search) in obsolete.into_iter().flatten() {
+        cache.remove(key.as_slice())?;
+        index.remove(search.as_slice())?;
     }
     Ok(())
 }
@@ -611,6 +705,101 @@ store_error_from_redb!(ProfileCacheStoreError);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn three_thousand_visible_profiles_fit_insertion_and_audit_and_removed_rows_are_reclaimed() {
+        use hub_core::{
+            domain::ProfileDisplayName,
+            ids::{DeviceId, ManifestId},
+            profile_card::ProfileCardUnsigned,
+            wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let local = AccountId::from_bytes([255; 32]);
+        let peers: BTreeSet<_> = (1..=3_000_u32)
+            .map(|n| {
+                let mut bytes = [0; 32];
+                bytes[..4].copy_from_slice(&n.to_be_bytes());
+                AccountId::from_bytes(bytes)
+            })
+            .collect();
+        let write = store.database().begin_write().unwrap();
+        // Shape-valid durable fixtures isolate cache quotas/index maintenance; the integration
+        // profile_cache target separately covers signed put, visibility, conflicts and restart.
+        for peer in peers.iter().copied().chain([local]) {
+            enforce_quota(&write, local, false).unwrap();
+            let card = ProfileCard {
+                version: WireVersion::new(),
+                device_signature: Ed25519Signature::from_bytes([7; 64]),
+                unsigned: ProfileCardUnsigned {
+                    version: WireVersion::new(),
+                    account_id: peer,
+                    manifest_id: ManifestId::from_bytes([2; 32]),
+                    manifest_generation: 1,
+                    signer_device_id: DeviceId::from_bytes([3; 32]),
+                    signer_device_generation: 1,
+                    signer_public_key: Ed25519PublicKey::from_bytes([4; 32]),
+                    profile_revision: 1,
+                    display_name: ProfileDisplayName::new("Friend".into()).unwrap(),
+                    about: None,
+                    status: None,
+                    issued_at_ms: 1,
+                    ext: Default::default(),
+                },
+            };
+            write
+                .open_table(schema::PROFILE_CACHE)
+                .unwrap()
+                .insert(
+                    cache_key(local, peer).as_slice(),
+                    encode_value(&card, 1).unwrap().as_slice(),
+                )
+                .unwrap();
+            write
+                .open_table(schema::PROFILE_SEARCH_INDEX)
+                .unwrap()
+                .insert(
+                    index_key(local, peer, "friend").unwrap().as_slice(),
+                    INDEX_MARKER,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            audit_cache_table(&write.open_table(schema::PROFILE_CACHE).unwrap())
+                .unwrap()
+                .len(),
+            3_001
+        );
+        let removed = *peers.first().unwrap();
+        let mut visible = peers;
+        visible.remove(&removed);
+        reclaim_in_write(&write, local, &visible).unwrap();
+        let cache = write.open_table(schema::PROFILE_CACHE).unwrap();
+        assert_eq!(cache.len().unwrap(), 3_000);
+        assert!(
+            cache
+                .get(cache_key(local, removed).as_slice())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            cache
+                .get(cache_key(local, local).as_slice())
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            write
+                .open_table(schema::PROFILE_SEARCH_INDEX)
+                .unwrap()
+                .get(index_key(local, removed, "friend").unwrap().as_slice())
+                .unwrap()
+                .is_none()
+        );
+        drop(cache);
+        write.commit().unwrap();
+    }
 
     #[test]
     fn shorter_name_cannot_alias_longer_prefix_through_peer_bytes() {

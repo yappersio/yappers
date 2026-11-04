@@ -322,7 +322,8 @@ mod tests {
     #[test]
     fn only_an_authenticated_unreadable_payload_enables_managed_recovery() {
         use crate::state::{AppLockErrorKind, DesktopStateError};
-        let startup = DesktopStartup::new(None, None);
+        let directory = tempfile::tempdir().unwrap();
+        let startup = DesktopStartup::new(Some(directory.path().to_path_buf()), None);
         startup.record_unlock_failure(&DesktopStateError::AppLock(AppLockErrorKind::Wrong {
             retry_at_ms: 250,
         }));

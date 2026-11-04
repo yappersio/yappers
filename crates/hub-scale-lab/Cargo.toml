@@ -25,6 +25,7 @@ tempfile = "=3.20.0"
 tokio.workspace = true
 
 [dev-dependencies]
+hub-store = { workspace = true, features = ["test-support"] }
 hub-net = { workspace = true, features = ["swarm-hooks"] }
 hub-mailbox = { path = "../../apps/hub-mailbox" }
 postcard.workspace = true

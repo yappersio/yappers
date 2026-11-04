@@ -429,7 +429,8 @@ pub(crate) fn write_pin(
     usage.insert(PIN_USAGE_KEY, total)?;
     drop(usage);
     drop(table);
-    index_pin(write, replaced.as_ref(), Some(record))
+    index_pin(write, replaced.as_ref(), Some(record))?;
+    super::reconciliation::note_pin_write(write, replaced.as_ref(), Some(record))
 }
 
 pub(crate) fn remove_pin(
@@ -451,6 +452,7 @@ pub(crate) fn remove_pin(
         usage.insert(PIN_USAGE_KEY, total)?;
     }
     index_pin(write, removed.as_ref(), None)?;
+    super::reconciliation::note_pin_write(write, removed.as_ref(), None)?;
     remove_quarantine_marker(write, content_id)?;
     Ok(())
 }

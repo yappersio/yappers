@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet};
-
+use crate::HubApp;
 use hub_core::ids::ContentId;
 use hub_net::{CiphertextBlobStatus, ContentPin, FilesystemBlobStore};
 use hub_store::PhysicalBlobKey;
+use std::sync::{Arc, Weak};
+use tokio_util::sync::CancellationToken;
+mod worker;
 
-use crate::HubApp;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ContentPinReconciliationReport {
     pub scanned_pins: usize,
     pub retained_pins: usize,
@@ -23,178 +23,239 @@ pub struct ContentPinReconciliationReport {
     pub unrepaired: usize,
 }
 
+/// Explicit repair: drains the same cursor-based pages as the background worker, yielding
+/// between pages. Startup does not call this full-pass convenience API.
 pub async fn reconcile_content_pins(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
     now_ms: u64,
 ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
-    let _operation = app.acquire_physical_blob_operation().await;
-    // R-DESK-1: both walk every durable pin record on the store.
-    crate::run_store_work(|| app.store().content_gc().refresh_eligibility(now_ms))?;
-    let pins = blobs.list_content_pins().await?;
-    let records = crate::run_store_work(|| app.store().content_pins().list())?;
-    let durable_keys = records
-        .iter()
-        .map(|record| PhysicalBlobKey::from_bytes(*record.hash.as_bytes()))
-        .collect::<BTreeSet<_>>();
-    let pinned_records = records
-        .iter()
-        .filter(|record| record.has_live_reference(now_ms))
-        .collect::<Vec<_>>();
-    let mut pins_by_content = pins
-        .iter()
-        .copied()
-        .map(|pin| (pin.content_id, pin))
-        .collect::<BTreeMap<_, _>>();
-    if pins_by_content.len() != pins.len() {
-        return Err(ContentPinReconciliationError::DuplicatePin);
-    }
-
-    // SW-22: a pin record and its blob-store pin are written one after the
-    // other, so a crash can leave one without the other. A record is repaired
-    // toward what the blob store holds, never a reason to stop: content
-    // storage, and the network that needs it, start whatever a crash left.
-    let mut repinned = 0_usize;
-    let mut dropped_unbacked = 0_usize;
-    let mut unrepaired = 0_usize;
-    let mut retained = 0_usize;
-    for record in &pinned_records {
-        let content_id = record.content_id;
-        let pin = pins_by_content.remove(&content_id);
-        let status = blobs.ciphertext_status(record.hash).await?;
-        let repair = match (
-            pin,
-            validate_pinned_blob_status(content_id, record.ciphertext_bytes, status),
-        ) {
-            (Some(pin), Ok(())) if pin.hash == record.hash => {
-                retained += 1;
-                continue;
-            }
-            (pin, Ok(())) => repin(blobs, record, pin).await.map(|()| {
-                repinned += 1;
-                retained += 1;
-            }),
-            (pin, Err(_)) => drop_unbacked(app, blobs, record, pin, now_ms)
-                .await
-                .map(|()| {
-                    dropped_unbacked += 1;
-                }),
-        };
-        if let Err(error) = repair {
-            tracing::warn!(
-                ?content_id,
-                ?error,
-                "content pins: a pin could not be repaired"
-            );
-            unrepaired += 1;
+    let _owner = app.content_reconciliation_owner.lock().await;
+    crate::run_store_work(|| app.store().content_pins().request_content_pin_audit())?;
+    let mut state = worker::PageState::default();
+    let mut total = ContentPinReconciliationReport::default();
+    loop {
+        let page = worker::run_page(app, blobs, now_ms, &mut state).await?;
+        total.add(page.report);
+        if !page.more || page.report.unrepaired > 0 || page.deferred {
+            break;
         }
+        tokio::task::yield_now().await;
     }
-    if repinned + dropped_unbacked + unrepaired > 0 {
-        tracing::warn!(
-            repinned,
-            dropped_unbacked,
-            unrepaired,
-            "content pins: repaired what a crash left between the pin records and the blob store"
-        );
-    }
-
-    let mut admitted_keys = BTreeSet::new();
-    let mut removed_orphans = 0_usize;
-    for pin in pins_by_content.into_values() {
-        admit_complete_unowned(
-            app,
-            blobs,
-            pin.hash,
-            &durable_keys,
-            &mut admitted_keys,
-            now_ms,
-        )
-        .await?;
-        if blobs.remove_content_pin_if_hash(pin).await? {
-            removed_orphans += 1;
-        }
-    }
-    for hash in blobs.list_ciphertext_hashes().await? {
-        admit_complete_unowned(app, blobs, hash, &durable_keys, &mut admitted_keys, now_ms).await?;
-    }
-    Ok(ContentPinReconciliationReport {
-        scanned_pins: pins.len(),
-        retained_pins: retained,
-        removed_orphans,
-        admitted_unowned_blobs: admitted_keys.len(),
-        repinned,
-        dropped_unbacked,
-        unrepaired,
-    })
+    Ok(total)
 }
-
-/// Names the blob-store pin of a record whose blob is complete: the pin was
-/// lost (a crash before it reached the disk) or names another blob.
-async fn repin(
-    blobs: &FilesystemBlobStore,
-    record: &hub_store::ContentPinRecord,
-    pin: Option<ContentPin>,
-) -> Result<(), ContentPinReconciliationError> {
-    if let Some(pin) = pin {
-        blobs.remove_content_pin_if_hash(pin).await?;
+impl ContentPinReconciliationReport {
+    fn add(&mut self, other: Self) {
+        self.scanned_pins += other.scanned_pins;
+        self.retained_pins += other.retained_pins;
+        self.removed_orphans += other.removed_orphans;
+        self.admitted_unowned_blobs += other.admitted_unowned_blobs;
+        self.repinned += other.repinned;
+        self.dropped_unbacked += other.dropped_unbacked;
+        self.unrepaired += other.unrepaired;
     }
-    blobs
-        .restore_content_pin(record.content_id, record.hash)
-        .await?;
-    Ok(())
 }
-
-/// A record whose blob is missing, partial or of another size cannot be
-/// served or opened from this device: its references go (the content shows
-/// as not held, and a fetch can bring it back), then the blob-store pin
-/// that would keep the partial blob, so collection reclaims both.
-async fn drop_unbacked(
-    app: &HubApp,
-    blobs: &FilesystemBlobStore,
-    record: &hub_store::ContentPinRecord,
-    pin: Option<ContentPin>,
-    now_ms: u64,
-) -> Result<(), ContentPinReconciliationError> {
-    crate::run_store_work(|| {
-        for reference in &record.references {
-            app.store()
-                .content_pins()
-                .remove_reference(record.content_id, reference, now_ms)?;
-        }
-        Ok::<_, ContentPinReconciliationError>(())
-    })?;
-    if let Some(pin) = pin {
-        blobs.remove_content_pin_if_hash(pin).await?;
+struct PinObserver(Weak<HubApp>);
+impl std::fmt::Debug for PinObserver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ApplicationPinJournal")
     }
-    Ok(())
 }
-
-/// Admits `hash`'s blob as unowned when no durable pin keeps it and it is complete. A blob
-/// a pin keeps, or one already admitted, is not probed at all, so a pass under the blob
-/// barrier probes only the blobs nothing names.
-async fn admit_complete_unowned(
-    app: &HubApp,
-    blobs: &FilesystemBlobStore,
-    hash: hub_core::ids::CiphertextBlobHash,
-    durable_keys: &BTreeSet<PhysicalBlobKey>,
-    admitted_keys: &mut BTreeSet<PhysicalBlobKey>,
-    now_ms: u64,
-) -> Result<(), ContentPinReconciliationError> {
-    let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
-    if durable_keys.contains(&key) || admitted_keys.contains(&key) {
-        return Ok(());
-    }
-    if let CiphertextBlobStatus::Complete { size } = blobs.ciphertext_status(hash).await? {
+impl hub_net::ContentPinMutationObserver for PinObserver {
+    fn will_change(&self, pin: ContentPin) -> Result<(), String> {
+        let app = self
+            .0
+            .upgrade()
+            .ok_or_else(|| "content storage owner ended".to_owned())?;
         crate::run_store_work(|| {
             app.store()
-                .physical_blobs()
-                .admit_unowned(key, size, now_ms)
-        })?;
-        admitted_keys.insert(key);
+                .content_pins()
+                .record_blob_pin_transition(pin.content_id, pin.hash)
+        })
+        .map_err(|error| error.to_string())?;
+        app.content_reconciliation_wake.notify_one();
+        Ok(())
     }
-    Ok(())
+    fn will_change_scoped(&self, pin: hub_net::ScopedAttachmentPin) -> Result<(), String> {
+        let app = self
+            .0
+            .upgrade()
+            .ok_or_else(|| "content owner ended".to_owned())?;
+        crate::run_store_work(|| {
+            app.store()
+                .content_pins()
+                .record_scoped_pin_transition(pin.content_id, pin.hash)
+        })
+        .map_err(|e| e.to_string())?;
+        app.content_reconciliation_wake.notify_one();
+        Ok(())
+    }
+    fn scoped_changed(
+        &self,
+        pin: hub_net::ScopedAttachmentPin,
+        size: Option<u64>,
+    ) -> Result<(), String> {
+        let app = self
+            .0
+            .upgrade()
+            .ok_or_else(|| "content owner ended".to_owned())?;
+        crate::run_store_work(|| {
+            app.store()
+                .content_pins()
+                .record_scoped_pin_result(pin.content_id, pin.hash, size)
+        })
+        .map_err(|e| e.to_string())
+    }
+}
+pub(crate) fn observe_pin_changes(app: &Arc<HubApp>, blobs: &FilesystemBlobStore) {
+    blobs.observe_content_pin_mutations(Arc::new(PinObserver(Arc::downgrade(app))));
+}
+/// Owns background consistency work independently of whether the account network is enabled.
+/// Dropping or shutting it down cancels the current bounded page and preserves its dirty rows.
+pub struct ContentPinReconciliationRuntime {
+    cancel: CancellationToken,
+    join: Option<tokio::task::JoinHandle<()>>,
+    degraded: Arc<std::sync::atomic::AtomicBool>,
+}
+impl ContentPinReconciliationRuntime {
+    pub fn spawn(
+        app: Arc<HubApp>,
+        blobs: FilesystemBlobStore,
+    ) -> Result<Self, ContentPinReconciliationError> {
+        observe_pin_changes(&app, &blobs);
+        crate::run_store_work(|| {
+            app.store()
+                .content_pins()
+                .begin_reconciliation_session(blobs.was_clean_start())
+        })?;
+        let cancel = CancellationToken::new();
+        let cancelled = cancel.clone();
+        let degraded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_degraded = Arc::clone(&degraded);
+        let join = tokio::spawn(async move {
+            let mut state = worker::PageState::default();
+            let mut last_publish = tokio::time::Instant::now();
+            let mut changed = false;
+            loop {
+                if cancelled.is_cancelled() {
+                    return;
+                }
+                let result = async {
+                    let _owner = app.content_reconciliation_owner.lock().await;
+                    let now = hub_core::time::unix_now_ms()
+                        .map_err(|_| ContentPinReconciliationError::ClockUnavailable)?;
+                    worker::run_page(&app, &blobs, now, &mut state).await
+                };
+                let page = tokio::select! { ()=cancelled.cancelled()=>return, page=result=>page };
+                let (more, pause) = match page {
+                    Ok(page) => {
+                        changed |= page.report.retained_pins
+                            + page.report.removed_orphans
+                            + page.report.dropped_unbacked
+                            > 0;
+                        if page.report.unrepaired > 0 {
+                            tracing::warn!(
+                                unrepaired = page.report.unrepaired,
+                                "content pin consistency page deferred"
+                            );
+                        }
+                        if page.report.unrepaired > 0 {
+                            worker_degraded.store(true, std::sync::atomic::Ordering::Release);
+                        } else if !page.more {
+                            worker_degraded.store(false, std::sync::atomic::Ordering::Release);
+                        }
+                        (page.more, page.deferred || page.report.unrepaired > 0)
+                    }
+                    Err(error) => {
+                        worker_degraded.store(true, std::sync::atomic::Ordering::Release);
+                        tracing::warn!(?error, "content pin consistency page failed");
+                        (true, true)
+                    }
+                };
+                if changed
+                    && (!more || last_publish.elapsed() >= std::time::Duration::from_millis(500))
+                {
+                    if let Ok(Some(identity)) = app.store().local_identity() {
+                        let _ = app.publish_state_invalidation(
+                            identity.account_id(),
+                            [
+                                crate::StateInvalidationScope::DmHistory,
+                                crate::StateInvalidationScope::Activity,
+                            ],
+                        );
+                    }
+                    changed = false;
+                    last_publish = tokio::time::Instant::now();
+                }
+                let delay = if more && !pause {
+                    std::time::Duration::from_millis(1)
+                } else {
+                    std::time::Duration::from_secs(1)
+                };
+                tokio::select! { ()=cancelled.cancelled()=>return, ()=app.content_reconciliation_wake.notified()=>{}, ()=tokio::time::sleep(delay)=>{} }
+            }
+        });
+        Ok(Self {
+            cancel,
+            join: Some(join),
+            degraded,
+        })
+    }
+    pub fn degraded(&self) -> bool {
+        self.degraded.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), tokio::task::JoinError> {
+        self.cancel.cancel();
+        if let Some(join) = self.join.take() {
+            join.await?;
+        }
+        Ok(())
+    }
+}
+impl Drop for ContentPinReconciliationRuntime {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 
+/// Called after a successful import/download while its process pin-operation guard is held.
+pub(crate) async fn confirm_content_pin(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    content: ContentId,
+    hash: hub_core::ids::CiphertextBlobHash,
+    size: u64,
+    now_ms: u64,
+) -> Result<bool, hub_net::BlobStoreError> {
+    let checked = blobs.checked_ciphertext(hash).await?;
+    let record = crate::run_store_work(|| app.store().content_pins().get(content))
+        .map_err(|_| hub_net::BlobStoreError::ContentPinChanged(content))?;
+    let Some(record) = record else {
+        return Ok(false);
+    };
+    blobs
+        .confirm_checked_content_pin(
+            ContentPin {
+                content_id: content,
+                hash,
+            },
+            size,
+            &checked,
+            || {
+                crate::run_store_work(|| {
+                    app.store().content_pins().confirm_content_pin(
+                        content,
+                        record.revision,
+                        hash,
+                        size,
+                        now_ms,
+                    )
+                })
+            },
+        )
+        .await
+}
 fn validate_pinned_blob_status(
     content_id: ContentId,
     expected_size: u64,
@@ -213,6 +274,10 @@ fn validate_pinned_blob_status(
 
 #[derive(Debug, thiserror::Error)]
 pub enum ContentPinReconciliationError {
+    #[error("content pin status worker failed")]
+    Worker,
+    #[error("content pin status check timed out")]
+    StatusTimeout,
     #[error("system clock is unavailable for content reconciliation")]
     ClockUnavailable,
     #[error("content pin list contains a duplicate content id")]
@@ -606,3 +671,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod capacity_tests;

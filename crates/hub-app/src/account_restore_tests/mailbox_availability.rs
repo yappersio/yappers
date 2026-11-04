@@ -7,11 +7,13 @@ use tokio::time::{Duration, timeout};
 
 #[tokio::test]
 async fn words_restore_retries_slot_admission_and_becomes_ready_with_one_store_down() {
-    timeout(Duration::from_secs(240), run()).await.unwrap();
+    let services = CurrentService::pair().await;
+    timeout(Duration::from_secs(240), run(services))
+        .await
+        .unwrap();
 }
 
-async fn run() {
-    let mut services = CurrentService::pair().await;
+async fn run(mut services: CurrentService) {
     let owner_dir = tempfile::tempdir().unwrap();
     let owner = Arc::new(HubApp::open(Some(owner_dir.path())).unwrap());
     let password = VaultPassword::new(ACCOUNT_PASSWORD);

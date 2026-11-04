@@ -202,6 +202,13 @@ fn require_accepted_contact(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<(), ProfileSearchError> {
+    if app
+        .store()
+        .profile_cache()
+        .is_visible(local_account, peer_account)?
+    {
+        return Ok(());
+    }
     let checkpoint = app.current_account_view(local_account)?;
     let accepted = checkpoint
         .snapshot

@@ -8,8 +8,8 @@ use hub_net::EndpointMode;
 
 #[tokio::test]
 async fn invite_setup_recovers_then_reuses_confirmed_discovery_offline() {
+    let mut service = CurrentService::new(None).await;
     tokio::time::timeout(Duration::from_secs(90), async {
-        let mut service = CurrentService::new(None).await;
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         app.create_account(InitialVaultProtector::WindowsUser)

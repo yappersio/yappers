@@ -56,6 +56,7 @@ pub(crate) enum ScopedErrorKind {
     Rejected,
     SpaceFull,
     SpaceLimitReached,
+    JoinLinksFull,
     ActionChanged,
     NetworkUnavailable,
     StorageUnavailable,
@@ -129,6 +130,7 @@ impl ScopedErrorKind {
             Self::Rejected => "scoped_rejected",
             Self::SpaceFull => "scoped_space_full",
             Self::SpaceLimitReached => "scoped_space_limit_reached",
+            Self::JoinLinksFull => "scoped_join_links_full",
             Self::ActionChanged => "scoped_action_changed",
             Self::NetworkUnavailable => "scoped_network_unavailable",
             Self::StorageUnavailable => "scoped_storage_unavailable",
@@ -993,7 +995,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::MessageAlreadyDeleted { .. }
         | E::MessageHeldBack { .. }
         | E::StagedAttachmentsStale { .. } => ScopedErrorKind::Rejected,
-        E::Store(_)
+        E::PinStore(_)
+        | E::Store(_)
         | E::PeerGovernance(_)
         | E::Manifest(_)
         | E::Admission(_)

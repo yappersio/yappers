@@ -781,6 +781,7 @@ pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
 /// and writes (ADR 0055 plan slice S46d).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RoomScopedIndexTable {
+    /// Admission-time text policy marker; retained across content-index rebuilds.
     ChainPositions,
     /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
     LaneAnchors,

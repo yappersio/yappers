@@ -313,7 +313,9 @@ mod tests {
         if std::env::var_os(CHILD_ENV).is_none() {
             return;
         }
-        let data_dir = DataDir::resolve(None).unwrap();
+        let temporary = std::env::var_os(hub_store::HUB_DATA_DIR_ENV)
+            .expect("child fixture requires its temporary data directory");
+        let data_dir = DataDir::resolve(Some(Path::new(&temporary))).unwrap();
         fs::write(std::env::var_os(ATTEMPT_MARKER_ENV).unwrap(), b"attempt").unwrap();
         let _guard = acquire_startup_lock(&data_dir).unwrap();
         fs::write(std::env::var_os(ACQUIRED_MARKER_ENV).unwrap(), b"acquired").unwrap();

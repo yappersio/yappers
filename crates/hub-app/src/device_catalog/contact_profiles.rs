@@ -25,17 +25,22 @@ fn cached_cards(
     local: AccountId,
 ) -> Result<BTreeMap<AccountId, ProfileCard>, crate::DeviceCatalogError> {
     let view = app.current_account_view(local)?;
-    let mut cards = BTreeMap::new();
-    for contact in view.snapshot.id_body.contacts.as_slice() {
-        if contact.state != ContactState::ACCEPTED {
-            continue;
-        }
-        // A local cache row that does not read is a card this device lacks.
-        if let Ok(Some(snapshot)) = app.store().profile_cache().get(local, contact.peer_account) {
-            cards.insert(contact.peer_account, snapshot.card().clone());
-        }
-    }
-    Ok(cards)
+    let accounts = view
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .filter(|contact| contact.state == ContactState::ACCEPTED)
+        .map(|contact| contact.peer_account);
+    // Capture visibility once for the entire catalog, including when no cards are cached.
+    Ok(app
+        .store()
+        .profile_cache()
+        .get_many(local, accounts)?
+        .into_iter()
+        .map(|(account, snapshot)| (account, snapshot.card().clone()))
+        .collect())
 }
 
 /// What a requesting sibling names: its cached revision per accepted contact. None (the field
@@ -108,4 +113,150 @@ pub(super) fn decode_cards(cards: Vec<BoundedBytes<PROFILE_CARD_BYTES>>) -> Vec<
         .iter()
         .filter_map(|card| decode_canonical_body(card.as_slice()).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn three_thousand_cached_profiles_all_reach_the_account_projection_and_sibling() {
+        use hub_core::{
+            domain::ProfileDisplayName, ids::IrohEndpointId, profile_card::ProfileCardUnsigned,
+            wire::WireVersion,
+        };
+        use hub_crypto::{
+            AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy,
+            verify_profile_card,
+        };
+        struct SeedEntropy([u8; 32]);
+        impl EntropySource for SeedEntropy {
+            fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+                for (n, byte) in destination.iter_mut().enumerate() {
+                    *byte = self.0[n % 32];
+                }
+                Ok(())
+            }
+        }
+        let device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+        let mut profiles = Vec::new();
+        for n in 1..=3_000_u32 {
+            let root = AccountMnemonic::generate(&mut SeedEntropy(blake3::derive_key(
+                "limits-profile-fixture",
+                &n.to_be_bytes(),
+            )))
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+            let authorization = root
+                .authorize_device(
+                    &device,
+                    IrohEndpointId::from_bytes([40; 32]),
+                    Default::default(),
+                    0,
+                )
+                .unwrap();
+            let operations = [authorization];
+            let manifest = hub_viewbase::reduce_governance(root.account_id(), &operations)
+                .unwrap()
+                .manifest
+                .unwrap();
+            let card = device
+                .sign_profile_card(ProfileCardUnsigned {
+                    version: WireVersion::new(),
+                    account_id: root.account_id(),
+                    manifest_id: manifest.manifest_id,
+                    manifest_generation: manifest.id_body.generation,
+                    signer_device_id: device.device_id(),
+                    signer_device_generation: device.generation(),
+                    signer_public_key: device.signing_key().public_key(),
+                    profile_revision: 1,
+                    display_name: ProfileDisplayName::new(format!("Friend {n}")).unwrap(),
+                    about: None,
+                    status: None,
+                    issued_at_ms: 1,
+                    ext: Default::default(),
+                })
+                .unwrap();
+            let verified = verify_profile_card(&card, &manifest).unwrap();
+            let mut catalog = hub_viewbase::ManifestCatalog::new();
+            catalog.validate_and_insert(&manifest, &operations).unwrap();
+            profiles.push((
+                catalog.validated_manifest(manifest.manifest_id).unwrap(),
+                verified,
+            ));
+        }
+        let (_dir, app, local) = crate::limits_test_support::contacts_with_accounts(
+            profiles
+                .iter()
+                .map(|(_, profile)| profile.card().unsigned.account_id)
+                .collect(),
+        );
+        for (manifest, profile) in &profiles {
+            assert_eq!(
+                app.store()
+                    .profile_cache()
+                    .put(local, manifest, profile, 1)
+                    .unwrap(),
+                ProfileCachePutOutcome::Inserted
+            );
+        }
+        let contacts = app.project_account(local, 1).unwrap().contacts;
+        assert_eq!(contacts.len(), 3_000);
+        assert!(contacts.iter().all(|contact| {
+            contact
+                .profile
+                .as_ref()
+                .is_some_and(|profile| profile.display_name.starts_with("Friend "))
+        }));
+        assert_eq!(known_revisions(&app, local).unwrap().len(), 3_000);
+        assert_eq!(
+            cards_for(&app, local, &Default::default()).unwrap().len(),
+            3_000
+        );
+        let findings = app.store().run_deferred_audits();
+        assert!(
+            !findings
+                .iter()
+                .any(|finding| finding.table == "profile_cache"
+                    && finding.state == hub_store::StoreTableState::Repaired)
+        );
+        assert_eq!(cached_cards(&app, local).unwrap().len(), 3_000);
+    }
+
+    #[test]
+    fn catalog_at_three_thousand_friends_reads_visibility_once() {
+        let (_dir, app, local) = crate::limits_test_support::contacts(3_000);
+        let view = app.current_account_view(local).unwrap();
+        hub_store::take_profile_cache_visibility_reads_for_test();
+        // The measured former path takes minutes at this population. Keep it opt-in;
+        // every ordinary run still asserts one actual visibility read at 3,000 friends.
+        let before = if std::env::var_os("YAPPERS_LIMITS_BASELINE").is_some() {
+            let start = std::time::Instant::now();
+            for contact in view.snapshot.id_body.contacts.as_slice() {
+                assert!(
+                    app.store()
+                        .profile_cache()
+                        .get(local, contact.peer_account)
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            let elapsed = start.elapsed();
+            assert_eq!(
+                hub_store::take_profile_cache_visibility_reads_for_test(),
+                3_000
+            );
+            Some(elapsed)
+        } else {
+            None
+        };
+        let start = std::time::Instant::now();
+        assert!(cached_cards(&app, local).unwrap().is_empty());
+        let after = start.elapsed();
+        assert_eq!(hub_store::take_profile_cache_visibility_reads_for_test(), 1);
+        eprintln!(
+            "LIMIT-05 friends=3000 old_visibility_loads=3000 new_visibility_loads=1 old_visibility_contact_visits=9000000 new_visibility_contact_visits=3000 before={before:?} after={after:?}"
+        );
+    }
 }

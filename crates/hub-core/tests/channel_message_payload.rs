@@ -27,6 +27,34 @@ fn vector(name: &str) -> Vec<u8> {
         .collect()
 }
 
+#[test]
+fn every_payload_opening_and_encoding_enforces_four_thousand_characters() {
+    for (characters, allowed) in [(4_000, true), (4_001, false)] {
+        for caption in [false, true] {
+            let value = payload(
+                Some(&"\u{754c}".repeat(characters)),
+                if caption {
+                    vec![reference_value()]
+                } else {
+                    vec![]
+                },
+            );
+            assert_eq!(
+                hub_core::codec::encode_canonical_body(&value).is_ok(),
+                allowed
+            );
+            for reply in [false, true] {
+                let mut raw = postcard::to_allocvec(&value).unwrap();
+                assert_eq!(raw.pop(), Some(0));
+                if reply {
+                    raw.extend_from_slice(&encode_canonical_body(&reply_value()).unwrap());
+                }
+                assert_eq!(ChannelMessageBody::decode(&raw).is_ok(), allowed);
+            }
+        }
+    }
+}
+
 fn reference_value() -> ChannelMessageAttachmentReference {
     ChannelMessageAttachmentReference {
         version: WireVersion::new(),
@@ -95,7 +123,7 @@ fn reference_vectors_round_trip_and_hit_the_exact_maximum_bound() {
 #[test]
 fn payload_vectors_round_trip_and_maximum_hits_the_exact_plaintext_ceiling() {
     let maximum = payload(
-        Some(&"m".repeat(CHANNEL_MESSAGE_TEXT_BYTES)),
+        Some(&maximum_text()),
         vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
     );
     let cases = [
@@ -359,7 +387,7 @@ fn body_rejects_a_malformed_reply_reference_and_bytes_after_it() {
 #[test]
 fn body_with_a_reply_cannot_exceed_the_plaintext_ceiling() {
     let maximum = payload(
-        Some(&"m".repeat(CHANNEL_MESSAGE_TEXT_BYTES)),
+        Some(&maximum_text()),
         vec![reference_maximum(); CHANNEL_MESSAGE_ATTACHMENT_REFS],
     );
     let body = ChannelMessageBody {
@@ -371,4 +399,8 @@ fn body_with_a_reply_cannot_exceed_the_plaintext_ceiling() {
     let mut raw = vector("payload.maximum");
     raw.extend_from_slice(&vector("reply.value"));
     assert!(ChannelMessageBody::decode(&raw).is_err());
+}
+
+fn maximum_text() -> String {
+    "\u{1f980}".repeat(CHANNEL_MESSAGE_TEXT_BYTES / 4) + &"m".repeat(CHANNEL_MESSAGE_TEXT_BYTES % 4)
 }

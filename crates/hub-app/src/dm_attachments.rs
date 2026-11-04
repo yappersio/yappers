@@ -119,8 +119,6 @@ impl FetchRotations {
     }
 }
 
-const PIN_OWNER_CONTEXT: &str = "hub.dm-attachment-pin-owner.v1";
-
 /// One file a DM is about to carry: the picked file, its name, and the media
 /// type it claims.
 #[derive(Clone, Debug)]
@@ -332,6 +330,18 @@ async fn stage_one(
         let _ = blobs.remove_content_pin_if_hash(pin).await;
         return Err(error.into());
     }
+    if !crate::content_reconcile::confirm_content_pin(
+        app,
+        blobs,
+        content_id,
+        stored.hash,
+        stored.ciphertext_size,
+        now_ms,
+    )
+    .await?
+    {
+        return Err(hub_store::ContentPinStoreError::ReferenceConflict.into());
+    }
     let key = encrypted.content_key().to_secret_bytes();
     Ok(DirectMessageAttachment {
         content_id,
@@ -383,7 +393,11 @@ pub(crate) fn direct_message_attachment_is_local(
     let Ok(Some(record)) = app.store().content_pins().get(attachment.content_id) else {
         return false;
     };
-    record.hash == attachment.ciphertext_blob_hash
+    app.store()
+        .content_pins()
+        .content_pin_verified(&record)
+        .unwrap_or(false)
+        && record.hash == attachment.ciphertext_blob_hash
         && record.ciphertext_bytes == attachment.ciphertext_bytes
         && record.has_live_reference(system_now_ms())
 }
@@ -572,6 +586,18 @@ pub(crate) async fn fetch_direct_message_attachment(
                     .await;
             }
             return Err(error);
+        }
+        if !crate::content_reconcile::confirm_content_pin(
+            app,
+            blobs,
+            content_id,
+            attachment.ciphertext_blob_hash,
+            attachment.ciphertext_bytes,
+            now_ms,
+        )
+        .await?
+        {
+            return Err(hub_store::ContentPinStoreError::ReferenceConflict.into());
         }
         Ok::<(), DirectMessageAttachmentFetchError>(())
     };
@@ -1606,16 +1632,7 @@ pub(crate) fn pin_owner(
     direction: LocalMessageDirection,
     content_id: ContentId,
 ) -> ContentPinOwnerId {
-    let mut material = [0_u8; 1 + ContentId::BYTE_LEN];
-    material[0] = match direction {
-        LocalMessageDirection::Incoming => 1,
-        LocalMessageDirection::Outgoing => 2,
-    };
-    material[1..].copy_from_slice(content_id.as_bytes());
-    let owner = blake3::derive_key(PIN_OWNER_CONTEXT, &material);
-    let mut owner_id = [0_u8; 16];
-    owner_id.copy_from_slice(&owner[..16]);
-    ContentPinOwnerId::from_bytes(owner_id)
+    hub_store::dm_pin_owner(direction, content_id)
 }
 
 /// A [`Write`] into memory that takes at most `limit` bytes. The write that
@@ -1712,6 +1729,14 @@ mod tests {
                 now,
             )
             .unwrap();
+        // This fetch-authorization fixture supplies prior checked metadata, never fake bytes.
+        let record = app.store().content_pins().get(content_id).unwrap().unwrap();
+        assert!(
+            app.store()
+                .content_pins()
+                .confirm_content_pin(content_id, record.revision, hash, ciphertext_bytes, now)
+                .unwrap()
+        );
         let resolved = ResolvedAttachment {
             direction: LocalMessageDirection::Incoming,
             attachment: DirectMessageAttachment {

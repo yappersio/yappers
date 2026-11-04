@@ -189,11 +189,30 @@ impl DesktopState {
     }
 
     pub(super) async fn shutdown_content_storage(&self) -> Result<(), hub_net::BlobStoreError> {
+        let audit_error = match self.content_reconciliation.lock().await.take() {
+            Some(runtime) => runtime.shutdown().await.err(),
+            None => None,
+        };
         let blobs = self.content_blobs.lock().await.take();
-        match blobs {
-            Some(blobs) => blobs.shutdown().await,
-            None => Ok(()),
+        if let Some(blobs) = blobs {
+            blobs.shutdown().await?;
         }
+        if let Some(error) = audit_error {
+            return Err(hub_net::BlobStoreError::Upstream {
+                operation: "stop content reconciliation",
+                detail: error.to_string(),
+            });
+        }
+        hub_app::run_store_work(|| {
+            self.app
+                .store()
+                .content_pins()
+                .finish_reconciliation_session()
+        })
+        .map_err(|error| hub_net::BlobStoreError::Upstream {
+            operation: "close content reconciliation",
+            detail: error.to_string(),
+        })
     }
 }
 

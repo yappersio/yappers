@@ -629,9 +629,14 @@ impl Worker<'_> {
     /// items are taken; returns whether nothing is left.
     fn run_reaction_states(&mut self, budget: usize) -> Result<bool, ScopedRoomError> {
         for state in [
+            reaction_states::TARGET_DROP,
+            reaction_states::TARGET_FORGET,
+            reaction_states::REACTOR_DROP,
+            reaction_states::TARGET_RESTORE,
             reaction_states::STATE_QUEUED,
             reaction_states::REACTOR_RECOUNT,
             reaction_states::CHANNEL_RECOUNT,
+            index::ACTIVITY_QUEUED,
         ] {
             let (start, end) = queue_range(self.room_id, state, None);
             loop {
@@ -648,7 +653,33 @@ impl Worker<'_> {
                     break;
                 }
                 for (key, value) in rows {
-                    if state == reaction_states::STATE_QUEUED {
+                    if matches!(
+                        state,
+                        reaction_states::TARGET_DROP
+                            | reaction_states::TARGET_FORGET
+                            | reaction_states::REACTOR_DROP
+                            | reaction_states::TARGET_RESTORE
+                    ) {
+                        let work = reaction_states::run_cleanup(
+                            self.batch.rows(),
+                            &key,
+                            &value,
+                            budget - self.items,
+                        )?;
+                        self.items += work.rows;
+                        self.channels.extend(work.channels);
+                    } else if state == index::ACTIVITY_QUEUED {
+                        let work = index::run_activity_queued(
+                            &mut self.batch,
+                            &key,
+                            &value,
+                            budget - self.items,
+                        )?;
+                        self.items += work.rows;
+                        if work.ready {
+                            self.channels.insert(work.channel);
+                        }
+                    } else if state == reaction_states::STATE_QUEUED {
                         // One bad row never stops the others.
                         if let Err(error) = self.derive_state(&key) {
                             tracing::warn!(room = ?self.room_id, ?error, "decrypt worker: a reaction state failed");
@@ -691,6 +722,10 @@ impl Worker<'_> {
             return Ok(());
         };
         let topic = index::channel_topic(self.room_id, found.channel_id)?;
+        if reaction_states::clear_stale_state(self.batch.rows(), topic, target, reactor)? {
+            self.channels.insert(found.channel_id);
+            return Ok(());
+        }
         let Some(mut stored) = reaction_states::get(self.batch.rows(), topic, target, reactor)?
         else {
             return Ok(());
@@ -738,7 +773,8 @@ impl Worker<'_> {
         // only of a message that does (`index::shows_marks`), and a hold
         // released later re-judges no state, so counting by it would leave
         // a state uncounted on a device that held the message for a while.
-        let counts = reaction_states::reacts(&governance, found.channel_id, reactor);
+        let counts = reaction_states::reacts(&governance, found.channel_id, reactor)
+            && !reaction_states::hidden(self.batch.rows(), topic, target)?;
         let new = if counts {
             stored.set.clone()
         } else {
@@ -793,14 +829,7 @@ impl Worker<'_> {
                     let (_, target) = queue_entry(&key)?;
                     if let Some(found) = self.batch.reaction_target(target)? {
                         let topic = index::channel_topic(self.room_id, found.channel_id)?;
-                        reaction_states::requeue_states(
-                            self.batch.rows(),
-                            self.room_id,
-                            topic,
-                            target,
-                            None,
-                            usize::MAX,
-                        )?;
+                        reaction_states::queue_restore(self.batch.rows(), topic, target)?;
                     }
                 }
                 if self.derive(&key, AWAITING_KEY)? == Outcome::NoKey {
@@ -845,6 +874,10 @@ impl Worker<'_> {
         let Some(plaintext) = self.open(&item, operation_id, &epoch_key)? else {
             return Ok(Outcome::Done);
         };
+        if self.batch.refuse_oversized_text(operation_id, &plaintext)? {
+            self.channels.insert(item.channel_id);
+            return Ok(Outcome::Done);
+        }
         match item.kind {
             DerivedKind::Revision => {
                 // An edit's attachments and reply are its create's
@@ -1553,7 +1586,7 @@ pub(super) fn queue_rows(
     room_id: RoomId,
 ) -> Result<Vec<(u8, ChannelKeyEpochId, RoomOperationId)>, ScopedRoomError> {
     let (start, _) = queue_range(room_id, QUEUED, None);
-    let (_, end) = queue_range(room_id, reaction_states::REACTOR_RECOUNT, None);
+    let (_, end) = queue_range(room_id, reaction_states::TARGET_RESTORE, None);
     store
         .room_scoped_index_range(Table::DecryptQueue, &start, &end, usize::MAX)?
         .into_iter()

@@ -1,4 +1,10 @@
 use std::collections::{BTreeMap, HashSet};
+#[cfg(any(test, feature = "test-support"))]
+thread_local! { static CHECKPOINT_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(any(test, feature = "test-support"))]
+pub fn take_account_checkpoint_decodes_for_test() -> usize {
+    CHECKPOINT_DECODES.with(|count| count.replace(0))
+}
 
 use hub_core::{
     account_view::AccountViewCheckpoint,
@@ -627,6 +633,17 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
         }
     }
     for entry in read
+        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?
+        .iter()?
+    {
+        let (key, value) = entry?;
+        if !crate::account_evidence::valid_accepted_peer_row(key.value(), value.value()) {
+            return Err(StoreError::Corrupt(
+                "accepted-contact keyed certificate is invalid",
+            ));
+        }
+    }
+    for entry in read
         .open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?
         .iter()?
     {
@@ -697,6 +714,20 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
             stale_accepted.push(key.value().to_vec());
         }
     }
+    let mut stale_peer_rows = Vec::new();
+    for entry in write
+        .open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?
+        .iter()?
+    {
+        let (key, value) = entry?;
+        if !crate::account_evidence::valid_accepted_peer_row(key.value(), value.value()) {
+            stale_peer_rows.push(key.value().to_vec());
+            if key.value().len() >= 32 {
+                stale_checkpoints.push(key.value()[..32].to_vec());
+                stale_accepted.push(key.value()[..32].to_vec());
+            }
+        }
+    }
     let mut stale_pairs = Vec::new();
     for entry in write
         .open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?
@@ -711,6 +742,7 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
         && stale_revisions.is_empty()
         && stale_accepted.is_empty()
         && stale_pairs.is_empty()
+        && stale_peer_rows.is_empty()
     {
         return Ok(());
     }
@@ -726,6 +758,14 @@ pub(crate) fn drop_invalid_checkpoints(database: &redb::Database) -> Result<(), 
         let mut accepted = write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?;
         for key in &stale_accepted {
             accepted.remove(key.as_slice())?;
+            write
+                .open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?
+                .remove(key.as_slice())?;
+        }
+        for key in &stale_peer_rows {
+            write
+                .open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?
+                .remove(key.as_slice())?;
         }
         let mut pairs = write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
         for key in &stale_pairs {
@@ -943,6 +983,19 @@ impl<'store> AccountViewRepository<'store> {
     /// since. A contact check that finds no current view authorizes against it, as the in-write
     /// check does: only other relationship peers' evidence moved, which cannot change this
     /// contact. `false` says nothing more than that the current view is needed.
+    /// A current keyed certificate: Some(false) is a definite refusal, None needs a fresh view.
+    pub fn accepted_contact_status(
+        &self,
+        local: AccountId,
+        peer: AccountId,
+    ) -> Result<Option<bool>, StoreError> {
+        crate::account_evidence::accepted_status_in_read(
+            &self.store.database().begin_read()?,
+            local,
+            peer,
+        )
+    }
+
     pub fn accepted_contact_since_published(
         &self,
         local_account: AccountId,
@@ -975,6 +1028,8 @@ impl<'store> AccountViewRepository<'store> {
             .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
             .get(account_id.as_bytes().as_slice())?
             .map(|value| {
+                #[cfg(any(test, feature = "test-support"))]
+                CHECKPOINT_DECODES.with(|count| count.set(count.get() + 1));
                 decode_canonical_body::<hub_core::account_view::AccountViewCheckpoint>(
                     value.value(),
                 )
@@ -2049,6 +2104,12 @@ pub(crate) fn require_accepted_contact_in_write(
     if local_account == peer_account {
         return Err(AcceptedContactInWriteError::NotAccepted);
     }
+    // The certificate and its invalidation fences are read in this enqueue's own write.
+    match crate::account_evidence::accepted_status_in_write(write, local_account, peer_account)? {
+        Some(true) => return Ok(()),
+        Some(false) => return Err(AcceptedContactInWriteError::NotAccepted),
+        None => {}
+    }
     let checkpoints = write.open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?;
     let Some(checkpoint) = checkpoints.get(local_account.as_bytes().as_slice())? else {
         return if crate::account_evidence::accepted_since_published_in_write(
@@ -2061,6 +2122,8 @@ pub(crate) fn require_accepted_contact_in_write(
             Err(AcceptedContactInWriteError::AccountViewUnavailable)
         };
     };
+    #[cfg(any(test, feature = "test-support"))]
+    CHECKPOINT_DECODES.with(|count| count.set(count.get() + 1));
     let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
         .map_err(|_| AcceptedContactInWriteError::NotAccepted)?;
     checkpoint
@@ -2360,6 +2423,46 @@ impl From<crate::peer_governance::PeerGovernanceStoreError> for AccountViewCheck
     fn from(_: crate::peer_governance::PeerGovernanceStoreError) -> Self {
         Self::PeerGovernance
     }
+}
+
+/// Installs trusted projection fixtures with the same certificate/fences as real publication.
+#[cfg(any(test, feature = "test-support"))]
+pub fn install_account_checkpoint_for_test(store: &Store, checkpoint: &AccountViewCheckpoint) {
+    checkpoint.validate_integrity().unwrap();
+    let write = store.database().begin_write().unwrap();
+    crate::account_evidence::touch_in_write(&write, checkpoint.account_id).unwrap();
+    crate::account_evidence::record_accepted_contacts_in_write(
+        &write,
+        checkpoint.account_id,
+        checkpoint,
+    )
+    .unwrap();
+    write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .unwrap()
+        .insert(
+            checkpoint.account_id.as_bytes().as_slice(),
+            encode_canonical_body(checkpoint).unwrap().as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+}
+#[cfg(any(test, feature = "test-support"))]
+pub fn reserve_relationship_peers_for_test(store: &Store, local: AccountId, peers: &[AccountId]) {
+    let write = store.database().begin_write().unwrap();
+    for peer in peers {
+        crate::relationship::reservation::install_reserved_for_test(&write, local, *peer);
+        crate::relationship::reservation::install_materialized_for_test(
+            &write,
+            &RelationshipDocumentIdBody {
+                version: hub_core::wire::WireVersion::new(),
+                owner_account: local,
+                peer_account: *peer,
+                generation: 1,
+            },
+        );
+    }
+    write.commit().unwrap();
 }
 
 #[cfg(test)]

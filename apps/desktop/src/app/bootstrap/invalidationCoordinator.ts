@@ -260,9 +260,11 @@ function routeScope(
     // spacePresence (plan slice S44f) has no cache in the legacy UI either:
     // the redesigned members panel refetches presence on it.
     case "spaceList":
+    case "spacesDashboard":
     case "space":
     case "spaceChannel":
     case "spacePresence":
+    case "spaceDashboard":
     case "spaceMemberProfiles":
     case "spaceReports":
     case "dmHistory":
@@ -277,6 +279,7 @@ function scopeKey(scope: InvalidationScope): string {
     case "account":
     case "activity":
     case "spaceList":
+    case "spacesDashboard":
     case "dmHistory":
     case "messageClock":
     case "mirror":
@@ -290,6 +293,7 @@ function scopeKey(scope: InvalidationScope): string {
     case "space":
     case "spaceReports":
     case "spacePresence":
+    case "spaceDashboard":
       return `${scope.kind}:${scope.spaceId}`;
     case "spaceChannel":
       return `${scope.kind}:${scope.spaceId}:${scope.channelId}`;

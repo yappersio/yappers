@@ -43,6 +43,7 @@ pub use admission::{
 // off-executor blocking work) to warrant it, matching how `read_marker` is
 // already its own sibling rather than living in `projection` or `mod.rs`.
 mod attachment_authoring;
+pub(crate) use attachment_authoring::repair_scoped_pins_page;
 mod attachment_export;
 // P-ATTACHMENT-SWARM: the `ObjectHave` notices of who holds which attachment.
 mod attachment_holders;
@@ -662,6 +663,8 @@ pub struct ScopedChannelNeighbors {
 
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedRoomError {
+    #[error(transparent)]
+    PinStore(#[from] hub_store::ContentPinStoreError),
     #[error("Space limit reached ({limit}); leave a Space to join another")]
     SpaceLimitReached { limit: usize },
     #[error("local action admission changed; retry")]

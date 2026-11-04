@@ -68,7 +68,7 @@
 
 use super::index::PermissionTarget;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError, atomic::Ordering},
 };
@@ -323,6 +323,7 @@ impl ScopedRoomUseCases {
         staging_directory: &Path,
         now_ms: u64,
     ) -> Result<ScopedStagedAttachments, ScopedRoomError> {
+        crate::content_reconcile::observe_pin_changes(&self.app, blobs);
         if attachments.len() > CHANNEL_MESSAGE_ATTACHMENT_REFS {
             return Err(ScopedRoomError::TooManyAttachments {
                 max: CHANNEL_MESSAGE_ATTACHMENT_REFS,
@@ -534,6 +535,7 @@ impl ScopedRoomUseCases {
         blobs: &FilesystemBlobStore,
         staged: ScopedStagedAttachments,
     ) -> Result<(), ScopedRoomError> {
+        crate::content_reconcile::observe_pin_changes(&self.app, blobs);
         let _operation = self.app.acquire_physical_blob_operation().await;
         let mut failure = None;
         for attachment in staged.attachments {
@@ -594,9 +596,7 @@ impl ScopedRoomUseCases {
         blobs: &FilesystemBlobStore,
     ) -> Result<ScopedAttachmentPinRepair, ScopedRoomError> {
         let requested = &self.app.scoped_pin_repair_requested;
-        if !requested.swap(false, Ordering::AcqRel) {
-            return Ok(ScopedAttachmentPinRepair::default());
-        }
+        requested.store(false, Ordering::Release);
         let result = self.repair_scoped_attachment_pins_now(blobs).await;
         if result.as_ref().map_or(true, |repair| repair.failed > 0) {
             requested.store(true, Ordering::Release);
@@ -608,76 +608,8 @@ impl ScopedRoomUseCases {
         &self,
         blobs: &FilesystemBlobStore,
     ) -> Result<ScopedAttachmentPinRepair, ScopedRoomError> {
-        let _operation = self.app.acquire_physical_blob_operation().await;
-        let pinned = blobs
-            .list_scoped_attachment_pins()
-            .await?
-            .into_iter()
-            .map(|pin| pin.content_id)
-            .collect::<BTreeSet<_>>();
-        let custody = crate::run_store_work(|| self.app.store().physical_blobs().custody())?;
-        let mut repair = ScopedAttachmentPinRepair::default();
-        for held in custody {
-            for owner in held.owners {
-                let PhysicalBlobOwnerKind::ScopedAttachment(content_id) = owner else {
-                    continue;
-                };
-                if pinned.contains(&content_id) {
-                    continue;
-                }
-                match self
-                    .repair_scoped_attachment_pin(blobs, content_id, &held.record)
-                    .await
-                {
-                    Ok(PinRepair::Named) => repair.repaired += 1,
-                    Ok(PinRepair::NotHeld) => repair.missing += 1,
-                    Ok(PinRepair::NoOwner) => {}
-                    Err(error) => {
-                        tracing::warn!(?error, "an own attachment pin could not be repaired");
-                        repair.failed += 1;
-                    }
-                }
-            }
-        }
-        Ok(repair)
-    }
-
-    /// Names one own upload's missing pin. Rechecks the owner first, under
-    /// the caller's physical-blob barrier, as
-    /// [`Self::finish_staged_attachments`] does.
-    async fn repair_scoped_attachment_pin(
-        &self,
-        blobs: &FilesystemBlobStore,
-        content_id: ContentId,
-        record: &PhysicalBlobRecord,
-    ) -> Result<PinRepair, ScopedRoomError> {
-        let owned = crate::run_store_work(|| {
-            self.app.store().physical_blobs().has_exact_owner(
-                record.key,
-                record.exact_bytes,
-                &hub_store::PhysicalBlobOwner {
-                    kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
-                },
-            )
-        })?;
-        if !owned {
-            return Ok(PinRepair::NoOwner);
-        }
-        let hash = CiphertextBlobHash::from_bytes(*record.key.as_bytes());
-        let verified = match blobs
-            .prepare_space_blob_fetch(hash, record.exact_bytes)
-            .await?
-        {
-            hub_net::SpaceBlobFetchPreparation::Local(verified) => verified,
-            hub_net::SpaceBlobFetchPreparation::Remote(_) => return Ok(PinRepair::NotHeld),
-        };
-        install_staged_pin(
-            blobs,
-            &verified,
-            hub_net::ScopedAttachmentPin { content_id, hash },
-        )
-        .await?;
-        Ok(PinRepair::Named)
+        crate::content_reconcile::observe_pin_changes(&self.app, blobs);
+        repair_scoped_pins_page(&self.app, blobs).await
     }
 
     /// Signs and commits what [`Self::stage_attachments`] staged (ADR 0055
@@ -1147,4 +1079,140 @@ fn run_stage_hook(count: usize) {
 pub(super) fn damage_second_staged_binding(staged: &mut ScopedStagedAttachments) {
     staged.attachments[1].commitment.binding.ciphertext_bytes += 1;
     staged.attachments[1].reference_plaintext_bytes += 1;
+}
+pub(crate) async fn repair_scoped_pins_page(
+    app: &crate::HubApp,
+    blobs: &FilesystemBlobStore,
+) -> Result<ScopedAttachmentPinRepair, ScopedRoomError> {
+    let jobs =
+        crate::run_store_work(|| app.store().content_pins().pending_scoped_pin_transitions())?;
+    if jobs.is_empty() {
+        return Ok(ScopedAttachmentPinRepair::default());
+    }
+    let _operation = app.acquire_physical_blob_operation().await;
+    let mut repair = ScopedAttachmentPinRepair::default();
+    for job in &jobs {
+        let (content_id, hash) = (&job.content_id, &job.hash);
+        let record = crate::run_store_work(|| {
+            app.store()
+                .physical_blobs()
+                .get(hub_store::PhysicalBlobKey::from_bytes(*hash.as_bytes()))
+        })?;
+        let owned = if let Some(record) = &record {
+            scoped_pin_has_owner(app, *content_id, record)?
+        } else {
+            false
+        };
+        let actual = blobs.scoped_attachment_pin(*content_id).await?;
+        if owned {
+            if actual
+                == Some(hub_net::ScopedAttachmentPin {
+                    content_id: *content_id,
+                    hash: *hash,
+                })
+            {
+                crate::run_store_work(|| app.store().content_pins().finish_scoped_pin_check(job))?;
+                continue;
+            }
+            match repair_scoped_attachment_pin(app, blobs, *content_id, record.as_ref().unwrap())
+                .await
+            {
+                Ok(PinRepair::Named) => {
+                    repair.repaired += 1;
+                    crate::run_store_work(|| {
+                        app.store().content_pins().finish_scoped_pin_check(job)
+                    })?;
+                }
+                Ok(PinRepair::NotHeld) => {
+                    repair.missing += 1;
+                    crate::run_store_work(|| {
+                        app.store().content_pins().finish_scoped_pin_check(job)
+                    })?;
+                }
+                Ok(PinRepair::NoOwner) => {}
+                Err(error) => {
+                    tracing::warn!(?error, "a scoped attachment pin repair was deferred");
+                    repair.failed += 1;
+                }
+            }
+        } else {
+            // A download whose owner is not committed yet must finish first.
+            if app.content_lifecycle.when_idle(|| ()).is_none() {
+                continue;
+            }
+            if let Some(actual) = actual {
+                if actual.hash != *hash {
+                    repair.failed += 1;
+                    continue;
+                }
+                blobs.remove_scoped_attachment_pin_if_hash(actual).await?;
+            }
+            crate::run_store_work(|| {
+                app.store()
+                    .content_pins()
+                    .acknowledge_absent_scoped_pin(job)
+            })?;
+        }
+    }
+    if let Some(last) = jobs.last() {
+        crate::run_store_work(|| {
+            app.store()
+                .content_pins()
+                .advance_scoped_pin_transition_cursor(last.content_id)
+        })?;
+    }
+    Ok(repair)
+}
+
+fn scoped_pin_has_owner(
+    app: &crate::HubApp,
+    content: ContentId,
+    record: &PhysicalBlobRecord,
+) -> Result<bool, ScopedRoomError> {
+    for kind in [
+        PhysicalBlobOwnerKind::ScopedAttachment(content),
+        PhysicalBlobOwnerKind::ScopedAttachmentCopy(content),
+        PhysicalBlobOwnerKind::ScopedAttachmentMirror(content),
+    ] {
+        if crate::run_store_work(|| {
+            app.store().physical_blobs().has_exact_owner(
+                record.key,
+                record.exact_bytes,
+                &hub_store::PhysicalBlobOwner { kind },
+            )
+        })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Names one own upload's missing pin. Rechecks the owner first, under
+/// the caller's physical-blob barrier, as
+/// [`ScopedRoomUseCases::finish_staged_attachments`] does.
+async fn repair_scoped_attachment_pin(
+    app: &crate::HubApp,
+    blobs: &FilesystemBlobStore,
+    content_id: ContentId,
+    record: &PhysicalBlobRecord,
+) -> Result<PinRepair, ScopedRoomError> {
+    let owned = scoped_pin_has_owner(app, content_id, record)?;
+    if !owned {
+        return Ok(PinRepair::NoOwner);
+    }
+    let hash = CiphertextBlobHash::from_bytes(*record.key.as_bytes());
+    let verified = match blobs
+        .prepare_space_blob_fetch(hash, record.exact_bytes)
+        .await?
+    {
+        hub_net::SpaceBlobFetchPreparation::Local(verified) => verified,
+        hub_net::SpaceBlobFetchPreparation::Remote(_) => return Ok(PinRepair::NotHeld),
+    };
+    install_staged_pin(
+        blobs,
+        &verified,
+        hub_net::ScopedAttachmentPin { content_id, hash },
+    )
+    .await?;
+    Ok(PinRepair::Named)
 }

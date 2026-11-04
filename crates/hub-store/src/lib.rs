@@ -186,6 +186,10 @@ pub use room_scoped_room_origin::{
 mod physical_blobs;
 mod pins;
 mod profile_cache;
+#[cfg(any(test, feature = "test-support"))]
+pub use profile_cache::profile_cache_retains_for_test;
+#[cfg(any(test, feature = "test-support"))]
+pub use profile_cache::take_profile_cache_visibility_reads_for_test;
 mod profile_card_publication;
 mod relationship;
 mod repository_usage;
@@ -348,11 +352,18 @@ pub use physical_blobs::{
     PhysicalBlobStoreError, PhysicalBlobTag,
 };
 pub use physical_blobs::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
+#[cfg(any(test, feature = "test-support"))]
+pub use pins::dm_cleanup::take_dm_pin_checks_for_test;
+#[cfg(any(test, feature = "test-support"))]
+pub use pins::reconciliation::{
+    seed_checked_pin_inventory_for_test, take_pin_inventory_rows_for_test,
+};
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
-    ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
-    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_LEASE_RECORDS,
-    MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_REFERENCES,
+    ContentLeaseToken, ContentPinAuditCursor, ContentPinOwnerId, ContentPinReason,
+    ContentPinRecord, ContentPinReference, ContentPinRepository, ContentPinStoreError,
+    ContentPinTransition, DmPinCleanupReport, MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS,
+    MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_REFERENCES, dm_pin_owner,
 };
 pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,
@@ -431,6 +442,8 @@ pub use account_restore::{
     AccountRestoreJournalStatus, AccountRestoreSnapshot, FinalizedAccountRestore,
     PendingAccountRestore, VerifiedAccountRestoreHistory,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::take_account_checkpoint_decodes_for_test;
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
@@ -438,6 +451,8 @@ pub use account_view::{
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
     PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::{install_account_checkpoint_for_test, reserve_relationship_peers_for_test};
 
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,

@@ -1616,8 +1616,9 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
 /// opened the channel's key already looks for a mention of the local
 /// account in the admission itself, so no decrypt queue row has a worker
 /// transaction look later. The store adds its heads, chain tip, revision and
-/// admission-log rows. One local row preserves the admission-time word-filter rule.
-const PLAIN_MESSAGE_ROWS: usize = 12;
+/// admission-log rows. Local rows preserve the admission-time word-filter rule and
+/// text policy, so this stays a fixed budget independent of channel history.
+const PLAIN_MESSAGE_ROWS: usize = 15;
 
 /// PERF1, P2.1 and S5: admitting another account's plain text message into
 /// a device that opened the channel's key writes at most

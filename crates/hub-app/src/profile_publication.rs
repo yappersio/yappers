@@ -13,7 +13,7 @@
 //! contact whose card did not queue backs off. Nothing polls.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -43,6 +43,8 @@ pub struct ProfilePublication<'app> {
 /// What one [`ProfilePublication::publish`] pass did.
 #[derive(Debug, Default)]
 pub struct ProfilePublicationReport {
+    /// More recipients or stale markers remain; another bounded batch resumes from durable markers.
+    pub remaining: bool,
     /// The deliveries it queued, one per contact that was due a card.
     pub queued: Vec<OutboxDelivery>,
     /// How many rows of contacts no longer accepted it forgot.
@@ -61,7 +63,7 @@ impl<'app> ProfilePublication<'app> {
     }
 
     /// Queues the local account's current profile card, signed by `device`,
-    /// the local device, for every accepted contact that is due it (see the
+    /// the local device, for at most 32 accepted contacts due it (see the
     /// module doc's "Friends"), from the account view as it stands now
     /// (`HubApp::current_account_view`). Nothing without a profile. A contact whose card does not queue -- its route unknown, say
     /// -- is due it again at the next pass.
@@ -73,14 +75,24 @@ impl<'app> ProfilePublication<'app> {
         self.publish_skipping(device, now_ms, |_, _| false)
     }
 
-    /// [`Self::publish`], leaving out the due contacts `skip` names for the card, as
-    /// [`ProfilePublicationReport::skipped`].
+    /// One bounded publication batch. Durable recipient markers make a new pass resumable.
     pub(crate) fn publish_skipping(
         &self,
         device: &DeviceKeyBundle,
         now_ms: u64,
-        mut skip: impl FnMut(AccountId, &ProfileCardPublication) -> bool,
+        skip: impl FnMut(AccountId, &ProfileCardPublication) -> bool,
     ) -> Result<ProfilePublicationReport, ProfilePublicationError> {
+        let mut plan = self.prepare(device, now_ms, skip)?;
+        self.publish_batch(device, now_ms, &mut plan)?;
+        Ok(plan.report)
+    }
+
+    fn prepare(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+        mut skip: impl FnMut(AccountId, &ProfileCardPublication) -> bool,
+    ) -> Result<PublicationPlan, ProfilePublicationError> {
         let identity = self
             .app
             .store()
@@ -91,10 +103,8 @@ impl<'app> ProfilePublication<'app> {
         {
             return Err(ProfilePublicationError::LocalDeviceMismatch);
         }
-        let local_account = identity.account_id();
-        let mut report = ProfilePublicationReport::default();
-        let checkpoint = self.app.current_account_view(local_account)?;
-        let accepted: BTreeSet<AccountId> = checkpoint
+        let checkpoint = self.app.current_account_view(identity.account_id())?;
+        let accepted: BTreeSet<_> = checkpoint
             .snapshot
             .id_body
             .contacts
@@ -104,74 +114,113 @@ impl<'app> ProfilePublication<'app> {
             .map(|contact| contact.peer_account)
             .collect();
         let published = self.app.store().profile_card_publications()?;
-        let stale: Vec<AccountId> = published
+        let stale = published
             .keys()
             .filter(|peer| !accepted.contains(peer))
             .copied()
             .collect();
-        if !stale.is_empty() {
-            report.forgotten = self.app.store().forget_profile_card_publications(&stale)?;
-        }
+        let mut plan = PublicationPlan {
+            report: ProfilePublicationReport::default(),
+            due: VecDeque::new(),
+            stale,
+            payload: None,
+        };
         let Some(profile) = checkpoint.snapshot.id_body.profile else {
-            return Ok(report);
+            return Ok(plan);
         };
         let current = ProfileCardPublication {
             profile_revision: profile.revision,
             manifest_id: checkpoint.snapshot.id_body.manifest.manifest_id,
         };
-        report.card = Some(current);
-        let (skipped, due): (Vec<AccountId>, Vec<AccountId>) = accepted
+        plan.report.card = Some(current);
+        for peer in accepted
             .into_iter()
             .filter(|peer| published.get(peer) != Some(&current))
-            .partition(|peer| skip(*peer, &current));
-        report.skipped = skipped;
-        if due.is_empty() {
-            return Ok(report);
+        {
+            if skip(peer, &current) {
+                plan.report.skipped.push(peer);
+            } else {
+                plan.due.push_back(peer);
+            }
         }
-        let card = self
-            .app
-            .profile_search()
-            .author_local_profile_card(device, now_ms)?
-            .card;
-        let payload = encode_canonical_body(&card)?;
-        let content_type = ContentType::new(PROFILE_CARD_CONTENT_TYPE.to_owned())
-            .map_err(|_| ProfilePublicationError::InvalidProtocolConstant)?;
-        let authority = self.app.current_manifest_authority(local_account)?;
-        let published_card = ProfileCardPublication {
-            profile_revision: card.unsigned.profile_revision,
-            manifest_id: card.unsigned.manifest_id,
-        };
-        for peer in due {
-            let queued = self
+        if !plan.due.is_empty() {
+            let card = self
+                .app
+                .profile_search()
+                .author_local_profile_card(device, now_ms)?
+                .card;
+            plan.payload = Some(PublicationPayload {
+                bytes: encode_canonical_body(&card)?,
+                content_type: ContentType::new(PROFILE_CARD_CONTENT_TYPE.to_owned())
+                    .map_err(|_| ProfilePublicationError::InvalidProtocolConstant)?,
+                authority: self.app.current_manifest_authority(identity.account_id())?,
+                local: identity.account_id(),
+            });
+        }
+        Ok(plan)
+    }
+
+    fn publish_batch(
+        &self,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+        plan: &mut PublicationPlan,
+    ) -> Result<bool, ProfilePublicationError> {
+        let stale: Vec<_> = plan
+            .stale
+            .drain(..plan.stale.len().min(PROFILE_PUBLICATION_BATCH))
+            .collect();
+        let left = PROFILE_PUBLICATION_BATCH - stale.len();
+        if !stale.is_empty() {
+            plan.report.forgotten += self.app.store().forget_profile_card_publications(&stale)?;
+        }
+        for peer in plan.due.drain(..plan.due.len().min(left)) {
+            let payload = plan
+                .payload
+                .as_ref()
+                .expect("a due card has its signed payload");
+            match self
                 .app
                 .friend_packet_authoring()
                 .enqueue_with_payload_class(
                     device,
-                    authority.clone(),
+                    payload.authority.clone(),
                     peer,
-                    content_type.clone(),
+                    payload.content_type.clone(),
                     PayloadClass::INLINE,
-                    &payload,
+                    &payload.bytes,
                     now_ms,
                     &mut OsEntropy,
-                );
-            match queued {
+                ) {
                 Ok(delivery) => {
+                    // The publication marker is already committed with this outbox artifact.
                     self.app
-                        .store()
-                        .record_profile_card_publication(peer, published_card)?;
-                    self.app
-                        .signal_delivery_retry_for_new_work(local_account, peer);
-                    report.queued.push(delivery);
+                        .signal_delivery_retry_for_new_work(payload.local, peer);
+                    plan.report.queued.push(delivery);
                 }
                 Err(error) => {
                     tracing::debug!(?error, "profile publication: a card did not queue");
-                    report.failed.push(peer);
+                    plan.report.failed.push(peer);
                 }
             }
         }
-        Ok(report)
+        plan.report.remaining = !plan.due.is_empty() || !plan.stale.is_empty();
+        Ok(!plan.report.remaining)
     }
+}
+
+const PROFILE_PUBLICATION_BATCH: usize = 32;
+struct PublicationPlan {
+    report: ProfilePublicationReport,
+    due: VecDeque<AccountId>,
+    stale: VecDeque<AccountId>,
+    payload: Option<PublicationPayload>,
+}
+struct PublicationPayload {
+    local: AccountId,
+    authority: crate::CurrentManifestAuthority,
+    content_type: ContentType,
+    bytes: Vec<u8>,
 }
 
 /// The runtime that publishes this device's profile (see the module doc's
@@ -223,6 +272,7 @@ async fn run(
         blobs.as_ref(),
         &mut announced,
         &mut backoff,
+        &cancel,
     )
     .await;
     loop {
@@ -260,6 +310,7 @@ async fn run(
             blobs.as_ref(),
             &mut announced,
             &mut backoff,
+            &cancel,
         )
         .await;
     }
@@ -346,20 +397,15 @@ async fn publish_pass(
     blobs: Option<&FilesystemBlobStore>,
     announced: &mut Option<u64>,
     backoff: &mut PeerBackoff,
+    cancel: &CancellationToken,
 ) {
     match wall_clock_ms() {
         Some(now_ms) => {
-            let now = Instant::now();
-            // The account view, the queued rows and the governance it signs under: store work.
-            let published = crate::run_store_work(|| {
-                app.profile_publication()
-                    .publish_skipping(device, now_ms, |peer, card| {
-                        backoff.waiting(peer, card, now)
-                    })
-            });
-            match published {
-                Ok(report) => backoff.record(&report, now),
-                Err(error) => tracing::debug!(?error, "profile publication: the pass failed"),
+            if let Err(error) = publish_cards(app, device, now_ms, backoff, cancel).await {
+                tracing::debug!(?error, "profile publication: card batches failed");
+            }
+            if cancel.is_cancelled() {
+                return;
             }
         }
         None => tracing::debug!("profile publication: the system clock is unavailable"),
@@ -369,6 +415,49 @@ async fn publish_pass(
         *announced = revision;
         app.scoped_rooms().announce_member_profile(device);
         keep_member_photo(app, blobs).await;
+    }
+}
+
+async fn publish_cards(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+    backoff: &mut PeerBackoff,
+    cancel: &CancellationToken,
+) -> Result<(), ProfilePublicationError> {
+    let now = Instant::now();
+    let prepared = crate::run_store_work(|| {
+        app.profile_publication()
+            .prepare(device, now_ms, |peer, card| {
+                backoff.waiting(peer, card, now)
+            })
+    });
+    let mut plan = prepared?;
+    if publish_prepared(app, device, now_ms, &mut plan, cancel).await? {
+        backoff.record(&plan.report, Instant::now());
+    }
+
+    Ok(())
+}
+
+async fn publish_prepared(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+    plan: &mut PublicationPlan,
+    cancel: &CancellationToken,
+) -> Result<bool, ProfilePublicationError> {
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(false);
+        }
+        if crate::run_store_work(|| {
+            app.profile_publication()
+                .publish_batch(device, now_ms, plan)
+        })? {
+            return Ok(true);
+        }
+        tokio::task::yield_now().await;
     }
 }
 

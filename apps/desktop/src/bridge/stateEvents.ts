@@ -18,6 +18,8 @@ export type InvalidationScope =
       deliveryId: string;
     }
   | { kind: "spaceList" }
+  | { kind: "spacesDashboard" }
+  | { kind: "spaceDashboard"; spaceId: string }
   | { kind: "space"; spaceId: string }
   | { kind: "spaceReports"; spaceId: string }
   | { kind: "spaceChannel"; spaceId: string; channelId: string }
@@ -95,7 +97,7 @@ export function parseInvalidation(value: unknown): AppInvalidatedEvent {
 
 const SCOPE_FIELDS = {
   account: [], profilePhoto: ["accountId"], dmHistory: [], conversation: ["peerAccountId"],
-  activity: [], delivery: ["peerAccountId", "deliveryId"], spaceList: [], space: ["spaceId"],
+  activity: [], delivery: ["peerAccountId", "deliveryId"], spaceList: [], spacesDashboard: [], spaceDashboard: ["spaceId"], space: ["spaceId"],
   spaceReports: ["spaceId"], spaceChannel: ["spaceId", "channelId"], spacePresence: ["spaceId"],
   spaceMemberProfiles: ["spaceId", "accountIds"], messageClock: [], mirror: [],
 } satisfies {

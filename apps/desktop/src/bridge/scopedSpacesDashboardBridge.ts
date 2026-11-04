@@ -106,7 +106,13 @@ export function parseScopedSpacesDashboard(value: unknown, accountId: string): S
   return spaces;
 }
 
-export async function scopedSpacesDashboard(accountId: string): Promise<ScopedSpaceDashboard[]> {
+export async function scopedSpacesDashboard(accountId: string, spaceIds?: readonly string[]): Promise<ScopedSpaceDashboard[]> {
   assertScopedId(accountId, "Dashboard expected accountId");
-  return parseScopedSpacesDashboard(await invoke("scoped_spaces_dashboard"), accountId);
+  if (spaceIds !== undefined) {
+    if (spaceIds.length > 200 || new Set(spaceIds).size !== spaceIds.length) throw new BridgeValidationError("Invalid dashboard Space selection");
+    spaceIds.forEach((id) => assertScopedId(id, "Dashboard selected spaceId"));
+  }
+  const spaces = parseScopedSpacesDashboard(await (spaceIds === undefined ? invoke("scoped_spaces_dashboard") : invoke("scoped_spaces_dashboard", { spaceIds })), accountId);
+  if (spaceIds !== undefined && spaces.some((space) => !spaceIds.includes(space.spaceId))) throw new BridgeValidationError("Unexpected dashboard Space");
+  return spaces;
 }

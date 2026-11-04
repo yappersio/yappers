@@ -95,6 +95,11 @@
 //! (PERF1) -- and the one that makes it stop counting drops what was derived
 //! from it.
 
+mod activity;
+pub(super) use activity::{
+    QUEUED as ACTIVITY_QUEUED, latest_activity, run_queued as run_activity_queued,
+};
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -210,7 +215,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// names any other version, or none, rebuilds before this device serves
 /// another read of it ([`ensure_index_ready`]). Version 8: a lane position
 /// no anchor covers has no effect, and pacing binds every create.
-const INDEX_VERSION: u32 = 9;
+const INDEX_VERSION: u32 = 12;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -1444,6 +1449,15 @@ pub(super) struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
+    pub(super) fn room_id(&self) -> RoomId {
+        self.room_id
+    }
+    pub(super) fn write_count(&self) -> usize {
+        self.written
+    }
+    pub(super) fn has_writes(&self) -> bool {
+        !self.writes.is_empty()
+    }
     fn new(store: &'a Store, room_id: RoomId) -> Self {
         Self {
             #[cfg(test)]
@@ -2662,6 +2676,16 @@ impl<'a> IndexBatch<'a> {
         created_at_ms: u64,
         original_anchor: Option<&RoomScopedAnchor>,
     ) -> Result<ContentStanding, ScopedRoomError> {
+        // Re-evaluate immutable plaintext when its key/object are available, including an
+        // index rebuild. The rule is identical to admission and opening; no stored marker.
+        if matches!(kind, ContentKind::Create | ContentKind::Edit)
+            && let Some(operation) = self.operation(chain.lane_scope, operation_id)?
+            && self.oversized_message_object(&operation, &BTreeMap::new())?
+        {
+            return Ok(ContentStanding::NoEffect(
+                ScopedRejectReason::InvalidPayload,
+            ));
+        }
         if self.waits_for_its_time(&chain, kind, created_at_ms)? {
             return Ok(ContentStanding::NotDue);
         }
@@ -3319,6 +3343,14 @@ impl<'a> IndexBatch<'a> {
             store_floor,
             ..updated
         };
+        if old.profile != recomputed.profile {
+            self.app
+                .scoped_room_runtime
+                .pin_projection
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .chain_changed(self.room_id, chain.key());
+        }
         if let Some((lo, hi, needs)) = reach_changes(&old.profile, &recomputed.profile) {
             self.enqueue_chain(&chain, lo, hi, needs)?;
         }
@@ -3423,6 +3455,16 @@ impl<'a> IndexBatch<'a> {
             // no reaction states yet, so its own revision is all it derives -- what
             // `derive_message` would find, without reading the touches of
             // each kind again.
+            let visible = self.activity_visible(operation_id, row, 0)?;
+            activity::record(
+                &mut self.rows,
+                self.room_id,
+                row.chain.lane.channel_id,
+                operation_id,
+                row.created_at_ms,
+                true,
+                visible,
+            )?;
             self.derive_create(operation_id)?;
         }
         self.note_late_arrival_if_needed(row, operation_id)
@@ -3899,6 +3941,7 @@ impl<'a> IndexBatch<'a> {
         let message = self.message(task.target, &create)?;
         if derives(create.standing, message.tombstones) {
             if task.phase != 6 {
+                super::reaction_states::unhide_target(&mut self.rows, topic, task.target)?;
                 task.phase = 6;
                 task.cursor = None;
                 self.derive(message.edit.map_or(task.target, |(_, edit)| edit))?;
@@ -4047,6 +4090,32 @@ impl<'a> IndexBatch<'a> {
             self.enqueue_chain(&row.chain, row.seq, u64::MAX, ALL_NEEDS)?;
         }
         if standing == row.standing && moderates == row.moderates {
+            // A pre-v11 rebuild must backfill unchanged creates too. Ordinary rejudgment
+            // keeps an existing activity row; only a missing live projection is written.
+            if row.kind == ContentKind::Create
+                && activity::missing(
+                    &self.rows,
+                    self.room_id,
+                    row.chain.lane.channel_id,
+                    operation_id,
+                    row.created_at_ms,
+                )?
+            {
+                let message = self.message(operation_id, &row)?;
+                if derives(row.standing, message.tombstones) {
+                    let visible = self.activity_visible(operation_id, &row, message.tombstones)?;
+                    activity::record(
+                        &mut self.rows,
+                        self.room_id,
+                        row.chain.lane.channel_id,
+                        operation_id,
+                        row.created_at_ms,
+                        true,
+                        visible,
+                    )?;
+                }
+            }
+
             return Ok(());
         }
         let was_listed = row.listed();
@@ -5515,6 +5584,7 @@ impl<'a> IndexBatch<'a> {
         let budget = first_chunk_rows(self.app);
         let fallout_left = !self.run_fallout(budget)?;
         self.settle_counters()?;
+        self.note_pin_changes();
         Ok(IndexFinish {
             rows: self.rows.into_delta(),
             fallout_left,
@@ -5597,6 +5667,17 @@ impl<'a> IndexBatch<'a> {
 /// Whether a create stored as `standing`, with `tombstones` tombstones with
 /// effect, shows undeleted, as what this device's decrypt worker derives
 /// from it requires (ADR 0055 plan slice S46f, `super::derived`).
+// Read only the borrowed plaintext prefix. This keeps malformed-payload handling unchanged
+// while applying the same character rule regardless of arrival, storage or rebuild history.
+fn exceeds_text_limit(plaintext: &[u8]) -> bool {
+    let Ok(((_, Some(text)), _)) =
+        postcard::take_from_bytes::<(hub_core::wire::WireVersion, Option<&str>)>(plaintext)
+    else {
+        return false;
+    };
+    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS).is_err()
+}
+
 fn derives(standing: ContentStanding, tombstones: u32) -> bool {
     standing == ContentStanding::Effective && tombstones == 0
 }
@@ -5613,9 +5694,108 @@ impl<'a> IndexBatch<'a> {
 
     /// Everything this batch writes, with no fallout applied: a worker
     /// transaction's.
+    fn note_pin_changes(&self) {
+        let mut pins = self
+            .app
+            .scoped_room_runtime
+            .pin_projection
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (table, key) in self.rows.writes.keys() {
+            if matches!(table, Table::Messages | Table::MessagePayloadRefs)
+                && let Ok(id) = <[u8; 32]>::try_from(key.as_slice())
+            {
+                pins.target_changed(self.room_id, RoomOperationId::from_bytes(id));
+            }
+        }
+    }
+
     pub(super) fn into_delta(mut self) -> Result<RoomScopedIndexDelta, ScopedRoomError> {
         self.settle_counters()?;
+        self.note_pin_changes();
         Ok(self.rows.into_delta())
+    }
+
+    /// Plaintext validity is deterministic. Recompute it whenever content can be opened;
+    /// no arrival-time marker or separate durable refusal table is needed.
+    pub(super) fn refuse_oversized_text(
+        &mut self,
+        operation_id: RoomOperationId,
+        plaintext: &[u8],
+    ) -> Result<bool, ScopedRoomError> {
+        let key = content_key(operation_id);
+        if !exceeds_text_limit(plaintext) {
+            return Ok(false);
+        }
+        let Some(mut row) = self
+            .content(operation_id)?
+            .filter(|row| matches!(row.kind, ContentKind::Create | ContentKind::Edit))
+        else {
+            return Ok(false);
+        };
+        row.standing = ContentStanding::NoEffect(ScopedRejectReason::InvalidPayload);
+        self.rows.put(Table::Content, &key, row.encode());
+        match row.kind {
+            ContentKind::Create => {
+                self.counter_stale(row.chain.lane.channel_id);
+                let mut message = self.message(operation_id, &row)?;
+                message.standing = row.standing;
+                self.rows.put(
+                    Table::Messages,
+                    &messages_key(operation_id),
+                    message.encode(),
+                );
+                let topic = channel_topic(self.room_id, row.chain.lane.channel_id)?;
+                self.rows.delete(
+                    Table::Timeline,
+                    &timeline_key(topic, row.created_at_ms, operation_id),
+                );
+                self.write_author_row(topic, operation_id, &row, false);
+                self.derive_message(operation_id, true)?;
+            }
+            ContentKind::Edit => self.recompute_touch(operation_id, &row)?,
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    pub(super) fn oversized_message_object(
+        &mut self,
+        operation: &SignedRoomScopedOperation,
+        objects: &BTreeMap<ChannelObjectCommitmentDigest, hub_store::RoomScopedAdmissionObject>,
+    ) -> Result<bool, ScopedRoomError> {
+        if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+            return Ok(false);
+        }
+        let Ok(publication) = decode_scoped_channel_publication(operation) else {
+            return Ok(false);
+        };
+        if publication.kind == ChannelPublicationKind::ATTACHMENT {
+            return Ok(false);
+        }
+        let state = self.state()?;
+        let Some(channel) = operation.unsigned.id_body.scope.channel_id else {
+            return Ok(false);
+        };
+        let Some(key) =
+            super::cached_channel_epoch_key(self.app, &state, channel, publication.epoch_id)?
+        else {
+            return Ok(false);
+        };
+        let Some(plaintext) = derived::open_publication(operation, &key, |digest| {
+            if let Some(object) = objects.get(&digest) {
+                return Ok(Some(Cow::Borrowed(object.ciphertext.as_slice())));
+            }
+            Ok(self
+                .app
+                .store()
+                .room_scoped_object(digest)?
+                .map(|object| Cow::Owned(object.ciphertext)))
+        })?
+        else {
+            return Ok(false);
+        };
+        Ok(exceeds_text_limit(&plaintext))
     }
 
     /// Queues `operation_id` for the worker again: stored content whose
@@ -5695,6 +5875,9 @@ impl<'a> IndexBatch<'a> {
         if matches!(row.kind, ContentKind::Create | ContentKind::Edit)
             && row.chain.lane.account_id == local_account_id
             && !self.may_reference_attachments(&row, operation_id)?
+            && !self
+                .operation(row.chain.lane_scope, operation_id)?
+                .is_some_and(|operation| derived::may_reference_attachments(&operation))
         {
             return Ok(None);
         }
@@ -5822,6 +6005,9 @@ impl<'a> IndexBatch<'a> {
         else {
             return Ok(None);
         };
+        if self.refuse_oversized_text(operation_id, &plaintext)? {
+            return Ok(None);
+        }
         let body = ChannelMessageBody::decode(&plaintext).ok();
         let app = self.app;
         let room_id = self.room_id;
@@ -5856,6 +6042,23 @@ impl<'a> IndexBatch<'a> {
             .is_none_or(|operation| derived::may_reference_attachments(&operation)))
     }
 
+    fn activity_visible(
+        &mut self,
+        operation: RoomOperationId,
+        row: &ContentRow,
+        tombstones: u32,
+    ) -> Result<bool, ScopedRoomError> {
+        if !derives(row.standing, tombstones) {
+            return Ok(false);
+        }
+        let state = self.state()?;
+        let chain = self.chain_state(row.chain, &state)?;
+        Ok(
+            chain.profile.at(row.seq).held[ContentKind::Create.need().index()].is_none()
+                && self.moderation_cover(operation, row)?.is_none(),
+        )
+    }
+
     /// The create `target`, whose derived rows stood as `before` says, now
     /// shows undeleted or not as its content and message rows say: newly,
     /// its current revision and every reaction state of it are queued; no
@@ -5876,6 +6079,16 @@ impl<'a> IndexBatch<'a> {
         if now == before {
             return Ok(());
         }
+        let visible = self.activity_visible(target, &create, message.tombstones)?;
+        activity::record(
+            &mut self.rows,
+            self.room_id,
+            create.chain.lane.channel_id,
+            target,
+            create.created_at_ms,
+            now,
+            visible,
+        )?;
         edit_times(
             &mut self.rows,
             self.room_id,
@@ -5892,14 +6105,7 @@ impl<'a> IndexBatch<'a> {
         }
         self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
         let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
-        derived::requeue_states(
-            &mut self.rows,
-            self.room_id,
-            topic,
-            target,
-            None,
-            usize::MAX,
-        )?;
+        super::reaction_states::restore_target(&mut self.rows, topic, target)?;
         Ok(())
     }
 
@@ -5934,6 +6140,7 @@ impl<'a> IndexBatch<'a> {
 
     /// Notes that this batch changed what `channel_id` shows otherwise.
     fn counter_stale(&mut self, channel_id: RoomChannelId) {
+        activity::invalidate(&mut self.rows, self.room_id, channel_id);
         self.counters.insert(channel_id, CounterChange::Stale);
     }
 

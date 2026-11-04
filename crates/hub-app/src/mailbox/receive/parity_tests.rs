@@ -121,7 +121,7 @@ async fn authenticated_unknown_mailbox_packet_projects_one_placeholder_without_e
 }
 
 #[tokio::test]
-async fn ordinary_mailbox_delete_nudges_existing_pin_cleanup_after_history_commit() {
+async fn ordinary_mailbox_text_delete_commits_without_waking_file_cleanup() {
     let f = Fixture::new();
     install(&f);
     let base = message_copies(
@@ -174,5 +174,6 @@ async fn ordinary_mailbox_delete_nudges_existing_pin_cleanup_after_history_commi
             .messages
             .is_empty()
     );
-    assert!(app.dm_pin_cleanup_requested.load(Ordering::Acquire));
+    assert!(!app.dm_pin_cleanup_requested.load(Ordering::Acquire));
+    assert!(!app.store().content_pins().dm_cleanup_pending().unwrap());
 }

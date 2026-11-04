@@ -26,9 +26,7 @@ async fn pairing_during_a_store_outage_still_submits_an_offline_dm_to_the_health
         .unwrap();
     wait_contact(&bob, &mut b, alice_id, ContactState::PENDING).await;
     a.shutdown().await.unwrap();
-    b.accept_friend(requested.delivery.request_id, now())
-        .await
-        .unwrap();
+    accept_ready(&mut b, requested.delivery.request_id).await;
     publish(&bob, &b).await;
     b.refresh_after_mutation().await.unwrap();
     let mut a = start(&alice, &service).await;

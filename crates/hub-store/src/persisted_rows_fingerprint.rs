@@ -16,6 +16,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "account_block_intervals",
     "account_blocks",
     "account_view_accepted_contacts",
+    "account_view_accepted_peers",
     "account_view_checkpoints",
     "account_view_touched_pairs",
     "audio_sessions",
@@ -29,9 +30,11 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "content_leases",
     "content_pin_due",
     "content_pin_hashes",
+    "content_pin_reconciliation",
     "content_pins",
     "content_quarantines",
     "device_routes",
+    "dm_file_references",
     "dm_sibling_carrier",
     "dm_sibling_carrier_order",
     "document_account_state",
@@ -166,8 +169,8 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_held_chains",
     "room_scoped_history_window",
     "room_scoped_index_meta",
-    "room_scoped_join_requests",
     "room_scoped_join_denials",
+    "room_scoped_join_requests",
     "room_scoped_key_bundles",
     "room_scoped_key_grants",
     "room_scoped_key_history_grants",
@@ -195,6 +198,7 @@ const BYTE_TABLE_NAMES: &[&str] = &[
     "room_scoped_seal_holders",
     "room_scoped_seal_recipients",
     "room_scoped_touches",
+    "room_scoped_word_filter_admissions",
     "space_private_report_meta",
     "space_private_report_rates",
     "space_private_report_statuses",
@@ -314,7 +318,7 @@ mod tests {
         let first = store.persisted_rows_fingerprint().unwrap();
         assert_eq!(
             first.table_count,
-            207 + crate::mailbox::schema::TABLES.len()
+            210 + crate::mailbox::schema::TABLES.len()
         );
         assert_eq!(store.persisted_rows_fingerprint().unwrap(), first);
         let write = store.database().begin_write().unwrap();

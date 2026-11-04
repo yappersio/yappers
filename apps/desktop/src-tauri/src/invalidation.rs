@@ -41,6 +41,10 @@ pub(crate) enum InvalidationScope {
         delivery_id: String,
     },
     SpaceList,
+    SpacesDashboard,
+    SpaceDashboard {
+        space_id: String,
+    },
     Space {
         space_id: String,
     },
@@ -483,6 +487,10 @@ fn map_scope(scope: StateInvalidationScope) -> Option<InvalidationScope> {
             delivery_id: encode_id(delivery_id.as_bytes()),
         },
         StateInvalidationScope::SpaceList => InvalidationScope::SpaceList,
+        StateInvalidationScope::SpacesDashboard => InvalidationScope::SpacesDashboard,
+        StateInvalidationScope::SpaceDashboard { room_id } => InvalidationScope::SpaceDashboard {
+            space_id: encode_id(room_id.as_bytes()),
+        },
         StateInvalidationScope::Space { room_id } => InvalidationScope::Space {
             space_id: encode_id(room_id.as_bytes()),
         },

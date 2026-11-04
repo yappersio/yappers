@@ -621,7 +621,9 @@ fn validate_plaintext(plaintext: &[u8]) -> Result<(), LocalMessageError> {
     if plaintext.len() > MAX_LOCAL_MESSAGE_BYTES {
         return Err(LocalMessageError::MessageTooLarge);
     }
-    str::from_utf8(plaintext).map_err(|_| LocalMessageError::InvalidUtf8)?;
+    let text = str::from_utf8(plaintext).map_err(|_| LocalMessageError::InvalidUtf8)?;
+    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS)
+        .map_err(|_| LocalMessageError::MessageTooLarge)?;
     Ok(())
 }
 
@@ -727,7 +729,7 @@ mod reaction_seal_tests {
         }
     }
     #[test]
-    fn local_dm_text_accepts_exactly_sixteen_kib_of_utf8() {
+    fn local_dm_text_accepts_four_thousand_scalars_within_its_byte_bound() {
         let device = DeviceKeyBundle::generate(1, &mut Entropy(31)).unwrap();
         let binding = LocalMessageBinding::new(
             &device,
@@ -740,8 +742,8 @@ mod reaction_seal_tests {
             2,
             1,
         );
-        let text = "é".repeat(MAX_LOCAL_MESSAGE_BYTES / 2);
-        assert_eq!(text.len(), 16 * 1024);
+        let text = "\u{1f980}".repeat(hub_core::limits::MESSAGE_TEXT_CHARS);
+        assert_eq!(text.len(), 16_000);
         let sealed =
             seal_local_message(&device, &binding, text.as_bytes(), &mut Entropy(41)).unwrap();
         assert_eq!(
@@ -750,7 +752,12 @@ mod reaction_seal_tests {
         );
         assert!(hub_core::direct_message::DirectMessageText::new(text.clone()).is_ok());
         let over = text + "a";
-        assert!(hub_core::direct_message::DirectMessageText::new(over.clone()).is_err());
+        assert!(
+            hub_core::direct_message::DirectMessageText::new(
+                "x".repeat(MAX_LOCAL_MESSAGE_BYTES + 1)
+            )
+            .is_err()
+        );
         assert!(matches!(
             seal_local_message(&device, &binding, over.as_bytes(), &mut Entropy(51)),
             Err(LocalMessageError::MessageTooLarge)

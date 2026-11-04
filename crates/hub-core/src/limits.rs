@@ -15,6 +15,8 @@ pub const MAX_EXTENSION_ENTRIES: usize = 32;
 pub const SMALL_EXTENSION_BYTES: usize = 256;
 /// The extension region cap of a profile body.
 pub const PROFILE_EXTENSION_BYTES: usize = 512;
+/// Every live relationship plus the owner; 3,000 friends retain over 1,000 slots of headroom.
+pub const MAX_VISIBLE_PROFILE_ACCOUNTS: usize = MAX_RELATIONSHIP_PEERS + 1;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
@@ -675,9 +677,9 @@ pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYT
     + ROOM_JOIN_LINK_REQUEST_BYTES;
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
-/// The most characters (Unicode scalar values) a new message's text has, in a
-/// DM, a Space or a group: checked when it is sent or edited, never when a
-/// stored or received one is read. Each message's wire byte bound stays.
+/// The most characters (Unicode scalar values) in DM, Space or group text,
+/// including replies, captions and edits. Invalid on every admission/opening;
+/// wire byte bounds also apply.
 pub const MESSAGE_TEXT_CHARS: usize = 4_000;
 /// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;

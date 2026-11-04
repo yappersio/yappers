@@ -5,7 +5,9 @@ use hub_core::{limits::MAX_JS_SAFE_INTEGER, room_scoped_control::RoomChannelType
 use serde::Serialize;
 
 use super::scoped_channel_access::{ScopedChannelModeDto, scoped_channel_mode_dto};
-use super::scoped_spaces::{map_scoped_projection_error, scoped_stale_binding};
+use super::scoped_spaces::{
+    ScopedErrorKind, map_scoped_projection_error, parse_scoped_room_id, scoped_stale_binding,
+};
 use super::{
     DesktopState, DesktopStateError, ScopedChannelType, StartupAccount, encode_id, now_ms,
 };
@@ -103,6 +105,23 @@ impl DesktopState {
     pub async fn scoped_spaces_dashboard(
         &self,
     ) -> Result<ScopedSpacesDashboardResponse, DesktopStateError> {
+        self.scoped_spaces_dashboard_for(None).await
+    }
+
+    pub async fn scoped_spaces_dashboard_for(
+        &self,
+        space_ids: Option<Vec<String>>,
+    ) -> Result<ScopedSpacesDashboardResponse, DesktopStateError> {
+        if space_ids.as_ref().is_some_and(|ids| ids.len() > 200) {
+            return Err(DesktopStateError::Scoped(ScopedErrorKind::InvalidInput));
+        }
+        let selected = space_ids
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| parse_scoped_room_id(id))
+                    .collect::<Result<std::collections::BTreeSet<_>, _>>()
+            })
+            .transpose()?;
         let mut trace = CommandTrace::start("spaces_dashboard");
         let (device, binding) = self
             .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
@@ -117,10 +136,16 @@ impl DesktopState {
             device.lock();
             return Err(scoped_stale_binding());
         };
-        let result = self
-            .app
-            .scoped_rooms()
-            .spaces_dashboard(device.signing_device());
+        let result = match selected {
+            Some(rooms) => self.app.scoped_rooms().spaces_dashboard_for(
+                device.signing_device(),
+                &rooms.into_iter().collect::<Vec<_>>(),
+            ),
+            None => self
+                .app
+                .scoped_rooms()
+                .spaces_dashboard(device.signing_device()),
+        };
         device.lock();
         let spaces = result.map_err(map_scoped_projection_error)?;
         // Keep signed author times within this display clock and JavaScript's exact integer range.

@@ -723,8 +723,8 @@ async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs
 #[cfg(windows)]
 #[tokio::test]
 async fn a_transient_restart_recovers_through_startup_retries_and_keeps_its_failure() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     tokio::time::timeout(Duration::from_secs(120), async {
-        let mailbox = super::mailbox_test_support::Mailbox::new().await;
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(
             DesktopState::open_with_network(
@@ -820,9 +820,10 @@ async fn a_transient_restart_recovers_through_startup_retries_and_keeps_its_fail
 #[cfg(windows)]
 #[tokio::test]
 async fn a_restart_retry_is_cancelled_by_a_new_generation_or_shutdown() {
-    tokio::time::timeout(Duration::from_secs(120), async {
-        for shutdown in [false, true] {
-            let mailbox = super::mailbox_test_support::Mailbox::new().await;
+    for shutdown in [false, true] {
+        let mailbox = super::mailbox_test_support::Mailbox::new().await;
+        // Two bounded cases retain at most 120 seconds of flow time, excluding fixture queues.
+        tokio::time::timeout(Duration::from_secs(60), async {
             let directory = tempfile::tempdir().unwrap();
             let state = Arc::new(
                 DesktopState::open_with_network(
@@ -900,10 +901,10 @@ async fn a_restart_retry_is_cancelled_by_a_new_generation_or_shutdown() {
             }
             runner.await.unwrap();
             mailbox.shutdown().await;
-        }
-    })
-    .await
-    .expect("restart cancellation must finish");
+        })
+        .await
+        .expect("restart cancellation must finish");
+    }
 }
 
 // The desktop account helper uses the real platform vault. Linux coverage belongs
@@ -1142,7 +1143,7 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
 }
 
 #[tokio::test]
-async fn content_storage_recovers_gc_claim_before_admission() {
+async fn content_storage_recovers_gc_claim_in_background_before_file_admission() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
     let root = state.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
@@ -1208,6 +1209,20 @@ async fn content_storage_recovers_gc_claim_before_admission() {
 
     state.initialize_content_storage().await.unwrap();
 
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !state
+            .app
+            .store()
+            .physical_blobs()
+            .claims(1)
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(
         state
             .app
@@ -1229,6 +1244,11 @@ async fn content_storage_recovers_gc_claim_before_admission() {
     );
     drop(content_blobs);
 
+    // Seed deliberately historical eligibility without the live observer registering this
+    // fresh import as a current unowned arrival (which correctly receives a new GC grace).
+    if let Some(runtime) = state.content_reconciliation.lock().await.take() {
+        runtime.shutdown().await.unwrap();
+    }
     let second_source = directory.path().join("eligible-ciphertext.bin");
     std::fs::write(&second_source, [21; 32]).unwrap();
     let second_id = hub_core::ids::ContentId::from_bytes([22; 32]);
@@ -1267,7 +1287,25 @@ async fn content_storage_recovers_gc_claim_before_admission() {
         .remove_reference(second_id, &second_reference, created_at_ms + 1)
         .unwrap();
 
-    state.run_content_gc_maintenance().await.unwrap();
+    // Maintenance remains bounded and yields to any outstanding byte lease.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            state.run_content_gc_maintenance().await.unwrap();
+            if state
+                .app
+                .store()
+                .content_pins()
+                .get(second_id)
+                .unwrap()
+                .is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 
     assert!(
         state
@@ -3036,8 +3074,9 @@ impl PairedLifecycleTaskGroup {
 }
 
 #[cfg(windows)]
-async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApproverPhase> {
-    let mailbox = super::mailbox_test_support::Mailbox::new().await;
+async fn paired_lifecycle_mailbox_approver_phase(
+    mailbox: super::mailbox_test_support::Mailbox,
+) -> Box<PairedLifecycleApproverPhase> {
     let approver_directory = tempfile::tempdir().unwrap();
     let approver = Arc::new(
         DesktopState::open_with_network(
@@ -4097,6 +4136,8 @@ fn paired_lifecycle_no_detached_registered_child() {
 #[test]
 fn desktop_pairing_reuses_account_network_and_returns_real_device() {
     let runtime = paired_lifecycle_runtime();
+    // Shared fixture admission is test scheduling; the lifecycle deadline starts afterward.
+    let mailbox = runtime.block_on(super::mailbox_test_support::Mailbox::new());
     let group = Arc::new(PairedLifecycleTaskGroup::default());
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     let approver = paired_lifecycle_block_on_phase(
@@ -4104,7 +4145,7 @@ fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         &group,
         deadline,
         "mailbox/approver-init",
-        paired_lifecycle_phase_command(paired_lifecycle_mailbox_approver_phase),
+        paired_lifecycle_phase_command(move || paired_lifecycle_mailbox_approver_phase(mailbox)),
     )
     .unwrap_or_else(|failure| {
         paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
