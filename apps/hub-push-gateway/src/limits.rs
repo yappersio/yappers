@@ -2,7 +2,7 @@
 //! nonce replay window. A restart forgets them.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     hash::Hash,
     time::Duration,
 };
@@ -10,7 +10,7 @@ use std::{
 use tokio::time::Instant;
 
 /// A token bucket: `burst` at most, refilled at `per_second`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rate {
     pub per_second: f64,
     pub burst: f64,
@@ -39,54 +39,70 @@ impl Rate {
 struct Bucket {
     tokens: f64,
     updated: Instant,
+    rate: Rate,
 }
 
-/// Buckets by key, at most `capacity` of them: a full map first drops the
-/// buckets that refilled (they hold nothing worth keeping), then refuses.
+/// One immutable profile per key and one expiry-index entry per bucket set.
+/// Maintenance visits at most 64 due entries per request, never the whole map.
+#[derive(Debug)]
+struct Buckets {
+    values: Vec<Bucket>,
+    full_at: Option<Instant>,
+}
 #[derive(Debug)]
 pub struct Limiter<K> {
-    buckets: HashMap<K, Vec<Bucket>>,
+    buckets: HashMap<K, Buckets>,
+    expiry: BTreeSet<(Instant, K)>,
     capacity: usize,
 }
-
-impl<K: Eq + Hash + Copy> Limiter<K> {
+const CLEANUP_TURN: usize = 64;
+impl<K: Eq + Hash + Copy + Ord> Limiter<K> {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
             buckets: HashMap::new(),
+            expiry: BTreeSet::new(),
             capacity,
         }
     }
-
     #[cfg(test)]
     pub fn contains_key(&self, key: &K) -> bool {
         self.buckets.contains_key(key)
     }
 
-    /// Checks an existing bucket without charging, allocating or running cleanup.
-    pub fn wait_existing(&self, key: K, rates: &[Rate], cost: f64, now: Instant) -> Duration {
+    /// Checks without charging, allocating or maintenance, using the retained profile.
+    pub fn wait_existing(&self, key: K, _rates: &[Rate], cost: f64, now: Instant) -> Duration {
         self.buckets
             .get(&key)
             .into_iter()
-            .flatten()
-            .zip(rates)
-            .fold(Duration::ZERO, |wait, (bucket, rate)| {
+            .flat_map(|set| &set.values)
+            .fold(Duration::ZERO, |wait, bucket| {
                 let available = (bucket.tokens
-                    + now.duration_since(bucket.updated).as_secs_f64() * rate.per_second)
-                    .min(rate.burst);
+                    + now.duration_since(bucket.updated).as_secs_f64() * bucket.rate.per_second)
+                    .min(bucket.rate.burst);
                 if available < cost {
                     wait.max(Duration::from_secs_f64(
-                        (cost - available) / rate.per_second,
+                        (cost - available) / bucket.rate.per_second,
                     ))
                 } else {
                     wait
                 }
             })
     }
-
-    /// Takes `cost` from every one of `rates` for `key` at `now`, or nothing
-    /// if any lacks it: whether it was taken. When refused, how long until it
-    /// would be.
+    fn maintain(&mut self, now: Instant) {
+        for _ in 0..CLEANUP_TURN {
+            let Some((due, key)) = self.expiry.first().copied() else {
+                break;
+            };
+            if due > now {
+                break;
+            }
+            self.expiry.pop_first();
+            self.buckets.remove(&key);
+        }
+    }
+    /// Takes from every bucket atomically. A key cannot change its profile while
+    /// it retains spent capacity. Unrepresentably distant expiry stays retained.
     pub fn take(
         &mut self,
         key: K,
@@ -94,45 +110,67 @@ impl<K: Eq + Hash + Copy> Limiter<K> {
         cost: f64,
         now: Instant,
     ) -> Result<(), Duration> {
+        self.maintain(now);
         if !self.buckets.contains_key(&key) && self.buckets.len() >= self.capacity {
-            self.buckets.retain(|_, buckets| {
-                buckets.iter().zip(rates).any(|(bucket, rate)| {
-                    bucket.tokens
-                        + now.duration_since(bucket.updated).as_secs_f64() * rate.per_second
-                        < rate.burst
-                })
-            });
-            if self.buckets.len() >= self.capacity {
-                return Err(Duration::from_secs(1));
-            }
+            return Err(Duration::from_secs(1));
         }
-        let buckets = self.buckets.entry(key).or_insert_with(|| {
-            rates
+        let set = self.buckets.entry(key).or_insert_with(|| Buckets {
+            values: rates
                 .iter()
                 .map(|rate| Bucket {
                     tokens: rate.burst,
                     updated: now,
+                    rate: *rate,
                 })
-                .collect()
+                .collect(),
+            full_at: None,
         });
+        if set.values.len() != rates.len()
+            || set
+                .values
+                .iter()
+                .zip(rates)
+                .any(|(bucket, rate)| bucket.rate != *rate)
+        {
+            return Err(Duration::from_secs(1));
+        }
+        if let Some(old) = set.full_at {
+            self.expiry.remove(&(old, key));
+        }
         let mut wait = Duration::ZERO;
-        for (bucket, rate) in buckets.iter_mut().zip(rates) {
+        for bucket in &mut set.values {
             bucket.tokens = (bucket.tokens
-                + now.duration_since(bucket.updated).as_secs_f64() * rate.per_second)
-                .min(rate.burst);
+                + now.duration_since(bucket.updated).as_secs_f64() * bucket.rate.per_second)
+                .min(bucket.rate.burst);
             bucket.updated = now;
             if bucket.tokens < cost {
-                let missing = (cost - bucket.tokens) / rate.per_second;
-                wait = wait.max(Duration::from_secs_f64(missing));
+                wait = wait.max(Duration::from_secs_f64(
+                    (cost - bucket.tokens) / bucket.rate.per_second,
+                ));
             }
         }
-        if !wait.is_zero() {
-            return Err(wait);
+        if wait.is_zero() {
+            for bucket in &mut set.values {
+                bucket.tokens -= cost;
+            }
         }
-        for bucket in buckets.iter_mut() {
-            bucket.tokens -= cost;
+        let mut refill = Duration::ZERO;
+        for bucket in &set.values {
+            if bucket.tokens < bucket.rate.burst {
+                // Round conservatively; no early expiry from float-to-nanosecond rounding.
+                refill = refill.max(
+                    Duration::from_secs_f64(
+                        (bucket.rate.burst - bucket.tokens) / bucket.rate.per_second,
+                    )
+                    .saturating_add(Duration::from_nanos(1)),
+                );
+            }
         }
-        Ok(())
+        set.full_at = now.checked_add(refill);
+        if let Some(due) = set.full_at {
+            self.expiry.insert((due, key));
+        }
+        if wait.is_zero() { Ok(()) } else { Err(wait) }
     }
 }
 
@@ -222,6 +260,7 @@ impl<S: Eq + Hash + Copy> ReplayWindow<S> {
 
 #[cfg(test)]
 mod tests {
+    mod profile_tests;
     use super::*;
 
     #[test]
