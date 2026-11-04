@@ -4,7 +4,11 @@ import { ConfirmHost } from "../shared/ui/overlay/ConfirmHost";
 import { ErrorState } from "./AppStates";
 import { LockFrame } from "../features/lock/LockScreen";
 import { unlockController } from "../features/lock/lockRuntime";
-import { loadConnectionPrivacy, useConnectionPrivacy, takePrivacyReadNotice } from "../features/connectionPrivacy/connectionPrivacyStore";
+import {
+  loadConnectionPrivacy,
+  takePrivacyReadNotice,
+  useConnectionPrivacy,
+} from "../features/connectionPrivacy/connectionPrivacyStore";
 import { useEffect, useLayoutEffect } from "react";
 
 import {
@@ -99,7 +103,9 @@ export function App() {
   const { messages } = useI18n();
   const { settings: privacy } = useConnectionPrivacy();
   useEffect(() => {
-    if (takePrivacyReadNotice()) toast.show({ tone: "warning", title: messages.connectionPrivacy.readFailed });
+    if (takePrivacyReadNotice()) {
+      toast.show({ tone: "warning", title: messages.connectionPrivacy.readFailed });
+    }
   }, [privacy, messages]);
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
