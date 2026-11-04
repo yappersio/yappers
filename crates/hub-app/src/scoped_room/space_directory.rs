@@ -100,10 +100,20 @@ use crate::{
 
 use super::{ScopedRoomError, ScopedRoomUseCases, authoring, governance};
 
+#[cfg(test)]
+#[path = "space_directory_tests.rs"]
+mod tests;
+
 /// How often authoring the directory's records retries a local source head
 /// another write of the account core moved meanwhile, as profile authoring
 /// does.
 const MAX_SOURCE_HEAD_RETRIES: usize = 4;
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_DIRECTORY_PUBLICATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// The directory fold [`ScopedRoomUseCases::space_directory`] caches, with
 /// the evidence revision it folded and the id of the account view current
@@ -884,6 +894,11 @@ impl ScopedRoomUseCases {
                 now_ms,
             )?;
             let local = &operation;
+            #[cfg(test)]
+            if let Some(before) = BEFORE_DIRECTORY_PUBLICATION.with(|hook| hook.borrow_mut().take())
+            {
+                before();
+            }
             match self.app.local_documents().publish_at_governance_frontier(
                 local,
                 expected_head,
@@ -893,7 +908,14 @@ impl ScopedRoomUseCases {
                 DocumentLimits::production(),
             ) {
                 Ok(_) => published += 1,
-                Err(PublicationError::Source(SourceStoreError::HeadConflict { .. })) => {
+                // Idempotent append checks an occupied slot before checking its head.
+                // A competing write must refresh the source before the next signature.
+                Err(PublicationError::Source(ref error))
+                    if matches!(error, SourceStoreError::HeadConflict { .. })
+                        || (matches!(error, SourceStoreError::DuplicateOperation)
+                            && self.app.store().local_sources().head(selector)?
+                                != expected_head) =>
+                {
                     retries += 1;
                     if retries > MAX_SOURCE_HEAD_RETRIES {
                         return Err(SpaceDirectoryError::ConcurrentSourceUpdates);
