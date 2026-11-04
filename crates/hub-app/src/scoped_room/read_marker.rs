@@ -250,7 +250,7 @@ impl ScopedRoomUseCases {
         }))
     }
 
-    /// Writes `channel_id`'s local read marker at its newest listed row, if
+    /// Bounds `channel_id`'s initial read marker by this device's first Space admission, if
     /// this device holds none there yet and `room_id` is a Space this
     /// device *synced* from a sibling device of the same account (design
     /// section 3.7, M8; review round 1, M1): the "first catch-up on a
@@ -316,20 +316,27 @@ impl ScopedRoomUseCases {
         {
             return Ok(true);
         }
-        let synced = store
+        let Some(origin) = store
             .room_scoped_room_origin(room_id)?
-            .is_some_and(|record| record.origin == RoomScopedRoomOrigin::Synced);
-        if !synced {
+            .filter(|record| record.origin == RoomScopedRoomOrigin::Synced)
+        else {
             return Ok(false);
-        }
+        };
         index::ensure_index_ready(&self.app, room_id)?;
-        let (created_at_ms, operation_id) = index::newest_listed(store, room_id, channel_id)?
-            .unwrap_or_else(|| {
-                // Local read positions require a nonzero id; (0, 1) is their minimum.
-                let mut first_id = [0; 32];
-                first_id[31] = 1;
-                (0, RoomOperationId::from_bytes(first_id))
-            });
+        // A live create can arrive before the first pull completes. Only the pre-admission
+        // backlog is implicitly read; never move this boundary to that later arrival.
+        let (created_at_ms, operation_id) = index::newest_listed(
+            store,
+            room_id,
+            channel_id,
+            origin.first_admitted_ms.saturating_sub(1),
+        )?
+        .unwrap_or_else(|| {
+            // Local read positions require a nonzero id; (0, 1) is their minimum.
+            let mut first_id = [0; 32];
+            first_id[31] = 1;
+            (0, RoomOperationId::from_bytes(first_id))
+        });
         let candidate = RoomScopedReadMarkerPosition::new(created_at_ms, operation_id);
         before_write();
         if store

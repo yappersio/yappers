@@ -486,7 +486,8 @@ pub(super) fn session_started(
             if gained.is_some_and(|gained| !gained.contains(&topic)) {
                 return None;
             }
-            let newest = index::newest_listed(app.store(), room_id, channel_id).ok()??;
+            let newest =
+                index::newest_listed(app.store(), room_id, channel_id, u64::MAX).ok()??;
             Some((newest, channel_id, topic))
         })
         .collect();

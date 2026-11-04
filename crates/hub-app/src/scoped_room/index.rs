@@ -9660,12 +9660,13 @@ fn timeline_position(key: &[u8]) -> Result<(u64, RoomOperationId), ScopedRoomErr
     Ok((created_at_ms, operation_id))
 }
 
-/// Design section 3.7 (M8): `channel_id`'s newest listed row in `room_id`, `None` for an empty or
-/// unknown channel. One bounded reverse range read.
+/// The newest listed row at or before `at_or_before_ms`, or `None` for an empty range.
+/// One bounded reverse range read, including for a catch-up's historical cutoff.
 pub(super) fn newest_listed(
     store: &Store,
     room_id: RoomId,
     channel_id: RoomChannelId,
+    at_or_before_ms: u64,
 ) -> Result<Option<(u64, RoomOperationId)>, ScopedRoomError> {
     if permission_scope_dirty(store, room_id, channel_id)? {
         return Err(ScopedRoomError::Pending { missing: 0 });
@@ -9673,7 +9674,7 @@ pub(super) fn newest_listed(
     let topic = channel_topic(room_id, channel_id)?;
     let (start, end) = (
         timeline_key(topic, 0, RoomOperationId::from_bytes(ZERO_ID)),
-        timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID)),
+        timeline_key(topic, at_or_before_ms, RoomOperationId::from_bytes(MAX_ID)),
     );
     let rows = store.room_scoped_index_range_reverse(Table::Timeline, &start, &end, 1)?;
     rows.first()
@@ -9724,13 +9725,14 @@ pub(super) fn message_stamp(
     {
         return now_ms;
     }
-    let newest = newest_listed(app.store(), room_id, channel_id).unwrap_or_else(|error| {
-        tracing::debug!(
-            ?error,
-            "scoped send: the newest message is unreadable; stamped by the clock"
-        );
-        None
-    });
+    let newest =
+        newest_listed(app.store(), room_id, channel_id, u64::MAX).unwrap_or_else(|error| {
+            tracing::debug!(
+                ?error,
+                "scoped send: the newest message is unreadable; stamped by the clock"
+            );
+            None
+        });
     app.message_clock()
         .stamp(now_ms, newest.map(|(created_at_ms, _)| created_at_ms))
 }
