@@ -2953,13 +2953,18 @@ impl<'a> Ctx<'a> {
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
             }
-            // P-FORWARD-COMPAT slice 4: kept, without effect, when its author
-            // stands as a member there, so no outsider fills the store.
-            Action::Unknown(_) => {
-                let verdict =
-                    self.require(node, RoomPermissions::NONE, Reason::UnknownToThisBuild)?;
+            Action::Unknown(unknown) => {
+                // Only management authority may stop this build from signing.
+                let needed = if unknown.is_critical() {
+                    RoomPermissions::MANAGE_SPACE
+                } else {
+                    RoomPermissions::NONE
+                };
+                let verdict = self.require(node, needed, Reason::UnknownToThisBuild)?;
                 Ok(if verdict.is_effective() {
                     no_effect(Reason::UnknownToThisBuild)
+                } else if unknown.is_critical() && verdict.is_admitted() {
+                    reject(Reason::UnknownToThisBuild)
                 } else {
                     verdict
                 })

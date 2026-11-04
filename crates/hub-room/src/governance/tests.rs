@@ -5013,6 +5013,47 @@ fn unknown_record(
     (operation_id, input)
 }
 
+#[test]
+fn only_management_can_admit_a_critical_unknown_record() {
+    let cast = cast();
+    for code in [100, 101] {
+        let mut story = Story::new(&cast, 73, member_bits());
+        let (member, third) = join_both(&mut story);
+        story.tick();
+        let unknown = story.space_record(2, &unknown_control(code), vec![member, third]);
+        let operation = Arc::new(story.history().last().unwrap().clone());
+        let kick = story.deny(
+            0,
+            RoomScopedDenialKind::GRANT_REVOKED,
+            MEMBER,
+            Some(member),
+            vec![third],
+        );
+        let mut inputs = story.inputs();
+        inputs.push(GovernanceInput {
+            operation,
+            header: GovernanceHeader {
+                writes: BoundedVec::new(vec![]).unwrap(),
+                reads: BoundedVec::new(vec![]).unwrap(),
+                authority: BoundedVec::new(vec![member]).unwrap(),
+            },
+        });
+        let evaluator = evaluate(&inputs);
+        assert_eq!(verdict(&evaluator, unknown).is_admitted(), code == 100);
+        assert!(!evaluator.update_required());
+        assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    }
+    // The owner has MANAGE_SPACE; the existing owner-unknown regression
+    // also checks arrival-order convergence and update_required.
+    let mut story = Story::new(&cast, 74, member_bits());
+    let (unknown, input) = unknown_record(&mut story, 101, vec![]);
+    let mut inputs = story.inputs();
+    inputs.push(input);
+    let evaluator = evaluate(&inputs);
+    assert!(verdict(&evaluator, unknown).is_admitted());
+    assert!(evaluator.update_required());
+}
+
 /// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
 /// critical kind this build does not know is stored without effect, the
 /// owner's kick chained after it still takes effect, the Space reports that
