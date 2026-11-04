@@ -32,12 +32,12 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 libc.workspace = true
 
 [dev-dependencies]
+hub-store = { workspace = true, features = ["test-support"] }
 blake3.workspace = true
 hub-viewbase.workspace = true
 redb.workspace = true
 hub-net = { workspace = true, features = ["swarm-hooks"] }
 hub-app = { path = "../../crates/hub-app", features = ["scale-lab"] }
 hub-crypto = { path = "../../crates/hub-crypto", features = ["internal-test-hooks"] }
-hub-store.workspace = true
 tempfile = "=3.20.0"
 tokio = { workspace = true, features = ["test-util"] }

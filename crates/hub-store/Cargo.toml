@@ -39,6 +39,8 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 libc.workspace = true
 
 [dev-dependencies]
+# Enable the default-directory guard in integration-test library builds too.
+hub-store = { path = ".", features = ["test-support"] }
 # Test fixtures revoke a device without relationship lanes through
 # `RootSigningKey::revoke_device`, which only this feature compiles.
 hub-crypto = { workspace = true, features = ["internal-test-hooks"] }

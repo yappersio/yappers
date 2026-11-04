@@ -23,9 +23,18 @@ impl DataDir {
             Some(path) => path.to_path_buf(),
             None => match env::var_os(HUB_DATA_DIR_ENV) {
                 Some(path) => PathBuf::from(path),
-                None => platform_default_data_dir()?,
+                None => {
+                    #[cfg(any(test, feature = "test-support"))]
+                    panic!(
+                        "test storage refuses the platform default data directory; use a temporary directory or HUB_DATA_DIR"
+                    );
+                    #[cfg(not(any(test, feature = "test-support")))]
+                    platform_default_data_dir()?
+                }
             },
         };
+        #[cfg(any(test, feature = "test-support"))]
+        assert_test_directory(&path, &platform_default_data_dir()?);
         fs::create_dir_all(&path).map_err(StoreError::DataDir)?;
         let canonical = fs::canonicalize(path).map_err(StoreError::DataDir)?;
         Ok(Self(canonical))
@@ -88,6 +97,59 @@ fn try_lock_instance(file: &File) -> Result<(), std::fs::TryLockError> {
 
 pub(crate) struct InstanceLock {
     _file: File,
+}
+
+// Test-support is also enabled in dev dependencies, so this protects integration tests
+// and fixtures in dependent crates, where hub-store itself is not compiled with cfg(test).
+#[cfg(any(test, feature = "test-support"))]
+fn assert_test_directory(path: &Path, platform: &Path) {
+    fn resolved(path: &Path) -> PathBuf {
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            env::current_dir()
+                .expect("test working directory")
+                .join(path)
+        };
+        let mut normalized = PathBuf::new();
+        for component in absolute.components() {
+            match component {
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir => {
+                    normalized.pop();
+                }
+                component => normalized.push(component),
+            }
+        }
+        let mut ancestor = normalized.as_path();
+        let mut suffix = Vec::new();
+        while !ancestor.exists() {
+            if let Some(name) = ancestor.file_name() {
+                suffix.push(name.to_os_string());
+            }
+            let Some(parent) = ancestor.parent() else {
+                return normalized;
+            };
+            ancestor = parent;
+        }
+        let mut result = fs::canonicalize(ancestor).expect("resolve test storage ancestor");
+        for name in suffix.into_iter().rev() {
+            result.push(name);
+        }
+        result
+    }
+    let path = resolved(path);
+    let platform = resolved(platform);
+    #[cfg(windows)]
+    let (path, platform) = (
+        PathBuf::from(path.to_string_lossy().to_lowercase()),
+        PathBuf::from(platform.to_string_lossy().to_lowercase()),
+    );
+    assert!(
+        !path.starts_with(&platform),
+        "test storage refuses the platform default data directory: {}; use a temporary directory",
+        path.display()
+    );
 }
 
 /// Windows and macOS name the folder after the bundle identifier; Windows keeps it beside the
@@ -159,5 +221,53 @@ mod tests {
                 .join("Application Support")
                 .join("io.yappers.app")
         );
+    }
+}
+
+#[cfg(test)]
+mod safety_tests {
+    use super::*;
+    #[test]
+    fn explicit_default_and_children_are_refused_before_creation() {
+        let temp = tempfile::tempdir().unwrap();
+        let default = temp.path().join("application/store");
+        for path in [
+            default.clone(),
+            default.join("child"),
+            default.join("../store"),
+        ] {
+            assert!(std::panic::catch_unwind(|| assert_test_directory(&path, &default)).is_err());
+        }
+        assert!(!default.exists());
+        assert_test_directory(&temp.path().join("fixture"), &default);
+    }
+    #[test]
+    fn implicit_default_child() {
+        if env::var_os("HUB_TEST_DEFAULT_DIR_GUARD_CHILD").is_some() {
+            let _ = DataDir::resolve(None);
+        }
+    }
+    #[test]
+    fn a_test_process_cannot_fall_back_to_platform_storage() {
+        let temp = tempfile::tempdir().unwrap();
+        let result = std::process::Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "data_dir::safety_tests::implicit_default_child",
+                "--nocapture",
+            ])
+            .env_remove(HUB_DATA_DIR_ENV)
+            .env("HUB_TEST_DEFAULT_DIR_GUARD_CHILD", "1")
+            .env("LOCALAPPDATA", temp.path())
+            .env("HOME", temp.path())
+            .env_remove("XDG_DATA_HOME")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stdout).contains("test storage refuses")
+                || String::from_utf8_lossy(&result.stderr).contains("test storage refuses")
+        );
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
     }
 }
