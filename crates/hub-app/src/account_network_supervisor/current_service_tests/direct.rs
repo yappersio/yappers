@@ -2,11 +2,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use hub_store::OutboxState;
-// These real-service actions also commit local state and refresh supervisors. Their wall
-// time under parallel CPU/disk load is not the direct dial budget; paused-clock tests of
-// `direct_opportunity` enforce that exact three-second budget for both outbound paths.
-const ACTION_COMPLETION: Duration = Duration::from_secs(30);
-
 struct Pair {
     _alice_dir: tempfile::TempDir,
     _bob_dir: tempfile::TempDir,
@@ -81,7 +76,16 @@ async fn an_online_acceptance_applies_a_verified_direct_receipt() {
 }
 
 #[tokio::test]
-async fn offline_request_and_acceptance_preserve_deferred_work() {
+async fn offline_request_and_acceptance_return_deferred_within_one_direct_window() {
+    offline_request_and_acceptance(Duration::ZERO).await;
+}
+
+#[tokio::test]
+async fn acceptance_authority_contention_spends_the_existing_direct_window() {
+    offline_request_and_acceptance(Duration::from_millis(1500)).await;
+}
+
+async fn offline_request_and_acceptance(authority_delay: Duration) {
     let Pair {
         service,
         alice,
@@ -95,7 +99,7 @@ async fn offline_request_and_acceptance_preserve_deferred_work() {
     let invite = b.prepare_friend_invite(now()).await.unwrap().friend_invite;
     b.shutdown().await.unwrap();
     let requested = tokio::time::timeout(
-        ACTION_COMPLETION,
+        Duration::from_secs(4),
         a.request_friend_invite(
             invite,
             FriendDisplayName::new("Alice".into()).unwrap(),
@@ -120,7 +124,34 @@ async fn offline_request_and_acceptance_preserve_deferred_work() {
     publish(&bob, &b).await;
     wait_contact(&bob, &mut b, alice_id, ContactState::PENDING).await;
     a.shutdown().await.unwrap();
-    let accepted = accept_ready(&mut b, requested.delivery.request_id).await;
+    let held = if authority_delay.is_zero() {
+        None
+    } else {
+        Some(
+            bob.mailbox_acquisition
+                .enter_until(
+                    b.identity().unwrap().account_id(),
+                    alice_id,
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await
+                .unwrap(),
+        )
+    };
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(authority_delay).await;
+        drop(held);
+    });
+    let began = Instant::now();
+    let accepted = tokio::time::timeout(
+        Duration::from_secs(4),
+        b.accept_friend(requested.delivery.request_id, now()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(began.elapsed() < Duration::from_secs(4));
+    release.await.unwrap();
     assert_eq!(accepted.delivery.path, FriendDeliveryPath::Deferred);
     assert_ne!(
         bob.store()

@@ -286,7 +286,18 @@ impl FriendRequestIngress {
         now_ms: u64,
     ) -> Result<(hub_core::receipt::Receipt, IngressAdmission), FriendIngressError> {
         let byte_count = control_ciphertext_bytes(&body);
-        let result = self.receive_inner(authenticated_sender, body, authority, now_ms);
+        let mut result = self.receive_inner(authenticated_sender, body.clone(), authority, now_ms);
+        // The shared growth proof can become stale while another device catches up.
+        // Each retry repeats all authority, consent, quota and exact-receipt checks.
+        for _ in 0..2 {
+            if !result
+                .as_ref()
+                .is_err_and(|error| error.admission_changed())
+            {
+                break;
+            }
+            result = self.receive_inner(authenticated_sender, body.clone(), authority, now_ms);
+        }
         let outcome = match &result {
             Ok((_, IngressAdmission::Admitted)) => LocalDiagnosticOutcome::Accepted,
             Ok((_, IngressAdmission::RefusedAtLimit)) => {
@@ -633,6 +644,12 @@ impl FriendRequestIngress {
                 &growth_view,
                 envelope.from_account,
             )?;
+        #[cfg(test)]
+        crate::friend_test_hooks::reached(
+            crate::friend_test_hooks::Keyed::BeforeFriendControlCommit,
+            crate::friend_test_hooks::app(&self.app),
+            &self.app,
+        );
         let received = self
             .app
             .store()
@@ -1250,6 +1267,39 @@ pub enum FriendIngressError {
 }
 
 impl FriendIngressError {
+    /// A rejected prepared relationship admission needs a fresh current view.
+    pub(crate) fn admission_changed(&self) -> bool {
+        use hub_store::{InboxStoreError, RelationshipHubCardReceiveError, RelationshipStoreError};
+        match self {
+            Self::Relationship(
+                RelationshipStoreError::RetirementCasConflict
+                | RelationshipStoreError::PublicationCasConflict,
+            ) => true,
+            Self::Inbox(InboxStoreError::Relationship(error)) => {
+                matches!(
+                    error,
+                    RelationshipStoreError::RetirementCasConflict
+                        | RelationshipStoreError::PublicationCasConflict
+                )
+            }
+            Self::RelationshipHubCardReceive(error) => match error.as_ref() {
+                RelationshipHubCardReceiveError::Relationship(
+                    RelationshipStoreError::RetirementCasConflict
+                    | RelationshipStoreError::PublicationCasConflict,
+                ) => true,
+                RelationshipHubCardReceiveError::Inbox(InboxStoreError::Relationship(error)) => {
+                    matches!(
+                        error,
+                        RelationshipStoreError::RetirementCasConflict
+                            | RelationshipStoreError::PublicationCasConflict
+                    )
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn bootstrap_import(error: crate::HubCardBootstrapImportError) -> Self {
         Self::BootstrapHubCard(Box::new(error))
     }

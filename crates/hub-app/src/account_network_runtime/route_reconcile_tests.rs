@@ -416,14 +416,34 @@ async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches
         .await
         .unwrap();
         assert_eq!(runtime.route_report.delivery_routes, count as u16);
+        // Startup can defer a peer while a source changes. Keep that retry in this
+        // fixture even when the timing race does not happen on this particular run.
+        runtime.route_reconcile.deadline(
+            fixture.peers[1].root.account_id(),
+            now_ms().unwrap().saturating_add(2000),
+        );
+        let mut settled = false;
         for _ in 0..(count / POINT_BUDGET + 16) {
             runtime.reconcile_routes().await.unwrap();
+            tokio::task::yield_now().await;
             if !fixture.app.network_route_changes.has_pending(local)
                 && !runtime.route_reconcile.audit_active
             {
-                break;
+                if let Some(&(at, _)) = runtime.route_reconcile.deadlines.first() {
+                    // This benchmark has no expiring routes. Run deferred startup work
+                    // at its due time before measuring a fresh point and idle passes.
+                    let clock = runtime
+                        .route_reconcile
+                        .clock
+                        .unwrap_or_else(|| now_ms().unwrap());
+                    runtime.route_reconcile.clock = Some(clock.max(at));
+                } else {
+                    settled = true;
+                    break;
+                }
             }
         }
+        assert!(settled, "startup route work must settle before measurement");
         runtime.route_reconcile.work = RouteWork::default();
         let target = fixture.peers[0].root.account_id();
         fixture.app.notify_network_route_peer_changed(local, target);
@@ -436,7 +456,8 @@ async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches
         assert!(runtime.delivery_peers.contains(&target));
         assert!(
             runtime.route_reconcile.deadlines.is_empty(),
-            "nothing is due, so idle passes have nothing to select"
+            "nothing is due, so idle passes have nothing to select: {:?}",
+            runtime.route_reconcile.deadlines,
         );
         for _ in 0..3 {
             runtime.reconcile_routes().await.unwrap();

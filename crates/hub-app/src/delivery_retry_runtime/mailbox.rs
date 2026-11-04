@@ -144,7 +144,8 @@ impl MailboxRetryCursor {
                                 self.root_setup_after = None;
                                 self.root_setup_failures = 0;
                             }
-                            Err(_) => {
+                            Err(error) => {
+                                tracing::debug!(%error, "foreground mailbox setup remains pending");
                                 if let Some(retry) = self.defer_root_setup() {
                                     delay = Some(delay.map_or(retry, |old| old.min(retry)));
                                 }

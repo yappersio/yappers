@@ -136,23 +136,49 @@ async fn befriend(
     b.publish_local_hub_card(to, &card, hub_scale_lab::wall_ms())
         .await
         .unwrap();
-    for _ in 0..3 {
-        hub_app::MailboxInbox::new(
-            Arc::clone(from),
-            sender.account_id(),
-            a.shared_signing_device(),
-        )
-        .fetch(a.endpoint())
-        .await
-        .unwrap();
-        from.complete_incoming_controls(
-            a.endpoint(),
-            sender.account_id(),
-            a.shared_signing_device(),
-        )
-        .await
-        .unwrap();
-    }
+    // Acceptance and its signed mailbox ticket are separate durable controls.
+    // Run their ordinary producer before taking either participant offline.
+    let mut retry = hub_app::DeliveryRetryRuntime::spawn(
+        Arc::clone(to),
+        b.endpoint().clone(),
+        b.shared_signing_device(),
+        Vec::new(),
+        hub_app::DeliveryRetryRuntimeConfig::default(),
+    )
+    .unwrap();
+    retry.wait_startup().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            hub_app::MailboxInbox::new(
+                Arc::clone(from),
+                sender.account_id(),
+                a.shared_signing_device(),
+            )
+            .fetch(a.endpoint())
+            .await
+            .unwrap();
+            from.complete_incoming_controls(
+                a.endpoint(),
+                sender.account_id(),
+                a.shared_signing_device(),
+            )
+            .await
+            .unwrap();
+            if from
+                .store()
+                .mailbox()
+                .load_ticket(sender.account_id(), recipient.account_id())
+                .unwrap()
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("accepted friendship completes its real mailbox capability handoff");
+    retry.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -222,7 +248,25 @@ async fn offline_retained_mailbox_packet_and_scoped_history_both_return() {
         )
         .await
         .unwrap();
-    assert_eq!(report.mailbox_acknowledged, 1);
+    assert_eq!(
+        report.mailbox_acknowledged,
+        1,
+        "offline custody report={report:?}, peer_ticket={}, recovered_ticket={}, own_publication={}",
+        from.store()
+            .mailbox()
+            .load_ticket(sender.account_id(), recipient.account_id())
+            .unwrap()
+            .is_some(),
+        from.store()
+            .mailbox()
+            .recovered_peer_ticket(sender.account_id(), recipient.account_id())
+            .unwrap()
+            .is_some(),
+        from.store()
+            .mailbox()
+            .discovery_publication_confirmed(sender.account_id())
+            .unwrap()
+    );
     let offline_operation = holder
         .app()
         .unwrap()

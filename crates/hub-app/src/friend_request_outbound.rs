@@ -20,11 +20,12 @@ use hub_store::{AccountViewCheckpointStoreError, LocalIdentity};
 
 const FRIEND_DIRECT_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Only the direct opportunity uses this deadline; local commits and refresh are separate.
+/// Local preparation spends the same budget as the optional direct opportunity.
 async fn direct_opportunity<T>(
+    deadline: tokio::time::Instant,
     operation: impl std::future::Future<Output = T>,
 ) -> Result<T, tokio::time::error::Elapsed> {
-    tokio::time::timeout(FRIEND_DIRECT_WAIT, operation).await
+    tokio::time::timeout_at(deadline, operation).await
 }
 
 #[cfg(test)]
@@ -36,7 +37,7 @@ mod direct_window_tests {
     async fn an_unresponsive_peer_gets_exactly_one_three_second_window() {
         let began = tokio::time::Instant::now();
         assert!(
-            direct_opportunity(std::future::pending::<()>())
+            direct_opportunity(began + FRIEND_DIRECT_WAIT, std::future::pending::<()>())
                 .await
                 .is_err()
         );
@@ -46,7 +47,7 @@ mod direct_window_tests {
     #[tokio::test(start_paused = true)]
     async fn a_direct_answer_returns_without_spending_the_remaining_window() {
         let began = tokio::time::Instant::now();
-        let answer = direct_opportunity(async {
+        let answer = direct_opportunity(began + FRIEND_DIRECT_WAIT, async {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             42
         })

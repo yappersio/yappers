@@ -26,7 +26,7 @@ pub enum HubKeyCommand {
         #[arg(long)]
         local_only: bool,
     },
-    /// Print the current full friend invite without network access.
+    /// Print the current invite without networking; use a live invite when mailbox access is unavailable.
     Show,
 }
 
@@ -82,9 +82,52 @@ fn emit(
 ) -> Result<(), HubKeyCommandError> {
     let card = prepared.card();
     let catalog = app.mailbox_catalog()?;
-    let discovery = own_discovery(app.store(), card.unsigned.account_id, "", |store| {
-        catalog.pin(store).map(|pin| pin.service_key())
-    })?;
+    // Account-bound roster pins are useful to the account runtime, but an
+    // explicit CLI catalog still controls which mailbox routes this command shares.
+    let configured_pin = |id| {
+        catalog
+            .stores()
+            .find(|s| s.pin().store_id() == id)
+            .map(|s| s.pin().service_key())
+    };
+    let owner = app
+        .store()
+        .mailbox()
+        .current_control_image(card.unsigned.account_id)?;
+    let configured = owner
+        .as_ref()
+        .map(|owner| {
+            owner.row().root_bootstrap.decode().map(|bootstrap| {
+                bootstrap.entries.as_slice().iter().all(|entry| {
+                    entry
+                        .decode()
+                        .is_ok_and(|entry| configured_pin(entry.store_id).is_some())
+                })
+            })
+        })
+        .transpose()?
+        .unwrap_or(false);
+    let mailbox = configured
+        && app
+            .store()
+            .mailbox()
+            .discovery_publication_confirmed(card.unsigned.account_id)?;
+    let discovery = if mailbox {
+        own_discovery(app.store(), card.unsigned.account_id, "", configured_pin)?
+    } else {
+        hub_crypto::verify_hub_card_signature(card)
+            .map_err(hub_app::mailbox::codes::CodeError::from)?;
+        hub_core::mailbox::request::FriendDiscovery {
+            account_id: card.unsigned.account_id,
+            name: hub_core::bounded::BoundedBytes::new(Vec::new())?,
+            ext: hub_core::mailbox::request::FriendDiscoveryExtensions {
+                direct_card: Some(hub_core::bounded::BoundedBytes::new(
+                    hub_core::codec::encode_canonical_body(card)?,
+                )?),
+                ..Default::default()
+            },
+        }
+    };
     let invite = FriendInvite::new(&discovery)?.encode();
     if output.is_json() {
         write_json(&serde_json::json!({
@@ -92,6 +135,7 @@ fn emit(
             "friend_invite": invite,
             "rotation_epoch": card.unsigned.rotation_epoch,
             "published_now": published_now,
+            "transport": if mailbox { "mailbox" } else { "direct" },
         }))?;
     } else {
         println!(
@@ -101,6 +145,7 @@ fn emit(
         println!("friend_invite={invite}");
         println!("rotation_epoch={}", card.unsigned.rotation_epoch);
         println!("published_now={published_now}");
+        println!("transport={}", if mailbox { "mailbox" } else { "direct" });
     }
     Ok(())
 }
@@ -131,6 +176,10 @@ pub(super) fn current_time_ms() -> Result<u64, HubKeyCommandError> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum HubKeyCommandError {
+    #[error(transparent)]
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
+    Bound(#[from] hub_core::bounded::LimitError),
     #[error("mailbox catalog file was not found")]
     MailboxConfigMissing,
     #[error("no local authority has been prepared; run hub-key publish first")]

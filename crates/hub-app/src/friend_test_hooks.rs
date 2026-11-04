@@ -28,6 +28,8 @@ pub(crate) enum Here {
     AfterDecisionPublish,
     /// A published marker's own account view fails to publish, as an unrelated permanent error.
     UnrelatedAccountViewFailure,
+    /// One prepared request document write loses its publication CAS before committing.
+    RequestPublicationRace,
 }
 
 /// Points a keyed hook runs at.
@@ -45,6 +47,8 @@ pub(crate) enum Keyed {
     BeforeGenericEnqueue,
     /// A signed relationship decision is prepared, before its atomic writer.
     BeforeDecisionEnqueue,
+    /// A friend request/decision growth proof is ready, before its writer (keyed by app).
+    BeforeFriendControlCommit,
     /// A friend packet ingress is about to hand the packet to the store (keyed by app).
     BeforeStoreReceive,
 }

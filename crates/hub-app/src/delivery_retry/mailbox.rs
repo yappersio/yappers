@@ -79,6 +79,7 @@ pub(super) enum MailboxMaintenance {
     NotDue,
     Acknowledged,
     Failed,
+    Refused,
 }
 pub(super) enum DeliveryRefreshOutcome {
     Ready(Box<hub_store::OutboxDelivery>),
@@ -274,6 +275,7 @@ impl DeliveryRetry<'_> {
             return Ok(MailboxMaintenance::NotDue);
         }
         let mut committed = false;
+        let mut refused = false;
         let began = Instant::now();
         for (index, action) in actions.iter().copied().enumerate() {
             target.validate_current(self.app)?;
@@ -298,6 +300,7 @@ impl DeliveryRetry<'_> {
             match result {
                 Ok(report) => {
                     committed |= report.observation == Some(ContactObservation::Committed);
+                    refused |= report.observation.is_none();
                     if report.reconcile.is_some() {
                         self.app.wake_account_sync_for_unverified_copy(key.account);
                         let _ = self.app.publish_state_invalidation(
@@ -313,6 +316,8 @@ impl DeliveryRetry<'_> {
         }
         Ok(if committed {
             MailboxMaintenance::Acknowledged
+        } else if refused {
+            MailboxMaintenance::Refused
         } else {
             MailboxMaintenance::Failed
         })

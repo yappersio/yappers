@@ -185,6 +185,13 @@ pub fn author_request(
             Some(growth) => prepared.with_growth_admission(growth),
             None => prepared,
         };
+        #[cfg(test)]
+        if crate::friend_test_hooks::here(crate::friend_test_hooks::Here::RequestPublicationRace) {
+            return Err(hub_store::mailbox::MailboxError::from(
+                hub_store::RelationshipStoreError::PublicationCasConflict,
+            )
+            .into());
+        }
         store
             .mailbox()
             .persist_request_intent(prepared)

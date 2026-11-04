@@ -50,6 +50,18 @@ impl AccountNetworkSupervisor {
                 runtime.signing_device(),
             )
         };
+        // Finish a reachable creation signup before authorizing another device. Otherwise
+        // creation would need that device's enrollment proof after it has gone offline.
+        if let Err(error) = crate::mailbox::enrollment::resume_foreground(
+            &app,
+            &endpoint,
+            identity.account_id(),
+            &device,
+        )
+        .await
+        {
+            tracing::debug!(%error, "pairing continues with mailbox setup pending");
+        }
         // R7-4: the user entered or scanned this code from another device of theirs, so the
         // relay it names is the user's own choice: trusted in privacy mode for this attempt
         // only, until it returns. The signed manifest's rule takes over once paired.

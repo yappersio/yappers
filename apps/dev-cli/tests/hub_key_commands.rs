@@ -34,6 +34,7 @@ async fn show_reuses_current_signed_discovery_without_network_or_a_new_mailbox_s
     let config = directory.path().join("catalog.json");
     std::fs::write(&config, serde_json::to_vec(&sources).unwrap()).unwrap();
     node.shutdown().await;
+    service.shutdown().await;
     drop(catalog);
     drop(app);
     let shown = command(directory.path(), &config)
@@ -48,6 +49,7 @@ async fn show_reuses_current_signed_discovery_without_network_or_a_new_mailbox_s
     let shown: serde_json::Value = serde_json::from_slice(&shown.stdout).unwrap();
     assert!(shown["friend_invite"] == invite);
     assert_eq!(shown["published_now"], false);
+    assert_eq!(shown["transport"], "mailbox");
     let reopened = hub_app::HubApp::open(Some(directory.path())).unwrap();
     let retained = reopened
         .store()
@@ -65,10 +67,39 @@ async fn show_reuses_current_signed_discovery_without_network_or_a_new_mailbox_s
         .args(["--json", "hub-key", "show"])
         .output()
         .unwrap();
-    assert!(!unpinned.status.success());
-    assert!(unpinned.stdout.is_empty());
-    assert!(!String::from_utf8_lossy(&unpinned.stderr).contains(&invite));
-    service.shutdown().await;
+    assert!(
+        unpinned.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unpinned.stderr)
+    );
+    let direct: serde_json::Value = serde_json::from_slice(&unpinned.stdout).unwrap();
+    assert_eq!(direct["published_now"], false);
+    assert_eq!(direct["transport"], "direct");
+    let code =
+        hub_core::friend_invite::FriendInvite::parse(direct["friend_invite"].as_str().unwrap())
+            .unwrap();
+    let discovery = code.discovery().unwrap();
+    assert_eq!(discovery.account_id, account);
+    assert!(
+        discovery.ext.mailbox.is_none(),
+        "unconfigured mailbox capabilities must not be advertised"
+    );
+    let card: hub_core::hub_card::HubCard =
+        hub_core::codec::decode_canonical_body(discovery.ext.direct_card.unwrap().as_slice())
+            .unwrap();
+    hub_crypto::verify_hub_card_signature(&card).unwrap();
+    assert_eq!(card.unsigned.account_id, account);
+    let reopened = hub_app::HubApp::open(Some(directory.path())).unwrap();
+    let retained = reopened
+        .store()
+        .mailbox()
+        .current_sync_state(account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        hub_core::codec::encode_canonical_body(&retained).unwrap(),
+        hub_core::codec::encode_canonical_body(&image).unwrap()
+    );
 }
 
 #[test]
@@ -84,6 +115,59 @@ fn malformed_catalog_fails_before_unlock_or_network() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("catalog configuration is invalid"));
     assert!(output.stdout.is_empty());
 }
+
+#[tokio::test]
+async fn show_uses_the_cached_signed_live_card_before_any_mailbox_allocation() {
+    let (directory, app, node, root) = service::fresh_account().await;
+    let account = node.identity().account_id();
+    let card = node
+        .prepare_local_hub_card(&app, hub_core::time::unix_now_ms_saturating())
+        .unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .current_sync_state(account)
+            .unwrap()
+            .is_none()
+    );
+    node.shutdown().await;
+    drop(root);
+    drop(app);
+    let config = directory.path().join("empty-catalog.json");
+    std::fs::write(&config, b"[]").unwrap();
+    let output = command(directory.path(), &config)
+        .args(["--json", "hub-key", "show"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let output: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output["transport"], "direct");
+    assert_eq!(output["published_now"], false);
+    let invite =
+        hub_core::friend_invite::FriendInvite::parse(output["friend_invite"].as_str().unwrap())
+            .unwrap();
+    let discovery = invite.discovery().unwrap();
+    assert!(discovery.ext.mailbox.is_none());
+    let retained: hub_core::hub_card::HubCard =
+        hub_core::codec::decode_canonical_body(discovery.ext.direct_card.unwrap().as_slice())
+            .unwrap();
+    assert_eq!(&retained, card.card());
+    hub_crypto::verify_hub_card_signature(&retained).unwrap();
+    let reopened = hub_app::HubApp::open(Some(directory.path())).unwrap();
+    assert!(
+        reopened
+            .store()
+            .mailbox()
+            .current_sync_state(account)
+            .unwrap()
+            .is_none()
+    );
+}
+
 fn command(directory: &Path, catalog: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dev-cli"));
     command

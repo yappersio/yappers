@@ -39,14 +39,28 @@ impl HubApp {
         account: AccountId,
         device: Arc<DeviceKeyBundle>,
     ) -> Result<Option<std::time::Duration>, ContactAttemptError> {
-        if let Err(error) = super::super::switching::stage_friend_update(
+        let update_result = super::super::switching::stage_friend_update(
             self,
             &device,
             self.message_clock()
                 .now_ms(hub_core::time::unix_now_ms_saturating()),
-        ) {
+        );
+        if let Err(error) = &update_result {
             tracing::debug!(%error,"mailbox friend update remains pending");
         }
+        let update_retry = self
+            .store()
+            .mailbox()
+            .next_mailbox_update(account)?
+            .map(|_| {
+                if update_result.is_err() {
+                    std::time::Duration::from_secs(30)
+                } else {
+                    std::time::Duration::from_millis(
+                        hub_store::mailbox::switching::MAILBOX_UPDATE_SPACING_MS,
+                    )
+                }
+            });
         let resources = self
             .mailbox_resources
             .get(account)
@@ -147,13 +161,14 @@ impl HubApp {
             );
         }
         let Some(source) = selected.0 else {
-            return Ok(if selected.2 {
+            let retry = if selected.2 {
                 Some(std::time::Duration::from_secs(5))
             } else {
                 selected
                     .3
                     .map(|at| std::time::Duration::from_millis(at.saturating_sub(now)))
-            });
+            };
+            return Ok(retry.into_iter().chain(update_retry).min());
         };
         let key = match source {
             SendSource::Control(key) => key,

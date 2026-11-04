@@ -276,7 +276,7 @@ fn count_mailbox_copy(report: &mut DeliveryRetryReport, copied: &MailboxAttempt)
             report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
         }
         Ok(Ok(MailboxMaintenance::NotDue)) => {}
-        Ok(Ok(MailboxMaintenance::Failed) | Err(_)) | Err(_) => {
+        Ok(Ok(MailboxMaintenance::Failed | MailboxMaintenance::Refused) | Err(_)) | Err(_) => {
             report.mailbox_failed = report.mailbox_failed.saturating_add(1);
         }
     }
@@ -1110,14 +1110,13 @@ impl<'app> DeliveryRetry<'app> {
                         Some(report.next_retry_at_ms.map_or(retry, |at| at.min(retry)));
                     return Ok(DeliveryFlow::Next);
                 }
-                let mailbox_refused =
-                    matches!(mailbox_result, Ok(MailboxMaintenance::Failed) | Err(_));
+                let mailbox_refused = matches!(mailbox_result, Ok(MailboxMaintenance::Refused));
                 match mailbox_result {
                     Ok(MailboxMaintenance::NotDue) => {}
                     Ok(MailboxMaintenance::Acknowledged) => {
                         report.mailbox_acknowledged = report.mailbox_acknowledged.saturating_add(1);
                     }
-                    Ok(MailboxMaintenance::Failed) => {
+                    Ok(MailboxMaintenance::Failed | MailboxMaintenance::Refused) => {
                         report.mailbox_failed = report.mailbox_failed.saturating_add(1);
                     }
                     Err(DeliveryRetryError::Outbox(error)) => return Err(error.into()),

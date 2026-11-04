@@ -243,3 +243,69 @@ impl HubApp {
         Ok(FriendInvite::new(&discovery)?)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use hub_core::{bounded::BoundedVec, codec::CanonicalBytes};
+    use hub_crypto::mailbox::{PersistentDomain, verify_peer_mailbox_access};
+
+    #[test]
+    fn unusable_carried_endpoint_cannot_block_local_work_or_another_service() {
+        let account = crate::friend_test_support::account::Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            11,
+        );
+        let state = account
+            .app
+            .store()
+            .mailbox()
+            .current_sync_state(account.id)
+            .unwrap()
+            .unwrap();
+        let mut locator = state.own_authority.decode().unwrap();
+        let mut routes = locator.routes.into_inner();
+        let bad = routes[0].decode().unwrap().store.decode().unwrap();
+        assert!(hub_net::IrohEndpointId::from_bytes(&bad.endpoint).is_err());
+        let mut route = routes[1].decode().unwrap();
+        let mut introduction = route.store.decode().unwrap();
+        let endpoint = hub_net::IrohSecretKey::from_bytes(&[91; 32]).public();
+        introduction.endpoint = *endpoint.as_bytes();
+        introduction.signature = hub_store::mailbox::test_support::owner_service()
+            .sign_persistent(
+                PersistentDomain::StoreIntroduction,
+                &[],
+                &introduction.unsigned_bytes().unwrap(),
+            )
+            .unwrap();
+        let good = introduction.store_id;
+        route.store = CanonicalBytes::from_value(&introduction).unwrap();
+        routes[1] = CanonicalBytes::from_value(&route).unwrap();
+        locator.routes = BoundedVec::new(routes).unwrap();
+        let access = verify_peer_mailbox_access(
+            account.id,
+            &state.root_bootstrap.decode().unwrap(),
+            &locator,
+        )
+        .unwrap();
+        let scoped = MailboxCatalog::default().with_peer_access(&access).unwrap();
+        assert!(scoped.route(bad.store_id).is_none());
+        assert_eq!(scoped.route(good).unwrap().endpoints(), &[endpoint]);
+        let configured = account.app.mailbox_catalog().unwrap();
+        let fallback = configured.route(bad.store_id).unwrap();
+        let scoped = configured.with_peer_access(&access).unwrap();
+        assert_eq!(
+            scoped.route(bad.store_id).unwrap().endpoints(),
+            fallback.endpoints()
+        );
+        account
+            .app
+            .configure_mailbox_catalog(MailboxCatalog::default())
+            .unwrap();
+        assert!(
+            account.app.mailbox_catalog().is_ok(),
+            "missing routes cannot prevent local continuation"
+        );
+    }
+}
