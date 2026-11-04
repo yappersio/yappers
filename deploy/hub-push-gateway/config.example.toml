@@ -27,7 +27,7 @@ project_id = "yappers-12345"
 [limits]
 # A mailbox not listed below: wakes a second, its burst, and wakes a day.
 unknown_mailbox_per_second = 5
-unknown_mailbox_burst = 20
+unknown_mailbox_burst = 64
 unknown_mailbox_per_day = 5000
 # One device token: message wakes at most one per spacing and so many an hour; calls likewise.
 message_spacing_ms = 3000

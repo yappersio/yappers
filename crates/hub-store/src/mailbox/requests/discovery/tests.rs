@@ -85,7 +85,9 @@ fn a_self_scope_wrong_pin_or_critical_discovery_cannot_replace_the_cache() {
     assert!(
         f.store
             .mailbox()
-            .cache_request_discovery(local, &exact, |_| None)
+            .cache_request_discovery(local, &exact, |_| Some(
+                hub_core::wire::Ed25519PublicKey::from_bytes([91; 32])
+            ))
             .is_err()
     );
     discovery.ext = postcard::from_bytes(&[3, 3, 1, 9]).unwrap();

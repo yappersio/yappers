@@ -17,6 +17,7 @@ mod groups;
 mod hidden;
 mod history;
 mod mailbox;
+mod mailbox_switch;
 mod messages;
 mod offline_signup;
 mod pressure;
@@ -132,7 +133,12 @@ async fn poll(
     args: Value,
     matches: impl Fn(&Value) -> bool,
 ) -> Result<Value, String> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now()
+        + Duration::from_secs(if matches!(exec.plan.coverage.as_slice(), [22 | 31]) {
+            180
+        } else {
+            60
+        });
     loop {
         if let Ok(value) = call(exec, device, cmd, args.clone()).await
             && matches(&value)
@@ -154,7 +160,18 @@ pub async fn run(
 ) -> Vec<Finding> {
     let mut findings = Vec::new();
     for rank in &exec.config.coverage {
-        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30) {
+        if *rank == 31 && !exec.config.local_only() {
+            findings.push(Finding {
+                category: "coverage_rank_31".into(),
+                hard: true,
+                device: None,
+                account: None,
+                item: None,
+                detail: "mailbox switching coverage requires --network local_only".into(),
+            });
+            continue;
+        }
+        let mut stores = if matches!(rank, 16..=18 | 22 | 24 | 30 | 31) {
             if exec.config.network.mailbox != "local" {
                 findings.push(Finding {
                     category: format!("coverage_rank_{rank}"),
@@ -181,7 +198,7 @@ pub async fn run(
                 .join(format!("coverage-{rank}-mailboxes"));
             match crate::mailbox::coverage::Stores::start(
                 root,
-                if *rank == 22 { 3 } else { 2 },
+                if matches!(*rank, 22 | 31) { 3 } else { 2 },
                 if exec.config.local_only() {
                     hub_net::EndpointMode::LocalOnly
                 } else {
@@ -335,6 +352,7 @@ async fn run_rank(
         26 => pressure::known_contacts(exec).await,
         27 => pressure::network_restart(exec).await,
         30 => offline_signup::run(exec, stores.ok_or("local stores missing")?).await,
+        31 => mailbox_switch::run(exec, stores.ok_or("local stores missing")?).await,
         _ => Err("coverage rank not implemented".into()),
     }
 }

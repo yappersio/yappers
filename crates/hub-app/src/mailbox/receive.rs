@@ -205,8 +205,24 @@ impl FetchReceiver for RepositoryFetchReceiver {
         ids: Vec<CopyId>,
         lease: FetchLease,
     ) -> MailboxResult<ReceivePlan> {
+        let device = self.device.device_id();
         self.blocking(lease, move |db, account| {
-            let plan = db.mailbox().plan_receive(account, store, &ids)?;
+            let mut plan = db.mailbox().plan_receive(account, store, &ids)?;
+            if let Some(check) = db.mailbox().mailbox_check(account, store)?
+                && check.device == device
+                && let Some(copy) = check.copy
+            {
+                let id = copy.decode()?.header.decode()?.copy_id;
+                if ids.contains(&id) {
+                    plan.missing.retain(|missing| *missing != id);
+                    plan.acknowledgements
+                        .push(CanonicalBytes::from_value(&AckEntry {
+                            copy_id: id,
+                            disposition: hub_core::mailbox::inbox::AckDisposition::REJECTED,
+                            ext: Default::default(),
+                        })?);
+                }
+            }
             Ok(ReceivePlan {
                 missing: plan.missing,
                 acknowledgements: plan.acknowledgements,

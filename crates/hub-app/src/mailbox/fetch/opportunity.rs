@@ -23,6 +23,34 @@ pub struct FetchOpportunity {
     pub(super) budget: Budget,
 }
 impl FetchOpportunity {
+    pub(crate) async fn final_mailbox_empty(
+        &mut self,
+        reader: &AuthenticatedReader,
+    ) -> Result<bool, FetchError> {
+        let mut id = [0; 16];
+        hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut id)?;
+        let request = hub_core::mailbox::inbox::Pending {
+            after_seq: 0,
+            limit: 1,
+            ext: Default::default(),
+        };
+        let frame = MailboxFrame {
+            kind: FrameKind::PENDING,
+            request_id: id,
+            payload: BoundedBytes::new(encode_canonical_body(&request)?)
+                .map_err(|_| FetchError::Budget)?,
+            ext: Default::default(),
+        };
+        self.budget.reserve(
+            &frame,
+            hub_core::mailbox::replies::PendingReply::MAX_BODY_BYTES
+                + MailboxFrame::MAX_WIRE_OVERHEAD_BYTES,
+        )?;
+        let reply = tokio::time::timeout_at(self.deadline, reader.pending(id, &request))
+            .await
+            .map_err(|_| FetchError::Deadline)??;
+        Ok(reply.items.is_empty() && !reply.more)
+    }
     /// Publishes one exact bounded owner grant page under the original wire/time allowance.
     pub(crate) async fn publish_grants(
         &mut self,

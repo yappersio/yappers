@@ -77,13 +77,13 @@ pub(crate) struct AccountResources {
     next_stores: AtomicUsize,
 }
 impl AccountResources {
-    /// Rotates at most two of three owned/retained sources across opportunities.
+    /// Rotates at most two bounded owned sources across opportunities.
     /// The account resource outlives endpoint and receiver ownership changes.
     pub(crate) fn fetch_stores(
         &self,
         stores: &[hub_core::mailbox::ids::StoreId],
     ) -> Result<Vec<hub_core::mailbox::ids::StoreId>, FetchError> {
-        if stores.len() > 3 {
+        if stores.len() > hub_core::mailbox::sync_types::MAX_OWNED_STORES {
             return Err(FetchError::Identity);
         }
         if stores.len() <= 2 {

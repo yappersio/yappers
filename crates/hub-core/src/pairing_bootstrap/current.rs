@@ -66,7 +66,7 @@ pub struct PairingBootstrapBundle {
     /// Existing signed live-route body; no new transport trust is inferred.
     pub source_route: Option<DeviceRouteEnvelope>,
     /// Small private seed/roster fragment, never a full mailbox state page.
-    pub account_route: Option<CanonicalBytes<PairingBootstrapAccountRoute, 34896>>,
+    pub account_route: Option<CanonicalBytes<PairingBootstrapAccountRoute, 36624>>,
     /// Existing complete-governance/catalog paging requirements.
     pub catch_up: PairingBootstrapCatchUpPlan,
     /// Existing bounded document catch-up hints.

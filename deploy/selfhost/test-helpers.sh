@@ -21,6 +21,18 @@ if (parse_args --with-push) >/dev/null 2>&1; then exit 1; fi
 valid_tag v1.2.3-rc.1
 if valid_tag '../v1.2.3'; then exit 1; fi
 valid_domain relay.example.org
+account_one=$(printf 'a%.0s' {1..64})
+account_two=$(printf 'b%.0s' {1..64})
+valid_account "$account_one"
+if valid_account ''; then exit 1; fi
+if valid_account "$(printf '0%.0s' {1..64})"; then exit 1; fi
+if valid_account "$account_one --no-push"; then exit 1; fi
+(
+    parse_args --allow-account "$account_one" --allow-account="$account_two"
+    assert_eq "${OPT_ALLOW_ACCOUNTS[*]}" "$account_one $account_two"
+    ALLOW_ACCOUNTS=("${OPT_ALLOW_ACCOUNTS[@]}")
+    assert_eq "$(mailbox_account_flags)" " --allow-account $account_one --allow-account $account_two"
+)
 if valid_domain 'bad/name'; then exit 1; fi
 contains "$(firewall_rules 1)" '80, 443, 8443'
 

@@ -96,7 +96,7 @@ impl RequestNetwork<'_> {
                 .map_err(|_| FetchError::Busy)?,
         );
         let endpoint = self.endpoint.id();
-        let (row, live_destinations) = self
+        let (row, live_destinations, discovery) = self
             .disk(&opportunity, &permit, move |store| {
                 let identity = store
                     .local_identity()?
@@ -129,9 +129,25 @@ impl RequestNetwork<'_> {
                 .into_iter()
                 .map(|c| c.destination)
                 .collect::<Vec<_>>();
-                Ok((row, destinations))
+                let discovery = store.mailbox().request_discovery(account, row.peer)?;
+                Ok((row, destinations, discovery))
             })
             .await?;
+        let scoped = discovery
+            .map(|discovery| {
+                let discovery = discovery.decode()?;
+                let access = hub_crypto::mailbox::verify_peer_mailbox_access(
+                    discovery.account_id,
+                    &discovery.bootstrap.decode()?,
+                    &discovery.authority.decode()?,
+                )
+                .map_err(hub_store::mailbox::MailboxError::from)?;
+                self.catalog
+                    .with_peer_access(&access)
+                    .map_err(|_| hub_store::mailbox::MailboxError::PendingAuthority)
+            })
+            .transpose()?;
+        let catalog = scoped.as_ref().unwrap_or(&self.catalog);
         let mut report = RequestNetworkReport {
             committed: false,
             pending: false,
@@ -208,7 +224,7 @@ impl RequestNetwork<'_> {
             let end =
                 store_turn_deadline(opportunity.deadline(), stores.len().saturating_sub(index))?;
             let connected = self
-                .connect(&mut opportunity, source, now_ms, began, end)
+                .connect(catalog, &mut opportunity, source, now_ms, began, end)
                 .await;
             match connected {
                 Ok(connected) => {
@@ -283,13 +299,14 @@ impl RequestNetwork<'_> {
 
     async fn connect(
         &self,
+        catalog: &MailboxCatalog,
         opportunity: &mut FetchOpportunity,
         source: StoreId,
         now: u64,
         began: Instant,
         deadline: Instant,
     ) -> Result<ConnectedRequest, RequestNetworkError> {
-        let configured = self.catalog.get(source).ok_or(FetchError::Identity)?;
+        let configured = catalog.route(source).ok_or(FetchError::Identity)?;
         let mut last = None;
         for (index, candidate) in configured.endpoints().iter().enumerate() {
             let candidate_deadline =

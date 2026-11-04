@@ -1,422 +1,169 @@
-import { Check } from "lucide-react";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-
+import { useEffect, useRef, useState } from "react";
 import { commandErrorCode } from "../../bridge/backend";
 import { listenForInvalidations } from "../../bridge/stateEvents";
-import {
-  getMailboxSettings,
-  type MailboxChoice,
-  type MailboxSettings,
-} from "../../bridge/mailboxSettingsBridge";
-import { formatNumber } from "../../i18n/format";
+import { checkMailboxChange, confirmMailboxChange, getMailboxSettings,
+  type MailboxCheck, type MailboxChoice, type MailboxSettingInput, type MailboxSettings } from "../../bridge/mailboxSettingsBridge";
+import { readServerLink } from "../../bridge/serverLinkBridge";
 import { useI18n } from "../../i18n/I18nProvider";
-import type { MessageCatalog } from "../../i18n/types";
-import { AlertIcon } from "../../shared/ui/icons/HubIcons";
-import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
-import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubField } from "../../shared/ui/primitive/HubField";
-import { HubRadioGroup, type HubRadioOption } from "../../shared/ui/primitive/HubRadioGroup";
-import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
-import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
-import {
-  applyMailboxDraft,
-  IDLE_ROUTE_TEST,
-  mailboxDraftDirty,
-  mailboxSettingInput,
-  routeTestFor,
-  testMailboxRouteText,
-  toMailboxDraft,
-  type MailboxDraft,
-  type MailboxRouteTest,
-  type MailboxRouteTextError,
-} from "./mailboxSettingsModel";
-import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
-import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
+import { parseMailboxRouteText, type MailboxRouteTextError } from "./mailboxSettingsModel";
+import { mailboxSwitchCopy } from "./mailboxSwitchCopy";
 
-/** Why the last apply did not take: a malformed custom route, never sent, or the backend's refusal code. */
-export type MailboxApplyError =
-  | { kind: "invalid"; error: MailboxRouteTextError }
-  | { kind: "refused"; code: string };
+export type MailboxApplyError = { kind: "invalid"; error: MailboxRouteTextError } | { kind: "refused"; code: string };
 
-/** Configures explicit service authorities through the existing settings/restart owner. */
+/** Mailbox administration is offered only inside this deliberately opened Settings section. */
 export function SettingsMailboxSection() {
   const [settings, setSettings] = useState<MailboxSettings | null>(null);
-  const [draft, setDraft] = useState<MailboxDraft | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [applying, setApplying] = useState(false);
-  const [applyError, setApplyError] = useState<MailboxApplyError | null>(null);
-  const [applied, setApplied] = useState(false);
-  const [routeTest, setRouteTest] = useState<MailboxRouteTest>(IDLE_ROUTE_TEST);
-  const loadGeneration = useRef(0);
-  const readBusy = useRef<number | null>(null);
-  const readAgain = useRef(false);
-  const actionGeneration = useRef(0);
+  const [error, setError] = useState<string | null>(null);
   const mounted = useRef(false);
-  /** An apply is under way, a question to the person included: a second click starts nothing. */
-  const [once] = useState(singleFlight);
-  const guard = useNetworkRestartGuard();
-
-  async function loadCurrent(resetDraft: boolean) {
-    if (!mounted.current) return;
-    if (readBusy.current !== null) {
-      readAgain.current = true;
-      return;
-    }
-    const generation = loadGeneration.current + 1;
-    loadGeneration.current = generation;
-    readBusy.current = generation;
-    if (resetDraft) setLoading(true);
+  const busy = useRef(false);
+  async function load() {
+    if (busy.current) return;
+    busy.current = true;
     try {
       const value = await getMailboxSettings();
-      if (!mounted.current || loadGeneration.current !== generation) return;
-      setSettings(value);
-      setDraft(current => resetDraft || current === null ? toMailboxDraft(value) : current);
-      setLoadError(null);
+      if (mounted.current) { setSettings(value); setError(null); }
     } catch (error) {
-      if (mounted.current && loadGeneration.current === generation) {
-        setLoadError(commandErrorCode(error));
-      }
+      if (mounted.current) setError(commandErrorCode(error));
     } finally {
-      if (mounted.current && readBusy.current === generation) {
-        readBusy.current = null;
-        if (loadGeneration.current === generation) setLoading(false);
-        if (readAgain.current) {
-          readAgain.current = false;
-          void loadCurrent(false);
-        }
-      }
+      busy.current = false;
+      if (mounted.current) setLoading(false);
     }
   }
-
   useEffect(() => {
     mounted.current = true;
     let stop: (() => void) | undefined;
-    let disposed = false;
-    void listenForInvalidations((event) => {
-      if (!disposed && (event.full || event.scopes.some((scope) => scope.kind === "account"))) {
-        void loadCurrent(false);
-      }
-    }).then((unlisten) => {
-      if (!disposed) stop = unlisten;
-      else unlisten();
+    void load();
+    void listenForInvalidations(() => { void load(); }).then(unlisten => {
+      if (mounted.current) stop = unlisten; else unlisten();
     }).catch(() => {});
-    void loadCurrent(true);
-    return () => {
-      mounted.current = false;
-      disposed = true;
-      stop?.();
-      readBusy.current = null;
-      loadGeneration.current += 1;
-      actionGeneration.current += 1;
-    };
+    return () => { mounted.current = false; stop?.(); };
   }, []);
-
-  async function test() {
-    if (draft === null || routeTestFor(routeTest, draft.customText).kind === "testing") return;
-    const { customText } = draft;
-    setRouteTest({ kind: "testing", text: customText });
-    const result = await testMailboxRouteText(customText);
-    if (mounted.current) setRouteTest(result);
-  }
-
-  async function apply() {
-    if (draft === null) return;
-    await once(async () => {
-      const generation = actionGeneration.current + 1;
-      actionGeneration.current = generation;
-      const current = () => actionGeneration.current === generation;
-      const guarded = await applyBehindRestartWarning(
-        guard,
-        mailboxSettingInput(draft).ok,
-        current,
-        async () => {
-          setApplying(true);
-          setApplyError(null);
-          setApplied(false);
-          try {
-            return await applyMailboxDraft(draft);
-          } finally {
-            if (current()) setApplying(false);
-          }
-        },
-      );
-      if (guarded.status !== "done" || !current()) return;
-      const outcome = guarded.value;
-      switch (outcome.kind) {
-        case "applied":
-          loadGeneration.current += 1;
-          setSettings(outcome.settings);
-          setDraft(toMailboxDraft(outcome.settings));
-          setApplied(true);
-          break;
-        case "invalid":
-          setApplyError(outcome);
-          break;
-        case "refused":
-          setApplyError(outcome);
-          // The refusal's grace end and what is in use come fresh; the
-          // draft stays as the user left it.
-          await loadCurrent(false);
-          break;
-      }
-    });
-  }
-
-  return (
-    <MailboxSettingsView
-      settings={settings}
-      draft={draft}
-      loading={loading}
-      loadError={loadError}
-      applying={applying}
-      applyError={applyError}
-      applied={applied}
-      routeTest={routeTest}
-      onDraft={(next) => {
-        setDraft(next);
-        setApplyError(null);
-        setApplied(false);
-      }}
-      onTest={() => void test()}
-      onApply={() => void apply()}
-      onRetry={() => void loadCurrent(true)}
-      onDiscard={() => {
-        if (settings === null) return;
-        setDraft(toMailboxDraft(settings));
-        setApplyError(null);
-        setApplied(false);
-      }}
-    />
-  );
+  return <MailboxSettingsView settings={settings} loading={loading} loadError={error}
+    onRetry={() => void load()} onChanged={setSettings} />;
 }
 
-function testOutcome(
-  test: MailboxRouteTest,
-  text: MessageCatalog["mailbox"],
-  localeTag: string,
-): { tone: "success" | "error"; message: string } | null {
-  switch (test.kind) {
-    case "idle":
-    case "testing":
-      return null;
-    case "connected":
-      return {
-        tone: "success",
-        message: text.answered(formatNumber(test.connectMs, localeTag, 0)),
-      };
-    case "refused":
-      return { tone: "error", message: text.routeError(test.error) };
-    case "failed":
-      return { tone: "error", message: text.testFailed(test.error, test.code) };
-  }
-}
-
-/** The section as it renders one state; see {@link SettingsMailboxSection}. */
-export function MailboxSettingsView({
-  settings,
-  draft,
-  loading,
-  loadError,
-  applying,
-  applyError,
-  applied,
-  routeTest,
-  onDraft,
-  onTest,
-  onApply,
-  onRetry,
-  onDiscard,
-}: {
-  settings: MailboxSettings | null;
-  draft: MailboxDraft | null;
-  loading: boolean;
-  loadError: string | null;
-  applying: boolean;
-  applyError: MailboxApplyError | null;
-  applied: boolean;
-  /** The pasted route's latest test, shown only beside the text it ran on. */
-  routeTest: MailboxRouteTest;
-  onDraft(draft: MailboxDraft): void;
-  onTest(): void;
-  onApply(): void;
-  onRetry(): void;
-  /** Returns the draft to the saved choice. */
-  onDiscard(): void;
+export function MailboxSettingsView({ settings, loading, loadError, onRetry, onChanged }: {
+  settings: MailboxSettings | null; loading: boolean; loadError: string | null;
+  onRetry(): void; onChanged?(settings: MailboxSettings): void;
 }) {
-  const { localeTag, messages } = useI18n();
+  const { messages, locale } = useI18n();
   const text = messages.mailbox;
-  const retryFocus = useOwnedRetryFocus(() => document.getElementById("settings-mailbox-title")
-    ?.closest<HTMLElement>("[data-scope='settings-page'][data-part='root']") ?? null, loading);
-  const shownTest = draft === null ? IDLE_ROUTE_TEST : routeTestFor(routeTest, draft.customText);
-  const testing = shownTest.kind === "testing";
-  const outcome = testOutcome(shownTest, text, localeTag);
-  const dirty = settings !== null && draft !== null && mailboxDraftDirty(draft, settings);
-  const canSave = dirty;
+  return <SettingsPage titleId="mailbox-title" scope="settings-mailbox" title={text.title} description={text.description}>
+    {loading && <p role="status">{messages.common.loading}</p>}
+    {loadError !== null && <SettingsResult tone="error">{text.loadError}
+      <HubButton type="button" variant="secondary" onClick={onRetry}>{messages.common.retry}</HubButton>
+    </SettingsResult>}
+    {settings !== null && <>
+      <SettingsGroup>
+        <dl><dt>{text.setupStatus}</dt><dd>{settings.status === "configured" ? text.setUp : text.notSetUp}</dd>
+          <dt>{text.deliveryHealth}</dt><dd>{text.health[settings.deliveryHealth]}</dd></dl>
+        {settings.status === "setup_pending" && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
+        {settings.pendingDevices > 0 && <SettingsResult tone="warning">{settings.pendingDevices} {mailboxSwitchCopy[locale].devicesPending}</SettingsResult>}
+      </SettingsGroup>
+      <MailboxAdvanced settings={settings} onChanged={onChanged} />
+    </>}
+  </SettingsPage>;
+}
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    onApply();
+/** Only one explicitly chosen home service; no first-two truncation of pasted catalogs. */
+export async function mailboxChangeInput(choice: MailboxChoice, text: string): Promise<MailboxSettingInput> {
+  if (choice === "operator") return { choice };
+  if (text.trim().startsWith("yappers-server:")) return { choice, sources: [(await readServerLink(text.trim())).mailbox] };
+  const parsed = parseMailboxRouteText(text);
+  if (!parsed.ok || parsed.sources.length !== 1) throw new Error("mailbox_configuration_invalid");
+  return { choice, sources: parsed.sources };
+}
+
+export function mailboxChecksPassed(checks: readonly MailboxCheck[]): boolean {
+  return checks.length > 0 && checks.every(check => check.passed === 63 && check.reason === null);
+}
+
+function MailboxAdvanced({ settings, onChanged }: { settings: MailboxSettings; onChanged?: (settings: MailboxSettings) => void }) {
+  const { locale } = useI18n();
+  const text = mailboxSwitchCopy[locale];
+  const confirm = useConfirm();
+  const [open, setOpen] = useState(false);
+  const [choice, setChoice] = useState<MailboxChoice>(settings.choice);
+  const [route, setRoute] = useState(settings.customSources === null ? "" : JSON.stringify(settings.customSources, null, 2));
+  const [checks, setChecks] = useState<MailboxCheck[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [requested, setRequested] = useState(false);
+  const checked = useRef<{ choice: MailboxChoice; route: string; input: MailboxSettingInput } | null>(null);
+  const live = useRef(true);
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const busy = checking || applying;
+  function reset() { checked.current = null; setChecks([]); setError(null); setRequested(false); }
+  async function check() {
+    if (busy || !settings.canChange) return;
+    reset(); setChecking(true);
+    try {
+      const input = await mailboxChangeInput(choice, route);
+      const result = await checkMailboxChange(input);
+      if (live.current) { checked.current = { choice, route, input }; setChecks(result); }
+    } catch { if (live.current) setError(text.invalid); }
+    finally { if (live.current) setChecking(false); }
   }
-
-  const options: HubRadioOption[] = settings === null ? [] : [
-    {
-      value: "operator",
-      // Recommended only where it can be chosen.
-      label: settings.operatorAvailable ? (
-        <>
-          {text.operator}
-          <HubBadge kind="label" tone="positive" value={text.recommended} />
-          <HubVisuallyHidden> ({text.recommended})</HubVisuallyHidden>
-        </>
-      ) : (
-        text.operator
-      ),
-      description: settings.operatorAvailable ? text.operatorHint
-        : settings.status === "missing_catalog" ? undefined : text.operatorUnavailable,
-      disabled: !settings.operatorAvailable,
-    },
-    { value: "custom", label: text.custom, description: text.customHint },
-  ];
-
-  return (
-    <SettingsPage
-      titleId="settings-mailbox-title"
-      scope={messages.settings.scopeDevice}
-      title={text.title}
-      description={text.description}
-    >
-      {loading && settings === null && loadError === null && (
-        <p role="status" data-scope="settings-page" data-part="loading"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
-        >
-          <HubSpinner size={16} />
-          {messages.common.loading}
-        </p>
-      )}
-      {loadError !== null && settings === null && (
-        <SettingsResult tone="error" icon={<AlertIcon aria-hidden="true" size={17} />}>
-          <span data-selectable="">{text.loadError}</span>
-          <HubButton type="button" variant="secondary" size="sm" busy={loading}
-            disabled={loading} busyLabel={messages.common.loading}
-            onClick={(event) => { retryFocus(event.currentTarget); onRetry(); }}>
-            {messages.common.retry}
-          </HubButton>
-        </SettingsResult>
-      )}
-      {settings !== null && draft !== null && (
-        <form
-          data-scope="settings-mailbox" data-part="form"
-          aria-busy={applying || undefined}
-          onSubmit={submit}
-          className="hub-has-scope hub-scope-settings-mailbox hub-has-part hub-part-form"
-        >
-          <dl data-scope="settings-page" data-part="diagnostics"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-diagnostics"
-          >
-            <div>
-              <dt>{text.setupStatus}</dt>
-              <dd>
-                {settings.status === "configured" ? text.setUp : text.notSetUp}
-              </dd>
-            </div>
-            <div>
-              <dt>{text.deliveryHealth}</dt>
-              <dd>{text.health[settings.deliveryHealth]}</dd>
-            </div>
-          </dl>
-          {settings.status === "missing_catalog" && <SettingsResult tone="warning">{text.operatorUnavailable}</SettingsResult>}
-          {settings.status === "setup_pending" && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
-          {(settings.status === "unavailable" || settings.unavailableStores.length > 0) && <SettingsResult tone="warning">{text.configurationUnavailable}</SettingsResult>}
-          <SettingsGroup>
-            <HubRadioGroup
-              legend={text.choicesLabel}
-              options={options}
-              value={draft.choice}
-              disabled={applying}
-              onValueChange={(value) => onDraft({ ...draft, choice: value as MailboxChoice })}
-            />
-          </SettingsGroup>
-          {draft.choice === "custom" && (
-            <SettingsGroup>
-              <HubField
-                label={text.routeLabel}
-                hint={text.routeHint}
-                error={applyError?.kind === "invalid" ? text.routeError(applyError.error) : null}
-              >
-                <HubTextArea
-                  value={draft.customText}
-                  rowsMin={7}
-                  rowsMax={14}
-                  disabled={applying}
-                  onChange={(event) => onDraft({ ...draft, customText: event.target.value })}
-                />
-              </HubField>
-              <div data-scope="settings-mailbox" data-part="route-actions"
-                className={
-                  "hub-has-scope " +
-                  "hub-scope-settings-mailbox " +
-                  "hub-has-part " +
-                  "hub-part-route-actions"
-                }
-              >
-                <HubButton
-                  type="button"
-                  size="compact"
-                  busy={testing}
-                  disabled={applying}
-                  onClick={onTest}
-                >
-                  {testing ? text.testing : text.test}
-                </HubButton>
-                {outcome !== null && (
-                  <p
-                    data-scope="settings-mailbox"
-                    data-part="route-test"
-                    data-tone={outcome.tone}
-                    role="status"
-                    className={
-                      "hub-has-scope " +
-                      "hub-scope-settings-mailbox " +
-                      "hub-has-part " +
-                      "hub-part-route-test"
-                    }
-                  >
-                    {outcome.message}
-                  </p>
-                )}
-              </div>
-            </SettingsGroup>
-          )}
-          {applying && draft.choice === "custom" && (
-            <p role="status" data-scope="settings-page" data-part="loading"
-              className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
-            >
-              <HubSpinner size={16} />
-              {text.checking}
-            </p>
-          )}
-          <SettingsSaveBar
-            dirty={dirty}
-            canSave={canSave}
-            busy={applying}
-            label={text.apply}
-            icon={<Check aria-hidden="true" size={16} />}
-            onDiscard={onDiscard}
-            feedback={applyError?.kind === "refused" ? {
-              id: `refused:${applyError.code}`,
-              tone: "error",
-              message: text.refusal(applyError.code, null),
-            } : applied && settings?.status === "configured" ? {
-              id: "applied",
-              tone: "success",
-              message: text.applied,
-            } : null}
-          />
-        </form>
-      )}
-    </SettingsPage>
-  );
+  async function review() {
+    const captured = checked.current;
+    if (busy || captured === null || captured.choice !== choice || captured.route !== route || !mailboxChecksPassed(checks)) return;
+    setApplying(true);
+    try {
+      const result = await confirm<MailboxSettings>({
+        title: text.confirm, description: text.summary, confirmLabel: text.confirm, tone: "danger",
+        typeToConfirm: { expected: text.phrase, prompt: text.prompt },
+        target: { key: "mailbox-change", isCurrent: () => live.current && checked.current === captured },
+        action: async () => {
+          try { return { ok: true, value: await confirmMailboxChange(captured.input, text.phrase, locale) }; }
+          catch { return { ok: false, message: text.error }; }
+        },
+      });
+      if (live.current && result.status === "confirmed" && result.value !== undefined) {
+        onChanged?.(result.value); reset(); setRequested(true);
+      }
+    } finally { if (live.current) setApplying(false); }
+  }
+  return <HubDisclosure open={open} onOpenChange={setOpen} trigger={text.advanced} heavy>
+    {settings.accountId !== null && <SettingsGroup title={text.account}>
+      <code style={{ overflowWrap: "anywhere" }}>{settings.accountId}</code>
+      <HubButton type="button" variant="secondary" onClick={() => { void navigator.clipboard.writeText(settings.accountId!).catch(() => setError(text.error)); }}>{text.copy}</HubButton>
+    </SettingsGroup>}
+    {!settings.canChange ? <p>{text.main}</p> : <SettingsGroup title={text.change}>
+      <HubRadioGroup legend={text.choices} value={choice} disabled={busy} options={[
+        { value: "operator", label: text.operator, disabled: !settings.operatorAvailable },
+        { value: "custom", label: text.custom },
+        { value: "mixed", label: text.mixed, description: text.recommend, disabled: !settings.operatorAvailable },
+      ]} onValueChange={value => { reset(); setChoice(value as MailboxChoice); }} />
+      {choice !== "operator" && <HubField label={text.route}><HubTextArea value={route} rowsMin={4} rowsMax={9} disabled={busy}
+        onChange={event => { reset(); setRoute(event.target.value); }} /></HubField>}
+      <p>{text.probe}</p>
+      <HubButton type="button" variant="secondary" busy={checking} disabled={busy} onClick={() => void check()}>{checking ? text.checking : text.check}</HubButton>
+      <div aria-live="polite">
+        {checking && <p role="status">{text.checking}</p>}
+        {checks.map(check => {
+          const failed = text.labels.findIndex((_, index) => (check.passed & (1 << index)) === 0);
+          return <div key={check.store}>
+            <code style={{ overflowWrap: "anywhere" }}>{check.store}</code>
+            <ol>{text.labels.map((label, index) => <li key={label}>
+              {label}: {(check.passed & (1 << index)) !== 0 ? text.passed : index === failed ? text.failed : text.pending}
+              {index === failed && <p>{check.reason !== null && check.reason !== "check_failed" ? text.reasons[check.reason] : text.failures[index]}</p>}
+            </li>)}</ol>
+            <p>{text.checked}: {new Date(check.checkedAt).toLocaleTimeString(locale)}</p>
+          </div>;
+        })}
+      </div>
+      <HubButton type="button" busy={applying} disabled={busy || !mailboxChecksPassed(checks)} onClick={() => void review()}>{text.review}</HubButton>
+      {error !== null && <SettingsResult tone="error">{error}</SettingsResult>}
+      {requested && <SettingsResult tone="warning">{text.requested}</SettingsResult>}
+    </SettingsGroup>}
+  </HubDisclosure>;
 }

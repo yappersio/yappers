@@ -26,6 +26,7 @@ fn shared(f: &Fixture, clock: crate::mailbox::ClockSource) -> Arc<Shared> {
             relays: original.config.relays.clone(),
             relay_hint: original.config.relay_hint.clone(),
             push_enabled: false,
+            allowed_accounts: original.config.allowed_accounts.clone(),
         },
         work: WorkPolicy::default(),
         description: Mutex::new(original.description.lock().unwrap().clone()),

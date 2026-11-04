@@ -99,7 +99,6 @@ fn every_defined_body_reserves_its_exact_structural_maximum() {
         records::RequestPolicy,
         sync_types::RetainedSecret,
         sync_types::ReceivedTicket,
-        sync_types::MailboxSyncState,
         sync_types::MailboxStatePage,
         bootstrap::PairingSlotTarget,
         bootstrap::SlotProposal,
@@ -114,8 +113,14 @@ fn every_defined_body_reserves_its_exact_structural_maximum() {
             authority::GovernancePage::STRUCTURAL_MAX_BYTES
                 > authority::GovernancePage::MAX_BODY_BYTES
         );
+        assert!(
+            sync_types::MailboxSyncState::STRUCTURAL_MAX_BYTES
+                > sync_types::MailboxSyncState::MAX_BODY_BYTES
+        );
+        assert!(sync_types::MailboxSyncState::MAX_BODY_BYTES == 64 * 1024 * 1024);
     }
     assert!(authority::GovernancePage::MAX_EXTENSION_BYTES >= future_key_bytes);
+    assert!(sync_types::MailboxSyncState::MAX_EXTENSION_BYTES >= future_key_bytes);
 }
 
 #[test]

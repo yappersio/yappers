@@ -58,5 +58,7 @@ pub mod topup;
 /// Finite proof-preserving startup and foreground semantic replay.
 pub mod parked;
 
+/// Main-device verification, typed confirmation and provider replacement.
+pub mod switching;
 /// Device-held contact ticket issuance and exact control composition.
 pub mod tickets;

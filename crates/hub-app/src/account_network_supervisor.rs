@@ -173,6 +173,13 @@ impl AccountNetworkSupervisor {
             .map(AccountNetworkRuntime::endpoint_addr)
     }
 
+    /// Existing account endpoint for attended mailbox administration; creates no network owner.
+    pub fn mailbox_endpoint(&self) -> Option<hub_net::IrohEndpoint> {
+        self.active_runtime()
+            .ok()
+            .map(|runtime| runtime.endpoint().clone())
+    }
+
     /// Tells the running endpoint that the device's network may have changed, so it reads its
     /// interfaces again and checks its paths: on Android iroh sees no route change itself.
     /// Harmless when nothing changed; `false` while no runtime runs.

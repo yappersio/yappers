@@ -39,6 +39,7 @@ pub(crate) use own_authoring::{
     stage_entry_in_write as stage_own_history_entry_in_write, stage_own_history_in_write,
 };
 mod persistence;
+mod providers;
 mod queries;
 mod retirement;
 mod variant_evidence;

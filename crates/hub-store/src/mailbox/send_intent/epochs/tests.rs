@@ -7,7 +7,7 @@ mod own;
 use super::*;
 use crate::mailbox::{receipt_intent::tests::signed, test_support::Fixture};
 
-fn frozen(f: &Fixture) -> (SendKey, Vec<u8>) {
+pub(in crate::mailbox::send_intent) fn frozen(f: &Fixture) -> (SendKey, Vec<u8>) {
     signed::install_ticket(f);
     let ticket = f
         .store

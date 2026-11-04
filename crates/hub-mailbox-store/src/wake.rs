@@ -161,6 +161,15 @@ impl Store {
     ) -> Result<PushWakeReply> {
         understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
+        let roster = self
+            .current_allocation(tx, access.allocation)?
+            .roster
+            .decode()?;
+        if request.registration.is_some()
+            && (roster.ext.closed == Some(true) || roster.ext.provisional == Some(true))
+        {
+            return Err(StoreError::AllocationClosed);
+        }
         dormancy::touch_slot_tx(tx, access.allocation, access.slot, now)?;
         let key = schema::slot_key(access.allocation, access.slot);
         let mut row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.ok_or(StoreError::Auth)?;

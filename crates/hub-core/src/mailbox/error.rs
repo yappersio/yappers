@@ -5,7 +5,7 @@ use crate::codec::CanonicalShapeError;
 
 crate::wire::open_u16_registry!(
     /// Open scoped error family; future errors never imply success.
-    ErrorCode { UPDATE_REQUIRED=1, MALFORMED=2, AUTH_FAILED=3, ADMISSION_DENIED=4, CONFLICT=5, STALE_CONTROL=6, EXPIRED=7, QUOTA=8, STORE_FULL=9, RETRY_LATER=10, NOT_FOUND=11, CONTROL_REBUILD_REQUIRED=12, INTEGRITY_FAILURE=13, UNSUPPORTED=14, WORK_REQUIRED=15 }
+    ErrorCode { UPDATE_REQUIRED=1, MALFORMED=2, AUTH_FAILED=3, ADMISSION_DENIED=4, CONFLICT=5, STALE_CONTROL=6, EXPIRED=7, QUOTA=8, STORE_FULL=9, RETRY_LATER=10, NOT_FOUND=11, CONTROL_REBUILD_REQUIRED=12, INTEGRITY_FAILURE=13, UNSUPPORTED=14, WORK_REQUIRED=15, ACCOUNT_NOT_ALLOWED=16, ALLOCATION_CLOSED=17 }
 );
 impl crate::codec::ValidateField for ErrorCode {}
 
@@ -39,11 +39,15 @@ pub const INTEGRITY_FAILURE: ErrorCode = ErrorCode::INTEGRITY_FAILURE;
 pub const UNSUPPORTED: ErrorCode = ErrorCode::UNSUPPORTED;
 /// Signup or public-request admission requires purpose-bound work.
 pub const WORK_REQUIRED: ErrorCode = ErrorCode::WORK_REQUIRED;
+/// This service does not admit the authenticated account as an allocation owner.
+pub const ACCOUNT_NOT_ALLOWED: ErrorCode = ErrorCode::ACCOUNT_NOT_ALLOWED;
+/// The root closed this old receiving allocation; senders need a fresh contact ticket.
+pub const ALLOCATION_CLOSED: ErrorCode = ErrorCode::ALLOCATION_CLOSED;
 
 mailbox_body! {
     /// Error reply, frame kind 0xff, with a scoped retry or reconciliation hint.
     ErrorReply, max=53, ext=32, {
-        /// Open error code; current refusal codes are 1 through 15.
+        /// Open error code; current refusal codes are 1 through 17.
         code: ErrorCode,
         /// Retry delay hint in milliseconds, not an expiry or work demand.
         retry_after_ms: u32,

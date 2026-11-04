@@ -56,6 +56,15 @@ impl Store {
         options: SignupOptions,
         now: u64,
     ) -> Result<SignupState> {
+        let account = self.signup_account(signup)?;
+        if let Some(account) = account
+            && let Some(bound) = tables::get::<
+                hub_core::mailbox::storage_types::ledger::AdmissionLedger,
+            >(tx, schema::ACCOUNT_ALLOCATIONS, account.as_bytes())?
+            && bound.allocation != signup.allocation
+        {
+            return Err(StoreError::AccountNotAllowed);
+        }
         let prior: Option<AllocationCertificate> =
             tables::get(tx, schema::CERTIFICATES, signup.allocation.as_bytes())?;
         let binding: Option<AdmissionLedger> =
@@ -71,6 +80,12 @@ impl Store {
             return Err(StoreError::Integrity);
         }
         let previous_plan = prior.as_ref().map(|cert| cert.plan.decode()).transpose()?;
+        if prior
+            .as_ref()
+            .is_some_and(|cert| cert.ext.account != account)
+        {
+            return Err(StoreError::Denied);
+        }
         let plan = approved_plan(signup, previous_plan.as_ref(), &self.config)?;
         if let Some(certificate) = &prior {
             if certificate.plan.as_bytes()

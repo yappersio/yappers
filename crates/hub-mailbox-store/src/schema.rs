@@ -12,6 +12,8 @@ pub(crate) const META: BytesTable = TableDefinition::new("mailbox.meta");
 pub(crate) const CERTIFICATES: BytesTable = TableDefinition::new("mailbox.certificates");
 pub(crate) const ADMISSION_LEDGER: BytesTable = TableDefinition::new("mailbox.admission_ledger");
 pub(crate) const SIGNUP_COUNTS: BytesTable = TableDefinition::new("mailbox.signup_counts");
+pub(crate) const ACCOUNT_ALLOCATIONS: BytesTable =
+    TableDefinition::new("mailbox.account_allocations");
 pub(crate) const ALLOCATIONS: BytesTable = TableDefinition::new("mailbox.allocations");
 pub(crate) const ALLOCATION_USAGE: BytesTable = TableDefinition::new("mailbox.allocation_usage");
 pub(crate) const SLOTS: BytesTable = TableDefinition::new("mailbox.slots");
@@ -44,6 +46,7 @@ pub(crate) const LEDGER_TABLES: &[BytesTable] = &[
     CERTIFICATES,
     ADMISSION_LEDGER,
     SIGNUP_COUNTS,
+    ACCOUNT_ALLOCATIONS,
     SPENT_WORK,
 ];
 pub(crate) const MESSAGE_TABLES: &[BytesTable] = &[
@@ -130,6 +133,7 @@ pub(crate) fn page_key(
 
 // These positive writes grow record/control custody, not the established inbox reserve.
 pub(crate) const PROTECTED_TABLES: &[BytesTable] = &[
+    ACCOUNT_ALLOCATIONS,
     CERTIFICATES,
     ADMISSION_LEDGER,
     ALLOCATIONS,

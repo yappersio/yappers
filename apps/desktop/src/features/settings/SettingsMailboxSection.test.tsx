@@ -1,260 +1,61 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-
-import type { MailboxSettings } from "../../bridge/mailboxSettingsBridge";
+import { invoke } from "@tauri-apps/api/core";
+import { parseMailboxChecks, type MailboxSettings } from "../../bridge/mailboxSettingsBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { MailboxSettingsView, type MailboxApplyError } from "./SettingsMailboxSection";
-import {
-  IDLE_ROUTE_TEST,
-  toMailboxDraft,
-  type MailboxDraft,
-  type MailboxRouteTest,
-} from "./mailboxSettingsModel";
+import { typedTextMatches } from "../../shared/ui/overlay/confirmQueue";
+import { MailboxSettingsView, mailboxChangeInput, mailboxChecksPassed } from "./SettingsMailboxSection";
+import { mailboxSwitchCopy } from "./mailboxSwitchCopy";
 
-vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(),
-}));
-
-const saveBar = vi.hoisted(() => ({
-  feedback: null as { id: string; tone: string; message: string } | null,
-}));
-
-vi.mock("./SettingsPage", async (importOriginal) => {
-  const original = await importOriginal<typeof import("./SettingsPage")>();
-  return {
-    ...original,
-    SettingsSaveBar: (props: Parameters<typeof original.SettingsSaveBar>[0]) => {
-      saveBar.feedback = props.feedback ?? null;
-      return <original.SettingsSaveBar {...props} />;
-    },
-  };
+vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
+const settings: MailboxSettings = { accountId: "a".repeat(64), canChange: true, pendingDevices: 0, status: "configured", deliveryHealth: "healthy",
+  choice: "operator", customSources: null, operatorAvailable: true, configuredStores: ["b".repeat(32)], unavailableStores: [] };
+function markup(locale: "en" | "tr", current = settings) {
+  return renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}>
+    <MailboxSettingsView settings={current} loading={false} loadError={null} onRetry={() => {}} />
+  </I18nProvider>);
+}
+describe.each(["en", "tr"] as const)("mailbox change in %s", locale => {
+  it("puts administration in collapsed Advanced with all three choices", () => {
+    const html = markup(locale);
+    const text = mailboxSwitchCopy[locale];
+    expect(html).toContain(text.advanced);
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('hidden=""');
+    for (const copy of [text.operator, text.custom, text.mixed, text.recommend, text.probe]) expect(html).toContain(copy);
+    expect(html).toContain(settings.accountId);
+  });
+  it("shows the account ID but requires the main device for a change", () => {
+    const html = markup(locale, { ...settings, canChange: false });
+    expect(html).toContain(mailboxSwitchCopy[locale].main);
+    expect(html).toContain(settings.accountId);
+    expect(html).not.toContain('value="custom"');
+  });
+  it("uses the precise case-sensitive typed phrase and all six check labels", () => {
+    const text = mailboxSwitchCopy[locale];
+    expect(typedTextMatches(text.phrase, text.phrase)).toBe(true);
+    expect(typedTextMatches(text.phrase.toLowerCase(), text.phrase)).toBe(false);
+    expect(text.summary.length).toBeGreaterThan(200);
+    expect(text.labels).toHaveLength(6);
+  });
 });
-
-const OPERATOR_ID = "d".repeat(32);
-
-const SETTINGS: MailboxSettings = {
-  status: "configured",
-  deliveryHealth: "healthy",
-  choice: "operator",
-  customSources: null,
-  operatorAvailable: true,
-  configuredStores: [OPERATOR_ID],
-  unavailableStores: [],
-};
-
-it("does not report a provider switch complete while setup is pending", () => {
-  render({ settings: { ...SETTINGS, status: "setup_pending" }, applied: true });
-  expect(saveBar.feedback?.id).not.toBe("applied");
+it("requires all six checks on every provider", () => {
+  const passed = { store: "a", passed: 63, reason: null, checkedAt: 10 } as const;
+  expect(mailboxChecksPassed([])).toBe(false);
+  expect(mailboxChecksPassed([passed])).toBe(true);
+  expect(mailboxChecksPassed([passed, { ...passed, passed: 31, reason: "check_failed" }])).toBe(false);
+  expect(mailboxChecksPassed([{ ...passed, reason: "check_failed" }])).toBe(false);
 });
-
-function render({
-  settings = SETTINGS,
-  draft,
-  loading = false,
-  loadError = null,
-  applying = false,
-  applyError = null,
-  applied = false,
-  routeTest = IDLE_ROUTE_TEST,
-  locale = "en",
-}: {
-  settings?: MailboxSettings | null;
-  draft?: MailboxDraft | null;
-  loading?: boolean;
-  loadError?: string | null;
-  applying?: boolean;
-  applyError?: MailboxApplyError | null;
-  applied?: boolean;
-  routeTest?: MailboxRouteTest;
-  locale?: "en" | "tr";
-} = {}) {
-  return renderToStaticMarkup(
-    <I18nProvider initialPreference={locale} systemLanguages={[locale]}>
-      <MailboxSettingsView
-        settings={settings}
-        draft={draft === undefined ? (settings === null ? null : toMailboxDraft(settings)) : draft}
-        loading={loading}
-        loadError={loadError}
-        applying={applying}
-        applyError={applyError}
-        applied={applied}
-        routeTest={routeTest}
-        onDraft={() => {}}
-        onTest={() => {}}
-        onApply={() => {}}
-        onRetry={() => {}}
-        onDiscard={() => {}}
-      />
-    </I18nProvider>,
-  );
-}
-
-/** The markup of one choice's radio row, found by its value. */
-function option(html: string, choice: string): string {
-  const start = html.indexOf(`value="${choice}"`);
-  expect(start).toBeGreaterThanOrEqual(0);
-  const from = html.lastIndexOf("<label", start);
-  return html.slice(from, html.indexOf("</label>", start));
-}
-
-/**
- * Whether a row is the checked one: `\b` excludes `HubRadioGroup`'s own
- * `data-state="unchecked"` (which contains the substring "checked") on every
- * other row, matching only the real `checked` state or input attribute.
- */
-function checked(chunk: string): boolean {
-  return /\bchecked\b/.test(chunk);
-}
-
-describe("MailboxSettingsView", () => {
-  it.each([
-    ["unknown", "Not checked yet"], ["degraded", "Delivery may take longer"],
-    ["unavailable", "Unavailable right now"],
-  ] as const)("shows observed delivery health %s", (deliveryHealth, expected) => {
-    expect(render({ settings: { ...SETTINGS, deliveryHealth } })).toContain(expected);
-  });
-  it("shows loading until the settings arrive", () => {
-    const html = render({ settings: null, loading: true });
-    expect(html).toContain("Loading");
-    expect(html).not.toContain("<form");
-  });
-
-  it("shows a load failure", () => {
-    const html = render({ settings: null, loadError: "mailbox_settings_unavailable" });
-    expect(html).toContain("Mailbox settings couldn&#x27;t be loaded.");
-  });
-
-  it("offers the configured mailboxes, the operator's recommended and checked by default", () => {
-    const html = render();
-    expect(html).toContain("Mailbox");
-    const operator = option(html, "operator");
-    expect(operator).toContain("Yappers mailbox");
-    expect(operator).toContain("Recommended");
-    expect(checked(operator)).toBe(true);
-    expect(operator).not.toContain("disabled");
-    expect(checked(option(html, "custom"))).toBe(false);
-    expect(html).toContain("Set up");
-    expect(html).toContain("Available");
-    expect(html).not.toContain(OPERATOR_ID);
-    expect(html).not.toContain("<textarea");
-  });
-
-  it("disables the operator's mailbox when this build has none, and says what is used", () => {
-    const html = render({
-      settings: {
-        ...SETTINGS,
-        status: "missing_catalog",
-        deliveryHealth: "unavailable",
-        operatorAvailable: false,
-        configuredStores: [],
-      },
-    });
-    const operator = option(html, "operator");
-    expect(operator).toContain("disabled");
-    expect(html).toContain("The Yappers mailbox isn&#x27;t set up for this app yet.");
-    expect(html).toContain("Not set up yet");
-  });
-
-  it("shows the custom route field with the stored route for a custom choice", () => {
-    const source = {storeId:Array(16).fill(1),serviceKey:Array(32).fill(2),catalogEntry:[0,255]};
-    const html = render({
-      settings: { ...SETTINGS, choice: "custom", customSources: [source] },
-    });
-    expect(checked(option(html, "custom"))).toBe(true);
-    expect(html).toContain("Mailbox configuration (JSON)");
-    expect(html).toContain("<textarea");
-    expect(html).toContain("255");
-  });
-
-  it("names a malformed custom route at its field, before anything is sent", () => {
-    const html = render({
-      draft: { choice: "custom", customText: "{" },
-      applyError: { kind: "invalid", error: "not_json" },
-    });
-    expect(html).toContain("This isn&#x27;t valid JSON.");
-    expect(html).toContain('aria-invalid="true"');
-  });
-
-
-
-  it("says the operator's mailbox is the default", () => {
-    expect(option(render(), "operator")).toContain("Use the mailbox providers configured for this build.");
-  });
-
-
-
-  it.each([
-    ["mailbox_settings_in_use", "Keep their configuration."],
-    ["app_locked", "Yappers is locked. Unlock it, then try again."],
-  ])("explains the refusal %s", (code, sentence) => {
-    render({
-      draft: { choice: "custom", customText: "{}" },
-      applyError: { kind: "refused", code },
-    });
-    expect(saveBar.feedback?.tone).toBe("error");
-    expect(saveBar.feedback?.message).toContain(sentence);
-  });
-
-  it("says the route is being checked while a custom mailbox applies", () => {
-    const custom = { choice: "custom", customText: "{}" } as const;
-    expect(render({ draft: custom, applying: true })).toContain(
-      "Applying mailbox configuration...",
-    );
-    expect(render({ applying: true })).not.toContain("Applying mailbox configuration");
-  });
-
-  it("offers a test of the pasted route, and only for a custom mailbox", () => {
-    const custom = render({ draft: { choice: "custom", customText: "{}" } });
-    expect(custom).toContain('data-part="route-actions"');
-    expect(custom).toContain(">Test<");
-    expect(render()).not.toContain('data-part="route-actions"');
-  });
-
-  it("shows a test's outcome beside the text it ran on, and no other", () => {
-    const text = '{"endpoint_id":"x"}';
-    const draft: MailboxDraft = { choice: "custom", customText: text };
-    const connected = render({
-      draft,
-      routeTest: { kind: "connected", text, connectMs: 1_284 },
-    });
-    expect(connected).toContain("The mailbox answered in 1,284 ms.");
-    expect(connected).toContain('data-tone="success"');
-
-    for (const [error, sentence] of [
-            ["unreachable", "The mailbox didn&#x27;t answer. Check the route"],
-      ["not_a_mailbox", "That address isn&#x27;t a Yappers mailbox."],
-      ["unavailable", "The mailbox couldn&#x27;t be tested right now."],
-    ] as const) {
-      const failed = render({ draft, routeTest: { kind: "failed", text, error } });
-      expect(failed).toContain(sentence);
-      expect(failed).toContain('data-tone="error"');
-    }
-    expect(render({ draft, routeTest: { kind: "refused", text, error: "not_json" } })).toContain(
-      "This isn&#x27;t valid JSON.",
-    );
-    expect(render({ draft, routeTest: { kind: "testing", text } })).toContain("Testing...");
-
-    // The field was edited since: the old outcome is gone.
-    const edited = render({
-      draft: { ...draft, customText: `${text} ` },
-      routeTest: { kind: "connected", text, connectMs: 5 },
-    });
-    expect(edited).not.toContain("The mailbox answered");
-  });
-
-  it("holds every control while a change applies", () => {
-    const html = render({ applying: true });
-    expect(html).toContain('aria-busy="true"');
-    expect(html).toMatch(/type="radio"[^>]*disabled/);
-  });
-
-  it("speaks Turkish", () => {
-    const html = render({
-      locale: "tr",
-      settings: { ...SETTINGS, operatorAvailable: false },
-    });
-    expect(html).toContain("Posta kutusu");
-    expect(html).toContain("Bu uygulamada Yappers posta kutusu henüz kurulmadı.");
-  });
-
+it("refuses an ambiguous multi-server paste before sending a command", async () => {
+  const source = { storeId: Array(16).fill(1), serviceKey: Array(32).fill(2), catalogEntry: [3] };
+  vi.mocked(invoke).mockClear();
+  await expect(mailboxChangeInput("custom", JSON.stringify([source, source]))).rejects.toThrow();
+  expect(invoke).not.toHaveBeenCalled();
+  expect(await mailboxChangeInput("mixed", JSON.stringify([source]))).toEqual({ choice: "mixed", sources: [source] });
+  expect(await mailboxChangeInput("operator", "")).toEqual({ choice: "operator" });
+});
+it("keeps account refusal and exact provider/time evidence", () => {
+  expect(parseMailboxChecks([{ store: Array(16).fill(1), passed: 3, reason: "account_not_allowed", checked_at: 100 }])[0])
+    .toEqual({ store: "01".repeat(16), passed: 3, reason: "account_not_allowed", checkedAt: 100 });
+  expect(() => parseMailboxChecks([{ store: Array(16).fill(1), passed: 64, reason: null, checked_at: 100 }])).toThrow();
 });

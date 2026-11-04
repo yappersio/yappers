@@ -67,6 +67,10 @@ impl Store {
     ) -> Result<Option<GrantBatchReply>> {
         understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
+        let roster = self
+            .current_allocation(tx, access.allocation)?
+            .roster
+            .decode()?;
         crate::dormancy::touch_slot_tx(tx, access.allocation, access.slot, now)?;
         let usage_key = usage_key(access.allocation);
         let previous: Option<ControlUsage> = tables::get(tx, schema::USAGE, &usage_key)?;
@@ -130,6 +134,32 @@ impl Store {
                 }
             }
             if state == GrantResultState::APPLIED {
+                let probe = if update.kind == GrantKind::WRITE && policy.is_some() {
+                    Some(decode_canonical_body::<Grant>(update.payload.as_slice())?)
+                } else {
+                    None
+                };
+                let valid_probe = probe.as_ref().is_some_and(|grant| {
+                    grant.ext.probe_slot == Some(access.slot)
+                        && grant.max_items == 1
+                        && grant.max_bytes <= 8192
+                        && grant.message_wakes_per_hour == 0
+                        && grant.call_wakes_per_hour == 0
+                });
+                if active
+                    && (roster.ext.closed == Some(true)
+                        || roster.ext.provisional == Some(true) && !valid_probe)
+                {
+                    return Err(StoreError::AllocationClosed);
+                }
+                if active
+                    && probe
+                        .as_ref()
+                        .is_some_and(|grant| grant.ext.probe_slot.is_some())
+                    && !valid_probe
+                {
+                    return Err(StoreError::Malformed);
+                }
                 restrictive &= policy.is_some_and(|(_, active)| !active)
                     && old
                         .as_ref()
@@ -155,7 +185,7 @@ impl Store {
                     .digest_bytes
                     .checked_add(digest::framed_length(bytes.as_bytes())?)
                     .ok_or(StoreError::Integrity)?;
-                let row = StoredGrant {
+                let mut row = StoredGrant {
                     allocation: access.allocation,
                     update: bytes.clone(),
                     epoch: access.epoch,
@@ -163,6 +193,7 @@ impl Store {
                         .as_ref()
                         .map_or_else(Default::default, |old| old.ext.clone()),
                 };
+                row.ext.roster_revision = Some(roster.revision);
                 usage.bytes = usage
                     .bytes
                     .checked_add(grant_charge(&row)?)

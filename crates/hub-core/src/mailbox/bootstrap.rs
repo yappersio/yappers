@@ -74,7 +74,7 @@ mailbox_body! {
 
 mailbox_body! {
     /// Small durable seed installed before root-free device activation.
-    MailboxBootstrapSeed, max = 34637, ext = 64, ext_type=super::sync_types::AuthorityKeyGeneration, {
+    MailboxBootstrapSeed, max = 36365, ext = 64, ext_type=super::sync_types::AuthorityKeyGeneration, {
         /// Current mailbox root secret; excludes root signing seeds.
         mrs: [u8; 32],
         /// Current outer encryption epoch.
@@ -84,7 +84,7 @@ mailbox_body! {
         /// Current request-key derivation epoch.
         request_epoch: u32,
         /// Root-signed store rosters containing pending device credentials.
-        rosters: BoundedVec<CanonicalBytes<RootSlotRoster, 10792>, 3>,
+        rosters: BoundedVec<CanonicalBytes<RootSlotRoster, 11368>, 3>,
         /// Root-certified device binding for activation and later sends.
         certificate: CanonicalBytes<DeviceCertificate, 262>,
         /// Root-signed current request bootstrap.
@@ -96,9 +96,9 @@ mailbox_body! {
 
 mailbox_body! {
     /// Account-route pairing fragment within the reserved 40 KiB bundle portion.
-    PairingBootstrapAccountRoute, max = 34896, ext = 256, {
+    PairingBootstrapAccountRoute, max = 36624, ext = 256, {
         /// Activation-ready credentials; full contact state follows DeviceSync.
-        mailbox: CanonicalBytes<MailboxBootstrapSeed, 34637>,
+        mailbox: CanonicalBytes<MailboxBootstrapSeed, 36365>,
     }
 }
 

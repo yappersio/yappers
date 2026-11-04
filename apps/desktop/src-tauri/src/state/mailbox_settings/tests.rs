@@ -19,7 +19,7 @@ fn retained_pins_do_not_hide_duplicate_selected_catalog_entries() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn selecting_a_new_provider_preserves_trusted_pins_and_reports_pending() {
+async fn legacy_settings_cannot_select_a_new_provider_without_checks_and_typed_confirmation() {
     let mailbox = super::super::mailbox_test_support::Mailbox::new().await;
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(
@@ -39,17 +39,20 @@ async fn selecting_a_new_provider_preserves_trusted_pins_and_reports_pending() {
         .map(|s| s.pin().store_id())
         .collect::<Vec<_>>();
     let custom = source(44);
-    let settings = state
+    let before = state.mailbox_settings().await.unwrap();
+    let result = state
         .set_mailbox_settings(MailboxSetting::Custom {
             sources: CatalogSources::new(vec![custom.clone()]).unwrap(),
         })
-        .await
-        .unwrap();
+        .await;
+    assert!(matches!(
+        result,
+        Err(DesktopStateError::MailboxSettingsInUse)
+    ));
     assert_eq!(
-        settings.configured_stores,
-        vec![encode_id(custom.store_id.as_bytes())]
+        state.mailbox_settings().await.unwrap().configured_stores,
+        before.configured_stores
     );
-    assert_eq!(settings.status, MailboxConfigurationStatus::SetupPending);
     let catalog = state.app.mailbox_catalog().unwrap();
     assert!(old.iter().all(|store| catalog.pin(*store).is_some()));
     let reopened = DesktopMailboxSettings::open(directory.path(), CatalogSources::default());
@@ -60,7 +63,12 @@ async fn selecting_a_new_provider_preserves_trusted_pins_and_reports_pending() {
     )
     .unwrap();
     assert!(old.iter().all(|store| saved.catalog.pin(*store).is_some()));
-    assert_eq!(reopened.selected(&reopened.choice()), &[custom]);
+    assert!(
+        reopened
+            .selected(&reopened.choice())
+            .iter()
+            .all(|source| old.contains(&source.store_id))
+    );
     state.shutdown_network().await;
     mailbox.shutdown().await;
 }
@@ -153,7 +161,7 @@ async fn explicit_catalog_persists_and_reopens_with_identical_pins_and_signed_by
 }
 
 #[tokio::test]
-async fn provider_selection_is_separate_from_retained_trusted_pins() {
+async fn malformed_or_multiple_custom_sources_cannot_partially_select_a_provider() {
     let directory = tempfile::tempdir().unwrap();
     let mut future = source(45);
     future.catalog_entry = serde_json::from_value(serde_json::json!([0])).unwrap();
@@ -163,31 +171,19 @@ async fn provider_selection_is_separate_from_retained_trusted_pins() {
         directory.path(),
         CatalogSources::new(vec![source(47)]).unwrap(),
     );
-    let settings = state
+    let result = state
         .set_mailbox_settings(MailboxSetting::Custom {
             sources: CatalogSources::new(vec![future.clone(), healthy.clone()]).unwrap(),
         })
-        .await
-        .unwrap();
-    assert_eq!(
-        settings.configured_stores,
-        vec![encode_id(healthy.store_id.as_bytes())]
-    );
-    assert_eq!(
-        settings.unavailable_stores,
-        vec![encode_id(future.store_id.as_bytes())]
-    );
-    let saved = read_setting(&directory.path().join(SETTINGS_FILE)).unwrap();
-    assert!(
-        state
-            .mailbox_settings
-            .sources(&saved)
-            .iter()
-            .find(|source| source.store_id == future.store_id)
-            .unwrap()
-            .catalog_entry
-            == future.catalog_entry
-    );
+        .await;
+    assert!(matches!(
+        result,
+        Err(DesktopStateError::MailboxSettingsUnavailable)
+    ));
+    assert!(matches!(
+        state.mailbox_settings.choice(),
+        MailboxSetting::Operator
+    ));
     let settings = state
         .set_mailbox_settings(MailboxSetting::Operator)
         .await

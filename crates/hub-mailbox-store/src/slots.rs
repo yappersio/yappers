@@ -65,6 +65,10 @@ impl Store {
                 continue;
             }
             if let Some(bytes) = desired.get(&slot) {
+                if roster.ext.closed == Some(true) && row.push_registration.is_some() {
+                    row.push_registration = None;
+                    tables::put(tx, schema::SLOTS, &key, &row)?;
+                }
                 if row.roster_slot.as_bytes() != bytes.as_bytes() {
                     let was_pending = row.roster_slot.decode()?.pending;
                     tables::remove(tx, schema::ACTIVATIONS, &key)?;

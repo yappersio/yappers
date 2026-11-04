@@ -121,6 +121,7 @@ pub struct CatalogIssue {
 /// A bounded configured catalog; active account placement remains a separate owner.
 #[derive(Clone)]
 pub struct MailboxCatalog {
+    peer_routes: BTreeMap<StoreId, MailboxRoute>,
     sources: Vec<(StorePin, CatalogBytes)>,
     stores: BTreeMap<StoreId, ConfiguredMailbox>,
     fingerprint: [u8; 32],
@@ -128,6 +129,7 @@ pub struct MailboxCatalog {
 impl Default for MailboxCatalog {
     fn default() -> Self {
         Self {
+            peer_routes: BTreeMap::new(),
             sources: Vec::new(),
             stores: BTreeMap::new(),
             fingerprint: fingerprint(&[]),
@@ -158,7 +160,139 @@ pub struct CatalogLoad {
 #[error("mailbox catalog exceeds {MAX_CONFIGURED_STORES} configured stores")]
 pub struct CatalogCapacity;
 
+/// Attempt-local route authenticated by configuration or a peer's account root.
+#[derive(Clone)]
+pub struct MailboxRoute {
+    pin: StorePin,
+    endpoints: Vec<IrohEndpointId>,
+    relays: Vec<iroh::RelayUrl>,
+}
+impl MailboxRoute {
+    /// Service key whose Describe must verify before any use.
+    pub const fn pin(&self) -> StorePin {
+        self.pin
+    }
+    /// Authenticated initial transport candidates.
+    pub fn endpoints(&self) -> &[IrohEndpointId] {
+        &self.endpoints
+    }
+    /// Relays scoped to this attempt, never the global relay settings.
+    pub fn trusted_relays(&self) -> &[iroh::RelayUrl] {
+        &self.relays
+    }
+}
+
 impl MailboxCatalog {
+    /// Adds only the account root's verified roster pin while paired devices prepare their slots.
+    /// Its retained signed introduction also lets an offline device finish a closed allocation's read.
+    pub fn with_account_roster(
+        &self,
+        account: hub_core::ids::AccountId,
+        roster: &hub_core::mailbox::provisioning::RootSlotRoster,
+    ) -> Result<Self, CatalogProblem> {
+        if roster.ext.service_key.is_none() && roster.ext.account_signature.is_none() {
+            return Ok(self.clone());
+        }
+        let service = hub_crypto::mailbox::verify_roster_account_binding(account, roster)?;
+        let pin = StorePin::configured(roster.store_id, service);
+        if self
+            .pin(roster.store_id)
+            .is_some_and(|existing| existing != pin)
+        {
+            return Err(CatalogProblem::Duplicate);
+        }
+        let mut scoped = self.clone();
+        if scoped.route(roster.store_id).is_none() {
+            let (endpoints, relays) = if let Some(exact) = &roster.ext.introduction {
+                let intro = exact.decode()?;
+                if intro.store_id != roster.store_id || intro.service_key != service.into_bytes() {
+                    return Err(CatalogProblem::Endpoint);
+                }
+                hub_crypto::mailbox::verify_persistent(
+                    service,
+                    hub_crypto::mailbox::PersistentDomain::StoreIntroduction,
+                    &[],
+                    &intro.unsigned_bytes()?,
+                    intro.signature,
+                )?;
+                let endpoint = IrohEndpointId::from_bytes(&intro.endpoint)
+                    .map_err(|_| CatalogProblem::Endpoint)?;
+                let relays = if intro.relay_hint.is_empty() {
+                    Vec::new()
+                } else {
+                    let text = std::str::from_utf8(intro.relay_hint.as_slice())
+                        .map_err(|_| CatalogProblem::RelayEncoding)?;
+                    CustomRelays::parse(&[text])?.urls().to_vec()
+                };
+                (vec![endpoint], relays)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            scoped.peer_routes.insert(
+                roster.store_id,
+                MailboxRoute {
+                    pin,
+                    endpoints,
+                    relays,
+                },
+            );
+        }
+        Ok(scoped)
+    }
+    /// Creates an ephemeral per-peer view from a verified root commitment.
+    /// The configured catalog and its serialized source entries are unchanged.
+    pub fn with_peer_access(
+        &self,
+        access: &hub_crypto::mailbox::VerifiedPeerMailboxAccess,
+    ) -> Result<Self, CatalogProblem> {
+        let mut scoped = self.clone();
+        for route in access.locator().routes.as_slice() {
+            let intro = route.decode()?.store.decode()?;
+            let pin = StorePin::configured(
+                intro.store_id,
+                access.pin(intro.store_id).ok_or(CatalogProblem::Endpoint)?,
+            );
+            if self
+                .pin(intro.store_id)
+                .is_some_and(|existing| existing != pin)
+            {
+                return Err(CatalogProblem::Duplicate);
+            }
+            let endpoint = match IrohEndpointId::from_bytes(&intro.endpoint) {
+                Ok(endpoint) => endpoint,
+                // A carried hint cannot disable a usable explicitly pinned route to this service.
+                Err(_) if self.get(intro.store_id).is_some() => continue,
+                Err(_) => return Err(CatalogProblem::Endpoint),
+            };
+            let relays = if intro.relay_hint.is_empty() {
+                Vec::new()
+            } else {
+                let text = std::str::from_utf8(intro.relay_hint.as_slice())
+                    .map_err(|_| CatalogProblem::RelayEncoding)?;
+                CustomRelays::parse(&[text])?.urls().to_vec()
+            };
+            scoped.peer_routes.insert(
+                intro.store_id,
+                MailboxRoute {
+                    pin,
+                    endpoints: vec![endpoint],
+                    relays,
+                },
+            );
+        }
+        Ok(scoped)
+    }
+
+    /// Resolves a route within this configuration or explicit per-peer attempt view.
+    pub fn route(&self, store: StoreId) -> Option<MailboxRoute> {
+        self.peer_routes.get(&store).cloned().or_else(|| {
+            self.get(store).map(|configured| MailboxRoute {
+                pin: configured.pin,
+                endpoints: configured.endpoints.clone(),
+                relays: configured.relays.clone(),
+            })
+        })
+    }
     /// Loads only installed/user-approved configuration and validates every signed entry.
     ///
     /// Pins must come from that configuration boundary, independently of these
@@ -198,6 +332,7 @@ impl MailboxCatalog {
         }
         Ok(CatalogLoad {
             catalog: Self {
+                peer_routes: BTreeMap::new(),
                 fingerprint: fingerprint(&sources),
                 sources,
                 stores,
@@ -216,7 +351,10 @@ impl MailboxCatalog {
     }
     /// Returns a pin only for a complete understood, verified configuration entry.
     pub fn pin(&self, store: StoreId) -> Option<StorePin> {
-        self.get(store).map(ConfiguredMailbox::pin)
+        self.peer_routes
+            .get(&store)
+            .map(|route| route.pin)
+            .or_else(|| self.get(store).map(ConfiguredMailbox::pin))
     }
     /// Configured services in StoreId order; the placement owner chooses P/S.
     pub fn stores(&self) -> impl Iterator<Item = &ConfiguredMailbox> {

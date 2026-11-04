@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { applyMailboxDraft, mailboxDraftDirty, mailboxSettingInput, parseMailboxRouteText, testMailboxRouteText, toMailboxDraft } from "./mailboxSettingsModel";
 import type { MailboxSettings } from "../../bridge/mailboxSettingsBridge";
 const SOURCE = {storeId:Array(16).fill(1),serviceKey:Array(32).fill(2),catalogEntry:[0,255]};
-const SETTINGS: MailboxSettings = {status:"missing_catalog",deliveryHealth:"unavailable",choice:"custom",customSources:[SOURCE],operatorAvailable:false,configuredStores:[],unavailableStores:[]};
+const SETTINGS: MailboxSettings = {accountId:"a".repeat(64),canChange:true,pendingDevices:0,status:"missing_catalog",deliveryHealth:"unavailable",choice:"custom",customSources:[SOURCE],operatorAvailable:false,configuredStores:[],unavailableStores:[]};
 describe("mailbox catalog draft", () => {
   it("round trips exact source bytes and only sends explicit sources", () => {
     const draft = toMailboxDraft(SETTINGS);

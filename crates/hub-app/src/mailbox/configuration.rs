@@ -44,10 +44,56 @@ impl HubApp {
     /// Captures one immutable snapshot of explicitly configured service authorities.
     /// Carried introductions and Describe responses never mutate this catalog.
     pub fn mailbox_catalog(&self) -> MailboxResult<Arc<MailboxCatalog>> {
-        self.mailbox_catalog
+        let configured = self
+            .mailbox_catalog
             .lock()
             .map(|configuration| Arc::clone(&configuration.catalog))
-            .map_err(|_| MailboxError::StateChanged)
+            .map_err(|_| MailboxError::StateChanged)?;
+        let Some(identity) = self.store().local_identity()? else {
+            return Ok(configured);
+        };
+        let account = identity.account_id();
+        let Some(owner) = self.store().mailbox().current_control_image(account)? else {
+            return Ok(configured);
+        };
+        let mut scoped = (*configured).clone();
+        for store in self.store().mailbox().owned_store_headers(account)?.stores {
+            let roster = self
+                .store()
+                .mailbox()
+                .store_control(account, store)?
+                .ok_or(MailboxError::PendingAuthority)?
+                .roster
+                .decode()?;
+            scoped = scoped
+                .with_account_roster(account, &roster)
+                .map_err(|_| MailboxError::PendingAuthority)?;
+        }
+        let mut locator = owner.row().request_authority.decode()?;
+        locator.manifest_id = [0; 32];
+        locator.revision = 0;
+        locator.plaintext_hash = [0; 32];
+        let routes = locator
+            .routes
+            .into_inner()
+            .into_iter()
+            .map(|route| {
+                let mut route = route.decode()?;
+                route.record_id = [0; 32];
+                hub_core::codec::CanonicalBytes::from_value(&route)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        locator.routes = hub_core::bounded::BoundedVec::new(routes)
+            .map_err(|_| MailboxError::InvalidInput("own mailbox routes"))?;
+        let access = hub_crypto::mailbox::verify_peer_mailbox_access(
+            account,
+            &owner.row().root_bootstrap.decode()?,
+            &locator,
+        )?;
+        scoped = scoped
+            .with_peer_access(&access)
+            .map_err(|_| MailboxError::PendingAuthority)?;
+        Ok(Arc::new(scoped))
     }
 
     /// Installs a fully checked configuration from the settings/startup owner.
@@ -64,6 +110,23 @@ impl HubApp {
 
     /// Selected receive providers are separate from the service pins retained for frozen work.
     pub fn mailbox_providers(&self) -> MailboxResult<Vec<hub_core::mailbox::ids::StoreId>> {
+        if let Some(identity) = self.store().local_identity()?
+            && identity.kind() == hub_store::LocalIdentityKind::Paired
+            && let Some(owner) = self
+                .store()
+                .mailbox()
+                .current_control_image(identity.account_id())?
+        {
+            return owner
+                .row()
+                .own_authority
+                .decode()?
+                .routes
+                .as_slice()
+                .iter()
+                .map(|route| Ok(route.decode()?.store.decode()?.store_id))
+                .collect();
+        }
         self.mailbox_catalog
             .lock()
             .map(|configuration| configuration.providers.clone())
@@ -82,7 +145,7 @@ impl HubApp {
                 .chain(providers)
                 .collect::<std::collections::BTreeSet<_>>()
                 .len();
-            if count > 3 {
+            if count > hub_core::mailbox::sync_types::MAX_OWNED_STORES {
                 return Err(MailboxError::StoreLimit);
             }
         }

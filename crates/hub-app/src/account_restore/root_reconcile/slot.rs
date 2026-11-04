@@ -159,9 +159,9 @@ fn certificate(
 fn roster(
     root: &RootVaultSession,
     device: &DeviceKeyBundle,
-    exact: &CanonicalBytes<hub_core::mailbox::provisioning::RootSlotRoster, 10792>,
+    exact: &CanonicalBytes<hub_core::mailbox::provisioning::RootSlotRoster, 11368>,
     catalog: &hub_net::mailbox_catalog::MailboxCatalog,
-) -> MailboxResult<CanonicalBytes<hub_core::mailbox::provisioning::RootSlotRoster, 10792>> {
+) -> MailboxResult<CanonicalBytes<hub_core::mailbox::provisioning::RootSlotRoster, 11368>> {
     let mut roster = exact.decode()?;
     let pin = catalog
         .pin(roster.store_id)

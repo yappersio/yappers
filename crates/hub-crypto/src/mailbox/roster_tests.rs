@@ -95,7 +95,7 @@ fn slot_key_cannot_replace_root_authority_or_service_admission() {
 #[test]
 fn correct_root_signature_cannot_authorize_unknown_critical_roster_fields() {
     let (mut roster, service, root, _) = fixture();
-    roster.ext = postcard::from_bytes(&[3, 3, 1, 9]).unwrap();
+    roster.ext = postcard::from_bytes(&[3, 9, 1, 9]).unwrap();
     let unsigned = roster.unsigned_bytes().unwrap();
     roster.signature = root
         .recovery_signing()

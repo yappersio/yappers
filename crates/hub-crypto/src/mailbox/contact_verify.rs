@@ -41,7 +41,18 @@ pub fn verify_bootstrap_access(
         bootstrap.root_signature,
     )?;
     provider::validate_hpke_public_key(X25519PublicKey::from_bytes(bootstrap.request_key))?;
-    let stores = verify_latest_locator(locator, &pinned_service)?;
+    let stores = verify_latest_locator(locator, &|store| {
+        pinned_service(store).or_else(|| {
+            locator
+                .routes
+                .as_slice()
+                .iter()
+                .filter_map(|route| route.decode().ok())
+                .filter_map(|route| route.store.decode().ok())
+                .find(|intro| intro.store_id == store)
+                .map(|intro| Ed25519PublicKey::from_bytes(intro.service_key))
+        })
+    })?;
     let mut tuples = Vec::new();
     for bytes in locator.routes.as_slice() {
         let route = bytes.decode().map_err(crate::canonical::error)?;
@@ -132,8 +143,17 @@ pub fn verify_request_for_current_manifest(
         .reply_ticket
         .decode()
         .map_err(crate::canonical::error)?;
+    if ticket.ext.provider_revision.is_some_and(|revision| {
+        revision != bootstrap.ext.authority_epoch.unwrap_or(bootstrap.epoch)
+    }) {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
     verify_contact_ticket(&verified, expected_recipient, &ticket)?;
-    require_ticket_sources(&ticket, &verify_latest_locator(&locator, &pinned_service)?)?;
+    let access = verify_peer_mailbox_access(request.sender, &bootstrap, &locator)?;
+    require_ticket_sources(
+        &ticket,
+        &verify_latest_locator(&locator, &|store| access.pin(store))?,
+    )?;
     Ok(())
 }
 
@@ -160,8 +180,33 @@ pub fn verify_exchange_for_current_manifest(
         .authority
         .decode()
         .map_err(crate::canonical::error)?;
-    let stores = verify_latest_locator(&locator, &pinned_service)?;
+    let authorized = exchange
+        .ext
+        .bootstrap
+        .as_ref()
+        .map(|bootstrap| {
+            verify_peer_mailbox_access(
+                exchange.sender,
+                &bootstrap.decode().map_err(crate::canonical::error)?,
+                &locator,
+            )
+        })
+        .transpose()?;
+    let stores = verify_latest_locator(&locator, &|store| {
+        authorized
+            .as_ref()
+            .and_then(|access| access.pin(store))
+            .or_else(|| pinned_service(store))
+    })?;
     let ticket = exchange.ticket.decode().map_err(crate::canonical::error)?;
+    if ticket.ext.provider_revision.is_some() && authorized.is_none() {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
+    if let Some(access) = &authorized
+        && ticket.ext.provider_revision != Some(access.revision())
+    {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
     verify_contact_ticket(&verified, expected_recipient, &ticket)?;
     require_ticket_sources(&ticket, &stores)?;
     verify_persistent(
@@ -171,6 +216,56 @@ pub fn verify_exchange_for_current_manifest(
         &exchange.unsigned_bytes().map_err(crate::canonical::error)?,
         exchange.signature,
     )
+}
+
+/// Root-authenticated per-peer receiving services. This never changes global service trust.
+pub struct VerifiedPeerMailboxAccess {
+    locator: AuthorityLocator,
+    pins: std::collections::BTreeMap<StoreId, Ed25519PublicKey>,
+    revision: u32,
+}
+impl VerifiedPeerMailboxAccess {
+    /// Root-bound service key for this peer's receiving routes only.
+    pub fn pin(&self, store: StoreId) -> Option<Ed25519PublicKey> {
+        self.pins.get(&store).copied()
+    }
+    /// Root-bound authority-access generation.
+    pub const fn revision(&self) -> u32 {
+        self.revision
+    }
+    /// Exact authority read routes authenticated by the root signature.
+    pub fn locator(&self) -> &AuthorityLocator {
+        &self.locator
+    }
+}
+
+/// Checks the existing root bootstrap commitment before dialing a newly introduced service.
+pub fn verify_peer_mailbox_access(
+    account: AccountId,
+    bootstrap: &RequestBootstrap,
+    locator: &AuthorityLocator,
+) -> Result<VerifiedPeerMailboxAccess, CryptoError> {
+    let mut pins = std::collections::BTreeMap::new();
+    for route in locator.routes.as_slice() {
+        let introduction = route
+            .decode()
+            .map_err(crate::canonical::error)?
+            .store
+            .decode()
+            .map_err(crate::canonical::error)?;
+        pins.insert(
+            introduction.store_id,
+            Ed25519PublicKey::from_bytes(introduction.service_key),
+        );
+    }
+    verify_bootstrap_access(account, bootstrap, locator, |store| {
+        pins.get(&store).copied()
+    })?;
+    Ok(VerifiedPeerMailboxAccess {
+        locator: locator.clone(),
+        pins,
+        revision: bootstrap.ext.authority_epoch.unwrap_or(bootstrap.epoch),
+    })
 }
 
 /// Verifies a ticket's exact issuer and intended contact; current membership is checked separately.
@@ -256,7 +351,35 @@ pub fn verify_received_ticket_for_current_manifest(
         .authority
         .decode()
         .map_err(crate::canonical::error)?;
-    require_ticket_sources(&ticket, &verify_latest_locator(&locator, &pins)?)
+    let authorized = received
+        .ext
+        .bootstrap
+        .as_ref()
+        .map(|bootstrap| {
+            verify_peer_mailbox_access(
+                received.peer,
+                &bootstrap.decode().map_err(crate::canonical::error)?,
+                &locator,
+            )
+        })
+        .transpose()?;
+    if ticket.ext.provider_revision.is_some() && authorized.is_none() {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
+    if let Some(access) = &authorized
+        && ticket.ext.provider_revision != Some(access.revision())
+    {
+        return Err(CryptoError::SigningIdentityMismatch);
+    }
+    require_ticket_sources(
+        &ticket,
+        &verify_latest_locator(&locator, &|store| {
+            authorized
+                .as_ref()
+                .and_then(|access| access.pin(store))
+                .or_else(|| pins(store))
+        })?,
+    )
 }
 
 fn require_current_device(

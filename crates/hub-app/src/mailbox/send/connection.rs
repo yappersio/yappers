@@ -58,7 +58,7 @@ impl ContactConnection {
         deadline: Instant,
     ) -> Result<Self, ContactConnectError> {
         let configured = catalog
-            .get(ticket.store_id)
+            .route(ticket.store_id)
             .ok_or(ContactConnectError::Unconfigured)?;
         let began = Instant::now();
         let mut last = None;

@@ -17,7 +17,7 @@ mod direct;
 mod partial;
 
 #[tokio::test]
-async fn explicit_invite_waits_for_existing_account_work() {
+async fn explicit_invite_with_pending_roster_waits_for_existing_account_work() {
     let service = CurrentService::new(None).await;
     let (_directory, app, node) = service.account().await;
     let account = node.identity().account_id();

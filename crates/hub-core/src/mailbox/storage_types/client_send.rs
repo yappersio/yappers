@@ -42,6 +42,10 @@ crate::codec::extensions! {
 crate::codec::extensions! {
     /// Durable local send ordering; unrelated signed/artifact extension bytes are unchanged.
     pub struct ClientSendExtensions {
+        /// Standalone switch update, gated by this locally active provider generation.
+        6 => mailbox_update: u32,
+        /// Last signed provider replacement applied to this unsaved send.
+        4 => provider_revision: u32,
         /// A ticket follow-up waits for this decision's positive custody or recipient evidence.
         2 => after_decision: DeliveryId,
     }

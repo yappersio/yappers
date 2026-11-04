@@ -127,14 +127,6 @@ pub(super) async fn pair_before_signup(exec: &Exec, stores: &mut Stores) -> Resu
 pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
     let (a, b, _, _) = super::pair(exec)?;
     ready(exec, &b.devices[0], 2).await?;
-    // The sender must independently trust the third service's pin before it can route there.
-    std::fs::write(
-        &stores.catalog,
-        serde_json::to_vec(&stores.sources).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    super::online(exec, &a, false).await?;
-    super::online(exec, &a, true).await?;
     let source = &stores.sources[2];
     let id: hub_core::mailbox::ids::StoreId =
         serde_json::from_value(source["storeId"].clone()).map_err(|e| e.to_string())?;
@@ -142,8 +134,16 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
     call(
         exec,
         &b.devices[0],
-        "mailbox_set",
+        "mailbox_check",
         json!({"choice":"custom", "sources":[source]}),
+    )
+    .await?;
+    call(
+        exec,
+        &b.devices[0],
+        "mailbox_confirm",
+        json!({"settings":{"choice":"custom","sources":[source]},
+        "confirmation":"I know what I'm doing","language":"en"}),
     )
     .await?;
     poll(
@@ -167,19 +167,17 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
                 .is_some_and(|ids| ids.contains(&json!(store_id)))
     })
     .await?;
-    let aid = exec.real_account(&a.id).ok_or("sender missing")?;
-    let bid = exec.real_account(&b.id).ok_or("recipient missing")?;
-    // A provider preference does not rewrite a previously issued signed ticket.
-    // Fresh R is the supported authenticated re-sync of an established contact.
-    let invite = call(exec, &a.devices[0], "friend_code", json!({"kind":"invite"})).await?;
-    call(
+    // The switch sends the peer a root-authorized ticket through its own mailbox.
+    poll(
         exec,
         &b.devices[0],
-        "request_friend",
-        json!({"kind":"invite","code":invite["code"],
-        "displayName":b.display_name,"expectedAccountId":aid}),
+        "coverage_mailbox_state",
+        json!({}),
+        |v| v["updates"]["stored"] == 1,
     )
     .await?;
+    let aid = exec.real_account(&a.id).ok_or("sender missing")?;
+    let bid = exec.real_account(&b.id).ok_or("recipient missing")?;
     poll(
         exec,
         &a.devices[0],

@@ -73,6 +73,19 @@ impl Store {
                 request.signature,
             ),
         )?;
+        let roster = self
+            .current_allocation(tx, access.allocation)?
+            .roster
+            .decode()?;
+        if roster.ext.closed == Some(true)
+            || roster.ext.provisional == Some(true)
+                && access
+                    .grant_policy
+                    .as_ref()
+                    .is_none_or(|grant| grant.ext.probe_slot.is_none())
+        {
+            return Err(StoreError::AllocationClosed);
+        }
         if let Some(slot) = access.own_slot {
             crate::dormancy::touch_slot_tx(tx, access.allocation, slot, now)?;
         }
@@ -183,7 +196,19 @@ impl Store {
         if now > data::fence(header.not_after)? {
             return Err(StoreError::Expired);
         }
-        let slots = self.active_slots(tx, placement.allocation)?;
+        let mut slots = self.active_slots(tx, placement.allocation)?;
+        if let Some(target) = placement.grant.and_then(|grant| grant.ext.probe_slot) {
+            if header.wake != Wake::NONE
+                || copy.ciphertext.len() > 4096
+                || header.not_after
+                    > now
+                        .saturating_add(600_000)
+                        .saturating_add(hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+            {
+                return Err(StoreError::Malformed);
+            }
+            slots.retain(|(slot, _)| *slot == target);
+        }
         let mut bitmap = 0_u32;
         for (id, slot) in &slots {
             if slot.state != SlotState::DORMANT && placement.author_slot != Some(*id) {

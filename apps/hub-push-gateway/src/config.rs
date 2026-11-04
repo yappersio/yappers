@@ -77,7 +77,7 @@ impl Default for LimitsSection {
     fn default() -> Self {
         Self {
             unknown_mailbox_per_second: 5,
-            unknown_mailbox_burst: 20,
+            unknown_mailbox_burst: 64,
             unknown_mailbox_per_day: 5_000,
             message_spacing_ms: 3_000,
             messages_per_hour: 120,

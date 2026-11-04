@@ -94,6 +94,7 @@ pub fn refuse(
     let owner = row.kind == InnerKind::OWN_HISTORY;
     let reconcile = match error.code {
         ErrorCode::ADMISSION_DENIED
+        | ErrorCode::ALLOCATION_CLOSED
         | ErrorCode::STALE_CONTROL
         | ErrorCode::CONFLICT
         | ErrorCode::NOT_FOUND => Some(if owner {

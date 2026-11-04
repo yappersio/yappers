@@ -258,6 +258,16 @@ impl HubApp {
         }
         let request =
             hub_core::codec::decode_canonical_body::<RequestPlain>(event.body.as_slice())?;
+        let access = hub_crypto::mailbox::verify_peer_mailbox_access(
+            request.sender,
+            &request.sender_bootstrap.decode()?,
+            &request.authority.decode()?,
+        )
+        .map_err(hub_store::mailbox::MailboxError::from)?;
+        let scoped = catalog
+            .with_peer_access(&access)
+            .map_err(|_| ControlError::TrustBinding)?;
+        let catalog = &scoped;
         let exact = CanonicalBytes::from_value(&FriendDiscovery {
             account_id: request.sender,
             name: request.name,

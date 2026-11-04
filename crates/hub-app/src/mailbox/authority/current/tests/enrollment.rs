@@ -1,20 +1,20 @@
-//! Additive enrollment preserves access; provider rollover rotates it.
+//! Root source changes require verification and consent; enrollment preserves existing access.
 use super::scripted::Host;
 use super::*;
 
 #[tokio::test]
-async fn selecting_a_custom_store_rolls_over_a_full_pair_and_fetches_from_it() {
+async fn a_custom_configuration_alone_cannot_replace_the_root_pair_or_queue_friend_updates() {
     let host = Host::triple().await;
     let (_directory, app, node) = host.account().await;
     let account = node.identity().account_id();
     let custom = host.extra.last().unwrap().0.service().store_id();
-    assert_eq!(locator(&app).decode().unwrap().routes.len(), 2);
     let before = app
         .store()
         .mailbox()
         .current_sync_state(account)
         .unwrap()
         .unwrap();
+    assert_eq!(before.own_authority.decode().unwrap().routes.len(), 2);
     let catalog = app.mailbox_catalog().unwrap().as_ref().clone();
     app.configure_mailbox_providers(catalog, vec![custom])
         .unwrap();
@@ -28,74 +28,49 @@ async fn selecting_a_custom_store_rolls_over_a_full_pair_and_fetches_from_it() {
         )
         .unwrap();
     app.replace_app_password_open_root(Some(root));
-    crate::mailbox::enrollment::resume_foreground(
-        &app,
-        node.endpoint(),
-        account,
-        &node.shared_signing_device(),
-    )
-    .await
-    .unwrap();
-    let mut confirmed = false;
-    for _ in 0..8 {
-        if turn(&app, &node).await.complete() {
-            confirmed = true;
-            break;
-        }
-    }
-    assert!(confirmed);
-    let routes = locator(&app)
-        .decode()
-        .unwrap()
-        .routes
-        .into_inner()
-        .iter()
-        .map(|r| r.decode().unwrap().store.decode().unwrap().store_id)
-        .collect::<Vec<_>>();
-    assert_eq!(routes, vec![custom]);
+    assert!(
+        crate::mailbox::enrollment::resume_foreground(
+            &app,
+            node.endpoint(),
+            account,
+            &node.shared_signing_device(),
+        )
+        .await
+        .is_err()
+    );
     let after = app
         .store()
         .mailbox()
         .current_sync_state(account)
         .unwrap()
         .unwrap();
-    assert!(after.authority_epoch > before.authority_epoch);
-    assert_eq!(
-        after.ext.key_epoch(after.authority_epoch),
-        after.authority_epoch
+    assert_eq!(after.authority_epoch, before.authority_epoch);
+    assert!(after.own_authority == before.own_authority);
+    assert_eq!(after.mrs, before.mrs);
+    assert!(
+        app.store()
+            .mailbox()
+            .next_mailbox_update(account)
+            .unwrap()
+            .is_none()
     );
-    assert_ne!(
-        after.own_authority.decode().unwrap().seal_key,
-        before.own_authority.decode().unwrap().seal_key
-    );
-    assert_eq!(
-        app.mailbox_catalog().unwrap().stores().count(),
-        3,
-        "old pins support frozen work"
+    assert!(
+        app.store()
+            .mailbox()
+            .pending_store_enrollments(account)
+            .unwrap()
+            .is_empty()
     );
     let mut fetch = crate::mailbox::account_fetch::AccountMailboxFetch::new(
         app.clone(),
         account,
         node.shared_signing_device(),
     );
-    let mut visited = false;
     for _ in 0..3 {
         let report = fetch.opportunity(node.endpoint(), true).await.unwrap();
         assert_eq!(report.connected, report.selected.len());
-        assert!(report.fetch.is_some());
-        visited |= report.selected.contains(&custom);
+        assert!(!report.selected.contains(&custom));
     }
-    assert!(
-        visited,
-        "receive must authenticate and scan the custom store"
-    );
-    assert!(matches!(
-        app.check_mailbox_provider_change(&[hub_core::mailbox::ids::StoreId::from_bytes(
-            [255; 16]
-        )]),
-        Err(MailboxError::StoreLimit)
-    ));
-    assert_eq!(app.mailbox_providers().unwrap(), vec![custom]);
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
     host.shutdown().await;

@@ -147,7 +147,7 @@ fn existing_and_reactivated_grants_keep_the_exact_restricted_policy() {
 }
 
 #[test]
-fn missing_service_pins_or_a_self_request_cannot_create_reply_grants() {
+fn conflicting_service_pins_or_a_self_request_cannot_create_reply_grants() {
     let f = fixture();
     let before = f.store.persisted_rows_fingerprint().unwrap();
     assert!(
@@ -156,7 +156,7 @@ fn missing_service_pins_or_a_self_request_cannot_create_reply_grants() {
             f.local.account(),
             f.peer.account(),
             &f.local.device,
-            |_| None
+            |_| Some(Ed25519PublicKey::from_bytes([92; 32]))
         )
         .is_err()
     );

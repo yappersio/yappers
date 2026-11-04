@@ -8,6 +8,8 @@ use hub_core::{
 /// Store identity and operating budgets supplied by the thin service adapter.
 #[derive(Clone)]
 pub struct StoreConfig {
+    /// Accounts permitted to own allocations; empty keeps signup open.
+    pub allowed_accounts: std::collections::BTreeSet<hub_core::ids::AccountId>,
     /// Stable configured identity, independent of transport key and incarnation.
     pub store_id: StoreId,
     /// Pinned service key validating allocation certificates and rosters.
@@ -44,6 +46,7 @@ impl StoreConfig {
         endpoint_key: Ed25519PublicKey,
     ) -> Self {
         Self {
+            allowed_accounts: std::collections::BTreeSet::new(),
             store_id,
             service_key,
             endpoint_key,

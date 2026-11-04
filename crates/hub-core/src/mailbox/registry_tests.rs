@@ -39,6 +39,7 @@ fn mailbox_registry_wire_codes_and_future_varints_are_stable() {
     vector!(SlotProposalPurpose, PAIRING => 0, ENROLLMENT => 1);
     vector!(ControlKind, TICKET_EXCHANGE => 0);
     vector!(RequestCopyKind, PLAIN => 0);
+    vector!(super::error::ErrorCode, ACCOUNT_NOT_ALLOWED => 16, ALLOCATION_CLOSED => 17);
 }
 
 #[test]

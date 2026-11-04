@@ -14,7 +14,7 @@ pub(crate) fn prepare(
     account: AccountId,
     device: &DeviceKeyBundle,
     authorization: GovernanceOpId,
-    route: &CanonicalBytes<PairingBootstrapAccountRoute, 34896>,
+    route: &CanonicalBytes<PairingBootstrapAccountRoute, 36624>,
     pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
 ) -> MailboxResult<PreparedControlImage> {
     let seed = route.decode()?.mailbox.decode()?;
@@ -69,7 +69,8 @@ pub(crate) fn prepare(
             request_epoch: seed.request_epoch,
             retained: BoundedVec::new(Vec::new())
                 .map_err(|_| MailboxError::InvalidInput("empty retained set"))?,
-            rosters: seed.rosters,
+            rosters: BoundedVec::new(seed.rosters.into_inner())
+                .map_err(|_| MailboxError::StoreLimit)?,
             certificates: BoundedVec::new(vec![seed.certificate])
                 .map_err(|_| MailboxError::InvalidInput("pairing certificate count"))?,
             grants: BoundedVec::new(Vec::new())

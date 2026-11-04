@@ -49,7 +49,7 @@ fn activation() -> CanonicalBytes<GovernanceEnvelope, 2048> {
     .unwrap()
 }
 
-fn roster(pending: bool) -> CanonicalBytes<RootSlotRoster, 10792> {
+fn roster(pending: bool) -> CanonicalBytes<RootSlotRoster, 11368> {
     let mut roster = super::super::control_tests::roster();
     if pending {
         let mut slots = roster.slots.into_inner();

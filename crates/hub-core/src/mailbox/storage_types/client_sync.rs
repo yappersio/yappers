@@ -76,7 +76,7 @@ mod tests {
 
 mailbox_body! {
     /// One coherent private state remains frozen through bounded clean account sessions.
-    ClientSyncSource, max=55311592, ext=64, {
+    ClientSyncSource, max=67109070, ext=64, {
         /// Authenticated local account whose state is captured.
         account: AccountId,
         /// Current own device receiving this transfer.
@@ -90,7 +90,7 @@ mailbox_body! {
         /// Next page after contiguous clean-session completion.
         next_page: u32,
         /// Exact current-family state; never a root signing seed.
-        state: crate::codec::CanonicalBytes<crate::mailbox::sync_types::MailboxSyncState,55311386>,
+        state: crate::codec::CanonicalBytes<crate::mailbox::sync_types::MailboxSyncState,67108864>,
     }; validate = validate_source
 }
 

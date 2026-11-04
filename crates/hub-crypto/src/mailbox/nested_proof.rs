@@ -173,7 +173,7 @@ mod tests {
             requested_plan: None,
             work: None,
             signature: Ed25519Signature::from_bytes([0; 64]),
-            ext: postcard::from_bytes(&[3, 2, 1, 9]).unwrap(),
+            ext: postcard::from_bytes(&[3, 4, 1, 9]).unwrap(),
         };
         let request = Describe {
             signup: Some(CanonicalBytes::from_value(&signup).unwrap()),
