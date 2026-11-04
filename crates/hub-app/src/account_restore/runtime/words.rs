@@ -21,6 +21,44 @@ const BACKUP_DRAIN: Duration = Duration::from_secs(5);
 /// past the locator's lifetime; every complete reached history contributes.
 const FRIEND_HISTORY_GRACE: Duration = Duration::from_secs(20);
 
+/// Both initial transports share count and retained-response-byte admission.
+struct FetchBudget {
+    count: Arc<tokio::sync::Semaphore>,
+    bytes: Arc<tokio::sync::Semaphore>,
+}
+struct FetchPermit {
+    _count: tokio::sync::OwnedSemaphorePermit,
+    _bytes: tokio::sync::OwnedSemaphorePermit,
+}
+impl FetchBudget {
+    fn new() -> Self {
+        Self {
+            count: Arc::new(tokio::sync::Semaphore::new(4)),
+            bytes: Arc::new(tokio::sync::Semaphore::new(
+                4 * hub_net::friend_recovery::MAX_FRIEND_RECOVERY_BYTES,
+            )),
+        }
+    }
+    fn admit(&self, count: u32, bytes: usize) -> Result<Arc<FetchPermit>, Reason> {
+        let count = Arc::clone(&self.count)
+            .try_acquire_many_owned(count)
+            .map_err(|_| Reason::DiscoveryUnavailable)?;
+        let bytes = Arc::clone(&self.bytes)
+            .try_acquire_many_owned(u32::try_from(bytes).map_err(|_| Reason::InvalidHistory)?)
+            .map_err(|_| Reason::DiscoveryUnavailable)?;
+        Ok(Arc::new(FetchPermit {
+            _count: count,
+            _bytes: bytes,
+        }))
+    }
+    fn can_admit_friend(&self) -> bool {
+        self.count.available_permits() >= 2
+            && self.bytes.available_permits() >= FRIEND_RESPONSE_BYTES
+    }
+}
+const FRIEND_RESPONSE_BYTES: usize = hub_net::friend_recovery::MAX_FRIEND_RECOVERY_BYTES
+    + hub_core::account_backup::MAX_ACCOUNT_BACKUP_BYTES;
+
 /// Gathers complete sources, closes transport, then invokes the bounded root writer.
 pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
     let Attempt {
@@ -97,7 +135,11 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
     });
     let fetched = {
         let account = status.account_id;
+        let budget = FetchBudget::new();
+        let mailbox_permit =
+            budget.admit(1, hub_net::friend_recovery::MAX_FRIEND_RECOVERY_BYTES)?;
         let mailbox_read = async {
+            let _permit = mailbox_permit;
             let stores = crate::account_restore::mailbox::source_ids(app, account).await?;
             crate::account_restore::mailbox::gather(app, keys, &endpoint, &stores).await
         };
@@ -163,12 +205,17 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                 candidate = candidates.recv(),
                 if !candidates_closed
                     && histories.len() + active.len() < 8
-                    && active.len() + usize::from(!mailbox_done) < 4 =>
+                    && budget.can_admit_friend() =>
                 {
                     let Some((candidate, _holder)) = candidate else {
                         candidates_closed = true;
                         continue;
                     };
+                    // One pair owns two transport slots and both response bounds until
+                    // its last child completes or is aborted and joined. A failed history
+                    // cannot free admission while its backup still receives bytes.
+                    let permit = budget.admit(2, FRIEND_RESPONSE_BYTES)?;
+                    let backup_permit = Arc::clone(&permit);
                     let body = RecoveryReadUnsigned {
                         version: WireVersion::new(),
                         request_id,
@@ -196,6 +243,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                     let (backup_endpoint, backup_candidate) =
                         (endpoint.clone(), candidate.clone());
                     backups.spawn(async move {
+                        let _permit = backup_permit;
                         let _ = tokio::time::timeout(
                             FRIEND_FETCH_TIMEOUT,
                             crate::account_backup_buddies::retrieve_backup_for_restore(
@@ -209,6 +257,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         .await;
                     });
                     active.spawn(async move {
+                        let _permit = permit;
                         tokio::time::timeout(
                             FRIEND_FETCH_TIMEOUT,
                             FriendRecoveryClient::new().fetch_recovery_closure(
@@ -221,6 +270,7 @@ pub(super) async fn restore(input: Attempt<'_>) -> Result<(), Reason> {
                         .unwrap_or(Err(RecoveryReadError::Unavailable))
                     });
                 },
+                _ = backups.join_next(), if !backups.is_empty() => {},
                 result = active.join_next(), if !active.is_empty() => {
                     match result {
                         Some(Ok(Ok(history))) => {
@@ -314,4 +364,42 @@ fn history_scope(
     fetched: &hub_net::friend_recovery::FetchedRecoveryClosure,
 ) -> Option<()> {
     (fetched.snapshot().account_id == account).then_some(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn failed_histories_do_not_admit_more_slow_backups() {
+        let budget = FetchBudget::new();
+        let mut backups = tokio::task::JoinSet::new();
+        for _ in 0..2 {
+            let history = budget.admit(2, FRIEND_RESPONSE_BYTES).unwrap();
+            let backup = Arc::clone(&history);
+            let (entered, waiting) = tokio::sync::oneshot::channel();
+            backups.spawn(async move {
+                let _permit = backup;
+                let _ = entered.send(());
+                std::future::pending::<()>().await;
+            });
+            waiting.await.unwrap();
+            drop(history); // history failed immediately
+        }
+        assert!(!budget.can_admit_friend());
+        assert_eq!(budget.count.available_permits(), 0);
+        assert_eq!(
+            budget.bytes.available_permits(),
+            4 * hub_net::friend_recovery::MAX_FRIEND_RECOVERY_BYTES - 2 * FRIEND_RESPONSE_BYTES
+        );
+        backups.abort_all();
+        while backups.join_next().await.is_some() {}
+        assert!(budget.can_admit_friend());
+        assert_eq!(budget.count.available_permits(), 4);
+        assert_eq!(
+            budget.bytes.available_permits(),
+            4 * hub_net::friend_recovery::MAX_FRIEND_RECOVERY_BYTES
+        );
+    }
 }
