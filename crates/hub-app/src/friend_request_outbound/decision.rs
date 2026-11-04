@@ -33,6 +33,9 @@ pub(crate) async fn send_friend_accept_on_endpoint(
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
     let began = std::time::Instant::now();
+    // Authority acquisition and signing spend the same foreground window as the
+    // optional live attempt. Durable retry work survives when that window ends.
+    let direct_deadline = tokio::time::Instant::now() + FRIEND_DIRECT_WAIT;
     let account = identity.account_id();
     let peer = pending_peer_account(app, account, request_id)?;
     let (view, _) = app
@@ -126,7 +129,7 @@ pub(crate) async fn send_friend_accept_on_endpoint(
         }
     };
     let path = if matches!(
-        tokio::time::timeout(FRIEND_DIRECT_WAIT, direct).await,
+        tokio::time::timeout_at(direct_deadline, direct).await,
         Ok(Some(()))
     ) {
         FriendDeliveryPath::DirectReceipt

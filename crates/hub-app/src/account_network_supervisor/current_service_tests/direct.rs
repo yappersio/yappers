@@ -87,6 +87,15 @@ async fn an_online_acceptance_applies_a_verified_direct_receipt_within_the_bound
 
 #[tokio::test]
 async fn offline_request_and_acceptance_return_deferred_within_one_direct_window() {
+    offline_request_and_acceptance(Duration::ZERO).await;
+}
+
+#[tokio::test]
+async fn acceptance_authority_contention_spends_the_existing_direct_window() {
+    offline_request_and_acceptance(Duration::from_millis(1500)).await;
+}
+
+async fn offline_request_and_acceptance(authority_delay: Duration) {
     let Pair {
         service,
         alice,
@@ -127,6 +136,24 @@ async fn offline_request_and_acceptance_return_deferred_within_one_direct_window
     publish(&bob, &b).await;
     wait_contact(&bob, &mut b, alice_id, ContactState::PENDING).await;
     a.shutdown().await.unwrap();
+    let held = if authority_delay.is_zero() {
+        None
+    } else {
+        Some(
+            bob.mailbox_acquisition
+                .enter_until(
+                    b.identity().unwrap().account_id(),
+                    alice_id,
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await
+                .unwrap(),
+        )
+    };
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(authority_delay).await;
+        drop(held);
+    });
     let began = Instant::now();
     let accepted = tokio::time::timeout(
         Duration::from_secs(4),
@@ -136,6 +163,7 @@ async fn offline_request_and_acceptance_return_deferred_within_one_direct_window
     .unwrap()
     .unwrap();
     assert!(began.elapsed() < Duration::from_secs(4));
+    release.await.unwrap();
     assert_eq!(accepted.delivery.path, FriendDeliveryPath::Deferred);
     assert_ne!(
         bob.store()
