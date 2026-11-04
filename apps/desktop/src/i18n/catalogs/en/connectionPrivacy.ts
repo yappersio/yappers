@@ -1,4 +1,5 @@
 export const connectionPrivacyMessages = {
+  "readFailed": "Couldn't read your connection choice. Private mode is on.",
   "title": "Pick how to connect",
   "standard": "Standard",
   "recommended": "Recommended",
