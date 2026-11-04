@@ -46,7 +46,8 @@
 //! of it (`HubApp::publish_state_invalidation`), so the next check reads it
 //! again, once, whoever asks. A read that raced an invalidation is used but
 //! never kept. Nor is a read that failed: the set last read stands -- an
-//! error never lifts a block -- and the next check reads again.
+//! error never lifts a block -- and the next check reads again. Before any
+//! successful read, peer sharing and presence are deferred.
 
 use std::{
     collections::BTreeSet,
@@ -56,6 +57,33 @@ use std::{
 use hub_core::ids::AccountId;
 
 use crate::{HubApp, StateInvalidation, StateInvalidationScope};
+
+/// A cold read failure denies every peer until the index can be read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(in crate::scoped_room) enum BlockedAccounts {
+    #[default]
+    Unknown,
+    Known(BTreeSet<AccountId>),
+}
+
+impl BlockedAccounts {
+    pub(in crate::scoped_room) fn contains(&self, peer: &AccountId) -> bool {
+        match self {
+            Self::Unknown => true,
+            Self::Known(blocked) => blocked.contains(peer),
+        }
+    }
+
+    pub(in crate::scoped_room) fn is_empty(&self) -> bool {
+        matches!(self, Self::Known(blocked) if blocked.is_empty())
+    }
+}
+
+impl From<BTreeSet<AccountId>> for BlockedAccounts {
+    fn from(blocked: BTreeSet<AccountId>) -> Self {
+        Self::Known(blocked)
+    }
+}
 
 /// The local account's blocks as last read (see the module doc). Held by
 /// `registry::ScopedRoomRuntime`.
@@ -70,7 +98,7 @@ struct BlocksState {
     generation: u64,
     /// The set as read while `generation` was the first value; stale once
     /// it moved on.
-    read: Option<(u64, Arc<BTreeSet<AccountId>>)>,
+    read: Option<(u64, Arc<BlockedAccounts>)>,
     /// Test-only: the set a read finds instead of the account view's.
     #[cfg(test)]
     set_for_test: Option<BTreeSet<AccountId>>,
@@ -97,8 +125,8 @@ impl ScopedBlocks {
 /// Every account the local account blocked, as its current account view
 /// has it; read again only after an invalidation (see the module doc). While
 /// the account view does not read, the set last read stands and every check
-/// reads again; empty without a local account, or before any read worked.
-pub(super) fn blocked_accounts(app: &HubApp) -> Arc<BTreeSet<AccountId>> {
+/// reads again; unknown before any read worked.
+pub(super) fn blocked_accounts(app: &HubApp) -> Arc<BlockedAccounts> {
     let blocks = app.scoped_room_runtime.blocks();
     let (generation, last_read) = {
         let state = blocks.state();
@@ -115,7 +143,7 @@ pub(super) fn blocked_accounts(app: &HubApp) -> Arc<BTreeSet<AccountId>> {
     let Some(blocked) = read_blocked_accounts(app) else {
         return last_read.unwrap_or_default();
     };
-    let blocked = Arc::new(blocked);
+    let blocked = Arc::new(BlockedAccounts::Known(blocked));
     let mut state = blocks.state();
     if state.generation == generation {
         state.read = Some((generation, Arc::clone(&blocked)));
@@ -144,7 +172,7 @@ pub(super) fn changes_blocks(
 /// Reads the blocked accounts from the block index of the local account's
 /// current account view, rebuilding a stale one first
 /// (`HubApp::current_account_view`): `None` when either does not read.
-/// Without a local account nobody is blocked.
+/// Until the local identity reads, peer sharing is deferred too.
 fn read_blocked_accounts(app: &HubApp) -> Option<BTreeSet<AccountId>> {
     #[cfg(test)]
     {
@@ -156,9 +184,7 @@ fn read_blocked_accounts(app: &HubApp) -> Option<BTreeSet<AccountId>> {
             return Some(blocked.clone());
         }
     }
-    let Ok(account_id) = app.scoped_room_runtime.local_account_id(app.store()) else {
-        return Some(BTreeSet::new());
-    };
+    let account_id = app.scoped_room_runtime.local_account_id(app.store()).ok()?;
     if let Err(error) = app.current_account_view(account_id) {
         tracing::warn!(
             ?error,

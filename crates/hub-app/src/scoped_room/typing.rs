@@ -65,7 +65,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -201,7 +201,10 @@ fn most_recent_first(typers: &BTreeMap<AccountId, Typer>) -> Vec<AccountId> {
 
 /// `typers` as this device shows them: without the accounts of `blocked`,
 /// which the local account blocked (plan slice S40).
-fn shown(mut typers: Vec<AccountId>, blocked: &BTreeSet<AccountId>) -> Vec<AccountId> {
+fn shown(
+    mut typers: Vec<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
+) -> Vec<AccountId> {
     typers.retain(|account_id| !blocked.contains(account_id));
     typers
 }
@@ -331,7 +334,7 @@ impl ScopedTyping {
         room_id: RoomId,
         channels: &[RoomChannelId],
         local_account_id: AccountId,
-        blocked: &BTreeSet<AccountId>,
+        blocked: &crate::scoped_room::blocks::BlockedAccounts,
     ) {
         if !book.enabled {
             return;
@@ -372,7 +375,7 @@ impl ScopedTyping {
         unsigned: &TypingSignalUnsigned,
         now_ms: u64,
         local_account_id: AccountId,
-        blocked: &BTreeSet<AccountId>,
+        blocked: &crate::scoped_room::blocks::BlockedAccounts,
     ) -> Option<bool> {
         let mut book = self.state();
         let room = book.rooms.entry(room_id).or_default();
@@ -408,7 +411,7 @@ impl ScopedTyping {
     fn snapshot(
         &self,
         local_account_id: AccountId,
-        blocked: &BTreeSet<AccountId>,
+        blocked: &crate::scoped_room::blocks::BlockedAccounts,
     ) -> Vec<ScopedTypingChange> {
         let book = self.state();
         if !book.enabled {
@@ -1000,7 +1003,8 @@ mod tests {
         assert!(take(&mut room, &signal(1, 1, false, NOW), NOW));
         assert!(take(&mut room, &signal(2, 1, false, NOW + 10), NOW + 10));
         assert!(take(&mut room, &signal(3, 1, false, NOW + 20), NOW + 20));
-        let blocked = BTreeSet::from([account(2)]);
+        let blocked =
+            blocks::BlockedAccounts::Known(std::collections::BTreeSet::from([account(2)]));
         let typers = room.typers(channel(), account(0xEE));
         assert_eq!(shown(typers, &blocked), vec![account(3), account(1)]);
         assert_eq!(room.typers(channel(), account(0xEE)).len(), 3);

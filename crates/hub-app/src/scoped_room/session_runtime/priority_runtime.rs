@@ -1418,7 +1418,7 @@ impl PriorityRuntime {
         &mut self,
         app: &Arc<HubApp>,
         local: AccountId,
-        blocked: &BTreeSet<AccountId>,
+        blocked: &crate::scoped_room::blocks::BlockedAccounts,
         selected: &BTreeSet<RoomId>,
         sessions: &BTreeMap<SessionSlot, SessionEntry>,
         selected_sessions: &BTreeMap<SessionSlot, SessionEntry>,

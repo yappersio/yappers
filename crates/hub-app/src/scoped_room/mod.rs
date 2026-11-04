@@ -3154,8 +3154,8 @@ impl ScopedRoomUseCases {
     /// reaching the lane or the anchor of its channel's current key epoch,
     /// so what it writes next is judged by every loss it has admitted and
     /// rests on the epoch it encrypts under, or when the last anchor is
-    /// [`ANCHOR_REFRESH_MS`] old. Any other governance change costs the lane
-    /// nothing. The caller holds the room lock.
+    /// [`ANCHOR_REFRESH_MS`] old, or it misses a learned filter or pacing rule.
+    /// The caller holds the room lock.
     pub(super) fn anchor_lane(
         &self,
         device: &DeviceKeyBundle,
@@ -3197,6 +3197,10 @@ impl ScopedRoomUseCases {
                 .into_iter()
                 .chain(state.word_filter_pages())
                 .map(|version| version.operation_id);
+            let pacing = state
+                .moderation()
+                .pacing_versions(lane.channel_id)
+                .map(|version| version.operation_id);
             let losses = hub_room::lane_losses(state, &lane);
             for loss in losses
                 .into_iter()
@@ -3204,6 +3208,7 @@ impl ScopedRoomUseCases {
                 .chain(grants)
                 .chain(ownership)
                 .chain(filters)
+                .chain(pacing)
             {
                 if stale {
                     break;

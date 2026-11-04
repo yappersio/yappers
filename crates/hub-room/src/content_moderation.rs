@@ -17,7 +17,7 @@
 //!   its `before_ms`, but the pinned creates it keeps.
 //! - **Slow mode** (`CHANNEL_SLOW_MODE_SET`, decisions D4 and D5): a create
 //!   whose author's previous create in the channel lies within the interval
-//!   in force at its signed time plus the skew; holders of
+//!   selected at its signed causal position; holders of
 //!   `delete_others_messages` or `moderate_messages` are exempt.
 //! - **New-member wait** (`NEW_MEMBER_WAIT_SET`, decision D7): a create
 //!   signed less than the wait in force after its incarnation's join -- the
@@ -31,8 +31,8 @@
 //!
 //! Every rule binds every create alike. A create at a lane position no anchor
 //! covers has no effect before any of them (P-SPACE-AUTHZ section 1, the
-//! content judge's `Unanchored`), so each one reads an anchor. Slow mode and
-//! the wait bind nothing signed before their first record.
+//! content judge's `Unanchored`). Readers select pacing settings at that anchor
+//! under ADR 0060's freshness bound; the timestamp helpers provide its fallback.
 
 use std::collections::BTreeMap;
 
@@ -283,6 +283,33 @@ impl SpaceModeration {
     #[must_use]
     pub fn new_member_wait_minutes(&self) -> u16 {
         self.new_member_wait_minutes_at(u64::MAX)
+    }
+
+    /// Effective pacing versions whose omission can make a signed anchor stale.
+    pub fn pacing_versions(
+        &self,
+        channel: RoomChannelId,
+    ) -> impl Iterator<Item = &ModerationSetting> {
+        self.waits
+            .iter()
+            .chain(self.slow_modes.get(&channel).into_iter().flatten())
+    }
+
+    /// Values selected by the governance subject resolver at a signed position.
+    #[must_use]
+    pub fn pacing_values(&self, channel: RoomChannelId, records: &[RoomOperationId]) -> (u16, u16) {
+        let value = |settings: &[ModerationSetting]| {
+            settings
+                .iter()
+                .find(|version| records.contains(&version.operation_id))
+                .map_or(0, |version| version.value)
+        };
+        (
+            self.slow_modes
+                .get(&channel)
+                .map_or(0, |settings| value(settings)),
+            value(&self.waits),
+        )
     }
 
     /// Whether any slow mode or new-member wait was ever set: what the

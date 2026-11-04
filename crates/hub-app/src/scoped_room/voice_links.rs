@@ -1439,7 +1439,14 @@ impl LinkManager {
                     })
                     .collect(),
             );
-            screen_share.set_blocked(self.share_key(), (*blocked).clone());
+            screen_share.set_blocked(
+                self.share_key(),
+                self.channel
+                    .keys()
+                    .map(|peer| peer.0)
+                    .filter(|peer| blocked.contains(peer))
+                    .collect(),
+            );
         }
         let gone: Vec<PeerKey> = self
             .peers

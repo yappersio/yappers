@@ -1148,14 +1148,15 @@ pub(super) fn anchor_holds(
     })
 }
 
-/// Resolve filter parts in the same subject model used by current governance.
-pub(super) fn word_filter_records_at(
+/// Resolve moderation subjects with the same causal conflict rules as current governance.
+pub(super) fn records_at(
     app: &HubApp,
     room: RoomId,
     heads: &[RoomOperationId],
+    subjects: &[hub_core::room_scoped_governance::SubjectKey],
 ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
     with(app, room, |governance| {
-        Ok(governance.evaluator.word_filter_records_at(heads))
+        Ok(governance.evaluator.records_at(heads, subjects))
     })
 }
 

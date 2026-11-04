@@ -107,6 +107,18 @@ fn effective_bans(state: &GovernanceState) -> Vec<ScopedSpaceBan> {
         .collect()
 }
 
+/// ADR 0060's signed freshness window, shared by filter and pacing rules.
+pub(super) fn anchor_is_fresh(created: u64, anchored: u64) -> bool {
+    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    created <= anchored.saturating_add(super::ANCHOR_REFRESH_MS + skew)
+        && anchored <= created.saturating_add(skew)
+}
+
+pub(super) fn omitted_rule_is_stale(created: u64, rule: u64) -> bool {
+    rule.saturating_add(super::ANCHOR_REFRESH_MS + hub_core::limits::ALLOWED_CLOCK_SKEW_MS)
+        < created
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

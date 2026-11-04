@@ -11,7 +11,6 @@ use std::{
 use hub_core::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomOperationId},
-    limits::{GOVERNANCE_CHECKPOINT_DUE_BYTES, GOVERNANCE_CHECKPOINT_DUE_RECORDS},
     room_category::derive_room_category_id,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
@@ -2953,13 +2952,18 @@ impl<'a> Ctx<'a> {
             Action::GovernanceCheckpoint(checkpoint) => {
                 self.governance_checkpoint(node, checkpoint)
             }
-            // P-FORWARD-COMPAT slice 4: kept, without effect, when its author
-            // stands as a member there, so no outsider fills the store.
-            Action::Unknown(_) => {
-                let verdict =
-                    self.require(node, RoomPermissions::NONE, Reason::UnknownToThisBuild)?;
+            Action::Unknown(unknown) => {
+                // Only management authority may stop this build from signing.
+                let needed = if unknown.is_critical() {
+                    RoomPermissions::MANAGE_SPACE
+                } else {
+                    RoomPermissions::NONE
+                };
+                let verdict = self.require(node, needed, Reason::UnknownToThisBuild)?;
                 Ok(if verdict.is_effective() {
                     no_effect(Reason::UnknownToThisBuild)
+                } else if unknown.is_critical() && verdict.is_admitted() {
+                    reject(Reason::UnknownToThisBuild)
                 } else {
                     verdict
                 })
@@ -4007,7 +4011,7 @@ impl<'a> Ctx<'a> {
             return Ok(standing);
         }
         if previous.is_some_and(|previous| !self.verdict(previous).is_effective()) {
-            return Ok(no_effect(Reason::CheckpointNotDue));
+            return Ok(reject(Reason::CheckpointNotDue));
         }
         if self.graph.nested {
             return Ok(GovernanceVerdict::Effective);
@@ -4020,17 +4024,14 @@ impl<'a> Ctx<'a> {
         {
             return Err(missing(id));
         }
-        let fresh_digest = self.record(node).digest.get().is_none();
-        let digest = checkpoint::of_record(self.graph, node);
-        let (base_records, base_bytes) = previous
+        let base = previous
             .map(|previous| checkpoint::of_record(self.graph, previous))
             .map_or((0, 0), |base| (base.covered_records, base.covered_bytes));
-        let due = digest.covered_records.saturating_sub(base_records)
-            >= GOVERNANCE_CHECKPOINT_DUE_RECORDS
-            || digest.covered_bytes.saturating_sub(base_bytes) >= GOVERNANCE_CHECKPOINT_DUE_BYTES;
-        if !due {
-            return Ok(no_effect(Reason::CheckpointNotDue));
+        if let Some(reason) = checkpoint::precheck(self.graph, node, checkpoint, base) {
+            return Ok(reject(reason));
         }
+        let fresh_digest = self.record(node).digest.get().is_none();
+        let digest = checkpoint::of_record(self.graph, node);
         Ok(if digest.matches(checkpoint) {
             if self.record(node).body().scope.channel_id.is_none()
                 && self.record(node).checkpoint_frontier.get().is_some()
@@ -4047,7 +4048,7 @@ impl<'a> Ctx<'a> {
             }
             GovernanceVerdict::Effective
         } else {
-            no_effect(Reason::CheckpointMismatch)
+            reject(Reason::CheckpointMismatch)
         })
     }
 

@@ -5013,6 +5013,47 @@ fn unknown_record(
     (operation_id, input)
 }
 
+#[test]
+fn only_management_can_admit_a_critical_unknown_record() {
+    let cast = cast();
+    for code in [100, 101] {
+        let mut story = Story::new(&cast, 73, member_bits());
+        let (member, third) = join_both(&mut story);
+        story.tick();
+        let unknown = story.space_record(2, &unknown_control(code), vec![member, third]);
+        let operation = Arc::new(story.history().last().unwrap().clone());
+        let kick = story.deny(
+            0,
+            RoomScopedDenialKind::GRANT_REVOKED,
+            MEMBER,
+            Some(member),
+            vec![third],
+        );
+        let mut inputs = story.inputs();
+        inputs.push(GovernanceInput {
+            operation,
+            header: GovernanceHeader {
+                writes: BoundedVec::new(vec![]).unwrap(),
+                reads: BoundedVec::new(vec![]).unwrap(),
+                authority: BoundedVec::new(vec![member]).unwrap(),
+            },
+        });
+        let evaluator = evaluate(&inputs);
+        assert_eq!(verdict(&evaluator, unknown).is_admitted(), code == 100);
+        assert!(!evaluator.update_required());
+        assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    }
+    // The owner has MANAGE_SPACE; the existing owner-unknown regression
+    // also checks arrival-order convergence and update_required.
+    let mut story = Story::new(&cast, 74, member_bits());
+    let (unknown, input) = unknown_record(&mut story, 101, vec![]);
+    let mut inputs = story.inputs();
+    inputs.push(input);
+    let evaluator = evaluate(&inputs);
+    assert!(verdict(&evaluator, unknown).is_admitted());
+    assert!(evaluator.update_required());
+}
+
 /// P-FORWARD-COMPAT slice 4 (P-MODERATION-SCALE section 7): a record of a
 /// critical kind this build does not know is stored without effect, the
 /// owner's kick chained after it still takes effect, the Space reports that
@@ -5529,6 +5570,40 @@ fn checkpoint_control(
     .unwrap()
 }
 
+#[test]
+fn ineffective_checkpoint_candidates_do_not_replay_history() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 75, member_bits());
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[story.genesis])
+        .unwrap();
+    story.tick();
+    let early = story.space_record(1, &checkpoint_control(&digest, None), vec![]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, early),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointNotDue
+        ))
+    );
+    assert!(evaluator.checkpoint_digest(early).is_none());
+    for index in 1..=u8::MAX {
+        story.invite(0, AccountId::from_bytes([index; 32]), vec![]);
+    }
+    let mut wrong = digest;
+    wrong.covered_root = [0x55; 32];
+    story.tick();
+    let mismatch = story.space_record(0, &checkpoint_control(&wrong, None), vec![]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, mismatch),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointMismatch
+        ))
+    );
+    assert!(evaluator.checkpoint_digest(mismatch).is_none());
+}
+
 /// P-SPACE-CHECKPOINTS sections 2 and 3: a checkpoint has effect only once
 /// due and only with the roots the covered governance gives. One written at
 /// the same heads with a state root leaving something out has none, one
@@ -5552,9 +5627,9 @@ fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
     let mut forged = digest.clone();
     forged.state_root = [0x5a; 32];
     story.tick();
-    let mismatch = story.space_record(0, &checkpoint_control(&forged, None), vec![]);
+    let mismatch = story.space_record(1, &checkpoint_control(&forged, None), vec![last]);
     let digest = evaluate(&story.inputs())
-        .checkpoint_digest_at(story.space(), &[mismatch])
+        .checkpoint_digest_at(story.space(), &[last])
         .unwrap();
     story.tick();
     let first = story.space_record(0, &checkpoint_control(&digest, None), vec![]);
@@ -5570,12 +5645,16 @@ fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
     let evaluator = evaluate(&inputs);
     assert_eq!(
         verdict(&evaluator, mismatch),
-        no_effect(ScopedRejectReason::CheckpointMismatch)
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointMismatch
+        ))
     );
     assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
     assert_eq!(
         verdict(&evaluator, early),
-        no_effect(ScopedRejectReason::CheckpointNotDue)
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointNotDue
+        ))
     );
     let mut rng = SplitMix64(71);
     let shuffled = evaluate_shuffled(&inputs, &mut rng);
@@ -5666,7 +5745,9 @@ fn a_stored_checkpoint_digest_reads_back_and_is_taken() {
     seeded.insert(inputs);
     assert_eq!(
         verdict(&seeded, checkpoint),
-        no_effect(ScopedRejectReason::CheckpointMismatch)
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointMismatch
+        ))
     );
 }
 

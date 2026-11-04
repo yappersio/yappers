@@ -1,7 +1,5 @@
-//! OR-3: content another account dated more than `ALLOWED_CLOCK_SKEW_MS`
-//! ahead of this device's clock waits for its time, as a governance record
-//! does (`hub_room::FUTURE_DATED_MS`): stored, but neither shown, counted
-//! unread nor placed in its channel until it is due.
+//! Future publications beyond the signed-clock bound receive no custody.
+//! Existing due-work failures retain their bounded retry discipline.
 
 use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
 
@@ -48,113 +46,114 @@ fn unread(reader: &TestAccount, room_id: RoomId, channel_id: RoomChannelId) -> u
         .unread_count
 }
 
-/// A message dated an hour ahead is held: the reader lists and counts the
-/// others in their order, and a release before its time changes nothing.
-/// Once the reader's clock is within the skew of it, a release shows it in
-/// its place and counts it. A message dated exactly the skew ahead shows at
-/// once.
+/// The signed future bound limits custody as well as display. Once the
+/// publication falls inside the bound, retransmission can be admitted normally.
 #[test]
-fn a_message_dated_an_hour_ahead_waits_for_its_time_and_then_shows() {
+fn far_future_publications_are_not_stored_or_acknowledged() {
     let owner = TestAccount::create("or3-owner-1");
     let member = TestAccount::create("or3-member-1");
-    let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
+    let (room, channel) = setup_shared_channel(&owner, &member, 1_000);
     governance::set_admission_clock(&owner.app, NOW_MS);
-
-    let member_rooms = member.app.scoped_rooms();
-    let send = |text: &str, at_ms: u64| {
-        member_rooms
-            .send_text(member.device(), room_id, channel_id, text, at_ms)
-            .unwrap()
-            .operation_id
-    };
-    let on_time = send("on time", NOW_MS);
-    let within_skew = send("within the skew", NOW_MS + ALLOWED_CLOCK_SKEW_MS);
-    let ahead = send("an hour ahead", NOW_MS + HOUR_MS);
-    let own = owner
-        .app
-        .scoped_rooms()
+    let rooms = member.app.scoped_rooms();
+    let on_time = rooms
+        .send_text(member.device(), room, channel, "on time", NOW_MS)
+        .unwrap()
+        .operation_id;
+    let edge = rooms
         .send_text(
-            owner.device(),
-            room_id,
-            channel_id,
-            "the reader's own",
-            NOW_MS + 1,
+            member.device(),
+            room,
+            channel,
+            "at bound",
+            NOW_MS + ALLOWED_CLOCK_SKEW_MS,
         )
         .unwrap()
         .operation_id;
-    let member_lane = channel_lane(&owner, room_id, channel_id, member.account_id());
-    move_writer_lane(
-        &member.app,
-        &owner.app,
-        room_id,
-        channel_id,
-        member.account_id(),
-        member_lane,
-    );
-
-    assert_eq!(
-        listed(&owner, room_id, channel_id),
-        [on_time, own, within_skew]
-    );
-    assert_eq!(unread(&owner, room_id, channel_id), 2);
+    let ahead = rooms
+        .send_text(member.device(), room, channel, "too far", NOW_MS + HOUR_MS)
+        .unwrap()
+        .operation_id;
+    let lane = channel_lane(&owner, room, channel, member.account_id());
+    let scope = authoring::writer_scope(room, channel, member.account_id(), lane);
+    let operations = authoring::fetch_scope_operations(member.app.store(), scope).unwrap();
+    let mut objects = Vec::new();
+    let mut future_digest = None;
+    for operation in &operations {
+        if let Ok(publication) = decode_scoped_channel_publication(operation) {
+            let digest = derive_channel_object_commitment_digest(&publication.commitment).unwrap();
+            objects.extend(member.app.store().room_scoped_object(digest).unwrap());
+            if operation.unsigned.operation_id == ahead {
+                future_digest = Some(digest);
+            }
+        }
+    }
+    let report = owner
+        .app
+        .scoped_rooms()
+        .import_operations(room, operations.clone(), objects.clone())
+        .unwrap();
     assert!(
-        index::stored_standing(owner.app.store(), ahead)
+        report
+            .rejected
+            .iter()
+            .any(|rejection| rejection.operation_id == ahead)
+    );
+    assert!(
+        !report.admitted.contains(&ahead),
+        "custody must not be acknowledged"
+    );
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_durable_operation(
+                hub_core::room_scope::derive_room_scope_id(&scope).unwrap(),
+                ahead
+            )
             .unwrap()
-            .is_some(),
-        "the message is stored while it waits"
+            .is_none()
     );
-
-    assert_eq!(
-        index::next_due(owner.app.store(), room_id).unwrap(),
-        Some(NOW_MS + HOUR_MS)
+    assert!(
+        owner
+            .app
+            .store()
+            .room_scoped_object(future_digest.unwrap())
+            .unwrap()
+            .is_none()
     );
-    owner
-        .app
-        .scoped_rooms()
-        .release_due_content(room_id)
-        .unwrap();
-    assert_eq!(
-        listed(&owner, room_id, channel_id),
-        [on_time, own, within_skew]
-    );
-
+    assert_eq!(listed(&owner, room, channel), [on_time, edge]);
+    assert_eq!(unread(&owner, room, channel), 2);
     governance::set_admission_clock(&owner.app, NOW_MS + HOUR_MS - ALLOWED_CLOCK_SKEW_MS);
-    owner
+    let report = owner
         .app
         .scoped_rooms()
-        .release_due_content(room_id)
+        .import_operations(room, operations, objects)
         .unwrap();
-    assert_eq!(
-        listed(&owner, room_id, channel_id),
-        [on_time, own, within_skew, ahead]
-    );
-    assert_eq!(unread(&owner, room_id, channel_id), 3);
-    assert_eq!(index::next_due(owner.app.store(), room_id).unwrap(), None);
+    assert!(report.admitted.contains(&ahead));
+    assert_eq!(listed(&owner, room, channel), [on_time, edge, ahead]);
+    assert_eq!(unread(&owner, room, channel), 3);
 }
 
-/// Opens `author`'s writer lane, sends `text` dated `at_ms` and hands the
-/// lane to `reader`, which judges it.
-fn hand_over(
+/// Imports a future tombstone of content the reader already holds.
+fn hand_over_delete(
     author: &TestAccount,
     reader: &TestAccount,
-    room_id: RoomId,
-    channel_id: RoomChannelId,
-    text: &str,
+    room: RoomId,
+    channel: RoomChannelId,
+    create: RoomOperationId,
     at_ms: u64,
 ) {
-    let rooms = author.app.scoped_rooms();
-    rooms
-        .ensure_writer_lane(author.device(), room_id, channel_id, 2_000)
+    author
+        .app
+        .scoped_rooms()
+        .delete_message(author.device(), room, channel, create, at_ms)
         .unwrap();
-    rooms
-        .send_text(author.device(), room_id, channel_id, text, at_ms)
-        .unwrap();
-    let lane = channel_lane(reader, room_id, channel_id, author.account_id());
+    let lane = channel_lane(reader, room, channel, author.account_id());
     move_writer_lane(
         &author.app,
         &reader.app,
-        room_id,
-        channel_id,
+        room,
+        channel,
         author.account_id(),
         lane,
     );
@@ -173,6 +172,35 @@ async fn the_due_timer_is_armed_only_for_held_content_and_moves_for_an_earlier_o
     let (room_id, channel_id) = setup_shared_channel(&owner, &member, 1_000);
     admit_to_shared_channel(&owner, &[&member], &third, room_id, channel_id, 1_100);
     governance::set_admission_clock(&owner.app, NOW_MS);
+    let first = member
+        .app
+        .scoped_rooms()
+        .send_text(member.device(), room_id, channel_id, "first", NOW_MS)
+        .unwrap()
+        .operation_id;
+    let later = member
+        .app
+        .scoped_rooms()
+        .send_text(member.device(), room_id, channel_id, "later", NOW_MS + 1)
+        .unwrap()
+        .operation_id;
+    let earlier = third
+        .app
+        .scoped_rooms()
+        .send_text(third.device(), room_id, channel_id, "earlier", NOW_MS)
+        .unwrap()
+        .operation_id;
+    for author in [&member, &third] {
+        let lane = channel_lane(&owner, room_id, channel_id, author.account_id());
+        move_writer_lane(
+            &author.app,
+            &owner.app,
+            room_id,
+            channel_id,
+            author.account_id(),
+            lane,
+        );
+    }
     let due_at = |created_at_ms: u64| Some(created_at_ms - ALLOWED_CLOCK_SKEW_MS);
 
     let mut armed = owner.app.scoped_room_runtime.content_deadline();
@@ -201,32 +229,32 @@ async fn the_due_timer_is_armed_only_for_held_content_and_moves_for_an_earlier_o
             .expect("the task runs");
         }
     };
-    hand_over(
+    hand_over_delete(
         &member,
         &owner,
         room_id,
         channel_id,
-        "in an hour",
+        first,
         NOW_MS + HOUR_MS,
     );
     wait_until(due_at(NOW_MS + HOUR_MS)).await;
 
-    hand_over(
+    hand_over_delete(
         &third,
         &owner,
         room_id,
         channel_id,
-        "in half an hour",
+        earlier,
         NOW_MS + HOUR_MS / 2,
     );
     wait_until(due_at(NOW_MS + HOUR_MS / 2)).await;
 
-    hand_over(
+    hand_over_delete(
         &member,
         &owner,
         room_id,
         channel_id,
-        "in two hours",
+        later,
         NOW_MS + 2 * HOUR_MS,
     );
     for _ in 0..200 {

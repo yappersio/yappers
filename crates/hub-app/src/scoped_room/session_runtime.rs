@@ -5486,7 +5486,7 @@ async fn stop_removed_member_sessions(
 /// it while the block stands, and its device's own dials are refused.
 async fn stop_blocked_member_sessions(
     local_account_id: AccountId,
-    blocked: &BTreeSet<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     recent: &mut BTreeMap<SessionKey, Instant>,
 ) {
@@ -5548,7 +5548,7 @@ fn reconcile_targets_with_budget(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
     local_device: (DeviceId, u32),
-    blocked: &BTreeSet<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
     directory: Option<&SpaceDirectoryReduction>,
     sessions: &BTreeSet<SessionKey>,
     outbound_sessions: &BTreeSet<SessionKey>,
@@ -5908,7 +5908,7 @@ fn bootstrap_hint_dials(
     room_id: RoomId,
     directory: Option<&SpaceDirectoryReduction>,
     local_account_id: AccountId,
-    blocked: &BTreeSet<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
     sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
     idle: &impl Fn(&SessionKey) -> bool,
@@ -5979,7 +5979,7 @@ fn adopt_canonical_visit(
 fn introductions_found_dialing(
     introductions: &[Introduction],
     local_account_id: AccountId,
-    blocked: &BTreeSet<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
     sessions: &BTreeSet<SessionKey>,
     dialing: &BTreeSet<SessionKey>,
 ) -> BTreeSet<SessionKey> {
@@ -6008,7 +6008,7 @@ fn introductions_found_dialing(
 fn introduction_dials(
     introductions: Vec<Introduction>,
     local_account_id: AccountId,
-    blocked: &BTreeSet<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
     sessions: &BTreeSet<SessionKey>,
     in_flight: &BTreeSet<SessionKey>,
 ) -> Vec<SessionKey> {
@@ -6058,7 +6058,7 @@ fn introduction_dials(
 async fn rotate_sessions(
     app: &Arc<HubApp>,
     local_account_id: AccountId,
-    blocked: &BTreeSet<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
     sessions: &mut BTreeMap<SessionSlot, SessionEntry>,
     recent: &mut BTreeMap<SessionKey, Instant>,
     in_flight: &BTreeSet<SessionKey>,
@@ -7420,7 +7420,7 @@ mod bounded_introduction_tests {
             room_id: room,
             accounts: (0..32).map(account).collect(),
         }];
-        let blocked = BTreeSet::from([account(1)]);
+        let blocked = blocks::BlockedAccounts::Known(BTreeSet::from([account(1)]));
         let sessions = BTreeSet::from([key(2)]);
         let dialing = (0..32).map(key).collect();
 
