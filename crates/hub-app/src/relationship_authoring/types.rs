@@ -174,10 +174,13 @@ impl AcceptFriendRequestError {
         let mailbox_changed = |error: &MailboxError| {
             matches!(error, MailboxError::StateChanged)
                 || matches!(error, MailboxError::Relationship(error)
-                if matches!(error.as_ref(), RelationshipStoreError::RetirementCasConflict))
+                if matches!(error.as_ref(), RelationshipStoreError::RetirementCasConflict | RelationshipStoreError::PublicationCasConflict))
         };
         match self {
-            Self::Relationship(RelationshipStoreError::RetirementCasConflict) => true,
+            Self::Relationship(
+                RelationshipStoreError::RetirementCasConflict
+                | RelationshipStoreError::PublicationCasConflict,
+            ) => true,
             Self::Mailbox(error) => mailbox_changed(error),
             Self::MailboxRequest(error) => match error.as_ref() {
                 crate::mailbox::requests::RequestAuthorError::Repository(error) => {
@@ -190,9 +193,10 @@ impl AcceptFriendRequestError {
                 _ => false,
             },
             Self::Outbox(error) => match error.as_ref() {
-                OutboxStoreError::Relationship(RelationshipStoreError::RetirementCasConflict) => {
-                    true
-                }
+                OutboxStoreError::Relationship(
+                    RelationshipStoreError::RetirementCasConflict
+                    | RelationshipStoreError::PublicationCasConflict,
+                ) => true,
                 OutboxStoreError::Mailbox(error) => mailbox_changed(error),
                 _ => false,
             },

@@ -1271,16 +1271,28 @@ impl FriendIngressError {
     pub(crate) fn admission_changed(&self) -> bool {
         use hub_store::{InboxStoreError, RelationshipHubCardReceiveError, RelationshipStoreError};
         match self {
-            Self::Relationship(RelationshipStoreError::RetirementCasConflict) => true,
+            Self::Relationship(
+                RelationshipStoreError::RetirementCasConflict
+                | RelationshipStoreError::PublicationCasConflict,
+            ) => true,
             Self::Inbox(InboxStoreError::Relationship(error)) => {
-                matches!(error, RelationshipStoreError::RetirementCasConflict)
+                matches!(
+                    error,
+                    RelationshipStoreError::RetirementCasConflict
+                        | RelationshipStoreError::PublicationCasConflict
+                )
             }
             Self::RelationshipHubCardReceive(error) => match error.as_ref() {
                 RelationshipHubCardReceiveError::Relationship(
-                    RelationshipStoreError::RetirementCasConflict,
+                    RelationshipStoreError::RetirementCasConflict
+                    | RelationshipStoreError::PublicationCasConflict,
                 ) => true,
                 RelationshipHubCardReceiveError::Inbox(InboxStoreError::Relationship(error)) => {
-                    matches!(error, RelationshipStoreError::RetirementCasConflict)
+                    matches!(
+                        error,
+                        RelationshipStoreError::RetirementCasConflict
+                            | RelationshipStoreError::PublicationCasConflict
+                    )
                 }
                 _ => false,
             },

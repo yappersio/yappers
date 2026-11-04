@@ -224,6 +224,11 @@ impl FriendRequestAuthoring<'_> {
                     .is_err_and(|error| error.preparation_changed())
             {
                 retries -= 1;
+                // A publication may have opened its gate after the cached growth read.
+                // Rebuild behind that gate; a cached receipt alone cannot prove it closed.
+                self.app.behind_relationship_publications(account, || {
+                    self.app.rebuild_account_view(account)
+                })?;
                 continue;
             }
             break result?;
@@ -305,6 +310,16 @@ mod tests {
                     .block(&device, unrelated, now)
                     .unwrap();
                 changed.fetch_add(1, Ordering::Relaxed);
+                crate::friend_test_hooks::arm(
+                    crate::friend_test_hooks::Keyed::BeforeFriendControlCommit,
+                    crate::friend_test_hooks::app(app),
+                    Box::new(|_| {
+                        crate::friend_test_hooks::arm_here(
+                            crate::friend_test_hooks::Here::RequestPublicationRace,
+                            Box::new(|| {}),
+                        );
+                    }),
+                );
             }),
         );
         let authored = source

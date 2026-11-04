@@ -85,6 +85,10 @@ impl FriendRequestAuthoring<'_> {
             .is_err_and(|error| error.preparation_changed());
         // A refused writer committed nothing. Reload consent and authority once.
         if changed {
+            let account = local_hub_card.unsigned.account_id;
+            self.app.behind_relationship_publications(account, || {
+                self.app.rebuild_account_view(account)
+            })?;
             result = self.accept_requested_once(
                 device,
                 local_manifest_authority,

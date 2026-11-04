@@ -28,6 +28,8 @@ pub(crate) enum Here {
     AfterDecisionPublish,
     /// A published marker's own account view fails to publish, as an unrelated permanent error.
     UnrelatedAccountViewFailure,
+    /// One prepared request document write loses its publication CAS before committing.
+    RequestPublicationRace,
 }
 
 /// Points a keyed hook runs at.
