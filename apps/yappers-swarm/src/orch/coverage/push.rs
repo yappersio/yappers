@@ -184,8 +184,8 @@ pub(super) async fn sibling_wake(
     let (space, channel) = super::spaces::space_pair(exec, &a, &b, &bid).await?;
     let phone = &b.devices[0];
     let desktop = b.devices.get(1).ok_or("desktop sibling missing")?;
-    // M8 bootstraps a synced channel's first history as read. Settle that
-    // history before asking a distinct, subsequently unread message to wake it.
+    // This message arrives after the sibling's first admission, so catch-up keeps it unread.
+    // Read it explicitly before testing a distinct, later wake.
     let prior_nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-sibling-prior-history");
     call(
         exec,
@@ -204,6 +204,7 @@ pub(super) async fn sibling_wake(
         |_| true,
     )
     .await?;
+    call(exec, desktop, "mark_read", json!({"spaceId":space})).await?;
     poll(
         exec,
         desktop,

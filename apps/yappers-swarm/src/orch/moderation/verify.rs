@@ -278,6 +278,8 @@ struct Expectation {
     revision: Option<String>,
     /// The current revision's signed time, within its call.
     signed: (u64, u64),
+    /// History follows the create's time; an edit never widens its audience.
+    created: (u64, u64),
     edited: bool,
 }
 
@@ -313,6 +315,10 @@ fn expectation(
     record: &SpaceRecord,
     probe: &super::ProbeRecord,
 ) -> Option<Expectation> {
+    let created = probe
+        .created_at_ms
+        .map(|at| (at, at))
+        .or_else(|| Some((probe.sent_at?, probe.done_at?)))?;
     let (segments, signed, revision, edited) = match &probe.edit {
         Some(edit) if edit.outcome == "sent" => (
             edit.segments.clone(),
@@ -324,9 +330,7 @@ fn expectation(
         Some(edit) if edit.outcome == "ambiguous" => return None,
         _ => (
             probe.segments.clone(),
-            probe
-                .created_at_ms
-                .map_or((probe.sent_at?, probe.done_at?), |t| (t, t)),
+            created,
             probe.revision.clone(),
             false,
         ),
@@ -393,6 +397,7 @@ fn expectation(
         labels: (!unsure).then_some(definite),
         revision,
         signed,
+        created,
         edited,
     })
 }
@@ -836,22 +841,41 @@ pub fn verify(
                     .iter()
                     .any(|(_, message)| !message["review"].is_null())
             });
-            let sent_at = expected.signed.0;
             for (device, account, dump) in &devices {
+                let found = shown(dump, space_id, &probe.marker, create);
+                let mut judged = Judged { faults: Vec::new() };
+                result.check("mod_history");
                 if !history_entitles(
                     space,
                     account,
                     probe.channel_id.as_deref().unwrap_or_default(),
-                    sent_at,
+                    expected.created.0,
                 ) {
+                    // A signed create time proves the history violation independently of RPC timing.
+                    if probe.created_at_ms.is_some()
+                        && found
+                            .iter()
+                            .any(|(_, message)| message["content"]["kind"] == "available")
+                    {
+                        judged.add(
+                            Fault::FalseNegative,
+                            "mod_history_leak",
+                            device,
+                            account,
+                            &item,
+                            format!(
+                                "message created at {:?} is readable before its history floor",
+                                expected.created
+                            ),
+                        );
+                        tally(&mut result, &probe.kind, &form_key, &judged, away(device));
+                    }
                     continue;
                 }
                 let reviewer = moderators.contains(*account) || *account == probe.author;
                 if unsure_account.as_deref() == Some(*account) && *account != probe.author {
                     continue;
                 }
-                let found = shown(dump, space_id, &probe.marker, create);
-                let mut judged = Judged { faults: Vec::new() };
                 let visible = match expected.held {
                     Some(false) => Some(false),
                     Some(true) if reviewer => Some(true),
@@ -1216,7 +1240,7 @@ mod tests {
         orch::{
             ledger::{MemberRecord, SpaceRecord as LedgerSpace},
             moderation::{
-                ApprovalRecord, ProbeRecord, RuleEvent, masked_text,
+                ApprovalRecord, EditRecord, ProbeRecord, RuleEvent, masked_text,
                 plan::{CATALOG, LATE_SPECS, ProbeMaker, Spec, stable_members},
             },
             plan::generate as main_plan,
@@ -1500,6 +1524,59 @@ mod tests {
         let result = world.verify(&dumps);
         assert!(categories(&result).contains("mod_held_leak"));
         assert!(result.kinds["hold"].false_negatives > 0);
+    }
+
+    #[test]
+    fn an_approved_message_edited_after_join_keeps_its_create_history_floor() {
+        let mut world = World::new();
+        let owner = world.step().owner.clone();
+        let reader = world.plain();
+        let space = world.step().space.clone();
+        let created = 1_100_000;
+        let key = world.sent(&catalog("hold", "prefix"), &owner, created);
+        let probe = world.record.probes.get_mut(&key).unwrap();
+        probe.created_at_ms = Some(created);
+        probe.approval = Some(ApprovalRecord {
+            outcome: "ok".to_owned(),
+            revision: probe.revision.clone(),
+            ..ApprovalRecord::default()
+        });
+        probe.edit = Some(EditRecord {
+            kind: "clean".to_owned(),
+            segments: vec![PlanSegment {
+                text: "edited".to_owned(),
+                class: "plain".to_owned(),
+            }],
+            created_at_ms: Some(created + 20_000),
+            started_at: Some(created + 20_000),
+            done_at: Some(created + 20_100),
+            outcome: "sent".to_owned(),
+            revision: Some("edited-revision".to_owned()),
+            ..EditRecord::default()
+        });
+        let member = world
+            .ledger
+            .spaces
+            .get_mut(&space)
+            .unwrap()
+            .members
+            .get_mut(&reader)
+            .unwrap();
+        member.joined_at = Some(created + 10_000);
+        member.history.insert(
+            CHANNEL.to_owned(),
+            crate::orch::history::ChannelHistory::FromAnchor {
+                created_at_ms: created + 10_000,
+                operation_id: "join".to_owned(),
+            },
+        );
+        let correct = world.dumps(|_, account, _, view| view.filter(|_| account != reader));
+        assert!(categories(&world.verify(&correct)).is_empty());
+        let leaked = world.dumps(|_, _, _, view| view);
+        assert!(categories(&world.verify(&leaked)).contains("mod_history_leak"));
+        let missing = world
+            .dumps(|_, account, _, view| view.filter(|_| account != reader && account != owner));
+        assert!(categories(&world.verify(&missing)).contains("mod_missing"));
     }
 
     #[test]
