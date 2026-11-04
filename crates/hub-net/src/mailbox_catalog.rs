@@ -260,9 +260,9 @@ impl MailboxCatalog {
             }
             let endpoint = match IrohEndpointId::from_bytes(&intro.endpoint) {
                 Ok(endpoint) => endpoint,
-                // A carried hint cannot disable a usable explicitly pinned route to this service.
-                Err(_) if self.get(intro.store_id).is_some() => continue,
-                Err(_) => return Err(CatalogProblem::Endpoint),
+                // An unusable carried endpoint supplies no route. Keep any explicitly
+                // configured fallback and the other services in this same access set.
+                Err(_) => continue,
             };
             let relays = if intro.relay_hint.is_empty() {
                 Vec::new()
