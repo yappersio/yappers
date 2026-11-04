@@ -355,14 +355,14 @@ pub use physical_blobs::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
 #[cfg(any(test, feature = "test-support"))]
 pub use pins::dm_cleanup::take_dm_pin_checks_for_test;
 #[cfg(any(test, feature = "test-support"))]
-pub use pins::{
+pub use pins::reconciliation::{
     seed_checked_pin_inventory_for_test, take_pin_inventory_rows_for_test,
 };
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
-    ContentLeaseToken, ContentPinOwnerId, ContentPinReason,
+    ContentLeaseToken, ContentPinAuditCursor, ContentPinOwnerId, ContentPinReason,
     ContentPinRecord, ContentPinReference, ContentPinRepository, ContentPinStoreError,
-    DmPinCleanupReport, MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS,
+    ContentPinTransition, DmPinCleanupReport, MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS,
     MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_REFERENCES, dm_pin_owner,
 };
 pub use profile_cache::{

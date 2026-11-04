@@ -37,6 +37,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     if fresh {
         crate::message_archive::initialize_in_write(&write)?;
         crate::pins::dm_cleanup::initialize(&write)?;
+        crate::pins::reconciliation::initialize(&write)?;
         crate::mirror_bookkeeping::initialize_in_write(&write)?;
         crate::physical_blobs::owner_locator_index::initialize_in_write(&write)?;
     }
@@ -128,6 +129,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?;
     write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?;
     write.open_table(schema::DM_FILE_REFERENCES)?;
+    write.open_table(schema::CONTENT_PIN_RECONCILIATION)?;
     write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?;
     write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;

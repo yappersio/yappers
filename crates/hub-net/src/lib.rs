@@ -64,8 +64,9 @@ pub use blobs::providers::{
     ProviderHealthSnapshot, ProviderSelectionError,
 };
 pub use blobs::{
-    BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
-    CiphertextGcGuard, ContentPin, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
+    BlobStoreError, CheckedCiphertext, CiphertextBlobLease, CiphertextBlobReader,
+    CiphertextBlobStatus, CiphertextGcGuard, CiphertextInventory, ContentPin,
+    ContentPinMutationObserver, FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin,
     PreparedSpaceBlobFetch, PreparedSpaceBlobRange, SPACE_BLOB_GET_IDLE_TIMEOUT,
     ScopedAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation,
     SpaceBlobRangesPreparation, StoredCiphertextBlob, VerifiedSpaceBlobDownload,
@@ -203,3 +204,6 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
 
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_inbound;
+
+#[cfg(any(test, feature = "test-support"))]
+pub use blobs::BlobReconciliationMetrics;

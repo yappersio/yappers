@@ -1142,7 +1142,7 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
 }
 
 #[tokio::test]
-async fn content_storage_recovers_gc_claim_before_admission() {
+async fn content_storage_recovers_gc_claim_in_background_before_file_admission() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
     let root = state.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
@@ -1208,6 +1208,20 @@ async fn content_storage_recovers_gc_claim_before_admission() {
 
     state.initialize_content_storage().await.unwrap();
 
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while !state
+            .app
+            .store()
+            .physical_blobs()
+            .claims(1)
+            .unwrap()
+            .is_empty()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert!(
         state
             .app
@@ -1229,6 +1243,11 @@ async fn content_storage_recovers_gc_claim_before_admission() {
     );
     drop(content_blobs);
 
+    // Seed deliberately historical eligibility without the live observer registering this
+    // fresh import as a current unowned arrival (which correctly receives a new GC grace).
+    if let Some(runtime) = state.content_reconciliation.lock().await.take() {
+        runtime.shutdown().await.unwrap();
+    }
     let second_source = directory.path().join("eligible-ciphertext.bin");
     std::fs::write(&second_source, [21; 32]).unwrap();
     let second_id = hub_core::ids::ContentId::from_bytes([22; 32]);
@@ -1267,7 +1286,25 @@ async fn content_storage_recovers_gc_claim_before_admission() {
         .remove_reference(second_id, &second_reference, created_at_ms + 1)
         .unwrap();
 
-    state.run_content_gc_maintenance().await.unwrap();
+    // Maintenance remains bounded and yields to any outstanding byte lease.
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            state.run_content_gc_maintenance().await.unwrap();
+            if state
+                .app
+                .store()
+                .content_pins()
+                .get(second_id)
+                .unwrap()
+                .is_none()
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
 
     assert!(
         state

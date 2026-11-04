@@ -998,7 +998,8 @@ pub(super) fn scoped_room_error_kind(error: &ScopedRoomError) -> ScopedErrorKind
         | E::MessageAlreadyDeleted { .. }
         | E::MessageHeldBack { .. }
         | E::StagedAttachmentsStale { .. } => ScopedErrorKind::Rejected,
-        E::Store(_)
+        E::PinStore(_)
+        | E::Store(_)
         | E::PeerGovernance(_)
         | E::Manifest(_)
         | E::Admission(_)

@@ -566,3 +566,6 @@ pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
 
 pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("dm_file_references");
+
+pub(crate) const CONTENT_PIN_RECONCILIATION: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("content_pin_reconciliation");

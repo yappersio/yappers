@@ -303,7 +303,8 @@ pub use content_gc::{
 pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
 pub use content_prepare::ContentPreparationError;
 pub use content_reconcile::{
-    ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
+    ContentPinReconciliationError, ContentPinReconciliationReport, ContentPinReconciliationRuntime,
+    reconcile_content_pins,
 };
 pub use content_resource_policy::{
     ContentCustodyPreview, ContentCustodyReport, ContentResourceCondition, ContentResourceDecision,
@@ -698,6 +699,8 @@ pub struct HubApp {
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
     backup_buddy_wake: tokio::sync::Notify,
     physical_blob_operations: tokio::sync::Mutex<()>,
+    content_reconciliation_owner: tokio::sync::Mutex<()>,
+    content_reconciliation_wake: tokio::sync::Notify,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     /// Owner decision 2026-10-24: the cache limits held as copies arrive.
     content_custody_arrivals: content_resource_policy::CustodyArrivals,
@@ -893,6 +896,8 @@ impl HubApp {
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),
             physical_blob_operations: tokio::sync::Mutex::new(()),
+            content_reconciliation_owner: tokio::sync::Mutex::new(()),
+            content_reconciliation_wake: tokio::sync::Notify::new(),
             physical_gc_recovery_cursor: Mutex::new(None),
             content_custody_arrivals: Default::default(),
             content_custody_shown: Default::default(),
@@ -939,6 +944,10 @@ impl HubApp {
             #[cfg(test)]
             account_view_wait_reads: std::sync::atomic::AtomicU64::new(0),
         }
+    }
+
+    pub fn wake_content_reconciliation(&self) {
+        self.content_reconciliation_wake.notify_one();
     }
 
     pub(crate) async fn acquire_physical_blob_operation(&self) -> tokio::sync::MutexGuard<'_, ()> {

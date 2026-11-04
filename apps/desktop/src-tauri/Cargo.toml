@@ -211,7 +211,7 @@ objc2-core-audio-types = { version = "=0.3.2", default-features = false, feature
 [dev-dependencies]
 hub-mailbox = { path = "../../hub-mailbox" }
 # Local service fixtures route only through explicit loopback hints.
-hub-net = { workspace = true, features = ["swarm-hooks"] }
+hub-net = { workspace = true, features = ["swarm-hooks", "test-support"] }
 redb.workspace = true
 # Tests stand for another writer's route commit during the network start
 # (`hub_store::local_route_install_hooks`), which only this feature compiles.

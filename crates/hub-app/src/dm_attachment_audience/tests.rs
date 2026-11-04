@@ -269,6 +269,22 @@ impl Fixture {
             .get(content)
             .unwrap()
             .unwrap();
+        // These authorization fixtures supply already checked storage metadata; the hash
+        // intentionally has no bytes and no test serves it as real ciphertext.
+        assert!(
+            local
+                .app
+                .store()
+                .content_pins()
+                .confirm_content_pin(
+                    record.content_id,
+                    record.revision,
+                    record.hash,
+                    record.ciphertext_bytes,
+                    now
+                )
+                .unwrap()
+        );
         context.hydrate();
         Self {
             context,

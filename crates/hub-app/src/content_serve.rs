@@ -1336,6 +1336,7 @@ fn find_exact_live_pin(
         if let Some(record) = app.store().content_pins().get(content_id)?
             && record.hash == hash
             && record.has_live_reference(now_ms)
+            && app.store().content_pins().content_pin_verified(&record)?
         {
             matches.push(record);
         }

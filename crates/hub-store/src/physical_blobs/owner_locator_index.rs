@@ -135,6 +135,12 @@ pub(crate) fn inserted_in_write(
     write
         .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?
         .insert(key.as_slice(), PRESENT)?;
+    crate::pins::reconciliation::note_scoped_owner(
+        write,
+        hub_core::ids::CiphertextBlobHash::from_bytes(*blob.as_bytes()),
+        owner,
+        true,
+    )?;
     Ok(())
 }
 
@@ -149,6 +155,12 @@ pub(crate) fn removed_in_write(
     write
         .open_table(schema::PHYSICAL_BLOB_OWNER_LOCATORS)?
         .remove(key.as_slice())?;
+    crate::pins::reconciliation::note_scoped_owner(
+        write,
+        hub_core::ids::CiphertextBlobHash::from_bytes(*blob.as_bytes()),
+        owner,
+        false,
+    )?;
     Ok(())
 }
 

@@ -15,7 +15,7 @@ use hub_app::{
     BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
     ContentResourceSignals, FriendPrivateDecisionError, HubApp, LocalAccountActivationError,
     LocalDeviceUnlockError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
-    StateInvalidation, collect_content_gc_pass, reconcile_content_pins, recover_content_gc_claims,
+    StateInvalidation, collect_content_gc_pass, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -305,6 +305,7 @@ pub struct DesktopState {
     restore_preferences: AsyncMutex<Option<restore_devices::DeliveredRestorePreferences>>,
     restore_progress: tokio::sync::watch::Sender<Option<u64>>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
+    content_reconciliation: AsyncMutex<Option<hub_app::ContentPinReconciliationRuntime>>,
     /// SW-17: set once the content runtime the network starts with is installed; it is never
     /// taken out again ([`Self::open_network_content`]).
     network_content_installed: std::sync::atomic::AtomicBool,
@@ -1509,6 +1510,7 @@ impl DesktopState {
             restore_preferences: AsyncMutex::new(None),
             restore_progress: tokio::sync::watch::channel(None).0,
             content_blobs: AsyncMutex::new(None),
+            content_reconciliation: AsyncMutex::new(None),
             network_content_installed: std::sync::atomic::AtomicBool::new(false),
             attachment_fetch_slots: tokio::sync::Semaphore::new(MAX_CONCURRENT_ATTACHMENT_FETCHES),
             lifecycle_serialization: AsyncMutex::new(()),
@@ -1604,7 +1606,7 @@ impl DesktopState {
         let mut content_blobs = self.content_blobs.lock().await;
         if let Some(blobs) = content_blobs.as_ref() {
             let report = self
-                .initialize_open_content_storage(blobs, reconciliation_now_ms)
+                .start_content_reconciliation(blobs, reconciliation_now_ms)
                 .await?;
             self.set_content_storage_degraded_for_generation(generation, report.degraded());
             return Ok(report);
@@ -1614,7 +1616,7 @@ impl DesktopState {
             .await
             .map_err(ContentPinReconciliationError::from)?;
         let initialization = self
-            .initialize_open_content_storage(&blobs, reconciliation_now_ms)
+            .start_content_reconciliation(&blobs, reconciliation_now_ms)
             .await;
         match initialization {
             Ok(report) => {
@@ -1752,6 +1754,25 @@ impl DesktopState {
         (after != before).then_some(after)
     }
 
+    async fn start_content_reconciliation(
+        &self,
+        blobs: &FilesystemBlobStore,
+        _now_ms: u64,
+    ) -> Result<ContentStorageInitializationReport, ContentPinReconciliationError> {
+        let mut runtime = self.content_reconciliation.lock().await;
+        if runtime.is_none() {
+            *runtime = Some(hub_app::ContentPinReconciliationRuntime::spawn(
+                Arc::clone(&self.app),
+                blobs.clone(),
+            )?);
+        }
+        Ok(ContentStorageInitializationReport {
+            content_pins: ContentPinReconciliationReport::default(),
+            gc_deferred: false,
+            follow_up: ContentGcFollowUp::Idle,
+        })
+    }
+
     async fn initialize_open_content_storage(
         &self,
         blobs: &FilesystemBlobStore,
@@ -1770,7 +1791,17 @@ impl DesktopState {
         {
             tracing::warn!(?error, "own attachment pins were not repaired");
         }
-        let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
+        self.app.wake_content_reconciliation();
+        let failed = self
+            .content_reconciliation
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|runtime| runtime.degraded());
+        let report = ContentPinReconciliationReport {
+            unrepaired: usize::from(failed),
+            ..Default::default()
+        };
         // Test round 1, T38: copies of others' files past the contribution
         // limits or retention are released first, so the collection below
         // reclaims them once their grace ends. A copy not released now is

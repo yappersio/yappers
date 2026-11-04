@@ -4,7 +4,9 @@ use std::fmt;
 
 pub(crate) mod dm_cleanup;
 mod dm_sources;
+pub(crate) mod reconciliation;
 pub use dm_cleanup::{DmPinCleanupReport, dm_pin_owner};
+pub use reconciliation::{ContentPinAuditCursor, ContentPinTransition};
 
 use hub_core::{
     content::CONTENT_MAX_CIPHERTEXT_BYTES,
@@ -210,7 +212,7 @@ impl<'store> ContentPinRepository<'store> {
         for row in table.iter()? {
             let (key, value) = row?;
             #[cfg(any(test, feature = "test-support"))]
-            inventory_row_for_test();
+            reconciliation::inventory_row_for_test();
             records.push(decode_pin(decode_content_key(key.value())?, value.value())?);
         }
         Ok(records)
@@ -814,64 +816,3 @@ store_error_from_redb!(ContentPinStoreError);
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {static INVENTORY_ROWS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
-#[cfg(any(test, feature = "test-support"))]
-pub fn take_pin_inventory_rows_for_test() -> usize {
-    INVENTORY_ROWS.with(|rows| rows.replace(0))
-}
-#[cfg(any(test, feature = "test-support"))]
-pub(crate) fn inventory_row_for_test() {
-    INVENTORY_ROWS.with(|rows| rows.set(rows.get() + 1));
-}
-
-/// Previously checked metadata for capacity tests. These rows stand in for retained files;
-/// tests never serve their synthetic hashes or use this fixture as byte-verification evidence.
-#[cfg(any(test, feature = "test-support"))]
-pub fn seed_checked_pin_inventory_for_test(
-    store: &Store,
-    count: u32,
-) -> Result<(ContentId, CiphertextBlobHash), ContentPinStoreError> {
-    let mut first = None;
-    for start in (0..count).step_by(512) {
-        let write = store.database().begin_write()?;
-        let mut pins = write.open_table(schema::CONTENT_PINS)?;
-        for n in start..(start + 512).min(count) {
-            let mut bytes = [0xe0; 32];
-            bytes[..4].copy_from_slice(&n.to_be_bytes());
-            let content = ContentId::from_bytes(bytes);
-            let hash = CiphertextBlobHash::from_bytes(blake3::derive_key(
-                "limits retained file metadata",
-                &bytes,
-            ));
-            first.get_or_insert((content, hash));
-            let record = ContentPinRecord {
-                revision: 1,
-                content_id: content,
-                hash,
-                ciphertext_bytes: 128,
-                references: vec![ContentPinReference {
-                    owner_id: dm_pin_owner(
-                        hub_crypto::LocalMessageDirection::Incoming,
-                        content,
-                    ),
-                    reason: ContentPinReason::ReceivedCopy,
-                    created_at_ms: 1,
-                    expires_at_ms: None,
-                    retain_until_ms: 1,
-                }],
-                retained_until_ms: 1,
-                eligible_after_ms: None,
-                last_used_at_ms: 1,
-            };
-            pins.insert(
-                content.as_bytes().as_slice(),
-                encode_pin(&record)?.as_slice(),
-            )?;
-        }
-        drop(pins);
-        write.commit()?;
-    }
-    first.ok_or(ContentPinStoreError::InvalidRecord)
-}

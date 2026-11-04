@@ -3174,6 +3174,7 @@ dependencies = [
  "n0-future",
  "postcard",
  "rand_core 0.10.1",
+ "redb",
  "reqwest",
  "tempfile",
  "thiserror 2.0.18",
