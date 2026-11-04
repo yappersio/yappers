@@ -4,8 +4,8 @@
 # aarch64, all three from one Yappers release. Re-run it to upgrade: it keeps endpoint.key, the
 # stores and the options of the last run. See deploy/selfhost/README.md.
 #
-#   curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/selfhost/install.sh \
-#     | sudo bash -s -- --domain relay.example.org --email you@example.org
+#   Download selfhost-install.sh and SHA256SUMS from one release, verify the
+#   installer first (see README.md), then run it with --version <same-tag>.
 #
 # Everything runs from main() at the end, so a truncated download runs nothing.
 
@@ -676,15 +676,21 @@ fetch() {
     curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --retry-delay 2 -o "$2" "$1"
 }
 
-# Keep a local installer for reinstall and the helpers it shares with the CLI. Download each
-# script completely and check its syntax before replacing any installed helper.
-install_cli() {
-    local name base="https://raw.githubusercontent.com/$RELEASES_REPO/main/deploy/selfhost"
-    for name in install.sh uninstall.sh time-sync.sh yappers-server; do
-        fetch "$base/$name" "$WORK_DIR/$name" || return 1
-        bash -n "$WORK_DIR/$name" || return 1
+# Every root helper is a checksum-listed asset of the selected binary release.
+# Stage the complete set before installing or executing any member.
+stage_release_helpers() {
+    local tag=$1 name asset
+    valid_tag "$tag" || die "invalid helper release tag"
+    for name in install.sh uninstall.sh time-sync.sh relay-node.sh yappers-server; do
+        asset=$(release_file "$tag" "selfhost-$name") || return 1
+        bash -n "$asset" || return 1
+        cp -- "$asset" "$WORK_DIR/$name" || return 1
     done
-    for name in install.sh uninstall.sh time-sync.sh; do
+}
+install_cli() {
+    local name
+    stage_release_helpers "$RELEASE_TAG" || return 1
+    for name in install.sh uninstall.sh time-sync.sh relay-node.sh; do
         write_file "$LIB_DIR/$name" 0755 root root <"$WORK_DIR/$name" || true
     done
     write_file "$SERVER_CLI" 0755 root root <"$WORK_DIR/yappers-server" || true
@@ -725,7 +731,7 @@ release_file() {
     expected=$(awk -v name="$name" '$2 == name || $2 == "*" name { print $1 }' \
         "$WORK_DIR/SHA256SUMS")
     [[ $expected =~ ^[0-9a-f]{64}$ ]] || die "release $tag lists no checksum for $name"
-    fetch "https://github.com/$RELEASES_REPO/releases/download/$tag/$name" "$WORK_DIR/$name"
+    fetch "https://github.com/$RELEASES_REPO/releases/download/$tag/$name" "$WORK_DIR/$name" || return 1
     [[ $(sha256_of "$WORK_DIR/$name") == "$expected" ]] ||
         die "$name of release $tag does not match its checksum; nothing was installed"
     printf '%s\n' "$WORK_DIR/$name"
@@ -747,8 +753,8 @@ install_release() {
         "$WORK_DIR/SHA256SUMS"
     MAILBOX_UNIT_FILE=$(release_file "$RELEASE_TAG" hub-mailbox.service)
     for name in "${names[@]}"; do
-        if [[ ! -x $RELEASE_DIR/$name ]]; then
-            binary=$(release_file "$RELEASE_TAG" "$name-linux-$ARCH")
+        binary=$(release_file "$RELEASE_TAG" "$name-linux-$ARCH") || return 1
+        if [[ ! -x $RELEASE_DIR/$name ]] || [[ $(sha256_of "$RELEASE_DIR/$name") != $(sha256_of "$binary") ]]; then
             install -D -m 0755 -o root -g root "$binary" "$RELEASE_DIR/$name"
         fi
     done

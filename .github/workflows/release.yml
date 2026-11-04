@@ -147,6 +147,8 @@ jobs:
           printf '%s\n' "$RELEASE_NOTES" > notes.md
           node scripts/updater-manifest.mjs installers apps/desktop/src-tauri/tauri.conf.json notes.md installers/latest.json
           node -e "const c=require('./apps/desktop/src-tauri/tauri.conf.json');console.log('VERSION='+c.version);console.log('RELEASES_REPO='+new URL(c.plugins.updater.endpoints[0]).pathname.split('/').slice(1,3).join('/'))" >> "$GITHUB_ENV"
+      - name: Package checksum-bound selfhost helpers from this source commit
+        run: bash deploy/selfhost/package-helpers.sh installers
       - name: Upload to an owner-reviewed draft
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}

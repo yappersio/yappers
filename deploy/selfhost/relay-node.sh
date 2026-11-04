@@ -765,6 +765,10 @@ node_accounts() {
 
 # Copies this folder's helpers and the CLI to where yappers-server finds them.
 install_node_cli() {
+    if [[ $BINARIES == release ]]; then
+        install_cli
+        return
+    fi
     local name
     # No .bak copies of these: the folder they come from is the source.
     for name in install.sh relay-node.sh time-sync.sh uninstall.sh; do
