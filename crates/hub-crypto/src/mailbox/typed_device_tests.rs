@@ -12,6 +12,53 @@ use hub_core::mailbox::request::TicketExchange;
 use hub_core::wire::Ed25519Signature;
 
 #[test]
+fn direct_request_without_signup_keeps_signature_and_current_device_checks() {
+    let (_, device, _, _) = verification_tests::fixture();
+    let (mut request, current, _) = contact_tests::fixture();
+    let entry = current.id_body.active_devices.as_slice().first().unwrap();
+    let card = device
+        .sign_hub_card(hub_core::hub_card::HubCardUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            account_id: request.sender,
+            rotation_epoch: 1,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            signer_public_key: device.signing_key().public_key(),
+            iroh_endpoint_id: entry.iroh_endpoint_id,
+            route: None,
+            manifest_id: current.manifest_id,
+            manifest_generation: current.id_body.generation,
+            inline_manifest_proof: None,
+            ext: Default::default(),
+        })
+        .unwrap();
+    request.ext.direct_card = Some(
+        hub_core::bounded::BoundedBytes::new(
+            hub_core::codec::encode_canonical_body(&card).unwrap(),
+        )
+        .unwrap(),
+    );
+    assert!(
+        device.sign_mailbox_request(request.clone()).is_err(),
+        "ambiguous carrier"
+    );
+    request.ext.mailbox = None;
+    request.ext.author_manifest_id = Some(current.manifest_id.into_bytes());
+    let request = device.sign_mailbox_request(request).unwrap();
+    verify_request_for_current_manifest(&request, request.recipient, &current, |_| None).unwrap();
+    assert!(verify_live_request_signature(&request, request.sender).is_err());
+    let mut changed = request.clone();
+    changed.created_at += 1;
+    assert!(verify_live_request_signature(&changed, changed.recipient).is_err());
+    let mut revoked = current;
+    revoked.id_body.active_devices = BoundedVec::new(Vec::new()).unwrap();
+    assert!(
+        verify_request_for_current_manifest(&request, request.recipient, &revoked, |_| None)
+            .is_err()
+    );
+}
+
+#[test]
 fn request_and_exchange_issuance_match_independent_vectors() {
     let (root, device, _, _) = verification_tests::fixture();
     let (request, current, pin) = contact_tests::fixture();
@@ -48,9 +95,9 @@ fn request_and_exchange_issuance_match_independent_vectors() {
             logical_id: DeliveryId::from_bytes([0x31; 16]),
             sender: request.sender,
             recipient: request.recipient,
-            certificate: request.certificate.clone(),
-            ticket: request.reply_ticket.clone(),
-            authority: request.authority.clone(),
+            certificate: request.mailbox().unwrap().certificate.clone(),
+            ticket: request.mailbox().unwrap().reply_ticket.clone(),
+            authority: request.mailbox().unwrap().authority.clone(),
             signature: Ed25519Signature::from_bytes([0; 64]),
             ext: postcard::from_bytes(&[3, 2, 1, 5]).unwrap(),
         })
@@ -71,7 +118,10 @@ fn request_and_exchange_issuance_match_independent_vectors() {
     wrong_exchange.recipient = hub_core::ids::AccountId::from_bytes([0x32; 32]);
     assert!(device.sign_mailbox_ticket_exchange(wrong_exchange).is_err());
     let mut critical_request = request;
-    critical_request.ext = postcard::from_bytes(&[3, 3, 1, 5]).unwrap();
+    critical_request.ext.unknown =
+        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 7, 1, 5])
+            .unwrap()
+            .unknown;
     assert!(matches!(
         device.sign_mailbox_request(critical_request),
         Err(CryptoError::UnsupportedMailboxBody)

@@ -54,12 +54,12 @@ pub(super) fn reduce(
         } else {
             peers.get(&request.sender).map(|peer| &peer.governance)
         };
-        let certificate = match request.certificate.decode() {
-            Ok(certificate) => certificate,
-            // Critical future certificate semantics remain retained, inert in the document.
-            Err(hub_core::codec::CanonicalWireError::Unknown(_)) => continue,
-            Err(_) => continue,
-        };
+        let certificate =
+            match hub_crypto::mailbox::verify_live_request_signature(&request, request.recipient) {
+                Ok(certificate) => certificate,
+                // Critical future certificate semantics remain retained, inert in the document.
+                Err(_) => continue,
+            };
         let quarantine = evidence
             .lane_quarantine()
             .iter()

@@ -72,7 +72,19 @@ pub(crate) fn destination(
 /// Earliest retry still permitted among the original named stores; terminal work has none.
 pub(crate) fn next_retry(row: &ClientRequestIntent) -> MailboxResult<Option<u64>> {
     let mut earliest = None;
-    for entry in row.bootstrap.decode()?.entries.as_slice() {
+    if row.ext.bootstrap.is_none() {
+        let at = row
+            .ext
+            .direct_retry_at_ms
+            .unwrap_or(row.request.decode()?.created_at);
+        return Ok((at < row.not_after).then_some(at));
+    }
+    for entry in row
+        .ext
+        .bootstrap
+        .iter()
+        .flat_map(|bootstrap| bootstrap.entries.as_slice())
+    {
         let choice = destination(row, entry.decode()?.store_id)?;
         if !choice.committed && choice.retryable {
             earliest =

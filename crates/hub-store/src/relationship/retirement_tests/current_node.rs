@@ -11,7 +11,7 @@ pub(super) fn request(f: &Fixture, marker: u8) -> RequestPlain {
     let mut request = canonical::request(f.account(), f.peer, f.manifest_id);
     request.request_id = [marker; 16];
     let authorization = f.initial_sender_governance.as_slice().first().unwrap();
-    request.certificate = CanonicalBytes::from_value(
+    request.ext.mailbox.as_mut().unwrap().certificate = CanonicalBytes::from_value(
         &f.root
             .sign_mailbox_device_certificate(DeviceCertificate {
                 device_id: f.device.device_id(),
@@ -26,10 +26,10 @@ pub(super) fn request(f: &Fixture, marker: u8) -> RequestPlain {
             .unwrap(),
     )
     .unwrap();
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = f.device.device_id();
     ticket.issuer_generation = f.device.generation();
-    request.reply_ticket = CanonicalBytes::from_value(
+    request.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
         &f.device
             .sign_mailbox_ticket(f.account(), f.peer, ticket)
             .unwrap(),

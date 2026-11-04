@@ -260,6 +260,58 @@ impl ManifestRefreshIngress {
         let route_token = Some(route_token);
         let route_card = self.route_card(&current_manifest, responder, route.clone())?;
         let closure = closure_body(&current_manifest, &loaded.operations, &route_card)?;
+        let mailbox_ticket = if same_account {
+            None
+        } else {
+            let account = unsigned.responder_account;
+            let repo = self.app.store().mailbox();
+            let ticket = (|| -> Result<_, crate::mailbox::tickets::TicketIssueError> {
+                if !repo.discovery_publication_confirmed(account)? {
+                    return Ok(None);
+                }
+                let catalog = self.app.mailbox_catalog()?;
+                let before = repo.own_control_revision(account)?;
+                let grants = crate::mailbox::tickets::prepare_reply_grants(
+                    false,
+                    self.app.store(),
+                    account,
+                    unsigned.requester_account,
+                    &self.local_device,
+                    |id| catalog.pin(id).map(|pin| pin.service_key()),
+                );
+                if before != repo.own_control_revision(account)? {
+                    self.app.signal_mailbox_work(account);
+                    self.app.notify_account_state_changed(account);
+                }
+                grants?;
+                let certificate = repo
+                    .preferred_device_certificate(account, self.local_device.device_id())?
+                    .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
+                    .decode()?;
+                let mut logical = [0; 16];
+                hub_crypto::EntropySource::fill(&mut hub_crypto::OsEntropy, &mut logical)
+                    .map_err(hub_store::mailbox::MailboxError::from)?;
+                let exchange = crate::mailbox::tickets::compose_exchange(
+                    self.app.store(),
+                    account,
+                    unsigned.requester_account,
+                    hub_core::ids::DeliveryId::from_bytes(logical),
+                    &self.local_device,
+                    &certificate,
+                    |id| catalog.pin(id).map(|pin| pin.service_key()),
+                )?;
+                Ok(Some(hub_core::codec::CanonicalBytes::from_value(
+                    &exchange,
+                )?))
+            })();
+            match ticket {
+                Ok(ticket) => ticket,
+                Err(error) => {
+                    tracing::debug!(%error, "mailbox access is pending during authority refresh");
+                    None
+                }
+            }
+        };
         let response = paginate_response(
             request,
             &current_manifest,
@@ -267,6 +319,7 @@ impl ManifestRefreshIngress {
             route_card,
             &self.local_device,
             derive_manifest_refresh_closure_id(&closure)?,
+            mailbox_ticket,
         )?;
         if self
             .app
@@ -805,6 +858,9 @@ fn paginate_response(
     route_card: HubCard,
     local_device: &DeviceKeyBundle,
     closure_id: hub_core::ids::ManifestRefreshClosureId,
+    mailbox_ticket: Option<
+        hub_core::codec::CanonicalBytes<hub_core::mailbox::request::TicketExchange, 2927>,
+    >,
 ) -> Result<PreparedManifestRefreshResponse, ManifestRefreshNetworkError> {
     let limit = usize::from(request.unsigned.limit);
     let route_bytes = encode_canonical_body(&route_card)?.len();
@@ -839,7 +895,10 @@ fn paginate_response(
         let complete = end == operations.len();
         let envelopes = operations[start..end].to_vec();
         let page = local_device.sign_manifest_refresh_page(ManifestRefreshPageUnsigned {
-            ext: Default::default(),
+            ext: hub_core::manifest_refresh::ManifestRefreshPageExtensions {
+                mailbox_ticket: complete.then(|| mailbox_ticket.clone()).flatten(),
+                ..Default::default()
+            },
             version: WireVersion::new(),
             request_id: request.request_id,
             request_nonce: request.unsigned.request_nonce,
@@ -963,6 +1022,10 @@ pub enum ManifestRefreshNetworkError {
     #[error("friend packet refresh failed: {0}")]
     FriendPacket(Box<crate::FriendPacketAuthoringError>),
 }
+
+#[cfg(test)]
+#[path = "network/grant_publication_tests.rs"]
+mod grant_publication_tests;
 
 #[cfg(test)]
 mod tests {

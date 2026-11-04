@@ -199,8 +199,8 @@ impl HubApp {
             Some(
                 hub_crypto::mailbox::verify_peer_mailbox_access(
                     request.sender,
-                    &request.sender_bootstrap.decode()?,
-                    &request.authority.decode()?,
+                    &request.mailbox()?.sender_bootstrap.decode()?,
+                    &request.mailbox()?.authority.decode()?,
                 )
                 .map_err(hub_store::mailbox::MailboxError::from)?,
             )
@@ -217,18 +217,13 @@ impl HubApp {
         let locator = if job.kind == ClientControlKind::REQUEST {
             let request =
                 hub_core::codec::decode_canonical_body::<RequestPlain>(job.body.as_slice())?;
-            let exact = CanonicalBytes::from_value(&FriendDiscovery {
-                account_id: request.sender,
-                name: request.name,
-                bootstrap: request.sender_bootstrap,
-                authority: request.authority,
-                ext: Default::default(),
-            })?;
+            let exact = CanonicalBytes::from_value(&request.discovery())?;
             verify_discovery(job.account, exact, |store| {
                 catalog.pin(store).map(|pin| pin.service_key())
             })
             .map_err(Box::new)?
             .discovery()?
+            .mailbox()?
             .authority
             .decode()?
         } else {

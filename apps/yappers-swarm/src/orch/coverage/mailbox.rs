@@ -1,4 +1,4 @@
-use super::{call, online, pair, wait_dm};
+use super::{call, online, pair, poll, wait_dm};
 use crate::orch::exec::Exec;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -258,6 +258,47 @@ pub(super) async fn confirm_handoff(
             next_foreground = tokio::time::Instant::now() + Duration::from_secs(5);
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // A direct receipt cannot stand in for real store custody in this setup.
+    for (sender, recipient, peer) in [(a, b, bid), (b, a, aid)] {
+        let mut endpoints = Vec::new();
+        for device in &recipient.devices {
+            if call(exec, device, "info", json!({})).await?["accountReady"] == true {
+                endpoints.push(
+                    call(exec, device, "fault_endpoint_id", json!({})).await?["endpointId"].clone(),
+                );
+            }
+        }
+        call(
+            exec,
+            &sender.devices[0],
+            "coverage_deny",
+            json!({"deny":endpoints}),
+        )
+        .await?;
+        let result: Result<(), String> = async {
+            let sent = call(
+                exec,
+                &sender.devices[0],
+                "send_dm",
+                json!({"peer":peer,"text":format!("coverage mailbox handoff {}",sender.id)}),
+            )
+            .await?;
+            poll(exec, &sender.devices[0], "dm_activity", json!({}), |v| {
+                v["items"].as_array().is_some_and(|items| {
+                    items.iter().any(|i| {
+                        i["deliveryId"] == sent["deliveryId"]
+                            && i["localDelivery"]["mailboxStored"] == true
+                    })
+                })
+            })
+            .await?;
+            Ok(())
+        }
+        .await;
+        let restored = call(exec, &sender.devices[0], "coverage_deny", json!({})).await;
+        result?;
+        restored?;
     }
     Ok(())
 }

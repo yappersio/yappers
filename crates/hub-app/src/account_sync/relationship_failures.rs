@@ -132,6 +132,12 @@ pub(crate) fn is_local_failure(error: &crate::sync::DeviceSyncNetworkError) -> b
         DeviceSyncNetworkError, RelationshipDocumentRegistryError, RelationshipSyncSessionError,
     };
     let registry = match error {
+        DeviceSyncNetworkError::RemoteError { code, detail }
+            if *code == hub_core::wire::DeviceSyncErrorCode::CONFLICT
+                && *detail == crate::sync::DeviceSyncErrorDetail::PeerStateChanged =>
+        {
+            return true;
+        }
         DeviceSyncNetworkError::RelationshipRegistry(error) => Some(error.as_ref()),
         DeviceSyncNetworkError::RelationshipSession(error) => match error.as_ref() {
             RelationshipSyncSessionError::PeerStateChanged { .. } => return true,
@@ -144,6 +150,7 @@ pub(crate) fn is_local_failure(error: &crate::sync::DeviceSyncNetworkError) -> b
         registry,
         Some(RelationshipDocumentRegistryError::RelationshipStore(
             hub_store::RelationshipStoreError::RetirementCasConflict
+                | hub_store::RelationshipStoreError::PublicationCasConflict
         ))
     ) {
         return true;
@@ -184,12 +191,24 @@ mod tests {
         use crate::sync::{
             DeviceSyncNetworkError, RelationshipDocumentRegistryError, RelationshipSyncSessionError,
         };
-        let retirement = DeviceSyncNetworkError::RelationshipRegistry(Box::new(
-            RelationshipDocumentRegistryError::RelationshipStore(
-                hub_store::RelationshipStoreError::RetirementCasConflict,
-            ),
+        for conflict in [
+            hub_store::RelationshipStoreError::RetirementCasConflict,
+            hub_store::RelationshipStoreError::PublicationCasConflict,
+        ] {
+            let registry = RelationshipDocumentRegistryError::RelationshipStore(conflict);
+            assert!(is_local_failure(
+                &DeviceSyncNetworkError::RelationshipRegistry(Box::new(registry))
+            ));
+        }
+        assert!(is_local_failure(
+            &DeviceSyncNetworkError::RelationshipSession(Box::new(
+                RelationshipSyncSessionError::from(
+                    RelationshipDocumentRegistryError::RelationshipStore(
+                        hub_store::RelationshipStoreError::PublicationCasConflict,
+                    )
+                ),
+            ))
         ));
-        assert!(is_local_failure(&retirement));
         let peer_state = DeviceSyncNetworkError::RelationshipSession(Box::new(
             RelationshipSyncSessionError::PeerStateChanged {
                 expected: Some(1),
@@ -197,6 +216,10 @@ mod tests {
             },
         ));
         assert!(is_local_failure(&peer_state));
+        assert!(is_local_failure(&DeviceSyncNetworkError::RemoteError {
+            code: hub_core::wire::DeviceSyncErrorCode::CONFLICT,
+            detail: crate::sync::DeviceSyncErrorDetail::PeerStateChanged,
+        }));
         assert!(!is_local_failure(&DeviceSyncNetworkError::InvalidTarget));
     }
 

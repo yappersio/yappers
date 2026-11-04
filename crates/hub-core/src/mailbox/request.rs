@@ -74,24 +74,72 @@ fn validate_bootstrap(value: &RequestBootstrap) -> Result<(), CanonicalShapeErro
     }
     Ok(())
 }
+impl std::fmt::Debug for RequestBootstrap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RequestBootstrap([REDACTED])")
+    }
+}
 mailbox_body! {
-    /// Public code lookup value; the latest authority must match the root access hash.
-    FriendDiscovery, max=2105, ext=64, {
-        /// Discoverable account identity.
-        account_id: AccountId,
-        /// Display name as exact UTF-8 bytes, at most 128.
-        name: BoundedBytes<128>,
+    /// Root-bound mailbox discovery, present only for confirmed publication.
+    MailboxDiscovery, max=1943, ext=64, {
         /// Root-authenticated request keys and entries.
         bootstrap: CanonicalBytes<RequestBootstrap, 456>,
         /// Latest authority locator covering every request store.
         authority: CanonicalBytes<AuthorityLocator, 1419>,
+    }; validate = |value: &MailboxDiscovery| require_latest(&value.authority)
+}
+crate::codec::extensions! {
+    /// Exactly one usable first-contact transport.
+    pub struct FriendDiscoveryExtensions {
+        /// Confirmed mailbox request and authority capabilities.
+        1 => mailbox: MailboxDiscovery,
+        /// Signed current direct/relay card; both devices must be online.
+        3 => direct_card: BoundedBytes<2048>,
+    }
+}
+mailbox_body! {
+    /// Public invitation, with either mailbox access or a signed live route.
+    FriendDiscovery, max=2302, ext=2140, ext_type=FriendDiscoveryExtensions, {
+        /// Discoverable account identity.
+        account_id: AccountId,
+        /// Display name as exact UTF-8 bytes, at most 128.
+        name: BoundedBytes<128>,
     }; validate = validate_discovery
 }
 fn validate_discovery(value: &FriendDiscovery) -> Result<(), CanonicalShapeError> {
-    require_latest(&value.authority)?;
+    if value.ext.mailbox.is_some() == value.ext.direct_card.is_some() {
+        return Err(CanonicalShapeError::new("discovery requires one transport"));
+    }
+    if let Some(mailbox) = &value.ext.mailbox {
+        crate::codec::encode_canonical_body(mailbox).map_err(super::validation::child_error)?;
+    }
+    if let Some(card) = &value.ext.direct_card {
+        let card = crate::codec::decode_canonical_body::<crate::hub_card::HubCard>(card.as_slice())
+            .map_err(super::validation::child_error)?;
+        if card.unsigned.account_id != value.account_id {
+            return Err(CanonicalShapeError::new("direct invite account"));
+        }
+    }
     std::str::from_utf8(value.name.as_slice())
         .map_err(|_| CanonicalShapeError::new("invalid name UTF-8"))?;
     Ok(())
+}
+impl FriendDiscovery {
+    /// Requires confirmed mailbox discovery; direct-only invitations have none.
+    pub fn mailbox(&self) -> Result<&MailboxDiscovery, crate::codec::CanonicalWireError> {
+        self.ext
+            .mailbox
+            .as_ref()
+            .ok_or_else(|| crate::codec::CanonicalWireError::InvalidShape {
+                body_name: "FriendDiscovery",
+                error: CanonicalShapeError::new("direct invite has no mailbox credentials"),
+            })
+    }
+}
+impl std::fmt::Debug for MailboxDiscovery {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("MailboxDiscovery([REDACTED])")
+    }
 }
 pub(crate) fn require_latest(
     value: &CanonicalBytes<AuthorityLocator, 1419>,
@@ -110,21 +158,18 @@ pub(crate) fn require_latest(
 crate::codec::extensions! {
     /// Request provenance anchor; absent anchors remain decodable but establish no node.
     pub struct RequestPlainExtensions {
-        /// Certified device's canonical activation anchor; it grants no current authority (field 1).
+        /// Canonical activation anchor for mailbox requests, signed card manifest for direct requests.
+        /// It grants no current authority.
         1 => author_manifest_id: [u8;32],
+        /// Signup-backed offline request and reply capabilities.
+        3 => mailbox: RequestMailbox,
+        /// Live author route for first contact without mailbox credentials.
+        5 => direct_card: BoundedBytes<2048>,
     }
 }
 mailbox_body! {
-    /// Fixed-4-KiB first-contact plaintext, carrying authorization for an offline reply.
-    RequestPlain, max=3591, ext=64, ext_type=RequestPlainExtensions, {
-        /// Stable request identity.
-        request_id: [u8; 16],
-        /// Account author of the first-contact request.
-        sender: AccountId,
-        /// Exact sender display-name bytes.
-        name: BoundedBytes<128>,
-        /// Intended recipient account, checked before installation.
-        recipient: AccountId,
+    /// Optional mailbox credentials, absent from direct-only first contact.
+    RequestMailbox, max=2793, ext=64, {
         /// Root-certified author device evidence.
         certificate: CanonicalBytes<DeviceCertificate, 262>,
         /// Sender-issued ticket retained pending and installed only on acceptance.
@@ -133,6 +178,19 @@ mailbox_body! {
         sender_bootstrap: CanonicalBytes<RequestBootstrap, 456>,
         /// Latest source for current membership validation before acceptance.
         authority: CanonicalBytes<AuthorityLocator, 1419>,
+    }; validate = |value: &RequestMailbox| require_latest(&value.authority)
+}
+mailbox_body! {
+    /// Signed consent shared by live first contact and mailbox delivery.
+    RequestPlain, max=3638, ext=2840, ext_type=RequestPlainExtensions, {
+        /// Stable request identity.
+        request_id: [u8; 16],
+        /// Account author of the first-contact request.
+        sender: AccountId,
+        /// Exact sender display-name bytes.
+        name: BoundedBytes<128>,
+        /// Intended recipient account, checked before installation.
+        recipient: AccountId,
         /// Exact greeting bytes, at most 512.
         greeting: BoundedBytes<512>,
         /// Signed creation time in Unix milliseconds; request lifetime is 24 hours.
@@ -142,7 +200,26 @@ mailbox_body! {
     }; signature = signature; validate = validate_request_plain
 }
 fn validate_request_plain(value: &RequestPlain) -> Result<(), CanonicalShapeError> {
-    require_latest(&value.authority)?;
+    if value.ext.mailbox.is_some() == value.ext.direct_card.is_some() {
+        return Err(CanonicalShapeError::new(
+            "request requires one author carrier",
+        ));
+    }
+    if let Some(mailbox) = &value.ext.mailbox {
+        crate::codec::encode_canonical_body(mailbox).map_err(super::validation::child_error)?;
+    }
+    if let Some(card) = &value.ext.direct_card {
+        let card = crate::codec::decode_canonical_body::<crate::hub_card::HubCard>(card.as_slice())
+            .map_err(super::validation::child_error)?;
+        if card.unsigned.account_id != value.sender
+            || value
+                .ext
+                .author_manifest_id
+                .is_some_and(|anchor| anchor != card.unsigned.manifest_id.into_bytes())
+        {
+            return Err(CanonicalShapeError::new("direct request author account"));
+        }
+    }
     if value.request_id == [0; 16] {
         return Err(CanonicalShapeError::new("zero request identity"));
     }
@@ -151,6 +228,40 @@ fn validate_request_plain(value: &RequestPlain) -> Result<(), CanonicalShapeErro
     std::str::from_utf8(value.greeting.as_slice())
         .map_err(|_| CanonicalShapeError::new("invalid greeting UTF-8"))?;
     Ok(())
+}
+
+impl RequestPlain {
+    /// Retains the requester's signed first-contact access for verification and replies.
+    pub fn discovery(&self) -> FriendDiscovery {
+        FriendDiscovery {
+            account_id: self.sender,
+            name: self.name.clone(),
+            ext: FriendDiscoveryExtensions {
+                mailbox: self.ext.mailbox.as_ref().map(|mailbox| MailboxDiscovery {
+                    bootstrap: mailbox.sender_bootstrap.clone(),
+                    authority: mailbox.authority.clone(),
+                    ext: Default::default(),
+                }),
+                direct_card: self.ext.direct_card.clone(),
+                ..Default::default()
+            },
+        }
+    }
+    /// Requires the offline credential carrier; direct-only requests have none.
+    pub fn mailbox(&self) -> Result<&RequestMailbox, crate::codec::CanonicalWireError> {
+        self.ext
+            .mailbox
+            .as_ref()
+            .ok_or_else(|| crate::codec::CanonicalWireError::InvalidShape {
+                body_name: "RequestPlain",
+                error: CanonicalShapeError::new("direct request has no mailbox credentials"),
+            })
+    }
+}
+impl std::fmt::Debug for RequestMailbox {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RequestMailbox([REDACTED])")
+    }
 }
 
 crate::codec::extensions! {
@@ -194,6 +305,11 @@ mailbox_body! {
         /// Complete canonical application control body.
         payload: BoundedBytes<4096>,
     }; validate = validate_control
+}
+impl std::fmt::Debug for CanonicalBytes<TicketExchange, 2927> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TicketExchange([REDACTED])")
+    }
 }
 fn validate_control(value: &Control) -> Result<(), CanonicalShapeError> {
     if !value.kind.is_known() {

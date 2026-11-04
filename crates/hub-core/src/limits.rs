@@ -20,7 +20,7 @@ pub const MAX_VISIBLE_PROFILE_ACCOUNTS: usize = MAX_RELATIONSHIP_PEERS + 1;
 /// The extension region cap of a session frame and a DM content body.
 pub const FRAME_EXTENSION_BYTES: usize = 1_024;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
-pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_657;
+pub const FRIEND_REQUEST_BODY_BYTES: usize = 3_704;
 /// Entries in one DM history page (P-MULTI-DEVICE-DM, D2).
 pub const DM_HISTORY_PAGE_ENTRIES: usize = 64;
 /// One DM history page's encoded bound: a whole frame body.

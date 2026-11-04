@@ -19,7 +19,7 @@ use hub_core::{
     view::RelationshipEventProvenance,
     wire::WireVersion,
 };
-use hub_crypto::mailbox::verify_request_author;
+use hub_crypto::mailbox::verify_live_request_signature;
 use std::sync::Arc;
 
 /// Complete authority context for one exact signed request in a document pair.
@@ -177,14 +177,13 @@ fn validate(
     {
         return Err(rejected(RelationshipLaneRejectionReason::WrongSelector));
     }
-    let certificate = request.certificate.decode().map_err(canonical_failure)?;
-    let verified = verify_request_author(request, request.recipient, &certificate)
+    let verified = verify_live_request_signature(request, request.recipient)
         .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
     let selector = RelationshipLaneSelector {
         event_account: request.sender,
         peer_account: request.recipient,
-        device_id: certificate.device_id,
-        device_generation: certificate.device_generation,
+        device_id: verified.device_id,
+        device_generation: verified.device_generation,
     };
     if input
         .quarantine
@@ -216,10 +215,24 @@ fn validate(
         input.manifests,
     )
     .map_err(author_failure)?;
-    if key != verified.signing_key() {
+    if key != verified.signing_key {
         return Err(rejected(
             RelationshipLaneRejectionReason::UnauthorizedDeviceGeneration,
         ));
+    }
+    if let Some(bytes) = &request.ext.direct_card {
+        let card = decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())
+            .map_err(canonical_failure)?;
+        let manifest = input
+            .manifests
+            .manifest(ManifestId::from_bytes(anchor))
+            .ok_or(RelationshipRequestStatus::Buffered(
+                RelationshipLaneBufferReason::MissingManifest {
+                    manifest_id: ManifestId::from_bytes(anchor),
+                },
+            ))?;
+        hub_crypto::verify_hub_card(&card, manifest)
+            .map_err(|_| rejected(RelationshipLaneRejectionReason::InvalidSignature))?;
     }
     let generation = generation.ok_or(RelationshipRequestStatus::Buffered(
         RelationshipLaneBufferReason::GovernanceUnavailable,
@@ -255,8 +268,8 @@ fn validate(
         event_id,
         event_account: request.sender,
         peer_account: request.recipient,
-        author_device_id: certificate.device_id,
-        author_device_generation: certificate.device_generation,
+        author_device_id: verified.device_id,
+        author_device_generation: verified.device_generation,
         kind: PublicRelationshipEventKind::Requested,
         request_id: FriendRequestId::from_bytes(request.request_id),
         referenced_event_id: None,

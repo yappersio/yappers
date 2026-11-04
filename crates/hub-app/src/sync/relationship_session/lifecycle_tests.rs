@@ -80,7 +80,7 @@ async fn relationship_receive_change_fences_only_exact_peer_and_real_retry() {
         "paired relationship governance supplies its mailbox authority index"
     );
     crate::friend_test_support::publish_own_authority(
-        &replica,
+        replica.store(),
         &replica_device,
         card.card(),
         4_000,

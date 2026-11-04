@@ -1,4 +1,6 @@
 use super::*;
+#[path = "regressions/direct_only.rs"]
+mod direct_only;
 mod live_request;
 mod no_card;
 mod offline;

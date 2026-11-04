@@ -20,6 +20,7 @@ fn request(f: &Fixture, id: u8, time: u64) -> RequestPlain {
         .unwrap();
     f.store.mailbox().install_control_image(prepared).unwrap();
     prepare_reply_grants(
+        true,
         &f.store,
         f.local.account(),
         f.peer.account(),
@@ -172,7 +173,7 @@ fn a_malformed_request_certificate_does_not_hide_other_document_nodes() {
     let request = request(&f, 213, 1000);
     let valid = RelationshipDocumentRecord::mailbox_request(&request).unwrap();
     let mut invalid = valid.clone();
-    let certificate = request.certificate.as_bytes();
+    let certificate = request.mailbox().unwrap().certificate.as_bytes();
     let mut bytes = invalid.value.as_slice().to_vec();
     let at = bytes
         .windows(certificate.len())

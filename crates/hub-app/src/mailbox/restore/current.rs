@@ -166,7 +166,8 @@ fn metadata(
                     |value| BoundedBytes::new(value.name.as_slice().to_vec()),
                 )
                 .map_err(|_| AuthorityError::Capacity)?,
-            bootstrap: discovery.map(|value| value.bootstrap),
+            bootstrap: discovery
+                .and_then(|value| value.ext.mailbox.map(|mailbox| mailbox.bootstrap)),
             state: if contact.state == ContactState::ACCEPTED {
                 RecoveryContactState::ACTIVE
             } else {

@@ -32,7 +32,7 @@ fn live_request_preserves_exact_signed_node_and_work_is_nineteen_bytes() {
         node
     );
     assert_eq!(FriendRequestBody::MESSAGE_TYPE, MessageType::FriendRequest);
-    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 3657);
+    assert_eq!(FRIEND_REQUEST_BODY_BYTES, 3704);
     assert_eq!(FRIEND_DECISION_BODY_BYTES, 524_288);
 }
 
@@ -45,7 +45,7 @@ fn live_region_retains_future_even_fields_and_critical_is_unknown() {
     body.ext.unknown.push(4, vec![7; 61]);
     assert_eq!(body.ext.encoded_len(), 64);
     let bytes = encode_canonical_body(&body).unwrap();
-    assert!(bytes.len() > 3600 && bytes.len() <= 3657);
+    assert!(bytes.len() > 3600 && bytes.len() <= 3704);
     assert_eq!(
         encode_canonical_body(&decode_canonical_body::<FriendRequestBody>(&bytes).unwrap())
             .unwrap(),
@@ -57,5 +57,5 @@ fn live_region_retains_future_even_fields_and_critical_is_unknown() {
         decode_canonical_body::<FriendRequestBody>(&postcard::to_allocvec(&body).unwrap()),
         Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
     ));
-    assert!(decode_canonical_body::<FriendRequestBody>(&vec![0; 3658]).is_err());
+    assert!(decode_canonical_body::<FriendRequestBody>(&vec![0; 3705]).is_err());
 }

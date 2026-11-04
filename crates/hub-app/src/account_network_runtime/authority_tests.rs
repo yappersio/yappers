@@ -1095,7 +1095,22 @@ async fn recover_offline_contact_authority(interrupted_refresh: bool, late_refre
     let reconciled = runtime.reconcile_routes().await.unwrap();
     assert_eq!(reconciled.routes.delivery_routes, 1);
     assert_eq!(reconciled.routes.unresolved_delivery_peers, 0);
-    assert_eq!(reconciled.routes.manifest_refresh_routes, 0);
+    let ticket_pending = observer
+        .app
+        .store()
+        .mailbox()
+        .needs_ticket_refresh(observer_account, peer_account)
+        .unwrap();
+    assert_eq!(
+        reconciled.routes.manifest_refresh_routes,
+        u16::from(ticket_pending)
+    );
+    assert!(
+        runtime
+            .manifest_routes
+            .values()
+            .all(|route| route.require_ticket)
+    );
     runtime
         .retry_delivery(
             peer_account,

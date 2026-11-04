@@ -8,22 +8,30 @@ fn request(template: &RequestPlain, seed: u8, marker: u8, created_at: u64) -> Re
     request.sender = peer.account();
     request.request_id = [marker; 16];
     request.created_at = created_at;
-    request.certificate = CanonicalBytes::from_value(&peer.certificate).unwrap();
+    request.ext.mailbox.as_mut().unwrap().certificate =
+        CanonicalBytes::from_value(&peer.certificate).unwrap();
     request.ext.author_manifest_id = Some(peer.manifest().manifest_id.into_bytes());
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = peer.device.device_id();
     ticket.issuer_generation = peer.device.generation();
-    request.reply_ticket = CanonicalBytes::from_value(
+    request.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
         &peer
             .device
             .sign_mailbox_ticket(peer.account(), request.recipient, ticket)
             .unwrap(),
     )
     .unwrap();
-    request.sender_bootstrap = CanonicalBytes::from_value(
+    request.ext.mailbox.as_mut().unwrap().sender_bootstrap = CanonicalBytes::from_value(
         &peer
             .root
-            .sign_mailbox_request_bootstrap(request.sender_bootstrap.decode().unwrap())
+            .sign_mailbox_request_bootstrap(
+                request
+                    .mailbox()
+                    .unwrap()
+                    .sender_bootstrap
+                    .decode()
+                    .unwrap(),
+            )
             .unwrap(),
     )
     .unwrap();

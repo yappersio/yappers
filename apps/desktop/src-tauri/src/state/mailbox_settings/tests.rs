@@ -31,6 +31,7 @@ async fn legacy_settings_cannot_select_a_new_provider_without_checks_and_typed_c
     mailbox.configure(&state).await;
     state.start_network().await.unwrap();
     state.prepare_friend_invite().await.unwrap();
+    mailbox.wait_published(&state).await;
     let old = state
         .app
         .mailbox_catalog()
@@ -87,6 +88,7 @@ async fn settings_refuse_removing_a_root_bound_store_and_keep_its_saved_pin() {
     mailbox.configure(&state).await;
     state.start_network().await.unwrap();
     state.prepare_friend_invite().await.unwrap();
+    mailbox.wait_published(&state).await;
     let before = state.mailbox_settings().await.unwrap();
     assert!(!before.configured_stores.is_empty());
     let account = state
@@ -269,6 +271,7 @@ async fn configured_sources_report_unfinished_account_setup_until_publication_co
     );
     state.start_network().await.unwrap();
     state.prepare_friend_invite().await.unwrap();
+    mailbox.wait_published(&state).await;
     assert_eq!(
         state.mailbox_settings().await.unwrap().status,
         MailboxConfigurationStatus::Configured

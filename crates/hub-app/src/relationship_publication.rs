@@ -383,6 +383,7 @@ impl<'app> RelationshipPublicationRecovery<'app> {
             .publish_recovered_staged_relationship_with_growth_admission(
                 &candidate,
                 &recovered.peer_governance,
+                &recovered.proof_lane,
                 &recovered.lane,
                 &publication,
                 &growth,
@@ -623,7 +624,7 @@ fn reconstruct_current_lane(
             )
             .map_err(|_| RelationshipPublicationError::TargetAuthorityChanged)?;
     }
-    let lane = reduce_relationship_lane(RelationshipLaneInput {
+    let proof_lane = reduce_relationship_lane(RelationshipLaneInput {
         selector,
         governance: &governance,
         events,
@@ -631,6 +632,53 @@ fn reconstruct_current_lane(
         manifests: &catalog,
         quarantine: RelationshipLaneQuarantine::default(),
     })?;
+    // A later packet may have published more of this lane while this marker waited.
+    let mut union = events
+        .iter()
+        .cloned()
+        .map(|event| (event.unsigned.event_id, event))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    if let Some(retained) = store
+        .relationships()
+        .load_lane(staging.local_account, selector)?
+    {
+        for event in retained.events {
+            if let Some(previous) = union.insert(event.unsigned.event_id, event.clone())
+                && previous != event
+            {
+                return Err(RelationshipPublicationError::TargetMismatch);
+            }
+        }
+    }
+    if union.len() > hub_core::limits::RELATIONSHIP_LANE_EVENTS {
+        return Err(RelationshipStoreError::LaneOverflowRequiresQuarantine.into());
+    }
+    let extends_proof = union.len() > events.len();
+    let events = union.into_values().collect::<Vec<_>>();
+    for event in &events {
+        let anchor = event.unsigned.id_body.author_manifest_id;
+        if catalog.manifest(anchor).is_none() {
+            let manifest = store
+                .manifests()
+                .get_trusted(peer_account, anchor)
+                .map_err(|_| RelationshipPublicationError::PeerGovernanceUnavailable)?
+                .ok_or(RelationshipPublicationError::PeerGovernanceUnavailable)?;
+            catalog
+                .validate_and_insert_from_trusted_anchor(&manifest, current_manifest.manifest_id)?;
+        }
+    }
+    let lane = if extends_proof {
+        reduce_relationship_lane(RelationshipLaneInput {
+            selector,
+            governance: &governance,
+            events: &events,
+            freeze_openings,
+            manifests: &catalog,
+            quarantine: RelationshipLaneQuarantine::default(),
+        })?
+    } else {
+        proof_lane.clone()
+    };
     if !lane
         .accepted()
         .iter()
@@ -640,12 +688,14 @@ fn reconstruct_current_lane(
     }
     Ok(RecoveredRelationshipLane {
         peer_governance: snapshot,
+        proof_lane,
         lane,
     })
 }
 
 struct RecoveredRelationshipLane {
     peer_governance: PeerGovernanceSnapshot,
+    proof_lane: RelationshipLaneReduction,
     lane: RelationshipLaneReduction,
 }
 

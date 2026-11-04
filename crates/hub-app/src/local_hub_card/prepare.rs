@@ -76,6 +76,28 @@ impl HubApp {
             return Err(LocalHubCardError::GovernanceFrontierMismatch);
         }
         let manifest = governance.authority_snapshot()?.manifest().clone();
+        let repo = self.store().mailbox();
+        let mailbox_error = |error| {
+            LocalHubCardError::Publication(Box::new(
+                crate::mailbox::authority::current::AuthorityPublishError::from(error),
+            ))
+        };
+        if repo
+            .load_control_authority(account, account)
+            .map_err(mailbox_error)?
+            .is_none()
+        {
+            let authority = hub_viewbase::ValidatedMailboxAuthority::validate(
+                account,
+                loaded.operations.clone(),
+            )
+            .map_err(|_| LocalHubCardError::GovernanceFrontierMismatch)?;
+            let prepared = repo
+                .prepare_control_authority(account, authority)
+                .map_err(mailbox_error)?;
+            repo.install_control_authority(prepared)
+                .map_err(mailbox_error)?;
+        }
         if let Some(card) = current
             .as_ref()
             .filter(|card| matches_current(card, identity, device, &route, &manifest))

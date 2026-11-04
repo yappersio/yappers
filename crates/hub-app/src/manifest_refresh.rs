@@ -153,6 +153,41 @@ impl HubApp {
             &verified_card,
             now_ms,
         )?;
+        if let Some(bytes) = pages
+            .last()
+            .and_then(|page| page.unsigned.ext.mailbox_ticket.as_ref())
+        {
+            let installed = (|| -> hub_store::mailbox::MailboxResult<()> {
+                let exchange = bytes.decode()?;
+                let local = unsigned.requester_account;
+                let peer = unsigned.responder_account;
+                let snapshot = self
+                    .store
+                    .peer_governance()
+                    .snapshot(local, peer)
+                    .map_err(|_| hub_store::mailbox::MailboxError::PendingAuthority)?
+                    .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+                let current =
+                    hub_viewbase::ValidatedMailboxAuthority::validate(peer, snapshot.operations)?;
+                let repo = self.store.mailbox();
+                let prepared = repo.prepare_control_authority(local, current)?;
+                repo.install_control_authority(prepared)?;
+                let current = repo
+                    .load_control_authority(local, peer)?
+                    .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+                let pins = self.mailbox_catalog()?;
+                let ticket = repo.prepare_ticket_exchange(local, &exchange, &current, |id| {
+                    pins.pin(id).map(|pin| pin.service_key())
+                })?;
+                repo.install_ticket(ticket)?;
+                self.notify_network_route_peer_changed(local, peer);
+                self.signal_delivery_retry_for_new_work(local, peer);
+                Ok(())
+            })();
+            if let Err(error) = installed {
+                tracing::debug!(%error, "mailbox ticket was not installed during authority refresh");
+            }
+        }
         let rebuilt = match self.rebuild_account_view(unsigned.requester_account) {
             Ok(rebuilt) => rebuilt,
             Err(source) => {

@@ -45,30 +45,57 @@ fn all_request_rows_have_exact_structural_maxima_and_preserve_forward_fields() {
         sender: account,
         name: BoundedBytes::new(Vec::new()).unwrap(),
         recipient: peer,
-        certificate: certificate(),
-        reply_ticket: ticket(),
-        sender_bootstrap: bootstrap(),
-        authority: locator(),
         greeting: BoundedBytes::new(Vec::new()).unwrap(),
         created_at: 1,
         signature: Ed25519Signature::from_bytes([0; 64]),
-        ext: Default::default(),
-    };
-    forward(
-        ClientRequestIntent {
-            account,
-            peer,
-            request_id: request.request_id,
-            request: CanonicalBytes::from_value(&request).unwrap(),
-            bootstrap: bootstrap(),
-            seed: [4; 32],
-            destinations: BoundedVec::new(vec![CanonicalBytes::from_value(&destination).unwrap()])
-                .unwrap(),
-            not_after: 10,
-            authority_fingerprint: [5; 32],
-            phase: RequestIntentPhase::OPEN,
-            ext: Default::default(),
+        ext: crate::mailbox::request::RequestPlainExtensions {
+            mailbox: Some(crate::mailbox::request::RequestMailbox {
+                certificate: certificate(),
+                reply_ticket: ticket(),
+                sender_bootstrap: bootstrap(),
+                authority: locator(),
+                ext: Default::default(),
+            }),
+            ..Default::default()
         },
-        |r| r.phase = RequestIntentPhase::CANCELLED,
+    };
+    let mut intent = ClientRequestIntent {
+        account,
+        peer,
+        request_id: request.request_id,
+        request: CanonicalBytes::from_value(&request).unwrap(),
+        seed: [4; 32],
+        destinations: BoundedVec::new(vec![CanonicalBytes::from_value(&destination).unwrap()])
+            .unwrap(),
+        not_after: 10,
+        authority_fingerprint: [5; 32],
+        phase: RequestIntentPhase::OPEN,
+        ext: crate::mailbox::storage_types::client_request::RequestIntentExtensions {
+            bootstrap: Some(bootstrap().decode().unwrap()),
+            ..Default::default()
+        },
+    };
+    intent.ext.unknown.push(6, vec![9]);
+    let bytes = crate::codec::encode_canonical_body(&intent).unwrap();
+    let mut decoded = crate::codec::decode_canonical_body::<ClientRequestIntent>(&bytes).unwrap();
+    assert!(decoded.ext == intent.ext);
+    decoded.phase = RequestIntentPhase::CANCELLED;
+    let changed = crate::codec::encode_canonical_body(&decoded).unwrap();
+    let changed = crate::codec::decode_canonical_body::<ClientRequestIntent>(&changed).unwrap();
+    assert!(changed.ext == intent.ext);
+    assert_eq!(changed.phase, RequestIntentPhase::CANCELLED);
+    intent.ext.unknown.push(3, vec![7]);
+    let critical = crate::codec::encode_canonical_body(&intent).unwrap();
+    assert!(matches!(
+        crate::codec::decode_canonical_body::<ClientRequestIntent>(&critical),
+        Err(crate::codec::CanonicalWireError::Unknown(_))
+    ));
+    let (retained, unknown) =
+        crate::codec::decode_canonical_body_preserving_unknown::<ClientRequestIntent>(&critical)
+            .unwrap();
+    assert!(unknown.is_some());
+    assert_eq!(
+        crate::codec::encode_canonical_body(&retained).unwrap(),
+        critical
     );
 }

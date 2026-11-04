@@ -95,8 +95,7 @@ impl MailboxRepository<'_> {
         now_ms: u64,
     ) -> MailboxResult<PreparedLiveRequest> {
         let local = self.local_receive_witness(account, device)?;
-        let certificate = request.certificate.decode()?;
-        hub_crypto::mailbox::verify_request_author(request, account, &certificate)?;
+        hub_crypto::mailbox::verify_live_request_signature(request, account)?;
         let not_after = request
             .created_at
             .checked_add(hub_crypto::mailbox::REQUEST_LIFETIME_MS)

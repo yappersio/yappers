@@ -75,6 +75,14 @@ async fn friends() -> Friends {
 /// `alice` asks `bob` at `at_ms`, `bob` accepts 300 ms later, and `alice` takes the acceptance;
 /// `entropy` seeds both.
 fn befriend(alice: &LocalAccount, bob: &LocalAccount, at_ms: u64, entropy: u8) {
+    for account in [alice, bob] {
+        crate::friend_test_support::publish_own_discovery(
+            account.app.store(),
+            &account.device,
+            &account.card,
+            at_ms - 1,
+        );
+    }
     crate::friend_test_support::install_peer(
         &alice.app,
         &bob.mnemonic,

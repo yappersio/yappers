@@ -10,7 +10,7 @@ impl Actor {
         let mut r = canonical_fixture::request(self.account, peer, manifest.manifest_id);
         r.request_id = [seq as u8; 16];
         r.created_at = 3 + u64::from(seq);
-        r.certificate = CanonicalBytes::from_value(
+        r.ext.mailbox.as_mut().unwrap().certificate = CanonicalBytes::from_value(
             &self
                 .root
                 .sign_mailbox_device_certificate(DeviceCertificate {
@@ -26,10 +26,10 @@ impl Actor {
                 .unwrap(),
         )
         .unwrap();
-        let mut ticket = r.reply_ticket.decode().unwrap();
+        let mut ticket = r.mailbox().unwrap().reply_ticket.decode().unwrap();
         ticket.issuer_device = self.device.device_id();
         ticket.issuer_generation = 1;
-        r.reply_ticket = CanonicalBytes::from_value(
+        r.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
             &self
                 .device
                 .sign_mailbox_ticket(r.sender, r.recipient, ticket)

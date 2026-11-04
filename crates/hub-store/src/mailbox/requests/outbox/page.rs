@@ -26,6 +26,87 @@ pub struct RequestOutboxPage {
     pub after: Option<RequestOutboxCursor>,
 }
 impl MailboxRepository<'_> {
+    /// Closes direct retries only for exact requests accepted by the current published view.
+    /// The checkpoint is checked again in the writer; signed request bytes never change.
+    pub fn finish_accepted_direct_requests(
+        &self,
+        account: AccountId,
+        rows: &[ClientRequestIntent],
+    ) -> MailboxResult<std::collections::BTreeSet<[u8; 16]>> {
+        if rows.len() > 64 {
+            return Err(MailboxError::InvalidInput("request completion page bound"));
+        }
+        let mut finished = std::collections::BTreeSet::new();
+        if !rows
+            .iter()
+            .any(|row| row.phase == RequestIntentPhase::OPEN && row.destinations.is_empty())
+        {
+            return Ok(finished);
+        }
+        let database = self.store.database();
+        let read = database.begin_read()?;
+        let bytes = read
+            .open_table(crate::schema::ACCOUNT_VIEW_CHECKPOINTS)?
+            .get(account.as_bytes().as_slice())?
+            .map(|value| value.value().to_vec());
+        let Some(bytes) = bytes else {
+            return Ok(finished);
+        };
+        let checkpoint =
+            decode_canonical_body::<hub_core::account_view::AccountViewCheckpoint>(&bytes)?;
+        if checkpoint.account_id != account {
+            return Err(MailboxError::Integrity(
+                "request completion checkpoint account",
+            ));
+        }
+        let contacts = checkpoint.snapshot.id_body.contacts.as_slice();
+        let mut candidates = Vec::new();
+        for row in rows.iter().filter(|row| {
+            row.account == account
+                && row.phase == RequestIntentPhase::OPEN
+                && row.destinations.is_empty()
+        }) {
+            if let Some(contact) = contacts.iter().find(|contact| {
+                contact.peer_account == row.peer
+                    && contact.state == hub_core::wire::ContactState::ACCEPTED
+                    && contact.request_id.map(|id| id.into_bytes()) == Some(row.request_id)
+            }) && let Some(requested) = &contact.requested
+                && requested.event_account == account
+            {
+                candidates.push((row.request_id, row.peer, requested.event_id));
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(finished);
+        }
+        drop(read);
+        let tx = crate::durable_write(&database)?;
+        let current = tx
+            .open_table(crate::schema::ACCOUNT_VIEW_CHECKPOINTS)?
+            .get(account.as_bytes().as_slice())?
+            .map(|value| value.value().to_vec());
+        if current.as_deref() != Some(bytes.as_slice()) {
+            return Err(MailboxError::StateChanged);
+        }
+        for (id, peer, node) in candidates {
+            let Some(mut row) = load_write(&tx, account, id)? else {
+                continue;
+            };
+            if row.peer == peer
+                && row.phase == RequestIntentPhase::OPEN
+                && row.destinations.is_empty()
+                && hub_core::relationship_publication::derive_relationship_mailbox_request_id(
+                    &row.request.decode()?,
+                )? == node
+            {
+                row.phase = RequestIntentPhase::COMPLETE;
+                write(&tx, &row)?;
+                finished.insert(id);
+            }
+        }
+        tx.commit()?;
+        Ok(finished)
+    }
     /// Loads at most 64 rows and one MiB; a future intent never prevents a later known intent from resuming.
     pub fn request_outbox_page(
         &self,

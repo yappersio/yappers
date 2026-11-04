@@ -25,7 +25,7 @@ pub(super) fn fixture(epoch: u32) -> (RequestPlain, RequestBootstrap, MailboxSec
     let secret = MailboxSecret::from_bytes(Zeroizing::new([0x55; 32]));
     request.recipient = root.account_id();
     let sender = MailboxSigningKey::from_seed(Zeroizing::new([7; 32]));
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.signature = sender
         .sign_persistent(
             PersistentDomain::Ticket,
@@ -33,7 +33,8 @@ pub(super) fn fixture(epoch: u32) -> (RequestPlain, RequestBootstrap, MailboxSec
             &ticket.unsigned_bytes().unwrap(),
         )
         .unwrap();
-    request.reply_ticket = CanonicalBytes::from_value(&ticket).unwrap();
+    request.ext.mailbox.as_mut().unwrap().reply_ticket =
+        CanonicalBytes::from_value(&ticket).unwrap();
     request.signature = sender
         .sign_persistent(
             PersistentDomain::Request,

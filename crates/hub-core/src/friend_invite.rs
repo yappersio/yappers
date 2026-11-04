@@ -20,7 +20,7 @@ use data_encoding::BASE64URL_NOPAD;
 /// Explicit approved current discovery-code prefix; no retired prefix is read.
 pub const FRIEND_INVITE_PREFIX: &str = "hubfriend1:";
 /// Maximum canonical discovery payload including all extension reservations.
-pub const FRIEND_INVITE_PAYLOAD_BYTES: usize = 2_105;
+pub const FRIEND_INVITE_PAYLOAD_BYTES: usize = 2_302;
 /// Family byte, complete canonical discovery and four checksum bytes.
 pub const FRIEND_INVITE_BINARY_BYTES: usize = 1 + FRIEND_INVITE_PAYLOAD_BYTES + 4;
 /// Maximum complete ASCII representation; it need not fit one QR code.

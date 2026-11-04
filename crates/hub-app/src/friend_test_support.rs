@@ -66,27 +66,26 @@ pub fn know_peer(app: &HubApp, peer: &HubApp) {
 /// It does not mark any contact copy, receipt or friendship as delivered.
 #[cfg(test)]
 pub fn publish_own_authority(
-    app: &HubApp,
+    store: &hub_store::Store,
     device: &DeviceKeyBundle,
     card: &hub_core::hub_card::HubCard,
     now_ms: u64,
 ) {
     let publications =
-        crate::mailbox::authority::current::prepare_for_test(app.store(), device, card, now_ms)
-            .unwrap();
+        crate::mailbox::authority::current::prepare_for_test(store, device, card, now_ms).unwrap();
     for publication in &publications {
         if publication.published() {
             continue;
         }
         let count = publication.head().decode().unwrap().page_count;
         for index in 0..count {
-            app.store()
+            store
                 .mailbox()
                 .record_publication_result(publication, index, index + 1 == count)
                 .unwrap();
         }
     }
-    app.store()
+    store
         .mailbox()
         .select_authority_publications(
             card.unsigned.account_id,
@@ -98,14 +97,13 @@ pub fn publish_own_authority(
 /// Confirms both components needed for a shareable invite through scripted service results.
 #[cfg(test)]
 pub fn publish_own_discovery(
-    app: &HubApp,
+    store: &hub_store::Store,
     device: &DeviceKeyBundle,
     card: &hub_core::hub_card::HubCard,
     now_ms: u64,
 ) {
-    publish_own_authority(app, device, card, now_ms);
-    let image = app
-        .store()
+    publish_own_authority(store, device, card, now_ms);
+    let image = store
         .mailbox()
         .current_control_image(card.unsigned.account_id)
         .unwrap()
@@ -120,7 +118,7 @@ pub fn publish_own_discovery(
     {
         let service = exact.decode().unwrap().store.decode().unwrap().store_id;
         crate::mailbox::authority::current::confirm_policy_for_test(
-            app.store(),
+            store,
             device,
             card.unsigned.account_id,
             service,

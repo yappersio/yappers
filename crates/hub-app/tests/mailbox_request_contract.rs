@@ -16,7 +16,7 @@ mod admission;
 mod current_account;
 #[path = "mailbox_request_contract/independent.rs"]
 mod independent;
-use current_account::Account;
+use current_account::{Account, mailbox_request};
 #[path = "mailbox_request_contract/ownership.rs"]
 mod ownership;
 #[path = "support/paired_account.rs"]
@@ -48,19 +48,7 @@ async fn requested_nodes_install_no_ticket_and_only_a_matching_decision_establis
     let bob = Account::new(BOB, 22);
     alice.knows(&bob);
     bob.knows(&alice);
-    let requested = alice
-        .app
-        .friend_authoring()
-        .request(
-            alice.device.as_ref(),
-            alice.app.current_manifest_authority(alice.id).unwrap(),
-            &alice.card,
-            &bob.card,
-            FriendDisplayName::new("Alice".to_owned()).unwrap(),
-            1000,
-            &mut Entropy(130),
-        )
-        .unwrap();
+    let requested = mailbox_request(&alice, &bob, "Alice", 1000, 130);
     assert_eq!(alice.state(bob.id), Some(ContactState::PENDING));
     assert!(
         bob.app
@@ -179,7 +167,7 @@ async fn requested_nodes_install_no_ticket_and_only_a_matching_decision_establis
 }
 
 #[test]
-fn unpublished_discovery_advances_without_exposing_an_invite_or_replacing_the_live_card() {
+fn unpublished_discovery_advances_while_only_a_direct_invite_is_exposed() {
     let alice = Account::new(ALICE, 33);
     let current = || {
         hub_app::mailbox::codes::own_discovery(alice.app.store(), alice.id, "Alice", |_| {
@@ -188,7 +176,10 @@ fn unpublished_discovery_advances_without_exposing_an_invite_or_replacing_the_li
         .unwrap()
     };
     let first = current();
-    assert_eq!(first.bootstrap.decode().unwrap().epoch, 1);
+    assert_eq!(
+        first.mailbox().unwrap().bootstrap.decode().unwrap().epoch,
+        1
+    );
     current_account::setup::advance_epoch(
         &alice.app,
         &alice.mnemonic,
@@ -197,22 +188,41 @@ fn unpublished_discovery_advances_without_exposing_an_invite_or_replacing_the_li
         2,
     );
     let discovery = current();
-    assert_eq!(discovery.bootstrap.decode().unwrap().epoch, 2);
-    assert!(discovery.authority.decode().unwrap().is_latest());
+    assert_eq!(
+        discovery
+            .mailbox()
+            .unwrap()
+            .bootstrap
+            .decode()
+            .unwrap()
+            .epoch,
+        2
+    );
+    assert!(
+        discovery
+            .mailbox()
+            .unwrap()
+            .authority
+            .decode()
+            .unwrap()
+            .is_latest()
+    );
     assert_ne!(
         hub_core::codec::encode_canonical_body(&first).unwrap(),
         hub_core::codec::encode_canonical_body(&discovery).unwrap()
     );
-    assert!(matches!(
-        alice.app.current_friend_invite(&alice.device, "Alice"),
-        Err(hub_app::mailbox::codes::CodeError::Repository(
-            hub_store::mailbox::MailboxError::PendingAuthority
-        ))
-    ));
+    let direct = alice
+        .app
+        .current_friend_invite(&alice.device, "Alice")
+        .unwrap()
+        .discovery()
+        .unwrap();
+    assert!(direct.ext.direct_card.is_some());
+    assert!(direct.ext.mailbox.is_none());
     hub_crypto::mailbox::verify_bootstrap_access(
         alice.id,
-        &discovery.bootstrap.decode().unwrap(),
-        &discovery.authority.decode().unwrap(),
+        &discovery.mailbox().unwrap().bootstrap.decode().unwrap(),
+        &discovery.mailbox().unwrap().authority.decode().unwrap(),
         |_| Some(hub_store::mailbox::test_support::owner_service().public_key()),
     )
     .unwrap();
@@ -255,7 +265,7 @@ async fn unavailable_local_transports_leave_a_durable_request_without_packet_or_
     node.shutdown().await;
     assert_eq!(delivered.delivery_id, None);
     assert_eq!(delivered.packet_id, None);
-    assert_eq!(delivered.path, hub_app::FriendDeliveryPath::Deferred);
+    assert_eq!(delivered.path, hub_app::FriendDeliveryPath::DirectOnly);
     assert_eq!(alice.state(bob.id), Some(ContactState::PENDING));
     let intent = alice
         .app

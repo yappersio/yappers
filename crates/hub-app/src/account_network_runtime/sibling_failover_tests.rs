@@ -190,7 +190,12 @@ impl Identity {
             .install_control_authority(prepared)
             .unwrap();
         let card = self.card(&self.device, self.endpoint(), None);
-        crate::friend_test_support::publish_own_authority(&self.app, &self.device, &card, clock());
+        crate::friend_test_support::publish_own_authority(
+            self.app.store(),
+            &self.device,
+            &card,
+            clock(),
+        );
     }
 }
 fn finalized(

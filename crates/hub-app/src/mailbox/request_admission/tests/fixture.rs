@@ -24,6 +24,12 @@ impl Scene {
         alice.knows(&bob);
         bob.knows(&alice);
         let now = hub_core::time::unix_now_ms_saturating();
+        crate::friend_test_support::publish_own_discovery(
+            alice.app.store(),
+            &alice.device,
+            &alice.card,
+            now,
+        );
         let authored = alice
             .app
             .friend_authoring()
@@ -53,9 +59,9 @@ impl Scene {
                         1,
                     )
                     .unwrap();
-                let mut certificate = request.certificate.decode().unwrap();
+                let mut certificate = request.mailbox().unwrap().certificate.decode().unwrap();
                 certificate.authorization_id = op.unsigned.governance_op_id.into_bytes();
-                request.certificate = CanonicalBytes::from_value(
+                request.ext.mailbox.as_mut().unwrap().certificate = CanonicalBytes::from_value(
                     &root.sign_mailbox_device_certificate(certificate).unwrap(),
                 )
                 .unwrap();

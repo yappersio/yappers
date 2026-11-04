@@ -73,7 +73,7 @@ fn offline_changes(sender: &Device, peer: AccountId) -> [DeliveryId; 4] {
     [dm, second, edit_id, sender.send(peer, reaction)]
 }
 
-fn custodied(sender: &Device, packets: &[DeliveryId]) -> bool {
+pub(super) fn custodied(sender: &Device, packets: &[DeliveryId]) -> bool {
     packets.iter().all(|id| {
         let revision = sender
             .app

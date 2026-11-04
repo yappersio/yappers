@@ -32,7 +32,7 @@ export interface FriendControlResponse {
   requestId: string;
   deliveryId: string | null;
   packetId: string | null;
-  deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred" | "retry_later";
+  deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred" | "direct_only" | "retry_later";
   receiptVerified: boolean;
   outboxPending: boolean;
   localFriendInvitePrepared: boolean;
@@ -96,7 +96,7 @@ export function parseFriendControlResponse(value: unknown): FriendControlRespons
   for (const key of ["requestId", "deliveryId"]) assertShortId(response[key], key);
   assertScopedId(response.packetId, "Friend packet");
   assertClosedValue(response.deliveryPath,
-    ["direct_receipt", "mailbox_submitted", "deferred", "retry_later"], "Friend delivery path");
+    ["direct_receipt", "mailbox_submitted", "deferred", "direct_only", "retry_later"], "Friend delivery path");
   for (const key of ["receiptVerified", "outboxPending", "localFriendInvitePrepared",
     "deliveryStateDegraded", "networkRefreshFailed"]) assertBoolean(response[key], key);
   return { ...response, snapshot } as unknown as FriendControlResponse;

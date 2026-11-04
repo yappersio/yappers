@@ -674,8 +674,13 @@ mod group_command_tests {
     #[tokio::test]
     async fn group_command_settings_only_write_changed_fields() {
         let directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open(Some(directory.path())).unwrap();
+        let state = DesktopState::open_with_network(
+            Some(directory.path()),
+            Some(crate::network::DesktopNetworkConfig::local()),
+        )
+        .unwrap();
         state.create_account().await.unwrap();
+        state.start_network().await.unwrap();
         let created = state
             .scoped_create_group("Friends".into(), vec![])
             .await
@@ -702,7 +707,20 @@ mod group_command_tests {
             .scoped_group_settings(group.clone(), true, false, true, true)
             .await
             .unwrap();
-        let info = state.scoped_group_info(group.clone()).await.unwrap();
+        let info = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match state.scoped_group_info(group.clone()).await {
+                    Err(DesktopStateError::Scoped(
+                        super::super::scoped_spaces::ScopedErrorKind::Busy,
+                    )) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    result => break result.unwrap(),
+                }
+            }
+        })
+        .await
+        .unwrap();
         assert!(info.requires_approval);
         assert_eq!(info.revision, before + 1);
         state
@@ -713,6 +731,7 @@ mod group_command_tests {
             state.scoped_group_info(group).await.unwrap().revision,
             info.revision
         );
+        state.shutdown_network().await;
     }
 
     #[cfg(windows)]

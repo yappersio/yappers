@@ -592,10 +592,18 @@ mod tests {
 
     /// `channel_id`'s row in `state`'s channel list, if it is listed.
     async fn channel_row(state: &DesktopState, space_id: &str, channel_id: &str) -> Option<Value> {
-        let channels = state
-            .scoped_space_channels(space_id.to_owned())
-            .await
-            .unwrap();
+        let channels = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match state.scoped_space_channels(space_id.to_owned()).await {
+                    Err(DesktopStateError::Scoped(ScopedErrorKind::Busy)) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                    }
+                    result => break result.unwrap(),
+                }
+            }
+        })
+        .await
+        .unwrap();
         let channels = serde_json::to_value(channels).unwrap();
         channels["channels"]
             .as_array()
@@ -681,7 +689,14 @@ mod tests {
 
     #[tokio::test]
     async fn the_access_list_follows_each_grant_and_revocation() {
-        let (_directory, owner) = ready_state().await;
+        let _directory = tempfile::tempdir().unwrap();
+        let owner = DesktopState::open_with_network(
+            Some(_directory.path()),
+            Some(crate::network::DesktopNetworkConfig::local()),
+        )
+        .unwrap();
+        owner.create_account().await.unwrap();
+        owner.start_network().await.unwrap();
         let owner_account_id = account_id_of(&owner);
         let space_id = owned_space(&owner).await;
         let channel_id = create_channel(&owner, &space_id, "staff", private_to(Vec::new())).await;
@@ -792,6 +807,7 @@ mod tests {
                 .await,
             ScopedErrorKind::NotFound,
         );
+        owner.shutdown_network().await;
     }
 
     #[tokio::test]

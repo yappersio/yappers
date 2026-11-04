@@ -68,7 +68,7 @@ impl Recovery {
         let eligible = || {
             self.exhausted
                 .iter()
-                .filter(|(_, route)| !route.is_contact())
+                .filter(|(_, route)| !route.is_contact() || route.require_ticket)
         };
         let key = eligible()
             .find(|(key, _)| self.last.is_none_or(|last| **key > last))
@@ -85,8 +85,8 @@ impl Recovery {
     fn park(&mut self, routes: &mut BTreeMap<RouteKey, ManifestRefreshRetryRoute>, key: RouteKey) {
         self.probe_only.remove(&key);
         if let Some(route) = routes.remove(&key) {
-            // Contact reconciliation keeps its existing retirement/re-arm policy.
-            if !route.is_contact() {
+            // Ticket acquisition also resumes on real foreground/connectivity recovery.
+            if !route.is_contact() || route.require_ticket {
                 self.exhausted.insert(key, route);
             }
         }
@@ -585,10 +585,14 @@ async fn refresh_routes(
         report.routes_considered = report.routes_considered.saturating_add(1);
         let mut entropy = OsEntropy;
         match refresh_route(&app, &endpoint, &local_device, &route, &mut entropy).await {
-            Ok(manifest_id) => {
+            Ok((manifest_id, ticket_pending)) => {
                 report.succeeded = 1;
                 report.manifest_id = Some(manifest_id);
-                successful_account = Some(route.account_id);
+                if ticket_pending {
+                    failed_routes.push(route);
+                } else {
+                    successful_account = Some(route.account_id);
+                }
                 break;
             }
             Err(RefreshRouteError::ContactUnavailable) => {
@@ -634,7 +638,7 @@ async fn refresh_route(
     local_device: &DeviceKeyBundle,
     route: &ManifestRefreshRetryRoute,
     entropy: &mut OsEntropy,
-) -> Result<ManifestId, RefreshRouteError> {
+) -> Result<(ManifestId, bool), RefreshRouteError> {
     if route.local_account == route.account_id {
         return app
             .manifest_refresh()
@@ -648,7 +652,7 @@ async fn refresh_route(
                 entropy,
             )
             .await
-            .map(|refreshed| refreshed.durable.manifest_id)
+            .map(|refreshed| (refreshed.durable.manifest_id, false))
             .map_err(RefreshRouteError::from);
     }
     let checkpoint = match app
@@ -668,7 +672,7 @@ async fn refresh_route(
         .find(|contact| contact.peer_account == route.account_id)
         .ok_or(RefreshRouteError::ContactUnavailable)?;
     if contact.state == ContactState::ACCEPTED {
-        return app
+        let refreshed = app
             .manifest_refresh()
             .refresh_accepted_contact_any_device(
                 endpoint,
@@ -684,7 +688,13 @@ async fn refresh_route(
             )
             .await
             .map(|refreshed| refreshed.durable.manifest_id())
-            .map_err(RefreshRouteError::from);
+            .map_err(RefreshRouteError::from)?;
+        let repo = app.store().mailbox();
+        let ticket_pending = route.require_ticket
+            && repo
+                .needs_ticket_refresh(route.local_account, route.account_id)
+                .map_err(|_| RefreshRouteError::ContactUnavailable)?;
+        return Ok((refreshed, ticket_pending));
     }
     if contact.state != ContactState::PENDING {
         return Err(RefreshRouteError::ContactUnavailable);
@@ -708,7 +718,7 @@ async fn refresh_route(
         app.import_hub_card_via_bootstrap(endpoint, card).await?
     };
     app.notify_network_route_peer_changed(route.local_account, route.account_id);
-    Ok(imported.manifest().manifest_id)
+    Ok((imported.manifest().manifest_id, false))
 }
 
 #[cfg(test)]

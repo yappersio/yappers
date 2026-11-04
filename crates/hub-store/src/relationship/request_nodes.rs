@@ -168,7 +168,7 @@ impl RelationshipRepository<'_> {
         peer: AccountId,
         node: hub_core::ids::RelationshipEventId,
     ) -> Result<
-        Option<hub_core::codec::CanonicalBytes<hub_core::mailbox::request::RequestPlain, 3591>>,
+        Option<hub_core::codec::CanonicalBytes<hub_core::mailbox::request::RequestPlain, 3638>>,
         RelationshipStoreError,
     > {
         let read = self.store.database().begin_read()?;

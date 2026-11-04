@@ -47,10 +47,9 @@ pub(super) fn prepare(
             .ok_or(DeviceManagementError::StaleAccountView)?
             .decode()
             .map_err(|_| DeviceManagementError::StaleAccountView)?;
-        let certificate = request
-            .certificate
-            .decode()
-            .map_err(|_| DeviceManagementError::StaleAccountView)?;
+        let certificate =
+            hub_crypto::mailbox::verify_live_request_signature(&request, request.recipient)
+                .map_err(|_| DeviceManagementError::StaleAccountView)?;
         if certificate.device_id != target || certificate.device_generation != generation {
             continue;
         }

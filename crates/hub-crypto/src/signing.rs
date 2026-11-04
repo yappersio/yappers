@@ -464,7 +464,7 @@ signed_body! {
     [] []
 }
 
-pub(crate) fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoError> {
+pub fn verify_hub_card_signature(card: &HubCard) -> Result<(), CryptoError> {
     card.validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     verify_canonical(

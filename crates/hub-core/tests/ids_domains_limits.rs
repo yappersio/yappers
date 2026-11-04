@@ -750,7 +750,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
         262_000
     );
 
-    assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 3_657);
+    assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 3_704);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);
     assert_eq!(
         limits::max_body_bytes(MessageType::DeviceRoute),

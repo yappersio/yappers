@@ -17,13 +17,13 @@ mod direct;
 mod partial;
 
 #[tokio::test]
-async fn explicit_invite_with_pending_roster_waits_for_existing_account_work() {
+async fn pending_authority_invite_uses_direct_route_without_waiting_for_account_work() {
     let service = CurrentService::new(None).await;
     let (_directory, app, node) = service.account().await;
     let account = node.identity().account_id();
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
-    // Pairing advances the manifest, so this invite must publish new authority.
+    // Pairing makes mailbox discovery stale; the live invite must remain usable.
     let (_sibling_dir, _sibling, _keys) =
         paired::join(&app, &VaultPassword::new(ACCOUNT_PASSWORD)).await;
     let resources = app.mailbox_resources.get(account).unwrap();
@@ -39,17 +39,21 @@ async fn explicit_invite_with_pending_roster_waits_for_existing_account_work() {
         let result = network.prepare_friend_invite(now()).await;
         (result, network)
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(
-        !preparing.is_finished(),
-        "sharing waits for the occupied account lane"
-    );
-    drop(held);
-    let (result, network) = tokio::time::timeout(Duration::from_secs(15), preparing)
+    let (result, network) = tokio::time::timeout(Duration::from_secs(1), preparing)
         .await
         .unwrap()
         .unwrap();
-    result.unwrap();
+    assert!(
+        result
+            .unwrap()
+            .friend_invite
+            .discovery()
+            .unwrap()
+            .ext
+            .direct_card
+            .is_some()
+    );
+    drop(held);
     network.shutdown().await.unwrap();
     service.shutdown().await;
 }
@@ -117,6 +121,7 @@ async fn run(service: CurrentService) {
     let alice_id = a.identity().unwrap().account_id();
     let bob_id = b.identity().unwrap().account_id();
     publish(&alice, &a).await;
+    publish(&bob, &b).await;
     let invite = b.prepare_friend_invite(now()).await.unwrap().friend_invite;
     let requested = a
         .request_friend_invite(
