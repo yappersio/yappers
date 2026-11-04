@@ -192,7 +192,14 @@ fn own_history_without_a_sibling_creates_only_a_fence() {
     assert!(meta(&f, 12).is_none());
     assert!(
         f.store
-            .read(|tx| tables::raw_get(tx, schema::TOMBSTONES, &[12; 32]))
+            .read(|tx| tables::raw_get(
+                tx,
+                schema::TOMBSTONES,
+                &data::tombstone_key(
+                    hub_core::mailbox::ids::CopyId::from_bytes([12; 32]),
+                    f.allocation
+                )
+            ))
             .unwrap()
             .is_some()
     );

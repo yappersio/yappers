@@ -36,19 +36,34 @@ pub(crate) fn metadata(tx: &impl ReadTables, id: CopyId) -> Result<Option<CopyMe
     Ok(row)
 }
 
+/// CopyId leads the key so global identity fencing remains one bounded seek;
+/// the allocation suffix is required for every writer-visible terminal query.
+pub(crate) fn tombstone_key(id: CopyId, allocation: AllocationId) -> Vec<u8> {
+    [id.as_bytes().as_slice(), allocation.as_bytes().as_slice()].concat()
+}
+pub(crate) fn tombstone(tx: &impl ReadTables, id: CopyId) -> Result<Option<(Vec<u8>, u64)>> {
+    let rows = tables::scan_prefix(tx, schema::TOMBSTONES, id.as_bytes(), None, 1, 128)?;
+    rows.into_iter()
+        .next()
+        .map(|(key, value)| {
+            if key.len() != 64 {
+                return Err(StoreError::Integrity);
+            }
+            Ok((key, tables::u64_value(&value)?))
+        })
+        .transpose()
+}
+#[cfg(test)]
 pub(crate) fn retained(tx: &impl ReadTables, id: CopyId, now: u64) -> Result<bool> {
     if let Some(row) = metadata(tx, id)? {
         return Ok(now <= fence(row.header.decode()?.not_after)?);
     }
-    match tables::raw_get(tx, schema::TOMBSTONES, id.as_bytes())? {
-        Some(bytes) => Ok(now <= fence(tables::u64_value(&bytes)?)?),
+    match tombstone(tx, id)? {
+        Some((_, deadline)) => Ok(now <= fence(deadline)?),
         None => Ok(false),
     }
 }
-
-/// A live identity may only prove custody to its authorized allocation.
-/// Terminal fences intentionally contain only CopyId/deadline, so their original
-/// allocation cannot be recovered without changing the frozen 40-byte design.
+/// Live and terminal commitment evidence belongs to the same authorized namespace.
 pub(crate) fn retained_for(
     tx: &impl ReadTables,
     id: CopyId,
@@ -58,7 +73,10 @@ pub(crate) fn retained_for(
     if let Some(row) = metadata(tx, id)? {
         return Ok(row.allocation == allocation && now <= fence(row.header.decode()?.not_after)?);
     }
-    retained(tx, id, now)
+    match tables::raw_get(tx, schema::TOMBSTONES, &tombstone_key(id, allocation))? {
+        Some(bytes) => Ok(now <= fence(tables::u64_value(&bytes)?)?),
+        None => Ok(false),
+    }
 }
 
 pub(crate) fn scope_usage(tx: &impl ReadTables, scope: Scope) -> Result<UsageRow> {
@@ -189,7 +207,7 @@ pub(crate) fn terminalize_copy_tx(
         tables::raw_put(
             tx,
             schema::TOMBSTONES,
-            header.copy_id.as_bytes(),
+            &tombstone_key(header.copy_id, row.allocation),
             &header.not_after.to_be_bytes(),
         )?;
         tables::raw_put(

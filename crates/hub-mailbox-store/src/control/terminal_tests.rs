@@ -95,7 +95,14 @@ fn full_position_sole_reader_removal_terminalizes_before_waiting_slot_installs()
     assert!(meta(&f, 92).is_none());
     assert!(
         f.store
-            .read(|tx| tables::raw_get(tx, schema::TOMBSTONES, &[92; 32]))
+            .read(|tx| tables::raw_get(
+                tx,
+                schema::TOMBSTONES,
+                &crate::data::tombstone_key(
+                    hub_core::mailbox::ids::CopyId::from_bytes([92; 32]),
+                    f.allocation
+                )
+            ))
             .unwrap()
             .is_some()
     );

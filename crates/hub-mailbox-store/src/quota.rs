@@ -12,7 +12,7 @@ use crate::{Result, StoreError};
 /// Modeled per-resident metadata charge, including mutable row and indexes.
 pub(crate) const RESIDENT_OVERHEAD: u64 = 512;
 /// Reserved bytes for each accepted identity's eventual tombstone and expiry index.
-pub(crate) const TERMINAL_BYTES: u64 = 81;
+pub(crate) const TERMINAL_BYTES: u64 = 113; // CopyId32 + allocation32 + deadline8 + expiry-index41
 
 /// An unambiguous resident-accounting namespace; no contact AccountId is stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

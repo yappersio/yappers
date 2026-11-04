@@ -135,3 +135,95 @@ fn own_history_has_allocation_residence_and_only_per_slot_rate_rows() {
         })
         .unwrap();
 }
+
+#[test]
+fn foreign_namespace_never_observes_final_ack_eviction_restart_or_expiry() {
+    for evict in [false, true] {
+        let f = Fixture::new(if evict { 2 } else { 1 });
+        let id = CopyId::from_bytes([91; 32]);
+        let foreign = AllocationId::from_bytes([0xa5; 32]);
+        let request = copy_request(&f, 91, Wake::NONE);
+        submit(&f, &request);
+        let query = |f: &Fixture, allocation| {
+            f.store
+                .read(|tx| data::retained_for(tx, id, allocation, f.clock.wall_ms))
+                .unwrap()
+        };
+        assert!(!query(&f, foreign));
+        assert!(query(&f, f.allocation));
+        let collision = |f: &Fixture| {
+            f.store.write(f.clock, false, |tx, now| {
+                f.store.admit_copy_tx(
+                    tx,
+                    &request.copy,
+                    Placement {
+                        allocation: foreign,
+                        plan: &Plan::DEFAULT_CERTIFICATE,
+                        epoch: 1,
+                        author_slot: None,
+                        grant: None,
+                        pool: PoolKind::ORDINARY,
+                    },
+                    now,
+                )
+            })
+        };
+        assert!(matches!(collision(&f), Err(StoreError::RetryLater)));
+        ack(&f, 0, 91, AckDisposition::STORED);
+        if evict {
+            assert!(meta(&f, 91).unwrap().holder_evidence);
+            f.store
+                .write(f.clock, false, |tx, _| {
+                    crate::eviction::ensure(
+                        tx,
+                        Scope::Allocation(f.allocation),
+                        1,
+                        u64::MAX,
+                        4096,
+                        &mut crate::eviction::Budget::new(),
+                    )
+                })
+                .unwrap()
+                .into_outcome();
+        }
+        assert!(meta(&f, 91).is_none());
+        let mut f = f.reopen();
+        assert!(matches!(collision(&f), Err(StoreError::RetryLater)));
+        assert!(!query(&f, foreign));
+        assert!(query(&f, f.allocation));
+        assert!(matches!(
+            f.store
+                .read(|tx| Ok(data::tombstone(tx, id)?.unwrap().0.len()))
+                .unwrap(),
+            64
+        ));
+        // No terminal timing oracle through PUT's global collision fence either.
+        f.store
+            .read(|tx| {
+                assert!(data::retained(tx, id, f.clock.wall_ms)?);
+                Ok(())
+            })
+            .unwrap();
+        let not_after = request
+            .copy
+            .decode()
+            .unwrap()
+            .header
+            .decode()
+            .unwrap()
+            .not_after;
+        let advance = data::fence(not_after).unwrap() + 1 - f.clock.wall_ms;
+        f.clock.wall_ms += advance;
+        f.clock.monotonic_ms += advance;
+        assert!(!query(&f, foreign));
+        assert!(!query(&f, f.allocation));
+        f.store.sweep_expired(f.clock).unwrap().into_outcome();
+        assert!(
+            f.store
+                .read(|tx| data::tombstone(tx, id))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!query(&f, foreign));
+    }
+}

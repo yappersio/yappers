@@ -174,7 +174,7 @@ impl Store {
             return Ok(committed());
         }
         if tables::raw_get(tx, schema::COPY_META, header.copy_id.as_bytes())?.is_some()
-            || tables::raw_get(tx, schema::TOMBSTONES, header.copy_id.as_bytes())?.is_some()
+            || data::tombstone(tx, header.copy_id)?.is_some()
         {
             return Err(StoreError::RetryLater);
         }
@@ -226,7 +226,7 @@ impl Store {
             tables::raw_put(
                 tx,
                 schema::TOMBSTONES,
-                header.copy_id.as_bytes(),
+                &data::tombstone_key(header.copy_id, placement.allocation),
                 &header.not_after.to_be_bytes(),
             )?;
             tables::raw_put(

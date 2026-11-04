@@ -67,11 +67,11 @@ impl Store {
                     Err(error) => return Err(error),
                 },
                 1 => {
-                    if let Some(bytes) = tables::raw_get(tx, schema::TOMBSTONES, id.as_bytes())? {
-                        if data::fence(tables::u64_value(&bytes)?)? != deadline {
+                    if let Some((tombstone_key, not_after)) = data::tombstone(tx, id)? {
+                        if data::fence(not_after)? != deadline {
                             return Err(StoreError::Integrity);
                         }
-                        tables::remove(tx, schema::TOMBSTONES, id.as_bytes())?;
+                        tables::remove(tx, schema::TOMBSTONES, &tombstone_key)?;
                         data::release_terminal(tx)?;
                         removed += 1;
                     }

@@ -119,7 +119,7 @@ fn due_expiry_backlog_keeps_every_phase_prompt_and_releases_only_due_charges() {
                 tables::raw_put(
                     tx,
                     schema::TOMBSTONES,
-                    id.as_bytes(),
+                    &crate::data::tombstone_key(id, f.allocation),
                     &(expiry - hub_core::limits::ALLOWED_CLOCK_SKEW_MS).to_be_bytes(),
                 )?;
                 tables::raw_put(tx, schema::EXPIRY, &schema::expiry_key(expiry, id, 1), &[])?;
@@ -212,7 +212,7 @@ fn malformed_lookahead_does_not_roll_back_a_valid_expiry_page() {
                 tables::raw_put(
                     tx,
                     schema::TOMBSTONES,
-                    id.as_bytes(),
+                    &crate::data::tombstone_key(id, f.allocation),
                     &(fence - hub_core::limits::ALLOWED_CLOCK_SKEW_MS).to_be_bytes(),
                 )?;
                 tables::raw_put(tx, schema::EXPIRY, &schema::expiry_key(fence, id, 1), &[])?;

@@ -103,10 +103,23 @@ fn verify_inner<D: ReadableDatabase>(message: &D, ledger: &D, config: &StoreConf
         return Err(StoreError::Integrity);
     }
     let mut terminals = bodies;
+    let mut previous_terminal = None;
     walk(&tx, schema::TOMBSTONES, b"", |key, value| {
-        let id = CopyId::from_bytes(key.try_into().map_err(|_| StoreError::Integrity)?);
+        if key.len() != 64 {
+            return Err(StoreError::Integrity);
+        }
+        let id = CopyId::from_bytes(
+            key.get(..32)
+                .ok_or(StoreError::Integrity)?
+                .try_into()
+                .map_err(|_| StoreError::Integrity)?,
+        );
+        if previous_terminal == Some(id) {
+            return Err(StoreError::Integrity);
+        }
+        previous_terminal = Some(id);
         let deadline = tables::u64_value(value)?;
-        if tables::raw_get(&tx, schema::COPY_META, key)?.is_some()
+        if tables::raw_get(&tx, schema::COPY_META, id.as_bytes())?.is_some()
             || tables::raw_get(
                 &tx,
                 schema::EXPIRY,
