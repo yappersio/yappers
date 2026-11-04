@@ -81,6 +81,91 @@ async fn outgoing_request_finishes_initial_credentials_after_startup_signup_fail
 }
 
 #[tokio::test]
+async fn pairing_finishes_reachable_creation_before_a_joiner_goes_offline() {
+    let mut service = CurrentService::new(None).await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    service.configure(&app);
+    service.pause().await;
+    let mut network = AccountNetworkSupervisor::start(Arc::clone(&app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let identity = network.identity().unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .current_control_image(identity.account_id())
+            .unwrap()
+            .is_none()
+    );
+    service.resume().await;
+    service.lookup(&network.push_network().unwrap().endpoint);
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+    service.configure(&joiner);
+    let pending = crate::PendingDevicePairing::start(
+        Arc::clone(&joiner),
+        EndpointMode::LocalOnly,
+        &hub_net::RelayChoice::Default,
+    )
+    .await
+    .unwrap();
+    let qr = hub_core::pairing_code::decode_pairing_qr(pending.pairing_code()).unwrap();
+    let joining = tokio::spawn(pending.complete());
+    network.approve_pairing(&qr).await.unwrap();
+    joining.await.unwrap().unwrap();
+    let owner = app
+        .store()
+        .mailbox()
+        .current_sync_state(identity.account_id())
+        .unwrap()
+        .unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .initial_setup(identity.account_id())
+            .unwrap()
+            .unwrap()
+            .completed
+    );
+    assert!(
+        app.store()
+            .mailbox()
+            .preferred_device_certificate(identity.account_id(), identity.device_id(),)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        owner
+            .rosters
+            .as_slice()
+            .iter()
+            .all(|roster| roster.decode().unwrap().slots.len() == 2)
+    );
+    let joined = joiner.unlock_local_device_windows().unwrap();
+    let catalog = joiner.mailbox_catalog().unwrap();
+    for exact in owner.rosters.as_slice() {
+        let roster = exact.decode().unwrap();
+        joiner
+            .store()
+            .mailbox()
+            .prepare_slot(
+                identity.account_id(),
+                joined.signing_device(),
+                roster.store_id,
+                catalog.pin(roster.store_id).unwrap().service_key(),
+                None,
+            )
+            .unwrap();
+    }
+    // No joiner runtime is started: the approved slot and the main device's setup are durable.
+    network.shutdown().await.unwrap();
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn invite_setup_recovers_then_reuses_confirmed_discovery_offline() {
     tokio::time::timeout(Duration::from_secs(90), async {
         let mut service = CurrentService::new(None).await;

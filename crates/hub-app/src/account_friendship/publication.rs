@@ -24,8 +24,27 @@ pub(super) fn schedule(
     app.current_friend_invite(device, "").is_ok()
 }
 
+/// Already certified paired devices do not need to initialize the root's mailbox.
+pub(super) async fn prepare_request(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    endpoint: &IrohEndpoint,
+    device: &Arc<DeviceKeyBundle>,
+) -> Result<(), LocalHubCardError> {
+    if app
+        .store()
+        .mailbox()
+        .preferred_device_certificate(identity.account_id(), device.device_id())
+        .map_err(mailbox_error)?
+        .is_some()
+    {
+        return Ok(());
+    }
+    prepare_initial(app, identity, endpoint, device).await
+}
+
 /// A failed startup signup retains its creation intent; an attended action can resume it.
-pub(super) async fn prepare_initial(
+async fn prepare_initial(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,
