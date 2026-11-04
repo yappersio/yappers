@@ -58,6 +58,24 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
         [0xc4; 16],
         now_ms,
     );
+    // Manual fixture pins need the same verified backing as pins checked by the runtime.
+    hub_app::reconcile_content_pins(&app, &provider_store, now_ms)
+        .await
+        .unwrap();
+    for blob in [reseed, outgoing] {
+        let record = app
+            .store()
+            .content_pins()
+            .get(blob.content_id)
+            .unwrap()
+            .unwrap();
+        assert!(
+            app.store()
+                .content_pins()
+                .content_pin_verified(&record)
+                .unwrap()
+        );
+    }
 
     // Test round 1, T38: resharing is on by default, so it starts off here.
     replace_content_resource_policy(
