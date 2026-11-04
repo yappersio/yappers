@@ -122,11 +122,10 @@ async fn send_files(
     sent
 }
 
-/// A plain message every 100 ms of paused time throughout a walk of `FILES` references: the
-/// pass never walks again from the start, the mirror ends holding every file, and passes woken
-/// after the walk finished read no page at all. Paused time also runs on while a pin waits for
-/// the blob store, so messages land between a proof and its promotion: the refused promotion
-/// is retried with the stream already verified, never decrypted twice.
+/// Every file's first proof is raced by a plain admission, then retried with its verified
+/// stream. The pass walks once and holds every file; later admissions across several
+/// cooldowns resume the finished walk without reading another page. The injected workload
+/// is bounded independently of paused-time jumps while the blob runtime answers a pin.
 #[tokio::test(start_paused = true)]
 async fn a_busy_space_is_walked_once_and_its_mirror_holds_every_file() {
     let owner = TestAccount::create("mirror-busy-space").await;
@@ -134,32 +133,20 @@ async fn a_busy_space_is_walked_once_and_its_mirror_holds_every_file() {
     let (room, channel) = setup_owned_channel(&owner, base);
     let sent = send_files(&owner, room, channel, FILES, base + 100).await;
     let book = owner.app.scoped_room_runtime.cached_mirrors();
-    // A pass looks at about fourteen candidates between two plain messages.
+    // Yield between candidates while forcing one raced proof for every file.
     book.set_step_delay_for_test(Some(Duration::from_millis(7)));
-    let runtime = spawn_cached_runtime(&owner);
     let admitted = Arc::new(AtomicUsize::new(0));
-    let stop = tokio_util::sync::CancellationToken::new();
-    let chatter = {
-        let app = Arc::clone(&owner.app);
-        let device = owner
-            .unlocked
-            .duplicate()
-            .unwrap()
-            .into_shared_signing_device();
-        let admitted = Arc::clone(&admitted);
-        let stop = stop.clone();
-        tokio::spawn(async move {
-            let mut last = 0;
-            while !stop.is_cancelled() {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                last = test_now_ms().max(last + 1);
-                app.scoped_rooms()
-                    .send_text(&device, room, channel, "chatter", last)
-                    .unwrap();
-                admitted.fetch_add(1, Ordering::AcqRel);
-            }
-        })
-    };
+    let seen = std::sync::Mutex::new(BTreeSet::new());
+    let raced = Arc::clone(&admitted);
+    let (hook, _) = admitting_hook(&owner, room, channel, move |content, _| {
+        let first = seen.lock().unwrap().insert(content);
+        if first {
+            raced.fetch_add(1, Ordering::AcqRel);
+        }
+        first
+    });
+    book.set_pin_hook_for_test(Some(hook));
+    let runtime = spawn_cached_runtime(&owner);
     owner
         .app
         .scoped_rooms()
@@ -174,21 +161,35 @@ async fn a_busy_space_is_walked_once_and_its_mirror_holds_every_file() {
     let walked = book.page_reads_for_test();
     let during = admitted.load(Ordering::Acquire);
     let finished = progress(&owner, room);
-    // The chatter goes on across several cooldowns; each pass it wakes resumes finished.
+    // Admissions across several cooldowns must still resume the finished walk.
+    for _ in 0..3 {
+        owner
+            .app
+            .scoped_rooms()
+            .send_text(
+                owner.device(),
+                room,
+                channel,
+                "after the walk",
+                test_now_ms(),
+            )
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+    }
     tokio::time::sleep(Duration::from_secs(10)).await;
     wait_for(guard, || {
         let progress = progress(&owner, room);
         progress.complete && progress.epoch > finished.epoch
     })
     .await;
-    stop.cancel();
-    chatter.await.unwrap();
     runtime.shutdown().await.unwrap();
+    book.set_pin_hook_for_test(None);
     book.set_step_delay_for_test(None);
     assert!(
         during >= 10,
         "only {during} plain messages landed during the walk"
     );
+    assert_eq!(during, FILES, "every file first races a plain admission");
     // One walk reads the file pages and one page of each other, empty, channel; one more
     // read is slack for a page read again after a rare abort.
     let pages = FILES.div_ceil(PAGE);
