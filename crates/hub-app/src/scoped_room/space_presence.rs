@@ -2579,7 +2579,7 @@ impl ScopedSpacePresence {
         state: &Arc<hub_room::GovernanceState>,
         local: AccountId,
         now: u64,
-        blocked: Arc<BTreeSet<AccountId>>,
+        blocked: Arc<crate::scoped_room::blocks::BlockedAccounts>,
     ) -> Option<u32> {
         let mut book = self.state();
         let announces = book.sharing.is_on() && !book.offline;
@@ -4095,7 +4095,7 @@ fn contact_visibility_row(
     hidden: &BTreeSet<AccountId>,
     known: &BTreeSet<AccountId>,
     seen: &BTreeMap<AccountId, u64>,
-    blocked: &BTreeSet<AccountId>,
+    blocked: &crate::scoped_room::blocks::BlockedAccounts,
 ) -> ScopedContactPresence {
     let online = !partial && online.contains(&peer);
     let hidden = blocked.contains(&peer) || !online && hidden.contains(&peer);
@@ -4286,10 +4286,15 @@ mod tests {
             let mut book = presence.state();
             let room = book.rooms.get_mut(&room_id).unwrap();
             assert_eq!(room.online_count.len(), 2);
+            assert_eq!(
+                room.online_count.visible(),
+                0,
+                "unknown blocks defer presence"
+            );
             room.online_count
-                .blocked(Arc::new(BTreeSet::from([account(1)])));
+                .blocked(Arc::new(BTreeSet::from([account(1)]).into()));
             assert_eq!(room.online_count.visible(), 1);
-            room.online_count.blocked(Arc::new(BTreeSet::new()));
+            room.online_count.blocked(Arc::new(BTreeSet::new().into()));
             assert_eq!(room.online_count.visible(), 2);
         }
         presence.admit(
@@ -5230,16 +5235,40 @@ mod contact_visibility_tests {
         let known = online.clone();
         let seen = BTreeMap::from([(peer, 1000)]);
         let none = BTreeSet::new();
-        let visible = contact_visibility_row(peer, false, &online, &none, &known, &seen, &none);
+        let visible = contact_visibility_row(
+            peer,
+            false,
+            &online,
+            &none,
+            &known,
+            &seen,
+            &super::super::blocks::BlockedAccounts::Known(none.clone()),
+        );
         assert!(visible.online);
         assert!(!visible.hidden);
         assert_eq!(visible.last_seen_ms, None);
-        let hidden = contact_visibility_row(peer, false, &none, &known, &known, &seen, &none);
+        let hidden = contact_visibility_row(
+            peer,
+            false,
+            &none,
+            &known,
+            &known,
+            &seen,
+            &super::super::blocks::BlockedAccounts::Known(none.clone()),
+        );
         assert!(!hidden.online);
         assert!(hidden.hidden);
         assert!(!hidden.visibility_known);
         assert_eq!(hidden.last_seen_ms, None);
-        let partial = contact_visibility_row(peer, true, &online, &none, &known, &seen, &none);
+        let partial = contact_visibility_row(
+            peer,
+            true,
+            &online,
+            &none,
+            &known,
+            &seen,
+            &super::super::blocks::BlockedAccounts::Known(none.clone()),
+        );
         assert!(!partial.online);
         assert!(!partial.visibility_known);
         assert_eq!(partial.last_seen_ms, None);
@@ -5249,13 +5278,28 @@ mod contact_visibility_tests {
         let peer = AccountId::from_bytes([4; 32]);
         let none = BTreeSet::new();
         let seen = BTreeMap::from([(peer, 1000)]);
-        let unknown = contact_visibility_row(peer, false, &none, &none, &none, &seen, &none);
+        let unknown = contact_visibility_row(
+            peer,
+            false,
+            &none,
+            &none,
+            &none,
+            &seen,
+            &super::super::blocks::BlockedAccounts::Known(none.clone()),
+        );
         assert!(!unknown.online);
         assert!(!unknown.visibility_known);
         assert_eq!(unknown.last_seen_ms, None);
         let blocked = BTreeSet::from([peer]);
-        let denied =
-            contact_visibility_row(peer, false, &blocked, &none, &blocked, &seen, &blocked);
+        let denied = contact_visibility_row(
+            peer,
+            false,
+            &blocked,
+            &none,
+            &blocked,
+            &seen,
+            &super::super::blocks::BlockedAccounts::Known(blocked.clone()),
+        );
         assert!(!denied.online);
         assert!(denied.hidden);
         assert_eq!(denied.last_seen_ms, None);

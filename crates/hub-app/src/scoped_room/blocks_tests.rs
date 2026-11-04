@@ -224,11 +224,30 @@ fn a_block_is_read_at_the_next_check() {
     assert!(blocks::is_blocked(&owner.app, blocked));
     assert_eq!(
         *blocks::blocked_accounts(&owner.app),
-        BTreeSet::from([blocked])
+        blocks::BlockedAccounts::Known(BTreeSet::from([blocked]))
     );
 
     blocks::set_blocked_for_test(&owner.app, &[]);
     assert!(!blocks::is_blocked(&owner.app, blocked));
+}
+
+#[test]
+fn a_cold_block_read_failure_defers_peers_and_retries() {
+    let owner = TestAccount::create("s40-cold-failed-read");
+    let peer = AccountId::from_bytes([9; 32]);
+    blocks::fail_reads_for_test(&owner.app, true);
+    assert_eq!(
+        *blocks::blocked_accounts(&owner.app),
+        blocks::BlockedAccounts::Unknown
+    );
+    assert!(blocks::is_blocked(&owner.app, peer));
+    blocks::fail_reads_for_test(&owner.app, false);
+    assert!(
+        !blocks::is_blocked(&owner.app, peer),
+        "a cold failure must be retried without invalidation"
+    );
+    blocks::set_blocked_for_test(&owner.app, &[peer]);
+    assert!(blocks::is_blocked(&owner.app, peer));
 }
 
 /// Plan slice S40: a read that fails never lifts a block -- the set last

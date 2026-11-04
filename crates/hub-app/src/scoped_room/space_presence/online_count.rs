@@ -9,7 +9,7 @@ use std::{
 pub(super) struct OnlineCount {
     accounts: BTreeMap<AccountId, u64>,
     deadlines: BTreeSet<(u64, AccountId)>,
-    blocked: Arc<BTreeSet<AccountId>>,
+    blocked: Arc<crate::scoped_room::blocks::BlockedAccounts>,
     visible: usize,
 }
 impl OnlineCount {
@@ -31,17 +31,30 @@ impl OnlineCount {
             }
         }
     }
-    pub(super) fn blocked(&mut self, blocked: Arc<BTreeSet<AccountId>>) {
+    pub(super) fn blocked(&mut self, blocked: Arc<crate::scoped_room::blocks::BlockedAccounts>) {
         if Arc::ptr_eq(&self.blocked, &blocked) {
             return;
         }
-        for account in self.blocked.symmetric_difference(&blocked) {
-            if self.accounts.contains_key(account) {
-                if blocked.contains(account) {
-                    self.visible -= 1;
-                } else {
-                    self.visible += 1;
+        use crate::scoped_room::blocks::BlockedAccounts;
+        match (self.blocked.as_ref(), blocked.as_ref()) {
+            (BlockedAccounts::Known(old), BlockedAccounts::Known(new)) => {
+                for account in old.symmetric_difference(new) {
+                    if self.accounts.contains_key(account) {
+                        if new.contains(account) {
+                            self.visible -= 1;
+                        } else {
+                            self.visible += 1;
+                        }
+                    }
                 }
+            }
+            (_, BlockedAccounts::Unknown) => self.visible = 0,
+            (BlockedAccounts::Unknown, BlockedAccounts::Known(new)) => {
+                self.visible = self
+                    .accounts
+                    .keys()
+                    .filter(|account| !new.contains(account))
+                    .count();
             }
         }
         self.blocked = blocked;

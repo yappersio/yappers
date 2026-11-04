@@ -42,7 +42,10 @@ pub(crate) fn space_scope_operations_for_tests(
 /// them (`super::blocks`), for `friend_private_decision`'s unblock tests,
 /// which sit outside `scoped_room`.
 pub(crate) fn blocked_accounts_for_tests(app: &HubApp) -> BTreeSet<AccountId> {
-    blocks::blocked_accounts(app).as_ref().clone()
+    match blocks::blocked_accounts(app).as_ref() {
+        blocks::BlockedAccounts::Known(blocked) => blocked.clone(),
+        blocks::BlockedAccounts::Unknown => panic!("test block index is unreadable"),
+    }
 }
 
 /// `prefix` padded to exactly `bytes` UTF-8 bytes with four-byte characters,
