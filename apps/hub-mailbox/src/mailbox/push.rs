@@ -38,6 +38,12 @@ pub enum PushAdapterError {
     Store(#[from] StoreError),
 }
 
+/// One bounded dispatch result, including a gateway-wide admission delay.
+pub(crate) struct PushDispatchTurn {
+    pub(crate) attempted: usize,
+    pub(crate) retry_after: Option<Duration>,
+}
+
 impl PushGateway {
     /// Adapts the existing endpoint-signed POST /v1/wake protocol without starting network work.
     pub fn new(url: &str, key: iroh::SecretKey) -> Result<Self, PushAdapterError> {
@@ -51,6 +57,12 @@ impl PushGateway {
     }
     /// Claims, sends and records one bounded provider batch; all provider I/O occurs after commit.
     pub async fn flush(&self, service: &Service) -> Result<usize, PushAdapterError> {
+        Ok(self.flush_turn(service).await?.attempted)
+    }
+    pub(crate) async fn flush_turn(
+        &self,
+        service: &Service,
+    ) -> Result<PushDispatchTurn, PushAdapterError> {
         let _turn = self.turn.try_lock().map_err(|_| PushAdapterError::Busy)?;
         if !service.shared.config.push_enabled
             || self.endpoint != service.shared.config.endpoint_key.public_key().into_bytes()
@@ -59,14 +71,22 @@ impl PushGateway {
                 "gateway signer does not match this service".into(),
             ));
         }
-        flush_with(&self.client, service).await
+        flush_turn_with(&self.client, service).await
     }
 }
 
+#[cfg(test)]
 pub(super) async fn flush_with(
     sink: &impl WakeSink,
     service: &Service,
 ) -> Result<usize, PushAdapterError> {
+    Ok(flush_turn_with(sink, service).await?.attempted)
+}
+
+pub(super) async fn flush_turn_with(
+    sink: &impl WakeSink,
+    service: &Service,
+) -> Result<PushDispatchTurn, PushAdapterError> {
     let store = service.shared.store()?;
     let sample = (service.shared.config.clock)().ok_or(PushAdapterError::Clock)?;
     let claims = tokio::task::spawn_blocking(move || {
@@ -75,32 +95,43 @@ pub(super) async fn flush_with(
     .await
     .map_err(|_| PushAdapterError::Worker)??;
     if claims.is_empty() {
-        return Ok(0);
+        return Ok(PushDispatchTurn {
+            attempted: 0,
+            retry_after: None,
+        });
     }
     let wakes = claims
         .iter()
         .map(|claim| claim.wake().clone())
         .collect::<Vec<_>>();
     let (results, retry) = match sink.send(wakes).await {
-        Ok(results) if results.len() == claims.len() => (results, 0),
-        Ok(_) | Err(BatchError::Refused) => (vec![PushWakeResult::RETRY; claims.len()], 60_000),
-        Err(BatchError::Retry) => (vec![PushWakeResult::RETRY; claims.len()], 1_000),
+        Ok(results) if results.len() == claims.len() => (results, None),
+        Ok(_) | Err(BatchError::Refused) => {
+            (vec![PushWakeResult::RETRY; claims.len()], Some(60_000))
+        }
+        Err(BatchError::Retry) => (vec![PushWakeResult::RETRY; claims.len()], Some(1_000)),
         Err(BatchError::RateLimited(wait)) => (
             vec![PushWakeResult::RETRY; claims.len()],
-            u32::try_from(wait.min(Duration::from_secs(60)).as_millis()).unwrap_or(60_000),
+            Some(u32::try_from(wait.min(Duration::from_secs(60)).as_millis()).unwrap_or(60_000)),
         ),
     };
     let store = service.shared.store()?;
     let sample = (service.shared.config.clock)().ok_or(PushAdapterError::Clock)?;
     let count = claims.len();
+    let retry_ms = retry.unwrap_or(0);
     tokio::task::spawn_blocking(move || {
         let outcomes = claims.iter().zip(results).collect::<Vec<_>>();
         store
-            .complete_wakes(sample, &outcomes, retry)?
+            .complete_wakes(sample, &outcomes, retry_ms)?
             .into_outcome();
         Ok::<_, StoreError>(())
     })
     .await
     .map_err(|_| PushAdapterError::Worker)??;
-    Ok(count)
+    Ok(PushDispatchTurn {
+        attempted: count,
+        // A whole-batch refusal applies to the gateway, not just these claims.
+        // Keep later batches behind that admission delay as well.
+        retry_after: retry.map(|wait| Duration::from_millis(u64::from(wait).max(1_000))),
+    })
 }
