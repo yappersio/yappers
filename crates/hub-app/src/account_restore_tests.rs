@@ -1805,8 +1805,8 @@ async fn normal_restore_service_reconnects_then_ready_keeps_the_same_endpoint() 
     use hub_net::EndpointMode;
     use std::sync::Arc;
     use tokio::time::{Duration, timeout};
+    let mut mailbox = crate::service_test_support::CurrentService::new(None).await;
     timeout(Duration::from_secs(240), async {
-        let mut mailbox = crate::service_test_support::CurrentService::new(None).await;
         let fixture = joined_friend_restore_fixture_with_service(Some(&mut mailbox)).await;
         let handoff = fixture.runtime.shutdown_into_local_handoff().await.unwrap();
         let activated = fixture

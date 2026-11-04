@@ -125,10 +125,7 @@ pub(crate) async fn send_friend_accept_on_endpoint(
             | hub_store::OutboxReceiptApplyOutcome::HistoricalSignal { .. } => None,
         }
     };
-    let path = if matches!(
-        tokio::time::timeout(FRIEND_DIRECT_WAIT, direct).await,
-        Ok(Some(()))
-    ) {
+    let path = if matches!(direct_opportunity(direct).await, Ok(Some(()))) {
         FriendDeliveryPath::DirectReceipt
     } else {
         FriendDeliveryPath::Deferred

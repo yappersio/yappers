@@ -723,8 +723,8 @@ async fn a_transient_network_start_failure_is_tried_again_until_the_network_runs
 #[cfg(windows)]
 #[tokio::test]
 async fn a_transient_restart_recovers_through_startup_retries_and_keeps_its_failure() {
+    let mailbox = super::mailbox_test_support::Mailbox::new().await;
     tokio::time::timeout(Duration::from_secs(120), async {
-        let mailbox = super::mailbox_test_support::Mailbox::new().await;
         let directory = tempfile::tempdir().unwrap();
         let state = Arc::new(
             DesktopState::open_with_network(
@@ -820,9 +820,10 @@ async fn a_transient_restart_recovers_through_startup_retries_and_keeps_its_fail
 #[cfg(windows)]
 #[tokio::test]
 async fn a_restart_retry_is_cancelled_by_a_new_generation_or_shutdown() {
-    tokio::time::timeout(Duration::from_secs(120), async {
-        for shutdown in [false, true] {
-            let mailbox = super::mailbox_test_support::Mailbox::new().await;
+    for shutdown in [false, true] {
+        let mailbox = super::mailbox_test_support::Mailbox::new().await;
+        // Two bounded cases retain at most 120 seconds of flow time, excluding fixture queues.
+        tokio::time::timeout(Duration::from_secs(60), async {
             let directory = tempfile::tempdir().unwrap();
             let state = Arc::new(
                 DesktopState::open_with_network(
@@ -900,10 +901,10 @@ async fn a_restart_retry_is_cancelled_by_a_new_generation_or_shutdown() {
             }
             runner.await.unwrap();
             mailbox.shutdown().await;
-        }
-    })
-    .await
-    .expect("restart cancellation must finish");
+        })
+        .await
+        .expect("restart cancellation must finish");
+    }
 }
 
 // The desktop account helper uses the real platform vault. Linux coverage belongs
@@ -3073,8 +3074,9 @@ impl PairedLifecycleTaskGroup {
 }
 
 #[cfg(windows)]
-async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApproverPhase> {
-    let mailbox = super::mailbox_test_support::Mailbox::new().await;
+async fn paired_lifecycle_mailbox_approver_phase(
+    mailbox: super::mailbox_test_support::Mailbox,
+) -> Box<PairedLifecycleApproverPhase> {
     let approver_directory = tempfile::tempdir().unwrap();
     let approver = Arc::new(
         DesktopState::open_with_network(
@@ -4134,6 +4136,8 @@ fn paired_lifecycle_no_detached_registered_child() {
 #[test]
 fn desktop_pairing_reuses_account_network_and_returns_real_device() {
     let runtime = paired_lifecycle_runtime();
+    // Shared fixture admission is test scheduling; the lifecycle deadline starts afterward.
+    let mailbox = runtime.block_on(super::mailbox_test_support::Mailbox::new());
     let group = Arc::new(PairedLifecycleTaskGroup::default());
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
     let approver = paired_lifecycle_block_on_phase(
@@ -4141,7 +4145,7 @@ fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         &group,
         deadline,
         "mailbox/approver-init",
-        paired_lifecycle_phase_command(paired_lifecycle_mailbox_approver_phase),
+        paired_lifecycle_phase_command(move || paired_lifecycle_mailbox_approver_phase(mailbox)),
     )
     .unwrap_or_else(|failure| {
         paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)

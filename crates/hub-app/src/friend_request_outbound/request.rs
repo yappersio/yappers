@@ -64,7 +64,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
             .await
             .ok()
     };
-    let _ = tokio::time::timeout(FRIEND_DIRECT_WAIT, direct).await;
+    let _ = direct_opportunity(direct).await;
     // R's empty EOF carries no authenticated admission receipt.
     Ok(FriendControlDelivery {
         peer_account: peer_card.unsigned.account_id,

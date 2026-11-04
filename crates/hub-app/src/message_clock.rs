@@ -206,6 +206,14 @@ pub(crate) fn spawn(
 #[derive(Debug)]
 pub(crate) struct MessageClockTask(tokio::task::JoinHandle<()>);
 
+impl MessageClockTask {
+    /// Join cancellation before the endpoint's pinned UDP port can be rebound.
+    pub(crate) async fn shutdown(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
 impl Drop for MessageClockTask {
     fn drop(&mut self) {
         self.0.abort();
@@ -376,6 +384,41 @@ fn jitter_ms(range_ms: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn shutdown_releases_a_stalled_clocks_endpoint_before_returning() {
+        let endpoint = hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[0x7b; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let address = endpoint
+            .addr()
+            .ip_addrs()
+            .find(|addr| addr.is_ipv4())
+            .copied()
+            .unwrap();
+        let held = endpoint.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let task = MessageClockTask(tokio::spawn(async move {
+            let _held = held;
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }));
+        ready.await.unwrap();
+        endpoint.close().await;
+        drop(endpoint);
+        assert!(
+            std::net::UdpSocket::bind(address).is_err(),
+            "the stalled task still owns the socket"
+        );
+        task.shutdown().await;
+        // A synchronous rebind leaves no scheduling grace for an aborted, unjoined task.
+        let _rebound = std::net::UdpSocket::bind(address)
+            .expect("clock shutdown must release its endpoint clone before returning");
+    }
+
     use super::*;
 
     const RAW: u64 = 1_760_000_000_000;

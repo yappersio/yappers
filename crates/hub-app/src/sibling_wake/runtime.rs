@@ -10,6 +10,11 @@ impl Drop for SiblingWakeRuntime {
     }
 }
 impl SiblingWakeRuntime {
+    pub(crate) async fn shutdown(mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+
     pub(crate) fn spawn(network: PushNetwork, sessions: ScopedRoomSessionClient) -> Self {
         Self(tokio::spawn(run(network, sessions)))
     }
@@ -303,5 +308,44 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn shutdown_releases_a_stalled_wakes_endpoint_before_returning() {
+        let endpoint = hub_net::EndpointConfig::new(
+            hub_net::IrohSecretKey::from_bytes(&[0x7c; 32]),
+            hub_net::EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let address = endpoint
+            .addr()
+            .ip_addrs()
+            .find(|addr| addr.is_ipv4())
+            .copied()
+            .unwrap();
+        let held = endpoint.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let task = SiblingWakeRuntime(tokio::spawn(async move {
+            let _held = held;
+            started.send(()).unwrap();
+            std::future::pending::<()>().await;
+        }));
+        ready.await.unwrap();
+        endpoint.close().await;
+        drop(endpoint);
+        assert!(
+            std::net::UdpSocket::bind(address).is_err(),
+            "the stalled task still owns the socket"
+        );
+        task.shutdown().await;
+        let _rebound = std::net::UdpSocket::bind(address)
+            .expect("wake shutdown must release its endpoint clone before returning");
     }
 }
