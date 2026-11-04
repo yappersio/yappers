@@ -32,8 +32,8 @@ fn reply(target: u8, text: &str) -> DirectMessageReply {
 }
 
 #[test]
-fn reply_vectors_round_trip_and_maximum_hits_the_exact_bound() {
-    let maximum = reply(6, &"d".repeat(DIRECT_MESSAGE_TEXT_BYTES));
+fn reply_vectors_round_trip_at_the_character_and_byte_bounds() {
+    let maximum = reply(6, &"\u{1f980}".repeat(4_000));
     for (name, value) in [
         ("value", reply(5, "on my way")),
         ("maximum", maximum.clone()),
@@ -45,10 +45,7 @@ fn reply_vectors_round_trip_and_maximum_hits_the_exact_bound() {
             value
         );
     }
-    assert_eq!(
-        encode_canonical_body(&maximum).unwrap().len(),
-        DIRECT_MESSAGE_REPLY_BYTES
-    );
+    assert!(encode_canonical_body(&maximum).unwrap().len() <= DIRECT_MESSAGE_REPLY_BYTES);
 }
 
 #[test]
@@ -134,7 +131,7 @@ fn attachments_round_trip_and_maximum_hits_the_exact_bound() {
     };
     let maximum = attachments(
         Some(9),
-        &"t".repeat(DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES),
+        &"\u{1f980}".repeat(DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES / 4),
         (1..=u8::try_from(DIRECT_MESSAGE_ATTACHMENTS).unwrap())
             .map(largest)
             .collect(),
@@ -242,9 +239,9 @@ fn edit_and_delete_match_golden_bytes_and_round_trip() {
         edit(5, "fixed")
     );
 
-    let maximum = edit(6, &"e".repeat(DIRECT_MESSAGE_TEXT_BYTES));
+    let maximum = edit(6, &"\u{1f980}".repeat(4_000));
     let encoded = encode_canonical_body(&maximum).unwrap();
-    assert_eq!(encoded.len(), DIRECT_MESSAGE_EDIT_BYTES);
+    assert!(encoded.len() <= DIRECT_MESSAGE_EDIT_BYTES);
     assert_eq!(
         decode_canonical_body::<DirectMessageEdit>(&encoded).unwrap(),
         maximum

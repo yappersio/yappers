@@ -745,7 +745,7 @@ fn attachments_envelope(
 }
 
 fn attachments_body(reply_to: Option<DeliveryId>, text: &str, marker: u8) -> Vec<u8> {
-    encode_canonical_body(&DirectMessageAttachments {
+    unchecked_plaintext(&DirectMessageAttachments {
         version: WireVersion::new(),
         reply_to,
         text: DirectMessageAttachmentsText::new(text.to_owned()).unwrap(),
@@ -780,7 +780,7 @@ fn reply_envelope(
 }
 
 fn reply_body(reply_to: DeliveryId, text: &str) -> Vec<u8> {
-    encode_canonical_body(&DirectMessageReply {
+    unchecked_plaintext(&DirectMessageReply {
         version: WireVersion::new(),
         reply_to,
         text: DirectMessageText::new(text.to_owned()).unwrap(),
@@ -915,3 +915,10 @@ mod repair_tests;
 mod sibling_changes_tests;
 mod timestamp_floor_tests;
 mod unbounded_tests;
+
+// Modified-peer fixtures bypass encoder validation while retaining canonical framing.
+fn unchecked_plaintext<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, postcard::Error> {
+    let mut bytes = postcard::to_allocvec(value)?;
+    assert_eq!(bytes.pop(), Some(0));
+    Ok(bytes)
+}

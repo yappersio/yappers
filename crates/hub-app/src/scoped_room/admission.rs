@@ -1696,7 +1696,6 @@ impl ScopedRoomUseCases {
             for (operation, outcome) in admitted.outcomes {
                 let operation_id = operation.unsigned.operation_id;
                 match outcome {
-
                     GovernanceOutcome::Store => {
                         report.admitted.push(operation_id);
                         admitted_ops.insert(operation_id, operation.clone());
@@ -1810,7 +1809,7 @@ impl ScopedRoomUseCases {
             let mut next = Vec::new();
             for operation in waiting {
                 let operation_id = operation.unsigned.operation_id;
-                if index_batch.oversized_new_object(&operation, &carried_objects)? {
+                if index_batch.oversized_message_object(&operation, &carried_objects)? {
                     report.rejected.push(ScopedAdmissionRejection {
                         operation_id,
                         reason: ScopedAdmissionRejectReason::Authorization(

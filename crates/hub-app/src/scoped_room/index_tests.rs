@@ -1618,7 +1618,7 @@ fn held_content_stays_off_gossip_until_its_hold_clears() {
 /// transaction look later. The store adds its heads, chain tip, revision and
 /// admission-log rows. Local rows preserve the admission-time word-filter rule and
 /// text policy, so this stays a fixed budget independent of channel history.
-const PLAIN_MESSAGE_ROWS: usize = 16;
+const PLAIN_MESSAGE_ROWS: usize = 15;
 
 /// PERF1, P2.1 and S5: admitting another account's plain text message into
 /// a device that opened the channel's key writes at most
@@ -1683,10 +1683,6 @@ fn a_plain_message_admission_writes_few_rows_and_checks_its_mention_itself() {
     }
     assert_eq!(
         rows.index.get(&RoomScopedIndexTable::WordFilterAdmissions),
-        Some(&1)
-    );
-    assert_eq!(
-        rows.index.get(&RoomScopedIndexTable::TextAdmissions),
         Some(&1)
     );
     assert!(rows.total() <= PLAIN_MESSAGE_ROWS, "{rows:?}");

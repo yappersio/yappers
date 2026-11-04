@@ -265,8 +265,8 @@ impl ChannelMessageReplyReference {
 }
 
 impl ChannelMessagePayload {
-    /// Admission policy for new content, separate from decoding historical stored payloads.
-    pub fn validate_new_content(&self) -> Result<(), crate::bounded::LimitError> {
+    /// Shared character check for every admission and opening.
+    pub fn validate_text(&self) -> Result<(), crate::bounded::LimitError> {
         if let Some(text) = &self.text {
             crate::bounded::check_characters(text.as_str(), crate::limits::MESSAGE_TEXT_CHARS)?;
         }
@@ -274,6 +274,8 @@ impl ChannelMessagePayload {
     }
 
     pub fn validate_shape(&self) -> Result<(), ChannelMessagePayloadError> {
+        self.validate_text()
+            .map_err(|_| ChannelMessagePayloadError::InvalidText)?;
         match &self.text {
             Some(text) if text.as_str().is_empty() => {
                 return Err(ChannelMessagePayloadError::InvalidText);

@@ -215,7 +215,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// names any other version, or none, rebuilds before this device serves
 /// another read of it ([`ensure_index_ready`]). Version 8: a lane position
 /// no anchor covers has no effect, and pacing binds every create.
-const INDEX_VERSION: u32 = 11;
+const INDEX_VERSION: u32 = 12;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -1487,10 +1487,7 @@ impl<'a> Rows<'a> {
 
     /// The store under a batch's reads of `table`, if any.
     fn base_store(&self, table: Table) -> Option<&'a Store> {
-        if matches!(
-            table,
-            Table::LossSnapshots | Table::WordFilterAdmissions | Table::TextAdmissions
-        ) {
+        if matches!(table, Table::LossSnapshots | Table::WordFilterAdmissions) {
             Some(self.snapshots)
         } else {
             self.index
@@ -2679,11 +2676,11 @@ impl<'a> IndexBatch<'a> {
         created_at_ms: u64,
         original_anchor: Option<&RoomScopedAnchor>,
     ) -> Result<ContentStanding, ScopedRoomError> {
-        if self
-            .rows
-            .get(Table::TextAdmissions, &content_key(operation_id))?
-            .as_deref()
-            == Some(&[2])
+        // Re-evaluate immutable plaintext when its key/object are available, including an
+        // index rebuild. The rule is identical to admission and opening; no stored marker.
+        if matches!(kind, ContentKind::Create | ContentKind::Edit)
+            && let Some(operation) = self.operation(chain.lane_scope, operation_id)?
+            && self.oversized_message_object(&operation, &BTreeMap::new())?
         {
             return Ok(ContentStanding::NoEffect(
                 ScopedRejectReason::InvalidPayload,
@@ -3247,12 +3244,6 @@ impl<'a> IndexBatch<'a> {
 
         let state = self.state()?;
         if matches!(row.kind, ContentKind::Create | ContentKind::Edit) {
-            if self.judging == Judging::Admission {
-                let key = content_key(operation_id);
-                if self.rows.get(Table::TextAdmissions, &key)?.is_none() {
-                    self.rows.put(Table::TextAdmissions, &key, vec![1]);
-                }
-            }
             super::word_filter::admission::record(
                 &mut self.rows,
                 self.room_id,
@@ -5684,6 +5675,17 @@ impl<'a> IndexBatch<'a> {
 /// Whether a create stored as `standing`, with `tombstones` tombstones with
 /// effect, shows undeleted, as what this device's decrypt worker derives
 /// from it requires (ADR 0055 plan slice S46f, `super::derived`).
+// Read only the borrowed plaintext prefix. This keeps malformed-payload handling unchanged
+// while applying the same character rule regardless of arrival, storage or rebuild history.
+fn exceeds_text_limit(plaintext: &[u8]) -> bool {
+    let Ok(((_, Some(text)), _)) =
+        postcard::take_from_bytes::<(hub_core::wire::WireVersion, Option<&str>)>(plaintext)
+    else {
+        return false;
+    };
+    hub_core::bounded::check_characters(text, hub_core::limits::MESSAGE_TEXT_CHARS).is_err()
+}
+
 fn derives(standing: ContentStanding, tombstones: u32) -> bool {
     standing == ContentStanding::Effective && tombstones == 0
 }
@@ -5722,26 +5724,22 @@ impl<'a> IndexBatch<'a> {
         Ok(self.rows.into_delta())
     }
 
-    /// New opaque content is checked as soon as this device can open it. A refusal is kept
-    /// beside admission policy so a later governance/index rebuild cannot revive the payload.
+    /// Plaintext validity is deterministic. Recompute it whenever content can be opened;
+    /// no arrival-time marker or separate durable refusal table is needed.
     pub(super) fn refuse_oversized_text(
         &mut self,
         operation_id: RoomOperationId,
         plaintext: &[u8],
     ) -> Result<bool, ScopedRoomError> {
         let key = content_key(operation_id);
-        if self.rows.get(Table::TextAdmissions, &key)?.is_none() {
+        if !exceeds_text_limit(plaintext) {
             return Ok(false);
         }
-        let Ok(body) = ChannelMessageBody::decode(plaintext) else {
+        let Some(mut row) = self
+            .content(operation_id)?
+            .filter(|row| matches!(row.kind, ContentKind::Create | ContentKind::Edit))
+        else {
             return Ok(false);
-        };
-        if body.payload.validate_new_content().is_ok() {
-            return Ok(false);
-        }
-        self.rows.put(Table::TextAdmissions, &key, vec![2]);
-        let Some(mut row) = self.content(operation_id)? else {
-            return Ok(true);
         };
         row.standing = ContentStanding::NoEffect(ScopedRejectReason::InvalidPayload);
         self.rows.put(Table::Content, &key, row.encode());
@@ -5769,7 +5767,7 @@ impl<'a> IndexBatch<'a> {
         Ok(true)
     }
 
-    pub(super) fn oversized_new_object(
+    pub(super) fn oversized_message_object(
         &mut self,
         operation: &SignedRoomScopedOperation,
         objects: &BTreeMap<ChannelObjectCommitmentDigest, hub_store::RoomScopedAdmissionObject>,
@@ -5793,15 +5791,19 @@ impl<'a> IndexBatch<'a> {
             return Ok(false);
         };
         let Some(plaintext) = derived::open_publication(operation, &key, |digest| {
-            Ok(objects
-                .get(&digest)
-                .map(|object| Cow::Borrowed(object.ciphertext.as_slice())))
+            if let Some(object) = objects.get(&digest) {
+                return Ok(Some(Cow::Borrowed(object.ciphertext.as_slice())));
+            }
+            Ok(self
+                .app
+                .store()
+                .room_scoped_object(digest)?
+                .map(|object| Cow::Owned(object.ciphertext)))
         })?
         else {
             return Ok(false);
         };
-        Ok(ChannelMessageBody::decode(&plaintext)
-            .is_ok_and(|body| body.payload.validate_new_content().is_err()))
+        Ok(exceeds_text_limit(&plaintext))
     }
 
     /// Queues `operation_id` for the worker again: stored content whose

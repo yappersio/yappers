@@ -653,7 +653,11 @@ fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
                 let encrypted = hub_crypto::encrypt_channel_object_with_epoch(
                     &key,
                     &identity,
-                    &encode_canonical_body(&payload).unwrap(),
+                    &{
+                        let mut bytes = postcard::to_allocvec(&payload).unwrap();
+                        bytes.pop();
+                        bytes
+                    },
                     &mut OsEntropy,
                 )
                 .unwrap();
@@ -696,19 +700,6 @@ fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
                 );
                 if defer {
                     rooms.run_decrypt_chunk(owner.device(), room).unwrap();
-                    if !accepted {
-                        assert_eq!(
-                            owner
-                                .app
-                                .store()
-                                .room_scoped_index_get(
-                                    hub_store::RoomScopedIndexTable::TextAdmissions,
-                                    id.as_bytes()
-                                )
-                                .unwrap(),
-                            Some(vec![2])
-                        );
-                    }
                     for rebuilt in [false, true] {
                         if rebuilt {
                             super::index::force_stale_for_test(owner.app.store(), room).unwrap();
@@ -729,36 +720,6 @@ fn modified_peer_space_content_refuses_four_thousand_and_one_characters() {
                         } else {
                             assert!(resolved.is_none());
                         }
-                    }
-                    if !accepted {
-                        // Simulate a revision stored before the policy existed: its bytes and
-                        // signature are unchanged, and a rebuild must keep that legacy text.
-                        let mut legacy = hub_store::RoomScopedIndexDelta::for_room(room);
-                        legacy.delete(
-                            hub_store::RoomScopedIndexTable::TextAdmissions,
-                            id.as_bytes(),
-                        );
-                        owner.app.store().commit_room_scoped_index(&legacy).unwrap();
-                        super::index::force_stale_for_test(owner.app.store(), room).unwrap();
-                        super::test_support::finish_deferred_index(&owner.app, room);
-                        let target = if edit { sent.operation_id } else { id };
-                        let resolved = rooms
-                            .resolve_message(room, channel, target)
-                            .unwrap()
-                            .unwrap();
-                        let super::projection::MessageBodyRead::Opened(body) = rooms
-                            .open_shown_message_body(
-                                owner.device(),
-                                room,
-                                channel,
-                                &resolved.create,
-                                resolved.current.as_ref().unwrap(),
-                            )
-                            .unwrap()
-                        else {
-                            panic!("stored legacy text must still open")
-                        };
-                        assert_eq!(body.payload.text.unwrap().as_str().chars().count(), length);
                     }
                 } else if !accepted {
                     assert!(report.rejected.iter().any(|r| r.operation_id == id));

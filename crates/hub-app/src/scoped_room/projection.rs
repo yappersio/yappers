@@ -2537,17 +2537,7 @@ impl ScopedRoomUseCases {
             &object.ciphertext,
         )?;
         Ok(match ChannelMessageBody::decode(&plaintext) {
-            Ok(body) => {
-                let marker = store.room_scoped_index_get(
-                    hub_store::RoomScopedIndexTable::TextAdmissions,
-                    operation.unsigned.operation_id.as_bytes(),
-                )?;
-                if marker.is_some() && body.payload.validate_new_content().is_err() {
-                    MessageBodyRead::Malformed
-                } else {
-                    MessageBodyRead::Opened(body)
-                }
-            }
+            Ok(body) => MessageBodyRead::Opened(body),
             Err(_) => MessageBodyRead::Malformed,
         })
     }

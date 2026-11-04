@@ -677,9 +677,9 @@ pub const ROOM_SCOPED_SESSION_FRAME_EXTENSION_BYTES: usize = FRAME_EXTENSION_BYT
     + ROOM_JOIN_LINK_REQUEST_BYTES;
 /// The same note's character bound, checked with its shape.
 pub const ROOM_SCOPED_JOIN_LINK_NOTE_CHARS: usize = 280;
-/// The most characters (Unicode scalar values) a new message's text has, in a
-/// DM, a Space or a group: checked when sending and admitting new peer content
-/// and edits. Previously stored content is read unchanged. Wire byte bounds stay.
+/// The most characters (Unicode scalar values) in DM, Space or group text,
+/// including replies, captions and edits. Invalid on every admission/opening;
+/// wire byte bounds also apply.
 pub const MESSAGE_TEXT_CHARS: usize = 4_000;
 /// 6e E1 (R-SPACE-3): the most join requests one `JoinRequestRelay` carries.
 pub const ROOM_SCOPED_SESSION_JOIN_REQUEST_RELAY_ENTRIES: usize = 16;
