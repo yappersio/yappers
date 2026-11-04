@@ -122,12 +122,12 @@ async fn send_files(
     sent
 }
 
-/// A plain message every 100 ms of paused time throughout a walk of `FILES` references: the
+/// A plain message every 100 ms throughout a walk of `FILES` references: the
 /// pass never walks again from the start, the mirror ends holding every file, and passes woken
-/// after the walk finished read no page at all. Paused time also runs on while a pin waits for
-/// the blob store, so messages land between a proof and its promotion: the refused promotion
-/// is retried with the stream already verified, never decrypted twice.
-#[tokio::test(start_paused = true)]
+/// after the walk finished read no page at all. Real time keeps external blob I/O from
+/// auto-advancing the chatter timer into an unbounded write flood on a loaded machine.
+/// A raced promotion reuses its verified stream, never decrypting twice.
+#[tokio::test]
 async fn a_busy_space_is_walked_once_and_its_mirror_holds_every_file() {
     let owner = TestAccount::create("mirror-busy-space").await;
     let base = test_now_ms() - 600_000;
