@@ -274,6 +274,12 @@ fn run_batch(
     mut state: RepairState,
 ) -> Result<RepairState, MessageArchiveStoreError> {
     let write = crate::durable_write(&store.database())?;
+    if state.phase == Phase::Quarantine && state.cursor.is_none() {
+        // Source-index repair invalidates its derived file ledger too. Rebuild is paged and
+        // uncertified cleanup refuses releases until both archive/outbox passes complete.
+        write.delete_table(schema::DM_FILE_REFERENCES)?;
+        write.open_table(schema::DM_FILE_REFERENCES)?;
+    }
     let cursor = state.cursor.take();
     let next = match state.phase {
         Phase::Quarantine => quarantine(&write, cursor, &mut state)?,

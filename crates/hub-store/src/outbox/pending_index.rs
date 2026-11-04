@@ -287,6 +287,9 @@ pub(super) fn reindex_pending_in_write(
     delivery_id: DeliveryId,
     meta: &DeliveryMeta,
 ) -> Result<(), OutboxStoreError> {
+    if meta.state != OutboxState::Pending {
+        crate::pins::dm_cleanup::delivery_settled(write, meta.sender.account_id, delivery_id)?;
+    }
     let key = pending_index_key(meta.sender.account_id, meta.to_account, delivery_id);
     let mut index = write.open_table(schema::OUTBOX_PENDING_ROUTES)?;
     let previous = if meta.state == OutboxState::Pending {

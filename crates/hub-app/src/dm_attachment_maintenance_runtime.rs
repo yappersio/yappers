@@ -76,6 +76,7 @@ async fn run(
     mut commands: mpsc::Receiver<oneshot::Sender<()>>,
     startup: oneshot::Sender<Result<usize, DmAttachmentMaintenanceRuntimeError>>,
 ) {
+    let _ = repair_page(Arc::clone(&app), Arc::clone(&device)).await;
     let first = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
     let mut attempts = 0;
     let mut retry_at = next_retry(first.as_ref().ok(), &mut attempts, config.retry_base);
@@ -84,6 +85,8 @@ async fn run(
     ));
     // Resource signals (network, battery) change nothing about which DM names a file.
     drop(signals);
+    let mut repair_tick = tokio::time::interval(Duration::from_millis(250));
+    repair_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             shutdown = commands.recv() => {
@@ -93,6 +96,10 @@ async fn run(
                 break;
             },
             () = app.dm_pin_cleanup_requested() => attempts = 0,
+            _ = repair_tick.tick() => {
+                let progress = repair_page(Arc::clone(&app), Arc::clone(&device)).await.unwrap_or(false);
+                if !progress && (attempts != 0 || !app.store().content_pins().dm_cleanup_pending().unwrap_or(false)) { continue; }
+            },
             () = sleep_until(retry_at) => {}
         }
         let result = reconcile(Arc::clone(&app), Arc::clone(&device), true).await;
@@ -110,6 +117,9 @@ fn next_retry(
     attempts: &mut u32,
     base: Duration,
 ) -> Option<Instant> {
+    if reconciled.is_some_and(|reconciled| reconciled.more) {
+        return Some(Instant::now() + Duration::from_millis(1));
+    }
     if reconciled.is_some_and(|reconciled| !reconciled.pending) {
         *attempts = 0;
         return None;
@@ -185,6 +195,19 @@ fn require_current_device(
         return Err(DmAttachmentMaintenanceRuntimeError::LocalIdentityUnavailable);
     }
     Ok(identity.account_id())
+}
+
+async fn repair_page(
+    app: Arc<HubApp>,
+    device: Arc<DeviceKeyBundle>,
+) -> Result<bool, DmAttachmentMaintenanceRuntimeError> {
+    tokio::task::spawn_blocking(move || {
+        let account = require_current_device(&app, &device)?;
+        crate::dm_pin_reconciliation::repair_page(&app, account)
+            .map_err(|_| DmAttachmentMaintenanceRuntimeError::Cleanup)
+    })
+    .await
+    .map_err(|_| DmAttachmentMaintenanceRuntimeError::Worker)?
 }
 
 async fn reconcile(

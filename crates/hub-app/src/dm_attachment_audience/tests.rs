@@ -960,6 +960,7 @@ async fn settling_an_awaited_file_dm_wakes_maintenance_without_its_retry() {
 async fn a_pending_pass_backs_off_and_stops_after_its_last_retry() {
     use crate::dm_attachment_maintenance_runtime::next_retry_for_test as next;
     let pending = crate::dm_pin_reconciliation::Reconciled {
+        more: false,
         removed: 0,
         pending: true,
     };
@@ -1125,5 +1126,173 @@ fn pending_index_drops_the_entries_of_settled_deliveries() {
         !index
             .sources
             .contains_key(&CiphertextBlobHash::from_bytes([2; 32]))
+    );
+}
+
+fn enqueue_capacity_delete(fixture: &Fixture, target: hub_core::ids::DeliveryId) {
+    let app = &fixture.local.app;
+    let local = fixture.local.root.account_id();
+    let peer = fixture.peer.root.account_id();
+    if app
+        .store()
+        .outbox()
+        .status(target)
+        .unwrap()
+        .is_some_and(|status| status.state == hub_store::OutboxState::Pending)
+    {
+        app.store()
+            .outbox()
+            .cancel(target, now_ms().unwrap())
+            .unwrap();
+    }
+    let draft = app
+        .message_history()
+        .prepare_delete_draft(local, peer, target)
+        .unwrap();
+    app.friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&fixture.local.device),
+            app.current_manifest_authority(local).unwrap(),
+            peer,
+            draft.content_type,
+            &draft.payload,
+            now_ms().unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+}
+#[test]
+fn text_delete_with_fifty_thousand_retained_files_never_reads_pin_inventory() {
+    let fixture = Fixture::new();
+    let app = &fixture.local.app;
+    let local = fixture.local.root.account_id();
+    let peer = fixture.peer.root.account_id();
+    hub_store::seed_checked_pin_inventory_for_test(app.store(), 50_000).unwrap();
+    let text = app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&fixture.local.device),
+            app.current_manifest_authority(local).unwrap(),
+            peer,
+            ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"text only",
+            now_ms().unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    hub_store::take_pin_inventory_rows_for_test();
+    hub_store::take_dm_pin_checks_for_test();
+    enqueue_capacity_delete(&fixture, text.envelope.delivery_id);
+    let result = crate::dm_pin_reconciliation::maybe_reconcile(
+        app,
+        &fixture.local.device,
+        local,
+        now_ms().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(result.removed, 0);
+    assert!(!result.pending);
+    assert_eq!(hub_store::take_pin_inventory_rows_for_test(), 0);
+    assert_eq!(hub_store::take_dm_pin_checks_for_test(), 0);
+    assert!(
+        app.store()
+            .content_pins()
+            .get(fixture.record.content_id)
+            .unwrap()
+            .unwrap()
+            .has_live_reference(now_ms().unwrap())
+    );
+    eprintln!(
+        "LIMIT-09 retained_files=50000 text_delete old_pin_rows=50000 old_audience_reads=50000 new_inventory_rows=0 new_affected_file_checks=0"
+    );
+}
+#[test]
+fn a_file_delete_checks_only_its_hash_and_releases_it_only_after_the_last_dm() {
+    let fixture = Fixture::new();
+    let app = &fixture.local.app;
+    let local = fixture.local.root.account_id();
+    let peer = fixture.peer.root.account_id();
+    let (unrelated, _) =
+        hub_store::seed_checked_pin_inventory_for_test(app.store(), 50_000).unwrap();
+    let source = app
+        .store()
+        .outbox()
+        .payload_source(fixture.delivery.envelope.delivery_id)
+        .unwrap()
+        .unwrap();
+    let source = hub_crypto::SealedOutboxPayload::decode(&source).unwrap();
+    let payload = hub_crypto::open_outbox_payload(
+        &fixture.local.device,
+        local,
+        fixture.delivery.envelope.delivery_id,
+        &source,
+    )
+    .unwrap();
+    let second = app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&fixture.local.device),
+            app.current_manifest_authority(local).unwrap(),
+            peer,
+            ContentType::new(
+                hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            &payload,
+            now_ms().unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    app.store()
+        .outbox()
+        .cancel(second.envelope.delivery_id, now_ms().unwrap())
+        .unwrap();
+    hub_store::take_pin_inventory_rows_for_test();
+    hub_store::take_dm_pin_checks_for_test();
+    enqueue_capacity_delete(&fixture, fixture.delivery.envelope.delivery_id);
+    let retained = crate::dm_pin_reconciliation::maybe_reconcile(
+        app,
+        &fixture.local.device,
+        local,
+        now_ms().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(retained.removed, 0);
+    assert_eq!(hub_store::take_dm_pin_checks_for_test(), 1);
+    enqueue_capacity_delete(&fixture, second.envelope.delivery_id);
+    let released = crate::dm_pin_reconciliation::maybe_reconcile(
+        app,
+        &fixture.local.device,
+        local,
+        now_ms().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(released.removed, 1);
+    assert_eq!(hub_store::take_dm_pin_checks_for_test(), 1);
+    assert_eq!(hub_store::take_pin_inventory_rows_for_test(), 0);
+    assert!(
+        app.store()
+            .content_pins()
+            .get(fixture.record.content_id)
+            .unwrap()
+            .unwrap()
+            .references
+            .is_empty()
+    );
+    assert_eq!(
+        app.store()
+            .content_pins()
+            .get(unrelated)
+            .unwrap()
+            .unwrap()
+            .references
+            .len(),
+        1
+    );
+    eprintln!(
+        "LIMIT-09 retained_files=50000 file_delete old_pin_rows=50000 new_inventory_rows=0 new_affected_file_checks=1 last_reference_releases=1"
     );
 }

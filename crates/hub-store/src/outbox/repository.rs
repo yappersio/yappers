@@ -477,6 +477,26 @@ impl<'store> OutboxRepository<'store> {
                 )
             })
             .transpose()?;
+        let pending_files = if envelope.content_type.as_str()
+            == hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+        {
+            message_archive
+                .map(|hook| {
+                    decode_canonical_body::<hub_core::direct_message::DirectMessageAttachments>(
+                        hook.plaintext,
+                    )
+                    .map(|body| {
+                        body.attachments
+                            .as_slice()
+                            .iter()
+                            .map(|file| (file.content_id, file.ciphertext_blob_hash))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .transpose()?
+        } else {
+            None
+        };
         let write = crate::durable_write(&self.store.database())?;
         if let Some((plan, event)) = effects.and_then(|effects| effects.acceptance) {
             crate::mailbox::tickets::check_request_acceptance_in_write(
@@ -679,6 +699,16 @@ impl<'store> OutboxRepository<'store> {
                 self.store, &write, author, prepared,
             )
             .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+        }
+        if delivery.envelope.content_type.as_str()
+            == hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+        {
+            crate::pins::dm_cleanup::pending_files(
+                &write,
+                sender.account_id,
+                allocation.delivery_id,
+                pending_files.as_deref(),
+            )?;
         }
         if let Some(publication) = effects.and_then(|effects| effects.profile_publication) {
             crate::profile_card_publication::record_in_write(&write, to_account, publication)?;

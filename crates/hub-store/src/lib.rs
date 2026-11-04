@@ -352,11 +352,18 @@ pub use physical_blobs::{
     PhysicalBlobStoreError, PhysicalBlobTag,
 };
 pub use physical_blobs::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
+#[cfg(any(test, feature = "test-support"))]
+pub use pins::dm_cleanup::take_dm_pin_checks_for_test;
+#[cfg(any(test, feature = "test-support"))]
+pub use pins::{
+    seed_checked_pin_inventory_for_test, take_pin_inventory_rows_for_test,
+};
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
-    ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
-    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_LEASE_RECORDS,
-    MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_REFERENCES,
+    ContentLeaseToken, ContentPinOwnerId, ContentPinReason,
+    ContentPinRecord, ContentPinReference, ContentPinRepository, ContentPinStoreError,
+    DmPinCleanupReport, MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS,
+    MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_REFERENCES, dm_pin_owner,
 };
 pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,

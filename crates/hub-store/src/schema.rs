@@ -563,3 +563,6 @@ pub(crate) const ROOM_SCOPED_TEXT_ADMISSIONS: TableDefinition<&[u8], &[u8]> =
 
 pub(crate) const ACCOUNT_BACKUP_FRIENDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_backup_friends");
+
+pub(crate) const DM_FILE_REFERENCES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("dm_file_references");

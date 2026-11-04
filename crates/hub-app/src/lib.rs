@@ -967,6 +967,11 @@ impl HubApp {
         account_id: hub_core::ids::AccountId,
         now_ms: u64,
     ) -> usize {
+        let _ = self
+            .store()
+            .content_pins()
+            .request_dm_pin_repair(account_id);
+        let _ = crate::dm_pin_reconciliation::repair_page(self, account_id);
         crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
             .map_or(0, |reconciled| reconciled.removed)
     }
@@ -974,6 +979,15 @@ impl HubApp {
     /// A DM went away: its files may have lost their last reference. DM attachment maintenance
     /// reconciles the pins on this wake (code review app-sync-dm #11).
     pub(crate) fn request_dm_pin_cleanup(&self) {
+        // A text-only deletion enqueues no hashes and wakes no file maintenance.
+        if !self
+            .store()
+            .content_pins()
+            .dm_cleanup_pending()
+            .unwrap_or(true)
+        {
+            return;
+        }
         self.dm_pin_cleanup_requested
             .store(true, std::sync::atomic::Ordering::Release);
         self.dm_pin_cleanup_wake.notify_one();
@@ -985,10 +999,10 @@ impl HubApp {
 
     /// Replaces the pending file DMs DM pin reconciliation waits for.
     pub(crate) fn await_dm_deliveries(&self, deliveries: BTreeSet<hub_core::ids::DeliveryId>) {
-        *self
-            .dm_pin_awaited_deliveries
+        self.dm_pin_awaited_deliveries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = deliveries;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(deliveries);
     }
 
     /// A pending delivery became terminal (receipt or cancel). If it is a file DM reconciliation

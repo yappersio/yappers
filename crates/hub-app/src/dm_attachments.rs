@@ -119,8 +119,6 @@ impl FetchRotations {
     }
 }
 
-const PIN_OWNER_CONTEXT: &str = "hub.dm-attachment-pin-owner.v1";
-
 /// One file a DM is about to carry: the picked file, its name, and the media
 /// type it claims.
 #[derive(Clone, Debug)]
@@ -1606,16 +1604,7 @@ pub(crate) fn pin_owner(
     direction: LocalMessageDirection,
     content_id: ContentId,
 ) -> ContentPinOwnerId {
-    let mut material = [0_u8; 1 + ContentId::BYTE_LEN];
-    material[0] = match direction {
-        LocalMessageDirection::Incoming => 1,
-        LocalMessageDirection::Outgoing => 2,
-    };
-    material[1..].copy_from_slice(content_id.as_bytes());
-    let owner = blake3::derive_key(PIN_OWNER_CONTEXT, &material);
-    let mut owner_id = [0_u8; 16];
-    owner_id.copy_from_slice(&owner[..16]);
-    ContentPinOwnerId::from_bytes(owner_id)
+    hub_store::dm_pin_owner(direction, content_id)
 }
 
 /// A [`Write`] into memory that takes at most `limit` bytes. The write that
