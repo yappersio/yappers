@@ -95,7 +95,47 @@ impl MailboxRepository<'_> {
     {
         self.store
             .outbox()
-            .enqueue_mailbox_packet(sender, peer, expected_frontier, mailbox, entropy, build)
+            .enqueue_mailbox_packet(
+                sender,
+                peer,
+                expected_frontier,
+                mailbox,
+                None,
+                entropy,
+                build,
+            )
+            .map_err(|error| MailboxError::Outbox(Box::new(error)))
+    }
+    /// Profile publication joins the same fresh-authorization write as its outbox artifact.
+    #[allow(clippy::too_many_arguments)]
+    pub fn author_and_enqueue_profile_card<E, F>(
+        &self,
+        sender: crate::SenderSelector,
+        peer: AccountId,
+        expected_frontier: &[GovernanceOpId],
+        mailbox: PacketSendOptions,
+        publication: crate::ProfileCardPublication,
+        entropy: &mut E,
+        build: F,
+    ) -> MailboxResult<crate::OutboxDelivery>
+    where
+        E: EntropySource,
+        F: FnMut(
+            crate::OutboxAllocation,
+            &mut E,
+        ) -> Result<(PacketEnvelope, Vec<u8>), crate::OutboxStoreError>,
+    {
+        self.store
+            .outbox()
+            .enqueue_mailbox_packet(
+                sender,
+                peer,
+                expected_frontier,
+                mailbox,
+                Some(publication),
+                entropy,
+                build,
+            )
             .map_err(|error| MailboxError::Outbox(Box::new(error)))
     }
     /// Commits history, live outbox, pending-send receipt and compact mailbox intent

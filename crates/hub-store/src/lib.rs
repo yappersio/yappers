@@ -435,6 +435,8 @@ pub use account_restore::{
     AccountRestoreJournalStatus, AccountRestoreSnapshot, FinalizedAccountRestore,
     PendingAccountRestore, VerifiedAccountRestoreHistory,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::take_account_checkpoint_decodes_for_test;
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
@@ -442,6 +444,8 @@ pub use account_view::{
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
     PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use account_view::{install_account_checkpoint_for_test, reserve_relationship_peers_for_test};
 
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,

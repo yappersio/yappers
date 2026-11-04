@@ -167,6 +167,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(EnqueueEffects {
+                profile_publication: None,
                 follow_up: None,
                 acceptance: None,
                 mailbox: None,
@@ -678,6 +679,9 @@ impl<'store> OutboxRepository<'store> {
                 self.store, &write, author, prepared,
             )
             .map_err(|error| OutboxStoreError::Mailbox(Box::new(error)))?;
+        }
+        if let Some(publication) = effects.and_then(|effects| effects.profile_publication) {
+            crate::profile_card_publication::record_in_write(&write, to_account, publication)?;
         }
         write.commit()?;
         Ok(delivery)

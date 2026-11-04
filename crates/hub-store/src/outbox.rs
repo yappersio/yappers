@@ -180,6 +180,7 @@ struct MessageArchiveHook<'message> {
 /// Optional effects share allocation and the final outbox transaction.
 /// Non-archive control packets can carry compact mailbox work without a fake history row.
 struct EnqueueEffects<'message> {
+    profile_publication: Option<crate::ProfileCardPublication>,
     archive: Option<MessageArchiveHook<'message>>,
     follow_up: Option<&'message crate::mailbox::send_intent::CompactSend>,
     mailbox: Option<crate::mailbox::send_intent::PacketSendOptions>,
@@ -218,6 +219,8 @@ use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
+    #[error(transparent)]
+    ProfilePublication(#[from] crate::ProfileCardPublicationError),
     /// The compact mailbox intent could not join this authoring transaction.
     #[error(transparent)]
     Mailbox(Box<crate::mailbox::MailboxError>),

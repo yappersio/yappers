@@ -53,22 +53,9 @@ impl Store {
         peer: AccountId,
         publication: ProfileCardPublication,
     ) -> Result<(), ProfileCardPublicationError> {
-        if publication.profile_revision == 0 {
-            return Err(ProfileCardPublicationError::InvalidPublication);
-        }
         let mut write = self.database().begin_write()?;
         write.set_durability(redb::Durability::Immediate)?;
-        {
-            let mut table = write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
-            let exists = table.get(peer.as_bytes().as_slice())?.is_some();
-            if !exists && table.len()? >= MAX_PROFILE_CARD_PUBLICATIONS as u64 {
-                return Err(ProfileCardPublicationError::QuotaExceeded);
-            }
-            table.insert(
-                peer.as_bytes().as_slice(),
-                encode_value(publication).as_slice(),
-            )?;
-        }
+        record_in_write(&write, peer, publication)?;
         write.commit()?;
         Ok(())
     }
@@ -96,6 +83,27 @@ impl Store {
         }
         Ok(forgotten)
     }
+}
+
+pub(crate) fn record_in_write(
+    write: &redb::WriteTransaction,
+    peer: AccountId,
+    publication: ProfileCardPublication,
+) -> Result<(), ProfileCardPublicationError> {
+    if publication.profile_revision == 0 {
+        return Err(ProfileCardPublicationError::InvalidPublication);
+    }
+    let mut table = write.open_table(schema::PROFILE_CARD_PUBLICATIONS)?;
+    if table.get(peer.as_bytes().as_slice())?.is_none()
+        && table.len()? >= MAX_PROFILE_CARD_PUBLICATIONS as u64
+    {
+        return Err(ProfileCardPublicationError::QuotaExceeded);
+    }
+    table.insert(
+        peer.as_bytes().as_slice(),
+        encode_value(publication).as_slice(),
+    )?;
+    Ok(())
 }
 
 fn encode_value(publication: ProfileCardPublication) -> [u8; VALUE_BYTES] {

@@ -21,7 +21,19 @@ pub(crate) fn contacts(count: u32) -> (tempfile::TempDir, HubApp, AccountId) {
 }
 
 pub(crate) fn contacts_with_accounts(
+    peer_accounts: Vec<AccountId>,
+) -> (tempfile::TempDir, HubApp, AccountId) {
+    contacts_inner(peer_accounts, false)
+}
+
+pub(crate) fn contacts_profiled_with_accounts(
+    peers: Vec<AccountId>,
+) -> (tempfile::TempDir, HubApp, AccountId) {
+    contacts_inner(peers, true)
+}
+fn contacts_inner(
     mut peer_accounts: Vec<AccountId>,
+    profiled: bool,
 ) -> (tempfile::TempDir, HubApp, AccountId) {
     peer_accounts.sort_unstable();
     peer_accounts.dedup();
@@ -33,6 +45,38 @@ pub(crate) fn contacts_with_accounts(
         InitialVaultProtector::Password(&password),
     ).unwrap() else { panic!("fresh account") };
     let local = initialized.identity().account_id();
+    if profiled {
+        let device = app.unlock_local_device_password(&password, 1).unwrap();
+        app.profile_authoring()
+            .set(
+                device.signing_device(),
+                crate::ProfileUpdate {
+                    display_name: hub_core::domain::ProfileDisplayName::new("Limits owner".into())
+                        .unwrap(),
+                    about: None,
+                    status: None,
+                    avatar: crate::ProfileAvatarUpdate::Keep,
+                    banner: crate::ProfileBannerUpdate::Keep,
+                },
+                1_000,
+            )
+            .unwrap();
+    }
+    if profiled {
+        let device = app.unlock_local_device_password(&password, 1).unwrap();
+        let authority = app.current_manifest_authority(local).unwrap();
+        let mnemonic = hub_crypto::AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap();
+        crate::friend_test_support::install_local(
+            &app,
+            &mnemonic,
+            device.signing_device(),
+            authority.operations(),
+        );
+        app.rebuild_account_view(local).unwrap();
+        app.profile_search()
+            .author_local_profile_card(device.signing_device(), 2_000)
+            .unwrap();
+    }
     let mut checkpoint = app
         .store()
         .account_views()
@@ -124,6 +168,21 @@ pub(crate) fn contacts_with_accounts(
         .unwrap()
         .insert(local.as_bytes().as_slice(), accepted.as_slice())
         .unwrap();
+    {
+        let mut table = write
+            .open_table(redb::TableDefinition::<&[u8], &[u8]>::new(
+                "account_view_accepted_peers",
+            ))
+            .unwrap();
+        table
+            .insert(local.as_bytes().as_slice(), [1].as_slice())
+            .unwrap();
+        for peer in &peer_accounts {
+            let mut key = local.as_bytes().to_vec();
+            key.extend_from_slice(peer.as_bytes());
+            table.insert(key.as_slice(), [].as_slice()).unwrap();
+        }
+    }
     write.commit().unwrap();
     drop(db);
     let app = HubApp::open(Some(dir.path())).unwrap();

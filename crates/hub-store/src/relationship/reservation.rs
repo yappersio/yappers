@@ -338,7 +338,7 @@ pub(crate) fn is_materialized_in_write(
 /// Installs `local_account`'s reservation for `peer_account`, not yet materialized, with its
 /// usage, as a reservation is written: the smallest relationship that makes the peer
 /// account-view evidence.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn install_reserved_for_test(
     write: &redb::WriteTransaction,
     local_account: AccountId,
@@ -367,7 +367,7 @@ pub(crate) fn install_reserved_for_test(
     persist_usage(write, &account_usage, &directory_usage).unwrap();
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn install_materialized_for_test(
     write: &redb::WriteTransaction,
     descriptor: &RelationshipDocumentIdBody,
