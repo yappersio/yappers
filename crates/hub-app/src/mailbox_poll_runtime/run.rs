@@ -81,10 +81,21 @@ pub(super) async fn run<W: ReceiveWork>(
                         let due = Instant::now() + Duration::from_millis(delay.max(1000));
                         local_due = Some(local_due.map_or(due, |old| old.min(due)));
                 }
-                let full = outcome.as_ref().is_ok_and(|report| report.bounded_stop)
-                    && (config.schedule == MailboxFetchSchedule::Desktop || work.foreground());
-                if rerun.is_some() || (turns < MAX_TURNS && (busy || full)) {
-                    continuation = Some(Instant::now() + if busy { Duration::from_secs(1) } else { Duration::ZERO });
+                let foreground = config.schedule == MailboxFetchSchedule::Desktop || work.foreground();
+                let full = foreground && outcome.as_ref().is_ok_and(|report| report.bounded_stop);
+                let retry = if foreground {
+                    match &outcome {
+                        Ok(report) => report.network_retry_after_ms,
+                        Err(MailboxPollRuntimeError::Inbox(error)) => match error.as_ref() {
+                            MailboxInboxError::Fetch(error) => error.network_retry_after_ms(),
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                } else { None };
+                if rerun.is_some() || (turns < MAX_TURNS && (busy || full || retry.is_some())) {
+                    let delay = if busy { 1000 } else if full || rerun.is_some() { 0 } else { retry.unwrap_or(0) };
+                    continuation = Some(Instant::now() + Duration::from_millis(delay));
                 } else { rerun = None; }
                 let snapshot = MailboxPollRuntimeSnapshot { trigger, outcome: match &outcome {
                     Ok(report) if report.stores_connected > 0 => MailboxPollRuntimeOutcome::Completed(*report),

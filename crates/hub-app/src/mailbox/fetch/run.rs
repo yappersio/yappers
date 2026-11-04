@@ -123,6 +123,13 @@ pub(super) async fn run<T: FetchTransport, R: FetchReceiver>(
                     return Ok(());
                 }
                 Err(error) => {
+                    if let Some(delay) = error.network_retry_after_ms() {
+                        turn.report.network_retry_after_ms = Some(
+                            turn.report
+                                .network_retry_after_ms
+                                .map_or(delay, |old| old.min(delay)),
+                        );
+                    }
                     turn.issue(
                         store,
                         if matches!(error, FetchError::Client(_) | FetchError::Deadline) {

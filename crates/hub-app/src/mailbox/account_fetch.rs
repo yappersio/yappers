@@ -36,6 +36,8 @@ pub struct AccountFetchReport {
     pub replay_issues: usize,
     /// Local held-ciphertext retry; absent when no deferred local work remains.
     pub retry_after_ms: Option<u64>,
+    /// Earliest transient source retry, separate from local ciphertext replay.
+    pub network_retry_after_ms: Option<u64>,
 }
 /// Endpoint-independent receive owner; resource admission remains shared across all owners.
 pub struct AccountMailboxFetch {
@@ -263,6 +265,7 @@ impl AccountMailboxFetch {
             replay_more: maintenance_more || bindings.after.is_some(),
             replay_issues: maintenance_issues + bindings.issues,
             retry_after_ms: None,
+            network_retry_after_ms: None,
         };
         if self.last_keys != Some(keys) {
             self.parked_pending = true;
@@ -312,8 +315,9 @@ impl AccountMailboxFetch {
                 ),
             )
             .await
+            .unwrap_or(Err(FetchError::Deadline))
             {
-                Ok(Ok(mut reader)) => {
+                Ok(mut reader) => {
                     let roster = self
                         .app
                         .store()
@@ -338,7 +342,14 @@ impl AccountMailboxFetch {
                     }
                     readers.push(reader);
                 }
-                Ok(Err(error)) => {
+                Err(error) => {
+                    if let Some(delay) = error.network_retry_after_ms() {
+                        result.network_retry_after_ms = Some(
+                            result
+                                .network_retry_after_ms
+                                .map_or(delay, |old| old.min(delay)),
+                        );
+                    }
                     if matches!(error, FetchError::ControlFenced) {
                         // A source refusal is only a repair hint. The root recovery
                         // owner independently verifies gathered signed state before effects.
@@ -349,10 +360,6 @@ impl AccountMailboxFetch {
                         kind: setup_issue(error)?,
                     });
                 }
-                Err(_) => result.setup_issues.push(FetchIssue {
-                    store: source,
-                    kind: FetchIssueKind::Unavailable,
-                }),
             }
         }
         result.connected = readers.len();
