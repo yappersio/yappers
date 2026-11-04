@@ -199,6 +199,14 @@ async fn mod_send(bot: &Bot, args: &Value) -> CmdResult {
             let mut answer = to_json(&sent)?;
             answer["outcome"] = json!("sent");
             super::commands::signed_space_time(bot, &space, &mut answer);
+            if let Some(revision) = answer["operationId"].as_str() {
+                answer["position"] = hub_desktop_lib::swarm_hooks::word_filter_position(
+                    &bot.state,
+                    space.clone(),
+                    revision.to_owned(),
+                )
+                .map_err(|error| CmdError::new("causal_evidence", error))?;
+            }
             answer["screen"] = before;
             Ok(answer)
         }
@@ -248,6 +256,15 @@ async fn mod_edit(bot: &Bot, args: &Value) -> CmdResult {
             let mut answer = to_json(&sent)?;
             answer["outcome"] = json!("sent");
             answer["createOperationId"] = json!(create);
+            super::commands::signed_space_time(bot, &space, &mut answer);
+            if let Some(revision) = answer["operationId"].as_str() {
+                answer["position"] = hub_desktop_lib::swarm_hooks::word_filter_position(
+                    &bot.state,
+                    space.clone(),
+                    revision.to_owned(),
+                )
+                .map_err(|error| CmdError::new("causal_evidence", error))?;
+            }
             answer["screen"] = before;
             Ok(answer)
         }
@@ -326,5 +343,8 @@ async fn mod_find(bot: &Bot, args: &Value) -> CmdResult {
         }
     }
     answer["found"] = Value::Object(found);
+    if answer["filter"]["canModerate"] == true {
+        answer["heldMessages"] = to_json(&bot.state.scoped_held_messages(space).await?)?;
+    }
     Ok(answer)
 }

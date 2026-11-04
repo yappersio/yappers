@@ -1473,7 +1473,7 @@ impl<'a> Rows<'a> {
 
     /// The store under a batch's reads of `table`, if any.
     fn base_store(&self, table: Table) -> Option<&'a Store> {
-        if matches!(table, Table::LossSnapshots | Table::WordFilterAdmissions) {
+        if matches!(table, Table::LossSnapshots) {
             Some(self.snapshots)
         } else {
             self.index
@@ -3219,14 +3219,6 @@ impl<'a> IndexBatch<'a> {
         let anchored = self.reconcile_anchor(operation_id, &row)?;
 
         let state = self.state()?;
-        if matches!(row.kind, ContentKind::Create | ContentKind::Edit) {
-            super::word_filter::admission::record(
-                &mut self.rows,
-                self.room_id,
-                operation_id,
-                &state,
-            )?;
-        }
         let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
         if first_of_chain {
             self.lane_stored(&chain, &state)?;
@@ -7336,13 +7328,14 @@ pub(super) fn require_content(
 /// The anchor `lane`'s operations are written under from its last recorded
 /// `ANCHORED` on (P-SPACE-AUTHZ), with when that operation was created;
 /// `None` before its first. One read of the chain's last anchor row.
-pub(super) fn lane_anchor(
+pub(super) fn lane_anchor_at(
     store: &Store,
     room_id: RoomId,
     lane: LaneChainId,
+    seq: u64,
 ) -> Result<Option<(RoomScopedAnchor, u64)>, ScopedRoomError> {
     let chain = IndexChain::of(room_id, lane)?;
-    let (start, end) = chain.positions(0, u64::MAX);
+    let (start, end) = chain.positions(0, seq);
     let Some((key, value)) = store
         .room_scoped_index_range_reverse(Table::LaneAnchors, &start, &end, 1)?
         .pop()
@@ -7355,6 +7348,18 @@ pub(super) fn lane_anchor(
         decode_canonical_body::<RoomScopedAnchor>(&value)?,
         created_at_ms,
     )))
+}
+
+/// The bounded writer-chain context shared by full and ranged-history readers.
+pub(super) fn revision_anchor(
+    app: &HubApp,
+    room: RoomId,
+    revision: RoomOperationId,
+) -> Result<Option<(RoomScopedAnchor, u64)>, ScopedRoomError> {
+    let row = IndexBatch::new(app, room)
+        .content(revision)?
+        .ok_or(ScopedRoomError::Pending { missing: 1 })?;
+    lane_anchor_at(app.store(), room, row.chain.lane, row.seq)
 }
 
 pub(super) fn lane_open(

@@ -1313,6 +1313,18 @@ async fn space_detail(bot: &Bot, space: &str) -> Value {
         Ok(filter) => detail["wordFilter"] = to_json(&filter).unwrap_or_default(),
         Err(error) => detail["wordFilterError"] = json!(CmdError::from(error).code),
     }
+    if detail["wordFilter"]["canModerate"] == true {
+        match bot.state.scoped_held_messages(space.to_owned()).await {
+            Ok(held) => detail["heldMessages"] = to_json(&held).unwrap_or_default(),
+            Err(error) => detail["heldMessagesError"] = json!(CmdError::from(error).code),
+        }
+    }
+    if detail["wordFilter"]["canModerate"] == true {
+        match bot.state.scoped_held_messages(space.to_owned()).await {
+            Ok(held) => detail["heldMessages"] = to_json(&held).unwrap_or_default(),
+            Err(error) => detail["heldMessagesError"] = json!(CmdError::from(error).code),
+        }
+    }
     detail
 }
 

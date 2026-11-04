@@ -11,7 +11,7 @@
 //! `late_mask` and `late_hold` (the entries the two changes add). The
 //! verification derives what every device must show from the classes and
 //! the ledger's times: a masking segment shows as `***`, a holding one holds
-//! the revision when its entry was in force at the revision's signed time.
+//! the revision when its signed causal position holds the entry.
 //! The filtered words are written plainly or in an evasive form
 //! ([`written`]); clean probes carry everyday words the built-in lists
 //! exclude (`sıkıcı`, `ana`, `meme`), near misses of the entries
@@ -37,8 +37,7 @@ pub const BLOCK_WORD: &str = "bahis";
 /// The mask entry the first change adds: older messages with it are masked
 /// again.
 pub const LATE_MASK_WORD: &str = "brokoli";
-/// The hold entry the second change adds: a revision is held by it only when
-/// written no earlier than the allowed clock skew before the change.
+/// The hold entry the second change adds: causal positions before it stay clear.
 pub const LATE_HOLD_WORD: &str = "piyango";
 /// Words of the Turkish built-in list (`tr-ooguz.txt`), masked once the list
 /// is on.
@@ -362,7 +361,7 @@ pub enum Timing {
 }
 
 /// The probes timed around the rule and its changes.
-pub const LATE_SPECS: [(Spec, Timing); 7] = [
+pub const LATE_SPECS: [(Spec, Timing); 9] = [
     (spec("pre_rule", HOLD_WORD, "plain"), Timing::PreRule),
     (
         spec("late_mask", LATE_MASK_WORD, "plain"),
@@ -377,7 +376,7 @@ pub const LATE_SPECS: [(Spec, Timing); 7] = [
         Timing::LateHoldEarly,
     ),
     (
-        approved(spec("late_hold", LATE_HOLD_WORD, "leet"), None),
+        spec("late_hold", LATE_HOLD_WORD, "leet"),
         Timing::LateHoldBefore,
     ),
     (
@@ -386,6 +385,14 @@ pub const LATE_SPECS: [(Spec, Timing); 7] = [
     ),
     (
         spec("late_hold", LATE_HOLD_WORD, "upper"),
+        Timing::LateHoldAfter,
+    ),
+    (
+        approved(spec("late_hold", LATE_HOLD_WORD, "leet"), None),
+        Timing::LateHoldAfter,
+    ),
+    (
+        approved(spec("late_hold", LATE_HOLD_WORD, "zero_width"), None),
         Timing::LateHoldAfter,
     ),
 ];

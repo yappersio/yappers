@@ -197,7 +197,6 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_SCOPED_FALLOUT)?;
     write.open_table(schema::ROOM_SCOPED_INDEX_META)?;
     write.open_table(schema::ROOM_SCOPED_LOSS_SNAPSHOTS)?;
-    write.open_table(schema::ROOM_SCOPED_WORD_FILTER_ADMISSIONS)?;
     write.open_table(schema::ROOM_SCOPED_REFUSALS)?;
     write.open_table(schema::ROOM_SCOPED_LATE_UNREAD)?;
     write.open_table(schema::ROOM_SCOPED_DECRYPT_QUEUE)?;
