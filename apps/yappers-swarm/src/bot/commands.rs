@@ -632,6 +632,17 @@ async fn wait_ready(bot: &Bot, a: &Args<'_>) -> CmdResult {
         if info["accountReady"] == true {
             return Ok(info);
         }
+        // A completed owner leaves Recovery/DiscardRequired/Failed. Waiting for
+        // Ready cannot make that owner run again; return its actual outcome so
+        // the caller can choose Resume or an explicit Cancel instead of waiting
+        // out a fixed timeout. Starting recovery is projected as Recovery too,
+        // so the native owner must confirm it has stopped before this is used.
+        if swarm_hooks::pairing_attempt_stopped(&bot.state) {
+            return Err(CmdError::new(
+                "pairing_stopped",
+                format!("state {} pairing {}", info["accountState"], info["pairing"]),
+            ));
+        }
         if now_ms() > deadline {
             return Err(CmdError::new(
                 "account_not_ready",

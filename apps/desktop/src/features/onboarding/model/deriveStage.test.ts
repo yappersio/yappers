@@ -43,7 +43,7 @@ const pairingCases: ReadonlyArray<{
     pairing: {
       session_id: "session-a",
       state: "recovery",
-      history_unavailable: true,
+      history_unavailable: true, bootstrap_pending: false,
       reason: "source_unavailable",
     },
     kind: "pairing_recovery",

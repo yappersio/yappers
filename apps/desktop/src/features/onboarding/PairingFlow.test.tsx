@@ -38,6 +38,15 @@ describe("interrupted pairing", () => {
     });
   }
 
+  it("explains unconfirmed approval and offers an explicit return to setup", () => {
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: false, bootstrap_pending: true, reason: "source_unavailable" });
+    expect(buttons(html)).toHaveLength(2);
+    expect(html).toContain("Approval has not been confirmed");
+    expect(html).toContain("Return to setup");
+    expect(html).toContain("Resume");
+    expect(html).not.toContain("The sync can pick up");
+  });
+
   it("keeps Cancel busy while cancelling, with the motif paused", () => {
     const html = render({ session_id: "orphan", state: "cancelling" });
     const all = buttons(html);
@@ -48,7 +57,7 @@ describe("interrupted pairing", () => {
   });
 
   it("offers Resume and Cancel in recovery", () => {
-    const html = render({ session_id: "s", state: "recovery", history_unavailable: true, reason: "interrupted" });
+    const html = render({ session_id: "s", state: "recovery", history_unavailable: true, bootstrap_pending: false, reason: "interrupted" });
     expect(buttons(html)).toHaveLength(2);
     expect(html).toContain("Resume");
     expect(html).toContain("Bring one of your other devices online");

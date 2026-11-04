@@ -33,7 +33,7 @@ struct AuthorizedTarget {
     mailbox: IrohEndpoint,
 }
 
-async fn authorized_target() -> AuthorizedTarget {
+async fn staged_target(authorize: bool) -> AuthorizedTarget {
     let source_directory = tempfile::tempdir().unwrap();
     let target_directory = tempfile::tempdir().unwrap();
     let source = Arc::new(HubApp::open(Some(source_directory.path())).unwrap());
@@ -97,15 +97,36 @@ async fn authorized_target() -> AuthorizedTarget {
         )
         .await
         .unwrap();
-    let ceremony = approval.prepare_root_authorization(received).unwrap();
-    let authorized = approval
-        .authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony)
-        .unwrap();
-    assert_eq!(authorized.device_id(), qr.offer.initiator_device_id);
-    source.activate_local_account().unwrap().unwrap();
+    if authorize {
+        let ceremony = approval.prepare_root_authorization(received).unwrap();
+        let authorized = approval
+            .authorize_with_root(source.unlock_local_root_windows().unwrap(), ceremony)
+            .unwrap();
+        assert_eq!(authorized.device_id(), qr.offer.initiator_device_id);
+        source.activate_local_account().unwrap().unwrap();
+    }
     joiner_task.abort();
     assert!(joiner_task.await.unwrap_err().is_cancelled());
     node.shutdown().await;
+    let target = if authorize {
+        target
+    } else {
+        // Reopen from the staged journal, with no process-local pairing state.
+        drop(target);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match HubApp::open(Some(target_directory.path())) {
+                    Ok(app) => break Arc::new(app),
+                    Err(hub_store::StoreError::DataDirLocked(_)) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("the interrupted target must reopen: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("the interrupted target releases its store")
+    };
     let server = AccountProtocolServer::start(Arc::clone(&source), EndpointMode::LocalOnly)
         .await
         .unwrap();
@@ -134,7 +155,7 @@ async fn installed_activation_restart_recovers_with_current_source_publication_a
             qr,
             server,
             mailbox,
-        } = authorized_target().await;
+        } = staged_target(true).await;
         let previous_card = source
             .prepared_local_hub_card(hub_core::time::unix_now_ms().unwrap())
             .unwrap()
@@ -352,7 +373,7 @@ async fn installed_activation_resume_adopts_the_sources_newer_governance_before_
             qr,
             server,
             mailbox,
-        } = authorized_target().await;
+        } = staged_target(true).await;
         let recovery = PendingPairingRecovery::start(
             Arc::clone(&target),
             EndpointMode::LocalOnly,
@@ -426,4 +447,98 @@ async fn installed_activation_resume_adopts_the_sources_newer_governance_before_
     })
     .await
     .expect("installed ACT resume after a source governance advance must finish");
+}
+
+/// The kill can land after durable staging but before the root ever sees the
+/// proposal. A generic recovery refusal must preserve that identity; only the
+/// user's explicit cancellation may return the joiner to setup.
+#[tokio::test]
+async fn unapproved_staged_joiner_preserves_keys_until_explicit_return_to_setup() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let fixture = staged_target(false).await;
+        let session = fixture.qr.offer.session_id;
+        let (source, target) = (fixture.source.store(), fixture.target.store());
+        let before = source.governance().frontier(fixture.account_id).unwrap();
+        let pending = target.pending_paired_identity().unwrap().unwrap();
+        assert!(
+            target
+                .pairing_bootstraps()
+                .get(fixture.account_id)
+                .unwrap()
+                .is_none()
+        );
+        let recovery = PendingPairingRecovery::start(
+            Arc::clone(&fixture.target),
+            EndpointMode::LocalOnly,
+            session,
+            &hub_net::RelayChoice::Default,
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            recovery
+                .complete_until(std::future::pending::<()>(), |_| {})
+                .await,
+            Err(super::PairingRecoveryError::SourceUnavailable(_))
+        ));
+        assert_eq!(
+            target
+                .pending_paired_identity()
+                .unwrap()
+                .unwrap()
+                .device_id(),
+            pending.device_id()
+        );
+        let retained = target.pending_paired_identity().unwrap().unwrap();
+        assert!(retained.matches_authorization(pending.transcript(), pending.proposal()));
+        assert_eq!(
+            retained.device_vault().encode().unwrap(),
+            pending.device_vault().encode().unwrap()
+        );
+        assert!(target.local_identity().unwrap().is_none());
+        assert_eq!(
+            fixture
+                .target
+                .pairing_recovery_status()
+                .unwrap()
+                .unwrap()
+                .stage,
+            None
+        );
+        assert_eq!(
+            source.governance().frontier(fixture.account_id).unwrap(),
+            before
+        );
+
+        target.request_pairing_discard(session).unwrap();
+        target.finish_pairing_discard(session).await.unwrap();
+        assert!(fixture.target.pairing_recovery_status().unwrap().is_none());
+        assert!(target.pending_paired_identity().unwrap().is_none());
+        let fresh = PendingDevicePairing::start(
+            Arc::clone(&fixture.target),
+            EndpointMode::LocalOnly,
+            &hub_net::RelayChoice::Default,
+        )
+        .await
+        .unwrap();
+        let fresh_qr = decode_pairing_qr(fresh.pairing_code()).unwrap();
+        assert_ne!(fresh_qr.offer.session_id, session);
+        let cancel = tokio::sync::oneshot::channel::<()>();
+        cancel.0.send(()).unwrap();
+        assert!(matches!(
+            fresh
+                .complete_until(
+                    async {
+                        let _ = cancel.1.await;
+                    },
+                    |_| {}
+                )
+                .await,
+            Err(crate::DevicePairingError::Cancelled)
+        ));
+        fixture.server.shutdown().await.unwrap();
+        fixture.mailbox.close().await;
+    })
+    .await
+    .expect("an unapproved staging has a bounded explicit restart path");
 }

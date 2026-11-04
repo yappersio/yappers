@@ -115,6 +115,7 @@ export type JoinerPairingSnapshot = { session_id: string } & (
   | {
       state: "recovery";
       history_unavailable: boolean;
+      bootstrap_pending: boolean;
       reason: PairingFailure;
     }
   | {

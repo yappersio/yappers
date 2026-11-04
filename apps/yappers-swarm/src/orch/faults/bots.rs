@@ -34,6 +34,14 @@ pub(super) const PAIRING_ROUNDS: [&str; 3] = [
     "approver_killed_during_approval",
 ];
 
+// Follow the current proposal across explicit setup restarts. Checking the
+// original device after a fresh code would miss that fresh device's approval.
+fn pairing_device_id(code: &str) -> Option<String> {
+    hub_core::pairing_code::decode_pairing_qr(code)
+        .ok()
+        .map(|qr| data_encoding::HEXLOWER.encode(qr.offer.initiator_device_id.as_bytes()))
+}
+
 /// The half-written fault's rounds, each a check of that name.
 pub(super) fn half_written_rounds() -> Vec<String> {
     [
@@ -412,8 +420,15 @@ impl Faults {
     /// resumes a pairing left to resume, discards one left to discard,
     /// approves a waiting code again, and when that code no longer works
     /// cancels it and pairs afresh (`approver` approves). Records the steps.
-    async fn finish_pairing(&self, joiner: &str, approver: &str, steps: &mut Vec<String>) -> bool {
+    async fn finish_pairing(
+        &self,
+        joiner: &str,
+        approver: &str,
+        proposed_device: Option<&str>,
+        steps: &mut Vec<String>,
+    ) -> bool {
         let wait = Duration::from_secs(self.config.timeouts.pairing_s);
+        let mut proposed_device = proposed_device.map(str::to_owned);
         for _ in 0..4 {
             let Some(info) = self.info(joiner).await else {
                 steps.push("no answer".to_owned());
@@ -438,6 +453,23 @@ impl Faults {
             };
             match state.as_str() {
                 "recovery" => {
+                    // A previous resume completed without a bootstrap. The
+                    // approval may never have received the staged proposal.
+                    // Choose the product's explicit return-to-setup action;
+                    // no denial or network timeout itself deletes credentials.
+                    if pairing["bootstrap_pending"] == true
+                        && pairing["reason"] == "source_unavailable"
+                        && self
+                            .approver_has_no_device(approver, proposed_device.as_deref())
+                            .await
+                    {
+                        let cancelled = self
+                            .call(joiner, "pairing_cancel", json!({ "sessionId": session }))
+                            .await;
+                        cancel(steps, cancelled.map(|_| ()).map_err(|error| error.code()));
+                        tokio::time::sleep(Duration::from_secs(3)).await;
+                        continue;
+                    }
                     let resumed = self
                         .call(joiner, "pairing_resume", json!({ "sessionId": session }))
                         .await;
@@ -465,6 +497,7 @@ impl Faults {
                         .or_else(|| pairing["pairingCode"].as_str())
                         .unwrap_or_default()
                         .to_owned();
+                    proposed_device = pairing_device_id(&code);
                     if !self
                         .approve(approver, &code, "the waiting code", steps)
                         .await
@@ -481,6 +514,7 @@ impl Faults {
                     // Nothing left to resume: pair afresh.
                     match self.pairing_code(joiner).await {
                         Ok(code) => {
+                            proposed_device = pairing_device_id(&code);
                             if !self.approve(approver, &code, "a fresh code", steps).await {
                                 continue;
                             }
@@ -511,6 +545,19 @@ impl Faults {
             ));
         }
         false
+    }
+
+    /// Only choose a fresh setup when the live approver also lists no
+    /// authorization for the proposed device (including pending generations).
+    /// A missing answer or an already-authorized target must retain recovery.
+    async fn approver_has_no_device(&self, approver: &str, proposed: Option<&str>) -> bool {
+        let (Some(proposed), Some(info)) = (proposed, self.info(approver).await) else {
+            return false;
+        };
+        info["accountReady"] == true
+            && info["devices"]
+                .as_array()
+                .is_some_and(|devices| devices.iter().all(|device| device["deviceId"] != proposed))
     }
 
     /// Three pairings of the pairing subject, each with a kill: the joiner
@@ -596,7 +643,10 @@ impl Faults {
                     |ms| format!("{killed} ready {ms} ms after its start"),
                 ),
             );
-            let ready = self.finish_pairing(&joiner, &approver, &mut steps).await;
+            let proposed_device = pairing_device_id(&code);
+            let ready = self
+                .finish_pairing(&joiner, &approver, proposed_device.as_deref(), &mut steps)
+                .await;
             let joined = self
                 .info(&joiner)
                 .await

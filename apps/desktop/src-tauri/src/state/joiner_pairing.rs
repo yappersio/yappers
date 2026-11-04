@@ -908,6 +908,19 @@ impl DesktopState {
         drained_cleanly
     }
 
+    #[cfg(any(feature = "swarm-hooks", all(test, windows)))]
+    pub(crate) fn pairing_attempt_stopped(&self) -> bool {
+        let Ok(pairing) = self.joiner_pairing.lock() else {
+            return false;
+        };
+        matches!(
+            *pairing,
+            JoinerPairingState::Recovery { .. }
+                | JoinerPairingState::DiscardRequired { .. }
+                | JoinerPairingState::Failed { .. }
+        )
+    }
+
     pub(super) fn joiner_pairing_snapshot(
         &self,
     ) -> Result<Option<JoinerPairingSnapshot>, DesktopStateError> {

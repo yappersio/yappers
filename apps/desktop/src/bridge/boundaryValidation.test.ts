@@ -105,7 +105,7 @@ it("validates nested ready-account data and optional device flags", () => {
 it("accepts all pairing phases and rejects missing phase payloads", () => {
   const pairings = [null, { session_id: "1", state: "waiting", pairing_code: "123", expires_at_ms: 0, replaced_previous_session: false },
     ...["catching_up", "installing", "cancelling"].map((state) => ({ session_id: "1", state })),
-    { session_id: "1", state: "recovery", reason: "interrupted", history_unavailable: true },
+    { session_id: "1", state: "recovery", reason: "interrupted", history_unavailable: true, bootstrap_pending: false },
     { session_id: "1", state: "discard_required", reason: "failed", discard_started: false },
     { session_id: "1", state: "failed", reason: "device_limit" }];
   for (const pairing of pairings) {

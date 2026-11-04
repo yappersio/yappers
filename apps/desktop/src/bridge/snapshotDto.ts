@@ -28,7 +28,7 @@ const PAIRING_FIELDS = {
   catching_up: [],
   installing: [],
   cancelling: [],
-  recovery: ["history_unavailable", "reason"],
+  recovery: ["history_unavailable", "bootstrap_pending", "reason"],
   discard_required: ["discard_started", "reason"],
   failed: ["reason"],
 } as const;
@@ -163,7 +163,10 @@ function parsePairing(value: unknown): void {
       ["timed_out", "source_unavailable", "device_limit", "interrupted", "failed"],
       "Pairing failure");
   }
-  if (state === "recovery") assertBoolean(pairing.history_unavailable, "Pairing history");
+  if (state === "recovery") {
+    assertBoolean(pairing.history_unavailable, "Pairing history");
+    assertBoolean(pairing.bootstrap_pending, "Pairing bootstrap");
+  }
   if (state === "discard_required") assertBoolean(pairing.discard_started, "Pairing discard");
 }
 
