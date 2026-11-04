@@ -173,9 +173,18 @@ impl Store {
         dormancy::touch_slot_tx(tx, access.allocation, access.slot, now)?;
         let key = schema::slot_key(access.allocation, access.slot);
         let mut row: SlotRecord = tables::get(tx, schema::SLOTS, &key)?.ok_or(StoreError::Auth)?;
+        if request.decision_version < row.push_decision_version {
+            return Err(StoreError::Stale);
+        }
+        if request.decision_version == row.push_decision_version {
+            // Retries may re-seal identical provider tokens with fresh HPKE randomness.
+            // Equal decisions never overwrite the first committed preference.
+            return Ok(result(PushState::ACCEPTED));
+        }
         if request.registration.is_some() {
             tx.mark_control_growth()?;
         }
+        row.push_decision_version = request.decision_version;
         row.push_registration = request.registration.clone();
         tables::put(tx, schema::SLOTS, &key, &row)?;
         if row.push_registration.is_none() {

@@ -34,7 +34,7 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Slot-local metadata; lifecycle state alone grants no read/write authority.
-    SlotRecord, max=1159, ext=64, {
+    SlotRecord, max=1169, ext=64, {
         /// Allocation whose slot position and pending counts this row owns.
         allocation: AllocationId,
         /// Exact signed-roster slot binding, including any activation predicate.
@@ -51,6 +51,8 @@ mailbox_body! {
         backfill: Option<CanonicalBytes<BackfillProgress, 84>>,
         /// Exact current R5 registration for this slot, absent when cleared.
         push_registration: Option<BoundedBytes<640>>,
+        /// Latest accepted push decision, retained even when disabled (zero before any decision).
+        push_decision_version: u64,
     }; validate = validate_slot
 }
 mailbox_body! {

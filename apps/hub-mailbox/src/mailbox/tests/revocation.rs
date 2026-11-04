@@ -117,6 +117,7 @@ async fn revoked_authenticated_slot_loses_get_ack_own_put_status_push_and_record
     let record = publication(&f);
     let _: RecordPutReply = call(&f.session, FrameKind::RECORD_PUT, 134, &record).await;
     let push = PushSet {
+        decision_version: 1,
         registration: None,
         ext: Default::default(),
     };

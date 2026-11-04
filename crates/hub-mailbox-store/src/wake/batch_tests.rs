@@ -22,6 +22,7 @@ fn ready_wakes(slots: u8) -> (Fixture, Vec<WakeDispatch>) {
                 &f.actors[index],
                 &f.context(index, 140),
                 &PushSet {
+                    decision_version: 1,
                     registration: Some(super::tests::registration(index as u8 + 1)),
                     ext: Default::default(),
                 },

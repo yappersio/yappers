@@ -116,6 +116,7 @@ fn push() -> PushSet {
         ext: Default::default(),
     };
     PushSet {
+        decision_version: 1,
         registration: Some(BoundedBytes::new(encode_canonical_body(&sealed).unwrap()).unwrap()),
         ext: Default::default(),
     }

@@ -1,6 +1,7 @@
 //! Existing R5 envelopes remain slot-owned and separate call/message work coalesces.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
+mod decision_tests;
 use crate::{
     put::tests::{copy_request, submit},
     test_support::Fixture,
@@ -33,6 +34,7 @@ fn register(f: &Fixture, byte: u8) {
             &f.actors[0],
             &f.context(0, 80),
             &PushSet {
+                decision_version: u64::from(byte),
                 registration: Some(registration(byte)),
                 ext: Default::default(),
             },

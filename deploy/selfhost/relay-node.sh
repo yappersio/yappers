@@ -251,10 +251,8 @@ cert_mode = "Manual"
 manual_cert_path = "$RELAY_CERTS/default.crt"
 manual_key_path = "$RELAY_CERTS/default.key"
 
-[limits]
-accept_conn_limit = 100.0
-accept_conn_burst = 200
-
+# iroh-relay 1.3.0 enforces receive bytes per client connection only.
+# This is neither a total connection cap nor an aggregate egress budget.
 [limits.client.rx]
 bytes_per_second = 1048576
 max_burst_bytes = 4194304
@@ -767,6 +765,10 @@ node_accounts() {
 
 # Copies this folder's helpers and the CLI to where yappers-server finds them.
 install_node_cli() {
+    if [[ $BINARIES == release ]]; then
+        install_cli
+        return
+    fi
     local name
     # No .bak copies of these: the folder they come from is the source.
     for name in install.sh relay-node.sh time-sync.sh uninstall.sh; do

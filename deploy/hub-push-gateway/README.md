@@ -46,3 +46,16 @@ delivery checks happen on the host; this repository work does not deploy anythin
 - The gateway's `[mailboxes]` table lists the eu-1 and us-1 mailbox endpoint ids.
 - eu-1 was not set up by `relay-node.sh`, so re-running that script there would rewrite
   the nginx site and drop the `/v1/wake` location. Add the location back afterwards.
+
+### In-flight work
+
+Admission caps accepted wakes at 256 globally, 64 per signed mailbox source,
+and 128 for each provider (both APNs environments share that provider limit).
+A full admission pool returns the existing HTTP 429 busy response with
+Retry-After; it does not consume the batch nonce or recipient budget. Permits
+stay with actual jobs through completion, timeout, or cancellation. Each wake
+has one ten-second deadline including OAuth and any credential retry.
+
+FCM shares one four-second OAuth renewal across waiters. A failed renewal is
+cached for five seconds; rejecting an old token cannot invalidate a newer one.
+The shared unknown-source ingress rate counts wakes rather than batches.

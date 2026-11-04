@@ -21,6 +21,7 @@ impl SlotConnection {
         &self,
         opportunity: &mut FetchOpportunity,
         id: [u8; 16],
+        decision_version: u64,
         registration: Option<BoundedBytes<640>>,
     ) -> Result<PushWakeReply, FetchError> {
         self.recheck(opportunity).await?;
@@ -29,6 +30,7 @@ impl SlotConnection {
                 &self.reader,
                 id,
                 &PushSet {
+                    decision_version,
                     registration,
                     ext: Default::default(),
                 },

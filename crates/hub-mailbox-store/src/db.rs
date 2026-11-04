@@ -23,7 +23,7 @@ use std::{
     sync::{Mutex, MutexGuard},
 };
 
-const FORMAT: u32 = 132;
+const FORMAT: u32 = 134;
 const MARKER: &[u8] = b"format";
 const STORE_ID: &[u8] = b"store_id";
 const SERVICE_KEY: &[u8] = b"service_key";

@@ -90,9 +90,10 @@ pub(super) fn outcome(result: Result<PushState, FetchError>) -> Result<(), PushA
 pub(super) async fn register(
     network: &PushNetwork,
     tokens: Option<PushRegistrationPlain>,
-    issued_at_ms: u64,
+    decision_version: u64,
     gateways: &[PushGatewayDescriptor],
 ) -> Result<Option<LastPushRegistration>, PushAttemptError> {
+    let issued_at_ms = super::transport::wall_ms();
     let resources = network
         .app
         .mailbox_resources
@@ -183,7 +184,7 @@ pub(super) async fn register(
                 .map_err(|_| PushAttemptError::Retry)?;
             outcome(
                 connection
-                    .set_push(&mut opportunity, id, registration)
+                    .set_push(&mut opportunity, id, decision_version, registration)
                     .await
                     .map(|reply| reply.state),
             )?;

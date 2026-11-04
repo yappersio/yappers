@@ -12,6 +12,20 @@ assert_eq() {
 }
 contains() { grep -qF -- "$2" <<<"$1"; }
 
+# SRV-01: generated config contains only upstream-enforced relay limits.
+assert_relay_limits() {
+    local config=$1
+    if contains "$config" 'accept_conn_limit' || contains "$config" 'accept_conn_burst'; then
+        printf 'Unimplemented relay connection limits returned\n' >&2; exit 1
+    fi
+    contains "$config" '[limits.client.rx]'
+    contains "$config" 'bytes_per_second = 1048576'
+    contains "$config" 'max_burst_bytes = 4194304'
+    contains "$config" 'per client connection'
+}
+assert_relay_limits "$(relay_config relay.example.org acme owner@example.org)"
+assert_relay_limits "$(relay_config relay.example.org certbot owner@example.org)"
+
 # Installer pure helpers remain usable without executing main.
 assert_eq "$(hex_bytes 0001ff)" '[0,1,255]'
 if hex_bytes 0 >/dev/null; then exit 1; fi
@@ -187,45 +201,59 @@ if server_main uninstall --invalid >/dev/null 2>&1; then exit 1; fi
     assert_eq "$(server_logs)" '-u yappers-relay.service -u yappers-mailbox.service -u yappers-pkarr.service -n 200 --no-pager'
 )
 
-# Reinstall pins current, upgrade does not pin; both execute complete local scripts.
+# SRV-09: reinstall and upgrade execute only checksum-verified release helpers.
 (
-    LIB_DIR="$TEST_DIR/lib"
-    OPT_DIR="$TEST_DIR/opt"
+    LIB_DIR="$TEST_DIR/lib" OPT_DIR="$TEST_DIR/opt" RELEASES_REPO=example/yappers
+    assets="$TEST_DIR/cli-assets"
     mkdir -p "$LIB_DIR" "$OPT_DIR"
-    readlink() { assert_eq "$1" "$OPT_DIR/current"; printf 'releases/v1.2.3\n'; }
-    cat >"$LIB_DIR/install.sh" <<EOF
+    bash "$HERE/package-helpers.sh" "$assets"
+    cat >"$assets/selfhost-install.sh" <<EOF
 #!/usr/bin/env bash
 printf '%s|%s\n' "\$YAPPERS_RELEASES_REPO" "\$*" >"$TEST_DIR/install-call"
 EOF
-    RELEASES_REPO=example/yappers
-    server_install reinstall
-    assert_eq "$(cat "$TEST_DIR/install-call")" 'example/yappers|--version v1.2.3'
+    (cd "$assets"; sha256sum selfhost-* >SHA256SUMS)
+    readlink() { assert_eq "$1" "$OPT_DIR/current"; printf 'releases/v1.2.3\n'; }
+    expected_tag=v1.2.3
     fetch() {
-        assert_eq "$1" 'https://raw.githubusercontent.com/example/yappers/main/deploy/selfhost/install.sh'
-        cp "$LIB_DIR/install.sh" "$2"
+        [[ $1 == "https://github.com/example/yappers/releases/download/$expected_tag/"* ]]
+        cp "$assets/${1##*/}" "$2"
         printf '%s\n' "$2" >"$TEST_DIR/download-path"
     }
+    server_install reinstall
+    assert_eq "$(cat "$TEST_DIR/install-call")" 'example/yappers|--version v1.2.3'
+    release_tag() { printf 'v2.0.0\n'; }
+    expected_tag=v2.0.0
     server_install upgrade
-    assert_eq "$(cat "$TEST_DIR/install-call")" 'example/yappers|'
+    assert_eq "$(cat "$TEST_DIR/install-call")" 'example/yappers|--version v2.0.0'
     [[ ! -e $(cat "$TEST_DIR/download-path") ]]
+    # A syntactically valid but tampered root installer must never execute.
+    printf '# changed after checksum\n' >>"$assets/selfhost-install.sh"
+    if (server_install upgrade) >/dev/null 2>&1; then exit 1; fi
+    assert_eq "$(cat "$TEST_DIR/install-call")" 'example/yappers|--version v2.0.0'
+    fetch() { printf 'partial download\n' >"$2"; return 1; }
+    if server_install upgrade; then exit 1; fi
+    assert_eq "$(cat "$TEST_DIR/install-call")" 'example/yappers|--version v2.0.0'
     printf 'printf "%%s\\n" "$*" >"%s/uninstall-call"\nexit 23\n' "$TEST_DIR" >"$LIB_DIR/uninstall.sh"
     if server_main uninstall --purge --yes; then exit 1; else assert_eq "$?" 23; fi
     assert_eq "$(cat "$TEST_DIR/uninstall-call")" '--purge --yes'
-    fetch() { printf 'partial download\n' >"$2"; return 1; }
-    if server_install upgrade; then exit 1; fi
-    assert_eq "$(cat "$TEST_DIR/install-call")" 'example/yappers|'
 )
 
-# The installer stages and validates all helpers before writing them, with executable modes.
+# Stage all five checksum-bound assets before writing any root helper.
 (
-    WORK_DIR="$TEST_DIR/staging"
-    LIB_DIR="$TEST_DIR/helpers"
-    SERVER_CLI="$TEST_DIR/bin/yappers-server"
-    mkdir -p "$WORK_DIR" "$LIB_DIR" "$(dirname "$SERVER_CLI")"
+    WORK_DIR="$TEST_DIR/staging" LIB_DIR="$TEST_DIR/helpers"
+    SERVER_CLI="$TEST_DIR/bin/yappers-server" RELEASE_TAG=v1.2.3
+    assets="$TEST_DIR/helper-assets"
+    mkdir -p "$WORK_DIR" "$LIB_DIR" "$(dirname "$SERVER_CLI")" "$assets"
+    printf '%064d  hub-mailbox-linux-x86_64\n' 1 >"$assets/SHA256SUMS"
+    bash "$HERE/package-helpers.sh" "$assets"
+    bash "$HERE/package-helpers.sh" "$assets"
+    assert_eq "$(wc -l <"$assets/SHA256SUMS" | tr -d ' ')" 6
+    contains "$(cat "$assets/SHA256SUMS")" 'hub-mailbox-linux-x86_64'
+    cp "$assets/SHA256SUMS" "$WORK_DIR/SHA256SUMS"
     RELEASES_REPO=example/yappers
     fetch() {
-        contains "$1" 'https://raw.githubusercontent.com/example/yappers/main/deploy/selfhost/'
-        cp "$HERE/${1##*/}" "$2"
+        [[ $1 == https://github.com/example/yappers/releases/download/v1.2.3/selfhost-* ]]
+        cp "$assets/${1##*/}" "$2"
     }
     write_file() {
         assert_eq "$2 $3 $4" '0755 root root'
@@ -233,19 +261,48 @@ EOF
         printf '%s\n' "$1" >>"$TEST_DIR/helper-writes"
     }
     install_cli
-    cmp "$HERE/install.sh" "$LIB_DIR/install.sh"
-    cmp "$HERE/uninstall.sh" "$LIB_DIR/uninstall.sh"
-    cmp "$HERE/time-sync.sh" "$LIB_DIR/time-sync.sh"
+    for name in install.sh uninstall.sh time-sync.sh relay-node.sh; do cmp "$HERE/$name" "$LIB_DIR/$name"; done
     cmp "$HERE/yappers-server" "$SERVER_CLI"
-    assert_eq "$(wc -l <"$TEST_DIR/helper-writes" | tr -d ' ')" 4
+    assert_eq "$(wc -l <"$TEST_DIR/helper-writes" | tr -d ' ')" 5
     rm "$TEST_DIR/helper-writes"
-    fetch() { printf 'if then\n' >"$2"; }
-    if install_cli 2>/dev/null; then exit 1; fi
+    printf '# tampered last helper\n' >>"$assets/selfhost-yappers-server"
+    if (install_cli) >/dev/null 2>&1; then exit 1; fi
+    [[ ! -e $TEST_DIR/helper-writes ]]
+    # Missing checksums are a refusal, with no main/legacy fallback.
+    : >"$WORK_DIR/SHA256SUMS"
+    if (install_cli) >/dev/null 2>&1; then exit 1; fi
     [[ ! -e $TEST_DIR/helper-writes ]]
 )
 
-
-
+# Reinstall verifies already-executable binaries too (all host operations mocked).
+(
+    WORK_DIR="$TEST_DIR/binary-stage" OPT_DIR="$TEST_DIR/binary-opt"
+    RELEASE_TAG=v1.2.3 ARCH=x86_64 WITH_PKARR=0 RELEASES_REPO=example/yappers
+    assets="$TEST_DIR/binary-assets"
+    mkdir -p "$WORK_DIR" "$assets" "$OPT_DIR/releases/$RELEASE_TAG"
+    for name in hub-mailbox iroh-relay; do
+        printf 'correct-%s\n' "$name" >"$assets/$name-linux-$ARCH"
+        printf 'tampered\n' >"$OPT_DIR/releases/$RELEASE_TAG/$name"
+        chmod +x "$OPT_DIR/releases/$RELEASE_TAG/$name"
+    done
+    printf 'unit\n' >"$assets/hub-mailbox.service"
+    (cd "$assets"; sha256sum hub-* iroh-* >SHA256SUMS)
+    fetch() {
+        [[ $1 == https://github.com/example/yappers/releases/download/v1.2.3/* ]]
+        cp "$assets/${1##*/}" "$2"
+    }
+    install() {
+        local src=${@: -2:1} dst=${@: -1}
+        mkdir -p "$(dirname "$dst")"
+        cp "$src" "$dst"
+        chmod +x "$dst"
+    }
+    say() { :; }
+    install_release
+    for name in hub-mailbox iroh-relay; do
+        cmp "$assets/$name-linux-$ARCH" "$OPT_DIR/releases/$RELEASE_TAG/$name"
+    done
+)
 
 # Pure configuration helpers: source guard executes no clock/service/network command.
 YAPPERS_TIME_LIBRARY=1 source "$HERE/time-sync.sh"
@@ -356,6 +413,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     if valid_binaries nightly; then exit 1; fi
 
     relay=$(node_relay_config us-1.relay.yappers.io)
+    assert_relay_limits "$relay"
     contains "$relay" 'hostname = "us-1.relay.yappers.io"'
     contains "$relay" 'quic_bind_addr = "[::]:7842"'
     contains "$relay" 'manual_cert_path = "/etc/iroh-relay/certs/default.crt"'

@@ -25,8 +25,9 @@ messages for you while you are offline. Your friends keep reaching you whatever 
 - At least 8 GiB of free disk for the mailbox's fixed capacity reserve, plus room for its
   databases and operating system. Protected record/control growth refuses below that reserve, even if startup succeeds.
   The relay stores nothing.
-- Traffic: text costs little. Calls and files between devices that can't connect directly
-  pass through the relay, at up to 1 MiB/s per device.
+- Traffic: text costs little. Calls and files between devices that cannot connect directly
+  pass through the relay. The configured limit is 1 MiB/s received from each client connection,
+  with a 4 MiB burst; it does not cap the server's total egress.
 - Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
   server. Without one the installer uses a free `sslip.io` name made from the server's IPv4
   address, such as `203-0-113-7.sslip.io`. sslip.io is a public DNS service that answers such
@@ -36,8 +37,15 @@ messages for you while you are offline. Your friends keep reaching you whatever 
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/yappersio/yappers/main/deploy/selfhost/install.sh \
-  | sudo bash -s -- --domain relay.example.org --email you@example.org
+(
+  set -e
+  version=v0.1.0 # choose the published release to install
+  base="https://github.com/yappersio/yappers/releases/download/$version"
+  curl --proto '=https' --tlsv1.2 -fsSLO "$base/SHA256SUMS"
+  curl --proto '=https' --tlsv1.2 -fsSLO "$base/selfhost-install.sh"
+  awk '$2 == "selfhost-install.sh" || $2 == "*selfhost-install.sh" {print}' SHA256SUMS | sha256sum -c -
+  sudo bash selfhost-install.sh --version "$version" --domain relay.example.org --email you@example.org
+)
 ```
 
 Leave out `--domain` to use the sslip.io name, and `--email` if you don't want Let's Encrypt
@@ -240,16 +248,28 @@ a mailbox startup refusal leaves its identity and store files untouched. `yapper
 
 ## Maintainers
 
-Every release of this repository carries the three server binaries for Linux x86_64 and aarch64,
-built by `.github/workflows/release.yml` on Ubuntu 22.04 (glibc 2.35) runners:
-`hub-mailbox-linux-<arch>` from the tagged source, and `iroh-relay-linux-<arch>` and
-`iroh-dns-server-linux-<arch>` with `cargo install --locked` at `IROH_SERVERS_VERSION`, the one
-place their version is pinned. The workflow refuses a value other than the app's `iroh-relay`
-in `Cargo.lock`, so a new iroh brings its relay along. Each binary has a `.sha256` file;
-`hub-mailbox.service` (`deploy/systemd/hub-mailbox.service`) and `SHA256SUMS` over every file
-but `latest.json`
-go with them. The installer fetches everything from one release and checks it against that
-`SHA256SUMS`.
+A server release must carry the three Linux binaries for x86_64 and aarch64:
+`hub-mailbox-linux-<arch>` from the tagged source, and `iroh-relay-linux-<arch>` /
+`iroh-dns-server-linux-<arch>` at the source's pinned `IROH_SERVERS_VERSION`.
+Include `hub-mailbox.service` and checksum entries for every server asset.
+
+Run `bash deploy/selfhost/package-helpers.sh <release-asset-directory>` from the
+same source commit. It packages `selfhost-install.sh`, `selfhost-uninstall.sh`,
+`selfhost-time-sync.sh`, `selfhost-relay-node.sh`, and `selfhost-yappers-server`;
+it adds/replaces their SHA256SUMS entries while preserving binary entries. The
+release workflow attaches this helper set from its checked-out source commit to
+the owner-reviewed draft. The server publisher must supply its binary assets
+and entries too; the desktop build job does not build server binaries.
+
+Installation, reinstall and upgrade select one tag and fetch helpers from that
+release's assets, verifying the complete set before installation or execution.
+Release-mode relay nodes use the same helper assets. Reinstall also verifies
+existing binaries instead of trusting an executable bit. Missing helper assets,
+missing checksums, or a mismatched digest fail closed: pre-release has no main
+fallback, migration or compatibility period. Publish the full asset set before
+deploying. Checksums bind the files to the trusted release origin; they are not
+an independent publisher signature. Source/dir node builds keep the explicitly
+operator-supplied local helper tree.
 
 Run the Bash helper harness without root or network access:
 
@@ -271,3 +291,18 @@ run `sudo /usr/local/lib/yappers-selfhost/time-sync.sh resync`. These commands c
 creating this script does not deploy or run them.
 
 Uninstall removes the Yappers resync timer/service and leaves the system NTP service and its public-source configuration enabled. The mailbox unit uses an unprivileged user, protected clock and empty capabilities.
+
+## Relay resource limits (iroh-relay 1.3.0)
+
+Both generated relay configurations use `[limits.client.rx]`: at most 1 MiB/s
+received from each client connection, with a 4 MiB burst. These are the real
+`Limits.client_rx` / `ClientRateLimit` fields in the pinned crate's
+`src/server.rs`, mapped from the CLI's `PerClientRateLimitConfig.rx` in `src/main.rs`.
+The HTTP/WebSocket accept path wraps each connection in `RateLimited`.
+
+The upstream `accept_conn_limit` and `accept_conn_burst` fields are explicitly
+unimplemented and are no longer emitted. Upstream provides no total live-client
+or aggregate egress cap in this version. Existing firewall/nginx address-rate
+rules and systemd memory/FD limits are separate protections. An operator wanting
+a total connection or bandwidth budget must set an appropriate host/proxy policy;
+per-address limits also have different fairness effects for NAT and IPv6 addresses.

@@ -1,11 +1,14 @@
 //! FCM's HTTP v1 API with a service account: a high-priority data message,
 //! `{"w": "1"}` for a message and `{"w": "2"}` for a call.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 use hub_core::push::{PushRegistrationPlain, PushWakeClass, PushWakeResult};
 use serde::Deserialize;
-use tokio::sync::Mutex;
+use tokio::{sync::watch, time::Instant};
 
 use crate::jwt::Rs256Key;
 
@@ -25,11 +28,19 @@ pub struct ServiceAccount {
 pub struct Fcm {
     project_id: String,
     account: ServiceAccount,
-    key: Rs256Key,
+    key: Arc<Rs256Key>,
     http: reqwest::Client,
     /// Replaces Google's send host, for tests.
     send_url: String,
-    token: Mutex<Option<(String, SystemTime)>>,
+    token: Arc<Mutex<TokenState>>,
+}
+
+const RENEWAL_BACKOFF: Duration = Duration::from_secs(5);
+#[derive(Default)]
+struct TokenState {
+    cached: Option<(String, SystemTime)>,
+    failed_until: Option<Instant>,
+    renewal: Option<watch::Receiver<Option<Option<String>>>>,
 }
 
 /// The message waking `registration` for `class`.
@@ -70,36 +81,95 @@ impl Fcm {
         send_url: Option<String>,
     ) -> Result<Self, String> {
         Ok(Self {
-            key: Rs256Key::from_pem(&account.private_key)
-                .map_err(|error| format!("FCM service account key: {error}"))?,
+            key: Arc::new(
+                Rs256Key::from_pem(&account.private_key)
+                    .map_err(|error| format!("FCM service account key: {error}"))?,
+            ),
             http: crate::providers::http_client(&[b"h2", b"http/1.1"], false)?,
             project_id,
             account,
             send_url: send_url.unwrap_or_else(|| SEND_URL.to_owned()),
-            token: Mutex::new(None),
+            token: Arc::new(Mutex::new(TokenState::default())),
         })
     }
 
-    async fn access_token(&self, renew: bool) -> Option<String> {
-        let mut token = self.token.lock().await;
+    // A 401 invalidates only the token actually rejected, not a newer renewal.
+    async fn access_token(&self, rejected: Option<&str>) -> Option<String> {
+        let mut changed = {
+            let mut state = self
+                .token
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((value, expires)) = &state.cached
+                && rejected != Some(value.as_str())
+                && SystemTime::now() + TOKEN_MARGIN < *expires
+            {
+                return Some(value.clone());
+            }
+            if state
+                .failed_until
+                .is_some_and(|until| Instant::now() < until)
+            {
+                return None;
+            }
+            if let Some(receiver) = &state.renewal {
+                receiver.clone()
+            } else {
+                let (done, receiver) = watch::channel(None);
+                state.cached = None;
+                state.renewal = Some(receiver.clone());
+                let state = Arc::clone(&self.token);
+                let http = self.http.clone();
+                let key = Arc::clone(&self.key);
+                let (email, uri) = (
+                    self.account.client_email.clone(),
+                    self.account.token_uri.clone(),
+                );
+                // One bounded shared job survives cancellation of any one waiter.
+                tokio::spawn(async move {
+                    let result = tokio::time::timeout(
+                        crate::providers::PROVIDER_TIMEOUT,
+                        Self::renew(&http, &key, &email, &uri),
+                    )
+                    .await
+                    .ok()
+                    .flatten();
+                    let mut state = state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let answer = result.as_ref().map(|(value, _)| value.clone());
+                    state.failed_until = result.is_none().then(|| Instant::now() + RENEWAL_BACKOFF);
+                    state.cached = result;
+                    state.renewal = None;
+                    let _ = done.send(Some(answer));
+                });
+                receiver
+            }
+        };
+        changed
+            .wait_for(|value| value.is_some())
+            .await
+            .ok()
+            .and_then(|result| result.clone().flatten())
+    }
+
+    async fn renew(
+        http: &reqwest::Client,
+        key: &Rs256Key,
+        email: &str,
+        uri: &str,
+    ) -> Option<(String, SystemTime)> {
         let now = SystemTime::now();
-        if let Some((value, expires)) = token.as_ref()
-            && !renew
-            && now + TOKEN_MARGIN < *expires
-        {
-            return Some(value.clone());
-        }
         let iat = now.duration_since(UNIX_EPOCH).ok()?.as_secs();
-        let assertion = self
-            .key
+        let assertion = key
             .sign(
                 &serde_json::json!({ "alg": "RS256", "typ": "JWT" }),
                 &serde_json::json!({
-                    "iss": self.account.client_email,
+                    "iss": email,
                     "scope": SCOPE,
-                    "aud": self.account.token_uri,
+                    "aud": uri,
                     "iat": iat,
-                    "exp": iat + 3_600,
+                    "exp": iat.checked_add(3_600)?,
                 }),
             )
             .ok()?;
@@ -112,9 +182,8 @@ impl Fcm {
             access_token: String,
             expires_in: u64,
         }
-        let granted: Granted = self
-            .http
-            .post(&self.account.token_uri)
+        let granted: Granted = http
+            .post(uri)
             .header(
                 reqwest::header::CONTENT_TYPE,
                 "application/x-www-form-urlencoded",
@@ -128,9 +197,8 @@ impl Fcm {
             .json()
             .await
             .ok()?;
-        let expires = now + Duration::from_secs(granted.expires_in);
-        *token = Some((granted.access_token.clone(), expires));
-        Some(granted.access_token)
+        let expires = now.checked_add(Duration::from_secs(granted.expires_in))?;
+        Some((granted.access_token, expires))
     }
 
     pub async fn push(
@@ -144,14 +212,15 @@ impl Fcm {
         );
         let body = message(registration, class);
         // A refused access token is renewed once.
+        let mut rejected = None;
         for renew in [false, true] {
-            let Some(token) = self.access_token(renew).await else {
+            let Some(token) = self.access_token(rejected.as_deref()).await else {
                 return PushWakeResult::RETRY;
             };
             let Ok(response) = self
                 .http
                 .post(&url)
-                .bearer_auth(token)
+                .bearer_auth(&token)
                 .json(&body)
                 .send()
                 .await
@@ -160,6 +229,7 @@ impl Fcm {
             };
             let status = response.status().as_u16();
             if status == 401 && !renew {
+                rejected = Some(token);
                 continue;
             }
             let error_code = response
