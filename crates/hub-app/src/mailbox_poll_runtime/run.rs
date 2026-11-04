@@ -102,6 +102,7 @@ pub(super) async fn run<W: ReceiveWork>(
                     Ok(report) => MailboxPollRuntimeOutcome::Failed(*report),
                     Err(_) => MailboxPollRuntimeOutcome::Failed(MailboxPollReport::default()),
                 }};
+                tracing::debug!(?snapshot, "mailbox receive opportunity finished");
                 snapshots.send_replace(Some(snapshot));
                 let _ = completions.send(snapshot);
                 for waiter in waiters.drain(..) {
