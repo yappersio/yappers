@@ -48,7 +48,7 @@ hub-store.workspace = true
 reqwest = { version = "=0.13.4", default-features = false, features = ["rustls-no-provider"] }
 serde.workspace = true
 serde_json.workspace = true
-tauri = { version = "=2.11.5", features = ["tray-icon"] }
+tauri = { version = "=2.11.6", features = ["tray-icon"] }
 tauri-plugin-opener = "=2.5.5"
 thiserror.workspace = true
 # `net` resolves a link image's host itself; `io-util` serves its tests.
