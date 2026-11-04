@@ -657,7 +657,7 @@ fn every_pin_lists_over_pages_and_the_count_counts_them_all() {
 }
 
 #[test]
-fn limits_pin_projection_costs_and_capacity_at_five_hundred_twelve() {
+fn thousands_of_pins_keep_count_and_refresh_work_bounded() {
     let owner = TestAccount::create("limits-pin-index");
     let rooms = owner.app.scoped_rooms();
     let room = rooms
@@ -667,7 +667,8 @@ fn limits_pin_projection_costs_and_capacity_at_five_hundred_twelve() {
     let channel = rooms
         .create_channel(owner.device(), room, "general", 1_010)
         .unwrap();
-    let cap = super::pins::MAX_LIVE_PINS_PER_CHANNEL;
+    let cap = 3_000;
+    let after_population = 2_000 + cap as u64 * 10;
     let mut messages = Vec::new();
     for n in 0..cap {
         let message = send(
@@ -688,11 +689,6 @@ fn limits_pin_projection_costs_and_capacity_at_five_hundred_twelve() {
             .unwrap();
         messages.push(message);
     }
-    let extra = send(&owner, room, channel, "extra", 20_000);
-    assert!(matches!(
-        rooms.pin_message(owner.device(), room, channel, extra.message_id, 20_001),
-        Err(ScopedRoomError::PinLimitReached)
-    ));
     // Execute the former count path once for a directly comparable measured baseline.
     let state = governance::state(&owner.app, room).unwrap();
     let start = std::time::Instant::now();
@@ -809,7 +805,13 @@ fn limits_pin_projection_costs_and_capacity_at_five_hundred_twelve() {
             .resolutions,
         previous
     );
-    send(&owner, room, channel, "ordinary refresh", 20_010);
+    send(
+        &owner,
+        room,
+        channel,
+        "ordinary refresh",
+        after_population + 10,
+    );
     assert_eq!(pinned_count(&owner, room, channel) as usize, cap);
     assert_eq!(
         owner
@@ -827,7 +829,7 @@ fn limits_pin_projection_costs_and_capacity_at_five_hundred_twelve() {
             room,
             channel,
             messages[0].create_operation_id,
-            20_020,
+            after_population + 20,
         )
         .unwrap();
     assert_eq!(pinned_count(&owner, room, channel) as usize, cap - 1);
@@ -844,61 +846,6 @@ fn limits_pin_projection_costs_and_capacity_at_five_hundred_twelve() {
     eprintln!(
         "LIMIT-03 pins={cap} old_target_resolutions={cap} old_pin_reads={cap} old_sort_rows={cap} new_count_target_resolutions=0 page_materializations=51 before={before:?} after={after:?}"
     );
-}
-
-#[test]
-fn a_future_pin_reserves_capacity_before_it_becomes_live() {
-    use hub_core::room_scoped_operation::{
-        RoomScopedOperationUnsigned, derive_room_scoped_operation_id,
-    };
-    let owner = TestAccount::create("limits-pin-reservation-owner");
-    let reader = TestAccount::create("limits-pin-reservation-reader");
-    governance::set_admission_clock(&reader.app, 10_000);
-    let (room, channel) = room_with_member(&owner, &reader, 1_000);
-    let message = send(&owner, room, channel, "reserved pin", 2_000);
-    catch_up(&owner, &reader, room, channel);
-    let pin = owner
-        .app
-        .scoped_rooms()
-        .pin_message(owner.device(), room, channel, message.message_id, 2_100)
-        .unwrap();
-    let operation = authoring::find_scope_operation(
-        owner.app.store(),
-        authoring::channel_scope(room, channel),
-        pin,
-    )
-    .unwrap()
-    .unwrap();
-    let mut body = operation.unsigned.id_body;
-    body.created_at_ms = 1_000_000;
-    let id = derive_room_scoped_operation_id(&body).unwrap();
-    let future = owner
-        .device()
-        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
-            version: hub_core::wire::WireVersion::new(),
-            operation_id: id,
-            id_body: body,
-        })
-        .unwrap();
-    let report = reader
-        .app
-        .scoped_rooms()
-        .import_operations(room, vec![future.clone()], Vec::new())
-        .unwrap();
-    assert!(report.admitted.is_empty());
-    assert_eq!(report.pending.len(), 1);
-    let state = governance::state(&reader.app, room).unwrap();
-    assert_eq!(state.live_pin_count(channel), 0);
-    assert_eq!(state.reserved_pin_count(channel), 1);
-    governance::set_admission_clock(&reader.app, 2_000_000);
-    reader
-        .app
-        .scoped_rooms()
-        .import_operations(room, vec![future], Vec::new())
-        .unwrap();
-    let state = governance::state(&reader.app, room).unwrap();
-    assert_eq!(state.live_pin_count(channel), 1);
-    assert_eq!(state.reserved_pin_count(channel), 1);
 }
 
 #[test]

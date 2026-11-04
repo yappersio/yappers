@@ -44,7 +44,6 @@ use crate::StateInvalidationScope;
 /// decision 76); the next page goes on past it.
 pub const MAX_SCOPED_PINNED_PAGE_MESSAGES: usize = 50;
 pub(super) mod projection;
-pub const MAX_LIVE_PINS_PER_CHANNEL: usize = 512;
 type ShownPin = (index::TimelinePosition, index::ResolvedMessage);
 
 /// One page of a channel's pinned messages, newest pin first. `next_cursor`,
@@ -93,9 +92,7 @@ impl ScopedRoomUseCases {
                 hub_room::ScopedRejectReason::PinPermissionDenied,
             ));
         }
-        if state.reserved_pin_count(channel_id) >= MAX_LIVE_PINS_PER_CHANNEL {
-            return Err(ScopedRoomError::PinLimitReached);
-        }
+
         let (target, deleted) = self.pin_target(room_id, channel_id, &state, message_id)?;
         if deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {

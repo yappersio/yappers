@@ -143,7 +143,6 @@ enum Contribution {
     JoinLinkUse(RoomOperationId),
     Approval(RoomChannelId, RoomOperationId),
     Pin(RoomChannelId, RoomOperationId),
-    PinReservation(RoomChannelId),
     Category(RoomCategoryId),
     ChannelCreated(RoomChannelId, RoomChannelType),
     MemberGrant(RoomChannelId, AccountId, RoomOperationId),
@@ -779,17 +778,6 @@ impl Book {
                 |pins| keep(pins, id, *message, add),
                 BTreeMap::is_empty,
             ),
-            Contribution::PinReservation(channel) => state.pin_reservations.update(
-                *channel,
-                |pins| {
-                    if add {
-                        pins.insert(id);
-                    } else {
-                        pins.remove(&id);
-                    }
-                },
-                BTreeSet::is_empty,
-            ),
             Contribution::Category(category_id) => {
                 index(&mut self.category_creations, *category_id, id, add);
                 self.dirty.insert(Part::Category(*category_id));
@@ -1270,20 +1258,6 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
     }
     if record.statement_free && record.verdict.is_admitted() {
         given.push(Contribution::StatementFree);
-    }
-    if record.is_present()
-        && !matches!(
-            record.verdict,
-            GovernanceVerdict::Reject(_) | GovernanceVerdict::NoEffect(_)
-        )
-        && let (Action::MessagePinned(pin), Some(channel)) = (&record.action, channel)
-    {
-        let ended = effective_of(ctx, SubjectId::Pin(channel, pin.message_create_operation_id)).into_iter().any(|other| {
-            matches!(&graph.nodes[other].action, Action::MessageUnpinned(unpin) if unpin.pin_operation_id == operation_id)
-        });
-        if !ended {
-            given.push(Contribution::PinReservation(channel));
-        }
     }
     let reason = match &record.verdict {
         GovernanceVerdict::Effective => None,

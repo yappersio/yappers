@@ -218,8 +218,6 @@ pub struct ScopedAdmissionPending {
 /// operations are never stored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ScopedAdmissionRejectReason {
-    /// Local aggregate live-pin capacity; unpin a message before retrying.
-    PinLimitReached,
     /// The operation's own ID does not recompute from its body, or the
     /// body's shape is invalid.
     Integrity(RoomScopedOperationShapeError),
@@ -1698,12 +1696,7 @@ impl ScopedRoomUseCases {
             for (operation, outcome) in admitted.outcomes {
                 let operation_id = operation.unsigned.operation_id;
                 match outcome {
-                    GovernanceOutcome::PinCapacity => {
-                        report.rejected.push(ScopedAdmissionRejection {
-                            operation_id,
-                            reason: ScopedAdmissionRejectReason::PinLimitReached,
-                        });
-                    }
+
                     GovernanceOutcome::Store => {
                         report.admitted.push(operation_id);
                         admitted_ops.insert(operation_id, operation.clone());
