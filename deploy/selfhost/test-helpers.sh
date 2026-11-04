@@ -12,6 +12,20 @@ assert_eq() {
 }
 contains() { grep -qF -- "$2" <<<"$1"; }
 
+# SRV-01: generated config contains only upstream-enforced relay limits.
+assert_relay_limits() {
+    local config=$1
+    if contains "$config" 'accept_conn_limit' || contains "$config" 'accept_conn_burst'; then
+        printf 'Unimplemented relay connection limits returned\n' >&2; exit 1
+    fi
+    contains "$config" '[limits.client.rx]'
+    contains "$config" 'bytes_per_second = 1048576'
+    contains "$config" 'max_burst_bytes = 4194304'
+    contains "$config" 'per client connection'
+}
+assert_relay_limits "$(relay_config relay.example.org acme owner@example.org)"
+assert_relay_limits "$(relay_config relay.example.org certbot owner@example.org)"
+
 # Installer pure helpers remain usable without executing main.
 assert_eq "$(hex_bytes 0001ff)" '[0,1,255]'
 if hex_bytes 0 >/dev/null; then exit 1; fi
@@ -356,6 +370,7 @@ if contains "$(dns_records_to_add n.example.org 192.0.2.7 '')" AAAA; then exit 1
     if valid_binaries nightly; then exit 1; fi
 
     relay=$(node_relay_config us-1.relay.yappers.io)
+    assert_relay_limits "$relay"
     contains "$relay" 'hostname = "us-1.relay.yappers.io"'
     contains "$relay" 'quic_bind_addr = "[::]:7842"'
     contains "$relay" 'manual_cert_path = "/etc/iroh-relay/certs/default.crt"'

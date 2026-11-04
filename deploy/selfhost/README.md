@@ -25,8 +25,9 @@ messages for you while you are offline. Your friends keep reaching you whatever 
 - At least 8 GiB of free disk for the mailbox's fixed capacity reserve, plus room for its
   databases and operating system. Protected record/control growth refuses below that reserve, even if startup succeeds.
   The relay stores nothing.
-- Traffic: text costs little. Calls and files between devices that can't connect directly
-  pass through the relay, at up to 1 MiB/s per device.
+- Traffic: text costs little. Calls and files between devices that cannot connect directly
+  pass through the relay. The configured limit is 1 MiB/s received from each client connection,
+  with a 4 MiB burst; it does not cap the server's total egress.
 - Optionally a DNS name (`--domain`) with an A record (and AAAA for IPv6) pointing at the
   server. Without one the installer uses a free `sslip.io` name made from the server's IPv4
   address, such as `203-0-113-7.sslip.io`. sslip.io is a public DNS service that answers such
@@ -271,3 +272,18 @@ run `sudo /usr/local/lib/yappers-selfhost/time-sync.sh resync`. These commands c
 creating this script does not deploy or run them.
 
 Uninstall removes the Yappers resync timer/service and leaves the system NTP service and its public-source configuration enabled. The mailbox unit uses an unprivileged user, protected clock and empty capabilities.
+
+## Relay resource limits (iroh-relay 1.3.0)
+
+Both generated relay configurations use `[limits.client.rx]`: at most 1 MiB/s
+received from each client connection, with a 4 MiB burst. These are the real
+`Limits.client_rx` / `ClientRateLimit` fields in the pinned crate's
+`src/server.rs`, mapped from the CLI's `PerClientRateLimitConfig.rx` in `src/main.rs`.
+The HTTP/WebSocket accept path wraps each connection in `RateLimited`.
+
+The upstream `accept_conn_limit` and `accept_conn_burst` fields are explicitly
+unimplemented and are no longer emitted. Upstream provides no total live-client
+or aggregate egress cap in this version. Existing firewall/nginx address-rate
+rules and systemd memory/FD limits are separate protections. An operator wanting
+a total connection or bandwidth budget must set an appropriate host/proxy policy;
+per-address limits also have different fairness effects for NAT and IPv6 addresses.

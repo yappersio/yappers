@@ -251,10 +251,8 @@ cert_mode = "Manual"
 manual_cert_path = "$RELAY_CERTS/default.crt"
 manual_key_path = "$RELAY_CERTS/default.key"
 
-[limits]
-accept_conn_limit = 100.0
-accept_conn_burst = 200
-
+# iroh-relay 1.3.0 enforces receive bytes per client connection only.
+# This is neither a total connection cap nor an aggregate egress budget.
 [limits.client.rx]
 bytes_per_second = 1048576
 max_burst_bytes = 4194304
