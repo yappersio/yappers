@@ -41,7 +41,7 @@ describe("interrupted pairing", () => {
   it("explains unconfirmed approval and offers an explicit return to setup", () => {
     const html = render({ session_id: "s", state: "recovery", history_unavailable: false, bootstrap_pending: true, reason: "source_unavailable" });
     expect(buttons(html)).toHaveLength(2);
-    expect(html).toContain("Approval has not been confirmed");
+    expect(html).toContain("has not received the approval");
     expect(html).toContain("Return to setup");
     expect(html).toContain("Resume");
     expect(html).not.toContain("The sync can pick up");

@@ -107,7 +107,13 @@ export function PairingFlow({
       return (
         <PairingResult
           title={pairing.bootstrap_pending ? copy.pairingInterrupted : copy.resumeSync}
-          detail={pairing.bootstrap_pending ? copy.pairingApprovalUnconfirmed : pairing.history_unavailable ? copy.historyUnavailable : copy.syncCanResume}
+          detail={
+            pairing.bootstrap_pending
+              ? copy.pairingApprovalUnconfirmed
+              : pairing.history_unavailable
+                ? copy.historyUnavailable
+                : copy.syncCanResume
+          }
           error={error}
           actions={
             <>

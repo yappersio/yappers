@@ -174,7 +174,7 @@ export const onboardingMessages: MessageCatalog["onboarding"] = {
   retryPairingDiscard: "Tekrar dene",
   resumeSync: "Eşitlemeye devam et",
   historyUnavailable: "Hesap geçmişini almak için diğer cihazlarından birini aç.",
-  pairingApprovalUnconfirmed: "Bu cihazda onay henüz doğrulanmadı. Diğer cihaz onayladıysa devam edin. Onay tamamlanmadıysa kuruluma dönüp yeniden eşleştirin.",
+  pairingApprovalUnconfirmed: "Onay bu cihaza henüz ulaşmadı. Diğer cihaz onayladıysa devam et, onaylamadıysa kuruluma dönüp yeniden eşleştir.",
   pairingReturnToSetup: "Kuruluma dön",
   syncCanResume: "Yarım kalan eşitleme kaldığı yerden devam edebilir.",
   resume: "Devam et",
