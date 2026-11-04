@@ -1385,7 +1385,7 @@ pub(in crate::mailbox) fn stage_friend_update(
             .store_control(account, provider)?
             .is_none_or(|row| !row.ready || row.grant_digest != digest)
         {
-            app.signal_mailbox_work(account);
+            app.wake_mailbox_receive(account, crate::MailboxPollTrigger::ConfigurationChanged);
             return Ok(());
         }
     }

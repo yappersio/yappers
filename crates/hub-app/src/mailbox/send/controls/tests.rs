@@ -5,6 +5,7 @@ mod due;
 mod first_contact;
 mod pressure;
 mod receipts;
+mod switching;
 use crate::{
     MailboxInbox,
     service_test_support::{ACCOUNT_PASSWORD, CurrentService},
