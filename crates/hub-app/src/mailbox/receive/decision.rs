@@ -166,6 +166,9 @@ fn authority(
 
 fn map_error(error: FriendIngressError) -> MailboxError {
     tracing::debug!(?error, "mailbox decision rejected or deferred");
+    if error.admission_changed() {
+        return MailboxError::PendingAuthority;
+    }
     match error {
         FriendIngressError::Canonical(error) => error.into(),
         FriendIngressError::RemoteCrypto(error)

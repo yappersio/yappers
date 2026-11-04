@@ -80,23 +80,9 @@ impl FriendRequestAuthoring<'_> {
             created_at_ms,
             entropy,
         );
-        let changed = match &result {
-            Err(AcceptFriendRequestError::Mailbox(error)) => matches!(
-                error.as_ref(),
-                hub_store::mailbox::MailboxError::StateChanged
-            ),
-            Err(AcceptFriendRequestError::MailboxRequest(error)) => matches!(
-                error.as_ref(),
-                crate::mailbox::requests::RequestAuthorError::Ticket(error)
-                    if matches!(error.as_ref(), crate::mailbox::tickets::TicketIssueError::Repository(
-                        hub_store::mailbox::MailboxError::StateChanged))
-            ),
-            Err(AcceptFriendRequestError::Outbox(error)) => {
-                matches!(error.as_ref(), OutboxStoreError::Mailbox(error)
-                    if matches!(error.as_ref(), hub_store::mailbox::MailboxError::StateChanged))
-            }
-            _ => false,
-        };
+        let changed = result
+            .as_ref()
+            .is_err_and(|error| error.preparation_changed());
         // A refused writer committed nothing. Reload consent and authority once.
         if changed {
             result = self.accept_requested_once(

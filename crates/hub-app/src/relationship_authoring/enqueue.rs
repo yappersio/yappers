@@ -191,6 +191,10 @@ impl FriendRequestAuthoring<'_> {
                 .prepare_growth_admission_for_current(&receipt, &view, peer)
             {
                 Ok(proof) => return Ok(proof),
+                Err(hub_store::RelationshipStoreError::RetirementCasConflict) if attempt == 0 => {
+                    // A stale view is not a capacity refusal and must not evict a request.
+                    continue;
+                }
                 Err(error) => {
                     if attempt == 0
                         && self

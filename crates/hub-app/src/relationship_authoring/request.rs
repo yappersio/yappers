@@ -181,30 +181,53 @@ impl FriendRequestAuthoring<'_> {
             entropy.fill(&mut id)?;
             id
         };
-        let growth = self.prepare_growth(device, account, peer, created_at_ms)?;
-        let catalog = self
-            .app
-            .mailbox_catalog()
-            .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
-        let authored = author_request(
-            self.app.store(),
-            device,
-            RequestAuthorInput {
-                account,
-                draft: RequestDraft {
-                    request_id,
-                    recipient: peer,
-                    name: display_name.as_str(),
-                    greeting: "",
-                    created_at: created_at_ms,
-                },
-                work,
-                growth: Some(growth),
-                now_ms: created_at_ms,
-            },
-            |store| catalog.pin(store).map(|pin| pin.service_key()),
-            entropy,
-        )?;
+        let mut retries = 2;
+        let authored = loop {
+            let result = (|| -> Result<_, AcceptFriendRequestError> {
+                let growth = self.prepare_growth(device, account, peer, created_at_ms)?;
+                #[cfg(test)]
+                crate::friend_test_hooks::reached(
+                    crate::friend_test_hooks::Keyed::BeforeFriendControlCommit,
+                    crate::friend_test_hooks::app(self.app),
+                    self.app,
+                );
+                let catalog = self
+                    .app
+                    .mailbox_catalog()
+                    .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
+                author_request(
+                    self.app.store(),
+                    device,
+                    RequestAuthorInput {
+                        account,
+                        draft: RequestDraft {
+                            request_id,
+                            recipient: peer,
+                            name: display_name.as_str(),
+                            greeting: "",
+                            created_at: created_at_ms,
+                        },
+                        work,
+                        growth: Some(growth),
+                        now_ms: created_at_ms,
+                    },
+                    |store| catalog.pin(store).map(|pin| pin.service_key()),
+                    entropy,
+                )
+                .map_err(Into::into)
+            })();
+            // A refused CAS wrote no request. Recheck current admission, keeping the
+            // same logical identity and creation time through at most two retries.
+            if retries > 0
+                && result
+                    .as_ref()
+                    .is_err_and(|error| error.preparation_changed())
+            {
+                retries -= 1;
+                continue;
+            }
+            break result?;
+        };
         let checkpoint = self
             .app
             .account_view_after_write(account)?
@@ -240,5 +263,205 @@ impl FriendRequestAuthoring<'_> {
             intent: authored.intent,
             checkpoint,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::friend_test_support::account::Account;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    #[test]
+    fn request_reprepares_growth_after_an_unrelated_relationship_changes() {
+        let source = Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            11,
+        );
+        let peer = Account::new(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            22,
+        );
+        let other = Account::new(
+            "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+            33,
+        );
+        source.knows(&peer);
+        source.knows(&other);
+        let now = hub_core::time::unix_now_ms_saturating();
+        let changes = Arc::new(AtomicUsize::new(0));
+        let changed = Arc::clone(&changes);
+        let device = Arc::clone(&source.device);
+        let unrelated = other.id;
+        crate::friend_test_hooks::arm(
+            crate::friend_test_hooks::Keyed::BeforeFriendControlCommit,
+            crate::friend_test_hooks::app(&source.app),
+            Box::new(move |app| {
+                app.friend_private_decisions()
+                    .block(&device, unrelated, now)
+                    .unwrap();
+                changed.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let authored = source
+            .app
+            .friend_authoring()
+            .request(
+                source.device.as_ref(),
+                source.app.current_manifest_authority(source.id).unwrap(),
+                &source.card,
+                &peer.card,
+                FriendDisplayName::new("Source".into()).unwrap(),
+                now,
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap();
+        assert_eq!(changes.load(Ordering::Relaxed), 1);
+        let intent = source
+            .app
+            .store()
+            .mailbox()
+            .request_intent(source.id, *authored.request_id.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert!(intent.request == authored.request.request);
+        assert!(
+            source
+                .app
+                .store()
+                .relationships()
+                .requested_node(source.id, peer.id, authored.node)
+                .unwrap()
+                .unwrap()
+                == intent.request
+        );
+        assert_eq!(source.state(peer.id), Some(ContactState::PENDING));
+        assert!(
+            source
+                .app
+                .account_block(source.id, unrelated)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn decision_reprepares_growth_after_an_unrelated_relationship_changes() {
+        let source = Account::new(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            11,
+        );
+        let peer = Account::new(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            22,
+        );
+        let other = Account::new(
+            "letter advice cage absurd amount doctor acoustic avoid letter advice cage above",
+            33,
+        );
+        source.knows(&peer);
+        source.knows(&other);
+        peer.knows(&source);
+        let now = hub_core::time::unix_now_ms_saturating();
+        let requested = source
+            .app
+            .friend_authoring()
+            .request(
+                source.device.as_ref(),
+                source.app.current_manifest_authority(source.id).unwrap(),
+                &source.card,
+                &peer.card,
+                FriendDisplayName::new("Source".into()).unwrap(),
+                now,
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap();
+        crate::friend_test_support::admit_request(
+            &peer.app,
+            &peer.device,
+            &requested.request,
+            &source.operations,
+            now + 1,
+        )
+        .unwrap();
+        let accepted = peer
+            .app
+            .friend_authoring()
+            .accept(
+                peer.device.as_ref(),
+                peer.app.current_manifest_authority(peer.id).unwrap(),
+                &peer.card,
+                source.id,
+                requested.request_id,
+                now + 2,
+                &mut hub_crypto::OsEntropy,
+            )
+            .unwrap();
+        let body = hub_net::FriendControlBody::decision(accepted.decision);
+        let mut sequence = hub_core::sender_authority::ArtifactAuthorityPageSequence::new(
+            body.authority().unwrap(),
+        )
+        .unwrap();
+        accepted
+            .authority_plan
+            .for_each_page(|page| sequence.accept_page(page).unwrap())
+            .unwrap();
+        sequence.accept_eof().unwrap();
+        let finalized = sequence.finalize().unwrap();
+        let changed = Arc::new(AtomicUsize::new(0));
+        let changes = Arc::clone(&changed);
+        let device = Arc::clone(&source.device);
+        let unrelated = other.id;
+        crate::friend_test_hooks::arm(
+            crate::friend_test_hooks::Keyed::BeforeFriendControlCommit,
+            crate::friend_test_hooks::app(&source.app),
+            Box::new(move |app| {
+                app.friend_private_decisions()
+                    .block(&device, unrelated, now + 3)
+                    .unwrap();
+                changes.fetch_add(1, Ordering::Relaxed);
+            }),
+        );
+        let ingress = crate::FriendRequestIngress::new_with_authority(
+            Arc::clone(&source.app),
+            Arc::clone(&source.device),
+            source.app.current_manifest_authority(source.id).unwrap(),
+        )
+        .unwrap();
+        let first = ingress
+            .receive_recorded_receipt(
+                crate::friend_ingress::ReceivedControlSource::Stored,
+                body.clone(),
+                &finalized,
+                now + 4,
+            )
+            .unwrap()
+            .0;
+        assert_eq!(changed.load(Ordering::Relaxed), 1);
+        assert_eq!(source.state(peer.id), Some(ContactState::ACCEPTED));
+        assert!(
+            source
+                .app
+                .account_block(source.id, unrelated)
+                .unwrap()
+                .is_some()
+        );
+        let duplicate = ingress
+            .receive_recorded_receipt(
+                crate::friend_ingress::ReceivedControlSource::Stored,
+                body,
+                &finalized,
+                now + 5,
+            )
+            .unwrap()
+            .0;
+        assert_eq!(
+            first, duplicate,
+            "a retried decision keeps one durable receipt"
+        );
     }
 }

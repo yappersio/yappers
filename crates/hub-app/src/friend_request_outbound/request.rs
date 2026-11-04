@@ -33,6 +33,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
     work: Option<RequestWork>,
     now_ms: u64,
 ) -> Result<FriendControlDelivery, FriendControlOutboundError> {
+    let direct_deadline = tokio::time::Instant::now() + FRIEND_DIRECT_WAIT;
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
@@ -64,7 +65,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
             .await
             .ok()
     };
-    let _ = tokio::time::timeout(FRIEND_DIRECT_WAIT, direct).await;
+    let _ = tokio::time::timeout_at(direct_deadline, direct).await;
     // R's empty EOF carries no authenticated admission receipt.
     Ok(FriendControlDelivery {
         peer_account: peer_card.unsigned.account_id,

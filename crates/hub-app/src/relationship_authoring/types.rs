@@ -168,6 +168,39 @@ impl From<crate::mailbox::requests::RequestAuthorError> for AcceptFriendRequestE
     }
 }
 
+impl AcceptFriendRequestError {
+    pub(super) fn preparation_changed(&self) -> bool {
+        use hub_store::{RelationshipStoreError, mailbox::MailboxError};
+        let mailbox_changed = |error: &MailboxError| {
+            matches!(error, MailboxError::StateChanged)
+                || matches!(error, MailboxError::Relationship(error)
+                if matches!(error.as_ref(), RelationshipStoreError::RetirementCasConflict))
+        };
+        match self {
+            Self::Relationship(RelationshipStoreError::RetirementCasConflict) => true,
+            Self::Mailbox(error) => mailbox_changed(error),
+            Self::MailboxRequest(error) => match error.as_ref() {
+                crate::mailbox::requests::RequestAuthorError::Repository(error) => {
+                    mailbox_changed(error)
+                }
+                crate::mailbox::requests::RequestAuthorError::Ticket(error) => {
+                    matches!(error.as_ref(),
+                    crate::mailbox::tickets::TicketIssueError::Repository(error) if mailbox_changed(error))
+                }
+                _ => false,
+            },
+            Self::Outbox(error) => match error.as_ref() {
+                OutboxStoreError::Relationship(RelationshipStoreError::RetirementCasConflict) => {
+                    true
+                }
+                OutboxStoreError::Mailbox(error) => mailbox_changed(error),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
 impl From<crate::FriendIngressError> for AcceptFriendRequestError {
     fn from(error: crate::FriendIngressError) -> Self {
         Self::FriendIngress(Box::new(error))
