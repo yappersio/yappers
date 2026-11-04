@@ -110,7 +110,11 @@ impl RequestNetwork<'_> {
                     .mailbox()
                     .request_intent(account, request)
                     .and_then(|row| row.ok_or(hub_store::mailbox::MailboxError::NotFound))?;
-                let certificate = row.request.decode()?.certificate.decode()?;
+                let certificate = hub_crypto::mailbox::verify_live_request_signature(
+                    &row.request.decode()?,
+                    row.peer,
+                )
+                .map_err(hub_store::mailbox::MailboxError::from)?;
                 if certificate.device_id != identity.device_id()
                     || certificate.device_generation != identity.device_generation()
                 {
@@ -136,17 +140,22 @@ impl RequestNetwork<'_> {
         let scoped = discovery
             .map(|discovery| {
                 let discovery = discovery.decode()?;
+                let Some(mailbox) = discovery.ext.mailbox else {
+                    return Ok(None);
+                };
                 let access = hub_crypto::mailbox::verify_peer_mailbox_access(
                     discovery.account_id,
-                    &discovery.bootstrap.decode()?,
-                    &discovery.authority.decode()?,
+                    &mailbox.bootstrap.decode()?,
+                    &mailbox.authority.decode()?,
                 )
                 .map_err(hub_store::mailbox::MailboxError::from)?;
                 self.catalog
                     .with_peer_access(&access)
+                    .map(Some)
                     .map_err(|_| hub_store::mailbox::MailboxError::PendingAuthority)
             })
-            .transpose()?;
+            .transpose()?
+            .flatten();
         let catalog = scoped.as_ref().unwrap_or(&self.catalog);
         let mut report = RequestNetworkReport {
             committed: false,
@@ -201,11 +210,10 @@ impl RequestNetwork<'_> {
             });
         }
         let stores = row
+            .ext
             .bootstrap
-            .decode()?
-            .entries
-            .as_slice()
             .iter()
+            .flat_map(|bootstrap| bootstrap.entries.as_slice())
             .map(|entry| entry.decode().map(|entry| entry.store_id))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, source) in stores.iter().copied().enumerate() {
@@ -294,6 +302,17 @@ impl RequestNetwork<'_> {
             }
         }
         while live.join_next().await.is_some() {}
+        if row.destinations.is_empty() {
+            report.pending = true;
+            let retry = advanced(now_ms, began).saturating_add(30_000);
+            schedule(&mut report, retry, row.not_after);
+            self.disk(&opportunity, &permit, move |store| {
+                store
+                    .mailbox()
+                    .defer_direct_request(account, request, retry)
+            })
+            .await?;
+        }
         Ok(report)
     }
 

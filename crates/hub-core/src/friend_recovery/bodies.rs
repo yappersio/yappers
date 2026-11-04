@@ -62,7 +62,7 @@ pub struct RecoveryReadRequest {
 }
 
 impl std::fmt::Debug
-    for crate::codec::CanonicalBytes<crate::mailbox::request::FriendDiscovery, 2105>
+    for crate::codec::CanonicalBytes<crate::mailbox::request::FriendDiscovery, 2302>
 {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("FriendDiscovery([REDACTED])")
@@ -73,7 +73,7 @@ crate::codec::extensions! {
     /// Optional public discovery for ordinary friend resync after root recovery.
     pub struct RecoveryReadSnapshotExt {
         /// Root-authenticated request bootstrap and authority read capability; grants no friendship.
-        2 => friend_discovery: crate::codec::CanonicalBytes<crate::mailbox::request::FriendDiscovery, 2105>,
+        2 => friend_discovery: crate::codec::CanonicalBytes<crate::mailbox::request::FriendDiscovery, 2302>,
     }
 }
 

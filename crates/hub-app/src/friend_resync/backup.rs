@@ -145,7 +145,7 @@ async fn request(
 async fn recovery_discovery(
     endpoint: &hub_net::IrohEndpoint,
     row: &PendingBackupFriend,
-) -> Result<CanonicalBytes<FriendDiscovery, 2105>, ResyncError> {
+) -> Result<CanonicalBytes<FriendDiscovery, 2302>, ResyncError> {
     for request in row.requests.as_slice() {
         let destination = hub_net::IrohEndpointAddr::new(iroh::EndpointId::from_bytes(
             request.unsigned.service_endpoint_id.as_bytes(),

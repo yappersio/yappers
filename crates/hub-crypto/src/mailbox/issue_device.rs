@@ -80,17 +80,36 @@ impl DeviceKeyBundle {
         if request.ext.author_manifest_id.is_none() || request.sender == request.recipient {
             return Err(CryptoError::InvalidProtocolBody);
         }
-        let certificate = request
-            .certificate
-            .decode()
+        if let Some(card) = &request.ext.direct_card {
+            let card = hub_core::codec::decode_canonical_body::<hub_core::hub_card::HubCard>(
+                card.as_slice(),
+            )
             .map_err(crate::canonical::error)?;
-        require_device(self, request.sender, &certificate)?;
-        let verified = verify_certificate(request.sender, &certificate)?;
-        let ticket = request
-            .reply_ticket
-            .decode()
-            .map_err(crate::canonical::error)?;
-        verify_contact_ticket(&verified, request.recipient, &ticket)?;
+            crate::signing::verify_hub_card_signature(&card)?;
+            if card.unsigned.account_id != request.sender
+                || card.unsigned.signer_device_id != self.device_id()
+                || card.unsigned.signer_device_generation != self.generation()
+                || card.unsigned.signer_public_key != self.signing_key().public_key()
+            {
+                return Err(CryptoError::SigningIdentityMismatch);
+            }
+        } else {
+            let certificate = request
+                .mailbox()
+                .map_err(crate::canonical::error)?
+                .certificate
+                .decode()
+                .map_err(crate::canonical::error)?;
+            require_device(self, request.sender, &certificate)?;
+            let verified = verify_certificate(request.sender, &certificate)?;
+            let ticket = request
+                .mailbox()
+                .map_err(crate::canonical::error)?
+                .reply_ticket
+                .decode()
+                .map_err(crate::canonical::error)?;
+            verify_contact_ticket(&verified, request.recipient, &ticket)?;
+        }
         let (seed, _) = self.secret_parts();
         request.signature = MailboxSigningKey::from_seed(seed).sign_persistent(
             PersistentDomain::Request,

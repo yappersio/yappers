@@ -75,6 +75,37 @@ pub async fn import_friend_invite_on_endpoint(
     let now = app
         .message_clock()
         .now_ms(hub_core::time::unix_now_ms_saturating());
+    let discovery = invite
+        .discovery()
+        .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+    if let Some(bytes) = &discovery.ext.direct_card {
+        let _admission = app
+            .mailbox_acquisition
+            .enter(local, discovery.account_id)
+            .map_err(|error| FriendCodeResolutionError::Authority(Box::new(error.into())))?;
+        let card =
+            hub_core::codec::decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())
+                .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        let imported = if card.unsigned.inline_manifest_proof.is_some() {
+            app.import_hub_card(&card)
+                .map_err(FriendCodeResolutionError::DirectImport)?
+        } else {
+            tokio::time::timeout(
+                crate::mailbox::fetch::MAX_FETCH_TIME,
+                app.import_hub_card_via_bootstrap(endpoint, &card),
+            )
+            .await
+            .map_err(|_| ShortCodeUseError::Unreachable)?
+            .map_err(FriendCodeResolutionError::DirectBootstrap)?
+        };
+        let exact = hub_core::codec::CanonicalBytes::from_value(&discovery)
+            .map_err(|_| ShortCodeUseError::TicketMalformed)?;
+        app.store()
+            .mailbox()
+            .cache_request_discovery(local, &exact, |_| None)
+            .map_err(|error| FriendCodeResolutionError::Authority(Box::new(error.into())))?;
+        return Ok(ResolvedFriendCode { imported });
+    }
     let catalog = app
         .mailbox_catalog()
         .map_err(|error| FriendCodeResolutionError::Authority(Box::new(error.into())))?;
@@ -104,6 +135,12 @@ pub async fn import_friend_invite_on_endpoint(
 /// Lookup and complete authority failures remain distinct from accepted friendship.
 #[derive(Debug, thiserror::Error)]
 pub enum FriendCodeResolutionError {
+    /// Live card failed the existing complete inline-governance import.
+    #[error(transparent)]
+    DirectImport(crate::ImportHubCardError),
+    /// Live card's bounded public governance exchange failed.
+    #[error(transparent)]
+    DirectBootstrap(crate::HubCardBootstrapImportError),
     /// No record was published under the lookup identity.
     #[error("friend code was not found")]
     NotFound,

@@ -5,6 +5,7 @@ use crate::{
     AccountNetworkSupervisor, InitialVaultProtector, service_test_support::CurrentService,
 };
 use hub_net::EndpointMode;
+use std::time::Duration;
 
 #[tokio::test]
 async fn invite_setup_recovers_then_reuses_confirmed_discovery_offline() {
@@ -36,8 +37,38 @@ async fn invite_setup_recovers_then_reuses_confirmed_discovery_offline() {
                 .unwrap()
                 .completed
         );
+        let direct = tokio::time::timeout(
+            Duration::from_secs(3),
+            network.prepare_friend_invite(hub_core::time::unix_now_ms_saturating()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(
+            direct
+                .friend_invite
+                .discovery()
+                .unwrap()
+                .ext
+                .direct_card
+                .is_some()
+        );
         service.resume().await;
+        app.set_mailbox_foreground(false);
+        app.set_mailbox_foreground(true);
         service.lookup(&network.push_network().unwrap().endpoint);
+        tokio::time::timeout(Duration::from_secs(45), async {
+            while !app
+                .store()
+                .mailbox()
+                .discovery_publication_confirmed(account)
+                .unwrap()
+            {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
         let original = network
             .prepare_friend_invite(hub_core::time::unix_now_ms_saturating())
             .await

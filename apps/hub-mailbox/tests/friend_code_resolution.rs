@@ -19,6 +19,8 @@ async fn permanent_lookup_and_full_invite_share_verified_current_authority_witho
         invite
             .discovery()
             .unwrap()
+            .mailbox()
+            .unwrap()
             .authority
             .decode()
             .unwrap()

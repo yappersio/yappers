@@ -4,6 +4,7 @@ export type FriendRequestOutcomeKind =
   | "direct_verified"
   | "mailbox_submitted"
   | "deferred"
+  | "direct_only"
   | "retry_later"
   | "degraded";
 

@@ -173,6 +173,12 @@ impl AcceptedDeliveryFixture {
         );
         let local_device = Arc::clone(&local.device);
         crate::friend_test_support::know_peer(&peer_app, &app);
+        crate::friend_test_support::publish_own_discovery(
+            peer_app.store(),
+            &peer.device,
+            &peer.card(),
+            900,
+        );
         let requested = peer_app
             .friend_authoring()
             .request(
@@ -212,7 +218,7 @@ impl AcceptedDeliveryFixture {
             .unwrap();
         app.install_local_hub_card(&local.card(), 2_502).unwrap();
         crate::friend_test_support::publish_own_authority(
-            &app,
+            app.store(),
             &local_device,
             &local.card(),
             2_503,

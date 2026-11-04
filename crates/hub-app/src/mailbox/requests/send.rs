@@ -347,7 +347,7 @@ fn verify_creator(
         .map_err(MailboxError::from)?
         .ok_or(RequestSendError::Creator)?;
     let request = row.request.decode()?;
-    let certificate = request.certificate.decode()?;
+    let certificate = request.mailbox()?.certificate.decode()?;
     if identity.account_id() != account
         || identity.device_id() != certificate.device_id
         || identity.device_generation() != certificate.device_generation

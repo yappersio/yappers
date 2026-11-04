@@ -66,6 +66,8 @@ pub enum FriendDeliveryPath {
     MailboxSubmitted,
     /// Exact durable work remains pending for a later opportunity.
     Deferred,
+    /// Durable first contact retries live; the friend's device must be online.
+    DirectOnly,
     /// The recipient's pending-request window is full: it kept nothing, and the request is
     /// sent again later (R-FRIEND-6).
     RetryLater,

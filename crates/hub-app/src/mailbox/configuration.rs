@@ -203,16 +203,39 @@ impl HubApp {
             .map_err(MailboxError::from)?
             .ok_or(MailboxError::PendingAuthority)?;
         let account = identity.account_id();
-        self.store()
-            .mailbox()
-            .check_current_device(account, device)?;
         if !self
             .store()
             .mailbox()
             .discovery_publication_confirmed(account)?
         {
-            return Err(MailboxError::PendingAuthority.into());
+            let now = self
+                .message_clock()
+                .now_ms(hub_core::time::unix_now_ms_saturating());
+            let prepared = self
+                .prepared_local_hub_card(now)
+                .map_err(|_| CodeError::Binding)?
+                .ok_or(MailboxError::PendingAuthority)?;
+            let card = prepared.card();
+            if card.unsigned.signer_device_id != device.device_id()
+                || card.unsigned.signer_device_generation != device.generation()
+                || card.unsigned.signer_public_key != device.signing_key().public_key()
+            {
+                return Err(CodeError::Binding);
+            }
+            let discovery = hub_core::mailbox::request::FriendDiscovery {
+                account_id: account,
+                name: hub_core::bounded::BoundedBytes::new(name.as_bytes().to_vec())
+                    .map_err(|_| CodeError::Binding)?,
+                ext: hub_core::mailbox::request::FriendDiscoveryExtensions {
+                    direct_card: Some(device.encode_direct_friend_card(card)?),
+                    ..Default::default()
+                },
+            };
+            return Ok(FriendInvite::new(&discovery)?);
         }
+        self.store()
+            .mailbox()
+            .check_current_device(account, device)?;
         let catalog = self.mailbox_catalog()?;
         let discovery = own_discovery(self.store(), account, name, |store| {
             catalog.pin(store).map(|pin| pin.service_key())

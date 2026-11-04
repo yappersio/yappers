@@ -190,17 +190,17 @@ fn authenticated_padding_length_and_unknown_critical_plaintext_are_safe_failures
     plaintext
         .get_mut(..4)
         .unwrap()
-        .copy_from_slice(&3592_u32.to_be_bytes());
+        .copy_from_slice(&3639_u32.to_be_bytes());
     assert!(
         receiver
             .open(&raw_seal(&bootstrap, &header, &plaintext))
             .is_err()
     );
-    // Field 1 now occupies the existing final region. Add field 3 inside that
+    // Field 1 now occupies the existing final region. Add field 7 inside that
     // region rather than appending a second region (which is malformed).
     let mut future_request = request;
     future_request.ext.unknown =
-        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 3, 1, 9])
+        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 7, 1, 9])
             .unwrap()
             .unknown;
     let future = encode_canonical_body(&future_request).unwrap();

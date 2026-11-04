@@ -161,14 +161,16 @@ def request_fixture(store):
         7, "hub.mailbox.ticket.v1", [sender, recipient],
         postcard_uint(1) + canonical_bytes(store_ticket) + device + postcard_uint(1),
     )
+    credentials = (canonical_bytes(certificate) + canonical_bytes(ticket)
+                   + canonical_bytes(bootstrap) + canonical_bytes(locator) + b"\0")
+    entries = bytes([1, 32]) + request_anchor() + bytes([3]) + canonical_bytes(credentials)
     return signed(
         7, "hub.mailbox.request.v1", [sender],
         bytes([12]) * 16 + sender + canonical_bytes(b"sender") + recipient
-        + canonical_bytes(certificate) + canonical_bytes(ticket)
-        + canonical_bytes(bootstrap) + canonical_bytes(locator)
         + canonical_bytes(b"hello") + postcard_uint(5000),
-        region=bytes([34, 1, 32]) + request_anchor(),
+        region=canonical_bytes(entries),
     )
+
 
 
 def print_vectors(vectors):

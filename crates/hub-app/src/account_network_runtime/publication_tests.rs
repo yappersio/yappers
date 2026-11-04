@@ -108,6 +108,12 @@ pub(super) fn authored_request(
     let sender_account = sender_server.identity().account_id();
     let sender_proof = sender.current_manifest_proof(sender_account).unwrap();
     let sender_card = sender.prepared_local_hub_card(now_ms).unwrap().unwrap();
+    crate::friend_test_support::publish_own_discovery(
+        sender.store(),
+        &sender_server.signing_device(),
+        sender_card.card(),
+        now_ms,
+    );
     let receiver_card = receiver.prepared_local_hub_card(now_ms).unwrap().unwrap();
     sender
         .friend_authoring()

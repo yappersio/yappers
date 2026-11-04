@@ -6,7 +6,10 @@ use crate::mailbox::test_support::owner_service;
 #[test]
 fn imported_discovery_retains_even_bytes_and_scope_across_restart_without_contact_effects() {
     let (f, _, mut discovery) = super::super::outbox_tests::outgoing();
-    discovery.ext = postcard::from_bytes(&[3, 4, 1, 7]).unwrap();
+    discovery.ext.unknown =
+        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 4, 1, 7])
+            .unwrap()
+            .unknown;
     let exact = CanonicalBytes::from_value(&discovery).unwrap();
     let local = f.local.account();
     let peer = discovery.account_id;
@@ -90,7 +93,10 @@ fn a_self_scope_wrong_pin_or_critical_discovery_cannot_replace_the_cache() {
             ))
             .is_err()
     );
-    discovery.ext = postcard::from_bytes(&[3, 3, 1, 9]).unwrap();
+    discovery.ext.unknown =
+        postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 5, 1, 9])
+            .unwrap()
+            .unknown;
     let critical =
         CanonicalBytes::from_bytes_preserving_unknown(encode_canonical_body(&discovery).unwrap())
             .unwrap();

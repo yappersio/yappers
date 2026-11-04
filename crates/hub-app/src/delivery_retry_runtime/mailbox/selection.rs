@@ -46,7 +46,12 @@ pub(super) fn select(
     {
         return Err(MailboxError::StateChanged);
     }
-    let page = store.mailbox().request_outbox_page(account, after, 32)?;
+    let mut page = store.mailbox().request_outbox_page(account, after, 32)?;
+    let finished = store
+        .mailbox()
+        .finish_accepted_direct_requests(account, &page.intents)?;
+    page.intents
+        .retain(|row| !finished.contains(&row.request_id));
     let mut result = Selection {
         request: None,
         after: page.after,
@@ -62,10 +67,11 @@ pub(super) fn select(
             Ok(request) => request,
             Err(_) => continue,
         };
-        let certificate = match request.certificate.decode() {
-            Ok(certificate) => certificate,
-            Err(_) => continue,
-        };
+        let certificate =
+            match hub_crypto::mailbox::verify_live_request_signature(&request, request.recipient) {
+                Ok(certificate) => certificate,
+                Err(_) => continue,
+            };
         if request.sender != account
             || request.recipient != row.peer
             || request.request_id != row.request_id

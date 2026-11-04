@@ -10,6 +10,11 @@ import {
 } from "./friendRequestSession";
 
 describe("friend request session", () => {
+  it("keeps a direct-only request pending without claiming a receipt or mailbox custody", () => {
+    expect(deriveFriendRequestOutcome(response("direct_only", false))).toMatchObject({
+      kind: "direct_only", receiptVerified: false, outboxPending: true, issues: [],
+    });
+  });
   it("preserves delivery semantics without upgrading mailbox or deferred paths", () => {
     expect(
       deriveFriendRequestOutcome(response("direct_receipt", true)).kind,

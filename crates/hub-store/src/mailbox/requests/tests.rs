@@ -85,14 +85,17 @@ pub(super) fn fixture_with(
             sender: f.peer.account(),
             name: BoundedBytes::new(b"Peer".to_vec()).unwrap(),
             recipient: f.local.account(),
-            certificate: CanonicalBytes::from_value(&f.peer.certificate).unwrap(),
-            reply_ticket: CanonicalBytes::from_value(&ticket).unwrap(),
-            sender_bootstrap: peer.root_bootstrap,
-            authority: peer.own_authority,
             greeting: BoundedBytes::new(b"Hello".to_vec()).unwrap(),
             created_at: 1000,
             signature: zero,
             ext: hub_core::mailbox::request::RequestPlainExtensions {
+                mailbox: Some(hub_core::mailbox::request::RequestMailbox {
+                    certificate: CanonicalBytes::from_value(&f.peer.certificate).unwrap(),
+                    reply_ticket: CanonicalBytes::from_value(&ticket).unwrap(),
+                    sender_bootstrap: peer.root_bootstrap,
+                    authority: peer.own_authority,
+                    ext: Default::default(),
+                }),
                 author_manifest_id: Some(
                     f.peer
                         .authority

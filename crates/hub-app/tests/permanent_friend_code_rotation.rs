@@ -19,9 +19,14 @@ async fn rotated_permanent_code_cannot_be_kept_resolvable_by_its_former_holder()
     let invite = FriendInvite::new(&FriendDiscovery {
         account_id: f.local.account(),
         name: BoundedBytes::new(b"Owner".to_vec()).unwrap(),
-        bootstrap: image.root_bootstrap,
-        authority: image.own_authority,
-        ext: Default::default(),
+        ext: hub_core::mailbox::request::FriendDiscoveryExtensions {
+            mailbox: Some(hub_core::mailbox::request::MailboxDiscovery {
+                bootstrap: image.root_bootstrap,
+                authority: image.own_authority,
+                ext: Default::default(),
+            }),
+            ..Default::default()
+        },
     })
     .unwrap();
     drop(f.store);

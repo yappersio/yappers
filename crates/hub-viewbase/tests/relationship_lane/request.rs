@@ -38,11 +38,11 @@ fn request_from(f: &Fixture, device: &DeviceKeyBundle) -> RequestPlain {
             ext: Default::default(),
         })
         .unwrap();
-    r.certificate = CanonicalBytes::from_value(&certificate).unwrap();
-    let mut ticket = r.reply_ticket.decode().unwrap();
+    r.ext.mailbox.as_mut().unwrap().certificate = CanonicalBytes::from_value(&certificate).unwrap();
+    let mut ticket = r.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = device.device_id();
     ticket.issuer_generation = device.generation();
-    r.reply_ticket = CanonicalBytes::from_value(
+    r.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
         &device
             .sign_mailbox_ticket(r.sender, r.recipient, ticket)
             .unwrap(),
@@ -147,9 +147,10 @@ fn mailbox_request_rejects_bad_signatures_wrong_pair_missing_anchor_and_unknown_
             1 => r.recipient = r.sender,
             2 => r.ext.author_manifest_id = None,
             _ => {
-                let mut cert = r.certificate.decode().unwrap();
+                let mut cert = r.mailbox().unwrap().certificate.decode().unwrap();
                 cert.root_signature = tamper(cert.root_signature);
-                r.certificate = CanonicalBytes::from_value(&cert).unwrap();
+                r.ext.mailbox.as_mut().unwrap().certificate =
+                    CanonicalBytes::from_value(&cert).unwrap();
             }
         }
         let reduced = reduce(&f, &r, Some(&f.governance), &f.catalog);
@@ -279,19 +280,18 @@ fn mailbox_request_future_critical_record_is_retained_without_consent() {
 }
 
 fn add_future_critical(request: &mut RequestPlain) {
-    let mut bytes = postcard::to_allocvec(&request.ext).unwrap();
-    bytes[0] += 3;
-    bytes.extend_from_slice(&[3, 1, 7]);
-    request.ext = postcard::from_bytes(&bytes).unwrap();
+    request.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 7, 1, 7])
+        .unwrap()
+        .unknown;
 }
 
 #[test]
 fn mailbox_request_future_certificate_region_is_opaque_durable_evidence() {
     let f = Fixture::new();
     let mut r = request(&f);
-    let mut certificate = r.certificate.decode().unwrap();
+    let mut certificate = r.mailbox().unwrap().certificate.decode().unwrap();
     certificate.ext = postcard::from_bytes(&[3, 3, 1, 7]).unwrap();
-    r.certificate =
+    r.ext.mailbox.as_mut().unwrap().certificate =
         CanonicalBytes::from_bytes_preserving_unknown(encode_canonical_body(&certificate).unwrap())
             .unwrap();
     let record = RelationshipDocumentRecord::mailbox_request(&r).unwrap();

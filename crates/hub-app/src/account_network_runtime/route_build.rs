@@ -382,6 +382,24 @@ pub(super) fn build_routes_selected(
             } else {
                 route
             };
+            let repo = app.store().mailbox();
+            if accepted_peers.contains(&peer_account)
+                && repo
+                    .needs_ticket_refresh(identity.account_id(), peer_account)
+                    .unwrap_or(false)
+            {
+                contact_refresh.push((
+                    (peer_account, entry.device_id, entry.device_generation),
+                    ManifestRefreshRetryRoute::new_for_contact(
+                        identity.account_id(),
+                        peer_account,
+                        entry.device_id,
+                        entry.device_generation,
+                        device_destination(entry.iroh_endpoint_id, card.unsigned.route.as_ref())?,
+                    )
+                    .requiring_ticket(),
+                ));
+            }
             delivery.push(route);
             delivery_peers.insert(peer_account);
             Ok(())

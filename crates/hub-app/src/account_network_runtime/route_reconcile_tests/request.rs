@@ -75,14 +75,17 @@ pub(super) fn signed(peer: &Peer, recipient: AccountId, id: FriendRequestId) -> 
             sender: peer.root.account_id(),
             recipient,
             name: BoundedBytes::new(b"Peer".to_vec()).unwrap(),
-            certificate: CanonicalBytes::from_value(&certificate).unwrap(),
-            reply_ticket: CanonicalBytes::from_value(&ticket).unwrap(),
-            sender_bootstrap: image.root_bootstrap,
-            authority: CanonicalBytes::from_value(&locator).unwrap(),
             greeting: BoundedBytes::new(Vec::new()).unwrap(),
             created_at: 1000,
             signature: Ed25519Signature::from_bytes([0; 64]),
             ext: RequestPlainExtensions {
+                mailbox: Some(hub_core::mailbox::request::RequestMailbox {
+                    certificate: CanonicalBytes::from_value(&certificate).unwrap(),
+                    reply_ticket: CanonicalBytes::from_value(&ticket).unwrap(),
+                    sender_bootstrap: image.root_bootstrap,
+                    authority: CanonicalBytes::from_value(&locator).unwrap(),
+                    ext: Default::default(),
+                }),
                 author_manifest_id: Some(peer.manifest.manifest_id.into_bytes()),
                 ..Default::default()
             },

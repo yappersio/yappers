@@ -131,9 +131,9 @@ fn explicit_acceptance_lifts_local_ticket_retirement_only_with_the_matching_docu
                 logical_id: hub_core::ids::DeliveryId::from_bytes([248; 16]),
                 sender: peer,
                 recipient: local,
-                certificate: request.certificate.clone(),
-                ticket: request.reply_ticket.clone(),
-                authority: request.authority.clone(),
+                certificate: request.mailbox().unwrap().certificate.clone(),
+                ticket: request.mailbox().unwrap().reply_ticket.clone(),
+                authority: request.mailbox().unwrap().authority.clone(),
                 signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
                 ext: Default::default(),
             })
@@ -251,7 +251,13 @@ fn explicit_acceptance_lifts_local_ticket_retirement_only_with_the_matching_docu
                 kind: InnerKind::PACKET,
             };
             let captured = f.store.mailbox().load_send(key).unwrap().unwrap();
-            let expected = request.reply_ticket.decode().unwrap().stores;
+            let expected = request
+                .mailbox()
+                .unwrap()
+                .reply_ticket
+                .decode()
+                .unwrap()
+                .stores;
             assert_eq!(captured.row.destinations.len(), expected.len());
             assert!(captured.row.not_after.is_none());
             assert!(captured.inner.is_none());

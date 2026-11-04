@@ -182,7 +182,6 @@ fn discovery_vector() -> Vec<u8> {
     use crate::{
         codec::CanonicalBytes,
         ids::{AccountId, ManifestId},
-        mailbox::request::FriendDiscovery,
     };
     let source = include_str!("../../../../testdata/wire-protocol/friend-recovery-vectors.txt");
     let hex = source
@@ -201,16 +200,7 @@ fn discovery_vector() -> Vec<u8> {
         AccountId::from_bytes([42; 32]),
         ManifestId::from_bytes([43; 32]),
     );
-    snapshot.ext.friend_discovery = Some(
-        CanonicalBytes::from_value(&FriendDiscovery {
-            account_id: request.sender,
-            name: request.name,
-            bootstrap: request.sender_bootstrap,
-            authority: request.authority,
-            ext: Default::default(),
-        })
-        .unwrap(),
-    );
+    snapshot.ext.friend_discovery = Some(CanonicalBytes::from_value(&request.discovery()).unwrap());
     snapshot.ext.unknown.push(4, vec![7, 8]);
     let bytes = encode_canonical_body(&snapshot).unwrap();
     assert_eq!(

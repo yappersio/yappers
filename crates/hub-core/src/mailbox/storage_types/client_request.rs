@@ -27,6 +27,15 @@ impl crate::mailbox::limits::WireMaximum for RequestDeliveryState {
 impl crate::mailbox::limits::WireMaximum for RequestIntentPhase {
     const MAX: usize = 3;
 }
+crate::codec::extensions! {
+    /// Mailbox placement is absent for a direct-only request intent.
+    pub struct RequestIntentExtensions {
+        /// Root-verified destination bootstrap frozen with the selected copies.
+        1 => bootstrap: RequestBootstrap,
+        /// Earliest direct-only retry, using the existing request retry cadence.
+        2 => direct_retry_at_ms: u64,
+    }
+}
 mailbox_body! {
     /// Exact fixed-class transport copy plus independently replaceable admission evidence.
     ClientRequestDestination,max=4852,ext=64,{
@@ -46,7 +55,7 @@ mailbox_body! {
 }
 mailbox_body! {
     /// One signed logical first-contact attempt persisted before its first RequestPut.
-    ClientRequestIntent,max=43105,ext=64,{
+    ClientRequestIntent,max=43150,ext=520,ext_type=RequestIntentExtensions,{
         /// Local sender account.
         account:AccountId,
         /// Intended recipient account.
@@ -54,9 +63,7 @@ mailbox_body! {
         /// Exact stable signed request identity.
         request_id:[u8;16],
         /// Original signed request and offline reply ticket.
-        request:CanonicalBytes<RequestPlain,3591>,
-        /// Root-verified selected recipient request epoch.
-        bootstrap:CanonicalBytes<RequestBootstrap,456>,
+        request:CanonicalBytes<RequestPlain,3638>,
         /// Original fresh random intent seed, never logged.
         seed:[u8;32],
         /// One/two named stores with at most four retained authorized epoch variants each.
@@ -86,9 +93,9 @@ fn validate_intent(value: &ClientRequestIntent) -> Result<(), crate::codec::Cano
             value.phase.code(),
         ));
     }
-    if value.destinations.is_empty() {
+    if value.destinations.is_empty() != value.ext.bootstrap.is_none() {
         return Err(crate::codec::CanonicalShapeError::new(
-            "request has no selected store",
+            "request destinations disagree with its mailbox bootstrap",
         ));
     }
     Ok(())

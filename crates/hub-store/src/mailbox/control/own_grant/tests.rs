@@ -36,6 +36,39 @@ fn grant(batch: &GrantBatch) -> Grant {
 }
 
 #[test]
+fn automatic_grant_creation_preserves_existing_policy_and_revocation() {
+    let f = fixture();
+    let repo = f.store.mailbox();
+    let store = Fixture::stores()[0];
+    let apply = |change| {
+        repo.prepare_own_grant(
+            &f.local.device,
+            f.local.account(),
+            f.peer.account(),
+            store,
+            change,
+        )
+    };
+    let first = apply(OwnGrantChange::EnsureActive(policy())).unwrap();
+    let mut wider = policy();
+    wider.max_items += 1;
+    let same = apply(OwnGrantChange::EnsureActive(wider)).unwrap();
+    assert!(first.grants == same.grants);
+    let revoked = apply(OwnGrantChange::Revoke).unwrap();
+    assert!(apply(OwnGrantChange::EnsureActive(wider)).is_err());
+    let current = repo
+        .own_grant_decision(
+            f.local.account(),
+            store,
+            GrantKind::WRITE,
+            grant(&revoked).id,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(revoked.grants.as_slice().contains(&current));
+}
+
+#[test]
 fn active_device_issues_rotates_revokes_and_reactivates_with_the_root_absent() {
     let f = fixture();
     let account = f.local.account();

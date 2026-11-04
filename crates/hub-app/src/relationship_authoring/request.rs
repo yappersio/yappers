@@ -157,7 +157,10 @@ impl FriendRequestAuthoring<'_> {
                 self.app.account_view_after_write(account)?;
                 None
             } else {
-                let certificate = request.certificate.decode()?;
+                let certificate = hub_crypto::mailbox::verify_live_request_signature(
+                    &request,
+                    request.recipient,
+                )?;
                 if certificate.device_id != device.device_id()
                     || certificate.device_generation != device.generation()
                 {
@@ -186,10 +189,26 @@ impl FriendRequestAuthoring<'_> {
             .app
             .mailbox_catalog()
             .map_err(crate::mailbox::requests::RequestAuthorError::from)?;
+        let direct = !self
+            .app
+            .store()
+            .mailbox()
+            .discovery_publication_confirmed(account)?
+            || self
+                .app
+                .store()
+                .mailbox()
+                .request_discovery(account, peer)?
+                .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
+                .decode()?
+                .ext
+                .direct_card
+                .is_some();
         let authored = author_request(
             self.app.store(),
             device,
             RequestAuthorInput {
+                direct_card: direct.then_some(local_hub_card),
                 account,
                 draft: RequestDraft {
                     request_id,

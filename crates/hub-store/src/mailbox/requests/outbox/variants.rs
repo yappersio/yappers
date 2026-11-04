@@ -22,14 +22,21 @@ impl MailboxRepository<'_> {
         {
             return Err(MailboxError::StateChanged);
         }
-        let bootstrap = recipient.bootstrap.decode()?;
+        let bootstrap = recipient.mailbox()?.bootstrap.decode()?;
         verify_bootstrap_access(
             recipient.account_id,
             &bootstrap,
-            &recipient.authority.decode()?,
+            &recipient.mailbox()?.authority.decode()?,
             pins,
         )?;
-        if bootstrap.epoch <= row.bootstrap.decode()?.epoch {
+        if bootstrap.epoch
+            <= row
+                .ext
+                .bootstrap
+                .as_ref()
+                .ok_or(MailboxError::InvalidInput("direct-only request"))?
+                .epoch
+        {
             return Err(MailboxError::Stale);
         }
         let expected = *blake3::hash(&encode_canonical_body(&row)?).as_bytes();
@@ -64,7 +71,7 @@ impl MailboxRepository<'_> {
             destinations.push(CanonicalBytes::from_value(&destination)?);
         }
         let mut updated = row;
-        updated.bootstrap = recipient.bootstrap.clone();
+        updated.ext.bootstrap = Some(bootstrap);
         updated.destinations = BoundedVec::new(destinations)
             .map_err(|_| MailboxError::Capacity(super::super::super::MailboxPool::Control))?;
         let current = self.store.database();

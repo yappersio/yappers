@@ -109,7 +109,7 @@ impl MailboxRepository<'_> {
             if request.recipient != account {
                 return Err(MailboxError::InvalidInput("request recipient"));
             }
-            let certificate = request.certificate.decode()?;
+            let certificate = request.mailbox()?.certificate.decode()?;
             let verified = verify_certificate(request.sender, &certificate)?;
             verify_persistent(
                 verified.signing_key(),

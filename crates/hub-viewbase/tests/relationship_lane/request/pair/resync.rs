@@ -21,7 +21,7 @@ impl Resync {
         sender.peer = receiver.root.account_id();
         let old = request(&sender);
         let operations = std::slice::from_ref(&sender.authorize);
-        let certificate = old.certificate.decode().unwrap();
+        let certificate = old.mailbox().unwrap().certificate.decode().unwrap();
         let anchor = hub_viewbase::request_anchor::RequestAnchorSearch::new(
             operations,
             &sender.governance,

@@ -93,6 +93,13 @@ pub async fn run(data_root: &Path) -> Result<()> {
         )?
         .spawn()?;
     let invite = b.current_friend_invite(b_node.shared_signing_device().as_ref(), "Node B")?;
+    let retries = hub_app::DeliveryRetryRuntime::spawn(
+        Arc::clone(&a),
+        a_node.endpoint().clone(),
+        a_node.shared_signing_device(),
+        Vec::new(),
+        hub_app::DeliveryRetryRuntimeConfig::default(),
+    )?;
     let peer =
         hub_app::import_friend_invite_on_endpoint(&a, a_node.endpoint(), a_id, &invite).await?;
     let request = hub_app::send_friend_request(
@@ -108,10 +115,17 @@ pub async fn run(data_root: &Path) -> Result<()> {
         request.delivery_id.is_none() && request.packet_id.is_none(),
         "request acquired a packet identity",
     )?;
-    require(
-        request.path == hub_app::FriendDeliveryPath::MailboxSubmitted,
-        "request custody remains pending",
-    )?;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            let intent = a.store().mailbox().request_intent(a_id, request.request_id.into_bytes())?;
+            if intent.is_some_and(|intent| intent.destinations.as_slice().iter().any(|copy| {
+                copy.decode().is_ok_and(|copy| copy.state == hub_core::mailbox::storage_types::client_request::RequestDeliveryState::COMMITTED)
+            })) {
+                return Ok::<(), Box<dyn Error + Send + Sync>>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }).await??;
     b.complete_incoming_controls(b_node.endpoint(), b_id, b_node.shared_signing_device())
         .await?;
     let accepted = hub_app::send_friend_accept(&b, &b_node, request.request_id, now_ms()).await?;
@@ -155,6 +169,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         &mut OsEntropy,
     )
     .await?;
+    retries.shutdown().await?;
     a_router.shutdown().await?;
     b_router.shutdown().await?;
     a_node.shutdown().await;
@@ -188,7 +203,20 @@ async fn create(
     hub_app::mailbox::initial_setup::initialize(&app, &root, &node, now_ms()).await?;
     root.lock();
     let card = node.prepare_local_hub_card(&app, now_ms())?;
-    node.publish_local_hub_card(&app, &card, now_ms()).await?;
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        loop {
+            node.publish_local_hub_card(&app, &card, now_ms()).await?;
+            if app
+                .store()
+                .mailbox()
+                .discovery_publication_confirmed(node.identity().account_id())?
+            {
+                return Ok::<(), Box<dyn Error + Send + Sync>>(());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await??;
     Ok((app, node))
 }
 

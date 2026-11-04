@@ -14,6 +14,27 @@ use crate::{
     signing::{verify_device_route_signature, verify_hub_card_signature},
 };
 
+impl crate::DeviceKeyBundle {
+    /// Keeps the signed live route within the direct invitation budget. Larger inline
+    /// proofs use the existing public governance bootstrap; route hints stay exact.
+    pub fn encode_direct_friend_card(
+        &self,
+        card: &HubCard,
+    ) -> Result<hub_core::bounded::BoundedBytes<2048>, CryptoError> {
+        let mut bytes =
+            hub_core::codec::encode_canonical_body(card).map_err(crate::canonical::error)?;
+        if bytes.len() > 2048 {
+            let compact = self.sign_hub_card(hub_core::hub_card::HubCardUnsigned {
+                inline_manifest_proof: None,
+                ..card.unsigned.clone()
+            })?;
+            bytes = hub_core::codec::encode_canonical_body(&compact)
+                .map_err(crate::canonical::error)?;
+        }
+        hub_core::bounded::BoundedBytes::new(bytes).map_err(|_| CryptoError::InvalidProtocolBody)
+    }
+}
+
 #[derive(Clone)]
 pub struct CryptographicallyVerifiedHubCard {
     card: HubCard,

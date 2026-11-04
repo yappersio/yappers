@@ -45,8 +45,13 @@ fn typed_certificate_issue_and_verify_refuse_correctly_root_signed_critical_fiel
 fn bootstrap_and_first_contact_refuse_critical_fields_after_valid_raw_signatures() {
     let (mut request, current, pin) = super::contact_tests::fixture();
     let root = RootSigningKey::from_seed(Zeroizing::new([9; 32]));
-    let mut bootstrap = request.sender_bootstrap.decode().unwrap();
-    let locator = request.authority.decode().unwrap();
+    let mut bootstrap = request
+        .mailbox()
+        .unwrap()
+        .sender_bootstrap
+        .decode()
+        .unwrap();
+    let locator = request.mailbox().unwrap().authority.decode().unwrap();
     bootstrap.ext.unknown = critical().unknown;
     let unsigned = bootstrap.unsigned_bytes().unwrap();
     bootstrap.root_signature = root.sign_mailbox_bytes(
@@ -66,7 +71,9 @@ fn bootstrap_and_first_contact_refuse_critical_fields_after_valid_raw_signatures
         Err(CryptoError::UnsupportedMailboxBody)
     ));
 
-    request.ext.unknown = critical().unknown;
+    request.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 7, 1, 9])
+        .unwrap()
+        .unknown;
     let unsigned = request.unsigned_bytes().unwrap();
     let device = MailboxSigningKey::from_seed(Zeroizing::new([7; 32]));
     request.signature = device

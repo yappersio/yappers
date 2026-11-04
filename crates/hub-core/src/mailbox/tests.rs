@@ -73,6 +73,8 @@ fn every_defined_body_reserves_its_exact_structural_maximum() {
         request::RequestEntry,
         request::RequestBootstrap,
         request::FriendDiscovery,
+        request::MailboxDiscovery,
+        request::RequestMailbox,
         request::RequestPlain,
         request::TicketExchange,
         request::Control,
@@ -145,7 +147,7 @@ fn largest_copy_and_full_frozen_inner_fit_the_single_frame_class() {
     const {
         assert!(Inner::STRUCTURAL_MAX_BYTES + 4 + 16 < 278528);
     }
-    assert_eq!(request::RequestPlain::MAX_BODY_BYTES + 4 + 16, 3611);
+    assert_eq!(request::RequestPlain::MAX_BODY_BYTES + 4 + 16, 3658);
 }
 
 #[test]

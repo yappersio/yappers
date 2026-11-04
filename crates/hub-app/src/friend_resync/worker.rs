@@ -148,7 +148,8 @@ fn answer_peer(
     app.signal_friend_recovery_probe_now(local, peer);
     // Only a request signed by a device the friend's current manifest names; else the
     // manifest is refreshed by the existing path and the request checked when it lands.
-    let certificate = requested.certificate.decode()?;
+    let certificate =
+        hub_crypto::mailbox::verify_live_request_signature(&requested, requested.recipient)?;
     let current = app
         .store()
         .mailbox()
@@ -161,9 +162,9 @@ fn answer_peer(
         .is_some_and(|authority| {
             authority.active()
                 && !authority.known_revoked()
-                && authority.current_device().is_some_and(|device| {
-                    device.signing_public_key.as_bytes() == &certificate.signing_key
-                })
+                && authority
+                    .current_device()
+                    .is_some_and(|device| device.signing_public_key == certificate.signing_key)
         });
     if !current {
         tracing::debug!("friend re-sync: the request's device waits for the friend's manifest");
@@ -274,13 +275,7 @@ fn refresh_requester(
     request: &RequestPlain,
     cancel: &CancellationToken,
 ) -> Result<(), ResyncError> {
-    let discovery = hub_core::mailbox::request::FriendDiscovery {
-        account_id: request.sender,
-        name: request.name.clone(),
-        bootstrap: request.sender_bootstrap.clone(),
-        authority: request.authority.clone(),
-        ext: Default::default(),
-    };
+    let discovery = request.discovery();
     let invite = hub_core::friend_invite::FriendInvite::new(&discovery)?;
     // This owned blocking job is joined at shutdown; cancellation also ends its bounded I/O.
     tokio::runtime::Handle::current().block_on(async {
