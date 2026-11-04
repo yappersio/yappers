@@ -25,7 +25,7 @@ pub(super) fn schedule(
 }
 
 /// A failed startup signup retains its creation intent; an attended action can resume it.
-async fn prepare_initial(
+pub(super) async fn prepare_initial(
     app: &Arc<HubApp>,
     identity: LocalIdentity,
     endpoint: &IrohEndpoint,

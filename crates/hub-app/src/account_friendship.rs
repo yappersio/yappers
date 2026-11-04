@@ -110,6 +110,7 @@ impl AccountNetworkSupervisor {
             let peer =
                 import_friend_invite_on_endpoint(&app, &endpoint, identity.account_id(), &invite)
                     .await?;
+            publication::prepare_initial(&app, identity, &endpoint, &device).await?;
             let local_authority_published = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,
@@ -165,6 +166,7 @@ impl AccountNetworkSupervisor {
             let peer =
                 resolve_friend_code_on_endpoint(&app, &endpoint, identity.account_id(), code)
                     .await?;
+            publication::prepare_initial(&app, identity, &endpoint, &device).await?;
             let local_authority_published = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,

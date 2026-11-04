@@ -7,6 +7,80 @@ use crate::{
 use hub_net::EndpointMode;
 
 #[tokio::test]
+async fn outgoing_request_finishes_initial_credentials_after_startup_signup_failed() {
+    let mut service = CurrentService::new(None).await;
+    let (_friend_dir, friend, friend_node) = service.account().await;
+    let router = crate::service_test_support::serve_requests(&friend, &friend_node);
+    let invite = friend
+        .current_friend_invite(friend_node.signing_device(), "Friend")
+        .unwrap();
+    service.pause().await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    service.configure(&app);
+    let mut network = AccountNetworkSupervisor::start(Arc::clone(&app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let identity = network.identity().unwrap();
+    assert!(
+        app.store()
+            .mailbox()
+            .preferred_device_certificate(identity.account_id(), identity.device_id())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        app.store()
+            .mailbox()
+            .current_control_image(identity.account_id())
+            .unwrap()
+            .is_none()
+    );
+    service.resume().await;
+    service.lookup(&network.push_network().unwrap().endpoint);
+    let sent = network
+        .request_friend_invite(
+            invite,
+            hub_core::friend::FriendDisplayName::new("Source".into()).unwrap(),
+            None,
+            hub_core::time::unix_now_ms_saturating(),
+        )
+        .await
+        .unwrap();
+    let intent = app
+        .store()
+        .mailbox()
+        .request_intent(identity.account_id(), *sent.delivery.request_id.as_bytes())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        intent
+            .request
+            .decode()
+            .unwrap()
+            .certificate
+            .decode()
+            .unwrap()
+            .device_id,
+        identity.device_id()
+    );
+    assert!(
+        app.store()
+            .mailbox()
+            .initial_setup(identity.account_id())
+            .unwrap()
+            .unwrap()
+            .completed
+    );
+    network.shutdown().await.unwrap();
+    router.shutdown().await.unwrap();
+    friend_node.shutdown().await;
+    service.shutdown().await;
+}
+
+#[tokio::test]
 async fn invite_setup_recovers_then_reuses_confirmed_discovery_offline() {
     tokio::time::timeout(Duration::from_secs(90), async {
         let mut service = CurrentService::new(None).await;
