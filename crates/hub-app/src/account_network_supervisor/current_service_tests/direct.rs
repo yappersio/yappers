@@ -2,11 +2,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use hub_store::OutboxState;
-// These real-service actions also commit local state and refresh supervisors. Their wall
-// time under parallel CPU/disk load is not the direct dial budget; paused-clock tests of
-// `direct_opportunity` enforce that exact three-second budget for both outbound paths.
-const ACTION_COMPLETION: Duration = Duration::from_secs(30);
-
 struct Pair {
     _alice_dir: tempfile::TempDir,
     _bob_dir: tempfile::TempDir,
