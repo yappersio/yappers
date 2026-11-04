@@ -121,7 +121,11 @@ pub fn network_start_fault(state: &DesktopState, arm: bool) -> Result<Value, Str
     Ok(json!({"attempts":hub_app::swarm_hooks::network_start_attempts(account)}))
 }
 
-pub fn sibling_wake_fixture(state: &DesktopState, space: Option<String>) -> Result<Value, String> {
+pub fn sibling_wake_fixture(
+    state: &DesktopState,
+    space: Option<String>,
+    inspect: bool,
+) -> Result<Value, String> {
     if let Some(space) = space {
         let account = state
             .app
@@ -141,7 +145,30 @@ pub fn sibling_wake_fixture(state: &DesktopState, space: Option<String>) -> Resu
             true,
         )?;
     }
-    Ok(json!({"ready":state.app.swarm_sibling_wake_ready()}))
+    let reads = if inspect {
+        let account = state
+            .app
+            .store()
+            .local_identity()
+            .map_err(|e| e.to_string())?
+            .ok_or("account missing")?
+            .account_id();
+        state
+            .app
+            .store()
+            .room_scoped_read_markers(account)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(room, channel, p)| {
+                json!({"spaceId":super::encode_id(room.as_bytes()),
+                "channelId":super::encode_id(channel.as_bytes()),"createdAtMs":p.created_at_ms,
+                "operationId":super::encode_id(p.operation_id.as_bytes())})
+            })
+            .collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
+    Ok(json!({"ready":state.app.swarm_sibling_wake_ready(),"reads":reads}))
 }
 
 /// Drives the same coalesced receive opportunity as a real foreground transition.

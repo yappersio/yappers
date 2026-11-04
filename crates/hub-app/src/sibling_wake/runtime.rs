@@ -265,6 +265,10 @@ async fn run(network: PushNetwork, sessions: ScopedRoomSessionClient) {
                     Liveness::Asleep => {}
                 }
                 if read(reads, &candidate) {
+                    tracing::debug!(
+                        ?device,
+                        "sibling wake suppressed by a synchronized read marker"
+                    );
                     continue;
                 }
                 let local_read = crate::run_store_work(|| {
