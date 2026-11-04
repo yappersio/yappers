@@ -502,3 +502,40 @@ fn a_start_without_a_network_route_fails_as_not_ready() {
         serde_json::json!("pairing_start_failed")
     );
 }
+
+#[test]
+fn recovery_snapshot_distinguishes_unconfirmed_approval_from_installed_catch_up() {
+    for stage in [
+        None,
+        Some(hub_store::PairingBootstrapStage::HistoryUnavailable),
+    ] {
+        let snapshot =
+            super::JoinerPairingState::from_recovery(Some(hub_app::PairingRecoveryStatus {
+                session_id: PairingSessionId::from_bytes([197; 16]),
+                account_id: None,
+                stage,
+                kind: hub_app::PairingRecoveryKind::Resumable,
+            }))
+            .snapshot()
+            .unwrap();
+        let value = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(value["state"], "recovery");
+        assert_eq!(value["bootstrap_pending"], stage.is_none());
+        assert_eq!(value["history_unavailable"], stage.is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_starting_recovery_is_not_reported_as_a_stopped_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let session = seed_attempt(directory.path(), 198, true, true, false).await;
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert!(state.pairing_attempt_stopped());
+    let (attempt, _, _) = state.reserve_recovery_pairing_start(session).await.unwrap();
+    // Starting deliberately keeps projecting Recovery in the UI.
+    assert_eq!(pairing(&state)["state"], "recovery");
+    assert!(!state.pairing_attempt_stopped());
+    state.restore_after_start_failure(attempt).await;
+    assert!(state.pairing_attempt_stopped());
+    state.shutdown_network().await;
+}

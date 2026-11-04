@@ -78,12 +78,14 @@ impl JoinerPairingState {
                 JoinerPairingSnapshot::Recovery {
                     session_id,
                     history_unavailable: *stage == Some(PairingBootstrapStage::HistoryUnavailable),
+                    bootstrap_pending: stage.is_none(),
                     reason: *reason,
                 }
             }
             Self::Recovery { stage, reason, .. } => JoinerPairingSnapshot::Recovery {
                 session_id,
                 history_unavailable: *stage == Some(PairingBootstrapStage::HistoryUnavailable),
+                bootstrap_pending: stage.is_none(),
                 reason: *reason,
             },
             Self::DiscardRequired {
@@ -126,6 +128,8 @@ pub(crate) enum JoinerPairingSnapshot {
     Recovery {
         session_id: String,
         history_unavailable: bool,
+        /// No bootstrap proves authorization yet; explicit Cancel can return to setup.
+        bootstrap_pending: bool,
         reason: PairingFailureSnapshot,
     },
     DiscardRequired {

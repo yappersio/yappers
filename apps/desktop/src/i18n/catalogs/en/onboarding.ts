@@ -181,6 +181,8 @@ export const onboardingMessages = {
   retryPairingDiscard: "Retry cleanup",
   resumeSync: "Resume sync",
   historyUnavailable: "Bring one of your other devices online to retrieve account history.",
+  pairingApprovalUnconfirmed: "Approval has not been confirmed on this device. Resume if the other device finished approving. Otherwise, return to setup and pair again.",
+  pairingReturnToSetup: "Return to setup",
   syncCanResume: "The sync can pick up where it left off.",
   resume: "Resume",
   retry: "Try again",

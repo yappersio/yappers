@@ -626,7 +626,7 @@ async function capturePairingStages(browser, url, artifacts) {
       pairing: {
         session_id: "1",
         state: "recovery",
-        history_unavailable: true,
+        history_unavailable: true, bootstrap_pending: false,
         reason: "source_unavailable",
       },
       heading: "Resume sync",

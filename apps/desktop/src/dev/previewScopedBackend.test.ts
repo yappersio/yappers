@@ -1566,7 +1566,7 @@ describe("preview device pairing", () => {
     const recoverySession = waitingSessionId(await startDevicePairing());
     expect(pairingOf(await resumeDevicePairing(recoverySession))).toMatchObject({
       state: "recovery",
-      history_unavailable: false,
+      history_unavailable: false, bootstrap_pending: false,
       reason: "interrupted",
     });
 

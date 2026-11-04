@@ -106,12 +106,16 @@ export function PairingFlow({
     case "recovery":
       return (
         <PairingResult
-          title={copy.resumeSync}
-          detail={pairing.history_unavailable ? copy.historyUnavailable : copy.syncCanResume}
+          title={pairing.bootstrap_pending ? copy.pairingInterrupted : copy.resumeSync}
+          detail={pairing.bootstrap_pending ? copy.pairingApprovalUnconfirmed : pairing.history_unavailable ? copy.historyUnavailable : copy.syncCanResume}
           error={error}
           actions={
             <>
-              {cancel(false)}
+              {pairing.bootstrap_pending ? (
+                <HubButton disabled={pending} busy={pending} onClick={onCancel}>
+                  {copy.pairingReturnToSetup}
+                </HubButton>
+              ) : cancel(false)}
               <HubButton
                 variant="primary"
                 size="lg"

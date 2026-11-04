@@ -636,3 +636,9 @@ pub use crate::state::swarm_mailbox::{
     expired_request, foreground_mailbox, mailbox_state, network_change, network_start_fault,
     sibling_wake_fixture,
 };
+
+/// A joiner's background owner has ended and requires another user action.
+#[must_use]
+pub fn pairing_attempt_stopped(state: &DesktopState) -> bool {
+    state.pairing_attempt_stopped()
+}

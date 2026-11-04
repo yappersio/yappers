@@ -35,7 +35,7 @@ function stepFields(step, startedAtMs) {
     case "installing":
       return { state: step.state };
     case "recovery":
-      return { state: "recovery", history_unavailable: step.historyUnavailable, reason: step.reason };
+      return { state: "recovery", history_unavailable: step.historyUnavailable, bootstrap_pending: false, reason: step.reason };
     case "discard_required":
       return { state: "discard_required", discard_started: step.discardStarted, reason: step.reason };
     case "failed":
