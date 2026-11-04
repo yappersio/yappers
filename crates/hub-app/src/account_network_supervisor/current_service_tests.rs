@@ -45,6 +45,11 @@ async fn explicit_invite_with_pending_roster_waits_for_existing_account_work() {
         "sharing waits for the occupied account lane"
     );
     drop(held);
+    let (result, network) = tokio::time::timeout(Duration::from_secs(15), preparing)
+        .await
+        .unwrap()
+        .unwrap();
+    result.unwrap();
     network.shutdown().await.unwrap();
     service.shutdown().await;
 }
