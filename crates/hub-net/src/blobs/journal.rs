@@ -29,11 +29,9 @@ impl PinJournal {
     pub(super) async fn load(root: PathBuf) -> std::result::Result<Arc<Self>, BlobStoreError> {
         tokio::task::spawn_blocking(move || -> Result<Arc<Self>> {
             let path = root.join("pin-journal-v1.redb");
-            if !path.exists() && root.join("blobs.db").exists() {
-                return Err(
-                    std::io::Error::other("pre-v1 blob store has no current pin journal").into(),
-                );
-            }
+            // A missing journal cannot certify an existing blob store. Open it as an
+            // unclean session so the background audit rebuilds its derived pin state.
+            let existing_blobs = root.join("blobs.db").exists();
             let database = Arc::new(redb::Database::create(path)?);
             let write = database.begin_write()?;
             let was_clean;
@@ -43,7 +41,11 @@ impl PinJournal {
                 if version.is_some_and(|v| v != 1) {
                     return Err(std::io::Error::other("unsupported pin journal version").into());
                 }
-                was_clean = version.is_none() || meta.get("clean")?.is_some_and(|v| v.value() == 1);
+                was_clean = if version.is_none() {
+                    !existing_blobs
+                } else {
+                    meta.get("clean")?.is_some_and(|v| v.value() == 1)
+                };
                 meta.insert("version", 1)?;
                 meta.insert("clean", 0)?;
             }

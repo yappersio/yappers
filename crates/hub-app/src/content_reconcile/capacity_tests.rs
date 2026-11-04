@@ -269,3 +269,121 @@ async fn a_blob_mutation_invalidates_verified_metadata_before_it_changes_the_tag
     );
     blobs.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn missing_pin_journal_audits_existing_files_then_restarts_without_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("blobs");
+    let source = directory.path().join("ciphertext");
+    std::fs::write(&source, [42; 128]).unwrap();
+    let app = Arc::new(HubApp::open(Some(&directory.path().join("app"))).unwrap());
+    let content = ContentId::from_bytes([43; 32]);
+    let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+    let stored = blobs
+        .import_pinned_ciphertext(&source, content)
+        .await
+        .unwrap();
+    let record = app
+        .store()
+        .content_pins()
+        .add_reference(
+            content,
+            stored.hash,
+            stored.ciphertext_size,
+            reference(44),
+            1,
+        )
+        .unwrap();
+    assert!(
+        confirm_content_pin(
+            &app,
+            &blobs,
+            content,
+            stored.hash,
+            stored.ciphertext_size,
+            2
+        )
+        .await
+        .unwrap()
+    );
+    blobs.shutdown().await.unwrap();
+    app.store()
+        .content_pins()
+        .finish_reconciliation_session()
+        .unwrap();
+    // Model an earlier build: real retained bytes and tags, but no derived journal.
+    std::fs::remove_file(root.join("pin-journal-v1.redb")).unwrap();
+    assert!(root.join("blobs.db").exists());
+
+    let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(!blobs.was_clean_start());
+    blobs.take_reconciliation_metrics();
+    let runtime = ContentPinReconciliationRuntime::spawn(Arc::clone(&app), blobs.clone()).unwrap();
+    // Startup only invalidates the certificate and schedules work; no file checks await it.
+    assert!(
+        !app.store()
+            .content_pins()
+            .content_pin_verified(&record)
+            .unwrap()
+    );
+    assert_eq!(blobs.take_reconciliation_metrics().status_calls, 0);
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        while app.store().content_pins().reconciliation_pending().unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the background audit repairs an existing store without a journal");
+    assert!(!runtime.degraded());
+    assert!(
+        app.store()
+            .content_pins()
+            .content_pin_verified(&record)
+            .unwrap()
+    );
+    assert_eq!(
+        blobs.content_pin(content).await.unwrap(),
+        Some(ContentPin {
+            content_id: content,
+            hash: stored.hash
+        })
+    );
+    assert_eq!(blobs.content_pin_page(None).await.unwrap().0.len(), 1);
+    let metrics = blobs.take_reconciliation_metrics();
+    assert_eq!(metrics.status_calls, 1);
+    assert_eq!(metrics.inventory_streams, 1);
+    assert_eq!(metrics.inventory_rows, 1);
+    runtime.shutdown().await.unwrap();
+    blobs.shutdown().await.unwrap();
+    app.store()
+        .content_pins()
+        .finish_reconciliation_session()
+        .unwrap();
+
+    let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+    assert!(blobs.was_clean_start());
+    let runtime = ContentPinReconciliationRuntime::spawn(Arc::clone(&app), blobs.clone()).unwrap();
+    // Run a worker turn explicitly under its owner, rather than sleeping and hoping it ran.
+    let owner = app.content_reconciliation_owner.lock().await;
+    let page = worker::run_page(&app, &blobs, 3, &mut worker::PageState::default())
+        .await
+        .unwrap();
+    assert!(!page.more);
+    let metrics = blobs.take_reconciliation_metrics();
+    assert_eq!(metrics.status_calls, 0);
+    assert_eq!(metrics.inventory_streams, 0);
+    assert_eq!(metrics.inventory_rows, 0);
+    assert!(
+        app.store()
+            .content_pins()
+            .content_pin_verified(&record)
+            .unwrap()
+    );
+    drop(owner);
+    runtime.shutdown().await.unwrap();
+    blobs.shutdown().await.unwrap();
+    app.store()
+        .content_pins()
+        .finish_reconciliation_session()
+        .unwrap();
+}
