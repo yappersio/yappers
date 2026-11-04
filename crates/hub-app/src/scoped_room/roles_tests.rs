@@ -809,7 +809,10 @@ fn summary_permissions_follow_an_assignment_and_an_unassignment() {
         .expect("the admitted assignment's invalidation");
     assert_eq!(
         bob_published.scopes.as_ref(),
-        &[StateInvalidationScope::SpaceList]
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::SpaceDashboard { room_id }
+        ]
     );
     assert_eq!(
         summary_of(&bob, room_id).permissions,
@@ -861,7 +864,10 @@ fn role_changes_preserve_space_list_in_addition_to_report_access_events() {
             .map(|event| event.scopes.as_ref().to_vec())
             .collect();
         let mut expected = vec![
-            vec![StateInvalidationScope::SpaceList],
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::SpaceDashboard { room_id },
+            ],
             vec![StateInvalidationScope::Space { room_id }],
         ];
         if gains_access {
@@ -879,7 +885,10 @@ fn role_changes_preserve_space_list_in_addition_to_report_access_events() {
     assert_eq!(
         actual,
         vec![
-            vec![StateInvalidationScope::SpaceList],
+            vec![
+                StateInvalidationScope::SpaceList,
+                StateInvalidationScope::SpaceDashboard { room_id }
+            ],
             vec![StateInvalidationScope::Space { room_id }]
         ]
     );

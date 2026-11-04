@@ -1034,6 +1034,18 @@ impl HubApp {
         scopes: impl IntoIterator<Item = StateInvalidationScope>,
     ) -> Result<StateInvalidation, StateInvalidationPublishError> {
         let mut scopes: Vec<StateInvalidationScope> = scopes.into_iter().collect();
+        if scopes.contains(&StateInvalidationScope::SpaceList)
+            && !scopes.iter().any(|scope| {
+                matches!(
+                    scope,
+                    StateInvalidationScope::Space { .. }
+                        | StateInvalidationScope::SpaceChannel { .. }
+                        | StateInvalidationScope::SpaceDashboard { .. }
+                )
+            })
+        {
+            scopes.push(StateInvalidationScope::SpacesDashboard);
+        }
         let generic_routes = scopes.contains(&StateInvalidationScope::NetworkRoutes);
         let removal_peers = scopes
             .iter()
@@ -1063,6 +1075,7 @@ impl HubApp {
         if generic_routes {
             self.network_route_changes.unknown(account_id);
         }
+        self.scoped_room_runtime.invalidate_dashboard(&scopes);
         self.state_invalidations.publish(account_id, scopes)
     }
 

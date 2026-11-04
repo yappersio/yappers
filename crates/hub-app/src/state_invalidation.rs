@@ -30,6 +30,12 @@ pub enum StateInvalidationScope {
         delivery_id: DeliveryId,
     },
     SpaceList,
+    /// A dashboard change whose affected Spaces are unknown (directory/full repair).
+    SpacesDashboard,
+    /// A dashboard summary changed without requiring message/member/role reloads.
+    SpaceDashboard {
+        room_id: RoomId,
+    },
     Space {
         room_id: RoomId,
     },

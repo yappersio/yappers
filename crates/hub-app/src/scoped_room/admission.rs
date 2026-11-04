@@ -3066,9 +3066,13 @@ impl ScopedRoomUseCases {
             || roles_changed
             || space_summary_changed
         {
-            let _ = self
-                .app
-                .publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);
+            let _ = self.app.publish_state_invalidation(
+                local_account_id,
+                [
+                    StateInvalidationScope::SpaceList,
+                    StateInvalidationScope::SpaceDashboard { room_id },
+                ],
+            );
         }
         if channel_ids.is_empty() {
             let scopes = [StateInvalidationScope::Space { room_id }];

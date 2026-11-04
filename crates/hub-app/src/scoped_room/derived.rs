@@ -636,6 +636,7 @@ impl Worker<'_> {
             reaction_states::STATE_QUEUED,
             reaction_states::REACTOR_RECOUNT,
             reaction_states::CHANNEL_RECOUNT,
+            index::ACTIVITY_QUEUED,
         ] {
             let (start, end) = queue_range(self.room_id, state, None);
             loop {
@@ -667,6 +668,17 @@ impl Worker<'_> {
                         )?;
                         self.items += work.rows;
                         self.channels.extend(work.channels);
+                    } else if state == index::ACTIVITY_QUEUED {
+                        let work = index::run_activity_queued(
+                            &mut self.batch,
+                            &key,
+                            &value,
+                            budget - self.items,
+                        )?;
+                        self.items += work.rows;
+                        if work.ready {
+                            self.channels.insert(work.channel);
+                        }
                     } else if state == reaction_states::STATE_QUEUED {
                         // One bad row never stops the others.
                         if let Err(error) = self.derive_state(&key) {

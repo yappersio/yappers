@@ -5066,7 +5066,7 @@ fn report_bootstraps(
     reported: &mut BTreeMap<RoomId, ScopedSyncingState>,
     selected: &BTreeSet<RoomId>,
 ) {
-    let mut changed = false;
+    let mut changed = Vec::new();
     for room_id in selected {
         let next = if bootstrapping.contains(room_id) {
             let (first, last) = room_session_bounds(*room_id);
@@ -5088,7 +5088,7 @@ fn report_bootstraps(
             None
         };
         if reported.get(room_id).copied() != next {
-            changed = true;
+            changed.push(*room_id);
             match next {
                 Some(state) => {
                     reported.insert(*room_id, state);
@@ -5099,12 +5099,19 @@ fn report_bootstraps(
             }
         }
     }
-    if !changed {
+    if changed.is_empty() {
         return;
     }
     app.scoped_room_runtime
         .set_bootstrap_states(reported.clone());
-    let _ = app.publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);
+    for rooms in changed.chunks(crate::MAX_STATE_INVALIDATION_SCOPES - 1) {
+        let scopes = std::iter::once(StateInvalidationScope::SpaceList).chain(
+            rooms
+                .iter()
+                .map(|room_id| StateInvalidationScope::SpaceDashboard { room_id: *room_id }),
+        );
+        let _ = app.publish_state_invalidation(local_account_id, scopes);
+    }
 }
 
 /// Installs `handle` as the session for `key`, resolving a same-tick

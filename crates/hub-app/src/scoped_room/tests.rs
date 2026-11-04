@@ -2798,7 +2798,13 @@ fn admission_batch_publishes_once_per_affected_channel_deduplicated() {
     assert_eq!(report.admitted.len(), 18);
 
     let listed = invalidations.try_recv().expect("space list invalidation");
-    assert_eq!(listed.scopes.as_ref(), &[StateInvalidationScope::SpaceList]);
+    assert_eq!(
+        listed.scopes.as_ref(),
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::SpaceDashboard { room_id }
+        ]
+    );
     let invalidation = invalidations.try_recv().expect("admission invalidation");
     assert_eq!(invalidation.account_id, importer.account_id());
     let mut expected_channel_ids = vec![channel_a, channel_b];

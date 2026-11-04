@@ -559,7 +559,7 @@ pub enum ScopedVoiceLinkRetry {
 /// as a value a caller keeps -- it exists only to decorate a
 /// [`ScopedChannelSummary`] for one sort call, then is discarded.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct ChannelSortKey {
+pub(super) struct ChannelSortKey {
     category: Option<(OrderKey, RoomCategoryId)>,
     order_key: OrderKey,
     channel_id: RoomChannelId,
@@ -1033,6 +1033,25 @@ pub enum ScopedProjectionError {
     MissingMessageIdentity,
 }
 
+pub(super) fn channel_sort_key(
+    state: &GovernanceState,
+    summary: &ScopedChannelSummary,
+) -> ChannelSortKey {
+    ChannelSortKey {
+        category: summary.category_id.map(|id| {
+            (
+                state
+                    .category(id)
+                    .map(|category| category.order_key.clone())
+                    .unwrap_or_else(OrderKey::first),
+                id,
+            )
+        }),
+        order_key: summary.order_key.clone(),
+        channel_id: summary.channel_id,
+    }
+}
+
 impl ScopedRoomUseCases {
     /// Every Space this store has locally admitted anything for
     /// ([`hub_store::Store::room_scoped_known_rooms`]) that the local
@@ -1283,71 +1302,55 @@ impl ScopedRoomUseCases {
         }) {
             self.settle_permissions(room_id, index::PermissionTarget::All)?;
         }
-        let mut entries: Vec<(ChannelSortKey, ScopedChannelSummary)> = Vec::new();
-        for (channel_id, channel) in state.channels() {
-            // ADR 0055 plan slice S41c: nor is a deleted channel listed.
-            if channel.archived.is_some() {
-                continue;
+        let mut entries = Vec::new();
+        for (channel_id, _) in state.channels() {
+            if let Some(summary) =
+                self.project_channel_summary(room_id, channel_id, local_account_id, &state)?
+            {
+                entries.push((channel_sort_key(&state, &summary), summary));
             }
-            // ADR 0055 plan slice S34d: a channel the local account does not
-            // read is not listed, counted or badged at all -- an outsider
-            // learns nothing of a private channel.
-            let Some(mode) = state.channel_access(local_account_id, channel_id) else {
-                continue;
-            };
-            // `channel_history` resolves exactly when `channel_access` does
-            // (`GovernanceState::channel_history`'s own contract), just
-            // confirmed above.
-            let Some(history) = state.channel_history(local_account_id, channel_id) else {
-                continue;
-            };
-            // ADR 0055 plan slice S46e: unread and pinned counts come from
-            // the content index (design section 7), never a content fold --
-            // the whole point of the index is that neither cost depends on
-            // how long the channel's history has grown.
-            index::ensure_index_ready(&self.app, room_id)?;
-            let unread_count = self.unread_badge(room_id, channel_id, local_account_id, history)?;
-            let pinned = self.shown_pin_count(room_id, channel_id, local_account_id, &state)?;
-            let (category_id, order_key) = authoring::resolved_channel_bucket(&state, channel_id);
-            let category_bucket = category_id.map(|category_id| {
-                let category_order_key = state
-                    .category(category_id)
-                    .map(|category| category.order_key.clone())
-                    // `category_id` was just resolved to one `state.category`
-                    // itself confirms exists and is not archived (see
-                    // `authoring::resolved_channel_bucket`), so this is
-                    // always `Some` in practice; falls back to the same seed
-                    // an unplaced channel uses rather than panicking, in
-                    // case that invariant is ever violated by a future
-                    // change.
-                    .unwrap_or_else(OrderKey::first);
-                (category_order_key, category_id)
-            });
-            let sort_key = ChannelSortKey {
-                category: category_bucket,
-                order_key: order_key.clone(),
-                channel_id,
-            };
-            entries.push((
-                sort_key,
-                ScopedChannelSummary {
-                    channel_id,
-                    name: channel.name.clone(),
-                    topic: channel.topic.clone(),
-                    icon: channel.icon.clone(),
-                    pinned_count: pinned,
-                    is_private: state.is_private(channel_id),
-                    mode,
-                    channel_type: channel.channel_type,
-                    voice_standing: state.voice_standing(local_account_id, channel_id),
-                    unread_count,
-                    category_id,
-                    order_key,
-                },
-            ));
         }
         entries.sort_by(|(a, _), (b, _)| a.cmp(b));
         Ok(entries.into_iter().map(|(_, summary)| summary).collect())
+    }
+
+    pub(super) fn project_channel_summary(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        local: AccountId,
+        state: &Arc<GovernanceState>,
+    ) -> Result<Option<ScopedChannelSummary>, ScopedProjectionError> {
+        let Some(channel) = state
+            .channel(channel_id)
+            .filter(|channel| channel.archived.is_none())
+        else {
+            return Ok(None);
+        };
+        let Some(mode) = state.channel_access(local, channel_id) else {
+            return Ok(None);
+        };
+        let Some(history) = state.channel_history(local, channel_id) else {
+            return Ok(None);
+        };
+        index::ensure_index_ready(&self.app, room_id)?;
+        let unread_count = self.unread_badge(room_id, channel_id, local, history)?;
+        let pinned_count = self.shown_pin_count(room_id, channel_id, local, state)?;
+        let (category_id, order_key) = authoring::resolved_channel_bucket(state, channel_id);
+        Ok(Some(ScopedChannelSummary {
+            channel_id,
+            name: channel.name.clone(),
+            topic: channel.topic.clone(),
+            icon: channel.icon.clone(),
+            pinned_count,
+            is_private: state.is_private(channel_id),
+            mode,
+            channel_type: channel.channel_type,
+            voice_standing: state.voice_standing(local, channel_id),
+            unread_count,
+            category_id,
+            order_key,
+        }))
     }
 
     /// Who is in `channel_id` of `room_id` now (plan slice V4, ADR 0055

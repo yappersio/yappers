@@ -50,3 +50,16 @@ describe("local Spaces dashboard bridge", () => {
     expect(() => parseScopedSpacesDashboard(voice, account)).toThrow("participants are invalid");
   });
 });
+
+
+it("validates a bounded named dashboard selection and refuses an unrelated Space reply", async () => {
+  vi.mocked(invoke).mockResolvedValue(fixture());
+  await scopedSpacesDashboard(account, [spaceId]);
+  expect(invoke).toHaveBeenLastCalledWith("scoped_spaces_dashboard", { spaceIds: [spaceId] });
+  await expect(scopedSpacesDashboard(account, ["d".repeat(64)])).rejects.toThrow("Unexpected dashboard Space");
+  vi.mocked(invoke).mockClear();
+  for (const invalid of [["invalid"], [spaceId, spaceId], Array.from({ length: 201 }, (_, index) => index.toString(16).padStart(64,"0"))]) {
+    await expect(scopedSpacesDashboard(account, invalid)).rejects.toThrow();
+  }
+  expect(invoke).not.toHaveBeenCalled();
+});

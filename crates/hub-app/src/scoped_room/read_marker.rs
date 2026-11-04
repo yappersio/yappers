@@ -145,6 +145,17 @@ impl ScopedRoomUseCases {
             // whether this call actually moved the marker is reconstructed here
             // from a read taken just before the write.
             let previous = store.room_scoped_read_marker(local_account_id, room_id, channel_id)?;
+            let (late_start, late_end) =
+                hub_store::late_unread_range(local_account_id, room_id, channel_id);
+            let had_late = !store
+                .room_scoped_index_range(
+                    hub_store::RoomScopedIndexTable::LateUnread,
+                    &late_start,
+                    &late_end,
+                    1,
+                )
+                .map_err(ScopedRoomError::from)?
+                .is_empty();
             if let Some(before_write) = before_write.take() {
                 before_write();
             }
@@ -163,7 +174,15 @@ impl ScopedRoomUseCases {
             else {
                 continue;
             };
-            if previous != Some(selected) {
+            // A re-mark can clear late arrivals without moving the position. The per-channel
+            // summary must be dropped in that case as well; mention-query semantics stay intact.
+            self.app.scoped_room_runtime.invalidate_dashboard(&[
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ]);
+            if previous != Some(selected) || had_late {
                 self.app.sibling_wake.read_changed();
                 // MC3 F1-c: the Space list only, for whatever sums a Space's
                 // unread state. The marker is this device's own, and the count
@@ -180,7 +199,10 @@ impl ScopedRoomUseCases {
                 // re-invalidate on every replay.
                 let _ = self.app.publish_state_invalidation(
                     local_account_id,
-                    [StateInvalidationScope::SpaceList],
+                    [
+                        StateInvalidationScope::SpaceList,
+                        StateInvalidationScope::SpaceDashboard { room_id },
+                    ],
                 );
                 tracing::info!(
                     target: "hub_latency",

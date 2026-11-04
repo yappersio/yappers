@@ -95,6 +95,11 @@
 //! (PERF1) -- and the one that makes it stop counting drops what was derived
 //! from it.
 
+mod activity;
+pub(super) use activity::{
+    QUEUED as ACTIVITY_QUEUED, latest_activity, run_queued as run_activity_queued,
+};
+
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet, btree_map},
@@ -210,7 +215,7 @@ pub(super) const EDIT_WINNER_WALK_ROWS: usize = 32;
 /// names any other version, or none, rebuilds before this device serves
 /// another read of it ([`ensure_index_ready`]). Version 8: a lane position
 /// no anchor covers has no effect, and pacing binds every create.
-const INDEX_VERSION: u32 = 9;
+const INDEX_VERSION: u32 = 11;
 
 /// How many of one (account, room, channel)'s late unread arrivals this
 /// device keeps (design section 3.7, M8), the oldest dropped past it.
@@ -3467,6 +3472,16 @@ impl<'a> IndexBatch<'a> {
             // no reaction states yet, so its own revision is all it derives -- what
             // `derive_message` would find, without reading the touches of
             // each kind again.
+            let visible = self.activity_visible(operation_id, row, 0)?;
+            activity::record(
+                &mut self.rows,
+                self.room_id,
+                row.chain.lane.channel_id,
+                operation_id,
+                row.created_at_ms,
+                true,
+                visible,
+            )?;
             self.derive_create(operation_id)?;
         }
         self.note_late_arrival_if_needed(row, operation_id)
@@ -4092,6 +4107,32 @@ impl<'a> IndexBatch<'a> {
             self.enqueue_chain(&row.chain, row.seq, u64::MAX, ALL_NEEDS)?;
         }
         if standing == row.standing && moderates == row.moderates {
+            // A pre-v11 rebuild must backfill unchanged creates too. Ordinary rejudgment
+            // keeps an existing activity row; only a missing live projection is written.
+            if row.kind == ContentKind::Create
+                && activity::missing(
+                    &self.rows,
+                    self.room_id,
+                    row.chain.lane.channel_id,
+                    operation_id,
+                    row.created_at_ms,
+                )?
+            {
+                let message = self.message(operation_id, &row)?;
+                if derives(row.standing, message.tombstones) {
+                    let visible = self.activity_visible(operation_id, &row, message.tombstones)?;
+                    activity::record(
+                        &mut self.rows,
+                        self.room_id,
+                        row.chain.lane.channel_id,
+                        operation_id,
+                        row.created_at_ms,
+                        true,
+                        visible,
+                    )?;
+                }
+            }
+
             return Ok(());
         }
         let was_listed = row.listed();
@@ -6007,6 +6048,23 @@ impl<'a> IndexBatch<'a> {
             .is_none_or(|operation| derived::may_reference_attachments(&operation)))
     }
 
+    fn activity_visible(
+        &mut self,
+        operation: RoomOperationId,
+        row: &ContentRow,
+        tombstones: u32,
+    ) -> Result<bool, ScopedRoomError> {
+        if !derives(row.standing, tombstones) {
+            return Ok(false);
+        }
+        let state = self.state()?;
+        let chain = self.chain_state(row.chain, &state)?;
+        Ok(
+            chain.profile.at(row.seq).held[ContentKind::Create.need().index()].is_none()
+                && self.moderation_cover(operation, row)?.is_none(),
+        )
+    }
+
     /// The create `target`, whose derived rows stood as `before` says, now
     /// shows undeleted or not as its content and message rows say: newly,
     /// its current revision and every reaction state of it are queued; no
@@ -6027,6 +6085,16 @@ impl<'a> IndexBatch<'a> {
         if now == before {
             return Ok(());
         }
+        let visible = self.activity_visible(target, &create, message.tombstones)?;
+        activity::record(
+            &mut self.rows,
+            self.room_id,
+            create.chain.lane.channel_id,
+            target,
+            create.created_at_ms,
+            now,
+            visible,
+        )?;
         edit_times(
             &mut self.rows,
             self.room_id,
@@ -6078,6 +6146,7 @@ impl<'a> IndexBatch<'a> {
 
     /// Notes that this batch changed what `channel_id` shows otherwise.
     fn counter_stale(&mut self, channel_id: RoomChannelId) {
+        activity::invalidate(&mut self.rows, self.room_id, channel_id);
         self.counters.insert(channel_id, CounterChange::Stale);
     }
 
