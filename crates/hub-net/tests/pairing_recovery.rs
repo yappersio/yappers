@@ -68,6 +68,7 @@ impl EntropySource for PatternEntropy {
 #[derive(Clone, Copy, Debug)]
 enum RecoveryBehavior {
     Normal,
+    DelayedPreparation,
     WrongExporter,
     WrongSource,
     TamperedBootstrap,
@@ -126,6 +127,13 @@ impl PairingRecoveryService for RecoveryService {
             exporter,
         )
         .map_err(|_| PairingRecoveryServiceError::Unavailable)?;
+        if matches!(self.behavior, RecoveryBehavior::DelayedPreparation) {
+            tokio::time::sleep(
+                hub_net::ProtocolLimits::for_protocol(HubProtocol::Pairing).frame_read_timeout
+                    + Duration::from_secs(1),
+            )
+            .await;
+        }
         let mut entropy = self.entropy.lock().await;
         let mut bootstrap = seal_pairing_recovery_bootstrap(
             &self.source,
@@ -188,6 +196,61 @@ async fn recovery_handler_serves_account_recovery() {
     assert_eq!(session.governance_pages().len(), 1);
     assert!(!finalized.load(Ordering::SeqCst));
 
+    session
+        .acknowledge(
+            &fixture.requester,
+            &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 2),
+        )
+        .await
+        .unwrap();
+    assert!(finalized.load(Ordering::SeqCst));
+    client_endpoint.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn authorized_preparation_can_outlast_the_small_control_frame_timeout() {
+    let fixture = Fixture::new();
+    let finalized = Arc::new(AtomicBool::new(false));
+    let (router, client_endpoint) = fixture
+        .spawn(RecoveryBehavior::DelayedPreparation, Arc::clone(&finalized))
+        .await;
+    let session = fixture
+        .begin(&client_endpoint, router.endpoint().addr(), 85)
+        .await
+        .unwrap();
+    assert_eq!(session.opened().bundle(), &fixture.bundle);
+    assert_eq!(session.governance_pages().len(), 1);
+    assert!(!finalized.load(Ordering::SeqCst));
+    session
+        .acknowledge(
+            &fixture.requester,
+            &pairing_activation::pairing_activation(&fixture.requester, &fixture.bundle, 2),
+        )
+        .await
+        .unwrap();
+    assert!(finalized.load(Ordering::SeqCst));
+    client_endpoint.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn authorized_installation_can_outlast_the_small_control_frame_timeout() {
+    let fixture = Fixture::new();
+    let finalized = Arc::new(AtomicBool::new(false));
+    let (router, client_endpoint) = fixture
+        .spawn(RecoveryBehavior::Normal, Arc::clone(&finalized))
+        .await;
+    let session = fixture
+        .begin(&client_endpoint, router.endpoint().addr(), 86)
+        .await
+        .unwrap();
+    tokio::time::sleep(
+        hub_net::ProtocolLimits::for_protocol(HubProtocol::Pairing).frame_read_timeout
+            + Duration::from_secs(1),
+    )
+    .await;
+    assert!(!finalized.load(Ordering::SeqCst));
     session
         .acknowledge(
             &fixture.requester,

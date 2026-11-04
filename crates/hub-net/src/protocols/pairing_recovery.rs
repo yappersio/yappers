@@ -1,4 +1,4 @@
-use std::{fmt, future::Future};
+use std::{fmt, future::Future, time::Duration};
 
 use hub_core::{
     account_governance::{
@@ -27,7 +27,7 @@ use hub_crypto::{
 };
 use zeroize::Zeroizing;
 
-use crate::resources::AUTHORITY_PAGE_FRAME_TIMEOUT;
+use crate::resources::{AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE, AUTHORITY_PAGE_FRAME_TIMEOUT};
 use crate::{
     AuthenticatedTransportPeer, FrameIoError, HubConnectError, HubConnection, HubDialer,
     HubProtocol, HubStreamError, IrohEndpoint, IrohEndpointAddr, ProtocolLimits, read_frame,
@@ -142,7 +142,7 @@ pub(super) async fn handle_recovery_from_first<S: PairingRecoveryService>(
     )
     .await?;
 
-    let governance_request = read_pairing_body(&mut stream, limits)
+    let governance_request = read_pairing_body(&mut stream, limits.frame_read_timeout)
         .await?
         .decode_account_governance_request_for_recovery(&request, &bootstrap, &bundle)?;
     verify_account_governance_request_signature(
@@ -166,7 +166,8 @@ pub(super) async fn handle_recovery_from_first<S: PairingRecoveryService>(
         write_wire_body(stream.send_mut(), &body, AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
     }
 
-    let installed = read_pairing_body(&mut stream, limits)
+    // The requester validates and durably installs the full authority closure before its ACK.
+    let installed = read_pairing_body(&mut stream, account_governance_exchange_timeout())
         .await?
         .decode_recovery_installed_for(&request, &bootstrap)?;
     stream.require_request_end(FINISH_TIMEOUT).await?;
@@ -341,9 +342,14 @@ async fn begin_exchange(
     let request_body = PairingBody::from_recovery_request(&request)?;
     write_wire_body(stream.send_mut(), &request_body, limits.frame_write_timeout).await?;
 
-    let bootstrap = read_pairing_body(&mut stream, limits)
-        .await?
-        .decode_recovery_bootstrap_for(&request)?;
+    // The authorized source prepares current authority before returning the small bootstrap.
+    // Its service allowance precedes the ordinary frame transport allowance.
+    let bootstrap = read_pairing_body(
+        &mut stream,
+        AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE.saturating_add(limits.frame_read_timeout),
+    )
+    .await?
+    .decode_recovery_bootstrap_for(&request)?;
     let opened = open_pairing_recovery_bootstrap(
         requester.encryption_key(),
         &request,
@@ -498,15 +504,11 @@ fn iroh_endpoint_id(value: CoreEndpointId) -> Result<iroh::EndpointId, PairingRe
 
 async fn read_pairing_body(
     stream: &mut crate::HubBiStream,
-    limits: ProtocolLimits,
+    timeout: Duration,
 ) -> Result<PairingBody, FrameIoError> {
-    read_frame(
-        stream.recv_mut(),
-        &[MessageType::Pairing],
-        limits.frame_read_timeout,
-    )
-    .await?
-    .decode()
+    read_frame(stream.recv_mut(), &[MessageType::Pairing], timeout)
+        .await?
+        .decode()
 }
 
 async fn read_pairing_page_body(
