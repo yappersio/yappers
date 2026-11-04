@@ -58,6 +58,7 @@ use hub_core::{
         RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
         RoomWordFilterSetAction, derive_space_key_line_id,
     },
+    room_scoped_governance::{SpaceField, SubjectKey},
     wire::Ed25519PublicKey,
 };
 
@@ -871,6 +872,14 @@ fn conflict_key(ctx: &Ctx<'_>, node: NodeId) -> (u8, Precedence, u64, RoomOperat
 /// Of `subject`'s effective records that `sets`, the current one: of those
 /// no other one had seen, the greatest by the conflict order.
 fn current(ctx: &Ctx<'_>, subject: SubjectId, sets: impl Fn(&Action) -> bool) -> Option<NodeId> {
+    current_among(ctx, subject, |node| sets(&ctx.graph().nodes[node].action))
+}
+
+fn current_among(
+    ctx: &Ctx<'_>,
+    subject: SubjectId,
+    includes: impl Fn(NodeId) -> bool,
+) -> Option<NodeId> {
     let graph = ctx.graph();
     let effective: Vec<NodeId> = ctx
         .subject(subject)
@@ -878,7 +887,7 @@ fn current(ctx: &Ctx<'_>, subject: SubjectId, sets: impl Fn(&Action) -> bool) ->
         .copied()
         .filter(|node| {
             let record = &graph.nodes[*node];
-            record.verdict.is_effective() && sets(&record.action)
+            record.verdict.is_effective() && includes(*node)
         })
         .collect();
     effective
@@ -912,6 +921,27 @@ fn level_of(mode: RoomChannelAccessMode) -> u8 {
 }
 
 impl GovernanceEvaluator {
+    /// Each word-filter part at a signed anchor, using the ordinary subject resolver.
+    #[must_use]
+    pub fn word_filter_records_at(&self, heads: &[RoomOperationId]) -> Vec<RoomOperationId> {
+        let ctx = self.quiet();
+        std::iter::once(SubjectId::of(&SubjectKey::SpaceField(
+            SpaceField::WordFilter,
+        )))
+        .chain(
+            (0..hub_core::limits::ROOM_WORD_FILTER_PAGES)
+                .filter_map(|page| u8::try_from(page).ok())
+                .map(SubjectId::WordFilterPage),
+        )
+        .filter_map(|subject| {
+            current_among(&ctx, subject, |node| {
+                self.anchor_holds(heads, ctx.graph().nodes[node].id())
+            })
+        })
+        .map(|node| ctx.graph().nodes[node].id())
+        .collect()
+    }
+
     /// The governance every read goes through, from the current verdicts
     /// (see the `state` module documentation), built from nothing:
     /// O(stored records). [`GovernanceEvaluator::current_state`] keeps it

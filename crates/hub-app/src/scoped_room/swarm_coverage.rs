@@ -51,6 +51,29 @@ impl ScopedRoomUseCases {
         index::history_position_time(self.app.store(), operation)
     }
 
+    /// Raw causal evidence for the probe, without exporting a filter verdict.
+    pub fn swarm_word_filter_position(
+        &self,
+        room: RoomId,
+        revision: RoomOperationId,
+    ) -> Result<serde_json::Value, ScopedRoomError> {
+        let state = governance::state(&self.app, room)?;
+        super::authoring::require_space_member(&state, room, self.local_account_id()?)?;
+        let Some((anchor, at)) = index::revision_anchor(&self.app, room, revision)? else {
+            return Ok(serde_json::Value::Null);
+        };
+        let heads = index::anchor_heads(&anchor);
+        let mut records = Vec::new();
+        for version in state.word_filter_versions() {
+            if governance::anchor_holds(&self.app, room, &heads, version.operation_id)? {
+                records.push(crate::swarm_hooks::sync_trace_hex(
+                    version.operation_id.as_bytes(),
+                ));
+            }
+        }
+        Ok(serde_json::json!({"anchoredAtMs":at, "records":records}))
+    }
+
     /// Models a sibling's directory LEFT arriving before its Space governance.
     /// Uses the ordinary signed account writer and never changes the Room membership.
     pub fn swarm_directory_left(

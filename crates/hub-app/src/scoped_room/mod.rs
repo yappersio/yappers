@@ -3163,7 +3163,9 @@ impl ScopedRoomUseCases {
     ) -> Result<(), ScopedRoomError> {
         let room_id = author.room_id();
         let store = self.app.store();
-        if let Some((current, anchored_at_ms)) = index::lane_anchor(store, room_id, lane)? {
+        if let Some((current, anchored_at_ms)) =
+            index::lane_anchor_at(store, room_id, lane, u64::MAX)?
+        {
             let heads = index::anchor_heads(&current);
             // P-RANGED-HISTORY: a lane writing goes on from a fresh anchor at
             // least daily, which bounds how far below a joiner's history
@@ -3186,12 +3188,19 @@ impl ScopedRoomUseCases {
                 == Some((lane.account_id, lane.membership)))
             .then(|| GovernanceView::owner_record(state))
             .flatten();
+            // A new revision must bind the filter the composer has seen.
+            let filters = state
+                .word_filter_settings()
+                .into_iter()
+                .chain(state.word_filter_pages())
+                .map(|version| version.operation_id);
             let losses = hub_room::lane_losses(state, &lane);
             for loss in losses
                 .into_iter()
                 .chain(purges)
                 .chain(grants)
                 .chain(ownership)
+                .chain(filters)
             {
                 if stale {
                     break;

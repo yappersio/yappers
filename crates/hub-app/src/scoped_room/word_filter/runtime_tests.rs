@@ -637,7 +637,7 @@ fn a_hold_covers_messages_from_the_rule_on_until_approved_or_deleted() {
 fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
     let owner = TestAccount::create("owner-password");
     let member = TestAccount::create("member-password");
-    let base = base_ms();
+    let base = base_ms() - 3 * DAY_MS;
     let (room_id, channel_id) = room_with_member(&owner, &member, base);
     let rule = entries_rule(vec![entry(
         "scam",
@@ -656,7 +656,7 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
         room_id,
         channel_id,
         "a sc4m link",
-        base + 11 * MINUTE_MS,
+        base + DAY_MS + 16 * MINUTE_MS,
     );
     catch_up(&member, &owner, room_id, channel_id);
     let review = view_of(&owner, room_id, channel_id, unenforced)
@@ -714,12 +714,12 @@ fn a_block_is_refused_by_an_honest_sender_and_held_by_every_receiver() {
         ),
         Err(ScopedRoomError::WordFilterBlocked { .. })
     ));
-    // It was admitted locally before this member knew the rule.
+    // Once governance arrives, its old causal claim exceeds the same signed bound.
     assert!(
         view_of(&member, room_id, channel_id, unenforced)
             .unwrap()
             .review
-            .is_none()
+            .is_some()
     );
 }
 
@@ -854,19 +854,18 @@ fn the_built_in_lists_switch_on_and_off() {
 }
 
 #[test]
-fn backdated_new_content_uses_admission_rule_and_old_decisions_survive_restart() {
+fn causal_verdicts_converge_and_an_early_moderator_can_approve() {
     let owner = TestAccount::create("owner-password");
     let member = TestAccount::create("member-password");
     let base = base_ms();
     let (room, channel) = room_with_member(&owner, &member, base);
-    let early = send(
-        &member,
-        room,
-        channel,
-        "scam before the rule",
-        base + MINUTE_MS,
-    );
-    catch_up(&member, &owner, room, channel);
+    owner
+        .rooms()
+        .appoint_admin(owner.device(), room, member.account_id(), base + 50)
+        .unwrap();
+    catch_up(&owner, &member, room, channel);
+    let early = send(&owner, room, channel, "scam before", base + MINUTE_MS);
+    // The owner has higher conflict precedence, but the Admin's later page supersedes it.
     owner
         .rooms()
         .set_word_filter(
@@ -875,71 +874,162 @@ fn backdated_new_content_uses_admission_rule_and_old_decisions_survive_restart()
             &entries_rule(vec![entry(
                 "scam",
                 RoomWordFilterMatch::WORD,
-                RoomWordFilterAction::BLOCK,
+                RoomWordFilterAction::HOLD,
+            )]),
+            base + 2 * MINUTE_MS,
+        )
+        .unwrap();
+    catch_up(&owner, &member, room, channel);
+    member
+        .rooms()
+        .set_word_filter(
+            member.device(),
+            room,
+            &entries_rule(vec![
+                entry(
+                    "scam",
+                    RoomWordFilterMatch::WORD,
+                    RoomWordFilterAction::HOLD,
+                ),
+                entry(
+                    "piyango",
+                    RoomWordFilterMatch::WORD,
+                    RoomWordFilterAction::HOLD,
+                ),
+            ]),
+            base + 10 * MINUTE_MS,
+        )
+        .unwrap();
+    let held = send(
+        &member,
+        room,
+        channel,
+        "p\u{200b}iy\u{ad}ango after",
+        base + 11 * MINUTE_MS,
+    );
+    // This moderator receives the revision before the rule it is anchored under.
+    let lane = authoring::channel_writer_scopes(&member.app, room, channel).unwrap();
+    for scope in lane {
+        import_scope(&member, &owner, room, scope);
+    }
+    catch_up(&member, &owner, room, channel);
+    for device in [&owner, &member] {
+        assert!(
+            view_of(device, room, channel, early)
+                .unwrap()
+                .review
+                .is_none()
+        );
+        assert_eq!(
+            view_of(device, room, channel, held)
+                .unwrap()
+                .review
+                .unwrap()
+                .entries,
+            ["piyango"]
+        );
+        assert!(
+            device
+                .rooms()
+                .held_messages(device.device(), room)
+                .unwrap()
+                .iter()
+                .any(|item| item.message.create_operation_id == held)
+        );
+    }
+    owner
+        .rooms()
+        .approve_message(
+            owner.device(),
+            room,
+            channel,
+            held,
+            held,
+            base + 12 * MINUTE_MS,
+        )
+        .unwrap();
+    catch_up(&owner, &member, room, channel);
+    for device in [&owner, &member] {
+        assert!(
+            view_of(device, room, channel, held)
+                .unwrap()
+                .review
+                .is_none()
+        );
+    }
+}
+
+#[test]
+fn backdating_beyond_the_signed_anchor_bound_uses_current_rules() {
+    let owner = TestAccount::create("owner-password");
+    let member = TestAccount::create("member-password");
+    let base = base_ms() - 3 * DAY_MS;
+    let (room, channel) = room_with_member(&owner, &member, base);
+    let revision = send(
+        &member,
+        room,
+        channel,
+        "scam",
+        base + DAY_MS + 16 * MINUTE_MS,
+    );
+    catch_up(&member, &owner, room, channel);
+    assert!(
+        view_of(&owner, room, channel, revision)
+            .unwrap()
+            .review
+            .is_none()
+    );
+    // Later governance places the claimed position outside the signed freshness bound.
+    owner
+        .rooms()
+        .set_word_filter(
+            owner.device(),
+            room,
+            &entries_rule(vec![entry(
+                "scam",
+                RoomWordFilterMatch::WORD,
+                RoomWordFilterAction::HOLD,
             )]),
             base + 10 * MINUTE_MS,
         )
         .unwrap();
-    let late = send(
-        &member,
-        room,
-        channel,
-        "scam backdated after the rule",
-        base + 2 * MINUTE_MS,
-    );
-    catch_up(&member, &owner, room, channel);
-    assert!(
-        view_of(&owner, room, channel, early)
-            .unwrap()
-            .review
-            .is_none()
-    );
-    assert_eq!(
-        view_of(&owner, room, channel, late)
-            .unwrap()
-            .review
-            .unwrap()
-            .entries,
-        ["scam"]
-    );
-    // Re-admission and an index rebuild must not replace either durable decision.
-    catch_up(&member, &owner, room, channel);
-    let rebuilt = super::super::index::rebuild(&owner.app, room).unwrap();
-    let mut delta = hub_store::RoomScopedIndexDelta::default();
-    for ((table, key), value) in rebuilt {
-        delta.put(table, &key, &value);
+    catch_up(&owner, &member, room, channel);
+    for device in [&owner, &member] {
+        assert_eq!(
+            view_of(device, room, channel, revision)
+                .unwrap()
+                .review
+                .unwrap()
+                .entries,
+            ["scam"]
+        );
     }
-    owner.app.store().commit_room_scoped_index(&delta).unwrap();
-    let TestAccount {
-        _dir,
-        app,
-        identity,
-        unlocked,
-    } = owner;
-    drop(unlocked);
-    drop(app);
-    let app = Arc::new(HubApp::open(Some(_dir.path())).unwrap());
-    let unlocked = app
-        .unlock_local_device_password(&VaultPassword::new("owner-password"), 1)
-        .unwrap();
-    let owner = TestAccount {
-        _dir,
-        app,
-        identity,
-        unlocked,
-    };
     assert!(
-        view_of(&owner, room, channel, early)
+        owner
+            .rooms()
+            .held_messages(owner.device(), room)
             .unwrap()
-            .review
-            .is_none()
+            .iter()
+            .any(|item| item.message.create_operation_id == revision)
     );
-    assert_eq!(
-        view_of(&owner, room, channel, late)
-            .unwrap()
-            .review
-            .unwrap()
-            .entries,
-        ["scam"]
-    );
+    owner
+        .rooms()
+        .approve_message(
+            owner.device(),
+            room,
+            channel,
+            revision,
+            revision,
+            base + DAY_MS + 17 * MINUTE_MS,
+        )
+        .unwrap();
+    catch_up(&owner, &member, room, channel);
+    for device in [&owner, &member] {
+        assert!(
+            view_of(device, room, channel, revision)
+                .unwrap()
+                .review
+                .is_none()
+        );
+    }
 }

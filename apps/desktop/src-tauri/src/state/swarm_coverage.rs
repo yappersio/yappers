@@ -28,6 +28,23 @@ pub fn space_message_time(
         .map_err(|e| e.to_string())
 }
 
+/// Signed causal evidence; the orchestrator independently judges its own rule writes.
+pub fn word_filter_position(
+    state: &DesktopState,
+    room: String,
+    revision: String,
+) -> Result<serde_json::Value, String> {
+    use super::scoped_spaces::{parse_scoped_operation_id, parse_scoped_room_id};
+    state
+        .app
+        .scoped_rooms()
+        .swarm_word_filter_position(
+            parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?,
+            parse_scoped_operation_id(&revision).map_err(|_| "invalid revision ID")?,
+        )
+        .map_err(|e| e.to_string())
+}
+
 /// Uses the real policy repository; returns the previous choice for cleanup.
 pub fn receipt_preference(state: &DesktopState, enabled: Option<bool>) -> Result<bool, String> {
     let store = state.app.store();

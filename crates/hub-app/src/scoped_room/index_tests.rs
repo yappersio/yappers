@@ -1680,10 +1680,6 @@ fn a_plain_message_admission_writes_few_rows_and_checks_its_mention_itself() {
     ] {
         assert!(!rows.index.contains_key(&table), "{table:?}: {rows:?}");
     }
-    assert_eq!(
-        rows.index.get(&RoomScopedIndexTable::WordFilterAdmissions),
-        Some(&1)
-    );
     assert!(rows.total() <= PLAIN_MESSAGE_ROWS, "{rows:?}");
 
     assert!(

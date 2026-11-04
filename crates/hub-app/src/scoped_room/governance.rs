@@ -1148,6 +1148,17 @@ pub(super) fn anchor_holds(
     })
 }
 
+/// Resolve filter parts in the same subject model used by current governance.
+pub(super) fn word_filter_records_at(
+    app: &HubApp,
+    room: RoomId,
+    heads: &[RoomOperationId],
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    with(app, room, |governance| {
+        Ok(governance.evaluator.word_filter_records_at(heads))
+    })
+}
+
 /// The Space heads the stored channel-scope record `operation_id`'s anchor
 /// names in `room_id`'s governance (P-SPACE-AUTHZ), `None` for a record
 /// without one.
