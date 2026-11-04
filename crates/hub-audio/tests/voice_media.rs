@@ -710,3 +710,21 @@ fn the_voice_gate_holds_back_frames_quieter_than_the_sensitivity() {
     assert!(sent(&mut sender, 80..90) > 0, "speech goes out again");
     assert!(sender.last_capture().open);
 }
+
+#[test]
+fn wire_level_uses_processed_pcm_power_and_preserves_a_six_db_increase() {
+    let mut sender = sender_with_links(&[VoiceLinkId::new(1)]);
+    let mut levels = Vec::new();
+    for (index, dbov) in [30.0_f32, 24.0].into_iter().enumerate() {
+        // Whole-cycle sine RMS is peak / sqrt(2); all processing disabled.
+        let peak = 32768.0 * 2.0_f32.sqrt() * 10.0_f32.powf(-dbov / 20.0);
+        let frame = sender
+            .encode(&tone(1000, peak), timestamp(index as u64), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame.level, dbov as u8);
+        assert!((sender.last_capture().level - (1.0 - dbov / 60.0)).abs() < 0.01);
+        levels.push(frame.level);
+    }
+    assert_eq!(levels[0] - levels[1], 6);
+}

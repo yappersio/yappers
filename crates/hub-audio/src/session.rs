@@ -307,10 +307,19 @@ impl VoiceSender {
         if self.dropped_links() != dropped_before {
             self.apply_shared_settings()?;
         }
+        let mean_square = processed
+            .pcm
+            .iter()
+            .map(|&sample| {
+                let normalized = f32::from(sample) / 32768.0;
+                normalized * normalized
+            })
+            .sum::<f32>()
+            / processed.pcm.len() as f32;
         Ok(Some(EncodedVoiceFrame {
             sequence,
             capture_timestamp_us,
-            level: level_dbov(processed.level),
+            level: level_dbov(mean_square),
             flags,
             payload,
             recipients,
