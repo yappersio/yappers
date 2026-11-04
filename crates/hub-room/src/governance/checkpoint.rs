@@ -291,12 +291,12 @@ fn judged_from(
     (judged, stub_ids)
 }
 
-fn digest(
+/// Counts and the covered frontier need no governance replay.
+fn coverage(
     graph: &Graph,
-    scope: RoomScopeIdBody,
     covered: &BTreeSet<NodeId>,
     covered_stubs: &BTreeSet<RoomOperationId>,
-) -> CheckpointDigest {
+) -> (u64, u64, u32, [u8; 32]) {
     let mut tops: BTreeMap<usize, u64> = BTreeMap::new();
     let mut covered_bytes = 0_u64;
     for node in covered {
@@ -321,6 +321,52 @@ fn digest(
                 .into_bytes()
         })
         .collect();
+
+    let (chains, root) = commit(CheckpointList::Covered, covered_entries);
+    let records = (covered.len() as u64).saturating_add(covered_stubs.len() as u64);
+    (records, covered_bytes, chains, root)
+}
+
+pub(super) fn precheck(
+    graph: &Graph,
+    node: NodeId,
+    action: &RoomGovernanceCheckpointAction,
+    base: (u64, u64),
+) -> Option<crate::ScopedRejectReason> {
+    let (records, bytes, chains, root) = if restored_boundary_matches(graph, node, action) {
+        let digest = graph.nodes[node]
+            .digest
+            .get()
+            .expect("verified restored boundary");
+        (
+            digest.covered_records,
+            digest.covered_bytes,
+            digest.covered_chains,
+            digest.covered_root,
+        )
+    } else {
+        let (covered, stubs) = covered_with_stubs(graph, &[node], false);
+        coverage(graph, &covered, &stubs)
+    };
+    if records.saturating_sub(base.0) < GOVERNANCE_CHECKPOINT_DUE_RECORDS
+        && bytes.saturating_sub(base.1) < GOVERNANCE_CHECKPOINT_DUE_BYTES
+    {
+        Some(crate::ScopedRejectReason::CheckpointNotDue)
+    } else if chains != action.covered_chains || root != action.covered_root {
+        Some(crate::ScopedRejectReason::CheckpointMismatch)
+    } else {
+        None
+    }
+}
+
+fn digest(
+    graph: &Graph,
+    scope: RoomScopeIdBody,
+    covered: &BTreeSet<NodeId>,
+    covered_stubs: &BTreeSet<RoomOperationId>,
+) -> CheckpointDigest {
+    let (covered_records, covered_bytes, covered_chains, covered_root) =
+        coverage(graph, covered, covered_stubs);
 
     let mut evaluator =
         GovernanceEvaluator::new(scope.room_id, u64::MAX).with_member_cap(graph.member_cap);
@@ -365,13 +411,10 @@ fn digest(
     };
     let stub_entries = stubs(&evaluator.graph, &evaluator, scope);
 
-    let (covered_chains, covered_root) = commit(CheckpointList::Covered, covered_entries);
     let (state_rows, state_root) = commit(CheckpointList::State, state_entries);
     let (stub_count, stub_root) = commit(CheckpointList::Stubs, stub_entries);
     CheckpointDigest {
-        covered_records: u64::try_from(covered.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(u64::try_from(covered_stubs.len()).unwrap_or(u64::MAX)),
+        covered_records,
         covered_bytes,
         covered_chains,
         covered_root,

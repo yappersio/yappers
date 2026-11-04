@@ -5570,6 +5570,40 @@ fn checkpoint_control(
     .unwrap()
 }
 
+#[test]
+fn ineffective_checkpoint_candidates_do_not_replay_history() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 75, member_bits());
+    let digest = evaluate(&story.inputs())
+        .checkpoint_digest_at(story.space(), &[story.genesis])
+        .unwrap();
+    story.tick();
+    let early = story.space_record(1, &checkpoint_control(&digest, None), vec![]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, early),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointNotDue
+        ))
+    );
+    assert!(evaluator.checkpoint_digest(early).is_none());
+    for index in 1..=u8::MAX {
+        story.invite(0, AccountId::from_bytes([index; 32]), vec![]);
+    }
+    let mut wrong = digest;
+    wrong.covered_root = [0x55; 32];
+    story.tick();
+    let mismatch = story.space_record(0, &checkpoint_control(&wrong, None), vec![]);
+    let evaluator = evaluate(&story.inputs());
+    assert_eq!(
+        verdict(&evaluator, mismatch),
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointMismatch
+        ))
+    );
+    assert!(evaluator.checkpoint_digest(mismatch).is_none());
+}
+
 /// P-SPACE-CHECKPOINTS sections 2 and 3: a checkpoint has effect only once
 /// due and only with the roots the covered governance gives. One written at
 /// the same heads with a state root leaving something out has none, one
@@ -5593,9 +5627,9 @@ fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
     let mut forged = digest.clone();
     forged.state_root = [0x5a; 32];
     story.tick();
-    let mismatch = story.space_record(0, &checkpoint_control(&forged, None), vec![]);
+    let mismatch = story.space_record(1, &checkpoint_control(&forged, None), vec![last]);
     let digest = evaluate(&story.inputs())
-        .checkpoint_digest_at(story.space(), &[mismatch])
+        .checkpoint_digest_at(story.space(), &[last])
         .unwrap();
     story.tick();
     let first = story.space_record(0, &checkpoint_control(&digest, None), vec![]);
@@ -5611,12 +5645,16 @@ fn checkpoint_has_effect_when_due_and_only_with_the_covered_roots() {
     let evaluator = evaluate(&inputs);
     assert_eq!(
         verdict(&evaluator, mismatch),
-        no_effect(ScopedRejectReason::CheckpointMismatch)
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointMismatch
+        ))
     );
     assert_eq!(verdict(&evaluator, first), GovernanceVerdict::Effective);
     assert_eq!(
         verdict(&evaluator, early),
-        no_effect(ScopedRejectReason::CheckpointNotDue)
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointNotDue
+        ))
     );
     let mut rng = SplitMix64(71);
     let shuffled = evaluate_shuffled(&inputs, &mut rng);
@@ -5707,7 +5745,9 @@ fn a_stored_checkpoint_digest_reads_back_and_is_taken() {
     seeded.insert(inputs);
     assert_eq!(
         verdict(&seeded, checkpoint),
-        no_effect(ScopedRejectReason::CheckpointMismatch)
+        GovernanceVerdict::Reject(GovernanceRejectReason::Rule(
+            ScopedRejectReason::CheckpointMismatch
+        ))
     );
 }
 
