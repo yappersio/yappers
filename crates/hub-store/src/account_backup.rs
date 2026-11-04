@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -256,7 +256,7 @@ fn replace_marker(data_dir: &Path, bytes: &[u8]) -> StoreResult<()> {
 
 fn stage_temp(data_dir: &Path, bytes: &[u8]) -> StoreResult<PathBuf> {
     let path = data_dir.join(MARKER_TEMP_FILE);
-    let mut file = OpenOptions::new()
+    let mut file = crate::data_dir::private_file_options()
         .write(true)
         .create_new(true)
         .open(&path)

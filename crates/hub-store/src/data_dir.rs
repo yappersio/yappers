@@ -35,7 +35,7 @@ impl DataDir {
         };
         #[cfg(any(test, feature = "test-support"))]
         assert_test_directory(&path, &platform_default_data_dir()?);
-        fs::create_dir_all(&path).map_err(StoreError::DataDir)?;
+        create_private_dir_all(&path).map_err(StoreError::DataDir)?;
         let canonical = fs::canonicalize(path).map_err(StoreError::DataDir)?;
         Ok(Self(canonical))
     }
@@ -47,7 +47,7 @@ impl DataDir {
 
     pub(crate) fn lock(&self) -> StoreResult<InstanceLock> {
         let path = self.0.join(LOCK_FILE);
-        let file = OpenOptions::new()
+        let file = private_file_options()
             .create(true)
             .truncate(false)
             .read(true)
@@ -68,6 +68,30 @@ impl DataDir {
             }
         }
     }
+}
+
+/// Restrict only directories created by this call; existing user-owned parents stay untouched.
+pub(crate) fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
+}
+
+pub(crate) fn private_file_options() -> OpenOptions {
+    let options = OpenOptions::new();
+    #[cfg(unix)]
+    let options = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut options = options;
+        options.mode(0o600);
+        options
+    };
+    options
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -269,5 +293,58 @@ mod safety_tests {
                 || String::from_utf8_lossy(&result.stderr).contains("test storage refuses")
         );
         assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod permissions_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn private_creation_under_each_umask_keeps_user_parent_permissions() {
+        const CHILD: &str = "HUB_STORE_PERMISSION_TEST_UMASK";
+        if let Ok(mask) = env::var(CHILD) {
+            // Isolated subprocess: changing umask must not affect parallel tests.
+            unsafe {
+                libc::umask(u32::from_str_radix(&mask, 8).unwrap() as libc::mode_t);
+            }
+            let temp = tempfile::tempdir().unwrap();
+            let parent = temp.path().join("user-parent");
+            fs::create_dir(&parent).unwrap();
+            fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+            let path = parent.join("app/nested");
+            let store = crate::Store::open(Some(&path)).unwrap();
+            create_private_dir_all(&path.join("vault")).unwrap();
+            let file = path.join("vault/secret");
+            private_file_options()
+                .write(true)
+                .create_new(true)
+                .open(&file)
+                .unwrap();
+            for directory in [parent.join("app"), path.clone(), path.join("vault")] {
+                assert_eq!(
+                    fs::metadata(directory).unwrap().permissions().mode() & 0o777,
+                    0o700
+                );
+            }
+            for file in [path.join("hub.redb"), path.join(LOCK_FILE), file] {
+                assert_eq!(
+                    fs::metadata(file).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+            assert_eq!(
+                fs::metadata(parent).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            drop(store);
+            return;
+        }
+        for mask in ["000", "022", "077"] {
+            assert!(std::process::Command::new(env::current_exe().unwrap())
+                .args(["--exact", "data_dir::permissions_tests::private_creation_under_each_umask_keeps_user_parent_permissions"])
+                .env(CHILD, mask).status().unwrap().success());
+        }
     }
 }

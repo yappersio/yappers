@@ -1,5 +1,5 @@
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
     path::{Path, PathBuf},
 };
@@ -730,7 +730,8 @@ fn persist_bundle_with_hook(
     mut hook: impl FnMut(AtomicWriteStage) -> StoreResult<()>,
 ) -> StoreResult<()> {
     let parent = path.parent().expect("vault path has parent");
-    fs::create_dir_all(parent).map_err(|source| vault_io("create directory", parent, source))?;
+    crate::data_dir::create_private_dir_all(parent)
+        .map_err(|source| vault_io("create directory", parent, source))?;
     let temp = path.with_extension("vault.tmp");
     match fs::remove_file(&temp) {
         Ok(()) => {}
@@ -738,7 +739,7 @@ fn persist_bundle_with_hook(
         Err(source) => return Err(vault_io("remove stale temp", &temp, source)),
     }
     let result = (|| {
-        let mut file = OpenOptions::new()
+        let mut file = crate::data_dir::private_file_options()
             .write(true)
             .create_new(true)
             .open(&temp)
