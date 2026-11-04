@@ -106,7 +106,12 @@ async fn run(
                         Some(refresh_deadline(publication.route.unsigned.expires_at_ms));
                     let source = publication.source;
                     let route_generation = publication.route.unsigned.route_generation;
-                    if in_flight.is_some_and(|current| current != source) {
+                    // Control/evidence revisions also advance while publication and sibling
+                    // reconciliation make progress. Let that bounded turn finish;
+                    // canceling it on every wake can starve publication forever.
+                    // Completion still rechecks all three source witnesses, and
+                    // the next attempt prepares the latest control image.
+                    if in_flight.is_some_and(|current| current.0 != source.0) {
                         jobs.abort_all();
                         in_flight = None;
                     }
