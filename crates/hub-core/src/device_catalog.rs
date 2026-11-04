@@ -245,10 +245,6 @@ pub struct CatalogProfileRevision {
 
 pub type CatalogProfileRevisions =
     BoundedVec<CatalogProfileRevision, MAX_CATALOG_PROFILE_REVISIONS>;
-/// Canonical `ProfileCard` bodies, each signed by its contact's device; the sibling only relays.
-pub type CatalogProfileCards =
-    BoundedVec<BoundedBytes<{ crate::limits::PROFILE_CARD_BYTES }>, MAX_CATALOG_PROFILE_REVISIONS>;
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogProfileRevisionPage {
     pub request_id: CatalogRequestId,
@@ -315,8 +311,6 @@ extensions! {
     pub struct DeviceCatalogExt {
         /// On a request: an empty vector asks for profile exchange; revision pages follow authority.
         2 => profile_revisions: CatalogProfileRevisions,
-        /// Retired schema 1 field. Rejected in schema 2; cards use PROFILE_CARDS_PAGE.
-        4 => profile_cards: CatalogProfileCards,
     }
 }
 
@@ -586,14 +580,9 @@ impl DeviceCatalogBody {
         if self.schema_version != 2 {
             return Err(DeviceCatalogShapeError::UnsupportedVersion);
         }
-        let ext_valid = match (&self.ext.profile_revisions, &self.ext.profile_cards) {
-            (None, None) => true,
-            (Some(revisions), None) => {
-                self.kind == DeviceCatalogKind::REQUEST && revisions.is_empty()
-            }
-            (None, Some(_)) => false,
-            (Some(_), Some(_)) => false,
-        };
+        let ext_valid = self.ext.profile_revisions.as_ref().is_none_or(|revisions| {
+            self.kind == DeviceCatalogKind::REQUEST && revisions.is_empty()
+        });
         if !ext_valid {
             return Err(DeviceCatalogShapeError::InvalidSelectedPayload);
         }

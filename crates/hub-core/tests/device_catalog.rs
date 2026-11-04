@@ -743,10 +743,6 @@ fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
         decode_canonical_body::<DeviceCatalogBody>(&bytes).unwrap(),
         page_body
     );
-    let mut misplaced = asking;
-    misplaced.ext.profile_cards = Some(Default::default());
-    misplaced.ext.profile_revisions = None;
-    assert!(encode_canonical_body(&misplaced).is_err());
     let mut asking_page = page_body;
     asking_page.ext = Default::default();
     asking_page.ext.profile_revisions = Some(CatalogProfileRevisions::new(Vec::new()).unwrap());
@@ -838,6 +834,54 @@ fn print_catalog_backup_trust_vector() {
     std::fs::write(
         std::env::var_os("HUB_GOLDEN_OUTPUT").unwrap(),
         backup_page_hex(),
+    )
+    .unwrap();
+}
+
+fn current_profile_request_vector() -> String {
+    let request = request();
+    let mut body = DeviceCatalogBody::from_request(&request, authority(&request)).unwrap();
+    body.ext.profile_revisions = Some(Default::default());
+    let bytes = hub_core::codec::encode_canonical_body(&body).unwrap();
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        + "\n"
+}
+#[test]
+fn current_profile_request_has_exact_vector() {
+    assert_eq!(
+        current_profile_request_vector(),
+        include_str!("../../../testdata/wire-v1/catalog-profile-request-v2.hex")
+    );
+}
+#[test]
+#[ignore = "manual current catalog profile vector regeneration"]
+fn regenerate_current_profile_vectors() {
+    let root = std::path::PathBuf::from(std::env::var_os("HUB_GOLDEN_OUTPUT_DIR").unwrap());
+    std::fs::write(
+        root.join("catalog-profile-request-v2.hex"),
+        current_profile_request_vector(),
+    )
+    .unwrap();
+    let page = hub_core::device_catalog::CatalogProfileCardPage {
+        request_id: CatalogRequestId::from_bytes([0x11; 32]),
+        page_index: 0,
+        complete: true,
+        cards: Default::default(),
+    };
+    let bytes = hub_core::codec::encode_canonical_body(
+        &DeviceCatalogBody::from_profile_card_page(&page).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("catalog-profile-empty-v2.hex"),
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            + "\n",
     )
     .unwrap();
 }
