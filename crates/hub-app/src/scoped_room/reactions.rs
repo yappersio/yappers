@@ -110,6 +110,7 @@ impl ScopedRoomUseCases {
         let owner = self.room_owner(room_id)?;
         let guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut batch = index::IndexBatch::new(&self.app, room_id);
+        reaction_states::clear_stale_state(batch.rows(), topic, target_id, account_id)?;
         let held = reaction_states::get(batch.rows(), topic, target_id, account_id)?;
         let membership = state
             .membership(account_id)
@@ -337,6 +338,7 @@ impl ScopedRoomUseCases {
         }
         self.run_decrypt_chunk(device, room_id)?;
         let topic = index::channel_topic(room_id, channel_id)?;
+        self.settle_reaction_targets(room_id, topic, &[target.create_operation_id])?;
         Ok(reaction_states::reactors(
             self.app.store(),
             topic,
@@ -379,6 +381,12 @@ impl ScopedRoomUseCases {
             .filter_map(|id| state.role(id).map(|role| role.name))
             .collect();
         let mut shown = Vec::with_capacity(views.len());
+        for view in views.iter() {
+            if index::shows_marks(&self.app, room_id, channel_id, view.create_operation_id)? {
+                shown.push(view.create_operation_id);
+            }
+        }
+        self.settle_reaction_targets(room_id, topic, &shown)?;
         for view in views.iter_mut() {
             view.role_mention = !view.newcomer
                 && !view.blocked_author
@@ -387,10 +395,9 @@ impl ScopedRoomUseCases {
                 && matches!(&view.content, super::projection::ScopedMessageContent::Available {text:Some(text),..}
                     if role_names.iter().any(|name| crate::sibling_wake::mentions_name(text,name.as_str())));
             let target = view.create_operation_id;
-            if !index::shows_marks(&self.app, room_id, channel_id, target)? {
+            if !shown.contains(&target) {
                 continue;
             }
-            shown.push(target);
             view.pinned = pinned.contains(&target);
             view.reactions = reaction_states::chips(
                 store,
@@ -402,6 +409,31 @@ impl ScopedRoomUseCases {
         }
         reaction_sync::want(&self.app, room_id, channel_id, &shown);
         self.mark_replies(device, room_id, channel_id, state, views)
+    }
+
+    /// Read-through repair touches only the requested messages, never a reactor's history.
+    pub(super) fn settle_reaction_targets(
+        &self,
+        room: RoomId,
+        topic: hub_core::ids::RoomScopeId,
+        targets: &[RoomOperationId],
+    ) -> Result<(), ScopedRoomError> {
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let owner = self.room_owner(room)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut batch = index::IndexBatch::new(&self.app, room);
+        let ready = reaction_states::settle_targets(batch.rows(), topic, targets, 128)?;
+        if batch.rows().has_writes() {
+            self.app
+                .store()
+                .commit_room_scoped_index(&batch.into_delta()?)?;
+        }
+        if !ready {
+            return Err(ScopedRoomError::Pending { missing: 0 });
+        }
+        Ok(())
     }
 
     /// The message `message_id` names in `channel_id` as `account_id`'s

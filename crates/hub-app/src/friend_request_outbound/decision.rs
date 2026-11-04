@@ -1,7 +1,7 @@
 //! Foreground acceptance refreshes the requester's latest authority before signing.
 //! The resulting decision uses current exact contact placement, never public RequestPut.
 use super::*;
-use hub_core::{friend_invite::FriendInvite, mailbox::request::FriendDiscovery};
+use hub_core::friend_invite::FriendInvite;
 use std::sync::Arc;
 
 /// Accepts an inbound node from any current recipient device on its existing endpoint.
@@ -58,28 +58,30 @@ pub(crate) async fn send_friend_accept_on_endpoint(
         .map_err(AcceptFriendRequestError::from)?
         .ok_or(FriendControlOutboundError::PendingRequestUnavailable)?
         .decode()?;
-    let discovery = FriendDiscovery {
-        account_id: request.sender,
-        name: request.name.clone(),
-        bootstrap: request.sender_bootstrap.clone(),
-        authority: request.authority.clone(),
-        ext: Default::default(),
-    };
-    let invite = FriendInvite::new(&discovery)?;
-    crate::friend_code_resolution::import_friend_invite_on_endpoint(
-        app, endpoint, account, &invite,
-    )
-    .await?;
+    if request.ext.mailbox.is_some() {
+        let invite = FriendInvite::new(&request.discovery())?;
+        crate::friend_code_resolution::import_friend_invite_on_endpoint(
+            app, endpoint, account, &invite,
+        )
+        .await?;
+    }
     let now_ms =
         now_ms.saturating_add(u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX));
     let catalog = app.mailbox_catalog()?;
-    crate::mailbox::tickets::prepare_reply_grants(
-        app.store(),
-        account,
-        peer,
-        device.as_ref(),
-        |store| catalog.pin(store).map(|pin| pin.service_key()),
-    )?;
+    if app
+        .store()
+        .mailbox()
+        .discovery_publication_confirmed(account)?
+    {
+        crate::mailbox::tickets::prepare_reply_grants(
+            true,
+            app.store(),
+            account,
+            peer,
+            device.as_ref(),
+            |store| catalog.pin(store).map(|pin| pin.service_key()),
+        )?;
+    }
     let local = app
         .prepared_local_hub_card(now_ms)?
         .ok_or(FriendControlOutboundError::LocalHubCardUnavailable)?;
@@ -129,7 +131,7 @@ pub(crate) async fn send_friend_accept_on_endpoint(
         }
     };
     let path = if matches!(
-        tokio::time::timeout_at(direct_deadline, direct).await,
+        direct_opportunity(direct_deadline, direct).await,
         Ok(Some(()))
     ) {
         FriendDeliveryPath::DirectReceipt

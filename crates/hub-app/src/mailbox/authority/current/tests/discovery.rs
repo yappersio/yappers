@@ -5,7 +5,7 @@ use super::{
 };
 
 #[tokio::test]
-async fn current_invite_waits_for_confirmed_policy_and_refreshes_after_activation() {
+async fn current_invite_uses_live_card_until_policy_confirms_then_refreshes() {
     let host = Host::new().await;
     let (_dir, app, node, root) = crate::service_test_support::fresh_account().await;
     host.configure(&app);
@@ -35,16 +35,35 @@ async fn current_invite_waits_for_confirmed_policy_and_refreshes_after_activatio
             .discovery_publication_confirmed(account)
             .unwrap()
     );
-    assert!(app.current_friend_invite(&device, "Owner").is_err());
+    let direct = app
+        .current_friend_invite(&device, "Owner")
+        .unwrap()
+        .discovery()
+        .unwrap();
+    assert!(direct.ext.direct_card.is_some());
+    assert!(direct.ext.mailbox.is_none());
     let mut events = app.subscribe_state_invalidations();
     host.script.lock().unwrap().fault = Fault::Pass;
     for _ in 0..8 {
         turn(&app, &node).await;
-        if app.current_friend_invite(&device, "Owner").is_ok() {
+        if app
+            .store()
+            .mailbox()
+            .discovery_publication_confirmed(account)
+            .unwrap()
+        {
             break;
         }
     }
-    assert!(app.current_friend_invite(&device, "Owner").is_ok());
+    assert!(
+        app.current_friend_invite(&device, "Owner")
+            .unwrap()
+            .discovery()
+            .unwrap()
+            .ext
+            .mailbox
+            .is_some()
+    );
     assert!(
         events.try_recv().is_ok(),
         "confirmation must wake the existing invite refresh"

@@ -180,6 +180,7 @@ struct MessageArchiveHook<'message> {
 /// Optional effects share allocation and the final outbox transaction.
 /// Non-archive control packets can carry compact mailbox work without a fake history row.
 struct EnqueueEffects<'message> {
+    profile_publication: Option<crate::ProfileCardPublication>,
     archive: Option<MessageArchiveHook<'message>>,
     follow_up: Option<&'message crate::mailbox::send_intent::CompactSend>,
     mailbox: Option<crate::mailbox::send_intent::PacketSendOptions>,
@@ -218,6 +219,8 @@ use terminal::{decode_terminal_index_row, insert_terminal_index, terminal_index_
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
+    #[error(transparent)]
+    ProfilePublication(#[from] crate::ProfileCardPublicationError),
     /// The compact mailbox intent could not join this authoring transaction.
     #[error(transparent)]
     Mailbox(Box<crate::mailbox::MailboxError>),
@@ -303,6 +306,52 @@ pub enum OutboxStoreError {
 }
 
 store_error_from_redb!(OutboxStoreError);
+
+/// Bounded legacy-index repair; it never opens sealed packet plaintext. Unknown old file
+/// packets conservatively protect outgoing pins until their terminal transition.
+pub(crate) fn repair_dm_file_index_page(
+    write: &redb::WriteTransaction,
+    after: Option<&[u8]>,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, StoreError> {
+    let outbox = write.open_table(schema::OUTBOX)?;
+    let mut start = after.unwrap_or(&[]).to_vec();
+    if after.is_some() {
+        start.push(0);
+    }
+    let page = outbox
+        .range(start.as_slice()..)?
+        .take(limit)
+        .map(|row| row.map(|(key, value)| (key.value().to_vec(), value.value().to_vec())))
+        .collect::<Result<Vec<_>, _>>()?;
+    let revisions = write.open_table(schema::OUTBOX_REVISIONS)?;
+    for (key, value) in &page {
+        let id = DeliveryId::from_bytes(
+            key.as_slice()
+                .try_into()
+                .map_err(|_| StoreError::Corrupt("DM pending repair key"))?,
+        );
+        let meta =
+            decode_meta(value).map_err(|_| StoreError::Corrupt("DM pending repair metadata"))?;
+        if meta.state != OutboxState::Pending {
+            continue;
+        }
+        let revision = revisions
+            .get(revision_key(id, meta.active_revision).as_slice())?
+            .ok_or(StoreError::Corrupt("DM pending repair revision"))?;
+        let packet = decode_revision(revision.value())
+            .map_err(|_| StoreError::Corrupt("DM pending repair envelope"))?;
+        if packet.content_type.as_str()
+            == hub_core::direct_message::DIRECT_MESSAGE_ATTACHMENTS_CONTENT_TYPE
+        {
+            crate::pins::dm_cleanup::pending_files(write, meta.sender.account_id, id, None)?;
+        }
+    }
+    Ok(page
+        .last()
+        .filter(|_| page.len() == limit)
+        .map(|(key, _)| key.clone()))
+}
 
 #[cfg(test)]
 mod tests {

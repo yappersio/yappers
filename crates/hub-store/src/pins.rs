@@ -2,7 +2,11 @@
 
 use std::fmt;
 
+pub(crate) mod dm_cleanup;
 mod dm_sources;
+pub(crate) mod reconciliation;
+pub use dm_cleanup::{DmPinCleanupReport, dm_pin_owner};
+pub use reconciliation::{ContentPinAuditCursor, ContentPinTransition};
 
 use hub_core::{
     content::CONTENT_MAX_CIPHERTEXT_BYTES,
@@ -207,6 +211,8 @@ impl<'store> ContentPinRepository<'store> {
         let mut records = Vec::new();
         for row in table.iter()? {
             let (key, value) = row?;
+            #[cfg(any(test, feature = "test-support"))]
+            reconciliation::inventory_row_for_test();
             records.push(decode_pin(decode_content_key(key.value())?, value.value())?);
         }
         Ok(records)

@@ -1,7 +1,7 @@
 //! The report's "Moderation" section: the rule and its changes as they were
 //! written, the probes and device checks per kind and per form, false
 //! positives and false negatives, the approval and re-mask latency, how the
-//! late hold probes stood at their signed time, the devices that were down
+//! late hold probes stood at their signed causal position, the devices that were down
 //! meanwhile, and every finding.
 
 use std::{collections::BTreeMap, fmt::Write as _};
@@ -292,7 +292,7 @@ impl ModerationReport {
         let mut md = String::new();
         let _ = writeln!(
             md,
-            "## Moderation\n\nVerdict: **{}**. The Space word filter and its review queue on the real network: a moderator (the owner, or the Admin it appoints) sets a mask word, a hold prefix, a block word and the Turkish built-in list with mask, then adds a mask word (older messages are masked again) and a hold word (each revision judged by the rule at its signed time, within the allowed clock skew); members write probes with these words plain and evasive (case with every Turkish `i`, leetspeak, zero-width characters, repeated letters, look-alike letters, accents, word prefixes) and clean ones (words the lists exclude, near misses); moderators approve held ones from the review queue, authors edit some. Every member device's final view is judged (`moderation-ledger.json` holds the records). Times are seconds into the activity window.\n",
+            "## Moderation\n\nVerdict: **{}**. The Space word filter and its review queue on the real network: a moderator (the owner, or the Admin it appoints) sets a mask word, a hold prefix, a block word and the Turkish built-in list with mask, then adds a mask word (older messages are masked again) and a hold word (each revision judged by its writer-chain governance anchor; stale claims use current rules, and missing anchors use signed time plus the allowed skew); members write probes with these words plain and evasive (case with every Turkish `i`, leetspeak, zero-width characters, repeated letters, look-alike letters, accents, word prefixes) and clean ones (words the lists exclude, near misses); moderators approve held ones from the review queue, authors edit some. Every member device's final view is judged (`moderation-ledger.json` holds the records). Times are seconds into the activity window.\n",
             if self.pass { "PASS" } else { "FAIL" }
         );
         for space in &self.spaces {
@@ -370,7 +370,7 @@ impl ModerationReport {
         ));
         let _ = writeln!(
             md,
-            "- Late hold probes at their signed time: {}",
+            "- Late hold probes at their signed causal position: {}",
             if self.signed_time.is_empty() {
                 "none".to_owned()
             } else {

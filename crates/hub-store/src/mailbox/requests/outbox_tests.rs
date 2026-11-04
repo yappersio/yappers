@@ -20,11 +20,16 @@ pub(super) fn outgoing() -> (Fixture, RequestPlain, FriendDiscovery) {
     let recipient = FriendDiscovery {
         account_id: f.peer.account(),
         name: BoundedBytes::new(Vec::new()).unwrap(),
-        bootstrap: request.sender_bootstrap.clone(),
-        authority: request.authority.clone(),
-        ext: Default::default(),
+        ext: hub_core::mailbox::request::FriendDiscoveryExtensions {
+            mailbox: Some(hub_core::mailbox::request::MailboxDiscovery {
+                bootstrap: request.mailbox().unwrap().sender_bootstrap.clone(),
+                authority: request.mailbox().unwrap().authority.clone(),
+                ext: Default::default(),
+            }),
+            ..Default::default()
+        },
     };
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = f.local.device.device_id();
     ticket.issuer_generation = f.local.device.generation();
     let ticket = f
@@ -41,10 +46,13 @@ pub(super) fn outgoing() -> (Fixture, RequestPlain, FriendDiscovery) {
             .into_bytes(),
     );
     request.recipient = f.peer.account();
-    request.certificate = CanonicalBytes::from_value(&f.local.certificate).unwrap();
-    request.reply_ticket = CanonicalBytes::from_value(&ticket).unwrap();
-    request.sender_bootstrap = CanonicalBytes::from_value(&local_bootstrap).unwrap();
-    request.authority = f
+    request.ext.mailbox.as_mut().unwrap().certificate =
+        CanonicalBytes::from_value(&f.local.certificate).unwrap();
+    request.ext.mailbox.as_mut().unwrap().reply_ticket =
+        CanonicalBytes::from_value(&ticket).unwrap();
+    request.ext.mailbox.as_mut().unwrap().sender_bootstrap =
+        CanonicalBytes::from_value(&local_bootstrap).unwrap();
+    request.ext.mailbox.as_mut().unwrap().authority = f
         .store
         .mailbox()
         .current_control_image(f.local.account())
@@ -132,8 +140,8 @@ fn explicit_higher_root_request_epoch_retains_old_copies_and_signed_logical_iden
     let peer = owner_image(&f, 1, 1, 2);
     std::mem::swap(&mut f.local, &mut f.peer);
     let mut next = recipient;
-    next.bootstrap = peer.root_bootstrap;
-    next.authority = peer.own_authority;
+    next.ext.mailbox.as_mut().unwrap().bootstrap = peer.root_bootstrap;
+    next.ext.mailbox.as_mut().unwrap().authority = peer.own_authority;
     f.store
         .mailbox()
         .refresh_request_epoch(f.local.account(), request.request_id, &next, 1200, |_| {

@@ -19,14 +19,17 @@ pub fn request(sender: AccountId, recipient: AccountId, manifest: ManifestId) ->
         sender,
         recipient,
         name: BoundedBytes::new(b"Peer".to_vec()).unwrap(),
-        certificate: certificate(),
-        reply_ticket: ticket(),
-        sender_bootstrap: bootstrap(),
-        authority: locator(),
         greeting: BoundedBytes::new(b"Hello".to_vec()).unwrap(),
         created_at: 3,
         signature: Ed25519Signature::from_bytes([20; 64]),
         ext: RequestPlainExtensions {
+            mailbox: Some(hub_core::mailbox::request::RequestMailbox {
+                certificate: certificate(),
+                reply_ticket: ticket(),
+                sender_bootstrap: bootstrap(),
+                authority: locator(),
+                ext: Default::default(),
+            }),
             author_manifest_id: Some(manifest.into_bytes()),
             ..Default::default()
         },

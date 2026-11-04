@@ -115,6 +115,7 @@ pub(super) enum FriendDeliveryPathSnapshot {
     DirectReceipt,
     MailboxSubmitted,
     Deferred,
+    DirectOnly,
     RetryLater,
 }
 
@@ -419,7 +420,7 @@ impl DesktopState {
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
             report.delivery,
-            report.local_authority_published,
+            report.local_invite_prepared,
             report.network_refresh.failure().is_some(),
         )
     }
@@ -494,7 +495,7 @@ impl DesktopState {
         self.friend_control_response(
             StartupAccount::Ready(context.identity),
             report.delivery,
-            report.local_authority_published,
+            report.local_invite_prepared,
             report.network_refresh.failure().is_some(),
         )
     }
@@ -649,6 +650,7 @@ impl From<FriendDeliveryPath> for FriendDeliveryPathSnapshot {
             FriendDeliveryPath::DirectReceipt => Self::DirectReceipt,
             FriendDeliveryPath::MailboxSubmitted => Self::MailboxSubmitted,
             FriendDeliveryPath::Deferred => Self::Deferred,
+            FriendDeliveryPath::DirectOnly => Self::DirectOnly,
             FriendDeliveryPath::RetryLater => Self::RetryLater,
         }
     }

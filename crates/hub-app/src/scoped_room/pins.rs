@@ -21,10 +21,7 @@
 //! (`hub_room::GovernanceState::live_pins`).
 
 use super::index::PermissionTarget;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::PoisonError,
-};
+use std::{collections::BTreeMap, sync::PoisonError};
 
 use hub_core::{
     ids::{AccountId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId},
@@ -34,7 +31,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_crypto::DeviceKeyBundle;
-use hub_room::{GovernanceState, ScopedChannelHistory};
+use hub_room::GovernanceState;
 
 use super::{
     ScopedMessageCursor, ScopedMessageView, ScopedProjectionError, ScopedRoomError,
@@ -46,6 +43,7 @@ use crate::StateInvalidationScope;
 /// Bounds one [`ScopedRoomUseCases::pinned_messages`] page (ADR 0055 owner
 /// decision 76); the next page goes on past it.
 pub const MAX_SCOPED_PINNED_PAGE_MESSAGES: usize = 50;
+pub(super) mod projection;
 type ShownPin = (index::TimelinePosition, index::ResolvedMessage);
 
 /// One page of a channel's pinned messages, newest pin first. `next_cursor`,
@@ -94,6 +92,7 @@ impl ScopedRoomUseCases {
                 hub_room::ScopedRejectReason::PinPermissionDenied,
             ));
         }
+
         let (target, deleted) = self.pin_target(room_id, channel_id, &state, message_id)?;
         if deleted {
             return Err(ScopedRoomError::MessageAlreadyDeleted {
@@ -243,7 +242,7 @@ impl ScopedRoomUseCases {
             .into());
         }
         channel_settings::require_live_channel(&state, channel_id)?;
-        let history = state.channel_history(local_account_id, channel_id).ok_or(
+        let _history = state.channel_history(local_account_id, channel_id).ok_or(
             ScopedRoomError::NoChannelAccess {
                 room_id,
                 channel_id,
@@ -252,10 +251,17 @@ impl ScopedRoomUseCases {
         )?;
 
         index::ensure_index_ready(&self.app, room_id)?;
-        let mut newest = self.newest_shown_pins(room_id, channel_id, &state, history)?;
-        if let Some(before) = before {
-            let before = (before.created_at_ms(), before.operation_id());
-            newest.retain(|(position, _)| *position < before);
+        let (_, targets) = self.pin_window(
+            room_id,
+            channel_id,
+            before,
+            MAX_SCOPED_PINNED_PAGE_MESSAGES + 1,
+        )?;
+        let mut newest: Vec<ShownPin> = Vec::new();
+        for (position, target) in targets {
+            if let Some(message) = self.resolve_message(room_id, channel_id, target)? {
+                newest.push((position, message));
+            }
         }
         let next_cursor = (newest.len() > MAX_SCOPED_PINNED_PAGE_MESSAGES).then(|| {
             let (pinned_at_ms, pin_operation_id) = newest[MAX_SCOPED_PINNED_PAGE_MESSAGES - 1].0;
@@ -288,7 +294,7 @@ impl ScopedRoomUseCases {
 
     /// How many of `channel_id`'s live pins currently show with their
     /// content (ADR 0055 owner decision 76, ADR 0055 plan slice S46e):
-    /// [`Self::newest_shown_pins`]'s own count, so this can never disagree
+    /// [`Self::pin_window`]'s indexed count, so this can never disagree
     /// with what [`Self::pinned_messages`] lists over all its pages (review
     /// round 2). `pub(super)`:
     /// `super::projection::ScopedRoomUseCases::channels` reads this for
@@ -300,62 +306,11 @@ impl ScopedRoomUseCases {
         local_account_id: AccountId,
         state: &GovernanceState,
     ) -> Result<u32, ScopedRoomError> {
-        let Some(history) = state.channel_history(local_account_id, channel_id) else {
+        let Some(_history) = state.channel_history(local_account_id, channel_id) else {
             return Ok(0);
         };
-        let newest = self.newest_shown_pins(room_id, channel_id, state, history)?;
-        Ok(u32::try_from(newest.len()).unwrap_or(u32::MAX))
-    }
-
-    /// `channel_id`'s live pins that currently show, newest pin first, each
-    /// with its latest live pin's position (review round 2): the one
-    /// selection both [`Self::pinned_messages`] (which pages through and
-    /// opens them) and [`Self::shown_pin_count`] (which only counts them)
-    /// share, so the two can never differ. Groups live pins by the message they name, resolves each
-    /// target once, drops one that does not show (deleted, held back, or
-    /// outside `history`), then ranks what remains by its own latest live
-    /// pin's `(created_at_ms, operation_id)` -- never by target operation
-    /// id, which carries no pin-recency meaning at all.
-    fn newest_shown_pins(
-        &self,
-        room_id: RoomId,
-        channel_id: RoomChannelId,
-        state: &GovernanceState,
-        history: ScopedChannelHistory,
-    ) -> Result<Vec<ShownPin>, ScopedRoomError> {
-        let channel = authoring::channel_scope(room_id, channel_id);
-        let store = self.app.store();
-        let mut pins_by_target: BTreeMap<RoomOperationId, BTreeSet<RoomOperationId>> =
-            BTreeMap::new();
-        for (pin_operation_id, target) in state.live_pins(channel_id) {
-            pins_by_target
-                .entry(target)
-                .or_default()
-                .insert(pin_operation_id);
-        }
-        let mut newest: Vec<ShownPin> = Vec::new();
-        for (target, pin_operation_ids) in pins_by_target {
-            let Some(message) = self.resolve_message(room_id, channel_id, target)? else {
-                continue;
-            };
-            if message.deleted || message.current.is_none() {
-                continue;
-            }
-            if !history.shows(message.create.unsigned.id_body.created_at_ms) {
-                continue;
-            }
-            let mut latest = None;
-            for pin_operation_id in pin_operation_ids {
-                let pin = authoring::find_scope_operation(store, channel, pin_operation_id)?;
-                let pinned_at_ms = pin.map_or(0, |pin| pin.unsigned.id_body.created_at_ms);
-                latest = latest.max(Some((pinned_at_ms, pin_operation_id)));
-            }
-            if let Some(latest) = latest {
-                newest.push((latest, message));
-            }
-        }
-        newest.sort_by(|(a, _), (b, _)| b.cmp(a));
-        Ok(newest)
+        let (count, _) = self.pin_window(room_id, channel_id, None, 0)?;
+        Ok(u32::try_from(count).unwrap_or(u32::MAX))
     }
 
     /// The message create `message_id` names in `channel_id`, which a pin

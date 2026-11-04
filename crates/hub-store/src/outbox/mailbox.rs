@@ -148,6 +148,7 @@ impl OutboxRepository<'_> {
             None,
             None,
             Some(EnqueueEffects {
+                profile_publication: None,
                 archive: None,
                 mailbox: Some(input.mailbox),
                 acceptance,
@@ -178,6 +179,7 @@ impl OutboxRepository<'_> {
             None,
             None,
             Some(EnqueueEffects {
+                profile_publication: None,
                 follow_up: None,
                 mailbox: Some(input.mailbox),
                 acceptance: None,
@@ -193,12 +195,15 @@ impl OutboxRepository<'_> {
         )
     }
 
+    // The optional marker belongs to the same authority-checked enqueue transaction.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue_mailbox_packet<E, F>(
         &self,
         sender: SenderSelector,
         peer: AccountId,
         expected_frontier: &[GovernanceOpId],
         mailbox: PacketSendOptions,
+        profile_publication: Option<crate::ProfileCardPublication>,
         entropy: &mut E,
         mut build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -211,13 +216,21 @@ impl OutboxRepository<'_> {
             peer,
             entropy,
             |allocation, entropy| {
-                build(allocation, entropy).map(|(packet, source)| (packet, Some(source)))
+                let (packet, source) = build(allocation, entropy)?;
+                if profile_publication.is_some()
+                    && packet.content_type.as_str()
+                        != hub_core::profile_card::PROFILE_CARD_CONTENT_TYPE
+                {
+                    return Err(OutboxStoreError::EnvelopeMismatch);
+                }
+                Ok((packet, Some(source)))
             },
             None,
             Some(expected_frontier),
             None,
             None,
             Some(EnqueueEffects {
+                profile_publication,
                 follow_up: None,
                 archive: None,
                 mailbox: Some(mailbox),

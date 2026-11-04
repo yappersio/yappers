@@ -106,8 +106,8 @@ pub(crate) async fn import(
     let discovery = verified.discovery()?;
     let access = hub_crypto::mailbox::verify_peer_mailbox_access(
         discovery.account_id,
-        &discovery.bootstrap.decode()?,
-        &discovery.authority.decode()?,
+        &discovery.mailbox()?.bootstrap.decode()?,
+        &discovery.mailbox()?.authority.decode()?,
     )?;
     let scoped = catalog
         .with_peer_access(&access)
@@ -123,7 +123,7 @@ pub(crate) async fn import(
         .enter_until(local, peer, deadline)
         .await?;
     let resources = context.resources.get(local)?;
-    let locator = discovery.authority.decode()?;
+    let locator = discovery.mailbox()?.authority.decode()?;
     let attempt = attempt_id(local, verified.exact().as_bytes());
     let sources = sources(
         &resources.client,
@@ -168,6 +168,7 @@ pub(crate) async fn import(
         .map_err(|_| FetchError::Poisoned)?;
     let request_discovery = verified.exact().clone();
     let pins = discovery
+        .mailbox()?
         .authority
         .decode()?
         .routes
@@ -360,7 +361,7 @@ fn install_discovery(
     store: &hub_store::Store,
     local: AccountId,
     latest: super::authority::LatestAuthority,
-    exact: &CanonicalBytes<hub_core::mailbox::request::FriendDiscovery, 2105>,
+    exact: &CanonicalBytes<hub_core::mailbox::request::FriendDiscovery, 2302>,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<
     (

@@ -4,6 +4,12 @@ import { trCatalog } from "./catalogs/tr";
 import { classifiedCommandCodes, commandErrorMessage, presentCommandError, serverLinkErrorCode, unclassifiedCommandCodes } from "./commandErrors";
 
 describe("EN/TR command error presentation", () => {
+  it("names the join-link capacity and recovery action in both locales", () => {
+    expect(commandErrorMessage("en", "scoped_join_links_full", "scopedSpaces.errorMessage"))
+      .toMatch(/64 active links.*Revoke/);
+    expect(commandErrorMessage("tr", "scoped_join_links_full", "scopedSpaces.errorMessage"))
+      .toMatch(/64 etkin bağlantı.*iptal et/);
+  });
   it("gives classified codes short human copy in both languages without code or debug text", () => {
     expect(classifiedCommandCodes.length).toBeGreaterThan(180);
     for (const code of classifiedCommandCodes) {
@@ -97,8 +103,8 @@ describe("EN/TR command error presentation", () => {
   });
 
   it("preserves current contextual refusals in EN and TR", () => {
-    expect(enCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("Keep their configuration");
-    expect(trCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("koru");
+    expect(enCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("type the confirmation");
+    expect(trCatalog.mailbox.refusal("mailbox_settings_in_use", null)).toContain("onay ifadesini");
     expect(enCatalog.mailbox.refusal("app_locked", null)).toContain("Unlock it");
     expect(trCatalog.mailbox.refusal("app_locked", null)).toContain("Kilidi");
     expect(enCatalog.network.serverRelayFailed("relay.example", "unreachable")).toBe("Relay relay.example didn't answer.");

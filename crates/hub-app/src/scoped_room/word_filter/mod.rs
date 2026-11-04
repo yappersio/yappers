@@ -20,10 +20,9 @@
 //!
 //! - **mask**: the matched text shows as `***` everywhere, for everyone, in
 //!   every message, old ones too -- the current rule decides;
-//! - **hold**: new revisions use the rule this device holds at admission. Durable
-//!   references to that rule keep earlier admissions unchanged across rule changes,
-//!   restarts and index rebuilds. Sender timestamps do not select the rule.
-//!   A later rule change never releases what it held; an approval does;
+//! - **hold**: the revision's writer-chain governance anchor selects the rule,
+//!   with bounded signed-time fallback (ADR 0060). Every reader uses the same
+//!   signed position, including readers admitting historical content later;
 //! - **block**: as hold, and an honest sender's client refuses to send the
 //!   text, naming the entries ([`ScopedRoomError::WordFilterBlocked`]).
 //!
@@ -56,9 +55,9 @@
 //! member holds the channel's keys. The filter keeps honest devices from
 //! showing it, which is what stops a flood reaching the room.
 
-pub(super) mod admission;
 mod matcher;
 mod normalize;
+mod position;
 mod presets;
 #[cfg(test)]
 mod runtime_tests;
@@ -73,7 +72,6 @@ use std::{
 
 use hub_core::{
     bounded::BoundedVec,
-    channel_publication::decode_scoped_channel_publication,
     ids::{AccountId, RoomChannelId, RoomId, RoomOperationId},
     limits::{ALLOWED_CLOCK_SKEW_MS, ROOM_WORD_FILTER_PAGE_ENTRIES, ROOM_WORD_FILTER_PAGES},
     room_permissions::RoomPermissions,
@@ -636,8 +634,7 @@ impl ScopedRoomUseCases {
             }
             _ => return Err(not_held()),
         };
-        let publication = decode_scoped_channel_publication(current)?;
-        let text = match self.open_message_body(device, room_id, channel_id, &publication)? {
+        let text = match self.open_message_body(device, room_id, channel_id, current)? {
             MessageBodyRead::Opened(body) => body.payload.text.map(|text| text.into_inner()),
             MessageBodyRead::ContentPending
             | MessageBodyRead::KeyPending
@@ -797,7 +794,7 @@ impl ScopedRoomUseCases {
         })
     }
 
-    /// Composer and send use the same current rule as local admission.
+    /// Composer and send use the current rule, which honest authoring anchors.
     fn outgoing_check(&self, state: &GovernanceState, text: &str) -> ScopedOutgoingTextCheck {
         if state.word_filter_versions().is_empty() || text.is_empty() {
             return ScopedOutgoingTextCheck::default();
@@ -869,7 +866,7 @@ impl ScopedRoomUseCases {
 
     /// What the word filter makes of `text`, the text of `revision` of a
     /// message in `channel_id` (see the module doc): masked by the current
-    /// rule, and held by the rule captured when this device admitted `revision` unless
+    /// rule, and held by the rule at its signed causal position unless
     /// an approval in `state` names it. Judged once per revision and rule.
     pub(super) fn filter_revision(
         &self,
@@ -893,7 +890,7 @@ impl ScopedRoomUseCases {
         let revision_operation_id = revision.unsigned.operation_id;
         let created_at_ms = revision.unsigned.id_body.created_at_ms;
         let current = FilterRule::current(state);
-        let at = FilterRule::admitted(self.app.store(), state, revision)?;
+        let at = FilterRule::at_revision(&self.app, state, revision)?;
         let key = (
             revision_operation_id,
             current.key(Purpose::Mask),
@@ -947,7 +944,7 @@ impl ScopedRoomUseCases {
         if state.is_approved(channel_id, revision_operation_id) {
             return Ok(true);
         }
-        let at = FilterRule::admitted(self.app.store(), state, revision)?;
+        let at = FilterRule::at_revision(&self.app, state, revision)?;
         let key = (
             revision_operation_id,
             FilterRule::current(state).key(Purpose::Mask),

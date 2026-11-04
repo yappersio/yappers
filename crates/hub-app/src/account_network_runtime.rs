@@ -1408,6 +1408,7 @@ impl AccountNetworkRuntime {
         let Self {
             app,
             sibling_wake,
+            _message_clock: message_clock,
             route_reconcile,
             delivery_retry,
             mailbox_poll,
@@ -1431,7 +1432,10 @@ impl AccountNetworkRuntime {
             relays,
             ..
         } = self;
-        drop(sibling_wake);
+        // Aborting on Drop only schedules cancellation. Join endpoint-owning tasks before
+        // closing the router so a restart cannot race their retained UDP sockets.
+        sibling_wake.shutdown().await;
+        message_clock.shutdown().await;
         drop(route_reconcile);
         let mut first_failed = ChildShutdowns::default();
         first_failed

@@ -2,12 +2,9 @@
 //! the moderated Space against the ledger (the step's records and the main
 //! ledger's membership and times). All findings are hard.
 //!
-//! - **Rule in force**: an entry is in force for a revision signed at `t`
-//!   once a write carrying it was signed no later than `t` plus the allowed
-//!   clock skew (the module doc of `hub_app`'s word filter). The ledger knows
-//!   each signing time to within its call (`[started, answered]`), so a
-//!   revision near the bound is not judged on holding. The mask is the
-//!   current rule's: the writes that went through.
+//! - **Rule in force**: the revision's signed writer-chain anchor must hold the
+//!   rule write. The bot records causal IDs, independently of display verdicts.
+//!   Without causal evidence the signed-time + allowed-skew fallback applies.
 //! - **Mask**: a revision shows with every masking segment whose entry is in
 //!   the current rule as `***` and everything else as written, on every
 //!   device that shows it; a masked word showing (`mod_mask_missing`) is a
@@ -20,8 +17,8 @@
 //!   reviewer showing it without review `mod_hold_missing`. Approved (the
 //!   current revision), it shows on every member device without review
 //!   (`mod_approval_not_applied` otherwise); an edit is a new revision,
-//!   judged again. A revision signed more than the skew before its entry
-//!   was written is not held (`mod_signed_time_misjudged` otherwise).
+//!   judged again. A revision causally before its entry is not held
+//!   (`mod_signed_time_misjudged` otherwise).
 //! - **Block**: the honest sender's app refuses the send or edit, naming
 //!   the entries (`mod_block_entries` when it names others); the message
 //!   shows on no device (`mod_block_delivered`). A device that read the
@@ -81,7 +78,7 @@ pub struct ModerationVerification {
     pub away_devices: BTreeSet<String>,
     pub away_checks: u64,
     pub away_failed: u64,
-    /// Late hold probes by how their entry stood at their signed time:
+    /// Late hold probes by their signed causal position (time fallback without one):
     /// `in_force`, `not_in_force`, `near_bound`.
     pub signed_time: BTreeMap<String, u64>,
 }
@@ -200,6 +197,52 @@ fn in_force_at(written: Option<Written>, t_lo: u64, t_hi: u64) -> Option<bool> {
     None
 }
 
+/// The probe uses raw causal record IDs, not a product-computed moderation verdict.
+fn revision_holds(
+    moderation: &PlanModeration,
+    record: &SpaceRecord,
+    probe: &super::ProbeRecord,
+    class: &str,
+    written: Option<Written>,
+    signed: (u64, u64),
+    edited: bool,
+) -> Option<bool> {
+    let position = if edited {
+        &probe.edit.as_ref()?.position
+    } else {
+        &probe.position
+    };
+    let Some(records) = position["records"].as_array() else {
+        return in_force_at(written, signed.0, signed.1);
+    };
+    let anchored_at = position["anchoredAtMs"].as_u64()?;
+    let bound = DAY_MS + hub_skew_ms();
+    if signed.0 > anchored_at.saturating_add(bound)
+        || anchored_at > signed.1.saturating_add(hub_skew_ms())
+        || written.is_some_and(|w| w.hi.is_some_and(|hi| hi.saturating_add(bound) < signed.0))
+    {
+        return in_force_now(written);
+    }
+    let event = record.events.iter().find(|event| {
+        event.outcome == "ok"
+            && if class == "preset" {
+                !event.presets.is_empty()
+            } else {
+                entry_of(moderation, class).is_some_and(|entry| event.entries.contains(&entry))
+            }
+    });
+    let Some(event) = event else {
+        return Some(false);
+    };
+    // The probe writes one entries page; settings precede it when both change.
+    let id = if class == "preset" {
+        event.operation_ids.first()
+    } else {
+        event.operation_ids.last()
+    }?;
+    Some(records.iter().any(|record| record.as_str() == Some(id)))
+}
+
 /// Whether a part is in the current rule.
 fn in_force_now(written: Option<Written>) -> Option<bool> {
     match written {
@@ -214,7 +257,7 @@ fn in_force_now(written: Option<Written>) -> Option<bool> {
 enum Released {
     /// No holding segment.
     Clean,
-    /// Its holding entries came more than the skew after it was signed.
+    /// Its signed position precedes its holding entries.
     SignedBefore,
     /// A moderator approved it.
     Approved,
@@ -273,14 +316,17 @@ fn expectation(
     let (segments, signed, revision, edited) = match &probe.edit {
         Some(edit) if edit.outcome == "sent" => (
             edit.segments.clone(),
-            (edit.started_at?, edit.done_at?),
+            edit.created_at_ms
+                .map_or((edit.started_at?, edit.done_at?), |t| (t, t)),
             edit.revision.clone(),
             true,
         ),
         Some(edit) if edit.outcome == "ambiguous" => return None,
         _ => (
             probe.segments.clone(),
-            (probe.sent_at?, probe.done_at?),
+            probe
+                .created_at_ms
+                .map_or((probe.sent_at?, probe.done_at?), |t| (t, t)),
             probe.revision.clone(),
             false,
         ),
@@ -297,7 +343,15 @@ fn expectation(
     {
         let entry = entry_of(moderation, &segment.class)?;
         let when = class_written(moderation, record, &segment.class);
-        match in_force_at(when, signed.0, signed.1) {
+        match revision_holds(
+            moderation,
+            record,
+            probe,
+            &segment.class,
+            when,
+            signed,
+            edited,
+        ) {
             Some(true) => {
                 definite.insert(entry.label());
             }
@@ -699,7 +753,7 @@ pub fn verify(
                             &probe.author,
                             &item,
                             format!(
-                                "the sender had not read the rule within 60 s and sent the {} probe; judged as held",
+                                "the sender had not read the rule within 60 s and sent the {} probe; judged by its signed causal position",
                                 probe.form
                             ),
                         )
@@ -745,9 +799,26 @@ pub fn verify(
                 counts(&mut result, &|counts| counts.unjudged += 1);
                 continue;
             };
+            if probe.kind == "pre_rule" && expected.held == Some(true) {
+                result.findings.push(finding(
+                    "mod_pre_rule_not_established",
+                    probe.device.as_deref(),
+                    &probe.author,
+                    &item,
+                    "pre-rule probe was actually bound after its holding rule".to_owned(),
+                ));
+            }
             if probe.kind == "late_hold" {
                 let when = class_written(moderation, record, "late_hold");
-                let standing = match in_force_at(when, expected.signed.0, expected.signed.1) {
+                let standing = match revision_holds(
+                    moderation,
+                    record,
+                    probe,
+                    "late_hold",
+                    when,
+                    expected.signed,
+                    expected.edited,
+                ) {
                     Some(true) => "in_force",
                     Some(false) => "not_in_force",
                     None => "near_bound",
@@ -805,6 +876,34 @@ pub fn verify(
                     }
                 };
                 result.check("mod_device");
+                if expected.held == Some(true) && moderators.contains(*account) {
+                    result.check("mod_review_queue");
+                    let queued = dump["spaceDetails"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|detail| detail["spaceId"] == space_id)
+                        .flat_map(|detail| {
+                            detail["heldMessages"]["messages"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                        })
+                        .any(|item| {
+                            item["message"]["review"]["revisionOperationId"].as_str()
+                                == expected.revision.as_deref()
+                        });
+                    if !queued {
+                        judged.add(
+                            Fault::FalseNegative,
+                            "mod_review_queue_missing",
+                            device,
+                            account,
+                            &item,
+                            "held revision is absent from this moderator's review queue".to_owned(),
+                        );
+                    }
+                }
                 match visible {
                     None => {
                         // Held, and this account neither wrote nor reviews it.
@@ -1299,6 +1398,8 @@ mod tests {
                             "spaceId": SPACE,
                             "channels": [{ "channelId": CHANNEL, "messages": messages }],
                             "wordFilter": self.filter(&device.account),
+                            "heldMessages": {"messages": messages.iter().filter(|message| !message["review"].is_null())
+                                .map(|message| json!({"message":message})).collect::<Vec<_>>()},
                         }],
                     })),
                 );
@@ -1476,6 +1577,48 @@ mod tests {
         assert!(categories(&result).contains("mod_signed_time_misjudged"));
         assert_eq!(result.signed_time["not_in_force"], 1);
         assert_eq!(result.signed_time["near_bound"], 1);
+    }
+
+    #[test]
+    fn causal_position_overrides_timestamp_and_receipt_order() {
+        let mut world = World::new();
+        let owner = world.step().owner.clone();
+        world.record.events[0].operation_ids = vec!["settings".to_owned(), "page".to_owned()];
+        let early = world.sent(&catalog("pre_rule", "plain"), &owner, 1_010_000);
+        let after = world.sent(&catalog("hold", "leet"), &owner, 1_010_000);
+        world.record.probes.get_mut(&early).unwrap().position =
+            json!({"anchoredAtMs":1_000_000,"records":[]});
+        world.record.probes.get_mut(&after).unwrap().position =
+            json!({"anchoredAtMs":1_000_000,"records":["page"]});
+        assert_eq!(
+            expectation(world.step(), &world.record, &world.record.probes[&early])
+                .unwrap()
+                .held,
+            Some(false)
+        );
+        assert_eq!(
+            expectation(world.step(), &world.record, &world.record.probes[&after])
+                .unwrap()
+                .held,
+            Some(true)
+        );
+        world.record.probes.get_mut(&early).unwrap().position["records"] = json!(["page"]);
+        let dumps = world.dumps(|_, _, _, view| view);
+        assert!(categories(&world.verify(&dumps)).contains("mod_pre_rule_not_established"));
+    }
+
+    #[test]
+    fn a_visible_held_revision_missing_from_a_moderator_queue_fails() {
+        let mut world = World::new();
+        let owner = world.step().owner.clone();
+        world.sent(&catalog("hold", "leet"), &owner, 1_100_000);
+        let mut dumps = world.dumps(|_, _, _, view| view);
+        for dump in dumps.values_mut().filter_map(|dump| dump.as_mut().ok()) {
+            for detail in dump["spaceDetails"].as_array_mut().unwrap() {
+                detail["heldMessages"]["messages"] = json!([]);
+            }
+        }
+        assert!(categories(&world.verify(&dumps)).contains("mod_review_queue_missing"));
     }
 
     #[test]

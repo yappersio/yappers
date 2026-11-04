@@ -36,6 +36,9 @@ pub fn request_header(
 ) -> Result<CopyHeader, CryptoError> {
     crate::canonical::understood_body(bootstrap)?;
     crate::canonical::understood_body(request)?;
+    if request.ext.mailbox.is_none() {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
     verify_request_bootstrap(
         request.recipient,
         &bootstrap

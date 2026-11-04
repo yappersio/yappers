@@ -41,6 +41,7 @@ async fn a_new_grant_reconciles_even_when_the_signed_route_does_not_change() {
         .unwrap();
     let catalog = app.mailbox_catalog().unwrap();
     crate::mailbox::tickets::prepare_reply_grants(
+        true,
         app.store(),
         identity.account_id(),
         hub_core::ids::AccountId::from_bytes([81; 32]),

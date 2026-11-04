@@ -370,10 +370,6 @@ pub fn index_meta_key(room: RoomId) -> [u8; INDEX_META_KEY_BYTES] {
 // concluded, never derived from another device's rows.
 // ---------------------------------------------------------------------
 
-/// Durable local rule references captured with first content admission; never rebuilt.
-pub(crate) const WORD_FILTER_ADMISSIONS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_scoped_word_filter_admissions");
-
 pub(crate) const LOSS_SNAPSHOTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_loss_snapshots");
 /// One [`LOSS_SNAPSHOTS`] key's length: room(32) ++ loss(32) ++ topic(32) ++
@@ -785,6 +781,7 @@ pub(crate) const GOV_CHAINS: TableDefinition<&[u8], &[u8]> =
 /// and writes (ADR 0055 plan slice S46d).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum RoomScopedIndexTable {
+    /// Admission-time text policy marker; retained across content-index rebuilds.
     ChainPositions,
     /// P-SPACE-AUTHZ (schema 84): [`LANE_ANCHORS`].
     LaneAnchors,
@@ -809,7 +806,6 @@ pub enum RoomScopedIndexTable {
     Fallout,
     IndexMeta,
     LossSnapshots,
-    WordFilterAdmissions,
     Refusals,
     /// ADR 0055 plan slice S46e (design section 3.7, M8): [`LATE_UNREAD`].
     LateUnread,
@@ -872,7 +868,6 @@ impl RoomScopedIndexTable {
             Self::Fingerprints => PhysicalTable::alone(FINGERPRINTS),
             Self::Fallout => PhysicalTable::alone(FALLOUT),
             Self::IndexMeta => PhysicalTable::alone(INDEX_META),
-            Self::WordFilterAdmissions => PhysicalTable::alone(WORD_FILTER_ADMISSIONS),
             Self::LossSnapshots => PhysicalTable::alone(LOSS_SNAPSHOTS),
             Self::Refusals => PhysicalTable::alone(REFUSALS),
             Self::LateUnread => PhysicalTable::alone(LATE_UNREAD),
@@ -2077,7 +2072,6 @@ mod tests {
             FALLOUT.name().to_owned(),
             INDEX_META.name().to_owned(),
             LOSS_SNAPSHOTS.name().to_owned(),
-            WORD_FILTER_ADMISSIONS.name().to_owned(),
             REFUSALS.name().to_owned(),
             LATE_UNREAD.name().to_owned(),
             DECRYPT_QUEUE.name().to_owned(),

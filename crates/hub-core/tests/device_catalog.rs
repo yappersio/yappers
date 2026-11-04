@@ -663,15 +663,22 @@ fn maximum_catalog_head_set_fits_catalog_id_body_bound() {
 fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
     use hub_core::{
         bounded::BoundedBytes,
-        device_catalog::{CatalogProfileCards, CatalogProfileRevision, CatalogProfileRevisions},
+        device_catalog::{
+            CatalogProfileCardPage, CatalogProfileRevision, CatalogProfileRevisionPage,
+            CatalogProfileRevisions,
+        },
         profile_card::{ProfileCard, ProfileCardExt, ProfileCardUnsigned},
     };
     let request = request();
     let plain = DeviceCatalogBody::from_request(&request, authority(&request)).unwrap();
     let plain_bytes = encode_canonical_body(&plain).unwrap();
     let mut asking = plain.clone();
-    asking.ext.profile_revisions = Some(
-        CatalogProfileRevisions::new(
+    asking.ext.profile_revisions = Some(Default::default());
+    let revisions = CatalogProfileRevisionPage {
+        request_id: request.request_id,
+        page_index: 0,
+        complete: true,
+        revisions: BoundedVec::new(
             [3_u8, 4]
                 .map(|marker| CatalogProfileRevision {
                     account_id: AccountId::from_bytes([marker; 32]),
@@ -680,20 +687,26 @@ fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
                 .to_vec(),
         )
         .unwrap(),
-    );
+    };
     let asking_bytes = encode_canonical_body(&asking).unwrap();
     assert!(asking_bytes.starts_with(&plain_bytes));
     assert_eq!(
         decode_canonical_body::<DeviceCatalogBody>(&asking_bytes).unwrap(),
         asking
     );
-    let mut unsorted = asking.clone();
-    if let Some(revisions) = &mut unsorted.ext.profile_revisions {
-        let mut reversed = revisions.as_slice().to_vec();
-        reversed.reverse();
-        *revisions = CatalogProfileRevisions::new(reversed).unwrap();
-    }
-    assert!(encode_canonical_body(&unsorted).is_err());
+    let body = DeviceCatalogBody::from_profile_revision_page(&revisions).unwrap();
+    assert_eq!(
+        decode_canonical_body::<DeviceCatalogBody>(&encode_canonical_body(&body).unwrap())
+            .unwrap()
+            .decode_profile_revision_page()
+            .unwrap(),
+        revisions
+    );
+    let mut unsorted = revisions;
+    let mut reversed = unsorted.revisions.as_slice().to_vec();
+    reversed.reverse();
+    unsorted.revisions = BoundedVec::new(reversed).unwrap();
+    assert!(DeviceCatalogBody::from_profile_revision_page(&unsorted).is_err());
 
     let card = ProfileCard {
         version: WireVersion::new(),
@@ -714,21 +727,22 @@ fn catalog_bodies_carry_contact_profiles_in_their_extension_region() {
             ext: ProfileCardExt::default(),
         },
     };
-    let cards = CatalogProfileCards::new(vec![
+    let cards = BoundedVec::new(vec![
         BoundedBytes::new(encode_canonical_body(&card).unwrap()).unwrap(),
     ])
     .unwrap();
-    let mut page_body = DeviceCatalogBody::from_page(&page(&request, true)).unwrap();
-    page_body.ext.profile_cards = Some(cards.clone());
+    let page_body = DeviceCatalogBody::from_profile_card_page(&CatalogProfileCardPage {
+        request_id: request.request_id,
+        page_index: 0,
+        complete: true,
+        cards,
+    })
+    .unwrap();
     let bytes = encode_canonical_body(&page_body).unwrap();
     assert_eq!(
         decode_canonical_body::<DeviceCatalogBody>(&bytes).unwrap(),
         page_body
     );
-    let mut misplaced = asking;
-    misplaced.ext.profile_cards = Some(cards);
-    misplaced.ext.profile_revisions = None;
-    assert!(encode_canonical_body(&misplaced).is_err());
     let mut asking_page = page_body;
     asking_page.ext = Default::default();
     asking_page.ext.profile_revisions = Some(CatalogProfileRevisions::new(Vec::new()).unwrap());
@@ -790,12 +804,84 @@ fn buddy_statement_extension_has_exact_codec_vector() {
         include_str!("../../../testdata/wire-v1/catalog-backup-trust.hex")
     );
 }
+
+#[test]
+fn empty_profile_page_v2_has_exact_vector_and_rejects_old_schema() {
+    let page = hub_core::device_catalog::CatalogProfileCardPage {
+        request_id: CatalogRequestId::from_bytes([0x11; 32]),
+        page_index: 0,
+        complete: true,
+        cards: Default::default(),
+    };
+    let mut body = DeviceCatalogBody::from_profile_card_page(&page).unwrap();
+    let bytes = hub_core::codec::encode_canonical_body(&body).unwrap();
+    let expected = include_str!("../../../testdata/wire-v1/catalog-profile-empty-v2.hex").trim();
+    let actual = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(actual, expected);
+    assert_eq!(
+        decode_canonical_body::<DeviceCatalogBody>(&bytes)
+            .unwrap()
+            .decode_profile_card_page()
+            .unwrap(),
+        page
+    );
+    body.schema_version = 1;
+    assert!(hub_core::codec::encode_canonical_body(&body).is_err());
+}
 #[test]
 #[ignore = "manual buddy statement catalog vector regeneration"]
 fn print_catalog_backup_trust_vector() {
     std::fs::write(
         std::env::var_os("HUB_GOLDEN_OUTPUT").unwrap(),
         backup_page_hex(),
+    )
+    .unwrap();
+}
+
+fn current_profile_request_vector() -> String {
+    let request = request();
+    let mut body = DeviceCatalogBody::from_request(&request, authority(&request)).unwrap();
+    body.ext.profile_revisions = Some(Default::default());
+    let bytes = hub_core::codec::encode_canonical_body(&body).unwrap();
+    bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>()
+        + "\n"
+}
+#[test]
+fn current_profile_request_has_exact_vector() {
+    assert_eq!(
+        current_profile_request_vector(),
+        include_str!("../../../testdata/wire-v1/catalog-profile-request-v2.hex")
+    );
+}
+#[test]
+#[ignore = "manual current catalog profile vector regeneration"]
+fn regenerate_current_profile_vectors() {
+    let root = std::path::PathBuf::from(std::env::var_os("HUB_GOLDEN_OUTPUT_DIR").unwrap());
+    std::fs::write(
+        root.join("catalog-profile-request-v2.hex"),
+        current_profile_request_vector(),
+    )
+    .unwrap();
+    let page = hub_core::device_catalog::CatalogProfileCardPage {
+        request_id: CatalogRequestId::from_bytes([0x11; 32]),
+        page_index: 0,
+        complete: true,
+        cards: Default::default(),
+    };
+    let bytes = hub_core::codec::encode_canonical_body(
+        &DeviceCatalogBody::from_profile_card_page(&page).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("catalog-profile-empty-v2.hex"),
+        bytes
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            + "\n",
     )
     .unwrap();
 }

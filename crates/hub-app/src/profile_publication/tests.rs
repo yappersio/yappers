@@ -454,6 +454,14 @@ async fn a_blocked_contact_receives_no_more_cards() {
     deliver(&alice, &bob, &from_alice[0]);
     deliver(&bob, &alice, &from_bob[0]);
     assert!(
+        hub_store::profile_cache_retains_for_test(
+            bob.app.store(),
+            bob.account_id,
+            alice.account_id
+        )
+        .unwrap()
+    );
+    assert!(
         bob.app
             .store()
             .profile_card_publications()
@@ -465,6 +473,14 @@ async fn a_blocked_contact_receives_no_more_cards() {
         .friend_private_decisions()
         .block(&bob.device, alice.account_id, 3_000)
         .unwrap();
+    assert!(
+        !hub_store::profile_cache_retains_for_test(
+            bob.app.store(),
+            bob.account_id,
+            alice.account_id
+        )
+        .unwrap()
+    );
     set_name(&bob, "Robert", 3_100);
     let report = bob
         .app
@@ -982,4 +998,281 @@ fn a_contact_whose_card_did_not_queue_backs_off_until_the_card_changes() {
     // Queued, or no longer due: forgotten.
     backoff.record(&report(false, false), now);
     assert_eq!(backoff.next_due(), None);
+}
+
+#[tokio::test]
+async fn ordinary_dm_authoring_uses_no_full_checkpoint_decode() {
+    let Friends { alice, bob } = friends().await;
+    hub_store::take_account_checkpoint_decodes_for_test();
+    alice
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&alice.device),
+            alice.authority.clone(),
+            bob.account_id,
+            hub_core::wire::ContentType::new(hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned())
+                .unwrap(),
+            b"indexed contact authorization",
+            2_000,
+            &mut PatternEntropy(160),
+        )
+        .unwrap();
+    assert_eq!(hub_store::take_account_checkpoint_decodes_for_test(), 0);
+}
+
+#[tokio::test]
+async fn a_profile_batch_rechecks_committed_blocks_and_unfriends() {
+    for block in [false, true] {
+        let Friends { alice, bob } = friends().await;
+        let publication = alice.app.profile_publication();
+        let mut plan = publication
+            .prepare(&alice.device, 2_000, |_, _| false)
+            .unwrap();
+        // A full batch then a queued recipient of the same real relationship isolates the
+        // authorization boundary from provisioning 33 separate accounts.
+        plan.due =
+            std::iter::repeat_n(bob.account_id, super::PROFILE_PUBLICATION_BATCH + 1).collect();
+        assert!(
+            !publication
+                .publish_batch(&alice.device, 2_000, &mut plan)
+                .unwrap()
+        );
+        assert_eq!(plan.report.queued.len(), super::PROFILE_PUBLICATION_BATCH);
+        if block {
+            alice
+                .app
+                .friend_private_decisions()
+                .block(&alice.device, bob.account_id, 3_000)
+                .unwrap();
+        } else {
+            alice
+                .app
+                .friend_private_decisions()
+                .remove_friend(&alice.device, bob.account_id, 3_000)
+                .unwrap();
+        }
+        assert!(
+            publication
+                .publish_batch(&alice.device, 3_100, &mut plan)
+                .unwrap()
+        );
+        assert_eq!(plan.report.queued.len(), super::PROFILE_PUBLICATION_BATCH);
+        assert_eq!(plan.report.failed, vec![bob.account_id]);
+    }
+}
+
+#[tokio::test]
+async fn a_block_after_profile_preflight_cannot_commit_outbox_or_publication_marker() {
+    let Friends { alice, bob } = friends().await;
+    let device = Arc::clone(&alice.device);
+    let peer = bob.account_id;
+    crate::friend_test_hooks::set_before_generic_enqueue_hook(
+        &alice.app,
+        Box::new(move |app| {
+            app.friend_private_decisions()
+                .block(&device, peer, 3_000)
+                .unwrap();
+        }),
+    );
+    let report = alice
+        .app
+        .profile_publication()
+        .publish(&alice.device, 2_000)
+        .unwrap();
+    assert!(report.queued.is_empty());
+    assert_eq!(report.failed, vec![peer]);
+    assert!(
+        !alice
+            .app
+            .store()
+            .profile_card_publications()
+            .unwrap()
+            .contains_key(&peer)
+    );
+}
+
+#[tokio::test]
+async fn three_thousand_profile_recipients_resume_in_bounded_batches_without_checkpoint_fanout() {
+    use hub_crypto::OsEntropy;
+    struct Seed([u8; 32]);
+    impl EntropySource for Seed {
+        fn fill(&mut self, bytes: &mut [u8]) -> Result<(), EntropyError> {
+            for (n, byte) in bytes.iter_mut().enumerate() {
+                *byte = self.0[n % 32];
+            }
+            Ok(())
+        }
+    }
+    let peer_device = DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let peers: Vec<_> = (0..3_000u32)
+        .map(|n| {
+            let mnemonic = AccountMnemonic::generate(&mut Seed(blake3::derive_key(
+                "limits-publication-peer",
+                &n.to_be_bytes(),
+            )))
+            .unwrap();
+            let root = mnemonic.derive_root_signing_key().unwrap();
+            let authorization = root
+                .authorize_device(
+                    &peer_device,
+                    IrohEndpointId::from_bytes([40; 32]),
+                    Default::default(),
+                    0,
+                )
+                .unwrap();
+            (root.account_id(), authorization)
+        })
+        .collect();
+    let (_directory, app, local) = crate::limits_test_support::contacts_profiled_with_accounts(
+        peers.iter().map(|(peer, _)| *peer).collect(),
+    );
+    let app = Arc::new(app);
+    let checkpoint = app.current_account_view(local).unwrap();
+    hub_store::reserve_relationship_peers_for_test(
+        app.store(),
+        local,
+        &peers.iter().map(|(peer, _)| *peer).collect::<Vec<_>>(),
+    );
+    for (peer, authorization) in &peers {
+        app.store()
+            .peer_governance()
+            .merge_verified_closure(local, *peer, std::slice::from_ref(authorization))
+            .unwrap();
+    }
+    hub_store::install_account_checkpoint_for_test(app.store(), &checkpoint);
+    let password = VaultPassword::new("limits projection fixture");
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let device = unlocked.signing_device();
+    // The projection fixture is trusted stored acceptance, not 3,000 source documents.
+    // Author the card against real own-profile evidence before installing that projection;
+    // every recipient still traverses normal cryptography and both fresh authorization checks.
+    let card = app
+        .store()
+        .profile_cache()
+        .get(local, local)
+        .unwrap()
+        .unwrap()
+        .card()
+        .clone();
+    let authority = app.current_manifest_authority(local).unwrap();
+    let mut due = peers.iter().map(|(peer, _)| *peer).collect::<Vec<_>>();
+    due.sort();
+    let prepared = super::PublicationPlan {
+        report: super::ProfilePublicationReport {
+            card: Some(hub_store::ProfileCardPublication {
+                profile_revision: card.unsigned.profile_revision,
+                manifest_id: card.unsigned.manifest_id,
+            }),
+            ..Default::default()
+        },
+        due: due.into(),
+        stale: Default::default(),
+        payload: Some(super::PublicationPayload {
+            local,
+            authority,
+            content_type: hub_core::wire::ContentType::new(
+                hub_core::profile_card::PROFILE_CARD_CONTENT_TYPE.to_owned(),
+            )
+            .unwrap(),
+            bytes: encode_canonical_body(&card).unwrap(),
+        }),
+    };
+    hub_store::install_account_checkpoint_for_test(app.store(), &checkpoint);
+    assert_eq!(
+        app.store()
+            .account_views()
+            .accepted_contact_status(local, prepared.due[0])
+            .unwrap(),
+        Some(true)
+    );
+    // Exercise one real recipient directly so fixture authority failures retain their exact
+    // error instead of the runtime's best-effort fan-out report.
+    let payload = prepared.payload.as_ref().unwrap();
+    app.friend_packet_authoring()
+        .enqueue_with_payload_class(
+            device,
+            payload.authority.clone(),
+            prepared.due[0],
+            payload.content_type.clone(),
+            hub_core::wire::PayloadClass::INLINE,
+            &payload.bytes,
+            2_000,
+            &mut OsEntropy,
+        )
+        .expect("capacity fixture recipient is authorable");
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let cancelled = cancel.clone();
+    crate::friend_test_hooks::set_before_generic_enqueue_hook(
+        &app,
+        Box::new(move |_| cancelled.cancel()),
+    );
+    hub_store::take_account_checkpoint_decodes_for_test();
+    let start = std::time::Instant::now();
+    let mut first_plan = prepared;
+    // The direct diagnostic enqueue above is already durable and must be skipped on resume.
+    first_plan.due.pop_front();
+    assert!(
+        !super::publish_prepared(&app, device, 2_000, &mut first_plan, &cancel)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        app.store().profile_card_publications().unwrap().len(),
+        super::PROFILE_PUBLICATION_BATCH + 1
+    );
+    // Durable publication markers, rather than a volatile cursor, skip the cancelled pass's cards.
+    let publication = app.profile_publication();
+    // Reconstruct from durable publication markers as a restarted runtime does.
+    let published = app.store().profile_card_publications().unwrap();
+    let mut plan = first_plan;
+    plan.due = peers
+        .iter()
+        .map(|(peer, _)| *peer)
+        .filter(|peer| !published.contains_key(peer))
+        .collect();
+    plan.report.queued.clear();
+    plan.report.failed.clear();
+    let mut batches = 2;
+    loop {
+        let before = plan.report.queued.len();
+        let complete = publication.publish_batch(device, 2_000, &mut plan).unwrap();
+        assert!(plan.report.queued.len() - before <= super::PROFILE_PUBLICATION_BATCH);
+        batches += 1;
+        if complete {
+            break;
+        }
+    }
+    assert!(plan.report.failed.is_empty(), "{:?}", plan.report.failed);
+    assert_eq!(
+        plan.report.queued.len() + super::PROFILE_PUBLICATION_BATCH + 1,
+        3_000
+    );
+    assert_eq!(
+        app.store().profile_card_publications().unwrap().len(),
+        3_000
+    );
+    let decodes = hub_store::take_account_checkpoint_decodes_for_test();
+    assert!(decodes <= 8, "{decodes} full checkpoint decodes");
+    let mut count = 0;
+    let mut cursor = None;
+    loop {
+        let (page, next) = app
+            .store()
+            .outbox()
+            .pending_account_page(local, cursor, 100)
+            .unwrap();
+        assert!(page.iter().all(|d| d.envelope.content_type.as_str()
+            == hub_core::profile_card::PROFILE_CARD_CONTENT_TYPE));
+        count += page.len();
+        cursor = next;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(count, 3_000);
+    eprintln!(
+        "LIMIT-10 recipients=3000 old_checkpoint_decodes=6000 new_checkpoint_decodes={decodes} old_commits=6000 new_enqueue_and_marker_commits=3000 max_batch=32 batches={batches} elapsed={:?}",
+        start.elapsed()
+    );
 }

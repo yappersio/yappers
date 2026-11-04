@@ -9,6 +9,8 @@
 mod account_card;
 mod artifact;
 mod contact_verify;
+mod request_author;
+pub use request_author::{RequestSigner, verify_live_request_signature};
 mod copy_id;
 mod enrollment;
 mod governance_crypto;

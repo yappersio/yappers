@@ -18,6 +18,8 @@
 //! a block or an unblock is a write of the account's own evidence -- its relationship documents
 //! or its account core -- and so drops the record.
 
+mod accepted_index;
+
 use hub_core::{account_view::AccountViewCheckpoint, ids::AccountId, wire::ContactState};
 use redb::{ReadTransaction, ReadableTable, WriteTransaction};
 
@@ -53,6 +55,7 @@ pub(crate) fn touch_in_write(
     account_id: AccountId,
 ) -> Result<(), StoreError> {
     advance_in_write(write, account_id)?;
+    accepted_index::invalidate(write, account_id)?;
     write
         .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
         .remove(account_id.as_bytes().as_slice())?;
@@ -127,6 +130,16 @@ pub(crate) fn record_accepted_contacts_in_write(
         .collect::<Vec<_>>();
     accepted.sort_unstable();
     accepted.dedup();
+    accepted_index::publish(write, account_id, &accepted)?;
+    crate::profile_cache::reclaim_in_write(
+        write,
+        account_id,
+        &accepted
+            .iter()
+            .copied()
+            .map(AccountId::from_bytes)
+            .collect(),
+    )?;
     write
         .open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?
         .insert(account_id.as_bytes().as_slice(), accepted.as_flattened())?;
@@ -154,12 +167,13 @@ pub(crate) fn accepted_since_published_in_write(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<bool, StoreError> {
-    accepted_since_published(
-        &write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?,
+    accepted_status(
+        &write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
         &write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
         local_account,
         peer_account,
     )
+    .map(|status| status == Some(true))
 }
 
 /// [`accepted_since_published_in_write`] in a read transaction.
@@ -168,33 +182,57 @@ pub(crate) fn accepted_since_published_in_read(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<bool, StoreError> {
-    accepted_since_published(
-        &read.open_table(schema::ACCOUNT_VIEW_ACCEPTED_CONTACTS)?,
+    accepted_status(
+        &read.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
         &read.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
         local_account,
         peer_account,
     )
+    .map(|status| status == Some(true))
 }
 
-fn accepted_since_published(
+pub(crate) fn accepted_status_in_read(
+    read: &ReadTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<Option<bool>, StoreError> {
+    accepted_status(
+        &read.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
+        &read.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
+        local,
+        peer,
+    )
+}
+pub(crate) fn accepted_status_in_write(
+    write: &WriteTransaction,
+    local: AccountId,
+    peer: AccountId,
+) -> Result<Option<bool>, StoreError> {
+    accepted_status(
+        &write.open_table(schema::ACCOUNT_VIEW_ACCEPTED_PEERS)?,
+        &write.open_table(schema::ACCOUNT_VIEW_TOUCHED_PAIRS)?,
+        local,
+        peer,
+    )
+}
+
+fn accepted_status(
     accepted: &impl ReadableTable<&'static [u8], &'static [u8]>,
     touched: &impl ReadableTable<&'static [u8], &'static [u8]>,
     local_account: AccountId,
     peer_account: AccountId,
-) -> Result<bool, StoreError> {
-    if local_account == peer_account {
-        return Ok(false);
+) -> Result<Option<bool>, StoreError> {
+    if touched
+        .get(pair_key(local_account, peer_account).as_slice())?
+        .is_some()
+    {
+        return Ok(None);
     }
-    let Some(record) = accepted.get(local_account.as_bytes().as_slice())? else {
-        return Ok(false);
-    };
-    let (peers, []) = record.value().as_chunks::<{ AccountId::BYTE_LEN }>() else {
-        return Err(StoreError::Corrupt("accepted-contact record is invalid"));
-    };
-    Ok(peers.binary_search(peer_account.as_bytes()).is_ok()
-        && touched
-            .get(pair_key(local_account, peer_account).as_slice())?
-            .is_none())
+    accepted_index::contains(accepted, local_account, peer_account)
+}
+
+pub(crate) fn valid_accepted_peer_row(key: &[u8], value: &[u8]) -> bool {
+    (key.len() == 32 && value == [1]) || (key.len() == 64 && value.is_empty())
 }
 
 /// Whether `value` is a valid accepted-contact record: whole account ids, strictly ascending.

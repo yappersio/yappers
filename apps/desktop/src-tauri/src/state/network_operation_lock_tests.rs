@@ -36,9 +36,8 @@ async fn assert_account_queries_progress(state: &DesktopState) {
 
 #[tokio::test]
 async fn delivery_retry_and_cancel_release_operations_during_network_work() {
+    let pair = FriendPair::open().await;
     timeout(Duration::from_secs(60), async {
-        let pair = FriendPair::open().await;
-
         let retry_gate = NetworkOperationTestGate::default();
         *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(retry_gate.clone()),
@@ -101,9 +100,8 @@ async fn delivery_retry_and_cancel_release_operations_during_network_work() {
 
 #[tokio::test]
 async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
+    let pair = FriendPair::open().await;
     timeout(Duration::from_secs(60), async {
-        let pair = FriendPair::open().await;
-
         let retry_gate = NetworkOperationTestGate::default();
         *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates {
             before_network: None,
@@ -288,8 +286,8 @@ impl PairingFixture {
 
 #[tokio::test]
 async fn pairing_approval_waits_through_same_device_network_start() {
+    let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(60), async {
-        let fixture = PairingFixture::open().await;
         let gate = NetworkOperationTestGate::default();
         *fixture.owner.pairing_approval_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(gate.clone()),
@@ -320,8 +318,8 @@ async fn pairing_approval_waits_through_same_device_network_start() {
 /// opened the content storage. It starts the network itself, never fails as stopped.
 #[tokio::test]
 async fn pairing_approval_before_the_network_start_starts_the_network() {
+    let fixture = PairingFixture::open_with(false).await;
     timeout(Duration::from_secs(60), async {
-        let fixture = PairingFixture::open_with(false).await;
         let initial_code = fixture
             .owner
             .app
@@ -401,9 +399,8 @@ async fn pairing_approval_before_the_network_start_starts_the_network() {
 /// starts the network itself, never fails as stopped.
 #[tokio::test]
 async fn a_friend_invite_before_the_network_start_starts_the_network() {
+    let fixture = PairingFixture::open_with(false).await;
     timeout(Duration::from_secs(60), async {
-        let fixture = PairingFixture::open_with(false).await;
-
         let invite = fixture.owner.prepare_friend_invite().await;
         assert!(
             invite.is_ok(),
@@ -423,9 +420,8 @@ async fn a_friend_invite_before_the_network_start_starts_the_network() {
 
 #[tokio::test]
 async fn pairing_approval_releases_operations_during_network_work() {
+    let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(60), async {
-        let fixture = PairingFixture::open().await;
-
         let gate = NetworkOperationTestGate::default();
         *fixture.owner.pairing_approval_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(gate.clone()),
@@ -458,8 +454,8 @@ async fn pairing_approval_releases_operations_during_network_work() {
 
 #[tokio::test]
 async fn stale_pairing_approval_result_does_not_publish_state() {
+    let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(60), async {
-        let fixture = PairingFixture::open().await;
         *fixture.owner.friend_invite.lock().unwrap() = Some("stale-invite".to_owned());
 
         let gate = NetworkOperationTestGate::default();
@@ -508,9 +504,8 @@ async fn stale_pairing_approval_result_does_not_publish_state() {
 
 #[tokio::test]
 async fn contact_ignore_and_block_release_operations_during_network_refresh() {
+    let pair = FriendPair::open().await;
     timeout(Duration::from_secs(60), async {
-        let pair = FriendPair::open().await;
-
         let requested = pair
             .state_a
             .request_friend(pair.friend_invite_b.clone(), "Account A".to_owned())
@@ -578,9 +573,8 @@ async fn contact_ignore_and_block_release_operations_during_network_refresh() {
 
 #[tokio::test]
 async fn stale_contact_mutation_result_does_not_publish_state() {
+    let pair = FriendPair::open().await;
     timeout(Duration::from_secs(60), async {
-        let pair = FriendPair::open().await;
-
         let requested = pair
             .state_a
             .request_friend(pair.friend_invite_b.clone(), "Account A".to_owned())
@@ -666,8 +660,8 @@ async fn stale_contact_mutation_result_does_not_publish_state() {
 
 #[tokio::test]
 async fn device_revoke_releases_operations_during_network_refresh() {
+    let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(60), async {
-        let fixture = PairingFixture::open().await;
         let approved = fixture
             .owner
             .approve_pairing(fixture.pairing_code.clone())
@@ -718,8 +712,8 @@ async fn device_revoke_releases_operations_during_network_refresh() {
 
 #[tokio::test]
 async fn stale_device_revoke_result_does_not_publish_state() {
+    let fixture = PairingFixture::open().await;
     timeout(Duration::from_secs(60), async {
-        let fixture = PairingFixture::open().await;
         let approved = fixture
             .owner
             .approve_pairing(fixture.pairing_code.clone())
@@ -863,8 +857,8 @@ async fn shutdown_teardown_does_not_block_queries_or_admit_late_commands() {
 /// other command runs on.
 #[tokio::test]
 async fn typing_and_history_status_never_hold_operations_while_waiting_on_the_network() {
+    let pair = FriendPair::open().await;
     timeout(Duration::from_secs(60), async {
-        let pair = FriendPair::open().await;
         let refresh = pair.state_a.network.lock().await;
         let typing_state = Arc::clone(&pair.state_a);
         let peer = pair.account_b_id.clone();
@@ -885,6 +879,7 @@ async fn typing_and_history_status_never_hold_operations_while_waiting_on_the_ne
             .expect("the status read ends once the network is free")
             .unwrap()
             .unwrap();
+        pair.shutdown().await;
     })
     .await
     .expect("the test finishes");

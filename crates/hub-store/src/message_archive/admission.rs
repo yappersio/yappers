@@ -765,6 +765,22 @@ struct ArchiveBody<'plaintext> {
 }
 
 impl ArchiveBody<'_> {
+    fn validate_content(&self) -> Result<(), MessageArchiveStoreError> {
+        let text = match self.kind {
+            ArchivedMessageBody::Text => std::str::from_utf8(&self.sealed)
+                .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?
+                .to_owned(),
+            ArchivedMessageBody::Attachments => {
+                decode_canonical_body::<DirectMessageAttachments>(&self.sealed)
+                    .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)?
+                    .text
+                    .into_inner()
+            }
+        };
+        hub_core::bounded::check_characters(&text, hub_core::limits::MESSAGE_TEXT_CHARS)
+            .map_err(|_| MessageArchiveStoreError::InvalidPlaintext)
+    }
+
     fn seal(
         &self,
         device: &DeviceKeyBundle,
@@ -913,6 +929,7 @@ fn archive_body<'plaintext>(
     {
         return Err(MessageArchiveStoreError::InvalidPlaintext);
     }
+    body.validate_content()?;
     Ok(body)
 }
 

@@ -19,12 +19,12 @@ mod tests;
 pub const FRIEND_LOOKUP_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// Root/service-verified discovery. It does not prove current device membership or friendship.
 pub struct VerifiedDiscovery {
-    exact: CanonicalBytes<FriendDiscovery, 2105>,
+    exact: CanonicalBytes<FriendDiscovery, 2302>,
     work_bits: u8,
 }
 impl VerifiedDiscovery {
     /// Exact canonical discovery including every root-signed child.
-    pub fn exact(&self) -> &CanonicalBytes<FriendDiscovery, 2105> {
+    pub fn exact(&self) -> &CanonicalBytes<FriendDiscovery, 2302> {
         &self.exact
     }
     /// Opens the typed current discovery for latest-authority setup or public request sealing.
@@ -65,19 +65,24 @@ pub enum CodeError {
 /// Verifies exact current discovery before any authority-route network work is considered.
 pub fn verify_discovery(
     local: AccountId,
-    exact: CanonicalBytes<FriendDiscovery, 2105>,
+    exact: CanonicalBytes<FriendDiscovery, 2302>,
     pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
 ) -> Result<VerifiedDiscovery, CodeError> {
     let value = exact.decode()?;
     if value.account_id == local {
         return Err(CodeError::Binding);
     }
-    hub_crypto::mailbox::verify_bootstrap_access(
-        value.account_id,
-        &value.bootstrap.decode()?,
-        &value.authority.decode()?,
-        pins,
-    )?;
+    if let Some(card) = &value.ext.direct_card {
+        let card = decode_canonical_body::<hub_core::hub_card::HubCard>(card.as_slice())?;
+        hub_crypto::verify_hub_card_signature(&card)?;
+    } else {
+        hub_crypto::mailbox::verify_bootstrap_access(
+            value.account_id,
+            &value.mailbox()?.bootstrap.decode()?,
+            &value.mailbox()?.authority.decode()?,
+            pins,
+        )?;
+    }
     Ok(VerifiedDiscovery {
         exact,
         work_bits: 0,
@@ -132,9 +137,14 @@ pub fn own_discovery(
     Ok(FriendDiscovery {
         account_id: account,
         name: BoundedBytes::new(name.as_bytes().to_vec()).map_err(|_| CodeError::Binding)?,
-        bootstrap,
-        authority: CanonicalBytes::from_value(&authority)?,
-        ext: Default::default(),
+        ext: hub_core::mailbox::request::FriendDiscoveryExtensions {
+            mailbox: Some(hub_core::mailbox::request::MailboxDiscovery {
+                bootstrap,
+                authority: CanonicalBytes::from_value(&authority)?,
+                ext: Default::default(),
+            }),
+            ..Default::default()
+        },
     })
 }
 fn lookup(code: &FriendCode) -> PermanentCode {
@@ -144,7 +154,7 @@ fn lookup(code: &FriendCode) -> PermanentCode {
     )
 }
 fn ticket<'a>(
-    value: &'a CanonicalBytes<FriendDiscovery, 2105>,
+    value: &'a CanonicalBytes<FriendDiscovery, 2302>,
     expiry: Option<u64>,
 ) -> ShortTicket<'a> {
     ShortTicket {

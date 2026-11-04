@@ -23,8 +23,13 @@ use crate::state::{PresenceSettings, ScopedChannelTypers, ScopedSpacePresenceRes
 #[tauri::command]
 pub async fn scoped_spaces_dashboard(
     state: State<'_, DesktopState>,
+    space_ids: Option<Vec<String>>,
 ) -> Result<ScopedSpacesDashboardResponse, CommandError> {
-    state.scoped_spaces_dashboard().await.map_err(Into::into)
+    match space_ids {
+        Some(ids) => state.scoped_spaces_dashboard_for(Some(ids)).await,
+        None => state.scoped_spaces_dashboard().await,
+    }
+    .map_err(Into::into)
 }
 
 #[tauri::command]

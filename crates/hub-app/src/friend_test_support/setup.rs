@@ -239,9 +239,14 @@ pub fn install_peer(
     let discovery = FriendDiscovery {
         account_id: account,
         name: hub_core::bounded::BoundedBytes::new(b"Test peer".to_vec()).unwrap(),
-        bootstrap: image.root_bootstrap,
-        authority: image.own_authority,
-        ext: Default::default(),
+        ext: hub_core::mailbox::request::FriendDiscoveryExtensions {
+            mailbox: Some(hub_core::mailbox::request::MailboxDiscovery {
+                bootstrap: image.root_bootstrap,
+                authority: image.own_authority,
+                ext: Default::default(),
+            }),
+            ..Default::default()
+        },
     };
     app.store()
         .mailbox()

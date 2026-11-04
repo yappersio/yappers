@@ -80,6 +80,8 @@ mod dm_call;
 mod dm_history;
 mod dm_typing;
 pub mod downloads;
+#[cfg(test)]
+mod limits_test_support;
 mod lock_settings;
 mod own_devices;
 mod runtime_actor;
@@ -301,7 +303,8 @@ pub use content_gc::{
 pub use content_lifecycle::{ContentAdmissionError, ContentOperationLease};
 pub use content_prepare::ContentPreparationError;
 pub use content_reconcile::{
-    ContentPinReconciliationError, ContentPinReconciliationReport, reconcile_content_pins,
+    ContentPinReconciliationError, ContentPinReconciliationReport, ContentPinReconciliationRuntime,
+    reconcile_content_pins,
 };
 pub use content_resource_policy::{
     ContentCustodyPreview, ContentCustodyReport, ContentResourceCondition, ContentResourceDecision,
@@ -696,6 +699,8 @@ pub struct HubApp {
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
     backup_buddy_wake: tokio::sync::Notify,
     physical_blob_operations: tokio::sync::Mutex<()>,
+    content_reconciliation_owner: tokio::sync::Mutex<()>,
+    content_reconciliation_wake: tokio::sync::Notify,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     /// Owner decision 2026-10-24: the cache limits held as copies arrive.
     content_custody_arrivals: content_resource_policy::CustodyArrivals,
@@ -891,6 +896,8 @@ impl HubApp {
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),
             physical_blob_operations: tokio::sync::Mutex::new(()),
+            content_reconciliation_owner: tokio::sync::Mutex::new(()),
+            content_reconciliation_wake: tokio::sync::Notify::new(),
             physical_gc_recovery_cursor: Mutex::new(None),
             content_custody_arrivals: Default::default(),
             content_custody_shown: Default::default(),
@@ -939,6 +946,10 @@ impl HubApp {
         }
     }
 
+    pub fn wake_content_reconciliation(&self) {
+        self.content_reconciliation_wake.notify_one();
+    }
+
     pub(crate) async fn acquire_physical_blob_operation(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.physical_blob_operations.lock().await
     }
@@ -965,6 +976,11 @@ impl HubApp {
         account_id: hub_core::ids::AccountId,
         now_ms: u64,
     ) -> usize {
+        let _ = self
+            .store()
+            .content_pins()
+            .request_dm_pin_repair(account_id);
+        let _ = crate::dm_pin_reconciliation::repair_page(self, account_id);
         crate::dm_pin_reconciliation::maybe_reconcile(self, device, account_id, now_ms, true)
             .map_or(0, |reconciled| reconciled.removed)
     }
@@ -972,6 +988,15 @@ impl HubApp {
     /// A DM went away: its files may have lost their last reference. DM attachment maintenance
     /// reconciles the pins on this wake (code review app-sync-dm #11).
     pub(crate) fn request_dm_pin_cleanup(&self) {
+        // A text-only deletion enqueues no hashes and wakes no file maintenance.
+        if !self
+            .store()
+            .content_pins()
+            .dm_cleanup_pending()
+            .unwrap_or(true)
+        {
+            return;
+        }
         self.dm_pin_cleanup_requested
             .store(true, std::sync::atomic::Ordering::Release);
         self.dm_pin_cleanup_wake.notify_one();
@@ -983,10 +1008,10 @@ impl HubApp {
 
     /// Replaces the pending file DMs DM pin reconciliation waits for.
     pub(crate) fn await_dm_deliveries(&self, deliveries: BTreeSet<hub_core::ids::DeliveryId>) {
-        *self
-            .dm_pin_awaited_deliveries
+        self.dm_pin_awaited_deliveries
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = deliveries;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(deliveries);
     }
 
     /// A pending delivery became terminal (receipt or cancel). If it is a file DM reconciliation
@@ -1018,6 +1043,18 @@ impl HubApp {
         scopes: impl IntoIterator<Item = StateInvalidationScope>,
     ) -> Result<StateInvalidation, StateInvalidationPublishError> {
         let mut scopes: Vec<StateInvalidationScope> = scopes.into_iter().collect();
+        if scopes.contains(&StateInvalidationScope::SpaceList)
+            && !scopes.iter().any(|scope| {
+                matches!(
+                    scope,
+                    StateInvalidationScope::Space { .. }
+                        | StateInvalidationScope::SpaceChannel { .. }
+                        | StateInvalidationScope::SpaceDashboard { .. }
+                )
+            })
+        {
+            scopes.push(StateInvalidationScope::SpacesDashboard);
+        }
         let generic_routes = scopes.contains(&StateInvalidationScope::NetworkRoutes);
         let removal_peers = scopes
             .iter()
@@ -1047,6 +1084,7 @@ impl HubApp {
         if generic_routes {
             self.network_route_changes.unknown(account_id);
         }
+        self.scoped_room_runtime.invalidate_dashboard(&scopes);
         self.state_invalidations.publish(account_id, scopes)
     }
 

@@ -37,6 +37,8 @@ pub(super) fn decision_entropy(request: &FriendRequestBody) -> DeliveryEntropy {
         .request
         .decode()
         .unwrap()
+        .mailbox()
+        .unwrap()
         .reply_ticket
         .decode()
         .unwrap()

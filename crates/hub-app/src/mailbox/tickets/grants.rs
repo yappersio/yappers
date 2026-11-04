@@ -1,4 +1,4 @@
-//! Explicit outgoing requests prepare root-free reply grants before R is signed.
+//! Outgoing requests and accepted-contact refresh prepare root-free reply grants.
 //! Existing policies/extensions remain exact; only absent grants use spec defaults.
 use super::*;
 use hub_core::mailbox::grants::{Grant, GrantKind, GrantState};
@@ -6,9 +6,10 @@ use hub_crypto::mailbox::MailboxSecret;
 use hub_store::mailbox::control::{OwnGrantChange, OwnGrantPolicy};
 
 /// Prepares durable reply authorization for the current own request stores.
-/// This is the user's outgoing request action, never an inbound-request handler.
-/// No root key, network operation, contact consent or received ticket is used.
+/// Only an explicit request action may reactivate a revoked grant.
+/// No root key, network operation or received ticket is used.
 pub fn prepare_reply_grants(
+    allow_reactivate: bool,
     store: &hub_store::Store,
     account: AccountId,
     peer: AccountId,
@@ -28,6 +29,7 @@ pub fn prepare_reply_grants(
     }
     let discovery = own_discovery(store, account, "", pins)?;
     let sources = discovery
+        .mailbox()?
         .bootstrap
         .decode()?
         .entries
@@ -68,6 +70,9 @@ pub fn prepare_reply_grants(
                     .into(),
                 );
             }
+            if !allow_reactivate {
+                return Err(hub_store::mailbox::MailboxError::PendingAuthority.into());
+            }
             OwnGrantPolicy {
                 max_items: grant.max_items,
                 max_bytes: grant.max_bytes,
@@ -90,7 +95,11 @@ pub fn prepare_reply_grants(
             account,
             peer,
             *source,
-            OwnGrantChange::Activate(policy),
+            if allow_reactivate {
+                OwnGrantChange::Activate(policy)
+            } else {
+                OwnGrantChange::EnsureActive(policy)
+            },
         )?;
     }
     Ok(sources)

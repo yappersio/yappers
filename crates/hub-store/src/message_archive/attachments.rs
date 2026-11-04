@@ -59,13 +59,13 @@ fn reverse_key(
 }
 
 /// An audience row of the table: whose archive holds the DM, and who may fetch which file.
-pub(super) struct AudienceRow {
-    pub account_id: AccountId,
-    pub audience: ArchivedAttachmentAudience,
+pub(crate) struct AudienceRow {
+    pub(crate) account_id: AccountId,
+    pub(crate) audience: ArchivedAttachmentAudience,
 }
 
 /// Decodes an audience row, `None` for a row of another key space.
-pub(super) fn decode_audience_row(
+pub(crate) fn decode_audience_row(
     key: &[u8],
     value: &[u8],
 ) -> Result<Option<AudienceRow>, MessageArchiveStoreError> {
@@ -179,6 +179,14 @@ pub(super) fn insert_attachment_rows_in_write(
             audience_key(attachment.ciphertext_blob_hash, account_id, delivery).as_slice(),
             value.as_slice(),
         )?;
+        crate::pins::dm_cleanup::archive_ref(
+            write,
+            account_id,
+            delivery_id,
+            attachment.ciphertext_blob_hash,
+            attachment.content_id,
+            direction,
+        )?;
         table.insert(
             reverse_key(
                 account_id,
@@ -212,9 +220,22 @@ pub(super) fn remove_attachment_rows_in_write(
     }
     for hash in hashes {
         table.remove(reverse_key(account_id, delivery, hash).as_slice())?;
-        table.remove(
-            audience_key(CiphertextBlobHash::from_bytes(hash), account_id, delivery).as_slice(),
-        )?;
+        let audience_key = audience_key(CiphertextBlobHash::from_bytes(hash), account_id, delivery);
+        let removed = table
+            .remove(audience_key.as_slice())?
+            .map(|value| value.value().to_vec());
+        if let Some(removed) = removed
+            && let Some(row) = decode_audience_row(&audience_key, &removed)?
+        {
+            crate::pins::dm_cleanup::archive_removed(
+                write,
+                account_id,
+                delivery_id,
+                CiphertextBlobHash::from_bytes(hash),
+                row.audience.content_id,
+                row.audience.direction,
+            )?;
+        }
     }
     Ok(())
 }

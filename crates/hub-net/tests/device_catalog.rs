@@ -1052,21 +1052,29 @@ async fn catalog_stalled_header_and_body_fail_promptly() {
         .unwrap();
         let error = tokio::time::timeout(
             Duration::from_secs(1),
-            DeviceCatalogClient::with_deadline_policy(policy).fetch(
-                &client,
-                router.endpoint().addr(),
-                &request,
-                &authority,
-                &[authority_page],
-            ),
+            // This timing fixture admits only its small response. The production population
+            // cap can exceed this deliberately tiny 300 ms exchange policy.
+            DeviceCatalogClient::with_deadline_policy(policy)
+                .with_response_frame_limit(1024 * 1024)
+                .unwrap()
+                .fetch(
+                    &client,
+                    router.endpoint().addr(),
+                    &request,
+                    &authority,
+                    &[authority_page],
+                ),
         )
         .await
         .expect("stalled catalog must fail within bounded deadline")
         .unwrap_err();
-        assert!(matches!(
-            error,
-            DeviceCatalogClientError::Frame(FrameIoError::ReadTimeout)
-        ));
+        assert!(
+            matches!(
+                error,
+                DeviceCatalogClientError::Frame(FrameIoError::ReadTimeout)
+            ),
+            "unexpected stalled-frame error: {error:?}"
+        );
 
         client.close().await;
         router.shutdown().await.unwrap();

@@ -32,11 +32,12 @@ pub(super) fn body(sender: &AccountFixture, receiver: &AccountFixture) -> Friend
             ext: Default::default(),
         })
         .unwrap();
-    request.certificate = CanonicalBytes::from_value(&certificate).unwrap();
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    request.ext.mailbox.as_mut().unwrap().certificate =
+        CanonicalBytes::from_value(&certificate).unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = sender.device.device_id();
     ticket.issuer_generation = sender.device.generation();
-    request.reply_ticket = CanonicalBytes::from_value(
+    request.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
         &sender
             .device
             .sign_mailbox_ticket(request.sender, request.recipient, ticket)

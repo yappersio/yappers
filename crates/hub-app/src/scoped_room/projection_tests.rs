@@ -1065,7 +1065,10 @@ fn mark_channel_read_publishes_invalidation_only_when_marker_advances() {
     assert_eq!(advance_invalidation.account_id, owner_account);
     assert_eq!(
         advance_invalidation.scopes.as_ref(),
-        &[StateInvalidationScope::SpaceList]
+        &[
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::SpaceDashboard { room_id }
+        ]
     );
     assert!(matches!(invalidations.try_recv(), Err(TryRecvError::Empty)));
 

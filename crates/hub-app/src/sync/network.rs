@@ -909,6 +909,13 @@ fn relationship_registry_error(
 ) -> (DeviceSyncErrorCode, DeviceSyncErrorDetail) {
     use super::RelationshipDocumentRegistryError as Error;
     match error {
+        Error::RelationshipStore(
+            hub_store::RelationshipStoreError::PublicationCasConflict
+            | hub_store::RelationshipStoreError::RetirementCasConflict,
+        ) => (
+            DeviceSyncErrorCode::CONFLICT,
+            DeviceSyncErrorDetail::PeerStateChanged,
+        ),
         // The one refusal the opener acts on: it lets the sibling pull the document itself.
         Error::Publication(error)
             if matches!(
@@ -1696,6 +1703,15 @@ mod tests {
         assert!(relationship_needs_local_pull(&refused(
             hub_store::RelationshipStoreError::PublicationCasConflict.into()
         )));
+        assert_eq!(
+            session_error_for(&refused(
+                hub_store::RelationshipStoreError::PublicationCasConflict.into()
+            )),
+            Some((
+                DeviceSyncErrorCode::CONFLICT,
+                DeviceSyncErrorDetail::PeerStateChanged
+            )),
+        );
         assert!(!relationship_needs_local_pull(&refused(
             crate::AccountViewPublicationError::EvidenceMismatch.into()
         )));

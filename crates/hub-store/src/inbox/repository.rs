@@ -746,11 +746,20 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
-    /// Plan slice S47a: records a profile card packet from an accepted
-    /// contact, processed as it is stored. The card itself goes to the
-    /// profile cache after this commit, by the caller, which verifies it
-    /// against the contact's current route first; this checks only that the
-    /// card is well formed and is the sending account's own.
+    /// Decodes a well-formed, sender-bound profile carrier before its caller changes a
+    /// derived cache. The cache owner separately checks signatures and current visibility.
+    pub fn decode_profile_card_carrier(
+        &self,
+        verified: &VerifiedPacket,
+    ) -> Result<hub_core::profile_card::ProfileCard, InboxStoreError> {
+        match super::content::prepare_profile(verified)? {
+            super::content::PreparedFriendContent::Profile(card) => Ok(card),
+            _ => Err(InboxStoreError::InvalidProfileCardCarrier),
+        }
+    }
+
+    /// Records a sender-bound profile packet from an accepted contact. Profile-cache
+    /// authority and capacity are checked separately by the caller before receipt completion.
     pub fn receive_profile_card_with_prepared_authority<F>(
         &self,
         verified: &VerifiedPacket,
@@ -760,7 +769,9 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        let prepared = super::content::prepare_profile(verified)?;
+        let prepared = super::content::PreparedFriendContent::Profile(
+            self.decode_profile_card_carrier(verified)?,
+        );
         self.receive_with_prepared_authority_hook(
             verified,
             prepared_authority,

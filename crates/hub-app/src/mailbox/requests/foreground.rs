@@ -14,10 +14,7 @@ use crate::{
 use hub_core::{
     codec::CanonicalBytes,
     ids::AccountId,
-    mailbox::{
-        request::{FriendDiscovery, RequestPlain},
-        storage_types::client_ticket::ClientControlSemanticRow,
-    },
+    mailbox::{request::RequestPlain, storage_types::client_ticket::ClientControlSemanticRow},
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{IrohEndpoint, mailbox_catalog::MailboxCatalog};
@@ -258,28 +255,73 @@ impl HubApp {
         }
         let request =
             hub_core::codec::decode_canonical_body::<RequestPlain>(event.body.as_slice())?;
+        if request.ext.direct_card.is_some() {
+            let discovery = request.discovery();
+            let invite = hub_core::friend_invite::FriendInvite::new(&discovery)
+                .map_err(|_| ControlError::TrustBinding)?;
+            crate::friend_code_resolution::import_friend_invite_on_endpoint(
+                self,
+                endpoint,
+                event.account,
+                &invite,
+            )
+            .await
+            .map_err(|error| {
+                tracing::debug!(%error, "direct request authority remains pending");
+                ControlError::TrustBinding
+            })?;
+            let resources = self
+                .mailbox_resources
+                .get(event.account)
+                .map_err(|_| ControlError::Busy)?;
+            let permit = Arc::clone(&resources.setup)
+                .try_acquire_owned()
+                .map_err(|_| ControlError::Busy)?;
+            let store = self.shared_store();
+            let raw = event.clone();
+            let lease = opportunity.lease();
+            tokio::task::spawn_blocking(move || {
+                let (_permit, _lease) = (permit, lease);
+                let snapshot = store
+                    .peer_governance()
+                    .snapshot(raw.account, raw.peer)
+                    .map_err(|_| MailboxError::PendingAuthority)?
+                    .ok_or(MailboxError::PendingAuthority)?;
+                let authority = hub_viewbase::ValidatedMailboxAuthority::validate(
+                    raw.peer,
+                    snapshot.operations,
+                )
+                .map_err(|_| MailboxError::PendingAuthority)?;
+                let prepared =
+                    store
+                        .mailbox()
+                        .prepare_live_control(&raw, authority, now, |_| None)?;
+                store.mailbox().commit_live_control(prepared)
+            })
+            .await
+            .map_err(|_| ControlError::Blocking)??;
+            let admitted =
+                admit_verified_request(Arc::clone(self), event, now, opportunity.lease())
+                    .await
+                    .map_err(Box::new)?;
+            return Ok(matches!(admitted, RequestAdmission::Published { .. }));
+        }
         let access = hub_crypto::mailbox::verify_peer_mailbox_access(
             request.sender,
-            &request.sender_bootstrap.decode()?,
-            &request.authority.decode()?,
+            &request.mailbox()?.sender_bootstrap.decode()?,
+            &request.mailbox()?.authority.decode()?,
         )
         .map_err(hub_store::mailbox::MailboxError::from)?;
         let scoped = catalog
             .with_peer_access(&access)
             .map_err(|_| ControlError::TrustBinding)?;
         let catalog = &scoped;
-        let exact = CanonicalBytes::from_value(&FriendDiscovery {
-            account_id: request.sender,
-            name: request.name,
-            bootstrap: request.sender_bootstrap,
-            authority: request.authority,
-            ext: Default::default(),
-        })?;
+        let exact = CanonicalBytes::from_value(&request.discovery())?;
         let verified = verify_discovery(event.account, exact, |store| {
             catalog.pin(store).map(|pin| pin.service_key())
         })
         .map_err(Box::new)?;
-        let locator = verified.discovery()?.authority.decode()?;
+        let locator = verified.discovery()?.mailbox()?.authority.decode()?;
         let admission = self
             .mailbox_acquisition
             .enter_fetch_until(opportunity, event.peer)

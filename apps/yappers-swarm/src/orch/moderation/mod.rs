@@ -104,6 +104,7 @@ pub struct ProbeRecord {
     pub segments: Vec<PlanSegment>,
     pub sent_at: Option<u64>,
     pub created_at_ms: Option<u64>,
+    pub position: Value,
     pub done_at: Option<u64>,
     /// `sent`, `blocked` (refused by the filter, a typed outcome),
     /// `failed`, `ambiguous` or `skipped`.
@@ -146,6 +147,8 @@ pub struct EditRecord {
     pub text: String,
     pub device: Option<String>,
     pub started_at: Option<u64>,
+    pub created_at_ms: Option<u64>,
+    pub position: Value,
     pub done_at: Option<u64>,
     /// `sent`, `blocked`, `failed`, `ambiguous` or `skipped`.
     pub outcome: String,
@@ -549,17 +552,6 @@ impl Moderation {
         done
     }
 
-    /// The rule's write, when it went through: `(started, answered)`.
-    fn rule_written(&self, space: &str) -> Option<(u64, u64)> {
-        lock(&self.records).get(space).and_then(|record| {
-            record
-                .events
-                .iter()
-                .find(|event| event.kind == "rule" && event.outcome == "ok")
-                .and_then(|event| Some((event.started_at?, event.done_at?)))
-        })
-    }
-
     /// The devices of the Space's members now that are online, with their
     /// accounts; `except` left out.
     fn member_devices(exec: &Exec, space: &PlanSpace, except: &[String]) -> Vec<(String, String)> {
@@ -667,13 +659,28 @@ impl Moderation {
                 Probe::Space(space_id),
             )
             .await;
-        // After the rule, the sending device reads it first, as the block
-        // refusal needs (a device the rule has not reached sends what it
-        // blocks, which the others then hold).
-        if let (Some(device), Some(_)) = (&device, self.rule_written(&space.id)) {
-            record.rule_known = self
-                .wait_rule_on(exec, device, space_id, &moderation.rule.entries)
-                .await;
+        // Positive cases must establish the intended causal rule, even when its write is late.
+        if let Some(device) = &device
+            && probe.at_ms >= moderation.rule_at_ms
+        {
+            let phase = moderation
+                .changes
+                .iter()
+                .rposition(|change| change.at_ms <= probe.at_ms);
+            let entries = phase.map_or_else(
+                || moderation.rule.entries.clone(),
+                |index| moderation.entries_through(index),
+            );
+            record.rule_known = self.wait_rule_on(exec, device, space_id, &entries).await;
+        }
+        if probe.approve.is_some() && !record.rule_known {
+            record.outcome = "failed".to_owned();
+            record.error = Some("holding_rule_not_reached".to_owned());
+            record.device.clone_from(&device);
+            self.record(&space.id, |space| {
+                space.probes.insert(probe.key.clone(), record);
+            });
+            return;
         }
         let sent = exec
             .act(Act {
@@ -696,6 +703,7 @@ impl Moderation {
                 record.device = Some(done.device);
                 record.sent_at = Some(done.answer.started_ms);
                 record.created_at_ms = result["createdAtMs"].as_u64();
+                record.position = result["position"].clone();
                 record.done_at = Some(done.answer.finished_ms);
                 record.revision = result["operationId"].as_str().map(str::to_owned);
                 record.screen = result["screen"].clone();
@@ -727,6 +735,8 @@ impl Moderation {
         if let Some(approve) = &probe.approve {
             exec.at(approve.at_ms).await;
             self.leak_check(exec, moderation, space, space_id, &probe, sent_at)
+                .await;
+            self.moderator_queues(exec, moderation, space, space_id, &probe)
                 .await;
             let by = self.moderator(moderation, &approve.by);
             let started = now_ms();
@@ -838,6 +848,8 @@ impl Moderation {
                     record.revision = result["operationId"].as_str().map(str::to_owned);
                     record.refused_entries = strings(&result["entries"]);
                     record.screen = result["screen"].clone();
+                    record.created_at_ms = result["createdAtMs"].as_u64();
+                    record.position = result["position"].clone();
                 }
                 Err(failed) => {
                     record.outcome = if failed.ambiguous {
@@ -959,6 +971,54 @@ impl Moderation {
                         probe.kind, read["found"][&marker]
                     ),
                 );
+            }
+        }
+    }
+
+    /// Before approving, prove that every online moderator can find the held revision.
+    async fn moderator_queues(
+        &self,
+        exec: &Exec,
+        moderation: &PlanModeration,
+        space: &PlanSpace,
+        space_id: &str,
+        probe: &PlanProbe,
+    ) {
+        let moderators = moderation.moderators();
+        let marker = probe.marker();
+        for (account, device) in Self::member_devices(exec, space, &[])
+            .into_iter()
+            .filter(|(account, _)| moderators.contains(account))
+        {
+            let deadline = Instant::now() + Duration::from_secs(45);
+            loop {
+                let read =
+                    Self::find_on(exec, &device, space_id, std::slice::from_ref(&marker)).await;
+                let queued = read.as_ref().is_some_and(|(read, _)| {
+                    read["heldMessages"]["messages"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|item| {
+                            item["message"]["content"]["text"]
+                                .as_str()
+                                .is_some_and(|text| text.contains(&marker))
+                        })
+                });
+                if queued {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    self.find(
+                        "mod_review_queue_missing",
+                        &device,
+                        &account,
+                        &probe.key,
+                        "held revision absent from moderator queue before approval".to_owned(),
+                    );
+                    break;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
             }
         }
     }

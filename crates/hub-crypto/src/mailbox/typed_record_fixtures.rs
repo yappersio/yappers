@@ -56,8 +56,8 @@ pub(super) fn recovery() -> (RootSigningKey, DeviceKeyBundle, RecoveryStart) {
             .unwrap(),
         grants: BoundedVec::new(vec![]).unwrap(),
         received: BoundedVec::new(vec![]).unwrap(),
-        own_authority: request.authority,
-        root_bootstrap: request.sender_bootstrap,
+        own_authority: request.mailbox().unwrap().authority.clone(),
+        root_bootstrap: request.mailbox().unwrap().sender_bootstrap.clone(),
         ext: Default::default(),
     };
     let metadata = RecoveryMetadata {

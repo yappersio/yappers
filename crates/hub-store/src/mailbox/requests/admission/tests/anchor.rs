@@ -27,7 +27,8 @@ fn a_new_historical_anchor_does_not_invalidate_the_governance_commit_prepared_wi
         &author,
         authorization.unsigned.governance_op_id.into_bytes(),
     );
-    request.certificate = CanonicalBytes::from_value(&certificate).unwrap();
+    request.ext.mailbox.as_mut().unwrap().certificate =
+        CanonicalBytes::from_value(&certificate).unwrap();
     let complete = validate_complete_governance(f.peer.account(), &operations).unwrap();
     let anchor = hub_viewbase::request_anchor::RequestAnchorSearch::new(
         &operations,
@@ -46,10 +47,10 @@ fn a_new_historical_anchor_does_not_invalidate_the_governance_commit_prepared_wi
             .is_none()
     );
     request.ext.author_manifest_id = Some(anchor.into_bytes());
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = author.device_id();
     ticket.issuer_generation = author.generation();
-    request.reply_ticket = CanonicalBytes::from_value(
+    request.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
         &author
             .sign_mailbox_ticket(request.sender, request.recipient, ticket)
             .unwrap(),

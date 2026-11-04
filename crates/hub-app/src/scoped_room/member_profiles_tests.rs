@@ -1402,7 +1402,7 @@ async fn install_local_card(account: &TestAccount, password: &str) {
         .prepare_local_hub_card(&account.app, system_now_ms())
         .expect("install the local card");
     crate::friend_test_support::publish_own_discovery(
-        &account.app,
+        account.app.store(),
         node.signing_device(),
         card.card(),
         system_now_ms(),

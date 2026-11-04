@@ -52,7 +52,9 @@ pub(crate) use admission::insert_in_write;
 pub(crate) use admission::{
     PreparedDirectMessage, apply_prepared_direct_message_in_write, prepare_direct_message,
 };
-pub(crate) use attachments::dm_source_revision;
+pub(crate) use attachments::{
+    decode_audience_row as decode_dm_attachment_audience, dm_source_revision,
+};
 pub(crate) use audit::audit;
 pub(crate) use carrier::{carrier_mark_in_write, note_carrier_in_write};
 pub(crate) use changes::ChangeOutcome;

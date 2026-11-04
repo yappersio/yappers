@@ -4,13 +4,13 @@
 use std::collections::BTreeMap;
 
 use hub_core::ids::{AccountId, RoomId};
+use std::sync::{Arc, PoisonError};
+mod cache;
+pub(super) use cache::DashboardCache;
 use hub_crypto::DeviceKeyBundle;
 use hub_room::ScopedChannelHistory;
 
-use super::{
-    ScopedChannelSummary, ScopedMessageContent, ScopedProjectionError, ScopedRoomUseCases,
-    governance,
-};
+use super::{ScopedChannelSummary, ScopedProjectionError, ScopedRoomUseCases, governance};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedDashboardParticipant {
@@ -38,7 +38,7 @@ pub struct ScopedSpaceDashboard {
     /// Mentions among the current unread creates of each visible channel, at most 100 each.
     pub mention_count: u32,
     pub mentions_partial: bool,
-    /// Newest reader-visible create among each channel's newest100 locally listed creates.
+    /// Newest reader-visible, undeleted create, from the activity index.
     pub last_activity_ms: Option<u64>,
     pub channels: Vec<ScopedDashboardChannel>,
 }
@@ -48,16 +48,40 @@ impl ScopedRoomUseCases {
         &self,
         device: &DeviceKeyBundle,
     ) -> Result<Vec<ScopedSpaceDashboard>, ScopedProjectionError> {
+        let rooms = self
+            .app
+            .store()
+            .room_scoped_known_rooms()
+            .map_err(super::ScopedRoomError::from)?;
+        self.spaces_dashboard_for(device, &rooms)
+    }
+
+    /// Refreshes only the named Spaces. Missing, departed and archived entries are omitted so
+    /// clients can remove those entries while retaining every unrelated cached Space.
+    pub fn spaces_dashboard_for(
+        &self,
+        device: &DeviceKeyBundle,
+        rooms: &[RoomId],
+    ) -> Result<Vec<ScopedSpaceDashboard>, ScopedProjectionError> {
         let local = self.local_account_id()?;
+        let directory = self.space_directory().ok();
         let mut dashboard = Vec::new();
-        for space in self.list_spaces()? {
-            if space.archived {
+        for room in rooms {
+            let state = governance::state(&self.app, *room)?;
+            if state.space_kind() != Some(hub_core::room_scoped_control::SpaceKind::SPACE)
+                || !state.is_member(local)
+                || state.is_archived()
+                || directory.as_deref().is_some_and(|directory| {
+                    super::space_directory::space_hidden(directory, &state, local)
+                })
+            {
                 continue;
             }
-            let state = governance::state(&self.app, space.room_id)?;
+            self.settle_permissions(*room, super::index::PermissionTarget::All)?;
+            super::index::ensure_index_ready(&self.app, *room)?;
             let member_count = state.member_count().min(u32::MAX as usize) as u32;
             let online_count = if self.presence_sharing() {
-                self.space_online_count(space.room_id)?
+                self.space_online_count(*room)?
             } else {
                 None
             };
@@ -66,15 +90,49 @@ impl ScopedRoomUseCases {
             let mut mention_count = 0u32;
             let mut mentions_partial = false;
             let mut last_activity_ms = None;
-            for summary in self.channels(space.room_id)? {
-                let Some(history) = state.channel_history(local, summary.channel_id) else {
+            for (channel, _) in state.channels() {
+                let Some(history) = state.channel_history(local, channel) else {
                     continue;
                 };
+                let marker = self
+                    .app
+                    .store()
+                    .room_scoped_read_marker(local, *room, channel)
+                    .map_err(super::ScopedRoomError::from)?;
+                let (ticket, cached) = self
+                    .app
+                    .scoped_room_runtime
+                    .dashboard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .lookup(*room, channel, &state, marker);
+                if let Some(cached) = cached {
+                    unread_count = unread_count.saturating_add(cached.summary.unread_count);
+                    mention_count = mention_count.saturating_add(cached.mention_count);
+                    mentions_partial |= cached.mentions_partial;
+                    last_activity_ms = last_activity_ms.max(cached.last_activity_ms);
+                    channels.push(cached);
+                    continue;
+                }
+                let Some(summary) = self.project_channel_summary(*room, channel, local, &state)?
+                else {
+                    continue;
+                };
+                #[cfg(test)]
+                {
+                    self.app
+                        .scoped_room_runtime
+                        .dashboard
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .channel_builds += 1;
+                }
                 let text =
                     summary.channel_type == hub_core::room_scoped_control::RoomChannelType::TEXT;
+                // The existing mention query and its counting semantics are unchanged.
                 let (channel_mentions, channel_partial) = if text {
                     let (mentions, partial) =
-                        self.unread_mentions(space.room_id, summary.channel_id, local, history)?;
+                        self.unread_mentions(*room, summary.channel_id, local, history)?;
                     (
                         mentions,
                         partial || summary.unread_count >= super::MAX_SCOPED_CHANNEL_UNREAD_COUNT,
@@ -83,14 +141,14 @@ impl ScopedRoomUseCases {
                     (0, false)
                 };
                 let activity = if text {
-                    self.dashboard_activity(device, space.room_id, &summary, history)?
+                    self.dashboard_activity(device, *room, &summary, history)?
                 } else {
                     None
                 };
                 let mut participants: BTreeMap<AccountId, ScopedDashboardParticipant> =
                     BTreeMap::new();
                 if !text {
-                    for person in self.voice_participants(space.room_id, summary.channel_id)? {
+                    for person in self.voice_participants(*room, summary.channel_id)? {
                         if !state.is_member(person.account_id) {
                             continue;
                         }
@@ -113,16 +171,27 @@ impl ScopedRoomUseCases {
                 mention_count = mention_count.saturating_add(channel_mentions);
                 mentions_partial |= channel_partial;
                 last_activity_ms = last_activity_ms.max(activity);
-                channels.push(ScopedDashboardChannel {
+                let channel = ScopedDashboardChannel {
                     summary,
                     mention_count: channel_mentions,
                     mentions_partial: channel_partial,
                     last_activity_ms: activity,
                     participants: participants.into_values().collect(),
-                });
+                };
+                self.app
+                    .scoped_room_runtime
+                    .dashboard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .store(*room, channel.summary.channel_id, ticket, channel.clone());
+                channels.push(channel);
             }
+            channels.sort_by_key(|channel| {
+                super::projection::channel_sort_key(&state, &channel.summary)
+            });
+
             dashboard.push(ScopedSpaceDashboard {
-                room_id: space.room_id,
+                room_id: *room,
                 member_count,
                 online_count,
                 unread_count,
@@ -142,16 +211,15 @@ impl ScopedRoomUseCases {
         channel: &ScopedChannelSummary,
         history: ScopedChannelHistory,
     ) -> Result<Option<u64>, ScopedProjectionError> {
-        let (window, _) = self.timeline_scan(room_id, channel.channel_id, history, None, 100)?;
-        for (_, operation_id) in window.into_iter().rev() {
-            let view =
-                self.scoped_message_view(device, room_id, channel.channel_id, operation_id)?;
-            if let Some(view) = view
-                && !matches!(view.content, ScopedMessageContent::Deleted)
-            {
-                return Ok(Some(view.created_at_ms));
-            }
-        }
-        Ok(None)
+        let _ = device;
+        Ok(super::index::latest_activity(
+            &self.app,
+            room_id,
+            channel.channel_id,
+            history,
+        )?)
     }
 }
+
+#[cfg(test)]
+mod tests;

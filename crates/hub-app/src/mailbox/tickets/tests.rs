@@ -96,7 +96,17 @@ fn current_device_issues_request_reply_ticket_and_retired_ledger_cannot_be_reiss
         |_| Some(owner_service().public_key()),
     )
     .unwrap();
-    assert_eq!(request.reply_ticket.decode().unwrap().stores.len(), 2);
+    assert_eq!(
+        request
+            .mailbox()
+            .unwrap()
+            .reply_ticket
+            .decode()
+            .unwrap()
+            .stores
+            .len(),
+        2
+    );
     assert_eq!(
         f.store
             .mailbox()

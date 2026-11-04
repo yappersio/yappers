@@ -16,11 +16,11 @@ pub(super) fn request() -> RequestPlain {
     result.name = BoundedBytes::new(vec![b'N'; 128]).unwrap();
     result.greeting = BoundedBytes::new(vec![b'G'; 512]).unwrap();
     result.created_at = u64::MAX;
-    let mut cert = result.certificate.decode().unwrap();
+    let mut cert = result.mailbox().unwrap().certificate.decode().unwrap();
     cert.device_generation = u32::MAX;
     cert.ext = ext();
-    result.certificate = CanonicalBytes::from_value(&cert).unwrap();
-    let mut ticket = result.reply_ticket.decode().unwrap();
+    result.ext.mailbox.as_mut().unwrap().certificate = CanonicalBytes::from_value(&cert).unwrap();
+    let mut ticket = result.mailbox().unwrap().reply_ticket.decode().unwrap();
     let template: StoreTicket = ticket.stores.as_slice().first().unwrap().decode().unwrap();
     ticket.stores = BoundedVec::new(
         (1..=2)
@@ -42,8 +42,9 @@ pub(super) fn request() -> RequestPlain {
         unknown: ext().unknown,
         ..Default::default()
     };
-    result.reply_ticket = CanonicalBytes::from_value(&ticket).unwrap();
-    let mut bootstrap = result.sender_bootstrap.decode().unwrap();
+    result.ext.mailbox.as_mut().unwrap().reply_ticket =
+        CanonicalBytes::from_value(&ticket).unwrap();
+    let mut bootstrap = result.mailbox().unwrap().sender_bootstrap.decode().unwrap();
     bootstrap.epoch = u32::MAX;
     bootstrap.entries = BoundedVec::new(
         (1..=2)
@@ -59,8 +60,9 @@ pub(super) fn request() -> RequestPlain {
     )
     .unwrap();
     bootstrap.ext.unknown = ext().unknown;
-    result.sender_bootstrap = CanonicalBytes::from_value(&bootstrap).unwrap();
-    let mut locator = result.authority.decode().unwrap();
+    result.ext.mailbox.as_mut().unwrap().sender_bootstrap =
+        CanonicalBytes::from_value(&bootstrap).unwrap();
+    let mut locator = result.mailbox().unwrap().authority.decode().unwrap();
     let template = locator.routes.as_slice().first().unwrap().decode().unwrap();
     locator.routes = BoundedVec::new(
         (1..=2)
@@ -79,9 +81,10 @@ pub(super) fn request() -> RequestPlain {
     )
     .unwrap();
     locator.ext = ext();
-    result.authority = CanonicalBytes::from_value(&locator).unwrap();
+    result.ext.mailbox.as_mut().unwrap().authority = CanonicalBytes::from_value(&locator).unwrap();
     result.ext = RequestPlainExtensions {
         author_manifest_id: Some([9; 32]),
+        mailbox: result.ext.mailbox.take(),
         ..Default::default()
     };
     result.ext.unknown.push(2, vec![8; 27]);

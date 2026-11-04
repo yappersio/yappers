@@ -19,7 +19,7 @@ impl MailboxRepository<'_> {
     pub fn cache_request_discovery(
         &self,
         local: AccountId,
-        exact: &CanonicalBytes<FriendDiscovery, 2105>,
+        exact: &CanonicalBytes<FriendDiscovery, 2302>,
         pins: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
     ) -> MailboxResult<()> {
         let discovery = exact.decode()?;
@@ -28,12 +28,23 @@ impl MailboxRepository<'_> {
                 "request discovery account scope",
             ));
         }
-        hub_crypto::mailbox::verify_bootstrap_access(
-            discovery.account_id,
-            &discovery.bootstrap.decode()?,
-            &discovery.authority.decode()?,
-            pins,
-        )?;
+        if let Some(card) = &discovery.ext.direct_card {
+            let card = decode_canonical_body::<hub_core::hub_card::HubCard>(card.as_slice())?;
+            let manifest = self
+                .store
+                .manifests()
+                .get_trusted(discovery.account_id, card.unsigned.manifest_id)
+                .map_err(|_| MailboxError::PendingAuthority)?
+                .ok_or(MailboxError::PendingAuthority)?;
+            hub_crypto::verify_hub_card(&card, &manifest)?;
+        } else {
+            hub_crypto::mailbox::verify_bootstrap_access(
+                discovery.account_id,
+                &discovery.mailbox()?.bootstrap.decode()?,
+                &discovery.mailbox()?.authority.decode()?,
+                pins,
+            )?;
+        }
         let tx = crate::durable_write(&self.store.database())?;
         crate::mailbox::control::persistence::put(
             &tx,
@@ -52,16 +63,16 @@ impl MailboxRepository<'_> {
         &self,
         local: AccountId,
         peer: AccountId,
-    ) -> MailboxResult<Option<CanonicalBytes<FriendDiscovery, 2105>>> {
+    ) -> MailboxResult<Option<CanonicalBytes<FriendDiscovery, 2302>>> {
         let read = self.store.database().begin_read()?;
         let table = read.open_table(schema::MAILBOX_CONTROL)?;
         let Some(value) = table.get(key(local, peer).as_slice())? else {
             return Ok(None);
         };
-        if value.value().len() > 2105 {
+        if value.value().len() > 2302 {
             return Err(MailboxError::Integrity("cached request discovery bound"));
         }
-        let exact = CanonicalBytes::<FriendDiscovery, 2105>::from_bytes_preserving_unknown(
+        let exact = CanonicalBytes::<FriendDiscovery, 2302>::from_bytes_preserving_unknown(
             value.value().to_vec(),
         )?;
         if exact.decode()?.account_id != peer || local == peer {

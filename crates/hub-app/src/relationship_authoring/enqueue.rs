@@ -97,7 +97,15 @@ impl FriendRequestAuthoring<'_> {
             crate::mailbox::receipts::receipt_emission_enabled(self.app.store(), local_account)?;
         let content_type = ContentType::new(FRIEND_DECISION_CONTENT_TYPE.to_owned())
             .map_err(|_| AcceptFriendRequestError::InvalidDecisionContentType)?;
-        let follow_up = if draft.decision_kind == FriendDecisionKind::ACCEPTED {
+        let follow_up = if draft.decision_kind == FriendDecisionKind::ACCEPTED
+            && draft.acceptance.is_some_and(|plan| plan.has_reply_ticket())
+            && self
+                .app
+                .store()
+                .mailbox()
+                .current_control_image(local_account)?
+                .is_some()
+        {
             Some(
                 crate::mailbox::tickets::stage_exchange_draft(
                     self.app,

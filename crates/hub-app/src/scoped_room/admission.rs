@@ -1809,6 +1809,15 @@ impl ScopedRoomUseCases {
             let mut next = Vec::new();
             for operation in waiting {
                 let operation_id = operation.unsigned.operation_id;
+                if index_batch.oversized_message_object(&operation, &carried_objects)? {
+                    report.rejected.push(ScopedAdmissionRejection {
+                        operation_id,
+                        reason: ScopedAdmissionRejectReason::Authorization(
+                            hub_room::ScopedRejectReason::InvalidPayload,
+                        ),
+                    });
+                    continue;
+                }
                 match index_batch.judge(&operation)? {
                     ContentJudgment::Store(row) => {
                         index_batch.store(&operation, row)?;
@@ -3049,9 +3058,13 @@ impl ScopedRoomUseCases {
             || roles_changed
             || space_summary_changed
         {
-            let _ = self
-                .app
-                .publish_state_invalidation(local_account_id, [StateInvalidationScope::SpaceList]);
+            let _ = self.app.publish_state_invalidation(
+                local_account_id,
+                [
+                    StateInvalidationScope::SpaceList,
+                    StateInvalidationScope::SpaceDashboard { room_id },
+                ],
+            );
         }
         if channel_ids.is_empty() {
             let scopes = [StateInvalidationScope::Space { room_id }];

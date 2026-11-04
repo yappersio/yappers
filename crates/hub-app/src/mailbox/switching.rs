@@ -1364,9 +1364,19 @@ pub(in crate::mailbox) fn stage_friend_update(
         return Ok(());
     }
     let catalog = app.mailbox_catalog()?;
-    super::tickets::prepare_reply_grants(app.store(), account, job.peer, device, |store| {
-        catalog.pin(store).map(|pin| pin.service_key())
-    })?;
+    let before = app.store().mailbox().own_control_revision(account)?;
+    let grants = super::tickets::prepare_reply_grants(
+        false,
+        app.store(),
+        account,
+        job.peer,
+        device,
+        |store| catalog.pin(store).map(|pin| pin.service_key()),
+    );
+    if before != app.store().mailbox().own_control_revision(account)? {
+        app.notify_account_state_changed(account);
+    }
+    grants?;
     for provider in app.mailbox_providers()? {
         let pin = catalog
             .pin(provider)

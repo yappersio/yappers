@@ -58,6 +58,7 @@ use hub_core::{
         RoomChannelType, RoomScopedDenialKind, RoomScopedJoinPolicy, RoomWordFilterEntry,
         RoomWordFilterSetAction, derive_space_key_line_id,
     },
+    room_scoped_governance::{SpaceField, SubjectKey},
     wire::Ed25519PublicKey,
 };
 
@@ -337,6 +338,8 @@ pub struct GovernanceState {
     /// Every account with an effective incarnation, to its incarnations.
     incarnations: Sharded<AccountId, BTreeSet<RoomOperationId>>,
     members: Sharded<AccountId, Member>,
+    /// Distinct current incarnations holding each role, maintained with member replacement.
+    role_member_counts: Sharded<RoomOperationId, usize>,
     report_moderators: usize,
     bans: Sharded<AccountId, BTreeSet<RoomOperationId>>,
     /// Each account to the effective invites to it, neither accepted nor
@@ -398,6 +401,7 @@ impl GovernanceState {
             placements: Sharded::default(),
             incarnations: Sharded::default(),
             members: Sharded::default(),
+            role_member_counts: Sharded::default(),
             report_moderators: 0,
             bans: Sharded::default(),
             open_invites: Sharded::default(),
@@ -475,6 +479,7 @@ impl GovernanceState {
             placements,
             incarnations,
             members,
+            role_member_counts,
             report_moderators,
             bans,
             open_invites,
@@ -871,6 +876,14 @@ fn conflict_key(ctx: &Ctx<'_>, node: NodeId) -> (u8, Precedence, u64, RoomOperat
 /// Of `subject`'s effective records that `sets`, the current one: of those
 /// no other one had seen, the greatest by the conflict order.
 fn current(ctx: &Ctx<'_>, subject: SubjectId, sets: impl Fn(&Action) -> bool) -> Option<NodeId> {
+    current_among(ctx, subject, |node| sets(&ctx.graph().nodes[node].action))
+}
+
+fn current_among(
+    ctx: &Ctx<'_>,
+    subject: SubjectId,
+    includes: impl Fn(NodeId) -> bool,
+) -> Option<NodeId> {
     let graph = ctx.graph();
     let effective: Vec<NodeId> = ctx
         .subject(subject)
@@ -878,7 +891,7 @@ fn current(ctx: &Ctx<'_>, subject: SubjectId, sets: impl Fn(&Action) -> bool) ->
         .copied()
         .filter(|node| {
             let record = &graph.nodes[*node];
-            record.verdict.is_effective() && sets(&record.action)
+            record.verdict.is_effective() && includes(*node)
         })
         .collect();
     effective
@@ -912,6 +925,27 @@ fn level_of(mode: RoomChannelAccessMode) -> u8 {
 }
 
 impl GovernanceEvaluator {
+    /// Each word-filter part at a signed anchor, using the ordinary subject resolver.
+    #[must_use]
+    pub fn word_filter_records_at(&self, heads: &[RoomOperationId]) -> Vec<RoomOperationId> {
+        let ctx = self.quiet();
+        std::iter::once(SubjectId::of(&SubjectKey::SpaceField(
+            SpaceField::WordFilter,
+        )))
+        .chain(
+            (0..hub_core::limits::ROOM_WORD_FILTER_PAGES)
+                .filter_map(|page| u8::try_from(page).ok())
+                .map(SubjectId::WordFilterPage),
+        )
+        .filter_map(|subject| {
+            current_among(&ctx, subject, |node| {
+                self.anchor_holds(heads, ctx.graph().nodes[node].id())
+            })
+        })
+        .map(|node| ctx.graph().nodes[node].id())
+        .collect()
+    }
+
     /// The governance every read goes through, from the current verdicts
     /// (see the `state` module documentation), built from nothing:
     /// O(stored records). [`GovernanceEvaluator::current_state`] keeps it
@@ -1077,7 +1111,7 @@ impl GovernanceState {
             .expect("loss takes the holder")
             .clone();
         for account in accounts {
-            state.members.insert(account, member.clone());
+            state.replace_member(account, Some(member.clone()));
             takes.accounts.insert(account, taken.clone());
         }
         state.takes.insert(loss, takes);
@@ -1618,6 +1652,34 @@ impl GovernanceState {
             .get(&account_id)
             .map(|member| member.roles.keys().copied().collect())
             .unwrap_or_default()
+    }
+
+    /// Constant-time keyed read; Roles queries never enumerate the member roster.
+    #[must_use]
+    pub fn role_member_count(&self, role_id: RoomOperationId) -> usize {
+        self.role_member_counts.get(&role_id).copied().unwrap_or(0)
+    }
+
+    fn replace_member(&mut self, account: AccountId, member: Option<Member>) {
+        let before = self.members.get(&account);
+        let old_roles: BTreeSet<_> = before
+            .into_iter()
+            .flat_map(|m| m.roles.keys().copied())
+            .collect();
+        let new_roles: BTreeSet<_> = member
+            .iter()
+            .flat_map(|m| m.roles.keys().copied())
+            .collect();
+        for role in old_roles.difference(&new_roles) {
+            let count = self.role_member_count(*role) - 1;
+            self.role_member_counts
+                .set(*role, (count != 0).then_some(count));
+        }
+        for role in new_roles.difference(&old_roles) {
+            self.role_member_counts
+                .insert(*role, self.role_member_count(*role) + 1);
+        }
+        self.members.set(account, member);
     }
 
     /// One standing role: its current name and mask. `None` for an id no
@@ -2193,8 +2255,13 @@ impl GovernanceState {
         self.join_histories.get(&membership_operation_id).copied()
     }
 
-    /// Every live pin of the channel, as (pin, pinned message create),
-    /// ascending by pin: an effective pin no effective unpin names.
+    /// Number of live pins, available without enumerating the pin collection.
+    #[must_use]
+    pub fn live_pin_count(&self, channel_id: RoomChannelId) -> usize {
+        self.pins.get(&channel_id).map_or(0, BTreeMap::len)
+    }
+
+    /// Every live pin of the channel, as (pin, pinned message create), ascending by pin.
     pub fn live_pins(
         &self,
         channel_id: RoomChannelId,
@@ -2479,6 +2546,54 @@ mod member_range_tests {
             appointments: BTreeSet::new(),
             roles: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn role_counts_track_distinct_members_incarnations_and_removal_without_query_walks() {
+        let role = RoomOperationId::from_bytes([42; 32]);
+        let mut state = GovernanceState::empty(RoomId::from_bytes([9; 32]));
+        for n in 1..=20_000_u32 {
+            let mut bytes = [0; 32];
+            bytes[..4].copy_from_slice(&n.to_be_bytes());
+            let key = AccountId::from_bytes(bytes);
+            let mut m = member(key);
+            m.roles.insert(
+                role,
+                BTreeSet::from([role, RoomOperationId::from_bytes([43; 32])]),
+            );
+            state.replace_member(key, Some(m));
+            if n == 5_000 || n == 20_000 {
+                GovernanceState::take_member_visits_for_test();
+                let start = std::time::Instant::now();
+                let old_count = state
+                    .members()
+                    .filter(|(id, _)| state.member_roles(*id).contains(&role))
+                    .count();
+                let before = start.elapsed();
+                assert_eq!(GovernanceState::take_member_visits_for_test(), n as usize);
+                let start = std::time::Instant::now();
+                assert_eq!(state.role_member_count(role), old_count);
+                let after = start.elapsed();
+                assert_eq!(GovernanceState::take_member_visits_for_test(), 0);
+                eprintln!(
+                    "LIMIT-04 members={n} old_member_visits={n} new_member_visits=0 before={before:?} after={after:?}"
+                );
+            }
+        }
+        let key = AccountId::from_bytes({
+            let mut b = [0; 32];
+            b[..4].copy_from_slice(&1_u32.to_be_bytes());
+            b
+        });
+        let snapshot = state.clone();
+        let same_member = state.members.get(&key).unwrap().clone();
+        state.replace_member(key, Some(same_member));
+        assert_eq!(state.role_member_count(role), 20_000);
+        state.replace_member(key, None);
+        assert_eq!(state.role_member_count(role), 19_999);
+        state.replace_member(key, Some(member(key))); // rejoin without old roles
+        assert_eq!(state.role_member_count(role), 19_999);
+        assert_eq!(snapshot.role_member_count(role), 20_000);
     }
 
     #[test]

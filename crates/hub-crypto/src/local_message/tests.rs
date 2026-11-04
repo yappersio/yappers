@@ -294,3 +294,28 @@ impl EntropySource for FillEntropy {
         Ok(())
     }
 }
+
+#[test]
+fn text_sealing_and_opening_refuse_more_than_four_thousand_characters() {
+    let (device, binding) = fixture(1);
+    for (length, valid) in [(4000, true), (4001, false)] {
+        let text = "x".repeat(length);
+        assert_eq!(
+            seal_local_message(&device, &binding, text.as_bytes(), &mut FillEntropy(10)).is_ok(),
+            valid
+        );
+        // A modified writer can encrypt bytes while bypassing the public sealing check.
+        let sealed = seal_with_domains(
+            &device,
+            &binding,
+            text.as_bytes(),
+            &TEXT_DOMAINS,
+            &mut FillEntropy(20),
+        )
+        .unwrap();
+        assert_eq!(
+            open_local_message(&device, &binding, &sealed).is_ok(),
+            valid
+        );
+    }
+}

@@ -181,7 +181,7 @@ pub use signing::{
     verify_device_operation, verify_device_route_signature, verify_friend_cancellation_signature,
     verify_friend_rejection_signature, verify_friend_request_signature,
     verify_hub_card_governance_bootstrap_anchor_signature,
-    verify_hub_card_governance_bootstrap_page_signature,
+    verify_hub_card_governance_bootstrap_page_signature, verify_hub_card_signature,
     verify_manifest_authority_binding_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
     verify_media_admission_lease_signature, verify_media_key_grant_signature,

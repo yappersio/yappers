@@ -9,6 +9,61 @@ use hub_core::{
 };
 
 #[test]
+fn three_thousand_friends_and_blocks_merge_by_key() {
+    let friend = |n| AccountContact {
+        account_id: crate::limits_test_support::account(n),
+        state: AccountContactState::Accepted,
+        request_id: None,
+        profile: None,
+        can_accept: false,
+        can_ignore: false,
+        can_block: true,
+    };
+    let friends: Vec<_> = (1..=3_000).map(friend).collect();
+    let blocks: Vec<_> = (3_001..=6_000)
+        .map(crate::limits_test_support::account)
+        .collect();
+    let mut old = friends.clone();
+    let mut comparisons = 0_u64;
+    let start = std::time::Instant::now();
+    for &blocked in &blocks {
+        if old.iter().all(|contact| {
+            comparisons += 1;
+            contact.account_id != blocked
+        }) {
+            old.push(AccountContact {
+                account_id: blocked,
+                state: AccountContactState::Blocked,
+                request_id: None,
+                profile: None,
+                can_accept: false,
+                can_ignore: false,
+                can_block: false,
+            });
+        }
+    }
+    let before = start.elapsed();
+    assert_eq!(comparisons, 13_498_500);
+    let start = std::time::Instant::now();
+    let contacts = merge_blocks(
+        friends.into_iter().map(|c| (c.account_id, c)).collect(),
+        blocks,
+    );
+    let after = start.elapsed();
+    assert_eq!(contacts.len(), 6_000);
+    assert_eq!(contacts.into_values().collect::<Vec<_>>(), old);
+    // Existing canonical contacts win over duplicate private-index rows.
+    let contacts = merge_blocks(
+        [(friend(1).account_id, friend(1))].into(),
+        [friend(1).account_id],
+    );
+    assert_eq!(contacts[&friend(1).account_id], friend(1));
+    eprintln!(
+        "LIMIT-06 friends=3000 blocks=3000 old_comparisons={comparisons} new_keyed_insertions=3000 before={before:?} after={after:?}"
+    );
+}
+
+#[test]
 fn maps_every_closed_contact_state() {
     assert_eq!(
         contact_state(ContactState::PENDING).unwrap(),

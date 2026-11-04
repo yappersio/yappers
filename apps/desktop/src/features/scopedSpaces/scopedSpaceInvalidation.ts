@@ -183,7 +183,12 @@ export function applyScopedInvalidation(
   // The dashboard summary is local-only and changes with text/read, membership, presence or
   // voice events. It is recomputed only while a dashboard is shown, once per burst and after the
   // loads above (R3-02).
-  if (scopes.some((scope) => ["spaceList", "space", "spaceChannel", "spacePresence"].includes(scope.kind))) {
-    scheduleScopedSpacesDashboardRefresh(store);
+  const dashboardSpaces = new Set<string>();
+  for (const scope of scopes) {
+    if (["space", "spaceChannel", "spacePresence", "spaceDashboard", "spaceMemberProfiles"].includes(scope.kind) && "spaceId" in scope) dashboardSpaces.add(scope.spaceId);
   }
+  if (scopes.some((scope) => scope.kind === "spacesDashboard")) scheduleScopedSpacesDashboardRefresh(store);
+  else if (dashboardSpaces.size) scheduleScopedSpacesDashboardRefresh(store, [...dashboardSpaces]);
+  else if (scopes.some((scope) => scope.kind === "spaceList")) scheduleScopedSpacesDashboardRefresh(store);
+
 }

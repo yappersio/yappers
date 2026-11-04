@@ -15,6 +15,8 @@ use hub_crypto::{DeviceKeyBundle, EntropySource};
 
 /// Ephemeral UI/owner input; only signed R and the existing intent are persisted.
 pub struct RequestAuthorInput<'a> {
+    /// A verified live card selects direct-only composition; absence selects mailbox credentials.
+    pub direct_card: Option<&'a hub_core::hub_card::HubCard>,
     /// Local account whose current device owns this explicit request action.
     pub account: hub_core::ids::AccountId,
     /// Request identity, peer, exact name/greeting and original corrected time.
@@ -101,14 +103,12 @@ pub fn author_request(
             )
             .into());
         }
-        let certificate = request.certificate.decode()?;
-        if certificate.device_id != device.device_id()
-            || certificate.device_generation != device.generation()
+        let signer = hub_crypto::mailbox::verify_live_request_signature(&request, intent.peer)
+            .map_err(hub_store::mailbox::MailboxError::from)?;
+        if signer.device_id != device.device_id() || signer.device_generation != device.generation()
         {
             return Err(RequestAuthorError::Creator);
         }
-        hub_crypto::mailbox::verify_request_author(&request, intent.peer, &certificate)
-            .map_err(hub_store::mailbox::MailboxError::from)?;
         intent
     } else {
         let recipient = store
@@ -121,16 +121,9 @@ pub fn author_request(
                 )
             })?;
         let recipient: FriendDiscovery = recipient.decode()?;
-        let certificate = store
-            .mailbox()
-            .preferred_device_certificate(account, device.device_id())?
-            .ok_or_else(|| {
-                repository(
-                    "creator certificate",
-                    hub_store::mailbox::MailboxError::PendingAuthority,
-                )
-            })?
-            .decode()?;
+        if recipient.ext.direct_card.is_some() && input.direct_card.is_none() {
+            return Err(hub_store::mailbox::MailboxError::PendingAuthority.into());
+        }
         if input.draft.created_at
             > input
                 .now_ms
@@ -143,8 +136,47 @@ pub fn author_request(
         {
             return Err(RequestAuthorError::Closed);
         }
-        prepare_reply_grants(store, account, input.draft.recipient, device, &pins)?;
-        let request = compose_request(store, account, device, &certificate, input.draft, &pins)?;
+        let request = if let Some(card) = input.direct_card {
+            device
+                .sign_mailbox_request(hub_core::mailbox::request::RequestPlain {
+                    request_id: input.draft.request_id,
+                    sender: account,
+                    recipient: input.draft.recipient,
+                    name: hub_core::bounded::BoundedBytes::new(
+                        input.draft.name.as_bytes().to_vec(),
+                    )
+                    .map_err(|_| TicketIssueError::Bound)?,
+                    greeting: hub_core::bounded::BoundedBytes::new(
+                        input.draft.greeting.as_bytes().to_vec(),
+                    )
+                    .map_err(|_| TicketIssueError::Bound)?,
+                    created_at: input.draft.created_at,
+                    signature: hub_core::wire::Ed25519Signature::from_bytes([0; 64]),
+                    ext: hub_core::mailbox::request::RequestPlainExtensions {
+                        author_manifest_id: Some(card.unsigned.manifest_id.into_bytes()),
+                        direct_card: Some(
+                            device
+                                .encode_direct_friend_card(card)
+                                .map_err(hub_store::mailbox::MailboxError::from)?,
+                        ),
+                        ..Default::default()
+                    },
+                })
+                .map_err(hub_store::mailbox::MailboxError::from)?
+        } else {
+            let certificate = store
+                .mailbox()
+                .preferred_device_certificate(account, device.device_id())?
+                .ok_or_else(|| {
+                    repository(
+                        "creator certificate",
+                        hub_store::mailbox::MailboxError::PendingAuthority,
+                    )
+                })?
+                .decode()?;
+            prepare_reply_grants(true, store, account, input.draft.recipient, device, &pins)?;
+            compose_request(store, account, device, &certificate, input.draft, &pins)?
+        };
         let prepared = store
             .mailbox()
             .prepare_request_intent(request, &recipient, input.now_ms, pins, entropy)

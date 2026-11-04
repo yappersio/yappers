@@ -462,7 +462,7 @@ impl LocalAccount {
     /// Confirms mailbox publications before returning a shareable fixture invite.
     fn published_invite(&self) -> FriendInvite {
         crate::friend_test_support::publish_own_discovery(
-            &self.app,
+            self.app.store(),
             &self.device,
             &self.card,
             NOW_MS,
@@ -1035,6 +1035,8 @@ async fn the_friend_code_follows_current_discovery_components() {
         resolved
             .discovery()
             .unwrap()
+            .mailbox()
+            .unwrap()
             .bootstrap
             .decode()
             .unwrap()
@@ -1054,6 +1056,11 @@ async fn a_large_live_card_keeps_discovery_bounded_and_can_still_be_befriended()
     let code = codes.friend_code(&registry, &before, NOW_MS).await.unwrap();
     let large = rotated_card(&alice, 2, padding_relay_urls(&alice));
     assert!(encode_canonical_body(&large).unwrap().len() > QR_HUB_CARD_PAYLOAD_BYTES);
+    let direct = alice.device.encode_direct_friend_card(&large).unwrap();
+    let compact: HubCard = hub_core::codec::decode_canonical_body(direct.as_slice()).unwrap();
+    assert!(compact.unsigned.inline_manifest_proof.is_none());
+    assert_eq!(compact.unsigned.route, large.unsigned.route);
+    hub_crypto::verify_hub_card(&compact, alice.authority.manifest()).unwrap();
     alice.app.install_local_hub_card(&large, 2_000).unwrap();
     assert!(!codes.follow_current_card(&alice.device, NOW_MS).unwrap());
     codes.republish(&registry, NOW_MS).await.unwrap();
@@ -1069,10 +1076,12 @@ async fn a_large_live_card_keeps_discovery_bounded_and_can_still_be_befriended()
         panic!("expected friend discovery");
     };
     assert_eq!(resolved.discovery_bytes(), before.discovery_bytes());
-    assert!(resolved.discovery_bytes().len() <= 2105);
+    assert!(resolved.discovery_bytes().len() <= 2302);
     assert!(
         resolved
             .discovery()
+            .unwrap()
+            .mailbox()
             .unwrap()
             .authority
             .decode()
@@ -1285,14 +1294,14 @@ fn rotated_card(local: &LocalAccount, rotation_epoch: u32, relay_urls: Vec<Strin
 
 /// Four relay URLs that take `local`'s card past the 2 KB an invite holds
 /// while its inline proof rides along, and leave it well within them without
-/// the proof and the route.
+/// the proof.
 fn padding_relay_urls(local: &LocalAccount) -> Vec<String> {
+    let routed = rotated_card(local, 2, Vec::new());
     let bare = local
         .device
         .sign_hub_card(HubCardUnsigned {
-            route: None,
             inline_manifest_proof: None,
-            ..local.card.unsigned.clone()
+            ..routed.unsigned
         })
         .unwrap();
     let room = QR_HUB_CARD_PAYLOAD_BYTES - encode_canonical_body(&bare).unwrap().len() - 128;
@@ -1591,6 +1600,7 @@ async fn time_a_fresh_friend_code(
     use hub_net::short_code_registry::{PkarrShortCodeRegistry, test_support::SimulatedRelay};
 
     let alice = running_account(ALICE_WORDS, "timed-friend-code", marker).await;
+    let invite = alice.published_invite();
     let relay = SimulatedRelay::limited();
     let registry = Arc::new(PkarrShortCodeRegistry::over_simulated(&[&relay]));
     let up = tokio::time::Instant::now();
@@ -1608,7 +1618,7 @@ async fn time_a_fresh_friend_code(
     let code = alice
         .app
         .short_codes()
-        .friend_code(registry.as_ref(), &alice.code_invite(), NOW_MS)
+        .friend_code(registry.as_ref(), &invite, NOW_MS)
         .await
         .unwrap();
     let shown = up.elapsed();

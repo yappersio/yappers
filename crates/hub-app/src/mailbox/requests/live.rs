@@ -51,7 +51,7 @@ impl ControlCoordinator {
             if actual != claim || actual.handled {
                 return Err(hub_store::mailbox::MailboxError::StateChanged);
             }
-            let certificate = request.certificate.decode()?;
+            let certificate = request.mailbox()?.certificate.decode()?;
             hub_crypto::mailbox::verify_request_author(&request, claim.account, &certificate)?;
             Ok::<_, hub_store::mailbox::MailboxError>((
                 request,
@@ -69,7 +69,7 @@ impl ControlCoordinator {
             .map_err(|_| ControlError::Blocking)??;
             return Ok(ControlTurn::Expired);
         }
-        let locator = request.authority.decode()?;
+        let locator = request.mailbox()?.authority.decode()?;
         let pins = super::trust::pinned_sources(&locator, sources, pins)?;
         let mut attempt = [0; 16];
         attempt.copy_from_slice(event.identity.get(..16).ok_or(ControlError::TrustBinding)?);

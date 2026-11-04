@@ -65,14 +65,18 @@ pub(crate) async fn send_friend_request_on_endpoint(
             .await
             .ok()
     };
-    let _ = tokio::time::timeout_at(direct_deadline, direct).await;
+    let _ = direct_opportunity(direct_deadline, direct).await;
     // R's empty EOF carries no authenticated admission receipt.
     Ok(FriendControlDelivery {
         peer_account: peer_card.unsigned.account_id,
         request_id: authored.request_id,
         delivery_id: None,
         packet_id: None,
-        path: FriendDeliveryPath::Deferred,
+        path: if authored.request.request.decode()?.ext.direct_card.is_some() {
+            FriendDeliveryPath::DirectOnly
+        } else {
+            FriendDeliveryPath::Deferred
+        },
         delivery_state_degraded: false,
     })
 }

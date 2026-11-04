@@ -91,7 +91,8 @@ fn one_hundred_negative_reductions_share_work_and_new_heads_invalidate_the_memo(
     let f = crate::mailbox::test_support::Fixture::with_accounts(207, 208, false);
     let (_, _, mut request) = super::super::tests::fixture();
     request.sender = f.peer.account();
-    request.certificate = CanonicalBytes::from_value(&f.peer.certificate).unwrap();
+    request.ext.mailbox.as_mut().unwrap().certificate =
+        CanonicalBytes::from_value(&f.peer.certificate).unwrap();
     request.ext.author_manifest_id = Some([231; 32]);
     let mut operations = f.peer.authority.operations().to_vec();
     let before = DERIVATIONS.with(std::cell::Cell::get);
@@ -155,9 +156,9 @@ fn a_known_anchor_does_not_waive_the_certified_authorization_binding() {
         .unwrap();
     for authorization in [[237; 32], other.unsigned.governance_op_id.into_bytes()] {
         let mut request = original.clone();
-        let mut certificate = request.certificate.decode().unwrap();
+        let mut certificate = request.mailbox().unwrap().certificate.decode().unwrap();
         certificate.authorization_id = authorization;
-        request.certificate = CanonicalBytes::from_value(
+        request.ext.mailbox.as_mut().unwrap().certificate = CanonicalBytes::from_value(
             &f.peer
                 .root
                 .sign_mailbox_device_certificate(certificate)

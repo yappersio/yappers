@@ -25,8 +25,15 @@ pub(in crate::scoped_room) fn reconcile_own_read_through(
 ) -> Result<(), ScopedRoomError> {
     reconcile_own_read_for_commit(app, room_id, candidates, fresh_sources).map(|changed| {
         if changed && let Ok(account) = app.scoped_room_runtime.local_account_id(app.store()) {
-            let _ =
-                app.publish_state_invalidation(account, [crate::StateInvalidationScope::SpaceList]);
+            app.scoped_room_runtime
+                .invalidate_dashboard(&[crate::StateInvalidationScope::Space { room_id }]);
+            let _ = app.publish_state_invalidation(
+                account,
+                [
+                    crate::StateInvalidationScope::SpaceList,
+                    crate::StateInvalidationScope::SpaceDashboard { room_id },
+                ],
+            );
         }
     })
 }
@@ -335,7 +342,15 @@ pub(in crate::scoped_room) fn bootstrap_own_read_with_interleaving(
         return Ok(());
     }
     if changed {
-        let _ = app.publish_state_invalidation(account, [crate::StateInvalidationScope::SpaceList]);
+        app.scoped_room_runtime
+            .invalidate_dashboard(&[crate::StateInvalidationScope::Space { room_id }]);
+        let _ = app.publish_state_invalidation(
+            account,
+            [
+                crate::StateInvalidationScope::SpaceList,
+                crate::StateInvalidationScope::SpaceDashboard { room_id },
+            ],
+        );
     }
     // Mark only after complete successful scan/revalidation. Eviction costs a later
     // safe cold scan; it never grants authority or rewrites stored format.

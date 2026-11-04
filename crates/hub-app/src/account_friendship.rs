@@ -18,7 +18,7 @@ use crate::{
 };
 
 mod publication;
-use publication::{confirm_current, schedule};
+use publication::schedule;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountFriendCodeReport {
@@ -35,7 +35,7 @@ pub struct AccountFriendInviteReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountFriendControlReport {
     pub delivery: FriendControlDelivery,
-    pub local_authority_published: bool,
+    pub local_invite_prepared: bool,
     pub network_refresh: AccountNetworkRefreshOutcome,
 }
 
@@ -73,7 +73,8 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
         let (app, identity, endpoint, device) = self.friend_operation_parts()?;
-        confirm_current(&app, identity, &endpoint, &device, now_ms).await?;
+        app.prepare_local_hub_card_for_active_device(identity, &endpoint, &device, now_ms)?;
+        schedule(&app, identity, &device);
         self.current_friend_invite().await
     }
 
@@ -110,8 +111,7 @@ impl AccountNetworkSupervisor {
             let peer =
                 import_friend_invite_on_endpoint(&app, &endpoint, identity.account_id(), &invite)
                     .await?;
-            publication::prepare_request(&app, identity, &endpoint, &device).await?;
-            let local_authority_published = schedule(&app, identity, &device);
+            let local_invite_prepared = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -123,14 +123,14 @@ impl AccountNetworkSupervisor {
             )
             .await
             .map_err(AccountFriendControlError::from)?;
-            Ok::<_, AccountFriendControlError>((delivery, local_authority_published))
+            Ok::<_, AccountFriendControlError>((delivery, local_invite_prepared))
         }
         .await;
-        let ((delivery, local_authority_published), network_refresh) =
+        let ((delivery, local_invite_prepared), network_refresh) =
             self.finish_friend_operation(operation).await?;
         Ok(AccountFriendControlReport {
             delivery,
-            local_authority_published,
+            local_invite_prepared,
             network_refresh,
         })
     }
@@ -166,8 +166,7 @@ impl AccountNetworkSupervisor {
             let peer =
                 resolve_friend_code_on_endpoint(&app, &endpoint, identity.account_id(), code)
                     .await?;
-            publication::prepare_request(&app, identity, &endpoint, &device).await?;
-            let local_authority_published = schedule(&app, identity, &device);
+            let local_invite_prepared = schedule(&app, identity, &device);
             let delivery = send_friend_request_on_endpoint(
                 &app,
                 &endpoint,
@@ -179,14 +178,14 @@ impl AccountNetworkSupervisor {
             )
             .await
             .map_err(AccountFriendControlError::from)?;
-            Ok::<_, AccountFriendControlError>((delivery, local_authority_published))
+            Ok::<_, AccountFriendControlError>((delivery, local_invite_prepared))
         }
         .await;
-        let ((delivery, local_authority_published), network_refresh) =
+        let ((delivery, local_invite_prepared), network_refresh) =
             self.finish_friend_operation(operation).await?;
         Ok(AccountFriendControlReport {
             delivery,
-            local_authority_published,
+            local_invite_prepared,
             network_refresh,
         })
     }
@@ -204,7 +203,7 @@ impl AccountNetworkSupervisor {
             request_id,
         )?;
         let operation = async {
-            let local_authority_published = schedule(&app, identity, &device);
+            let local_invite_prepared = schedule(&app, identity, &device);
             let delivery = send_friend_accept_on_endpoint(
                 &app,
                 identity,
@@ -215,14 +214,14 @@ impl AccountNetworkSupervisor {
             )
             .await
             .map_err(AccountFriendControlError::from)?;
-            Ok::<_, AccountFriendControlError>((delivery, local_authority_published))
+            Ok::<_, AccountFriendControlError>((delivery, local_invite_prepared))
         }
         .await;
-        let ((delivery, local_authority_published), network_refresh) =
+        let ((delivery, local_invite_prepared), network_refresh) =
             self.finish_friend_operation(operation).await?;
         Ok(AccountFriendControlReport {
             delivery,
-            local_authority_published,
+            local_invite_prepared,
             network_refresh,
         })
     }

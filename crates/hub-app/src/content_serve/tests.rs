@@ -1288,6 +1288,20 @@ fn exact_live_pin_reads_the_blob_owners() {
                 1,
             )
             .unwrap();
+        // This metadata-only owner-lookup test stands in for a completed byte/tag check.
+        // Actual verification and crash recovery use real ciphertext in content_reconcile tests.
+        let record = app
+            .store()
+            .content_pins()
+            .get(ContentId::from_bytes([content; 32]))
+            .unwrap()
+            .unwrap();
+        assert!(
+            app.store()
+                .content_pins()
+                .confirm_content_pin(record.content_id, record.revision, hash, 64, 1)
+                .unwrap()
+        );
     };
     assert_eq!(find_exact_live_pin(&app, hash, 10).unwrap(), None);
     pin(1, Some(5));

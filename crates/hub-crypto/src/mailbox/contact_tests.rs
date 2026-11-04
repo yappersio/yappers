@@ -153,14 +153,17 @@ pub(super) fn fixture() -> (RequestPlain, DeviceManifest, Ed25519PublicKey) {
         sender: root.account_id(),
         name: BoundedBytes::new(b"sender".to_vec()).unwrap(),
         recipient: contact,
-        certificate: CanonicalBytes::from_value(&certificate).unwrap(),
-        reply_ticket: CanonicalBytes::from_value(&ticket).unwrap(),
-        sender_bootstrap: CanonicalBytes::from_value(&bootstrap).unwrap(),
-        authority: CanonicalBytes::from_value(&locator).unwrap(),
         greeting: BoundedBytes::new(b"hello".to_vec()).unwrap(),
         created_at: 5000,
         signature: Ed25519Signature::from_bytes([0; 64]),
         ext: hub_core::mailbox::request::RequestPlainExtensions {
+            mailbox: Some(hub_core::mailbox::request::RequestMailbox {
+                certificate: CanonicalBytes::from_value(&certificate).unwrap(),
+                reply_ticket: CanonicalBytes::from_value(&ticket).unwrap(),
+                sender_bootstrap: CanonicalBytes::from_value(&bootstrap).unwrap(),
+                authority: CanonicalBytes::from_value(&locator).unwrap(),
+                ext: Default::default(),
+            }),
             author_manifest_id: Some(current.manifest_id.into_bytes()),
             ..Default::default()
         },
@@ -211,9 +214,9 @@ fn removed_device_cannot_reuse_authentic_certificate_to_introduce_itself() {
         verify_request_for_current_manifest(&request, request.recipient, &current, |_| Some(pin))
             .is_err()
     );
-    let certificate = request.certificate.decode().unwrap();
+    let certificate = request.mailbox().unwrap().certificate.decode().unwrap();
     let verified = verify_certificate(request.sender, &certificate).unwrap();
-    let ticket = request.reply_ticket.decode().unwrap();
+    let ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     assert!(verify_contact_ticket(&verified, AccountId::from_bytes([0x43; 32]), &ticket).is_err());
 }
 
@@ -235,8 +238,13 @@ fn request_shape_rejects_zero_identity_and_non_utf8_text() {
 #[test]
 fn tampered_allocation_bound_route_id_fails_root_access_commitment() {
     let (request, _, pin) = fixture();
-    let bootstrap = request.sender_bootstrap.decode().unwrap();
-    let mut locator = request.authority.decode().unwrap();
+    let bootstrap = request
+        .mailbox()
+        .unwrap()
+        .sender_bootstrap
+        .decode()
+        .unwrap();
+    let mut locator = request.mailbox().unwrap().authority.decode().unwrap();
     assert!(verify_bootstrap_access(request.sender, &bootstrap, &locator, |_| Some(pin)).is_ok());
     let mut route = locator.routes.as_slice().first().unwrap().decode().unwrap();
     route.read_grant = hub_core::mailbox::allocation_binding::grant_id(
@@ -256,8 +264,13 @@ fn tampered_allocation_bound_route_id_fails_root_access_commitment() {
 #[test]
 fn root_scoped_home_service_does_not_allow_a_different_self_signed_service() {
     let (request, _, _) = fixture();
-    let bootstrap = request.sender_bootstrap.decode().unwrap();
-    let mut locator = request.authority.decode().unwrap();
+    let bootstrap = request
+        .mailbox()
+        .unwrap()
+        .sender_bootstrap
+        .decode()
+        .unwrap();
+    let mut locator = request.mailbox().unwrap().authority.decode().unwrap();
     verify_bootstrap_access(request.sender, &bootstrap, &locator, |_| None).unwrap();
     let mut route = locator.routes.as_slice().first().unwrap().decode().unwrap();
     let mut introduction = route.store.decode().unwrap();

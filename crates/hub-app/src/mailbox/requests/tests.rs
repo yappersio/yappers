@@ -261,7 +261,7 @@ async fn first_contact_installs_a_root_free_ticket_then_an_offline_reply_reaches
             .unwrap()
             .ticket()
             .as_bytes(),
-        request.reply_ticket.as_bytes()
+        request.mailbox().unwrap().reply_ticket.as_bytes()
     );
     let (delivery, copy) = reply::compose(
         &recipient_store,

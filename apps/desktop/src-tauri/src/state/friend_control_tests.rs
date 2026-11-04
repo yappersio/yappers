@@ -182,9 +182,8 @@ pub(super) async fn assert_retired_ignored(state: &DesktopState, peer: &str, req
 
 #[tokio::test]
 async fn friend_request_and_accept_release_operations_during_network_work() {
+    let pair = FriendPair::open().await;
     tokio::time::timeout(Duration::from_secs(60), async {
-        let pair = FriendPair::open().await;
-
         let request_gate = NetworkOperationTestGate::default();
         *pair.state_a.friend_control_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(request_gate.clone()),
@@ -210,7 +209,9 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
             .unwrap();
         assert!(matches!(
             requested.delivery_path,
-            FriendDeliveryPathSnapshot::MailboxSubmitted | FriendDeliveryPathSnapshot::Deferred
+            FriendDeliveryPathSnapshot::MailboxSubmitted
+                | FriendDeliveryPathSnapshot::Deferred
+                | FriendDeliveryPathSnapshot::DirectOnly
         ));
         assert!(!requested.receipt_verified);
         assert!(requested.outbox_pending);
@@ -265,9 +266,8 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
 
 #[tokio::test]
 async fn stale_friend_request_and_accept_results_do_not_publish_state() {
+    let pair = FriendPair::open().await;
     tokio::time::timeout(Duration::from_secs(60), async {
-        let pair = FriendPair::open().await;
-
         let request_gate = NetworkOperationTestGate::default();
         *pair.state_a.friend_control_gates.lock().await = NetworkOperationTestGates {
             before_network: None,

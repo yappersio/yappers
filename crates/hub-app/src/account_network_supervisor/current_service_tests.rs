@@ -17,13 +17,13 @@ mod direct;
 mod partial;
 
 #[tokio::test]
-async fn explicit_invite_with_pending_roster_waits_for_existing_account_work() {
+async fn pending_authority_invite_uses_direct_route_without_waiting_for_account_work() {
     let service = CurrentService::new(None).await;
     let (_directory, app, node) = service.account().await;
     let account = node.identity().account_id();
     app.mailbox_resources.close_from(node.endpoint().id());
     node.shutdown().await;
-    // Pairing advances the manifest, so this invite must publish new authority.
+    // Pairing makes mailbox discovery stale; the live invite must remain usable.
     let (_sibling_dir, _sibling, _keys) =
         paired::join(&app, &VaultPassword::new(ACCOUNT_PASSWORD)).await;
     let resources = app.mailbox_resources.get(account).unwrap();
@@ -39,17 +39,21 @@ async fn explicit_invite_with_pending_roster_waits_for_existing_account_work() {
         let result = network.prepare_friend_invite(now()).await;
         (result, network)
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(
-        !preparing.is_finished(),
-        "sharing waits for the occupied account lane"
-    );
-    drop(held);
-    let (result, network) = tokio::time::timeout(Duration::from_secs(15), preparing)
+    let (result, network) = tokio::time::timeout(Duration::from_secs(1), preparing)
         .await
         .unwrap()
         .unwrap();
-    result.unwrap();
+    assert!(
+        result
+            .unwrap()
+            .friend_invite
+            .discovery()
+            .unwrap()
+            .ext
+            .direct_card
+            .is_some()
+    );
+    drop(held);
     network.shutdown().await.unwrap();
     service.shutdown().await;
 }
@@ -89,13 +93,14 @@ async fn explicit_invite_reuses_confirmed_discovery_while_account_work_is_occupi
 
 #[tokio::test]
 async fn actual_supervisors_accept_offline_with_the_root_absent_and_deliver_both_directions() {
-    tokio::time::timeout(Duration::from_secs(90), run())
+    // Waiting for the process-wide fixture lock is test scheduling, not flow time.
+    let service = CurrentService::new(None).await;
+    tokio::time::timeout(Duration::from_secs(90), run(service))
         .await
         .expect("current supervisor flow is bounded");
 }
 
-async fn run() {
-    let service = CurrentService::new(None).await;
+async fn run(service: CurrentService) {
     let (_a_dir, alice, a_node) = service.account().await;
     let (_b_dir, bob_root, b_node) = service.account().await;
     alice.mailbox_resources.close_from(a_node.endpoint().id());
@@ -116,6 +121,7 @@ async fn run() {
     let alice_id = a.identity().unwrap().account_id();
     let bob_id = b.identity().unwrap().account_id();
     publish(&alice, &a).await;
+    publish(&bob, &b).await;
     let invite = b.prepare_friend_invite(now()).await.unwrap().friend_invite;
     let requested = a
         .request_friend_invite(
@@ -137,10 +143,7 @@ async fn run() {
             .is_none()
     );
     a.shutdown().await.unwrap();
-    let accepted = b
-        .accept_friend(requested.delivery.request_id, now())
-        .await
-        .unwrap();
+    let accepted = accept_ready(&mut b, requested.delivery.request_id).await;
     assert_eq!(accepted.delivery.path, FriendDeliveryPath::Deferred);
     publish(&bob, &b).await;
     b.refresh_after_mutation().await.unwrap();
@@ -356,4 +359,28 @@ async fn wait_contact(
 }
 fn now() -> u64 {
     hub_core::time::unix_now_ms_saturating()
+}
+
+// Pending contact visibility can precede the background request worker releasing its
+// acquisition lease. Busy is refused before authoring an acceptance or dialing a peer;
+// waiting for that specific readiness condition cannot create another direct window.
+async fn accept_ready(
+    network: &mut AccountNetworkSupervisor,
+    request: hub_core::ids::FriendRequestId,
+) -> crate::AccountFriendControlReport {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match network.accept_friend(request, now()).await {
+                Err(crate::AccountFriendControlError::Outbound(error))
+                    if matches!(error.as_ref(), crate::FriendControlOutboundError::Discovery(error)
+                        if matches!(error.as_ref(), crate::FriendCodeResolutionError::Authority(error)
+                            if matches!(error.as_ref(), crate::mailbox::discovery::DiscoveryImportError::Acquisition(error)
+                                if matches!(error.as_ref(), crate::mailbox::acquisition::AcquisitionError::Busy)))) =>
+                {
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                result => return result.unwrap(),
+            }
+        }
+    }).await.expect("background peer acquisition must release its lane")
 }

@@ -158,6 +158,12 @@ impl FanOutFixture {
         let peer_account = peer.root.account_id();
         crate::friend_test_support::know_peer(&peer_app, &app);
         crate::friend_test_support::know_peer(&app, &peer_app);
+        crate::friend_test_support::publish_own_discovery(
+            peer_app.store(),
+            &peer.device,
+            &peer.card(),
+            900,
+        );
         let requested = peer_app
             .friend_authoring()
             .request(
@@ -206,7 +212,7 @@ impl FanOutFixture {
             .unwrap();
         app.install_local_hub_card(&local.card(), 2_502).unwrap();
         crate::friend_test_support::publish_own_authority(
-            &app,
+            app.store(),
             &local.device,
             &local.card(),
             2_503,

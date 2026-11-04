@@ -1073,6 +1073,8 @@ closed_u16_registry!(
         REQUEST = 1,
         PAGE = 2,
         MANIFEST_AUTHORITY_PAGE = 3,
+        PROFILE_REVISIONS_PAGE = 4,
+        PROFILE_CARDS_PAGE = 5,
     }
 );
 closed_u16_registry!(

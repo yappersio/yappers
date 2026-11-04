@@ -295,6 +295,24 @@ impl<'app> FriendPacketAuthoring<'app> {
                 build,
             )
             .map_err(mailbox_authoring_error)
+        } else if content_type.as_str() == hub_core::profile_card::PROFILE_CARD_CONTENT_TYPE {
+            let card = decode_canonical_body::<hub_core::profile_card::ProfileCard>(payload)?;
+            self.app
+                .store()
+                .mailbox()
+                .author_and_enqueue_profile_card(
+                    sender,
+                    peer_account,
+                    local.manifest.id_body.governance_heads.as_slice(),
+                    mailbox,
+                    hub_store::ProfileCardPublication {
+                        profile_revision: card.unsigned.profile_revision,
+                        manifest_id: card.unsigned.manifest_id,
+                    },
+                    entropy,
+                    build,
+                )
+                .map_err(mailbox_authoring_error)
         } else {
             self.app
                 .store()
@@ -545,6 +563,14 @@ pub(crate) fn require_accepted_contact(
     // a burst of other peers' evidence writes leaves no view to publish, and
     // no rebuild can end it; anything else needs the current view, as before.
     let views = app.store().account_views();
+    match views
+        .accepted_contact_status(local_account, peer_account)
+        .map_err(hub_store::AccountViewCheckpointStoreError::Store)?
+    {
+        Some(true) => return Ok(()),
+        Some(false) => return Err(FriendPacketAuthoringError::ContactNotAccepted),
+        None => {}
+    }
     let checkpoint = match views.load_current_checkpoint(local_account)? {
         Some(checkpoint) => Some(checkpoint),
         None if views

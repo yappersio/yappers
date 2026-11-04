@@ -5,12 +5,13 @@ use hub_core::device_catalog::MAX_CATALOG_ENTRY_BYTES;
 use hub_core::{
     codec::{WireBody, encode_canonical_body},
     device_catalog::{
-        CatalogHubCardRef, CatalogPage, CatalogProfileCards, CatalogProfileRevisions,
-        CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
+        CatalogHubCardRef, CatalogPage, CatalogProfileCardPage, CatalogProfileRevisionPage,
+        CatalogProfileRevisions, CatalogRequest, DeviceCatalogBody, MAX_CATALOG_ENTRIES,
         MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES, MAX_CATALOG_FRAME_PROFILE_CARD_BYTES,
         MAX_CATALOG_HUB_CARD_BYTES, MAX_CATALOG_HUB_CARDS, MAX_CATALOG_MANIFEST_BYTES,
-        MAX_CATALOG_MANIFESTS, MAX_CATALOG_PAGES, MAX_DEVICE_CATALOG_WIRE_BODY_BYTES,
-        derive_catalog_hub_card_ref,
+        MAX_CATALOG_MANIFESTS, MAX_CATALOG_PAGES, MAX_CATALOG_PROFILE_PAGE_ENTRIES,
+        MAX_CATALOG_PROFILE_PAGES, MAX_CATALOG_PROFILE_REVISIONS,
+        MAX_DEVICE_CATALOG_WIRE_BODY_BYTES, derive_catalog_hub_card_ref,
     },
     frame::FRAME_HEADER_LEN,
     ids::{CatalogId, DocumentId},
@@ -50,27 +51,36 @@ const MAX_CATALOG_SUMMARY_PAYLOAD_BYTES: usize = 1024 * MAX_CATALOG_SUMMARY_FIXE
 // CatalogIdBody bounds all entries, refs and summaries together at64MiB.
 // The referenced manifest/card bodies add at most12MiB. Every legal page
 // consumes one unique element; its fixed signed framing/cursors fit1024B.
-// 4608+4608+256+512=9984 pages:64MiB+12MiB+9984*1024=89,915,392B.
-// Preserve the previously admitted104,776,704B and unchanged deadline policy.
+// Add the supported profile population, at most one frame per card and a terminal empty page.
+// The response cap and finite exchange deadline cover these same bounds together.
 const MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES: usize = 1024;
 const _: () = assert!(
     hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES
         + MAX_CATALOG_MANIFEST_BYTES
         + MAX_CATALOG_HUB_CARD_BYTES
         + MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES
-        + MAX_CATALOG_PAGES * MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES
+        + (MAX_CATALOG_PAGES + MAX_CATALOG_PROFILE_PAGES) * MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES
         <= MAX_DEVICE_CATALOG_RESPONSE_BYTES
 );
 
 /// One contact profile card's canonical bytes, as a catalog page carries it.
 pub type CatalogProfileCard =
     hub_core::bounded::BoundedBytes<{ hub_core::limits::PROFILE_CARD_BYTES }>;
-pub const MAX_DEVICE_CATALOG_RESPONSE_BYTES: usize = 104_776_704;
+pub const MAX_DEVICE_CATALOG_RESPONSE_BYTES: usize =
+    hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES
+        + MAX_CATALOG_MANIFEST_BYTES
+        + MAX_CATALOG_HUB_CARD_BYTES
+        + MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES
+        + (MAX_CATALOG_PAGES + MAX_CATALOG_PROFILE_PAGES) * MAX_CATALOG_FIXED_FRAME_OVERHEAD_BYTES;
 const MAX_DEVICE_CATALOG_REQUEST_BYTES: u64 = FRAME_HEADER_LEN as u64
     + MAX_DEVICE_CATALOG_WIRE_BODY_BYTES as u64
+    + (MAX_CATALOG_PROFILE_REVISIONS * 44 + 4096) as u64
     + AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT;
 const MAX_DEVICE_CATALOG_EXCHANGE_BYTES: u64 =
     MAX_DEVICE_CATALOG_REQUEST_BYTES + MAX_DEVICE_CATALOG_RESPONSE_BYTES as u64;
+const _: () = assert!(
+    MAX_DEVICE_CATALOG_EXCHANGE_BYTES <= hub_core::limits::ARTIFACT_AUTHORITY_SESSION_BYTES as u64
+);
 
 pub trait DeviceCatalogService: Send + Sync + std::fmt::Debug + 'static {
     fn handle(
@@ -196,6 +206,52 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
         .await
         .map_err(|_| AcceptError::from_err(DeviceCatalogServiceError::Timeout))?
         .map_err(AcceptError::from_err)?;
+        let known_profiles = if request_body.ext.profile_revisions.is_some() {
+            let mut revisions = Vec::new();
+            loop {
+                let body = read_frame_with_authority_exchange_budget(
+                    stream.recv_mut(),
+                    &[MessageType::DeviceCatalog],
+                    request_deadline,
+                    request_deadline,
+                    deadline,
+                    &mut request_budget,
+                )
+                .await
+                .map_err(AcceptError::from_err)?
+                .decode::<DeviceCatalogBody>()
+                .map_err(AcceptError::from_err)?;
+                let page = body
+                    .decode_profile_revision_page()
+                    .map_err(AcceptError::from_err)?;
+                if page.request_id != request.request_id
+                    || usize::from(page.page_index)
+                        != revisions.len().div_ceil(MAX_CATALOG_PROFILE_PAGE_ENTRIES)
+                    || revisions.len() + page.revisions.len() > MAX_CATALOG_PROFILE_REVISIONS
+                    || revisions
+                        .last()
+                        .zip(page.revisions.as_slice().first())
+                        .is_some_and(
+                            |(last, first): (
+                                &hub_core::device_catalog::CatalogProfileRevision,
+                                _,
+                            )| last.account_id >= first.account_id,
+                        )
+                    || (!page.complete && page.revisions.len() != MAX_CATALOG_PROFILE_PAGE_ENTRIES)
+                {
+                    return Err(AcceptError::from_err(
+                        DeviceCatalogServiceError::InvalidPagination,
+                    ));
+                }
+                revisions.extend(page.revisions.into_inner());
+                if page.complete {
+                    break;
+                }
+            }
+            Some(CatalogProfileRevisions::new(revisions).map_err(AcceptError::from_err)?)
+        } else {
+            None
+        };
         let request_wire_bytes =
             u64::try_from(request_budget.used_bytes()).map_err(AcceptError::from_err)?;
         let service_deadline = deadline
@@ -217,7 +273,7 @@ impl<S: DeviceCatalogService> HubProtocolHandler for DeviceCatalogHandler<S> {
         .map_err(|_| AcceptError::from_err(DeviceCatalogServiceError::Timeout))?
         .map_err(|_| AcceptError::from_err(DeviceCatalogServiceError::Timeout))?
         .map_err(AcceptError::from_err)?;
-        let cards = match &request_body.ext.profile_revisions {
+        let cards = match &known_profiles {
             Some(known) => timeout_at(
                 service_deadline,
                 self.service.contact_profile_cards(&request, known),
@@ -371,21 +427,22 @@ async fn exchange_catalog(
     let mut response_budget = AuthorityExchangeFrameBudget::new(response_frame_limit);
     let mut pages = Vec::new();
     let mut cards = Vec::new();
+    let mut profile_page_index = 0_u16;
+    let mut profiles_complete = false;
+    let mut profile_bytes = 0_usize;
     let mut sequence = CatalogSequenceState::default();
     loop {
         if pages.len() == MAX_CATALOG_PAGES {
             return Err(DeviceCatalogClientError::InvalidPagination);
         }
-        let header_deadline = if pages.is_empty() {
-            request_deadline
-        } else {
-            deadline.frame_deadline(
-                Instant::now(),
-                FRAME_HEADER_LEN as u64,
-                response_frame_limit as u64,
-                response_deadline,
-            )?
-        };
+        let header_deadline = response_header_deadline(
+            pages.is_empty(),
+            profile_page_index,
+            request_deadline,
+            response_deadline,
+            deadline,
+            response_frame_limit,
+        )?;
         let body = read_frame_with_authority_exchange_budget(
             stream.recv_mut(),
             &[MessageType::DeviceCatalog],
@@ -396,8 +453,27 @@ async fn exchange_catalog(
         )
         .await?
         .decode::<DeviceCatalogBody>()?;
-        if let Some(page_cards) = &body.ext.profile_cards {
-            cards.extend(page_cards.as_slice().iter().cloned());
+        if !profiles_complete {
+            let page = body.decode_profile_card_page()?;
+            if page.request_id != request.request_id
+                || page.page_index != profile_page_index
+                || usize::from(profile_page_index) >= MAX_CATALOG_PROFILE_PAGES
+                || cards.len() + page.cards.len() > MAX_CATALOG_PROFILE_REVISIONS
+            {
+                return Err(DeviceCatalogClientError::InvalidPagination);
+            }
+            profile_page_index = profile_page_index
+                .checked_add(1)
+                .ok_or(DeviceCatalogClientError::InvalidPagination)?;
+            for card in page.cards.as_slice() {
+                profile_bytes += card.len() + 3;
+            }
+            if profile_bytes > MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES {
+                return Err(DeviceCatalogClientError::InvalidPagination);
+            }
+            cards.extend(page.cards.into_inner());
+            profiles_complete = page.complete;
+            continue;
         }
         let page = body.decode_page()?;
         let complete = page.unsigned.complete;
@@ -416,6 +492,26 @@ async fn exchange_catalog(
     .await
     .map_err(|_| DeviceCatalogClientError::Timeout)??;
     Ok((pages, cards))
+}
+
+fn response_header_deadline(
+    catalog_empty: bool,
+    profile_pages: u16,
+    request_deadline: Instant,
+    response_deadline: Instant,
+    deadline: AuthorityExchangeDeadline,
+    response_frame_limit: usize,
+) -> Result<Instant, ProtocolResourceError> {
+    if catalog_empty && profile_pages == 0 {
+        Ok(request_deadline)
+    } else {
+        deadline.frame_deadline(
+            Instant::now(),
+            FRAME_HEADER_LEN as u64,
+            response_frame_limit as u64,
+            response_deadline,
+        )
+    }
 }
 
 async fn read_inbound_authority_pages(
@@ -489,12 +585,32 @@ fn prepare_request(
     }
     let mut bodies = Vec::with_capacity(1 + authority_pages.len());
     let mut request_body = DeviceCatalogBody::from_request(request, authority.clone())?;
-    request_body.ext.profile_revisions = known_profiles;
+    request_body.ext.profile_revisions = known_profiles.as_ref().map(|_| Default::default());
     bodies.push(encode_body(&request_body)?);
     for page in authority_pages {
         bodies.push(encode_body(
             &DeviceCatalogBody::from_manifest_authority_page(page)?,
         )?);
+    }
+    if let Some(known) = known_profiles {
+        let chunks: Vec<_> = known
+            .as_slice()
+            .chunks(MAX_CATALOG_PROFILE_PAGE_ENTRIES)
+            .collect();
+        for index in 0..chunks.len().max(1) {
+            let page = CatalogProfileRevisionPage {
+                request_id: request.request_id,
+                page_index: index as u16,
+                complete: index + 1 >= chunks.len(),
+                revisions: hub_core::bounded::BoundedVec::new(
+                    chunks.get(index).copied().unwrap_or_default().to_vec(),
+                )
+                .map_err(|_| DeviceCatalogClientError::InvalidPagination)?,
+            };
+            bodies.push(encode_body(
+                &DeviceCatalogBody::from_profile_revision_page(&page)?,
+            )?);
+        }
     }
     let request_limit = usize::try_from(MAX_DEVICE_CATALOG_REQUEST_BYTES)
         .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
@@ -514,35 +630,69 @@ fn prepare_response(
     response_frame_limit: usize,
 ) -> Result<PreparedFrames, DeviceCatalogServiceError> {
     validate_pages(request, pages)?;
-    let mut cards = cards.into_iter().peekable();
-    let mut exchange_card_bytes = 0_usize;
-    let bodies = pages
-        .iter()
-        .map(|page| {
-            let mut body = DeviceCatalogBody::from_page(page)
-                .map_err(|_| DeviceCatalogServiceError::InvalidPagination)?;
-            let (mut frame, mut frame_bytes) = (Vec::new(), 0_usize);
-            while let Some(card) = cards.peek() {
-                // A card's bytes plus its length prefix.
-                let len = card.len() + 3;
-                if frame_bytes + len > MAX_CATALOG_FRAME_PROFILE_CARD_BYTES
-                    || exchange_card_bytes + len > MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES
-                {
-                    break;
-                }
-                frame_bytes += len;
-                exchange_card_bytes += len;
-                frame.extend(cards.next());
-            }
-            if !frame.is_empty() {
-                body.ext.profile_cards = CatalogProfileCards::new(frame).ok();
-            }
-            encode_canonical_body(&body).map_err(|_| DeviceCatalogServiceError::InvalidPagination)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut bodies = prepare_profile_cards(request.request_id, cards)?;
+    for page in pages {
+        let body = DeviceCatalogBody::from_page(page)
+            .map_err(|_| DeviceCatalogServiceError::InvalidPagination)?;
+        bodies.push(
+            encode_canonical_body(&body)
+                .map_err(|_| DeviceCatalogServiceError::InvalidPagination)?,
+        );
+    }
     let wire_bytes = admitted_wire_bytes(&bodies, response_frame_limit)
         .map_err(|_| DeviceCatalogServiceError::ResponseTooLarge)?;
     Ok(PreparedFrames { bodies, wire_bytes })
+}
+
+fn prepare_profile_cards(
+    request_id: hub_core::ids::CatalogRequestId,
+    cards: Vec<CatalogProfileCard>,
+) -> Result<Vec<Vec<u8>>, DeviceCatalogServiceError> {
+    if cards.len() > MAX_CATALOG_PROFILE_REVISIONS {
+        return Err(DeviceCatalogServiceError::ResponseTooLarge);
+    }
+    let mut cards = cards.into_iter().peekable();
+    let mut exchange_card_bytes = 0_usize;
+    let mut bodies = Vec::new();
+    loop {
+        let (mut frame, mut frame_bytes) = (Vec::new(), 0_usize);
+        while let Some(card) = cards.peek() {
+            // A card's bytes plus its length prefix.
+            let len = card.len() + 3;
+            if exchange_card_bytes + len > MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES {
+                return Err(DeviceCatalogServiceError::ResponseTooLarge);
+            }
+            if frame_bytes + len > MAX_CATALOG_FRAME_PROFILE_CARD_BYTES
+                || frame.len() == MAX_CATALOG_PROFILE_PAGE_ENTRIES
+            {
+                break;
+            }
+            frame_bytes += len;
+            exchange_card_bytes += len;
+            frame.extend(cards.next());
+        }
+        let complete = cards.peek().is_none();
+        if frame.is_empty() && !complete {
+            return Err(DeviceCatalogServiceError::ResponseTooLarge);
+        }
+        let page = CatalogProfileCardPage {
+            request_id,
+            page_index: bodies.len() as u16,
+            complete,
+            cards: hub_core::bounded::BoundedVec::new(frame)
+                .map_err(|_| DeviceCatalogServiceError::ResponseTooLarge)?,
+        };
+        let body = DeviceCatalogBody::from_profile_card_page(&page)
+            .map_err(|_| DeviceCatalogServiceError::InvalidPagination)?;
+        bodies.push(
+            encode_canonical_body(&body)
+                .map_err(|_| DeviceCatalogServiceError::InvalidPagination)?,
+        );
+        if complete {
+            break;
+        }
+    }
+    Ok(bodies)
 }
 
 fn production_deadline_policy() -> AuthorityExchangePolicy {
@@ -848,6 +998,88 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn profile_pages_after_the_first_use_the_response_deadline() {
+        let deadline = AuthorityExchangeDeadline::start(production_deadline_policy()).unwrap();
+        let now = Instant::now();
+        let expired_request = now - std::time::Duration::from_secs(1);
+        let response = now + std::time::Duration::from_secs(30);
+        assert_eq!(
+            response_header_deadline(
+                true,
+                0,
+                expired_request,
+                response,
+                deadline,
+                MAX_DEVICE_CATALOG_RESPONSE_BYTES
+            )
+            .unwrap(),
+            expired_request
+        );
+        // Profiles can occupy many frames before the first regular catalog page. A large
+        // response must keep progressing after the first-response/request allowance expires.
+        let next = response_header_deadline(
+            true,
+            1,
+            expired_request,
+            response,
+            deadline,
+            MAX_DEVICE_CATALOG_RESPONSE_BYTES,
+        )
+        .unwrap();
+        assert!(next > now && next <= response);
+    }
+
+    #[test]
+    fn three_thousand_profile_cards_page_without_catalog_padding() {
+        use hub_core::{
+            domain::ProfileDisplayName,
+            ids::AccountId,
+            profile_card::{ProfileCard, ProfileCardUnsigned},
+            wire::Ed25519PublicKey,
+        };
+        let cards: Vec<_> = (1..=3_000_u32)
+            .map(|n| {
+                let mut account = [0; 32];
+                account[..4].copy_from_slice(&n.to_be_bytes());
+                let card = ProfileCard {
+                    version: WireVersion::new(),
+                    device_signature: Ed25519Signature::from_bytes([7; 64]),
+                    unsigned: ProfileCardUnsigned {
+                        version: WireVersion::new(),
+                        account_id: AccountId::from_bytes(account),
+                        manifest_id: ManifestId::from_bytes([2; 32]),
+                        manifest_generation: 1,
+                        signer_device_id: DeviceId::from_bytes([3; 32]),
+                        signer_device_generation: 1,
+                        signer_public_key: Ed25519PublicKey::from_bytes([4; 32]),
+                        profile_revision: 1,
+                        display_name: ProfileDisplayName::new(format!("Friend {n}")).unwrap(),
+                        about: None,
+                        status: None,
+                        issued_at_ms: 1,
+                        ext: Default::default(),
+                    },
+                };
+                CatalogProfileCard::new(encode_canonical_body(&card).unwrap()).unwrap()
+            })
+            .collect();
+        let id = CatalogRequestId::from_bytes([1; 32]);
+        let frames = prepare_profile_cards(id, cards.clone()).unwrap();
+        assert!(frames.len() > 1);
+        let mut received = Vec::new();
+        for (index, bytes) in frames.iter().enumerate() {
+            let body = hub_core::codec::decode_canonical_body::<DeviceCatalogBody>(bytes).unwrap();
+            let page = body.decode_profile_card_page().unwrap();
+            assert_eq!(page.request_id, id);
+            assert_eq!(usize::from(page.page_index), index);
+            assert_eq!(page.complete, index + 1 == frames.len());
+            assert!(page.cards.len() <= MAX_CATALOG_PROFILE_PAGE_ENTRIES);
+            received.extend(page.cards.into_inner());
+        }
+        assert_eq!(received, cards);
+    }
+
     #[test]
     fn maximal_summary_frame_has_the_derived_fixed_overhead() {
         use hub_core::device_catalog::{PeerGovernanceSummary, derive_catalog_page_id};
@@ -971,7 +1203,14 @@ mod tests {
             MAX_DEVICE_CATALOG_RESPONSE_BYTES >= old_response,
             "every formerly admitted aggregate response remains within the byte cap"
         );
-        assert_eq!(MAX_DEVICE_CATALOG_RESPONSE_BYTES, 104_776_704);
+        assert_eq!(
+            MAX_DEVICE_CATALOG_RESPONSE_BYTES,
+            hub_core::device_catalog::MAX_CATALOG_ID_BODY_BYTES
+                + MAX_CATALOG_MANIFEST_BYTES
+                + MAX_CATALOG_HUB_CARD_BYTES
+                + MAX_CATALOG_EXCHANGE_PROFILE_CARD_BYTES
+                + (MAX_CATALOG_PAGES + MAX_CATALOG_PROFILE_PAGES) * 1024
+        );
     }
 
     #[test]
