@@ -30,6 +30,10 @@ use hub_core::{
 use hub_crypto::push::{PushGatewaySecret, open_push_registration, verify_push_wake_batch};
 use tokio::time::Instant;
 
+mod admission;
+use admission::Admission;
+const WAKE_DEADLINE: Duration = Duration::from_secs(10);
+
 use crate::{
     config::{LimitsSection, MailboxRate},
     limits::{Limiter, Rate, Replay, ReplayWindow},
@@ -43,7 +47,7 @@ const REPLAY_CAPACITY: usize = 200_000;
 /// One mailbox's share of the replay window: well above what the fastest
 /// allowlisted rate sends in a window, far below the whole (review F2).
 const REPLAY_PER_MAILBOX: usize = 25_000;
-/// Batches all mailboxes outside the allowlist may send together, a second
+/// Wakes all mailboxes outside the allowlist may send together, a second
 /// and in a burst: fresh endpoint keys each get their own rate, so this bounds
 /// them together, and keeps what they can put in the replay window well under
 /// its capacity (120 s at 500/s is 60,000). Allowlisted mailboxes are outside it.
@@ -63,6 +67,7 @@ pub struct Gateway {
     message_rates: [Rate; 2],
     call_rates: [Rate; 2],
     state: Mutex<Limits>,
+    admission: Arc<Admission>,
 }
 
 struct Limits {
@@ -85,6 +90,7 @@ impl Gateway {
         Self {
             keys,
             pusher,
+            admission: Arc::new(Admission::default()),
             mailbox_rates: mailboxes
                 .iter()
                 .map(|(id, rate)| {
@@ -137,19 +143,26 @@ impl Gateway {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// One wake from `mailbox`.
-    async fn wake(&self, mailbox: IrohEndpointId, wake: PushWake) -> PushWakeResult {
-        let Some(key) = self
+    fn open_wake(
+        &self,
+        mailbox: IrohEndpointId,
+        wake: &PushWake,
+    ) -> Result<hub_core::push::PushRegistrationPlain, PushWakeResult> {
+        let key = self
             .keys
             .iter()
             .find(|key| key.key_id() == wake.registration.gateway_key_id)
-        else {
-            return PushWakeResult::GONE;
-        };
-        let Ok(registration) = open_push_registration(key, mailbox, &wake.registration) else {
-            return PushWakeResult::REJECTED;
-        };
-        let class = match wake.class {
+            .ok_or(PushWakeResult::GONE)?;
+        open_push_registration(key, mailbox, &wake.registration)
+            .map_err(|_| PushWakeResult::REJECTED)
+    }
+
+    async fn wake(
+        &self,
+        registration: hub_core::push::PushRegistrationPlain,
+        class: PushWakeClass,
+    ) -> PushWakeResult {
+        let class = match class {
             PushWakeClass::NONE => return PushWakeResult::SENT,
             PushWakeClass::CALL => PushWakeClass::CALL,
             _ => PushWakeClass::MESSAGE,
@@ -215,6 +228,23 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
     }
     let mailbox = batch.mailbox_endpoint_id;
     let wakes = batch.wakes.into_inner();
+    let wake_count = wakes.len();
+    // Reserve every wake before creating tasks. The guards move into the
+    // tasks, so cancelling a request cannot free capacity before work stops.
+    let deadline = Instant::now() + WAKE_DEADLINE;
+    let Some(permits) = gateway.admission.reserve(mailbox, wakes.len()) else {
+        return retry_after(Duration::from_secs(1), "gateway busy");
+    };
+    let mut prepared = Vec::with_capacity(wakes.len());
+    for (wake, mut permit) in wakes.into_iter().zip(permits) {
+        let registration = gateway.open_wake(mailbox, &wake);
+        if let Ok(registration) = &registration
+            && !permit.provider(registration.platform)
+        {
+            return retry_after(Duration::from_secs(1), "gateway busy");
+        }
+        prepared.push((registration, wake.class, permit));
+    }
     // One lock, in this order (review F2): a replay or a full window refuses
     // first; refuse an already limited mailbox without charging shared ingress.
     // New buckets/cleanup still follow ingress admission. Only admitted batches
@@ -233,7 +263,7 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             let wait = limits.mailboxes.wait_existing(
                 mailbox,
                 &gateway.unknown_mailbox_rates,
-                wakes.len() as f64,
+                wake_count as f64,
                 now,
             );
             if !wait.is_zero() {
@@ -241,20 +271,21 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             }
         }
         if known.is_none()
-            && let Err(wait) = limits
-                .unknown_ingress
-                .take((), &[UNKNOWN_INGRESS], 1.0, now)
+            && let Err(wait) =
+                limits
+                    .unknown_ingress
+                    .take((), &[UNKNOWN_INGRESS], wake_count as f64, now)
         {
             return retry_after(wait, "gateway busy");
         }
         let taken = match known {
             Some(rates) => limits
                 .allowlisted
-                .take(mailbox, rates, wakes.len() as f64, now),
+                .take(mailbox, rates, wake_count as f64, now),
             None => limits.mailboxes.take(
                 mailbox,
                 &gateway.unknown_mailbox_rates,
-                wakes.len() as f64,
+                wake_count as f64,
                 now,
             ),
         };
@@ -263,12 +294,23 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
         }
         limits.replay.record(mailbox, batch.nonce, now);
     }
+    let mut results = vec![PushWakeResult::RETRY; prepared.len()];
     let mut tasks = tokio::task::JoinSet::new();
-    for (index, wake) in wakes.into_iter().enumerate() {
+    for (index, (registration, class, permit)) in prepared.into_iter().enumerate() {
         let gateway = Arc::clone(&gateway);
-        tasks.spawn(async move { (index, gateway.wake(mailbox, wake).await) });
+        tasks.spawn(async move {
+            let _permit = permit;
+            let result = match registration {
+                Ok(registration) => {
+                    tokio::time::timeout_at(deadline, gateway.wake(registration, class))
+                        .await
+                        .unwrap_or(PushWakeResult::RETRY)
+                }
+                Err(result) => result,
+            };
+            (index, result)
+        });
     }
-    let mut results = vec![PushWakeResult::RETRY; tasks.len()];
     while let Some(done) = tasks.join_next().await {
         if let Ok((index, result)) = done {
             results[index] = result;
@@ -289,6 +331,7 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
 
 #[cfg(test)]
 mod tests {
+    mod load_tests;
     use hub_core::{
         bounded::BoundedBytes,
         push::{
