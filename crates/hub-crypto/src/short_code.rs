@@ -7,8 +7,8 @@
 //! ticket is sealed under a key derived from the code and published as
 //! pkarr records under public keys that are also derived from the code
 //! (`hub_net::short_code_registry`). Anyone holding the code derives the
-//! same keys, fetches the records, and opens the ticket. The registry only
-//! ever sees ciphertext under keys it cannot link to anything.
+//! same keys, fetches the records, and opens the ticket. The registry stores
+//! ciphertext; captured-record confidentiality is limited as described below.
 //!
 //! ## The publisher
 //!
@@ -78,13 +78,22 @@
 //!
 //! ## Threat model
 //!
-//! Guessing a short code means searching 2^50 codes, each guess a lookup at
-//! a rate-limited pkarr relay. A code is a bearer secret for reading: anyone
-//! who learns it can read the ticket. Whoever holds a code can also derive
-//! its record keys and overwrite the records, which withholds the ticket
-//! until the publisher republishes it, but never puts another ticket in its
-//! place. The relay learns neither the ticket nor the code, only that some
-//! record exists, its size class and when it is republished.
+//! Online discovery guesses can be rate-limited by the pkarr relay. This is
+//! separate from confidentiality after a record is captured: the ten-character
+//! code has only 50 bits of entropy. A holder of its record public key or sealed
+//! ciphertext can test code guesses offline using the fast BLAKE3 derivations
+//! and a public-key comparison or AEAD tag check, without another lookup.
+//! The full space is 2^50 candidates (about 2^49 on average for one random target);
+//! no practical search time is claimed. Argon2 publisher binding does not add
+//! its cost to each rejected decryption guess. Expiry and relay rate limits do
+//! not prevent offline recovery of previously captured records.
+//!
+//! A code is a bearer secret for reading: anyone who learns it can read the
+//! ticket. Prefer a longer-secret permanent code shared by QR/link for sensitive
+//! invitations. A code holder can also derive its record keys and overwrite the
+//! records, withholding the ticket until republished, but cannot substitute a
+//! different publisher's ticket. The relay sees ciphertext, record sizes and
+//! timing; captured records permit offline code guessing as described above.
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use hub_core::{
@@ -355,7 +364,7 @@ impl std::fmt::Debug for ShortCode {
 }
 
 /// What a publisher seals under a code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ShortTicket<'a> {
     pub kind: ShortTicketKind,
     /// The ticket's binary form.
@@ -371,7 +380,7 @@ pub struct ShortTicket<'a> {
 }
 
 /// A ticket opened from its chunks and checked against its code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct OpenedShortTicket {
     pub kind: ShortTicketKind,
     pub ticket: Vec<u8>,
@@ -382,6 +391,28 @@ pub struct OpenedShortTicket {
     /// The work its owner asks of a friend request from a stranger, as it
     /// signed it; `0` for none.
     pub friend_request_work_bits: u8,
+}
+
+impl std::fmt::Debug for ShortTicket<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ShortTicket")
+            .field("kind", &self.kind)
+            .field("ticket_bytes", &self.ticket.len())
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for OpenedShortTicket {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("OpenedShortTicket")
+            .field("kind", &self.kind)
+            .field("ticket_bytes", &self.ticket.len())
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish()
+    }
 }
 
 /// Seals `ticket` under the short code `code`, which [`ShortCode::bind`]

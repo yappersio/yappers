@@ -39,6 +39,11 @@ fn main() {
         println!("cargo:rerun-if-env-changed={feature}");
     }
 
+    let build_timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("desktop build clock predates Unix epoch")
+        .as_secs();
+    println!("cargo:rustc-env=HUB_DESKTOP_BUILD_TIMESTAMP={build_timestamp}");
     let source_sha = git_source_sha(&repo_root);
     let worktree_state = git_worktree_state(&repo_root);
     let frontend_dist_sha256 = frontend_dist_sha256(&manifest_dir.join("../dist"));

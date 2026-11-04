@@ -419,3 +419,37 @@ fn a_ticket_difficulty_is_signed_and_bounded() {
         Err(ShortCodeError::Malformed)
     );
 }
+
+#[test]
+fn ticket_debug_exposes_only_kind_size_and_expiry() {
+    let bytes = b"bearer invitation secret";
+    let sealed = ShortTicket {
+        kind: ShortTicketKind::FriendInvite,
+        ticket: bytes,
+        label: Some("private display name"),
+        expires_at_ms: Some(NOW_MS),
+        friend_request_work_bits: 17,
+    };
+    let opened = OpenedShortTicket {
+        kind: sealed.kind,
+        ticket: bytes.to_vec(),
+        label: sealed.label.map(str::to_owned),
+        expires_at_ms: sealed.expires_at_ms,
+        friend_request_work_bits: 17,
+    };
+    for (name, debug) in [
+        ("ShortTicket", format!("{sealed:?}")),
+        ("OpenedShortTicket", format!("{opened:?}")),
+    ] {
+        assert_eq!(
+            debug,
+            format!(
+                "{name} {{ kind: FriendInvite, ticket_bytes: {}, expires_at_ms: Some({NOW_MS}) }}",
+                bytes.len()
+            )
+        );
+        assert!(!debug.contains("bearer"));
+        assert!(!debug.contains("private display name"));
+        assert!(!debug.contains(&format!("{bytes:?}")));
+    }
+}

@@ -10,6 +10,14 @@ interface State {
 }
 
 export const connectionPrivacyStore = createStore<State>(() => ({ settings: null, error: null }));
+let readNoticeShown = false;
+/** One warning per app session, including repeated settings reads. */
+export function takePrivacyReadNotice(): boolean {
+  if (readNoticeShown || !connectionPrivacyStore.getState().settings?.readFailed) return false;
+  readNoticeShown = true;
+  return true;
+}
+
 let generation = 0;
 let loading: Promise<void> | null = null;
 

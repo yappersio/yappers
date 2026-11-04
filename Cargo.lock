@@ -3076,6 +3076,7 @@ dependencies = [
  "libc",
  "libmimalloc-sys",
  "mimalloc",
+ "minisign-verify",
  "ndk-context",
  "objc2",
  "objc2-core-audio-types",

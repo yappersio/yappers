@@ -6,19 +6,21 @@ export type ConnectionPrivacy = "standard" | "private";
 export interface ConnectionPrivacySettings {
   connectionPrivacy: ConnectionPrivacy;
   configured: boolean;
+  readFailed: boolean;
   applies: boolean;
   linkPreviewsDefault: boolean;
 }
 
 export function parseConnectionPrivacy(value: unknown): ConnectionPrivacySettings {
   const data = record(value, "connection_privacy");
-  exactKeys(data, ["connectionPrivacy", "configured", "applies", "linkPreviewsDefault"], "connection_privacy");
+  exactKeys(data, ["connectionPrivacy", "configured", "applies", "linkPreviewsDefault", "readFailed"], "connection_privacy");
   assertClosedValue(data.connectionPrivacy, ["standard", "private"] as const, "connection_privacy");
-  for (const key of ["configured", "applies", "linkPreviewsDefault"] as const) {
+  for (const key of ["configured", "applies", "linkPreviewsDefault", "readFailed"] as const) {
     assertBoolean(data[key], "connection_privacy");
   }
   if (data.linkPreviewsDefault !== (data.connectionPrivacy === "standard") ||
-      (!data.configured && data.connectionPrivacy !== "standard")) {
+      (!data.configured && !data.readFailed && data.connectionPrivacy !== "standard") ||
+      (data.readFailed && (data.configured || data.connectionPrivacy !== "private"))) {
     throw new BridgeValidationError("connection_privacy defaults disagree");
   }
   return data as unknown as ConnectionPrivacySettings;

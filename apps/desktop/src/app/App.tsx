@@ -1,8 +1,10 @@
+import { useI18n } from "../i18n/I18nProvider";
+import { toast } from "../shared/ui/overlay/toast";
 import { ConfirmHost } from "../shared/ui/overlay/ConfirmHost";
 import { ErrorState } from "./AppStates";
 import { LockFrame } from "../features/lock/LockScreen";
 import { unlockController } from "../features/lock/lockRuntime";
-import { loadConnectionPrivacy } from "../features/connectionPrivacy/connectionPrivacyStore";
+import { loadConnectionPrivacy, useConnectionPrivacy, takePrivacyReadNotice } from "../features/connectionPrivacy/connectionPrivacyStore";
 import { useEffect, useLayoutEffect } from "react";
 
 import {
@@ -94,6 +96,11 @@ function useWindowBackground() {
 }
 
 export function App() {
+  const { messages } = useI18n();
+  const { settings: privacy } = useConnectionPrivacy();
+  useEffect(() => {
+    if (takePrivacyReadNotice()) toast.show({ tone: "warning", title: messages.connectionPrivacy.readFailed });
+  }, [privacy, messages]);
   const state = useCanonicalStore((store) => store.loadState);
   const acceptSnapshot = useCanonicalStore((store) => store.acceptSnapshot);
   const locked = useAppLockCovers();

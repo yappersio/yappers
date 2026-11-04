@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const bridge = vi.hoisted(() => ({ getConnectionPrivacy: vi.fn(), setConnectionPrivacy: vi.fn() }));
 vi.mock("../../bridge/connectionPrivacyBridge", () => bridge);
-const standard = { connectionPrivacy: "standard", configured: true, applies: true, linkPreviewsDefault: true };
+const standard = { connectionPrivacy: "standard", configured: true, readFailed: false, applies: true, linkPreviewsDefault: true };
 const privateChoice = { ...standard, connectionPrivacy: "private", linkPreviewsDefault: false };
 
 beforeEach(() => { vi.resetModules(); vi.resetAllMocks(); });
@@ -13,6 +13,16 @@ async function stores() {
 }
 
 describe("loading and applying device privacy", () => {
+  it("keeps a failed settings read private and warns once across reloads", async () => {
+    const state = await stores();
+    bridge.getConnectionPrivacy.mockResolvedValue({ ...privateChoice, configured: false, readFailed: true });
+    await state.loadConnectionPrivacy();
+    expect(state.links.getState().policy.previews).toBe(false);
+    expect(state.takePrivacyReadNotice()).toBe(true);
+    await state.loadConnectionPrivacy();
+    expect(state.takePrivacyReadNotice()).toBe(false);
+  });
+
   it("does not fetch previews before a failed startup read", async () => {
     const state = await stores();
     bridge.getConnectionPrivacy.mockRejectedValue({ code: "connection_privacy_unavailable" });

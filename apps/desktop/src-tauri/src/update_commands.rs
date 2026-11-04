@@ -46,6 +46,10 @@ pub fn update_configuration(app: AppHandle) -> UpdateConfiguration {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use super::*;
+    mod authenticity;
+    mod bounded_download;
+    #[cfg(any(target_os = "macos", test))]
+    mod macos_recovery;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -116,7 +120,7 @@ mod desktop {
             });
         }
         let work = async {
-            let mut update = app
+            let update = app
                 .updater_builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
@@ -128,18 +132,54 @@ mod desktop {
             if update.version != version {
                 return Err("update_changed".into());
             }
-            update.timeout = Some(std::time::Duration::from_secs(15 * 60));
-            let mut downloaded = 0;
-            let bytes = update
-                .download(
-                    |chunk, total| {
-                        downloaded += chunk;
-                        let _ = app.emit("hub:update-progress", Progress { downloaded, total });
-                    },
-                    || {},
-                )
+            let tls = hub_net::endpoint::web_tls_client_config().map_err(|_| "update_offline")?;
+            let mut client = reqwest::Client::builder()
+                .tls_backend_preconfigured(tls)
+                .timeout(std::time::Duration::from_secs(15 * 60));
+            if update.no_proxy {
+                client = client.no_proxy();
+            } else if let Some(proxy) = &update.proxy {
+                client = client.proxy(
+                    reqwest::Proxy::all(proxy.as_str()).map_err(|_| "update_configuration")?,
+                );
+            }
+            let response = client
+                .build()
+                .map_err(|_| "update_configuration")?
+                .get(update.download_url.clone())
+                .headers(update.headers.clone())
+                .header(reqwest::header::ACCEPT, "application/octet-stream")
+                .send()
                 .await
-                .map_err(updater_failure)?;
+                .map_err(|_| "update_offline")?
+                .error_for_status()
+                .map_err(|_| "update_offline")?;
+            let bytes = bounded_download::read(
+                response,
+                bounded_download::MAX_UPDATE_PACKAGE_BYTES,
+                |downloaded, total| {
+                    let _ = app.emit("hub:update-progress", Progress { downloaded, total });
+                },
+            )
+            .await
+            .map_err(str::to_owned)?;
+            let config = app.config();
+            let pubkey = config
+                .plugins
+                .0
+                .get("updater")
+                .and_then(|value| value["pubkey"].as_str())
+                .ok_or("update_configuration")?;
+            authenticity::verify(
+                &bytes,
+                &update.signature,
+                pubkey,
+                &update.version,
+                env!("HUB_DESKTOP_BUILD_TIMESTAMP")
+                    .parse()
+                    .expect("build timestamp"),
+            )
+            .map_err(str::to_owned)?;
             Ok::<_, String>((update, bytes))
         };
         let result = tokio::select! { biased;
@@ -217,7 +257,33 @@ mod desktop {
             {
                 crate::windows_update::stage(&app, &ready.1, &ready.0.version)
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Manager;
+                let executable =
+                    tauri::utils::platform::current_exe().map_err(|_| "update_disk")?;
+                let bundle = executable
+                    .ancestors()
+                    .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+                    .ok_or("update_disk")?;
+                let recovery = app
+                    .path()
+                    .app_local_data_dir()
+                    .map_err(|_| "update_disk")?
+                    .join("update-recovery");
+                std::fs::create_dir_all(&recovery).map_err(|_| "update_disk")?;
+                let unique = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| "update_disk")?
+                    .as_nanos();
+                macos_recovery::install(
+                    bundle,
+                    &recovery.join(format!("{unique}")),
+                    macos_recovery::copy_bundle,
+                    || ready.0.install(ready.1).map_err(updater_failure),
+                )
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = app;
                 ready.0.install(ready.1).map_err(updater_failure)

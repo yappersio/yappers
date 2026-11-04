@@ -41,9 +41,7 @@
 //!   backoff ([`FIRST_RETRY`] doubling to [`LAST_RETRY`]).
 
 use std::{
-    fmt,
-    fs::OpenOptions,
-    io,
+    fmt, io,
     marker::PhantomData,
     ops::Deref,
     path::{Path, PathBuf},
@@ -428,7 +426,7 @@ fn open_generation(
         source,
     };
     // As `redb::Database::create` opens it.
-    let file = OpenOptions::new()
+    let file = crate::data_dir::private_file_options()
         .read(true)
         .write(true)
         .create(true)
@@ -630,7 +628,7 @@ mod tests {
         let path = directory.path().join("backend.bin");
         let control = Arc::new(BackendControl {
             file: FileBackend::new(
-                OpenOptions::new()
+                crate::data_dir::private_file_options()
                     .read(true)
                     .write(true)
                     .create(true)
@@ -695,7 +693,7 @@ mod tests {
         );
         assert!(backend.write(0, b"late").is_err());
         let replacement = FileBackend::new(
-            OpenOptions::new()
+            crate::data_dir::private_file_options()
                 .read(true)
                 .write(true)
                 .open(&path)

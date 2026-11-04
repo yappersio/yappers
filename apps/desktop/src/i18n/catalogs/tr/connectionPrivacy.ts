@@ -1,4 +1,5 @@
 export const connectionPrivacyMessages = {
+  "readFailed": "Bağlantı tercihin okunamadı. Gizli mod açık.",
   "title": "Bağlantı türünü seç",
   "standard": "Standart",
   "recommended": "Önerilen",

@@ -7,7 +7,10 @@ use hub_net::EndpointMode;
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError, atomic::Ordering},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const FILE: &str = "connection-privacy.json";
@@ -42,6 +45,7 @@ struct Saved {
 pub(super) struct DesktopConnectionPrivacy {
     path: PathBuf,
     choice: Mutex<Option<ConnectionPrivacy>>,
+    read_failed: AtomicBool,
     /// Only supplied by the local-only environment override or test/swarm constructor.
     pub(super) mode_override: Option<EndpointMode>,
 }
@@ -49,16 +53,17 @@ pub(super) struct DesktopConnectionPrivacy {
 impl DesktopConnectionPrivacy {
     pub(super) fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE);
-        let choice = match read_settings_file::<Saved>(&path) {
-            Ok(saved) => saved.map(|saved| saved.connection_privacy),
+        let (choice, read_failed) = match read_settings_file::<Saved>(&path) {
+            Ok(saved) => (saved.map(|saved| saved.connection_privacy), false),
             Err(error) => {
-                tracing::warn!(%error, "connection privacy could not be read; using Standard");
-                None
+                tracing::warn!(%error, "connection privacy could not be read; using Private");
+                (Some(ConnectionPrivacy::Private), true)
             }
         };
         Self {
             path,
             choice: Mutex::new(choice),
+            read_failed: AtomicBool::new(read_failed),
             mode_override: None,
         }
     }
@@ -87,7 +92,9 @@ impl DesktopConnectionPrivacy {
             },
         )
         .map_err(|_| DesktopStateError::ConnectionPrivacyUnavailable)?;
-        *self.choice.lock().unwrap_or_else(PoisonError::into_inner) = Some(choice);
+        let mut current = self.choice.lock().unwrap_or_else(PoisonError::into_inner);
+        *current = Some(choice);
+        self.read_failed.store(false, Ordering::Release);
         Ok(())
     }
 }
@@ -97,6 +104,7 @@ impl DesktopConnectionPrivacy {
 pub struct ConnectionPrivacyResponse {
     pub connection_privacy: ConnectionPrivacy,
     pub configured: bool,
+    pub read_failed: bool,
     pub applies: bool,
     pub link_previews_default: bool,
 }
@@ -104,13 +112,15 @@ pub struct ConnectionPrivacyResponse {
 impl DesktopState {
     pub fn connection_privacy_get(&self) -> ConnectionPrivacyResponse {
         let setting = &self.connection_privacy;
-        let choice = *setting
+        let choice = setting
             .choice
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        let read_failed = setting.read_failed.load(Ordering::Acquire);
         ConnectionPrivacyResponse {
             connection_privacy: choice.unwrap_or_default(),
-            configured: choice.is_some(),
+            configured: choice.is_some() && !read_failed,
+            read_failed,
             applies: setting.mode_override.is_none(),
             link_previews_default: choice.unwrap_or_default().link_previews_default(),
         }
@@ -167,7 +177,7 @@ mod tests {
     use hub_app::push_registration::effective_push_setting;
 
     #[test]
-    fn connection_privacy_reads_tolerantly_and_replaces_the_file_whole() {
+    fn connection_privacy_fails_private_and_replaces_the_file_whole() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(FILE);
         assert_eq!(
@@ -185,8 +195,12 @@ mod tests {
             std::fs::write(&path, bad).unwrap();
             assert_eq!(
                 DesktopConnectionPrivacy::open(dir.path()).choice(),
-                ConnectionPrivacy::Standard
+                ConnectionPrivacy::Private
             );
+            let setting = DesktopConnectionPrivacy::open(dir.path());
+            assert_eq!(setting.mode(), EndpointMode::RelayOnly);
+            assert!(setting.read_failed.load(Ordering::Acquire));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
         }
         let setting = DesktopConnectionPrivacy::open(dir.path());
         setting.save(ConnectionPrivacy::Private).unwrap();
@@ -204,7 +218,12 @@ mod tests {
         std::fs::create_dir(&path).unwrap();
         assert_eq!(
             DesktopConnectionPrivacy::open(dir.path()).choice(),
-            ConnectionPrivacy::Standard
+            ConnectionPrivacy::Private
+        );
+        assert!(
+            DesktopConnectionPrivacy::open(dir.path())
+                .read_failed
+                .load(Ordering::Acquire)
         );
         assert!(setting.save(ConnectionPrivacy::Private).is_err());
         assert_eq!(setting.choice(), ConnectionPrivacy::Standard);
@@ -324,9 +343,10 @@ mod tests {
         let state = DesktopState::open_runtime_base(Some(dir.path()))
             .await
             .unwrap();
-        assert_eq!(state.connection_privacy.mode(), EndpointMode::Public);
+        assert_eq!(state.connection_privacy.mode(), EndpointMode::RelayOnly);
         assert!(!state.connection_privacy_get().configured);
-        assert!(!state.push_network_context().await.1);
-        assert!(state.connection_privacy_get().link_previews_default);
+        assert!(state.connection_privacy_get().read_failed);
+        assert!(state.push_network_context().await.1);
+        assert!(!state.connection_privacy_get().link_previews_default);
     }
 }
