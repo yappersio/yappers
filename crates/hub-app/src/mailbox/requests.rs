@@ -203,6 +203,7 @@ impl ControlCoordinator {
         let started = std::time::Instant::now();
         let locator = if job.kind == ClientControlKind::REQUEST {
             hub_core::codec::decode_canonical_body::<RequestPlain>(job.body.as_slice())?
+                .mailbox()?
                 .authority
                 .decode()?
         } else {

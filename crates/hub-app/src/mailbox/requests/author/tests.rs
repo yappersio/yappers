@@ -20,9 +20,14 @@ pub(in crate::mailbox::requests) fn fixture() -> Fixture {
     let discovery = FriendDiscovery {
         account_id: f.peer.account(),
         name: hub_core::bounded::BoundedBytes::new(b"Peer".to_vec()).unwrap(),
-        bootstrap: peer.root_bootstrap,
-        authority: peer.own_authority,
-        ext: Default::default(),
+        ext: hub_core::mailbox::request::FriendDiscoveryExtensions {
+            mailbox: Some(hub_core::mailbox::request::MailboxDiscovery {
+                bootstrap: peer.root_bootstrap,
+                authority: peer.own_authority,
+                ext: Default::default(),
+            }),
+            ..Default::default()
+        },
     };
     f.store
         .mailbox()
@@ -37,6 +42,7 @@ pub(in crate::mailbox::requests) fn fixture() -> Fixture {
 
 pub(in crate::mailbox::requests) fn input(f: &Fixture) -> RequestAuthorInput<'static> {
     RequestAuthorInput {
+        direct_card: None,
         account: f.local.account(),
         draft: RequestDraft {
             request_id: [225; 16],

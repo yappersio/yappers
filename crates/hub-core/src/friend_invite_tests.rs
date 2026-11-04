@@ -69,9 +69,14 @@ fn discovery() -> FriendDiscovery {
     FriendDiscovery {
         account_id: AccountId::from_bytes([1; 32]),
         name: BoundedBytes::new(b"Ada".to_vec()).unwrap(),
-        bootstrap: CanonicalBytes::from_value(&bootstrap).unwrap(),
-        authority: CanonicalBytes::from_value(&authority).unwrap(),
-        ext: Default::default(),
+        ext: crate::mailbox::request::FriendDiscoveryExtensions {
+            mailbox: Some(crate::mailbox::request::MailboxDiscovery {
+                bootstrap: CanonicalBytes::from_value(&bootstrap).unwrap(),
+                authority: CanonicalBytes::from_value(&authority).unwrap(),
+                ext: Default::default(),
+            }),
+            ..Default::default()
+        },
     }
 }
 
@@ -85,9 +90,10 @@ fn text_for_payload(payload: &[u8]) -> String {
 #[test]
 fn current_discovery_roundtrips_and_preserves_nested_signature_bytes() {
     let mut discovery = discovery();
-    let mut bootstrap = discovery.bootstrap.decode().unwrap();
+    let mut bootstrap = discovery.mailbox().unwrap().bootstrap.decode().unwrap();
     bootstrap.ext.unknown.push(2, vec![15; 32]);
-    discovery.bootstrap = CanonicalBytes::from_value(&bootstrap).unwrap();
+    discovery.ext.mailbox.as_mut().unwrap().bootstrap =
+        CanonicalBytes::from_value(&bootstrap).unwrap();
     discovery.ext.unknown.push(4, vec![16; 32]);
     let invite = FriendInvite::new(&discovery).unwrap();
     let text = invite.encode();
@@ -100,9 +106,18 @@ fn current_discovery_roundtrips_and_preserves_nested_signature_bytes() {
     );
     assert_eq!(decoded.encode(), text);
     let result = decoded.discovery().unwrap();
-    assert_eq!(result.bootstrap.as_bytes(), discovery.bootstrap.as_bytes());
     assert_eq!(
-        result.bootstrap.decode().unwrap().root_signature,
+        result.mailbox().unwrap().bootstrap.as_bytes(),
+        discovery.mailbox().unwrap().bootstrap.as_bytes()
+    );
+    assert_eq!(
+        result
+            .mailbox()
+            .unwrap()
+            .bootstrap
+            .decode()
+            .unwrap()
+            .root_signature,
         bootstrap.root_signature
     );
     assert_eq!(result.ext, discovery.ext);
@@ -149,19 +164,19 @@ fn tampered_discovery_and_nonstandard_text_are_rejected() {
 #[test]
 fn critical_current_family_data_remains_typed_unknown() {
     let mut future = discovery();
-    future.ext.unknown.push(3, vec![17; 32]);
+    future.ext.unknown.push(5, vec![17; 32]);
     let raw = encode_canonical_body(&future).unwrap();
     let text = text_for_payload(&raw);
     assert!(matches!(
         FriendInvite::parse(&text),
         Err(FriendInviteError::Canonical(CanonicalWireError::Unknown(
-            UnknownPart::CriticalField(3)
+            UnknownPart::CriticalField(5)
         )))
     ));
     assert!(matches!(
         FriendInvite::new(&future),
         Err(FriendInviteError::Canonical(CanonicalWireError::Unknown(
-            UnknownPart::CriticalField(3)
+            UnknownPart::CriticalField(5)
         )))
     ));
 }
@@ -178,7 +193,7 @@ fn malformed_payload_with_a_valid_checksum_is_a_canonical_error() {
 
 #[test]
 fn full_payload_reservation_is_independent_of_the_old_qr_limit() {
-    assert_eq!(FRIEND_INVITE_PAYLOAD_BYTES, 2105);
+    assert_eq!(FRIEND_INVITE_PAYLOAD_BYTES, 2302);
     let excessive = text_for_payload(&vec![0; FRIEND_INVITE_PAYLOAD_BYTES + 1]);
     assert!(matches!(
         FriendInvite::parse(&excessive),
@@ -196,7 +211,7 @@ fn maximum_latest_discovery_above_two_kib_roundtrips() {
     let mut value = discovery();
     value.name = BoundedBytes::new(vec![b'x'; 128]).unwrap();
     value.ext.unknown.push(2, vec![1; 61]);
-    let mut bootstrap = value.bootstrap.decode().unwrap();
+    let mut bootstrap = value.mailbox().unwrap().bootstrap.decode().unwrap();
     bootstrap.epoch = u32::MAX;
     bootstrap.ext.unknown.push(2, vec![2; 61]);
     bootstrap.entries = BoundedVec::new(
@@ -213,8 +228,8 @@ fn maximum_latest_discovery_above_two_kib_roundtrips() {
             .collect(),
     )
     .unwrap();
-    value.bootstrap = CanonicalBytes::from_value(&bootstrap).unwrap();
-    let mut authority = value.authority.decode().unwrap();
+    value.ext.mailbox.as_mut().unwrap().bootstrap = CanonicalBytes::from_value(&bootstrap).unwrap();
+    let mut authority = value.mailbox().unwrap().authority.decode().unwrap();
     authority.ext.unknown.push(2, vec![4; 61]);
     authority.routes = BoundedVec::new(
         (2..=3)
@@ -242,9 +257,9 @@ fn maximum_latest_discovery_above_two_kib_roundtrips() {
             .collect(),
     )
     .unwrap();
-    value.authority = CanonicalBytes::from_value(&authority).unwrap();
+    value.ext.mailbox.as_mut().unwrap().authority = CanonicalBytes::from_value(&authority).unwrap();
     let invite = FriendInvite::new(&value).unwrap();
-    assert_eq!(invite.discovery_bytes().len(), 2096);
+    assert_eq!(invite.discovery_bytes().len(), 2101);
     assert!(invite.discovery_bytes().len() > 2048);
     assert!(FriendInvite::parse(&invite.encode()).unwrap() == invite);
 }

@@ -49,19 +49,7 @@ impl Case {
         alice.knows(&bob);
         alice.knows(&carol);
         let request = |peer: &Account, marker, now| {
-            alice
-                .app
-                .friend_authoring()
-                .request(
-                    alice.device.as_ref(),
-                    alice.app.current_manifest_authority(alice.id).unwrap(),
-                    &alice.card,
-                    &peer.card,
-                    FriendDisplayName::new("Alice".to_owned()).unwrap(),
-                    now,
-                    &mut Entropy(marker),
-                )
-                .unwrap()
+            current_account::mailbox_request(&alice, peer, "Alice", now, marker)
         };
         let first = request(&bob, 41, now);
         let second = request(&carol, 51, now + 1000);

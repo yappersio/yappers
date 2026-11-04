@@ -140,7 +140,10 @@ impl Device {
     }
 
     /// The records of this device's relationship document with `peer`.
-    fn document_records(&self, peer: AccountId) -> usize {
+    fn document_contents(
+        &self,
+        peer: AccountId,
+    ) -> Vec<hub_core::relationship_publication::RelationshipDocumentRecord> {
         let body = hub_core::document::RelationshipDocumentIdBody {
             version: hub_core::wire::WireVersion::new(),
             owner_account: self.account(),
@@ -153,13 +156,16 @@ impl Device {
             .documents()
             .get_relationship(&descriptor)
             .unwrap()
-            .map_or(0, |snapshot| {
+            .map_or_else(Vec::new, |snapshot| {
                 hub_viewbase::RelationshipDocument::load(body, &snapshot.bytes)
                     .unwrap()
                     .records()
                     .unwrap()
-                    .len()
             })
+    }
+
+    fn document_records(&self, peer: AccountId) -> usize {
+        self.document_contents(peer).len()
     }
 
     fn active_devices(&self) -> usize {
@@ -283,13 +289,18 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         let mut d3 = Device::open("d3", &mailbox_service);
         pair(&mut d1, &mut d3).await;
         until(&mut [&mut d1, &mut d2, &mut d3],
-            "device list on every sibling",
+            "device list and mailbox setup on every sibling",
             |devices| {
                 [&devices[0], &devices[1], &devices[2]]
                     .iter()
-                    .all(|device| device.active_devices() == 3)
+                    .all(|device| device.active_devices() == 3
+                        && device.app.store().mailbox()
+                            .discovery_publication_confirmed(device.account()).unwrap())
             },
-            |_| String::new(),
+            |devices| devices.iter().map(|device| format!("{}: devices={} mailbox={}",
+                device.name, device.active_devices(), device.app.store().mailbox()
+                    .discovery_publication_confirmed(device.account()).unwrap()))
+                .collect::<Vec<_>>().join(", "),
         )
         .await;
         d2.stop().await;
@@ -339,7 +350,12 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
             |devices| format!("{:?}", devices[0].contact(friend_account)),
         )
         .await;
-        let old_history = d1.document_records(friend_account);
+        let old_records = d1.document_contents(friend_account);
+        let old_history = old_records.len();
+        let old_events = old_records.into_iter().filter(|record|
+            record.record_kind == hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT
+        ).collect::<Vec<_>>();
+        assert!(!old_events.is_empty());
         d1.stop().await;
 
         // d2 alone asks the friend again, with no sibling online and no backup. The friend still
@@ -354,6 +370,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
                 devices[0].contact(friend_account) == Some(ContactState::ACCEPTED)
                     // R0 is not carried: its signed acceptance remains a validated lane predecessor (10a).
                     && devices[0].document_records(friend_account) > old_history
+                    && old_events.iter().all(|record| devices[0].document_contents(friend_account).contains(record))
             },
             |devices| {
                 format!(
@@ -372,16 +389,21 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         until(&mut [&mut d1, &mut d2, &mut friend],
             "siblings converged",
             |devices| {
-                devices[0].document_records(friend_account) >= old_history + 2
-                    && devices[1].document_records(friend_account) == devices[0].document_records(friend_account)
+                let first = devices[0].document_contents(friend_account);
+                first.len() >= old_history + 2
+                    && first == devices[1].document_contents(friend_account)
+                    && old_events.iter().all(|record| first.contains(record))
                     && devices[0].contact(friend_account) == Some(ContactState::ACCEPTED)
+                    && devices[1].contact(friend_account) == Some(ContactState::ACCEPTED)
             },
             |devices| {
                 format!(
-                    "d2={:?} d1={} d2={} old={old_history} d1_sync={} d2_sync={}",
-                    devices[1].contact(friend_account),
+                    "d1={:?} d2={:?} records={}/{} old={old_history} retained={}/{} d1_sync={} d2_sync={}",
+                    devices[0].contact(friend_account), devices[1].contact(friend_account),
                     devices[0].document_records(friend_account),
                     devices[1].document_records(friend_account),
+                    old_events.iter().all(|r| devices[0].document_contents(friend_account).contains(r)),
+                    old_events.iter().all(|r| devices[1].document_contents(friend_account).contains(r)),
                     devices[0].sync_failure(),
                     devices[1].sync_failure()
                 )
@@ -396,16 +418,22 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         // Offline both ways: d3, also unaware, asks while the friend is offline and goes
         // offline itself; the friend restarts and answers into the mailbox; d3 restarts and is
         // accepted with the old history, still with no sibling online.
+        d1.stop().await;
+        d2.stop().await;
+        d3.start().await;
+        until(&mut [&mut d3, &mut friend],
+            "mailbox discovery confirmed before offline first contact",
+            |devices| devices.iter().all(|device| device.app.store().mailbox()
+                .discovery_publication_confirmed(device.account()).unwrap()),
+            |_| String::new(),
+        ).await;
         let invite = friend
             .network()
             .prepare_friend_invite(now_ms())
             .await
             .unwrap()
             .friend_invite;
-        d1.stop().await;
-        d2.stop().await;
         friend.stop().await;
-        d3.start().await;
         assert_eq!(d3.contact(friend_account), None);
         let placed = d3.network()
             .request_friend_invite(
@@ -430,20 +458,34 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
         let mut d4 = Device::open("d4", &mailbox_service);
         pair(&mut d1, &mut d4).await;
         d1.network().prepare_friend_invite(now_ms()).await.unwrap();
+        until(&mut [&mut d1, &mut d4],
+            "paired authority published before its devices go offline",
+            |devices| devices[0].app.store().mailbox()
+                .discovery_publication_confirmed(account).unwrap(),
+            |_| String::new(),
+        ).await;
         let current = d1.app.store().mailbox().current_control_image(account).unwrap().unwrap()
             .row().own_authority.decode().unwrap();
-        assert!(current.seal_key == frozen.request.decode().unwrap().authority.decode().unwrap().seal_key,
+        assert!(current.seal_key == frozen.request.decode().unwrap().mailbox().unwrap().authority.decode().unwrap().seal_key,
             "pairing must leave the request's latest authority key usable");
         d4.stop().await;
         d1.stop().await;
         let unchanged = d3.app.store().mailbox().request_intent(account,
             *placed.delivery.request_id.as_bytes()).unwrap().unwrap();
         assert!(unchanged.request == frozen.request);
-        let answered = friend.document_records(account) + 2;
         friend.restart().await;
         until(&mut [&mut friend],
             "re-sync answer authored by the friend (mailbox)",
-            |devices| devices[0].document_records(account) >= answered,
+            |devices| devices[0].document_contents(account).iter().any(|record| {
+                if record.record_kind != hub_core::relationship_publication::RelationshipDocumentRecordKind::RELATIONSHIP_EVENT {
+                    return false;
+                }
+                let event: hub_core::relationship::SignedRelationshipEvent =
+                    hub_core::codec::decode_canonical_body(record.value.as_slice()).unwrap();
+                event.unsigned.id_body.event_kind == hub_core::wire::RelationshipEventKind::CONTACT_ACCEPTED
+                    && hub_core::codec::decode_canonical_body::<hub_core::relationship::RelationshipContactAccepted>(
+                        event.unsigned.id_body.event_body.as_slice()).unwrap().request_id == placed.delivery.request_id
+            }),
             |devices| format!("friend records={}", devices[0].document_records(account)),
         )
         .await;
@@ -487,6 +529,7 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
             |devices| {
                 devices[0].contact(friend_account) == Some(ContactState::ACCEPTED)
                     && devices[0].document_records(friend_account) > old_history
+                    && old_events.iter().all(|record| devices[0].document_contents(friend_account).contains(record))
             },
             |devices| format!("d3={:?} records={} devices={}", devices[0].contact(friend_account),
                 devices[0].document_records(friend_account), devices[0].active_devices()),

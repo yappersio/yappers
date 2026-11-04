@@ -110,7 +110,11 @@ impl RequestNetwork<'_> {
                     .mailbox()
                     .request_intent(account, request)
                     .and_then(|row| row.ok_or(hub_store::mailbox::MailboxError::NotFound))?;
-                let certificate = row.request.decode()?.certificate.decode()?;
+                let certificate = hub_crypto::mailbox::verify_live_request_signature(
+                    &row.request.decode()?,
+                    row.peer,
+                )
+                .map_err(hub_store::mailbox::MailboxError::from)?;
                 if certificate.device_id != identity.device_id()
                     || certificate.device_generation != identity.device_generation()
                 {
@@ -185,11 +189,10 @@ impl RequestNetwork<'_> {
             });
         }
         let stores = row
+            .ext
             .bootstrap
-            .decode()?
-            .entries
-            .as_slice()
             .iter()
+            .flat_map(|bootstrap| bootstrap.entries.as_slice())
             .map(|entry| entry.decode().map(|entry| entry.store_id))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, source) in stores.iter().copied().enumerate() {
@@ -278,6 +281,17 @@ impl RequestNetwork<'_> {
             }
         }
         while live.join_next().await.is_some() {}
+        if row.destinations.is_empty() {
+            report.pending = true;
+            let retry = advanced(now_ms, began).saturating_add(30_000);
+            schedule(&mut report, retry, row.not_after);
+            self.disk(&opportunity, &permit, move |store| {
+                store
+                    .mailbox()
+                    .defer_direct_request(account, request, retry)
+            })
+            .await?;
+        }
         Ok(report)
     }
 

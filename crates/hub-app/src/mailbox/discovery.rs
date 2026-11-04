@@ -111,7 +111,7 @@ pub(crate) async fn import(
     let resources = context.resources.get(local)?;
     let began = Instant::now();
     let deadline = began + super::fetch::MAX_FETCH_TIME;
-    let locator = discovery.authority.decode()?;
+    let locator = discovery.mailbox()?.authority.decode()?;
     let attempt = attempt_id(local, verified.exact().as_bytes());
     let sources = sources(
         &resources.client,
@@ -336,7 +336,7 @@ fn install_discovery(
     store: &hub_store::Store,
     local: AccountId,
     latest: super::authority::LatestAuthority,
-    exact: &CanonicalBytes<hub_core::mailbox::request::FriendDiscovery, 2105>,
+    exact: &CanonicalBytes<hub_core::mailbox::request::FriendDiscovery, 2302>,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<hub_core::wire::Ed25519PublicKey>,
 ) -> Result<
     (

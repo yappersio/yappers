@@ -806,6 +806,32 @@ fn plan_peer(
                 }
                 hash.update(authority.manifest().manifest_id.as_bytes());
                 hash.update(&[u8::from(removal_only)]);
+                let needs_ticket = contact.is_some_and(|c| c.state == ContactState::ACCEPTED)
+                    && app
+                        .store()
+                        .mailbox()
+                        .needs_ticket_refresh(local, peer)
+                        .unwrap_or(false);
+                hash.update(&[u8::from(needs_ticket)]);
+                let mut refresh = BTreeMap::new();
+                if needs_ticket {
+                    let signer = &card.unsigned;
+                    refresh.insert(
+                        (
+                            peer,
+                            signer.signer_device_id,
+                            signer.signer_device_generation,
+                        ),
+                        ManifestRefreshRetryRoute::new_for_contact(
+                            local,
+                            peer,
+                            signer.signer_device_id,
+                            signer.signer_device_generation,
+                            device_destination(signer.iroh_endpoint_id, signer.route.as_ref())?,
+                        )
+                        .requiring_ticket(),
+                    );
+                }
                 if let Some(delivery) = removal {
                     hash.update(delivery.as_bytes());
                 }
@@ -830,13 +856,14 @@ fn plan_peer(
                 }
                 PointPlan {
                     route: Some(route),
-                    refresh: BTreeMap::new(),
-                    endpoints,
                     report: AccountNetworkRouteReport {
                         delivery_routes: 1,
                         direct_only_peers: u16::from(direct_only),
+                        manifest_refresh_routes: refresh.len() as u16,
                         ..Default::default()
                     },
+                    refresh,
+                    endpoints,
                     input_hash: *hash.finalize().as_bytes(),
                 }
             }

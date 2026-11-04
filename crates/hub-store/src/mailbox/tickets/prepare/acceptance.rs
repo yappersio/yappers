@@ -31,7 +31,15 @@ pub struct PreparedRequestAcceptance {
     request: FriendRequestId,
     node: RelationshipEventId,
     evidence: crate::account_view::PreparedAccountEvidenceCas,
-    ticket: PreparedTicket,
+    ticket: Option<PreparedTicket>,
+    generation: u64,
+    authority: [u8; 32],
+}
+impl PreparedRequestAcceptance {
+    /// Whether this exact acceptance activates a mailbox reply capability.
+    pub fn has_reply_ticket(&self) -> bool {
+        self.ticket.is_some()
+    }
 }
 impl MailboxRepository<'_> {
     /// Prepares a reply ticket without installing it. Local retirement can only
@@ -102,17 +110,24 @@ impl MailboxRepository<'_> {
             .account_views()
             .prepare_current_checkpoint_cas(input.receipt, input.checkpoint)
             .map_err(|_| MailboxError::StateChanged)?;
-        let ticket = self.prepare_checked_ticket(
-            account,
-            request.reply_ticket.clone(),
-            request.authority.clone(),
-            Some(request.certificate.clone()),
-            TicketSource {
-                latest: input.latest,
-                candidate: None,
-                reaccept: true,
-            },
-        )?;
+        let ticket = request
+            .ext
+            .mailbox
+            .as_ref()
+            .map(|mailbox| {
+                self.prepare_checked_ticket(
+                    account,
+                    mailbox.reply_ticket.clone(),
+                    mailbox.authority.clone(),
+                    Some(mailbox.certificate.clone()),
+                    TicketSource {
+                        latest: input.latest,
+                        candidate: None,
+                        reaccept: true,
+                    },
+                )
+            })
+            .transpose()?;
         Ok(PreparedRequestAcceptance {
             account,
             peer,
@@ -120,6 +135,8 @@ impl MailboxRepository<'_> {
             node,
             evidence,
             ticket,
+            generation: self.store.database_generation(),
+            authority: input.latest.fingerprint(),
         })
     }
 }
@@ -130,9 +147,15 @@ pub(crate) fn check_request_acceptance_in_write(
     plan: &PreparedRequestAcceptance,
     event: &SignedRelationshipEvent,
 ) -> MailboxResult<()> {
-    if store.database_generation() != plan.ticket.generation {
+    if store.database_generation() != plan.generation {
         return Err(MailboxError::StateChanged);
     }
+    crate::mailbox::control::check_control_authority_in_write(
+        tx,
+        plan.account,
+        plan.peer,
+        Some(plan.authority),
+    )?;
     let body = &event.unsigned.id_body;
     if body.account_id != plan.account
         || body.peer_account != plan.peer
@@ -158,5 +181,8 @@ pub(crate) fn apply_request_acceptance_in_write(
     tx: &redb::WriteTransaction,
     plan: &PreparedRequestAcceptance,
 ) -> MailboxResult<()> {
-    apply_ticket_in_write(tx, &plan.ticket)
+    if let Some(ticket) = &plan.ticket {
+        apply_ticket_in_write(tx, ticket)?;
+    }
+    Ok(())
 }

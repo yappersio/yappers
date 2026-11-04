@@ -60,11 +60,12 @@ fn pending_certification_waits_for_activation_and_four_lower_proofs_never_reject
         .root
         .sign_mailbox_device_certificate(certificate)
         .unwrap();
-    request.certificate = CanonicalBytes::from_value(&certificate).unwrap();
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    request.ext.mailbox.as_mut().unwrap().certificate =
+        CanonicalBytes::from_value(&certificate).unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = author.device_id();
     ticket.issuer_generation = author.generation();
-    request.reply_ticket = CanonicalBytes::from_value(
+    request.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
         &author
             .sign_mailbox_ticket(request.sender, request.recipient, ticket)
             .unwrap(),

@@ -83,6 +83,14 @@ pub struct ManifestRefreshClosureIdBody {
     pub record_count: u64,
 }
 
+crate::codec::extensions! {
+    /// Accepted contacts can acquire mailbox access through normal authority refresh.
+    pub struct ManifestRefreshPageExtensions {
+        /// Exact signed TicketExchange, present only on the final cross-account page.
+        1 => mailbox_ticket: crate::codec::CanonicalBytes<crate::mailbox::request::TicketExchange, 2479>,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestRefreshPageUnsigned {
     pub version: WireVersion,
@@ -102,7 +110,7 @@ pub struct ManifestRefreshPageUnsigned {
     pub next_cursor: Option<GovernanceOpId>,
     pub complete: bool,
     pub route_card: Option<HubCard>,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: ManifestRefreshPageExtensions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +232,18 @@ impl ManifestRefreshClosureIdBody {
 
 impl ManifestRefreshPageUnsigned {
     pub fn validate_shape(&self) -> Result<(), ManifestRefreshShapeError> {
+        if let Some(ticket) = &self.ext.mailbox_ticket {
+            if !self.complete || self.requester_account == self.responder_account {
+                return Err(ManifestRefreshShapeError::InvalidPagination);
+            }
+            let ticket = ticket
+                .decode()
+                .map_err(|_| ManifestRefreshShapeError::InvalidPagination)?;
+            if ticket.sender != self.responder_account || ticket.recipient != self.requester_account
+            {
+                return Err(ManifestRefreshShapeError::InvalidPagination);
+            }
+        }
         if self.responder_device_generation == 0
             || all_zero(self.request_id.as_bytes())
             || all_zero(self.request_nonce.as_bytes())
@@ -657,7 +677,7 @@ canonical_body!(
     "manifest-refresh-page-unsigned-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
     ManifestRefreshPageUnsigned::validate_shape;
-    ext = crate::limits::SMALL_EXTENSION_BYTES;
+    ext = 2548;
     nested = |value: &ManifestRefreshPageUnsigned| {
 for nested_0 in value.envelopes.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;

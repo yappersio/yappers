@@ -18,19 +18,7 @@ async fn paired_sibling_accepts_the_document_request_and_all_three_devices_agree
         alice.knows(&bob);
         bob.knows(&alice);
         let now = hub_core::time::unix_now_ms_saturating();
-        let requested = alice
-            .app
-            .friend_authoring()
-            .request(
-                alice.device.as_ref(),
-                alice.app.current_manifest_authority(alice.id).unwrap(),
-                &alice.card,
-                &bob.card,
-                FriendDisplayName::new("Alice".into()).unwrap(),
-                now,
-                &mut Entropy(211),
-            )
-            .unwrap();
+        let requested = mailbox_request(&alice, &bob, "Alice", now, 211);
         admission::admit(
             Arc::clone(&bob.app),
             &bob.device,

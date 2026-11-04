@@ -364,35 +364,42 @@ async fn recovery_rearms_only_exhaustion_once_and_keeps_the_account_backoff() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn sibling_recovery_does_not_change_contact_exhaustion() {
-    let same = route(1);
-    let contact = ManifestRefreshRetryRoute::new_for_contact(
-        AccountId::from_bytes([9; 32]),
-        same.account_id,
-        same.responder_device_id,
-        1,
-        same.destination,
-    );
-    let mut routes = initial_route_map(vec![contact.clone()]).unwrap();
-    let mut revisions = [(contact.account_id, 1)].into_iter().collect();
-    let mut backoffs = AccountBackoffs::default();
-    let mut recovery = Recovery::default();
-    let (snapshots, _) = tokio::sync::watch::channel(None);
-    for _ in 0..super::MAX_REFRESH_ATTEMPTS {
-        finish_completion(
-            &mut routes,
-            &mut revisions,
-            &mut backoffs,
-            std::time::Duration::from_secs(1),
-            &snapshots,
-            &mut recovery,
-            completion(vec![contact.clone()], vec![]),
+async fn recovery_preserves_contact_exhaustion_and_rearms_ticket_acquisition() {
+    for ticket in [false, true] {
+        let same = route(1);
+        let contact = ManifestRefreshRetryRoute::new_for_contact(
+            AccountId::from_bytes([9; 32]),
+            same.account_id,
+            same.responder_device_id,
+            1,
+            same.destination,
         );
+        let contact = if ticket {
+            contact.requiring_ticket()
+        } else {
+            contact
+        };
+        let mut routes = initial_route_map(vec![contact.clone()]).unwrap();
+        let mut revisions = [(contact.account_id, 1)].into_iter().collect();
+        let mut backoffs = AccountBackoffs::default();
+        let mut recovery = Recovery::default();
+        let (snapshots, _) = tokio::sync::watch::channel(None);
+        for _ in 0..super::MAX_REFRESH_ATTEMPTS {
+            finish_completion(
+                &mut routes,
+                &mut revisions,
+                &mut backoffs,
+                std::time::Duration::from_secs(1),
+                &snapshots,
+                &mut recovery,
+                completion(vec![contact.clone()], vec![]),
+            );
+        }
+        assert!(routes.is_empty());
+        assert_eq!(backoffs.0.is_empty(), !ticket);
+        assert_eq!(recovery.exhausted.is_empty(), !ticket);
+        assert_eq!(recovery.rearm(&mut routes), ticket);
     }
-    assert!(routes.is_empty());
-    assert!(backoffs.0.is_empty());
-    assert!(recovery.exhausted.is_empty());
-    assert!(!recovery.rearm(&mut routes));
 }
 
 /// R3-B-01: shutdown cancels a refresh still dialing instead of waiting it out, and

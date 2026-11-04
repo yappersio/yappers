@@ -20,10 +20,10 @@ fn request_entropy_encapsulation_and_ciphertext_match_independent_oracle() {
     let (request, bootstrap, _) = super::request_seal_tests::fixture(300);
     let store = super::request_seal_tests::store();
     let exact = encode_canonical_body(&request).unwrap();
-    assert_eq!(exact.len(), 1186);
+    assert_eq!(exact.len(), 1191);
     assert_eq!(
         blake3::hash(&exact).to_hex().as_str(),
-        "d31d0c14e64fa94b4240069977e4c65c23127960520e365ee77380700d64106d"
+        "b776bded6bbad4a32c6d57a4c159c94344b72eccf4ef90353d05976ccc8bd0ab"
     );
     let header =
         encode_canonical_body(&request_header(&bootstrap, store, &request).unwrap()).unwrap();
@@ -38,16 +38,16 @@ fn request_entropy_encapsulation_and_ciphertext_match_independent_oracle() {
         super::request_seal::request_entropy(&[0x66; 32], store, &header, &exact).unwrap();
     assert_eq!(
         HEXLOWER.encode(entropy.as_ref()),
-        "01f619da3a171eba558a2109a251ac3e82b3b71475e8b80f3695d48c6db7765e"
+        "298602b9a08c2f4d114dd35f8894ac400a8ec797dfac2ab716ce03de47907031"
     );
     let copy = seal_request(&bootstrap, store, &header, &exact, &[0x66; 32]).unwrap();
     assert_eq!(
         HEXLOWER.encode(&copy.enc),
-        "8826bba0a461c434a296e82ca5dc2a2bbcb1f2ade466a832b6879b03f9d23330"
+        "1824125ae5f117f2df7de218f34e8090f3a58ec8652ca272ebbcc97495986f64"
     );
     assert_eq!(
         blake3::hash(copy.ciphertext.as_slice()).to_hex().as_str(),
-        "a8fc385a0da9ba0c8089e9edde8d7bfc6fbfa962896a78681a034a99f51e5d05"
+        "8d051ca84fe47f262e911b9fe0bbf8cd05d80e607adfb4ebdd0c036d0e751a1b"
     );
 }
 

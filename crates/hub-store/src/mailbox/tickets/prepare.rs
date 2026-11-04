@@ -37,6 +37,12 @@ pub struct PreparedTicket {
     row: ClientTicketRow,
 }
 impl MailboxRepository<'_> {
+    /// Existing authority refresh can acquire a missing peer ticket after local publication.
+    /// Retirement remains authoritative: a retained retired ticket is not missing.
+    pub fn needs_ticket_refresh(&self, account: AccountId, peer: AccountId) -> MailboxResult<bool> {
+        Ok(self.discovery_publication_confirmed(account)?
+            && self.load_ticket(account, peer)?.is_none())
+    }
     /// Activates an exact restored/synchronized ticket only after complete latest peer authority was installed.
     /// ReceivedTicket has no certificate; its current active issuer key is established by that governance.
     pub fn prepare_recovered_ticket(
@@ -120,9 +126,9 @@ impl MailboxRepository<'_> {
         )?;
         self.prepare_checked_ticket(
             account,
-            request.reply_ticket.clone(),
-            request.authority.clone(),
-            Some(request.certificate.clone()),
+            request.mailbox()?.reply_ticket.clone(),
+            request.mailbox()?.authority.clone(),
+            Some(request.mailbox()?.certificate.clone()),
             TicketSource::current(latest),
         )
     }
@@ -241,9 +247,9 @@ impl MailboxRepository<'_> {
             )?;
             self.prepare_checked_ticket(
                 account,
-                request.reply_ticket,
-                request.authority,
-                Some(request.certificate),
+                request.mailbox()?.reply_ticket.clone(),
+                request.mailbox()?.authority.clone(),
+                Some(request.mailbox()?.certificate.clone()),
                 TicketSource::candidate(candidate),
             )
         } else {

@@ -246,11 +246,20 @@ impl TestPair {
         packet_marker: u8,
         event_marker: u8,
     ) -> StagedCase {
-        let event = self.removal_event(event_marker);
+        self.stage_events(store, packet_marker, vec![self.removal_event(event_marker)])
+    }
+
+    fn stage_events(
+        &self,
+        store: &Store,
+        packet_marker: u8,
+        events: Vec<SignedRelationshipEvent>,
+    ) -> StagedCase {
+        let event = events.last().unwrap().clone();
         let proof = RelationshipLaneProofCarrier::active(RelationshipLaneProof {
             version: WireVersion::new(),
             target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEvents::new(vec![event.clone()]).unwrap(),
+            events: RelationshipLaneEvents::new(events.clone()).unwrap(),
         });
         let governance =
             validate_complete_governance(self.sender.account_id(), &self.sender.governance())
@@ -271,13 +280,17 @@ impl TestPair {
                 device_generation: self.sender.device.generation(),
             },
             governance: &governance,
-            events: std::slice::from_ref(&event),
+            events: &events,
             freeze_openings: &[],
             manifests: &catalog,
             quarantine: RelationshipLaneQuarantine::default(),
         })
         .unwrap();
-        let request_id = FriendRequestId::from_bytes([event_marker; 16]);
+        let request_id = hub_core::codec::decode_canonical_body::<RelationshipContactRemoved>(
+            event.unsigned.id_body.event_body.as_slice(),
+        )
+        .unwrap()
+        .request_id;
         let payload = FriendDecisionPayload {
             version: WireVersion::new(),
             request_id,
@@ -320,10 +333,12 @@ impl TestPair {
             peer_account: self.sender.account_id(),
             generation: 1,
         };
-        let records = RelationshipDocumentRecords::new(vec![
-            RelationshipDocumentRecord::relationship_event(&event).unwrap(),
-        ])
-        .unwrap();
+        let mut records = events
+            .iter()
+            .map(|event| RelationshipDocumentRecord::relationship_event(event).unwrap())
+            .collect::<Vec<_>>();
+        records.sort_by_key(|record| record.event_id);
+        let records = RelationshipDocumentRecords::new(records).unwrap();
         let body = RelationshipStagingHashBody {
             version: WireVersion::new(),
             local_account: self.local.account_id(),
@@ -488,6 +503,71 @@ fn reservation_state(store: &Store, account: AccountId) -> (u32, bool, u64) {
         reservation.hold.is_some(),
         evidence.quarantine_frontier().revision,
     )
+}
+
+#[test]
+fn older_staged_proof_preserves_a_newer_committed_lane() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 100);
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local(&app);
+    pair.import_sender_governance(app.store());
+    let account = pair.local.account_id();
+    let store = app.store();
+    let repo = store.relationships();
+    let first = pair.removal_event(131);
+    let older = pair.stage_events(store, 131, vec![first.clone()]);
+    let original = repo
+        .load_staged_publication(account, older.packet_id)
+        .unwrap()
+        .unwrap();
+    let mut body = first.unsigned.id_body.clone();
+    body.lane_seq = 2;
+    body.previous_event_id = Some(first.unsigned.event_id);
+    body.created_at_ms += 1;
+    let next = pair
+        .sender
+        .device
+        .sign_relationship_event(RelationshipEventUnsigned {
+            version: WireVersion::new(),
+            event_id: derive_relationship_event_id(&body).unwrap(),
+            id_body: body,
+        })
+        .unwrap();
+    let newer = pair.stage_events(store, 132, vec![first, next]);
+    let recovery = RelationshipPublicationRecovery::new(&app);
+    assert_eq!(
+        recovery.reconcile_one(account, newer.packet_id).unwrap(),
+        RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
+    let retained = repo
+        .load_staged_publication(account, older.packet_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.staging, original.staging);
+    assert_eq!(
+        reconstruct_current_lane(store, &retained)
+            .unwrap()
+            .lane
+            .verified_events()
+            .len(),
+        2
+    );
+    assert_eq!(
+        recovery.reconcile_one(account, older.packet_id).unwrap(),
+        RelationshipPublicationRecoveryOutcome::StagedCompleted
+    );
+    let state = reservation_state(store, account);
+    assert_eq!((state.0, state.1), (0, false));
+    assert_eq!(
+        repo.load_lane(account, newer.lane.selector())
+            .unwrap()
+            .unwrap()
+            .events
+            .len(),
+        2
+    );
+    store.audit_relationships_for_tests().unwrap();
 }
 
 #[test]
@@ -1397,6 +1477,7 @@ fn concurrent_governance_advance_cas_conflict_is_retryable_and_effect_free() {
         .publish_recovered_staged_relationship(
             &candidate,
             &recovered.peer_governance,
+            &recovered.proof_lane,
             &recovered.lane,
             &publication,
         )

@@ -12,7 +12,7 @@ pub(crate) fn stage_exchange_draft(
     entropy: &mut impl hub_crypto::EntropySource,
 ) -> Result<CompactSend, TicketIssueError> {
     let catalog = app.mailbox_catalog()?;
-    prepare_reply_grants(app.store(), account, peer, device, |store| {
+    prepare_reply_grants(true, app.store(), account, peer, device, |store| {
         catalog.pin(store).map(|pin| pin.service_key())
     })?;
     let certificate = app

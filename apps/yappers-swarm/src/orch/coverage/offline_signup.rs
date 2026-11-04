@@ -70,7 +70,7 @@ fn full_invite(value: &Value, sources: &[Value]) -> bool {
         .as_str()
         .and_then(|code| hub_core::friend_invite::FriendInvite::parse(code).ok())
         .and_then(|invite| invite.discovery().ok())
-        .and_then(|discovery| discovery.bootstrap.decode().ok());
+        .and_then(|discovery| discovery.ext.mailbox?.bootstrap.decode().ok());
     bootstrap.is_some_and(|bootstrap| {
         bootstrap.entries.len() == sources.len()
             && sources.iter().all(|source| {

@@ -194,7 +194,17 @@ impl MailboxRepository<'_> {
         operations: &[GovernanceEnvelope],
         current: &CompleteGovernance,
     ) -> MailboxResult<Result<(), RequestAnchorError>> {
-        let certificate = request.certificate.decode()?;
+        if let Some(bytes) = &request.ext.direct_card {
+            let card = decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())?;
+            return Ok(
+                if request.ext.author_manifest_id == Some(card.unsigned.manifest_id.into_bytes()) {
+                    Ok(())
+                } else {
+                    Err(RequestAnchorError::Unauthorized)
+                },
+            );
+        }
+        let certificate = request.mailbox()?.certificate.decode()?;
         let (key, binding) = checkout(operations, current, &certificate, false);
         let result = binding.binding();
         retain(key, &certificate, binding);
@@ -266,8 +276,19 @@ impl MailboxRepository<'_> {
             .map_err(|_| MailboxError::PendingAuthority)?;
         let historical = if let Some(manifest) = historical {
             manifest
+        } else if let Some(bytes) = &request.ext.direct_card {
+            let card = decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())?;
+            let Some(proof) = &card.unsigned.inline_manifest_proof else {
+                return Ok(RequestAnchorResolution::Buffered);
+            };
+            let proof = decode_canonical_body::<hub_core::manifest::ManifestGovernanceProof>(
+                proof.as_slice(),
+            )?;
+            let manifest = proof.manifest.decode()?;
+            hub_crypto::verify_hub_card(&card, &manifest)?;
+            manifest
         } else {
-            let certificate = request.certificate.decode()?;
+            let certificate = request.mailbox()?.certificate.decode()?;
             let (key, mut search) = checkout(operations, current, &certificate, true);
             let result = match &mut search {
                 Search::Frontiers(Ok(search)) => search.matching(operations, anchor),

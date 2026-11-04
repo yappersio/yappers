@@ -13,7 +13,8 @@ impl MailboxRepository<'_> {
         catalog: [u8; 32],
     ) -> MailboxResult<[u8; 32]> {
         let request: RequestPlain = decode_canonical_body(event.body.as_slice())?;
-        let certificate = request.certificate.decode()?;
+        let certificate =
+            hub_crypto::mailbox::verify_live_request_signature(&request, event.account)?;
         let mut hash = blake3::Hasher::new();
         hash.update(&hub_core::FORMAT_LEVEL.to_be_bytes());
         hash.update(&catalog);

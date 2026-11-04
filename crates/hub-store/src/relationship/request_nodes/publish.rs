@@ -77,10 +77,9 @@ fn publish(
         return Ok(previous.clone());
     }
     super::super::admission::require_growth_in_write(write, local, peer, None, growth)?;
-    let certificate = request
-        .certificate
-        .decode()
-        .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
+    let certificate =
+        hub_crypto::mailbox::verify_live_request_signature(request, request.recipient)
+            .map_err(|_| RelationshipStoreError::InvalidVerifiedEvent)?;
     if author_denied_in_write(
         write,
         local,

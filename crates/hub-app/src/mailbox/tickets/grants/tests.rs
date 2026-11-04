@@ -17,6 +17,7 @@ fn fixture() -> Fixture {
 }
 fn prepare(f: &Fixture) -> Vec<StoreId> {
     prepare_reply_grants(
+        true,
         &f.store,
         f.local.account(),
         f.peer.account(),
@@ -117,6 +118,30 @@ fn existing_and_reactivated_grants_keep_the_exact_restricted_policy() {
             )
             .unwrap();
     }
+    let before = f
+        .store
+        .mailbox()
+        .own_control_revision(f.local.account())
+        .unwrap();
+    assert!(
+        prepare_reply_grants(
+            false,
+            &f.store,
+            f.local.account(),
+            f.peer.account(),
+            &f.local.device,
+            |_| Some(owner_service().public_key())
+        )
+        .is_err()
+    );
+    assert_eq!(
+        f.store
+            .mailbox()
+            .own_control_revision(f.local.account())
+            .unwrap(),
+        before,
+        "automatic authority refresh cannot reactivate revoked grants"
+    );
     prepare(&f);
     for source in Fixture::stores() {
         let ticket = f
@@ -152,6 +177,7 @@ fn missing_service_pins_or_a_self_request_cannot_create_reply_grants() {
     let before = f.store.persisted_rows_fingerprint().unwrap();
     assert!(
         prepare_reply_grants(
+            true,
             &f.store,
             f.local.account(),
             f.peer.account(),
@@ -162,6 +188,7 @@ fn missing_service_pins_or_a_self_request_cannot_create_reply_grants() {
     );
     assert!(
         prepare_reply_grants(
+            true,
             &f.store,
             f.local.account(),
             f.local.account(),

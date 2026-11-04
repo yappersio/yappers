@@ -461,6 +461,7 @@ mod tests {
             mailbox.configure(&original).await;
             original.start_network().await;
             original.prepare_friend_invite().await.unwrap();
+            mailbox.wait_published(&original).await;
             // No sibling remains online; recovery must use retained mailbox history.
             assert!(original.shutdown_network().await.is_clean());
             let restored_dir = tempfile::tempdir().unwrap();

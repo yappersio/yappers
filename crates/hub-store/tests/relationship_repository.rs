@@ -2006,6 +2006,7 @@ fn recovered_staged_publication_accepts_benign_governance_advance() {
             &recovery.candidate,
             &recovery.current_peer_governance,
             &recovery.current_lane,
+            &recovery.current_lane,
             &recovery.publication,
         )
         .unwrap();
@@ -2033,6 +2034,7 @@ fn recovered_staged_publication_accepts_benign_governance_advance() {
         store.relationships().publish_recovered_staged_relationship(
             &recovery.candidate,
             &recovery.current_peer_governance,
+            &recovery.current_lane,
             &recovery.current_lane,
             &recovery.publication,
         ),
@@ -2064,6 +2066,7 @@ fn recovered_staged_publication_rejects_concurrent_governance_advance_without_ef
         store.relationships().publish_recovered_staged_relationship(
             &recovery.candidate,
             &recovery.current_peer_governance,
+            &recovery.current_lane,
             &recovery.current_lane,
             &recovery.publication,
         ),
@@ -2137,6 +2140,7 @@ fn recovered_staged_publication_rejects_marker_packet_mismatch() {
         store.relationships().publish_recovered_staged_relationship(
             &mismatched,
             &recovery.current_peer_governance,
+            &recovery.current_lane,
             &recovery.current_lane,
             &recovery.publication,
         ),

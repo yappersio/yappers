@@ -543,6 +543,7 @@ impl RelationshipRepository<'_> {
         &self,
         candidate: &StagedRelationshipPublication,
         current: &PeerGovernanceSnapshot,
+        proof_lane: &RelationshipLaneReduction,
         verified_lane: &RelationshipLaneReduction,
         publication: &ValidatedRelationshipDocumentPublication,
         admission: &super::PreparedRelationshipGrowthAdmission,
@@ -556,7 +557,13 @@ impl RelationshipRepository<'_> {
             &candidate.staging,
         )
         .map_err(|_| RelationshipStoreError::InvalidDocumentPublication)?;
-        validate_recovered_staged_lane_authority(&candidate.staging, current, verified_lane)?;
+        validate_recovered_staged_lane_authority(
+            &candidate.staging,
+            current,
+            proof_lane,
+            verified_lane,
+            publication,
+        )?;
         self.publish_validated_staged_relationship(
             candidate,
             verified_lane,
@@ -592,6 +599,7 @@ impl RelationshipRepository<'_> {
         &self,
         candidate: &StagedRelationshipPublication,
         expected_current_peer_governance: &PeerGovernanceSnapshot,
+        proof_lane: &RelationshipLaneReduction,
         verified_lane: &RelationshipLaneReduction,
         publication: &ValidatedRelationshipDocumentPublication,
     ) -> Result<PublishedRelationshipPublication, RelationshipStoreError> {
@@ -607,7 +615,9 @@ impl RelationshipRepository<'_> {
         validate_recovered_staged_lane_authority(
             &candidate.staging,
             expected_current_peer_governance,
+            proof_lane,
             verified_lane,
+            publication,
         )?;
         self.publish_validated_staged_relationship(
             candidate,
@@ -1476,9 +1486,38 @@ fn validate_staged_lane_authority(
 fn validate_recovered_staged_lane_authority(
     staging: &RelationshipStaging,
     expected_current_peer_governance: &PeerGovernanceSnapshot,
+    proof_lane: &RelationshipLaneReduction,
     verified_lane: &RelationshipLaneReduction,
+    publication: &ValidatedRelationshipDocumentPublication,
 ) -> Result<(), RelationshipStoreError> {
-    let event_account = validate_staged_lane_binding(staging, verified_lane)?;
+    let event_account = validate_staged_lane_binding(staging, proof_lane)?;
+    let verified = event_map(verified_lane.verified_events());
+    if proof_lane.selector() != verified_lane.selector()
+        || proof_lane.governance_heads() != verified_lane.governance_heads()
+        || proof_lane.verified_freeze_openings() != verified_lane.verified_freeze_openings()
+        || proof_lane
+            .verified_events()
+            .iter()
+            .any(|event| verified.get(&event.unsigned.event_id).copied() != Some(event))
+        || !verified_lane
+            .accepted()
+            .iter()
+            .any(|event| event.unsigned.event_id == staging.target_event_id)
+    {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    }
+    let records = publication
+        .records()
+        .iter()
+        .filter_map(|record| record.event_id.map(|id| (id, record)))
+        .collect::<BTreeMap<_, _>>();
+    for event in verified_lane.verified_events() {
+        let record = RelationshipDocumentRecord::relationship_event(event)
+            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+        if records.get(&event.unsigned.event_id).copied() != Some(&record) {
+            return Err(RelationshipStoreError::InvalidStagingAuthority);
+        }
+    }
     if expected_current_peer_governance.frontier.local_account != staging.local_account
         || expected_current_peer_governance.frontier.peer_account != event_account
         || expected_current_peer_governance.frontier.refresh_required

@@ -2169,6 +2169,10 @@ async fn reconciling_a_running_network_never_shows_it_as_starting() {
     .unwrap();
     state.create_account().await.unwrap();
     state.start_network().await.unwrap();
+    state.prepare_friend_invite().await.unwrap();
+    state
+        .refresh_network_after_invalidation(state.event_account_id().unwrap())
+        .await;
     let ready = NetworkCondition::healthy(NetworkStatus::Ready);
     assert_eq!(state.network_condition(), ready);
     {
@@ -4249,7 +4253,9 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             .unwrap();
         assert!(matches!(
             requested.delivery_path,
-            FriendDeliveryPathSnapshot::MailboxSubmitted | FriendDeliveryPathSnapshot::Deferred
+            FriendDeliveryPathSnapshot::MailboxSubmitted
+                | FriendDeliveryPathSnapshot::Deferred
+                | FriendDeliveryPathSnapshot::DirectOnly
         ));
         assert!(!requested.receipt_verified);
         assert!(requested.outbox_pending);

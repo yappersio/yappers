@@ -53,16 +53,18 @@ fn receiver_accepts_first_anchor_without_reducing_a_later_over_budget_closure() 
         hub_core::ids::AccountId::from_bytes([7; 32]),
         anchor.manifest_id,
     );
-    request.certificate = hub_core::codec::CanonicalBytes::from_value(&certificate).unwrap();
-    let mut ticket = request.reply_ticket.decode().unwrap();
+    request.ext.mailbox.as_mut().unwrap().certificate =
+        hub_core::codec::CanonicalBytes::from_value(&certificate).unwrap();
+    let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
     ticket.issuer_device = author.device_id();
     ticket.issuer_generation = author.generation();
-    request.reply_ticket = hub_core::codec::CanonicalBytes::from_value(
-        &author
-            .sign_mailbox_ticket(request.sender, request.recipient, ticket)
-            .unwrap(),
-    )
-    .unwrap();
+    request.ext.mailbox.as_mut().unwrap().reply_ticket =
+        hub_core::codec::CanonicalBytes::from_value(
+            &author
+                .sign_mailbox_ticket(request.sender, request.recipient, ticket)
+                .unwrap(),
+        )
+        .unwrap();
     request = author.sign_mailbox_request(request).unwrap();
     let mut receiver = RequestAnchorSearch::new(&operations, &current, &certificate).unwrap();
     let matched = receiver.matching(&operations, anchor.manifest_id).unwrap();

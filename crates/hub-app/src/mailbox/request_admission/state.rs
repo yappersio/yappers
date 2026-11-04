@@ -14,7 +14,7 @@ pub(super) fn early(
     }
     let request: RequestPlain =
         decode_canonical_body(event.body.as_slice()).map_err(MailboxError::from)?;
-    let certificate = request.certificate.decode().map_err(MailboxError::from)?;
+    let certificate = hub_crypto::mailbox::verify_live_request_signature(&request, event.account)?;
     let repo = app.store().mailbox();
     let author = repo.control_authority_snapshot(
         event.account,
@@ -27,20 +27,22 @@ pub(super) fn early(
         return Ok(Some(RequestAdmission::Rejected));
     }
     let mut unavailable = author.is_none_or(|author| !author.active());
-    for route in request
-        .authority
-        .decode()
-        .map_err(MailboxError::from)?
-        .routes
-        .as_slice()
-    {
-        let store = route
+    if let Some(mailbox) = &request.ext.mailbox {
+        for route in mailbox
+            .authority
             .decode()
-            .and_then(|route| route.store.decode())
-            .map_err(MailboxError::from)?;
-        unavailable |= catalog
-            .pin(store.store_id)
-            .is_none_or(|pin| pin.service_key().into_bytes() != store.service_key);
+            .map_err(MailboxError::from)?
+            .routes
+            .as_slice()
+        {
+            let store = route
+                .decode()
+                .and_then(|route| route.store.decode())
+                .map_err(MailboxError::from)?;
+            unavailable |= catalog
+                .pin(store.store_id)
+                .is_none_or(|pin| pin.service_key().into_bytes() != store.service_key);
+        }
     }
     if unavailable {
         repo.defer_control_event(event, inputs)?;

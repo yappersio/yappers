@@ -153,6 +153,7 @@ fn request(marker: u8, created_at: u64) -> RequestPlain {
         .unwrap();
     f.store.mailbox().install_control_image(prepared).unwrap();
     prepare_reply_grants(
+        true,
         &f.store,
         f.local.account(),
         f.peer.account(),

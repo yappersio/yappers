@@ -87,7 +87,11 @@ pub fn verify_request_author<'a>(
         || hub_core::codec::encode_canonical_body(certificate)
             .map_err(crate::canonical::error)?
             .as_slice()
-            != request.certificate.as_bytes()
+            != request
+                .mailbox()
+                .map_err(crate::canonical::error)?
+                .certificate
+                .as_bytes()
     {
         return Err(CryptoError::SigningIdentityMismatch);
     }
@@ -113,22 +117,55 @@ pub fn verify_request_for_current_manifest(
     current: &DeviceManifest,
     pinned_service: impl Fn(StoreId) -> Option<Ed25519PublicKey>,
 ) -> Result<(), CryptoError> {
+    if let Some(bytes) = &request.ext.direct_card {
+        let signer = super::verify_live_request_signature(request, expected_recipient)?;
+        let card =
+            hub_core::codec::decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())
+                .map_err(crate::canonical::error)?;
+        if current.id_body.account_id != request.sender
+            || !current
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .any(|entry| {
+                    entry.device_id == signer.device_id
+                        && entry.device_generation == signer.device_generation
+                        && entry.signing_public_key == signer.signing_key
+                        && entry.iroh_endpoint_id == card.unsigned.iroh_endpoint_id
+                })
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        if let Some(route) = &card.unsigned.route {
+            crate::signing::verify_device_route_signature(signer.signing_key, route)?;
+        }
+        return Ok(());
+    }
     let certificate = request
+        .mailbox()
+        .map_err(crate::canonical::error)?
         .certificate
         .decode()
         .map_err(crate::canonical::error)?;
     let verified = verify_request_author(request, expected_recipient, &certificate)?;
     require_current_device(&verified, current)?;
     let locator = request
+        .mailbox()
+        .map_err(crate::canonical::error)?
         .authority
         .decode()
         .map_err(crate::canonical::error)?;
     let bootstrap = request
+        .mailbox()
+        .map_err(crate::canonical::error)?
         .sender_bootstrap
         .decode()
         .map_err(crate::canonical::error)?;
     verify_bootstrap_access(request.sender, &bootstrap, &locator, &pinned_service)?;
     let ticket = request
+        .mailbox()
+        .map_err(crate::canonical::error)?
         .reply_ticket
         .decode()
         .map_err(crate::canonical::error)?;

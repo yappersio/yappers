@@ -820,7 +820,7 @@ async fn three_siblings_and_a_friend(mailbox: &Mailbox) -> [Device; 4] {
     [d1, d2, d3, friend]
 }
 
-async fn shut_down(devices: [Device; 4], mailbox: Mailbox) {
+async fn shut_down<const N: usize>(devices: [Device; N], mailbox: Mailbox) {
     for mut device in devices {
         device.stop().await;
         if let Some(unlocked) = device.unlocked.take() {

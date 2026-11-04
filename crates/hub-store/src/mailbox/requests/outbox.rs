@@ -40,6 +40,24 @@ impl PreparedRequestIntent {
     }
 }
 impl MailboxRepository<'_> {
+    /// Advances only direct-only retry scheduling; the signed request stays frozen.
+    pub fn defer_direct_request(
+        &self,
+        account: AccountId,
+        id: [u8; 16],
+        retry_at: u64,
+    ) -> MailboxResult<()> {
+        let database = self.store.database();
+        let tx = crate::durable_write(&database)?;
+        let mut row = load_write(&tx, account, id)?.ok_or(MailboxError::NotFound)?;
+        if row.ext.bootstrap.is_some() || !row.destinations.is_empty() {
+            return Err(MailboxError::InvalidInput("request is not direct-only"));
+        }
+        row.ext.direct_retry_at_ms = Some(retry_at.min(row.not_after));
+        write(&tx, &row)?;
+        tx.commit()?;
+        Ok(())
+    }
     /// Validates a signed logical request and deterministically prepares both selected store copies.
     pub fn prepare_request_intent(
         &self,
@@ -60,11 +78,15 @@ impl MailboxRepository<'_> {
             .load_control_authority(account, account)?
             .ok_or(MailboxError::PendingAuthority)?;
         let manifest = own.manifest().map_err(|_| MailboxError::PendingAuthority)?;
-        if self.request_intent(account, request.request_id)?.is_none()
+        if request.ext.mailbox.is_some()
+            && self.request_intent(account, request.request_id)?.is_none()
             && request.ext.author_manifest_id
                 != Some(
-                    self.canonical_request_anchor(account, &request.certificate.decode()?)?
-                        .into_bytes(),
+                    self.canonical_request_anchor(
+                        account,
+                        &request.mailbox()?.certificate.decode()?,
+                    )?
+                    .into_bytes(),
                 )
         {
             return Err(MailboxError::InvalidInput(
@@ -72,29 +94,54 @@ impl MailboxRepository<'_> {
             ));
         }
         verify_request_for_current_manifest(&request, request.recipient, manifest, &pins)?;
-        let bootstrap = recipient.bootstrap.decode()?;
-        verify_bootstrap_access(
-            recipient.account_id,
-            &bootstrap,
-            &recipient.authority.decode()?,
-            &pins,
-        )?;
+        let bootstrap = match (&request.ext.mailbox, &recipient.ext.mailbox) {
+            (Some(_), Some(mailbox)) => {
+                let bootstrap = mailbox.bootstrap.decode()?;
+                verify_bootstrap_access(
+                    recipient.account_id,
+                    &bootstrap,
+                    &mailbox.authority.decode()?,
+                    &pins,
+                )?;
+                Some(bootstrap)
+            }
+            _ => None,
+        };
+        if let Some(bytes) = &request.ext.direct_card {
+            let card = decode_canonical_body::<hub_core::hub_card::HubCard>(bytes.as_slice())?;
+            hub_crypto::verify_hub_card(&card, manifest)?;
+            if request.ext.author_manifest_id != Some(card.unsigned.manifest_id.into_bytes()) {
+                return Err(MailboxError::InvalidInput("direct request anchor"));
+            }
+        }
         let mut seed = [0; 32];
         entropy.fill(&mut seed)?;
         let exact = CanonicalBytes::from_value(&request)?;
         let mut destinations = Vec::new();
-        let mut deadline = None;
-        for entry in bootstrap.entries.as_slice() {
+        let deadline = request
+            .created_at
+            .checked_add(hub_crypto::mailbox::REQUEST_LIFETIME_MS)
+            .filter(|deadline| now < *deadline)
+            .ok_or(MailboxError::InvalidInput("request expired"))?;
+        for entry in bootstrap
+            .iter()
+            .flat_map(|bootstrap| bootstrap.entries.as_slice())
+        {
             let store = entry.decode()?.store_id;
-            let destination = materialize(&request, &bootstrap, store, &seed, now)?;
+            let destination = materialize(
+                &request,
+                bootstrap.as_ref().ok_or(MailboxError::StateChanged)?,
+                store,
+                &seed,
+                now,
+            )?;
             let not_after = destination.copy.decode()?.header.decode()?.not_after;
             if now >= not_after {
                 return Err(MailboxError::InvalidInput("request expired"));
             }
-            if deadline.is_some_and(|prior| prior != not_after) {
+            if deadline != not_after {
                 return Err(MailboxError::Integrity("request deadline"));
             }
-            deadline = Some(not_after);
             destinations.push(CanonicalBytes::from_value(&destination)?);
         }
         let row = ClientRequestIntent {
@@ -102,14 +149,16 @@ impl MailboxRepository<'_> {
             peer: request.recipient,
             request_id: request.request_id,
             request: exact,
-            bootstrap: recipient.bootstrap.clone(),
             seed,
             destinations: BoundedVec::new(destinations)
                 .map_err(|_| MailboxError::InvalidInput("request destinations"))?,
-            not_after: deadline.ok_or(MailboxError::InvalidInput("request destinations"))?,
+            not_after: deadline,
             authority_fingerprint: own.fingerprint(),
             phase: RequestIntentPhase::OPEN,
-            ext: Default::default(),
+            ext: hub_core::mailbox::storage_types::client_request::RequestIntentExtensions {
+                bootstrap,
+                ..Default::default()
+            },
         };
         if self.store.database_generation() != generation {
             return Err(MailboxError::StateChanged);

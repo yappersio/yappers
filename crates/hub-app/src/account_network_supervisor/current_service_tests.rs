@@ -17,7 +17,7 @@ mod direct;
 mod partial;
 
 #[tokio::test]
-async fn explicit_invite_waits_for_existing_account_work() {
+async fn confirmed_invite_does_not_wait_for_existing_account_work() {
     let service = CurrentService::new(None).await;
     let (_directory, app, node) = service.account().await;
     let account = node.identity().account_id();
@@ -30,17 +30,21 @@ async fn explicit_invite_waits_for_existing_account_work() {
         let result = network.prepare_friend_invite(now()).await;
         (result, network)
     });
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert!(
-        !preparing.is_finished(),
-        "sharing waits for the occupied account lane"
-    );
-    drop(held);
-    let (result, network) = tokio::time::timeout(Duration::from_secs(15), preparing)
+    let (result, network) = tokio::time::timeout(Duration::from_secs(1), preparing)
         .await
         .unwrap()
         .unwrap();
-    result.unwrap();
+    assert!(
+        result
+            .unwrap()
+            .friend_invite
+            .discovery()
+            .unwrap()
+            .ext
+            .mailbox
+            .is_some()
+    );
+    drop(held);
     network.shutdown().await.unwrap();
     service.shutdown().await;
 }
@@ -74,6 +78,7 @@ async fn run() {
     let alice_id = a.identity().unwrap().account_id();
     let bob_id = b.identity().unwrap().account_id();
     publish(&alice, &a).await;
+    publish(&bob, &b).await;
     let invite = b.prepare_friend_invite(now()).await.unwrap().friend_invite;
     let requested = a
         .request_friend_invite(

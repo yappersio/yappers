@@ -129,6 +129,7 @@ pub fn compose_request(
         .canonical_request_anchor(account, certificate)?;
     let discovery = own_discovery(store, account, draft.name, pins)?;
     let stores = discovery
+        .mailbox()?
         .bootstrap
         .decode()?
         .entries
@@ -147,17 +148,20 @@ pub fn compose_request(
     Ok(device.sign_mailbox_request(RequestPlain {
         request_id: draft.request_id,
         sender: account,
-        name: discovery.name,
+        name: discovery.name.clone(),
         recipient: draft.recipient,
-        certificate: CanonicalBytes::from_value(certificate)?,
-        reply_ticket: CanonicalBytes::from_value(&ticket)?,
-        sender_bootstrap: discovery.bootstrap,
-        authority: discovery.authority,
         greeting: BoundedBytes::new(draft.greeting.as_bytes().to_vec())
             .map_err(|_| TicketIssueError::Bound)?,
         created_at: draft.created_at,
         signature: Ed25519Signature::from_bytes([0; 64]),
         ext: hub_core::mailbox::request::RequestPlainExtensions {
+            mailbox: Some(hub_core::mailbox::request::RequestMailbox {
+                certificate: CanonicalBytes::from_value(certificate)?,
+                reply_ticket: CanonicalBytes::from_value(&ticket)?,
+                sender_bootstrap: discovery.mailbox()?.bootstrap.clone(),
+                authority: discovery.mailbox()?.authority.clone(),
+                ext: Default::default(),
+            }),
             author_manifest_id: Some(anchor.into_bytes()),
             ..Default::default()
         },
@@ -175,6 +179,7 @@ pub fn compose_exchange(
 ) -> Result<TicketExchange, TicketIssueError> {
     let discovery = own_discovery(store, account, "", pins)?;
     let stores = discovery
+        .mailbox()?
         .bootstrap
         .decode()?
         .entries
@@ -189,7 +194,7 @@ pub fn compose_exchange(
         recipient,
         certificate: CanonicalBytes::from_value(certificate)?,
         ticket: CanonicalBytes::from_value(&ticket)?,
-        authority: discovery.authority,
+        authority: discovery.mailbox()?.authority.clone(),
         signature: Ed25519Signature::from_bytes([0; 64]),
         ext: Default::default(),
     })?)

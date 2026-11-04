@@ -29,6 +29,8 @@ pub struct OwnGrantPolicy {
 pub enum OwnGrantChange {
     /// Create/reactivate a write grant with the owner's explicit resource policy.
     Activate(OwnGrantPolicy),
+    /// Create a missing grant; retain active policy and never reactivate a revoked decision.
+    EnsureActive(OwnGrantPolicy),
     /// Replace an active write key at the next revision, preserving its policy.
     Rotate,
     /// Revoke an existing grant; an already revoked decision is idempotent.
@@ -68,17 +70,19 @@ impl MailboxRepository<'_> {
             .transpose()?;
         let mut next = match (&grant, change) {
             (Some(grant), _) => grant.clone(),
-            (None, OwnGrantChange::Activate(policy)) => Grant {
-                id,
-                write_key: [0; 32],
-                revision: 0,
-                max_items: policy.max_items,
-                max_bytes: policy.max_bytes,
-                message_wakes_per_hour: policy.message_wakes_per_hour,
-                call_wakes_per_hour: policy.call_wakes_per_hour,
-                state: GrantState::ACTIVE,
-                ext: Default::default(),
-            },
+            (None, OwnGrantChange::Activate(policy) | OwnGrantChange::EnsureActive(policy)) => {
+                Grant {
+                    id,
+                    write_key: [0; 32],
+                    revision: 0,
+                    max_items: policy.max_items,
+                    max_bytes: policy.max_bytes,
+                    message_wakes_per_hour: policy.message_wakes_per_hour,
+                    call_wakes_per_hour: policy.call_wakes_per_hour,
+                    state: GrantState::ACTIVE,
+                    ext: Default::default(),
+                }
+            }
             (None, _) => return Err(MailboxError::NotFound),
         };
         if let Some(old) = &old
@@ -95,6 +99,14 @@ impl MailboxRepository<'_> {
             return Err(MailboxError::Integrity("current own grant derivation"));
         }
         let unchanged = match change {
+            OwnGrantChange::EnsureActive(_) => {
+                if next.state != GrantState::ACTIVE {
+                    return Err(MailboxError::InvalidInput(
+                        "cannot reactivate a revoked grant during refresh",
+                    ));
+                }
+                grant.is_some()
+            }
             OwnGrantChange::Activate(policy) => {
                 let same = next.state == GrantState::ACTIVE
                     && next.max_items == policy.max_items

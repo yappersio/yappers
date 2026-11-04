@@ -72,13 +72,15 @@ export const peopleMessages: MessageCatalog["people"] = {
     "Ağ hazır olana kadar bu cihazda bekleyebilir.",
   requestFailed: "İstek gönderilemedi",
   requestOutcomeTitle: (
-    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "retry_later" | "degraded",
+    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "direct_only" | "retry_later" | "degraded",
   ): string => {
     switch (kind) {
       case "direct_verified":
         return "İstek teslim edildi";
       case "mailbox_submitted":
         return "İstek posta kutusunda";
+      case "direct_only":
+        return "Arkadaşın bekleniyor";
       case "deferred":
         return "İstek sıraya alındı";
       case "retry_later":
@@ -88,13 +90,15 @@ export const peopleMessages: MessageCatalog["people"] = {
     }
   },
   requestOutcomeDetail: (
-    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "retry_later" | "degraded",
+    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "direct_only" | "retry_later" | "degraded",
   ): string => {
     switch (kind) {
       case "direct_verified":
         return "Karşı taraf isteği aldı.";
       case "mailbox_submitted":
         return "Posta kutusunda bekliyor; henüz onaylanmadı.";
+      case "direct_only":
+        return "Arkadaşının çevrimiçi olması gerekiyor. Yappers açık kalsın; tekrar deneyeceğiz.";
       case "deferred":
         return "Tekrar denenecek. Yappers açık kalsın.";
       case "retry_later":

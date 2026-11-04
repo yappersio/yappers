@@ -52,6 +52,34 @@ impl Mailbox {
             .await
             .unwrap();
     }
+    /// Waits for durable discovery and recovery before changing providers or stopping the owner.
+    pub(super) async fn wait_published(&self, state: &DesktopState) {
+        let identity = state.app.store().local_identity().unwrap().unwrap();
+        let account = identity.account_id();
+        let job = hub_store::mailbox::restore::publication_job(
+            account,
+            identity.device_id(),
+            identity.device_generation(),
+            self.service.service().catalog_entry().unwrap().store_id,
+            hub_core::mailbox::records::RecordKind::RECOVERY,
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            loop {
+                let repo = state.app.store().mailbox();
+                if repo.discovery_publication_confirmed(account).unwrap()
+                    && repo
+                        .current_publication(account, job)
+                        .unwrap()
+                        .is_some_and(|record| record.published())
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("mailbox discovery and recovery must be published");
+    }
     /// Joins the host after all configured account networks have stopped.
     pub(super) async fn shutdown(self) {
         self.service.shutdown().await.unwrap();

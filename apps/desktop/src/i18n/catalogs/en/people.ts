@@ -76,7 +76,7 @@ export const peopleMessages = {
     kind:
       | "direct_verified"
       | "mailbox_submitted"
-      | "deferred"
+      | "deferred" | "direct_only"
       | "retry_later"
       | "degraded",
   ): string => {
@@ -85,6 +85,8 @@ export const peopleMessages = {
         return "Request delivered";
       case "mailbox_submitted":
         return "Request in their mailbox";
+      case "direct_only":
+        return "Waiting for your friend";
       case "deferred":
         return "Request queued";
       case "retry_later":
@@ -97,7 +99,7 @@ export const peopleMessages = {
     kind:
       | "direct_verified"
       | "mailbox_submitted"
-      | "deferred"
+      | "deferred" | "direct_only"
       | "retry_later"
       | "degraded",
   ): string => {
@@ -106,6 +108,8 @@ export const peopleMessages = {
         return "They received your request.";
       case "mailbox_submitted":
         return "Waiting in their mailbox; not confirmed yet.";
+      case "direct_only":
+        return "Your friend needs to be online. Keep Yappers open; we will retry.";
       case "deferred":
         return "This device will try again. Keep Yappers running.";
       case "retry_later":

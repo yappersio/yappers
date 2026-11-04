@@ -20,6 +20,7 @@ type RouteKey = (AccountId, DeviceId, u32);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestRefreshRetryRoute {
+    pub(crate) require_ticket: bool,
     local_account: AccountId,
     account_id: AccountId,
     responder_device_id: DeviceId,
@@ -36,6 +37,7 @@ impl ManifestRefreshRetryRoute {
         destination: IrohEndpointAddr,
     ) -> Self {
         Self {
+            require_ticket: false,
             local_account: account_id,
             account_id,
             responder_device_id,
@@ -54,6 +56,7 @@ impl ManifestRefreshRetryRoute {
         destination: IrohEndpointAddr,
     ) -> Self {
         Self {
+            require_ticket: false,
             local_account,
             account_id: peer_account,
             responder_device_id,
@@ -64,6 +67,11 @@ impl ManifestRefreshRetryRoute {
 
     pub(crate) fn is_contact(&self) -> bool {
         self.local_account != self.account_id
+    }
+
+    pub(crate) fn requiring_ticket(mut self) -> Self {
+        self.require_ticket = true;
+        self
     }
 
     const fn key(&self) -> RouteKey {

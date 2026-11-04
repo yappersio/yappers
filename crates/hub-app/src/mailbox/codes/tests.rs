@@ -55,7 +55,7 @@ fn current_direct_and_permanent_codes_roundtrip_exact_signed_discovery() {
 fn retained_lookup_work_metadata_does_not_replace_canonical_discovery_or_root_checks() {
     let f = Fixture::new();
     let value = discovery(&f);
-    let exact = CanonicalBytes::<FriendDiscovery, 2105>::from_value(&value).unwrap();
+    let exact = CanonicalBytes::<FriendDiscovery, 2302>::from_value(&value).unwrap();
     let publisher = ShortCodePublisher::from_seed([45; 32].into());
     let code = FriendCode::new(publisher.public_key().into_bytes(), [46; 16]);
     let chunks = hub_crypto::seal_permanent_ticket(

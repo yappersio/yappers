@@ -71,7 +71,11 @@ pub(crate) async fn send_friend_request_on_endpoint(
         request_id: authored.request_id,
         delivery_id: None,
         packet_id: None,
-        path: FriendDeliveryPath::Deferred,
+        path: if authored.request.request.decode()?.ext.direct_card.is_some() {
+            FriendDeliveryPath::DirectOnly
+        } else {
+            FriendDeliveryPath::Deferred
+        },
         delivery_state_degraded: false,
     })
 }

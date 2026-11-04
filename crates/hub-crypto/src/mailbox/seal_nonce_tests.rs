@@ -73,7 +73,9 @@ fn signed_request_plaintext_changes_also_change_retry_entropy() {
     let header =
         encode_canonical_body(&request_header(&bootstrap, store, &request).unwrap()).unwrap();
     let first = encode_canonical_body(&request).unwrap();
-    request.ext = postcard::from_bytes(&[3, 2, 1, 9]).unwrap();
+    request.ext.unknown = postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 2, 1, 9])
+        .unwrap()
+        .unknown;
     request.signature = MailboxSigningKey::from_seed(Zeroizing::new([7; 32]))
         .sign_persistent(
             PersistentDomain::Request,

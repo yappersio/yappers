@@ -123,15 +123,21 @@ mod tests {
 
     #[test]
     fn critical_discovery_is_unsupported_and_ignorable_bytes_roundtrip() {
-        let exact = encode_canonical_body(&discovery()).unwrap();
-        let mut critical = exact.clone();
-        critical.extend_from_slice(&[3, 3, 1, 9]);
+        let mut value = discovery();
+        value.ext.unknown =
+            postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 5, 1, 9])
+                .unwrap()
+                .unknown;
+        let critical = encode_canonical_body(&value).unwrap();
         assert_eq!(
             discovery_invite(&critical),
             Err(ShortCodeUseError::UnsupportedDiscovery)
         );
-        let mut future = exact;
-        future.extend_from_slice(&[3, 2, 1, 9]);
+        value.ext.unknown =
+            postcard::from_bytes::<hub_core::codec::OpaqueExtensions>(&[3, 2, 1, 9])
+                .unwrap()
+                .unknown;
+        let future = encode_canonical_body(&value).unwrap();
         let invite = discovery_invite(&future).unwrap();
         assert_eq!(
             ticket_binary(ShortTicketKind::FriendInvite, &invite.encode()).unwrap(),

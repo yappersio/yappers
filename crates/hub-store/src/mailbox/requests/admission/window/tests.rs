@@ -33,12 +33,13 @@ fn view(count: usize) -> (ValidatedAccountViewCheckpoint, AccountId) {
         }
         let mut request = request.clone();
         request.sender = peer.account();
-        request.certificate = CanonicalBytes::from_value(&peer.certificate).unwrap();
+        request.ext.mailbox.as_mut().unwrap().certificate =
+            CanonicalBytes::from_value(&peer.certificate).unwrap();
         request.ext.author_manifest_id = Some(peer.manifest().manifest_id.into_bytes());
-        let mut ticket = request.reply_ticket.decode().unwrap();
+        let mut ticket = request.mailbox().unwrap().reply_ticket.decode().unwrap();
         ticket.issuer_device = peer.device.device_id();
         ticket.issuer_generation = peer.device.generation();
-        request.reply_ticket = CanonicalBytes::from_value(
+        request.ext.mailbox.as_mut().unwrap().reply_ticket = CanonicalBytes::from_value(
             &peer
                 .device
                 .sign_mailbox_ticket(peer.account(), local, ticket)
