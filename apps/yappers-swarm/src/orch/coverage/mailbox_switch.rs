@@ -49,6 +49,25 @@ pub(super) async fn run(exec: &Exec, stores: &mut Stores) -> Result<(), String> 
     for account in &exec.plan.accounts {
         enrollment::ready(exec, &account.devices[0], 2).await?;
     }
+    // The fixture just accepted these friendships. Acceptance and its mailbox
+    // ticket are separate durable controls; finish that initial exchange before
+    // taking an established friend offline for the provider-change scenario.
+    for friend in [bob, carol] {
+        let friend_id = exec.real_account(&friend.id).ok_or("friend missing")?;
+        for (device, peer) in [
+            (&owner.devices[0], &friend_id),
+            (&friend.devices[0], &owner_id),
+        ] {
+            poll(
+                exec,
+                device,
+                "coverage_mailbox_state",
+                json!({"peer":peer}),
+                |state| state["peerTicket"]["ticket"] == true,
+            )
+            .await?;
+        }
+    }
     stores
         .allow_only(2, hub_core::ids::AccountId::from_bytes(owner_bytes))
         .await?;
