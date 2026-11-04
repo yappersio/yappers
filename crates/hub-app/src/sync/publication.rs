@@ -383,6 +383,7 @@ impl<'app> LocalDocumentUseCases<'app> {
         actor: DocumentActor,
         limits: DocumentLimits,
         operations: &[SignedOp],
+        catalog: hub_viewbase::DocumentCatalog,
     ) -> Result<CarriedOperationsMerge, PublicationError> {
         let owner = self
             .app
@@ -394,6 +395,7 @@ impl<'app> LocalDocumentUseCases<'app> {
             .map_err(|_| PublicationError::DocumentOwnerUnavailable)?;
         let registry = DocumentRegistry::new(self.app.store());
         let mut persisted = registry.load_or_create(descriptor, actor, limits)?;
+        persisted.document_mut().set_origin_catalog(catalog);
         let mut merge = CarriedOperationsMerge::default();
         for operation in operations {
             // A refused record leaves the document as it was; the others still merge.

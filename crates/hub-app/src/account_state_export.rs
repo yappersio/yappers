@@ -257,6 +257,11 @@ impl HubApp {
             }
         }
         let mut origin_map = BTreeMap::new();
+        for body in prepared.document_catalog.descriptors() {
+            let id = hub_core::governance::derive_document_id(body)
+                .map_err(|_| AccountStateExportError::Incomplete)?;
+            origin_map.insert(id, body.clone());
+        }
         for descriptor in prepared
             .evidence
             .origin_descriptors()

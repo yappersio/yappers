@@ -668,6 +668,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
             DocumentActor::new(device.device_id(), device.generation())?,
             DocumentLimits::production(),
             &operations,
+            catalog.clone(),
         )?;
         let local = &operation;
         match self.app.local_documents().publish_rotation(
@@ -757,7 +758,14 @@ impl<'app> AccountCheckpointUseCases<'app> {
         let documents = self.app.store().documents();
         let mut carried = 0_u64;
         let mut detached = 0_u64;
-        for body in account_descriptors(prepared) {
+        // Carried descriptors remain available after detach, but only held
+        // documents may be recovered and detached in this pass.
+        for body in prepared
+            .evidence
+            .documents()
+            .iter()
+            .filter_map(|document| document.descriptor.account.clone())
+        {
             if body.document_kind != DocumentKind::ACCOUNT_CORE
                 || body.generation == 0
                 || body.generation >= retention.detach_below
@@ -809,6 +817,7 @@ impl<'app> AccountCheckpointUseCases<'app> {
                     actor.clone(),
                     DocumentLimits::production(),
                     &operations,
+                    prepared.document_catalog.clone(),
                 )?;
                 carried = carried.saturating_add(merge.inserted as u64);
                 if merge.refused > 0 {
@@ -912,12 +921,7 @@ fn rank_in_manifest(
 
 /// The account documents the view was prepared from.
 fn account_descriptors(prepared: &PreparedAccountViewPublication) -> Vec<DocumentIdBody> {
-    prepared
-        .evidence
-        .documents()
-        .iter()
-        .filter_map(|document| document.descriptor.account.clone())
-        .collect()
+    prepared.document_catalog.descriptors().cloned().collect()
 }
 
 /// How far the account core this device writes to grew since it opened (the D4 size valve):

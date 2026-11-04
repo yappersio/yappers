@@ -165,6 +165,7 @@ pub(crate) struct PreparedAccountViewPublication {
     /// The account's source chains as the view reduced them, and the account checkpoint they
     /// reduced under (P-ACCOUNT-LOG AL5).
     pub(crate) sources: Vec<SourceReduction>,
+    pub(crate) document_catalog: DocumentCatalog,
     pub(crate) applied_checkpoint: Option<AppliedAccountCheckpoint>,
     #[cfg(test)]
     pub(crate) used_cached_authority: bool,
@@ -863,6 +864,7 @@ fn prepare_account_view_from_evidence(
     Ok(PreparedAccountViewPublication {
         evidence,
         checkpoint: Arc::new(checkpoint),
+        document_catalog,
         base,
         relationships,
         sources: source_reductions,
@@ -902,7 +904,7 @@ fn reduce_local_account_evidence(
                 .push(operation.clone());
         }
     }
-    let mut descriptors = Vec::new();
+    let mut descriptors = evidence.origin_descriptors().to_vec();
     let mut rotations = BTreeMap::new();
     for document in evidence.documents().iter().filter(|document| {
         document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT
@@ -914,7 +916,7 @@ fn reduce_local_account_evidence(
             .ok_or(AccountViewPublicationError::EvidenceMismatch)?;
         let descriptor = AccountDocumentDescriptor::new(account_id, body.clone())?;
         // An account-core container of generation two or more carries original operations of
-        // its earlier generations (P-ACCOUNT-LOG AL6 B1); extraction derives their documents.
+        // its earlier generations (P-ACCOUNT-LOG AL6 B1); explicit carry keys bind their descriptors.
         let (extracted, heads) = SignedOpDocument::extract_saved(
             descriptor.clone(),
             &document.bytes,
@@ -928,6 +930,7 @@ fn reduce_local_account_evidence(
             rotations.insert(container.generation(), container);
         }
         descriptors.push(body);
+        descriptors.extend(extracted.origin_descriptors);
         for operation in extracted.operations {
             if !canonical.insert(encode_canonical_body(&operation)?) {
                 continue;
@@ -943,6 +946,7 @@ fn reduce_local_account_evidence(
         hub_core::governance::derive_document_id(body)
             .expect("validated account document descriptor derives")
     });
+    descriptors.dedup();
     let catalog = DocumentCatalog::new(account_id, &descriptors)?;
     // Every chain reduces under the account's winning checkpoint, which links a covered selector
     // over its pruned operations (P-ACCOUNT-LOG AL5). A container whose rotating checkpoint does

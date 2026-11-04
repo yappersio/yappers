@@ -70,6 +70,7 @@ pub struct RotatingCheckpointDocument {
     generation: u32,
     operations: BTreeSet<OperationId>,
     carried: BTreeMap<OperationId, (SourceSelectorKey, u64)>,
+    origins: Vec<hub_core::governance::DocumentIdBody>,
 }
 impl RotatingCheckpointDocument {
     pub fn from_extracted(
@@ -104,9 +105,13 @@ impl RotatingCheckpointDocument {
         }
         Some(Self {
             generation: container.body.generation,
+            origins: document.origin_descriptors.clone(),
             operations,
             carried,
         })
+    }
+    pub fn origin_descriptors(&self) -> &[hub_core::governance::DocumentIdBody] {
+        &self.origins
     }
     pub fn generation(&self) -> u32 {
         self.generation

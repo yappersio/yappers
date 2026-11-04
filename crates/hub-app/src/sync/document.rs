@@ -15,7 +15,10 @@ pub use hub_viewbase::{
 };
 use hub_viewbase::{
     DocumentCatalog,
-    account_document::{carries_core_origin, extract_account_document_history_with_catalog},
+    account_document::{
+        carried_account_document_operation_key, explicit_origins,
+        extract_account_document_history_with_catalog,
+    },
     account_document_operation_key, extract_account_document_history,
     extract_saved_account_document,
 };
@@ -139,8 +142,10 @@ impl SignedOpDocument {
         actor: DocumentActor,
         limits: DocumentLimits,
         operations: &[SignedOp],
+        catalog: DocumentCatalog,
     ) -> Result<Self, DocumentError> {
         let mut created = Self::create(descriptor, actor, limits)?;
+        created.origin_catalog = Some(catalog);
         let mut candidate = created.fork_document();
         let mut written = std::collections::BTreeSet::new();
         for operation in operations {
@@ -153,7 +158,7 @@ impl SignedOpDocument {
             candidate
                 .put(
                     ROOT,
-                    operation_key(operation.unsigned.operation_id),
+                    created.storage_key(operation)?,
                     ScalarValue::Bytes(bytes),
                 )
                 .map_err(DocumentError::Automerge)?;
@@ -190,6 +195,13 @@ impl SignedOpDocument {
             last_validation_work: AccountDocumentValidationWork::default(),
             compact_bytes: leading_document_chunk_len(bytes),
         };
+        let origins = explicit_origins(&loaded.document, &loaded.descriptor)?;
+        if !origins.is_empty() {
+            loaded.origin_catalog = Some(
+                DocumentCatalog::new(loaded.descriptor.account_id, &origins)
+                    .map_err(|_| DocumentError::InvalidDescriptor)?,
+            );
+        }
         let (schema, extracted) = verify_account_document_schema(
             &mut loaded.document,
             &loaded.descriptor,
@@ -239,7 +251,7 @@ impl SignedOpDocument {
         let bytes =
             encode_canonical_body(operation).map_err(|_| DocumentError::InvalidOperation)?;
         self.validate_operation(operation)?;
-        let key = operation_key(operation.unsigned.operation_id);
+        let key = self.storage_key(operation)?;
 
         let (visible_is_empty, exact_present) = {
             let visible = self
@@ -542,13 +554,44 @@ impl SignedOpDocument {
         Ok(())
     }
 
+    pub(crate) fn set_origin_catalog(&mut self, catalog: DocumentCatalog) {
+        self.origin_catalog = Some(catalog);
+        self.schema_stamp = None;
+    }
+
+    fn storage_key(&self, operation: &SignedOp) -> Result<String, DocumentError> {
+        if operation.unsigned.id_body.document_id == self.descriptor.document_id {
+            return Ok(operation_key(operation.unsigned.operation_id));
+        }
+        let origin = self
+            .origin_catalog
+            .as_ref()
+            .and_then(|catalog| catalog.descriptor(operation.unsigned.id_body.document_id))
+            .ok_or(DocumentError::OperationDescriptorMismatch)?;
+        let origin = AccountDocumentDescriptor::new(self.descriptor.account_id, origin.clone())?;
+        Ok(carried_account_document_operation_key(
+            operation.unsigned.operation_id,
+            &origin,
+        ))
+    }
+
     /// An operation of this document, or, in an account-core document of generation two or
     /// more, an original operation it carries from an earlier core generation (AL6 B1).
     fn validate_operation_descriptor(&self, operation: &SignedOp) -> Result<(), DocumentError> {
         let body = &operation.unsigned.id_body;
         if body.account_id != self.descriptor.account_id
             || (body.document_id != self.descriptor.document_id
-                && !carries_core_origin(&self.descriptor, body.document_id))
+                && !self.origin_catalog.as_ref().is_some_and(|catalog| {
+                    catalog.descriptor(body.document_id).is_some_and(|origin| {
+                        origin.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+                            && self.descriptor.body.document_kind
+                                == hub_core::wire::DocumentKind::ACCOUNT_CORE
+                            && origin.scope_id == self.descriptor.body.scope_id
+                            && origin.partition == 0
+                            && origin.generation > 0
+                            && origin.generation < self.descriptor.body.generation
+                    })
+                }))
             || body.scope_id != self.descriptor.body.scope_id
         {
             return Err(DocumentError::OperationDescriptorMismatch);
@@ -790,6 +833,47 @@ mod tests {
                 parse_operation_key(&malformed),
                 Err(RejectedDocumentOperationReason::MalformedOperationKey)
             );
+        }
+    }
+
+    #[test]
+    fn sparse_max_generation_receive_resolves_only_explicit_old_origin() {
+        let origin = descriptor();
+        let old = operation(&origin, 3);
+        let sparse =
+            AccountDocumentDescriptor::account_core_generation(origin.account_id, u32::MAX)
+                .unwrap();
+        for hinted in [false, true] {
+            let mut wire = AutoCommit::new();
+            let key = if hinted {
+                carried_account_document_operation_key(old.unsigned.operation_id, &origin)
+            } else {
+                operation_key(old.unsigned.operation_id)
+            };
+            wire.put(
+                ROOT,
+                key,
+                ScalarValue::Bytes(encode_canonical_body(&old).unwrap()),
+            )
+            .unwrap();
+            let changes = wire.get_changes(&[]);
+            let message = schema_message(&mut wire, changes);
+            let mut receiver =
+                SignedOpDocument::create(sparse.clone(), actor(4), DocumentLimits::production())
+                    .unwrap();
+            let received = receiver.receive_sync_message(&mut State::new(), message, None, false);
+            if hinted {
+                let received = received.map_err(|failure| failure.error).unwrap();
+                assert!(received.validation_work.decoded_changes <= 2);
+                assert_eq!(receiver.extract().unwrap().operations, vec![old.clone()]);
+            } else {
+                let rejected = received.err().unwrap();
+                assert_eq!(rejected.processed_changes, 0);
+                assert!(matches!(
+                    *rejected.error,
+                    DocumentError::SchemaViolations { .. }
+                ));
+            }
         }
     }
 

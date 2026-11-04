@@ -479,24 +479,24 @@ impl HubApp {
         let Ok(core) = AccountDocumentDescriptor::account_core_generation(owner, generation) else {
             return (0, carried.len());
         };
-        let Ok(cores) = DocumentCatalog::new(owner, std::slice::from_ref(&core.body)) else {
-            return (0, carried.len());
-        };
         let mut origins = BTreeMap::new();
         for body in snapshot.origin_descriptors.as_slice() {
             if let Ok(descriptor) = AccountDocumentDescriptor::new(owner, body.clone()) {
                 origins.insert(descriptor.document_id, descriptor);
             }
         }
+        let descriptors: Vec<_> = origins.values().map(|origin| origin.body.clone()).collect();
+        let Ok(cores) = DocumentCatalog::new(owner, &descriptors) else {
+            return (0, carried.len());
+        };
         let mut core_operations = Vec::new();
         let mut by_document = BTreeMap::<DocumentId, Vec<SignedOp>>::new();
         for operation in &verified {
             let operation = *operation;
             let document_id = operation.unsigned.id_body.document_id;
-            if let Some(body) = cores
-                .descriptor(document_id)
-                .filter(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
-            {
+            if let Some(body) = cores.descriptor(document_id).filter(|body| {
+                body.document_kind == DocumentKind::ACCOUNT_CORE && body.generation <= generation
+            }) {
                 let Ok(origin) = AccountDocumentDescriptor::new(owner, body.clone()) else {
                     left += 1;
                     continue;
@@ -550,6 +550,7 @@ impl HubApp {
                 actor.clone(),
                 DocumentLimits::production(),
                 &operations,
+                cores.clone(),
             ) {
                 Ok(merge) => {
                     merged += merge.inserted;
@@ -681,7 +682,7 @@ fn accepted_backup_core_records(
     baseline_generation: u32,
 ) -> BTreeSet<OperationId> {
     let descriptors: Vec<_> = origins.values().map(|origin| origin.body.clone()).collect();
-    let Ok(catalog) = DocumentCatalog::new_without_inferred_generations(owner, &descriptors) else {
+    let Ok(catalog) = DocumentCatalog::new(owner, &descriptors) else {
         return BTreeSet::new();
     };
     let mut chains = BTreeMap::new();
@@ -719,6 +720,7 @@ fn accepted_backup_core_records(
                 .map(|operation| (*operation).clone())
                 .collect();
             let extracted = hub_viewbase::account_document::ExtractedDocument {
+                origin_descriptors: Vec::new(),
                 operation_count: operations.len(),
                 operations,
                 rejected: Vec::new(),
