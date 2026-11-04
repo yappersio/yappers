@@ -7,15 +7,45 @@ async fn first_contact_fails_over_from_an_offline_card_device_to_its_online_sibl
     tokio::time::timeout(Duration::from_secs(180), async {
         let mailbox = Mailbox::start().await;
         let [mut d1, mut d2, mut d3, mut requester] = three_siblings_and_a_stranger(&mailbox).await;
-        d2.stop().await;
+        let account = d1.account();
+        let sender = requester.account();
+        let invite = d1
+            .network()
+            .prepare_friend_invite(now_ms())
+            .await
+            .unwrap()
+            .friend_invite;
+        assert!(invite.discovery().unwrap().ext.mailbox.is_some());
+        // Resolve the same mailbox discovery used by Send. Its canonical signer
+        // is chosen by publication, not by which local device opened the invite UI.
+        let endpoint = requester.network().mailbox_endpoint().unwrap();
+        let lookup = iroh::address_lookup::memory::MemoryLookup::new();
+        for device in [&mut d1, &mut d2, &mut d3] {
+            lookup.add_endpoint_info(device.network().endpoint_addr().unwrap());
+        }
+        endpoint.address_lookup().unwrap().add(lookup);
+        let resolved =
+            hub_app::import_friend_invite_on_endpoint(&requester.app, &endpoint, sender, &invite)
+                .await
+                .unwrap();
+        let offline_device = resolved.imported().card().unsigned.signer_device_id;
+        assert_eq!(requester.contact(account), None);
+        let mut recipients = vec![d1, d2, d3];
+        let canonical = recipients
+            .iter()
+            .position(|device| device.keys().device_id() == offline_device)
+            .unwrap();
+        let mut offline = recipients.remove(canonical);
+        let mut online = recipients.remove(0);
+        let mut spare = recipients.remove(0);
+        online.stop().await;
         requester.stop().await;
-        let (local_blobs, _local_signal) = start_content(&mut d2, &mailbox).await;
-        // Model endpoint lookup locally without a public pkarr or relay.
+        let (local_blobs, _local_signal) = start_content(&mut online, &mailbox).await;
         hub_net::swarm_hooks::set_endpoint_hints(vec![
             mailbox.service.as_ref().unwrap().endpoint_addr(),
-            d1.network().endpoint_addr().unwrap(),
-            d2.network().endpoint_addr().unwrap(),
-            d3.network().endpoint_addr().unwrap(),
+            offline.network().endpoint_addr().unwrap(),
+            online.network().endpoint_addr().unwrap(),
+            spare.network().endpoint_addr().unwrap(),
         ])
         .unwrap();
         let (peer_blobs, _peer_signal) = start_content(&mut requester, &mailbox).await;
@@ -23,18 +53,8 @@ async fn first_contact_fails_over_from_an_offline_card_device_to_its_online_sibl
             mailbox.service.as_ref().unwrap().endpoint_addr(),
         ])
         .unwrap();
-        let account = d1.account();
-        let sender = requester.account();
-        let offline_device = d1.keys().device_id();
-        let (mut offline, mut online) = (d1, d2);
-        let invite = online
-            .network()
-            .prepare_friend_invite(now_ms())
-            .await
-            .unwrap()
-            .friend_invite;
         offline.stop().await;
-        d3.stop().await;
+        spare.stop().await;
         let completions = LIVE_REQUEST_COMPLETIONS.load(Ordering::SeqCst);
         let report = requester
             .network()
@@ -95,7 +115,7 @@ async fn first_contact_fails_over_from_an_offline_card_device_to_its_online_sibl
         )
         .await;
         download_file(&mut online, &local_blobs, sender, file_dm, &attachment).await;
-        shut_down([offline, online, d3, requester], mailbox).await;
+        shut_down([offline, online, spare, requester], mailbox).await;
     })
     .await
     .unwrap();
