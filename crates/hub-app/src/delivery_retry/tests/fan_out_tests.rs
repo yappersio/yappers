@@ -629,6 +629,62 @@ async fn a_refused_mailbox_copy_ends_the_batch_for_an_unreachable_peer() {
     endpoint.close().await;
 }
 
+/// A transport deadline is not authenticated backpressure. A stale optional
+/// destination on an older send must not starve unrelated queued messages.
+#[tokio::test(start_paused = true)]
+async fn a_mailbox_transport_timeout_does_not_stop_later_queued_messages() {
+    let fixture = FanOutFixture::new(102);
+    fixture.enqueue_more(2);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let attempts = Arc::clone(&calls);
+    let endpoint = fixture.endpoint().await;
+    let destination = IrohEndpointAddr::new(fixture.peer.endpoint_secret.public());
+    let mailbox = DeliveryMailboxTarget::new(
+        &fixture.app,
+        fixture.local.root.account_id(),
+        fixture.peer.root.account_id(),
+        Arc::clone(&fixture.local.device),
+    )
+    .unwrap();
+    let target = DeliveryRetryTarget {
+        destination: &destination,
+        mailbox: Some(&mailbox),
+        local_device: fixture.local.device.as_ref(),
+        local_account: fixture.local.root.account_id(),
+        peer_account: fixture.peer.root.account_id(),
+    };
+    let report = fixture
+        .app
+        .delivery_retry()
+        .with_direct_send_hook(Arc::new(|_: IrohEndpointAddr| {
+            Box::pin(async { panic!("an unreachable peer is not dialed") })
+        }))
+        .with_mailbox_submit_hook(Arc::new(move || {
+            let attempt = attempts.fetch_add(1, Ordering::AcqRel);
+            Box::pin(async move {
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                }
+                true
+            })
+        }))
+        .flush_route_configured(
+            &endpoint,
+            target,
+            None,
+            DeliveryRetryBatch::route(NOW_MS, 100, true).with_skip_direct(true),
+        )
+        .await
+        .unwrap();
+    assert!(calls.load(Ordering::Acquire) > 2, "later sends get a turn");
+    assert!(
+        report.mailbox_acknowledged > 0,
+        "later sends obtain real custody"
+    );
+    assert_eq!(report.mailbox_failed, 1);
+    endpoint.close().await;
+}
+
 /// How long a dial to an offline device takes to fail: the friend packet connect timeout, the
 /// 10 s between a send and its mailbox copy in the bot swarm before the hedge.
 const OFFLINE_DIAL: Duration =
