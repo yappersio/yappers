@@ -73,8 +73,17 @@ pub(crate) async fn publish(
             .map_err(|_| AuthorityPublishError::AuthorityChanged)?;
     }
     let (db, key, current_card) = (Arc::clone(&store), Arc::clone(&device), card.clone());
-    let (targets, local, retained) = blocking(&resources, &opportunity, move || {
+    let (stores, targets, local, retained) = blocking(&resources, &opportunity, move || {
         union::synchronize(&db, &authority)?;
+        let stores = db
+            .mailbox()
+            .current_control_image(account)?
+            .ok_or(MailboxError::PendingAuthority)?
+            .row()
+            .own_authority
+            .decode()?
+            .routes
+            .len();
         let targets = materialize::targets(&db, &key, &current_card, now_ms)?;
         for service in db.mailbox().owned_store_headers(account)?.stores {
             if !targets.iter().any(|target| target.service == service) {
@@ -117,7 +126,7 @@ pub(crate) async fn publish(
                 }
             }
         }
-        Ok((targets, local, retained))
+        Ok((stores, targets, local, retained))
     })
     .await?;
     resources
@@ -126,7 +135,7 @@ pub(crate) async fn publish(
         .map_err(|_| FetchError::Poisoned)?
         .retain(|service, _| targets.iter().any(|target| target.service == *service));
     let mut report = AuthorityPublishReport {
-        stores: targets.len(),
+        stores,
         published: 0,
         recovered: 0,
         pages: 0,
@@ -137,6 +146,7 @@ pub(crate) async fn publish(
         owner_sync_needed: false,
         stopped: Vec::new(),
     };
+    let missing_slots = targets.len() < stores;
     let (connections, routes, progressed, owner_sync) = routes::gather(
         &store,
         &catalog,
@@ -156,8 +166,8 @@ pub(crate) async fn publish(
         .map(|(service, (_, reason))| (*service, *reason))
         .collect();
     report.control_progress = progressed;
-    report.owner_sync_needed = owner_sync;
-    if owner_sync {
+    report.owner_sync_needed = owner_sync || missing_slots;
+    if report.owner_sync_needed {
         app.wake_account_sync_for_unverified_copy(account);
     }
     let services = routes

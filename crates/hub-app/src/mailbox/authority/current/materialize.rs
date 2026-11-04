@@ -51,11 +51,19 @@ pub(super) fn targets(
             .roster
             .decode()?;
         let slot = device.derive_mailbox_slot(service, roster.allocation)?;
+        let slot_id = slot_id(slot.public_key(), service)?;
+        let mut included = false;
+        for entry in roster.slots.as_slice() {
+            included |= entry.decode()?.slot == slot_id;
+        }
+        if !included {
+            continue;
+        }
         let ownership = store.mailbox().publication_authority(
             account,
             service,
             device,
-            slot_id(slot.public_key(), service)?,
+            slot_id,
             RecordKind::ACCOUNT_AUTHORITY,
         )?;
         if ownership.manifest_id() != card.unsigned.manifest_id.into_bytes() {
