@@ -1,5 +1,18 @@
 # Run your own Yappers server
 
+To keep mailbox allocations private, add `--allow-account <account ID>` to the installer command.
+Repeat it for each account. Find your ID in Settings > Mailbox > Advanced. Friends still deliver
+with their grants without signing up here. With no list, signup is open. Upgrades preserve the
+saved list; passing the option again replaces it. The mailbox binary accepts the same repeatable
+option. Restart the service after changing its list; removed accounts cannot use their allocation.
+
+After account setup, open **Settings > Mailbox > Advanced** on your main device.
+Choose **My server**, or the recommended **My server + one Yappers mailbox**, and
+paste the installer’s server link. Run **Check mailbox**, review the consequences,
+then type the confirmation phrase. Open Yappers on any pending devices. The final
+verification respects the one-check-per-minute limit before friends are updated.
+Choosing **Yappers mailboxes** uses the same check and confirmation flow to return.
+
 One command sets up a relay and a mailbox for Yappers on a small Linux server: the relay carries
 your devices' connections when they can't reach each other directly, and the mailbox holds
 messages for you while you are offline. Your friends keep reaching you whatever servers they use.

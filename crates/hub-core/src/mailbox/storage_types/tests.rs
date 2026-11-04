@@ -33,7 +33,7 @@ fn resident() -> ResidentCopyRow {
 
 fn ledger() -> (
     AdmissionLedger,
-    CanonicalBytes<super::super::provisioning::RootSlotRoster, 10792>,
+    CanonicalBytes<super::super::provisioning::RootSlotRoster, 11368>,
 ) {
     let roster = control_tests::roster();
     let bytes = CanonicalBytes::from_value(&roster).unwrap();

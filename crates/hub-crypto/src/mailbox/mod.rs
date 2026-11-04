@@ -14,6 +14,7 @@ mod enrollment;
 mod governance_crypto;
 mod hpke;
 mod issue;
+pub use issue::{verify_roster_account_binding, verify_signup_account};
 mod issue_control;
 mod issue_device;
 mod keys;
@@ -41,7 +42,8 @@ pub use artifact::{
     VerifiedReceiptArtifact, verify_packet_artifact, verify_receipt_artifact,
 };
 pub use contact_verify::{
-    verify_bootstrap_access, verify_contact_ticket, verify_exchange_for_current_manifest,
+    VerifiedPeerMailboxAccess, verify_bootstrap_access, verify_contact_ticket,
+    verify_exchange_for_current_manifest, verify_peer_mailbox_access,
     verify_received_ticket_for_current_manifest, verify_request_author,
     verify_request_for_current_manifest, verify_ticket_for_current_manifest,
 };

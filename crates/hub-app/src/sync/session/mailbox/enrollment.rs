@@ -8,7 +8,7 @@ pub(super) fn prepare(
     signer: &EnrollmentSigner,
     rosters: &[hub_core::codec::CanonicalBytes<
         hub_core::mailbox::provisioning::RootSlotRoster,
-        10792,
+        11368,
     >],
 ) -> Result<(Vec<SlotProposalBatch>, bool), DocumentSyncSessionError> {
     let account = core.context.account_id();
@@ -32,6 +32,9 @@ pub(super) fn prepare(
             .map_err(|_| MailboxError::PendingAuthority)?;
         for exact in rosters {
             let roster = exact.decode().map_err(MailboxError::from)?;
+            if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+                continue;
+            }
             if catalog.pin(roster.store_id).is_none() {
                 continue;
             }

@@ -6,9 +6,16 @@
 use super::super::{grants::GrantUpdate, ids::AllocationId, mailbox_body};
 use crate::codec::CanonicalBytes;
 
+crate::codec::extensions! {
+    /// Local service admission witness; not a sender-supplied grant permission.
+    pub struct GrantAdmissionExtensions {
+        /// Accepted roster revision at the grant's last installation.
+        60 => roster_revision: u64,
+    }
+}
 mailbox_body! {
     /// One latest grant decision, retained after revocation and scoped to its owner.
-    StoredGrant, max=322, ext=64, {
+    StoredGrant, max=322, ext=64, ext_type=GrantAdmissionExtensions, {
         /// Allocation owning this grant namespace entry.
         allocation: AllocationId,
         /// Exact complete canonical policy, including all retained extensions.

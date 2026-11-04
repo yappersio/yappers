@@ -43,7 +43,7 @@ fn grant(id: u8) -> Grant {
         message_wakes_per_hour: 120,
         call_wakes_per_hour: 30,
         state: GrantState::ACTIVE,
-        ext: OpaqueExtensions::empty(),
+        ext: Default::default(),
     }
 }
 
@@ -66,7 +66,7 @@ pub(super) fn roster() -> RootSlotRoster {
         plan: plan.clone(),
         certificate_id: [5; 16],
         signature: Ed25519Signature::from_bytes([6; 64]),
-        ext: OpaqueExtensions::empty(),
+        ext: Default::default(),
     };
     let slots = [7, 8]
         .into_iter()
@@ -92,7 +92,7 @@ pub(super) fn roster() -> RootSlotRoster {
         epoch: 1,
         slots: BoundedVec::new(slots).unwrap(),
         signature: Ed25519Signature::from_bytes([9; 64]),
-        ext: OpaqueExtensions::empty(),
+        ext: Default::default(),
     }
 }
 
@@ -119,11 +119,11 @@ fn grant_future_state_and_critical_extension_are_unknown() {
         Err(CanonicalWireError::Unknown(UnknownPart::Kind(7)))
     ));
     let mut critical = grant(1);
-    critical.ext.unknown.push(3, vec![1]);
+    critical.ext.unknown.push(9, vec![1]);
     let retained = encode_canonical_body(&critical).unwrap();
     assert!(matches!(
         decode_canonical_body::<Grant>(&retained),
-        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
+        Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(9)))
     ));
     assert_eq!(encode_canonical_body(&critical).unwrap(), retained);
 }

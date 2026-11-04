@@ -4,13 +4,13 @@ use super::*;
 
 /// Small owned-store routing hints; neither keys nor issues grant network authority.
 pub struct OwnedStoreHeaders {
-    /// At most three cached services, in stable StoreId order.
+    /// At most 64 cached services, in stable StoreId order.
     pub stores: Vec<StoreId>,
     /// Malformed/extra key observations, isolated from valid cached services.
     pub issues: usize,
 }
 impl MailboxRepository<'_> {
-    /// Reads at most 64 bounded keys and returns at most three distinct store hints.
+    /// Reads at most 128 bounded keys and returns at most 64 distinct store hints.
     /// A malformed value is left for its own typed slot preparation; other stores
     /// remain selectable. A hint must still match explicit configuration and a
     /// root-approved current local slot before any authenticated operation.
@@ -26,7 +26,7 @@ impl MailboxRepository<'_> {
             if !key.value().starts_with(account.as_bytes()) {
                 break;
             }
-            if scanned == 64 {
+            if scanned == 128 {
                 result.issues += 1;
                 break;
             }
@@ -39,7 +39,9 @@ impl MailboxRepository<'_> {
                 continue;
             };
             let service = StoreId::from_bytes(bytes);
-            if service.is_zero() || result.stores.len() == 3 {
+            if service.is_zero()
+                || result.stores.len() == hub_core::mailbox::sync_types::MAX_OWNED_STORES
+            {
                 result.issues += 1;
                 continue;
             }

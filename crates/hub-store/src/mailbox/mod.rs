@@ -44,6 +44,8 @@ pub mod requests;
 pub mod restore;
 /// Compact sends and exact frozen Inner/header/seed material.
 pub mod send_intent;
+/// Bounded attended provider checks and paced per-friend ticket work.
+pub mod switching;
 /// Bounded exact state staging across authenticated own-account DeviceSync sessions.
 pub mod sync_state;
 /// Latest-authority contact ticket installation and bounded point lookup.

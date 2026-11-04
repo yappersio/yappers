@@ -39,6 +39,14 @@ impl HubApp {
         account: AccountId,
         device: Arc<DeviceKeyBundle>,
     ) -> Result<Option<std::time::Duration>, ContactAttemptError> {
+        if let Err(error) = super::super::switching::stage_friend_update(
+            self,
+            &device,
+            self.message_clock()
+                .now_ms(hub_core::time::unix_now_ms_saturating()),
+        ) {
+            tracing::debug!(%error,"mailbox friend update remains pending");
+        }
         let resources = self
             .mailbox_resources
             .get(account)
@@ -100,7 +108,7 @@ impl HubApp {
                             ))
                         || (row.kind == InnerKind::TICKET_EXCHANGE
                             && (now >= hub_store::mailbox::send_intent::send_deadline(row)
-                                || decision_ready(&store, row)?))
+                                || decision_ready(&store, row, now)?))
                     {
                         key = Some(SendKey::of(row));
                         continuation = Some(hub_store::mailbox::send_intent::due_send_cursor(row));
@@ -178,9 +186,14 @@ impl HubApp {
             live_started_at_ms: Some(now),
             authority_ready: 3,
         };
-        let actions = runtime
+        let (actions, switch_update) = runtime
             .disk(opportunity.deadline(), move |store| {
-                prepare(store, key, facts)
+                let actions = prepare(store, key, facts)?;
+                let update = store
+                    .mailbox()
+                    .load_send(key)?
+                    .is_some_and(|send| send.row.ext.mailbox_update.is_some());
+                Ok((actions, update))
             })
             .await?;
         let actions = actions
@@ -222,7 +235,13 @@ impl HubApp {
         if let Some(error) = last {
             return Err(error);
         }
-        Ok(Some(std::time::Duration::from_secs(5)))
+        Ok(Some(if switch_update {
+            std::time::Duration::from_millis(
+                hub_store::mailbox::switching::MAILBOX_UPDATE_SPACING_MS,
+            )
+        } else {
+            std::time::Duration::from_secs(5)
+        }))
     }
 }
 
@@ -241,7 +260,8 @@ fn prepare(
     if row.row.kind == InnerKind::RECEIPT && !repo.receipt_emission_enabled(key.account)? {
         return Ok(Vec::new());
     }
-    if row.row.kind == InnerKind::TICKET_EXCHANGE && !decision_ready(store, &row.row)? {
+    if row.row.kind == InnerKind::TICKET_EXCHANGE && !decision_ready(store, &row.row, facts.now_ms)?
+    {
         return Ok(Vec::new());
     }
     if row.row.inner_hash.is_none() {
@@ -256,7 +276,42 @@ fn prepare(
 fn decision_ready(
     store: &hub_store::Store,
     row: &hub_core::mailbox::storage_types::client_send::ClientSendRow,
+    now_ms: u64,
 ) -> Result<bool, MailboxError> {
+    if let Some(generation) = row.ext.mailbox_update {
+        if !store
+            .mailbox()
+            .mailbox_updates_started(row.account, generation)?
+        {
+            let owner = store
+                .mailbox()
+                .current_control_image(row.account)?
+                .ok_or(MailboxError::PendingAuthority)?;
+            for route in owner.row().own_authority.decode()?.routes.as_slice() {
+                let store_id = route.decode()?.store.decode()?.store_id;
+                let check = store
+                    .mailbox()
+                    .mailbox_check(row.account, store_id)?
+                    .ok_or(MailboxError::PendingAuthority)?;
+                if !check.confirmed
+                    || !check.final_verification
+                    || check.passed != 63
+                    || check.cleanup_pending
+                    || check.checked_at > now_ms
+                    || now_ms.saturating_sub(check.checked_at) > 120_000
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        return Ok(store
+            .mailbox()
+            .current_control_image(row.account)?
+            .is_some_and(|owner| owner.row().authority_epoch == generation)
+            && store
+                .mailbox()
+                .discovery_publication_confirmed(row.account)?);
+    }
     let Some(predecessor) = row.ext.after_decision else {
         return Ok(false);
     };

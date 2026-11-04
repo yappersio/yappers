@@ -18,6 +18,7 @@ pub(crate) mod catalog_tests;
 pub use catalog::{CatalogSources, MailboxCatalogSource};
 
 mod configuration;
+mod switching;
 pub(super) use configuration::DesktopMailboxSettings;
 pub use configuration::MailboxSetting;
 use configuration::TRUSTED_FILE;
@@ -29,7 +30,7 @@ impl DesktopState {
     /// Reports configuration, independently of durable signup and active account placement.
     pub async fn mailbox_settings(&self) -> Result<MailboxSettingsResponse, DesktopStateError> {
         let choice = self.mailbox_settings.choice();
-        let load = catalog::compile(self.mailbox_settings.selected(&choice))
+        let load = catalog::compile(&self.mailbox_settings.selected(&choice))
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let operator = catalog::compile(self.mailbox_settings.operator.as_slice())
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
@@ -41,6 +42,38 @@ impl DesktopState {
             MailboxConfigurationStatus::Unavailable
         };
         Ok(MailboxSettingsResponse {
+            pending_devices: self
+                .app
+                .store()
+                .local_identity()
+                .ok()
+                .flatten()
+                .and_then(|identity| {
+                    self.app
+                        .store()
+                        .mailbox()
+                        .pending_store_enrollments(identity.account_id())
+                        .ok()
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|pending| pending.missing.into_inner())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            account_id: self
+                .app
+                .store()
+                .local_identity()
+                .ok()
+                .flatten()
+                .map(|identity| data_encoding::HEXLOWER.encode(identity.account_id().as_bytes())),
+            can_change: self
+                .app
+                .store()
+                .local_identity()
+                .ok()
+                .flatten()
+                .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Root),
             delivery_health: match status {
                 MailboxConfigurationStatus::Configured => self
                     .app
@@ -57,15 +90,18 @@ impl DesktopState {
             status,
             choice: choice.code(),
             custom_sources: match choice {
-                MailboxSetting::Custom { sources } => Some(sources),
+                MailboxSetting::Custom { sources } | MailboxSetting::Mixed { sources } => {
+                    Some(sources)
+                }
                 _ => None,
             },
             operator_available: operator.catalog.stores().next().is_some(),
-            configured_stores: load
-                .catalog
-                .stores()
-                .take(2)
-                .map(|store| encode_id(store.pin().store_id().as_bytes()))
+            configured_stores: self
+                .app
+                .mailbox_providers()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|store| encode_id(store.as_bytes()))
                 .collect(),
             unavailable_stores: load
                 .issues
@@ -138,6 +174,40 @@ impl DesktopState {
         let load = catalog::compile(&sources)
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
         let providers = self.mailbox_settings.providers(&setting, &load.catalog)?;
+        if let Some(identity) = self
+            .app
+            .store()
+            .local_identity()
+            .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?
+            && let Some(owner) = self
+                .app
+                .store()
+                .mailbox()
+                .current_control_image(identity.account_id())
+                .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?
+            && providers
+                != self
+                    .app
+                    .mailbox_providers()
+                    .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?
+        {
+            if identity.kind() != hub_store::LocalIdentityKind::Root {
+                return Err(DesktopStateError::MailboxSettingsInUse);
+            }
+            self.app
+                .store()
+                .mailbox()
+                .require_mailbox_checks(
+                    identity.account_id(),
+                    identity.device_id(),
+                    &providers,
+                    hub_app::mailbox::switching::selection_fingerprint(&load.catalog, &providers),
+                    owner.row().authority_epoch,
+                    now_ms()?,
+                    true,
+                )
+                .map_err(|_| DesktopStateError::MailboxSettingsInUse)?;
+        }
         if providers.is_empty()
             && self
                 .app
@@ -285,6 +355,9 @@ impl DesktopState {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MailboxSettingsResponse {
+    pending_devices: usize,
+    account_id: Option<String>,
+    can_change: bool,
     status: MailboxConfigurationStatus,
     delivery_health: hub_app::DeliveryHealth,
     choice: &'static str,

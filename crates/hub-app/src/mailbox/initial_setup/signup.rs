@@ -36,17 +36,23 @@ pub async fn signup_on_session(
     let derived = root.mailbox_root(configured.pin().store_id())?;
     let mut id = [0; 16];
     entropy.fill(&mut id)?;
+    let mut signup = SignupRequest {
+        allocation: derived.allocation(),
+        recovery_key: derived.recovery_signing().public_key().into_bytes(),
+        recovery_encryption_key: derived.recovery_encryption().public_key().into_bytes(),
+        requested_plan: None,
+        work: work.map(CanonicalBytes::from_value).transpose()?,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: Default::default(),
+    };
+    root.root().bind_mailbox_signup(
+        configured.pin().store_id(),
+        configured.pin().service_key(),
+        &mut signup,
+    )?;
     let request = derived.recovery_signing().sign_signup_describe(
         Describe {
-            signup: Some(CanonicalBytes::from_value(&SignupRequest {
-                allocation: derived.allocation(),
-                recovery_key: derived.recovery_signing().public_key().into_bytes(),
-                recovery_encryption_key: derived.recovery_encryption().public_key().into_bytes(),
-                requested_plan: None,
-                work: work.map(CanonicalBytes::from_value).transpose()?,
-                signature: Ed25519Signature::from_bytes([0; 64]),
-                ext: Default::default(),
-            })?),
+            signup: Some(CanonicalBytes::from_value(&signup)?),
             ext: Default::default(),
         },
         session.binding().exporter(),

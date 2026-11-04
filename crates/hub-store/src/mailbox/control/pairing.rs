@@ -75,12 +75,16 @@ impl MailboxRepository<'_> {
             if !key.value().starts_with(account.as_bytes()) {
                 break;
             }
-            if rosters.len() == MAX_PAIRING_SLOT_TARGETS {
-                return Err(MailboxError::Capacity(MailboxPool::Control));
-            }
             let row = decode_canonical_body::<ClientStoreControlRow>(bytes.value())?;
             if row.account != account || store_key(account, row.store).as_slice() != key.value() {
                 return Err(MailboxError::Integrity("pairing fragment roster identity"));
+            }
+            let roster = row.roster.decode()?;
+            if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+                continue;
+            }
+            if rosters.len() == MAX_PAIRING_SLOT_TARGETS {
+                return Err(MailboxError::Capacity(MailboxPool::Control));
             }
             rosters.push(row.roster);
         }
@@ -133,14 +137,17 @@ impl MailboxRepository<'_> {
             if !key.value().starts_with(account.as_bytes()) {
                 break;
             }
-            if targets.len() == MAX_PAIRING_SLOT_TARGETS {
-                return Err(MailboxError::Capacity(MailboxPool::Control));
-            }
             let row = decode_canonical_body::<ClientStoreControlRow>(bytes.value())?;
             if row.account != account || store_key(account, row.store).as_slice() != key.value() {
                 return Err(MailboxError::Integrity("pairing roster identity"));
             }
             let roster = row.roster.decode()?;
+            if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+                continue;
+            }
+            if targets.len() == MAX_PAIRING_SLOT_TARGETS {
+                return Err(MailboxError::Capacity(MailboxPool::Control));
+            }
             let pin = pins(row.store).ok_or(MailboxError::PendingAuthority)?;
             verify_roster(&roster, pin, row.store, roster.allocation)?;
             targets.push(CanonicalBytes::from_value(&PairingSlotTarget {

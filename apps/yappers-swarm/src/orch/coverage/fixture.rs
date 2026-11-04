@@ -33,7 +33,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         if base.activity_ms > 150_000 { 12 } else { 10 }
     } else if rank == 19 && base.activity_ms > 150_000 {
         4
-    } else if rank == 11 || (rank == 7 && base.activity_ms > 150_000) {
+    } else if rank == 11 || rank == 31 || (rank == 7 && base.activity_ms > 150_000) {
         3
     } else {
         2
@@ -42,6 +42,7 @@ fn fixture_plan(base: &Plan, rank: u8) -> Plan {
         let count = if (rank == 19 && index == 2)
             || (rank == 4 && index == 10)
             || rank == 18
+            || (index == 0 && rank == 31)
             || (index == 1 && matches!(rank, 1 | 2 | 4 | 5 | 6 | 7 | 8 | 11 | 13 | 17 | 23))
         {
             2
@@ -124,11 +125,11 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
     for account in &exec.plan.accounts {
         online(exec, account, true).await?;
         let mut initial = account.clone();
-        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23) {
+        if matches!(exec.plan.coverage[0], 4 | 8 | 17 | 19 | 23 | 31) {
             initial.devices.truncate(1);
         }
         exec.account_setup(&initial).await;
-        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23) {
+        if matches!(exec.plan.coverage[0], 4 | 8 | 19 | 23 | 31) {
             super::enrollment::ready(exec, &initial.devices[0], 2).await?;
             let account_id = exec.real_account(&account.id).ok_or("account missing")?;
             for joiner in &account.devices[1..] {
@@ -182,7 +183,7 @@ mod isolation_tests {
     fn ranks_have_disjoint_accounts_and_no_base_actions() {
         let base = crate::orch::plan::generate(&crate::config::Config::default());
         let mut devices = std::collections::BTreeSet::new();
-        for rank in (1..=13).chain(16..=27).chain([30]) {
+        for rank in (1..=13).chain(16..=27).chain([30, 31]) {
             let plan = fixture_plan(&base, rank);
             for device in &plan.devices {
                 assert!(devices.insert(device.id.clone()));
@@ -198,7 +199,7 @@ mod isolation_tests {
     #[test]
     fn round_two_cli_accepts_each_opt_in_rank() {
         use clap::Parser;
-        for rank in (16..=27).chain([30]) {
+        for rank in (16..=27).chain([30, 31]) {
             let args =
                 crate::orch::SwarmArgs::try_parse_from(["swarm", "--coverage", &rank.to_string()])
                     .unwrap();

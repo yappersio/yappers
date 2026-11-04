@@ -64,9 +64,9 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Exact accepted root control bytes kept once per allocation, outside slot rows.
-    AllocationControlRow, max=10861, ext=64, {
+    AllocationControlRow, max=11437, ext=64, {
         /// Complete signed roster and certificate; never reconstructed from defaults.
-        roster: CanonicalBytes<RootSlotRoster, 10792>,
+        roster: CanonicalBytes<RootSlotRoster, 11368>,
         /// Open readiness state: 0 ready, 1 rebuilding; the ledger floor still applies.
         state: AllocationState,
     }; validate = |value: &AllocationControlRow| {

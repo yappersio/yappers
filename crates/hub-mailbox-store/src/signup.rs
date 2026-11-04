@@ -29,6 +29,31 @@ mod preflight;
 use preflight::{SignupState, parse_signup};
 
 impl Store {
+    fn signup_account(&self, signup: &SignupRequest) -> Result<Option<hub_core::ids::AccountId>> {
+        if signup.ext.account.is_none() && self.config.allowed_accounts.is_empty() {
+            return Ok(None);
+        }
+        let account = hub_crypto::mailbox::verify_signup_account(
+            self.config.store_id,
+            self.config.service_key,
+            signup,
+        )
+        .map_err(|_| StoreError::AccountNotAllowed)?;
+        self.check_account_owner(Some(account))?;
+        Ok(Some(account))
+    }
+
+    pub(crate) fn check_account_owner(
+        &self,
+        account: Option<hub_core::ids::AccountId>,
+    ) -> Result<()> {
+        if !self.config.allowed_accounts.is_empty()
+            && account.is_none_or(|id| !self.config.allowed_accounts.contains(&id))
+        {
+            return Err(StoreError::AccountNotAllowed);
+        }
+        Ok(())
+    }
     /// Issues the exact requested approved certificate after an Immediate ledger commit.
     /// Exact retries return the existing certificate before work or admission counters.
     /// Invoke from a bounded work executor; evaluation precedes the writer lock.
@@ -134,9 +159,13 @@ impl Store {
                         plan: CanonicalBytes::from_value(plan)?,
                         certificate_id: options.certificate_id,
                         signature: Ed25519Signature::from_bytes([0; 64]),
-                        ext: prior
-                            .as_ref()
-                            .map_or_else(Default::default, |value| value.ext.clone()),
+                        ext: hub_core::mailbox::provisioning::AllocationOwnerExtensions {
+                            account: self.signup_account(&signup)?,
+                            unknown: prior
+                                .as_ref()
+                                .map(|value| value.ext.unknown.clone())
+                                .unwrap_or_default(),
+                        },
                     },
                 )
                 .map_err(|_| StoreError::Denied)?;
@@ -160,6 +189,17 @@ impl Store {
                         roster_hash: [0; 32],
                         ext: Default::default(),
                     },
+                )?;
+            }
+            if let Some(account) = certificate.ext.account {
+                let binding: AdmissionLedger =
+                    tables::get(tx, schema::ADMISSION_LEDGER, signup.allocation.as_bytes())?
+                        .ok_or(StoreError::Integrity)?;
+                tables::put(
+                    tx,
+                    schema::ACCOUNT_ALLOCATIONS,
+                    account.as_bytes(),
+                    &binding,
                 )?;
             }
             for (key, value) in admission.counts {
@@ -210,5 +250,7 @@ pub(crate) fn within_plan(value: &Plan, ceiling: &Plan) -> bool {
         && value.authority_max_snapshots <= ceiling.authority_max_snapshots
 }
 
+#[cfg(test)]
+mod account_tests;
 #[cfg(test)]
 mod tests;

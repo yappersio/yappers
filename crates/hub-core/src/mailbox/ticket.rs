@@ -7,6 +7,14 @@ use crate::{
     bounded::BoundedVec, codec::CanonicalShapeError, ids::DeviceId, wire::Ed25519Signature,
 };
 
+crate::codec::extensions! {
+    /// Signed precedence for deliberate provider replacement, including switching back.
+    pub struct ContactTicketExtensions {
+        /// Root-controlled authority-access generation at issuance.
+        1 => provider_revision: u32,
+    }
+}
+
 mailbox_body! {
     /// One store's private write/copy capability; never log its contents.
     StoreTicket, max=207, ext=64, {
@@ -30,7 +38,7 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Device-signed one/two-store capability, bound to issuer and intended contact.
-    ContactTicket, max=584, ext=64, {
+    ContactTicket, max=584, ext=64, ext_type=ContactTicketExtensions, {
         /// Distinct destination stores; one-store delivery is supported.
         stores: BoundedVec<CanonicalBytes<StoreTicket, 207>, 2>,
         /// Root-certified issuing device.

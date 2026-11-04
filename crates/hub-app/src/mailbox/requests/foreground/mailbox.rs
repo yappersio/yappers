@@ -177,6 +177,40 @@ impl HubApp {
         opportunity: &FetchOpportunity,
         job: ClientControlJob,
     ) -> Result<ControlTurn, ControlError> {
+        let access = if job.kind == ClientControlKind::TICKET_EXCHANGE {
+            let exchange =
+                hub_core::codec::decode_canonical_body::<TicketExchange>(job.body.as_slice())?;
+            exchange
+                .ext
+                .bootstrap
+                .as_ref()
+                .map(|bootstrap| {
+                    hub_crypto::mailbox::verify_peer_mailbox_access(
+                        exchange.sender,
+                        &bootstrap.decode()?,
+                        &exchange.authority.decode()?,
+                    )
+                    .map_err(hub_store::mailbox::MailboxError::from)
+                })
+                .transpose()?
+        } else {
+            let request =
+                hub_core::codec::decode_canonical_body::<RequestPlain>(job.body.as_slice())?;
+            Some(
+                hub_crypto::mailbox::verify_peer_mailbox_access(
+                    request.sender,
+                    &request.sender_bootstrap.decode()?,
+                    &request.authority.decode()?,
+                )
+                .map_err(hub_store::mailbox::MailboxError::from)?,
+            )
+        };
+        let scoped = access
+            .as_ref()
+            .map(|access| catalog.with_peer_access(access))
+            .transpose()
+            .map_err(|_| ControlError::TrustBinding)?;
+        let catalog = scoped.as_ref().unwrap_or(catalog);
         let now = self
             .message_clock()
             .now_ms(hub_core::time::unix_now_ms_saturating());

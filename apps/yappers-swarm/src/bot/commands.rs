@@ -136,6 +136,20 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             swarm_hooks::mailbox_state(&bot.state).map_err(|e| CmdError::new("mailbox_fixture", e))
         }
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
+        "mailbox_check" => {
+            let setting =
+                serde_json::from_value(args).map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(&bot.state.check_mailbox_change(setting).await?)?)
+        }
+        "mailbox_confirm" => {
+            let setting = serde_json::from_value(args["settings"].clone())
+                .map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(
+                &bot.state
+                    .confirm_mailbox_change(setting, a.str("confirmation")?, a.str("language")?)
+                    .await?,
+            )?)
+        }
         "mailbox_set" => {
             let setting =
                 serde_json::from_value(args).map_err(|e| CmdError::bad_args(e.to_string()))?;

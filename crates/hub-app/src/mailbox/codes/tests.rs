@@ -48,7 +48,7 @@ fn current_direct_and_permanent_codes_roundtrip_exact_signed_discovery() {
         ))
         .is_err()
     );
-    assert!(open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| None).is_err());
+    assert!(open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| None).is_ok());
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn retained_lookup_work_metadata_does_not_replace_canonical_discovery_or_root_ch
     .unwrap();
     assert_eq!(verified.request_work_bits(), 9);
     assert_eq!(verified.exact().as_bytes(), exact.as_bytes());
-    assert!(open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| None).is_err());
+    assert!(open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| None).is_ok());
 }
 #[test]
 fn short_friend_lookup_expiry_is_one_day_and_uses_existing_bound_sealing() {

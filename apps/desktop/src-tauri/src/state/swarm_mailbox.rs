@@ -34,7 +34,32 @@ pub fn mailbox_state(state: &DesktopState) -> Result<Value, String> {
         .preferred_device_certificate(identity.account_id(), identity.device_id())
         .map_err(|e| e.to_string())?
         .is_some();
-    Ok(json!({"owner":owner.is_some(), "certificate":certificate, "sources":sources}))
+    let mut owned = Vec::new();
+    for id in repo
+        .owned_store_headers(identity.account_id())
+        .map_err(|e| e.to_string())?
+        .stores
+    {
+        let roster = repo
+            .store_control(identity.account_id(), id)
+            .map_err(|e| e.to_string())?
+            .ok_or("missing roster")?
+            .roster
+            .decode()
+            .map_err(|e| e.to_string())?;
+        owned.push(json!({"storeId":super::encode_id(id.as_bytes()),"closed":roster.ext.closed==Some(true),
+            "finalRead":repo.closed_mailbox_read(identity.account_id(),identity.device_id(),id,roster.revision).map_err(|e|e.to_string())?}));
+    }
+    let generation = owner
+        .as_ref()
+        .map_or(0, |owner| owner.row().authority_epoch);
+    let (total, staged, stored) = repo
+        .mailbox_update_progress(identity.account_id(), generation)
+        .map_err(|e| e.to_string())?;
+    Ok(
+        json!({"owner":owner.is_some(), "certificate":certificate, "sources":sources,"owned":owned,
+        "generation":generation,"updates":{"total":total,"staged":staged,"stored":stored}}),
+    )
 }
 /// Author a genuinely expired signed request through the normal author at fixture time.
 /// No stored signatures, deadlines or authentication results are rewritten.

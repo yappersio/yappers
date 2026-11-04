@@ -146,7 +146,9 @@ fn a_fresh_revocation_or_wrong_service_pin_cannot_verify_a_live_request() {
     assert!(
         f.store
             .mailbox()
-            .prepare_live_control(&event, f.peer.authority.clone(), 1100, |_| None)
+            .prepare_live_control(&event, f.peer.authority.clone(), 1100, |_| Some(
+                hub_core::wire::Ed25519PublicKey::from_bytes([91; 32])
+            ))
             .is_err()
     );
     let mut operations = f.peer.authority.operations().to_vec();

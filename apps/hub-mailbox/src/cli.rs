@@ -16,6 +16,9 @@ const OFFICIAL_PUSH_GATEWAY: Option<&str> = Some("https://eu-1.relay.yappers.io:
     after_help = "Record and control writes require the fixed 8 GiB protected disk reserve."
 )]
 pub(crate) struct Cli {
+    /// Allow only this account to own an allocation (64 lowercase hex; repeatable). Empty is open.
+    #[arg(long = "allow-account")]
+    allowed_accounts: Vec<String>,
     /// Dedicated data directory; otherwise HUB_MAILBOX_DATA_DIR is required.
     #[arg(long)]
     data_dir: Option<PathBuf>,
@@ -47,6 +50,8 @@ pub(crate) struct Cli {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum CliError {
+    #[error("--allow-account must be a nonzero account ID: 64 lowercase hex characters")]
+    Account,
     #[error("provide --data-dir or HUB_MAILBOX_DATA_DIR")]
     Directory,
     #[error("--store-id must be 32 lowercase hex characters and nonzero")]
@@ -94,6 +99,11 @@ impl Cli {
             RelayChoice::Custom(CustomRelays::parse(&self.relay_urls)?)
         };
         let options = ServeOptions {
+            allowed_accounts: self
+                .allowed_accounts
+                .iter()
+                .map(|id| parse_account(id))
+                .collect::<Result<_, _>>()?,
             mode: if self.local_only {
                 EndpointMode::LocalOnly
             } else {
@@ -111,6 +121,18 @@ impl Cli {
         };
         Ok((directory, store, options))
     }
+}
+
+fn parse_account(value: &str) -> Result<hub_core::ids::AccountId, CliError> {
+    let bytes: [u8; 32] = data_encoding::HEXLOWER
+        .decode(value.as_bytes())
+        .map_err(|_| CliError::Account)?
+        .try_into()
+        .map_err(|_| CliError::Account)?;
+    if bytes == [0; 32] {
+        return Err(CliError::Account);
+    }
+    Ok(hub_core::ids::AccountId::from_bytes(bytes))
 }
 
 fn resolve_push_gateway(
@@ -152,6 +174,34 @@ fn resolve_port(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn private_accounts_are_repeatable_and_malformed_values_never_open_signup() {
+        let first = "ab".repeat(32);
+        let second = "cd".repeat(32);
+        let cli = Cli::try_parse_from([
+            "hub-mailbox",
+            "--data-dir",
+            "data",
+            "--store-id",
+            "11111111111111111111111111111111",
+            "--allow-account",
+            &first,
+            "--allow-account",
+            &second,
+        ])
+        .unwrap();
+        let (_, _, options) = cli.resolve().unwrap();
+        assert_eq!(options.allowed_accounts.len(), 2);
+        for invalid in [
+            "".to_owned(),
+            "00".repeat(32),
+            "AB".repeat(32),
+            "ab".repeat(31),
+        ] {
+            assert!(parse_account(&invalid).is_err());
+        }
+    }
     #[test]
     fn gateway_override_disable_and_empty_configuration_are_explicit() {
         assert_eq!(

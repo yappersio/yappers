@@ -34,7 +34,10 @@ pub(super) fn update(
         message_wakes_per_hour: u16::MAX,
         call_wakes_per_hour: u16::MAX,
         state: GrantState::from_code(state).unwrap(),
-        ext: extension(full),
+        ext: crate::mailbox::grants::GrantExtensions {
+            unknown: extension(full).unknown,
+            ..Default::default()
+        },
     };
     CanonicalBytes::from_value(&GrantUpdate {
         kind: GrantKind::WRITE,
@@ -67,7 +70,7 @@ fn higher_revision_keeps_narrower_budgets_and_both_exact_extensions() {
     policy.max_bytes = 1_024;
     policy.message_wakes_per_hour = 2;
     policy.call_wakes_per_hour = 1;
-    policy.ext = OpaqueExtensions::empty();
+    policy.ext = Default::default();
     policy.ext.unknown.push(2, vec![8; 32]);
     new.ext = Default::default();
     new.ext.unknown.push(4, vec![9; 32]);

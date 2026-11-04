@@ -8,6 +8,32 @@ use crate::commands::{CommandError, emit_revision};
 use crate::state::{DesktopState, MailboxSetting, MailboxSettingsResponse, MailboxTestResponse};
 
 #[tauri::command]
+pub async fn check_mailbox_change(
+    settings: MailboxSetting,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<hub_app::mailbox::switching::MailboxCheckReport>, CommandError> {
+    state
+        .check_mailbox_change(settings)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn confirm_mailbox_change(
+    settings: MailboxSetting,
+    confirmation: String,
+    language: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<MailboxSettingsResponse, CommandError> {
+    let result = state
+        .confirm_mailbox_change(settings, confirmation, language)
+        .await;
+    emit_revision(&app, state.revision());
+    result.map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn mailbox_settings(
     state: State<'_, DesktopState>,
 ) -> Result<MailboxSettingsResponse, CommandError> {

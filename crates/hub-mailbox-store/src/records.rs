@@ -79,6 +79,13 @@ impl Store {
     ) -> Result<RecordMutation> {
         authority::understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
+        let roster = self
+            .current_allocation(tx, access.allocation)?
+            .roster
+            .decode()?;
+        if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+            return Err(StoreError::AllocationClosed);
+        }
         let head = request.head.decode()?;
         policy::page_shape(&head, request.page_index, request.page.as_slice())?;
         let publisher = self.current_publisher_slot(tx, access.allocation, head.publisher_slot)?;

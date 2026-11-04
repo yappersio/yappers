@@ -21,6 +21,24 @@ pub struct CompactSend {
     artifact: Option<Vec<u8>>,
 }
 impl CompactSend {
+    /// Creates one ordinary ticket-exchange send for a root-confirmed provider generation.
+    pub fn provider_update(
+        exchange: &TicketExchange,
+        created_at_ms: u64,
+        seed: [u8; 32],
+        tickets: &[StoreTicket],
+        generation: u32,
+    ) -> MailboxResult<Self> {
+        if exchange.ticket.decode()?.ext.provider_revision != Some(generation)
+            || exchange.ext.bootstrap.is_none()
+        {
+            return Err(MailboxError::InvalidInput("provider update generation"));
+        }
+        let mut draft =
+            Self::ticket_exchange(exchange, created_at_ms, seed)?.with_ticket_snapshot(tickets)?;
+        draft.row.ext.mailbox_update = Some(generation);
+        Ok(draft)
+    }
     /// Retains one complete signed ticket control before any outer materialization.
     /// Its kind separates copy identity from packet/receipt identities, and it emits no receipt.
     pub fn ticket_exchange(
@@ -316,6 +334,7 @@ pub(crate) fn insert_compact_send_in_write(
         return Ok(old);
     }
     let mut row = draft.row.clone();
+    capture_provider_revision(tx, &mut row)?;
     persistence::reserve_metadata(&mut row)?;
     if row.kind == InnerKind::OWN_HISTORY && draft.artifact.is_none() {
         return Err(MailboxError::InvalidInput(
@@ -350,12 +369,32 @@ pub(crate) fn prepare_send_in_write(
     }
     let mut row = old.clone();
     set_destinations(&mut row, tickets)?;
+    capture_provider_revision(tx, &mut row)?;
     row.generation = expected
         .checked_add(1)
         .ok_or(MailboxError::Integrity("send generation"))?;
     persistence::reserve_metadata(&mut row)?;
     persistence::save(tx, Some(&old), &row)?;
     Ok(row)
+}
+
+fn capture_provider_revision(tx: &WriteTransaction, row: &mut ClientSendRow) -> MailboxResult<()> {
+    if row.kind == InnerKind::OWN_HISTORY || row.destinations.is_empty() {
+        return Ok(());
+    }
+    if let Some(ticket) = super::super::tickets::load_ticket_in_write(tx, row.account, row.peer)? {
+        let current = ticket.stores()?;
+        let frozen = row
+            .destinations
+            .as_slice()
+            .iter()
+            .map(|destination| destination.decode()?.ticket.decode())
+            .collect::<Result<Vec<_>, _>>()?;
+        if current == frozen {
+            row.ext.provider_revision = ticket.ticket().decode()?.ext.provider_revision;
+        }
+    }
+    Ok(())
 }
 
 fn set_destinations(row: &mut ClientSendRow, tickets: &[StoreTicket]) -> MailboxResult<()> {

@@ -66,7 +66,7 @@ async fn permanent_lookup_and_full_invite_share_verified_current_authority_witho
 }
 
 #[tokio::test]
-async fn carried_discovery_cannot_install_its_own_service_pin() {
+async fn root_authorized_discovery_uses_scoped_services_and_keeps_the_global_catalog_empty() {
     let service = CurrentService::new(None).await;
     let (_a_directory, alice, a_node) = service.account().await;
     let (_b_directory, bob, b_node) = service.account().await;
@@ -77,17 +77,20 @@ async fn carried_discovery_cannot_install_its_own_service_pin() {
         .unwrap()
         .catalog;
     alice.configure_mailbox_catalog(empty).unwrap();
-    assert!(
-        hub_app::import_friend_invite_on_endpoint(
-            &alice,
-            a_node.endpoint(),
-            a_node.identity().account_id(),
-            &invite
-        )
-        .await
-        .is_err()
+    let imported = hub_app::import_friend_invite_on_endpoint(
+        &alice,
+        a_node.endpoint(),
+        a_node.identity().account_id(),
+        &invite,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        imported.imported().account_id(),
+        b_node.identity().account_id()
     );
     assert!(alice.mailbox_catalog().unwrap().stores().next().is_none());
+    assert!(alice.mailbox_catalog().unwrap().source_entries().is_empty());
     a_node.shutdown().await;
     b_node.shutdown().await;
     service.shutdown().await;

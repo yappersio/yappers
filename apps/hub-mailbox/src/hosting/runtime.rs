@@ -23,6 +23,8 @@ mod tests;
 
 /// Explicit runtime inputs, with no additional serialized or signed config body.
 pub struct ServeOptions {
+    /// Private allocation owners; empty permits open signup.
+    pub allowed_accounts: std::collections::BTreeSet<hub_core::ids::AccountId>,
     /// Public or isolated loopback transport; the shared factory enforces it.
     pub mode: EndpointMode,
     /// Stable UDP bind port; absent means the shared factory chooses one.
@@ -39,6 +41,7 @@ pub struct ServeOptions {
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
+            allowed_accounts: Default::default(),
             mode: EndpointMode::Public,
             bind_port: None,
             relays: RelayChoice::Default,
@@ -130,6 +133,7 @@ impl HostedService {
         let config = identity
             .service_config(Arc::clone(&clock))?
             .routing(&options.region, relays, hint)?
+            .allowed_accounts(options.allowed_accounts)
             .push_enabled(options.push_gateway.is_some());
         let mut store_config = config.store_config(identity.store_id());
         store_config.cache_bytes = options.cache_bytes;

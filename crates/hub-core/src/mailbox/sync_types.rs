@@ -17,11 +17,16 @@ use super::ticket::ContactTicket;
 use super::ticket::DeviceCertificate;
 use crate::codec::CanonicalBytes;
 
+/// Bounded owned namespaces, including closed credentials needed for a device's final read.
+pub const MAX_OWNED_STORES: usize = 64;
+
 crate::codec::extensions! {
     /// Separates authority-access ordering from the KDF generation when a store is added.
     pub struct AuthorityKeyGeneration {
         /// Explicit preserved/rotated generation. Absent uses the authority content epoch.
         1 => key_epoch: u32,
+        /// Original creation selection, only used to finish initially unavailable default providers.
+        60 => initial_selection: [u8;32],
     }
 }
 impl AuthorityKeyGeneration {
@@ -45,7 +50,7 @@ mailbox_body! {
 
 mailbox_body! {
     /// Authenticated peer ticket and its current authority access.
-    ReceivedTicket, max = 2103, ext = 64, {
+    ReceivedTicket, max = 2551, ext = 512, ext_type=super::request::TicketExchangeExtensions, {
         /// Account that issued the ticket.
         peer: AccountId,
         /// Exact complete signed contact ticket.
@@ -57,7 +62,7 @@ mailbox_body! {
 
 mailbox_body! {
     /// Complete mailbox state transferred after bootstrap by DeviceSync kind 5.
-    MailboxSyncState, max = 55311386, ext = 256, ext_type=AuthorityKeyGeneration, {
+    MailboxSyncState, max = 64*1024*1024, ext = 256, ext_type=AuthorityKeyGeneration, {
         /// Owning account authenticated by the DeviceSync session.
         account: AccountId,
         /// Publication revision; it does not override individual contact policy.
@@ -73,13 +78,13 @@ mailbox_body! {
         /// Prior secrets retained through their dependent copy deadlines.
         retained: BoundedVec<CanonicalBytes<RetainedSecret, 111>, 4096>,
         /// Latest complete root-signed roster for each configured store.
-        rosters: BoundedVec<CanonicalBytes<RootSlotRoster, 10792>, 3>,
+        rosters: BoundedVec<CanonicalBytes<RootSlotRoster, 11368>, MAX_OWNED_STORES>,
         /// One preferred validated certificate per device, at most 32 devices.
         certificates: BoundedVec<CanonicalBytes<DeviceCertificate, 262>, 32>,
         /// Exact grant ledgers including retired decisions for each store.
-        grants: BoundedVec<CanonicalBytes<StoreGrantState, 15395827>, 3>,
+        grants: BoundedVec<CanonicalBytes<StoreGrantState, 15395827>, MAX_OWNED_STORES>,
         /// Exact authenticated received contact tickets.
-        received: BoundedVec<CanonicalBytes<ReceivedTicket, 2103>, 4096>,
+        received: BoundedVec<CanonicalBytes<ReceivedTicket, 2551>, 4096>,
         /// Owning account's authority publication locator.
         own_authority: CanonicalBytes<AuthorityLocator, 1419>,
         /// Root-signed current request bootstrap.

@@ -22,7 +22,7 @@ fn one_source(f: &Fixture) -> MailboxSyncState {
     state
 }
 
-fn sign_roster(f: &Fixture, mut roster: RootSlotRoster) -> CanonicalBytes<RootSlotRoster, 10792> {
+fn sign_roster(f: &Fixture, mut roster: RootSlotRoster) -> CanonicalBytes<RootSlotRoster, 11368> {
     roster.revision += 1;
     CanonicalBytes::from_value(
         &f.local

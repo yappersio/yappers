@@ -5,7 +5,7 @@ import type { Locale } from "./locale";
 // One explicit IPC-code → EN/TR contract. Keep the rows together so a backend code cannot
 // acquire different meanings in different features. Group only codes with the same remedy.
 const rows: readonly (readonly [string, string, string])[] = [
-  ["mailbox_settings_in_use", "These mailbox services are used by your account. Keep their configuration.", "Bu posta kutusu hizmetlerini hesabın kullanıyor. Yapılandırmalarını koru."],
+  ["mailbox_settings_in_use", "Open Mailbox > Advanced on your main device. Check the mailbox and type the confirmation before changing it.", "Ana cihaz?nda Posta kutusu > Geli?mi? b?l?m?n? a?. De?i?tirmeden ?nce posta kutusunu denetle ve onay ifadesini yaz."],
   ["state_unavailable", "Local state is unavailable. Restart Yappers and try again.", "Yerel veriler okunamıyor. Yappers'ı yeniden başlatıp tekrar dene."],
   ["connection_privacy_unavailable", "The connection choice could not be read or saved. Try again.", "Bağlantı tercihi okunamadı veya kaydedilemedi. Tekrar dene."],
   ["connection_privacy_restart", "Your choice was saved, but the network could not restart. Restart Yappers to reconnect.", "Tercihin kaydedildi ama ağ yeniden başlatılamadı. Bağlanmak için Yappers’ı yeniden başlat."],

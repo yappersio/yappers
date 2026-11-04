@@ -146,6 +146,9 @@ impl Store {
         );
         let current = self.current_allocation(tx, allocation)?;
         let roster = current.roster.decode()?;
+        if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+            return Err(StoreError::AllocationClosed);
+        }
         let policy = request_pool::current_policy(tx, allocation)?.ok_or(StoreError::Denied)?;
         let bootstrap = policy.bootstrap.decode()?;
         if policy.enabled != RecoveryEnabled::ENABLED

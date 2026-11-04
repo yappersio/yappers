@@ -7,10 +7,50 @@ impl MailboxRepository<'_> {
         account: AccountId,
         store: StoreId,
     ) -> MailboxResult<()> {
-        if let Some(owner) = self.current_control_image(account)? {
-            check_pair(&owner.row().own_authority.decode()?, store)?;
+        if let Some(owner) = self.current_control_image(account)?
+            && check_pair(&owner.row().own_authority.decode()?, store).is_err()
+            && !allows(
+                self.mailbox_check(account, store)?,
+                owner.row().authority_epoch,
+            )
+        {
+            return Err(MailboxError::StoreLimit);
         }
         Ok(())
+    }
+}
+
+fn allows(
+    check: Option<hub_core::mailbox::storage_types::client_enrollment::ClientMailboxCheck>,
+    generation: u32,
+) -> bool {
+    check.is_some_and(|check| {
+        check.confirmed
+            && check.source_generation == generation
+            && check.passed == 63
+            && !check.cleanup_pending
+    })
+}
+
+pub(super) fn check_pair_in_write(
+    tx: &redb::WriteTransaction,
+    account: AccountId,
+    store: StoreId,
+    owner: &hub_core::mailbox::storage_types::client_control::ClientControlRow,
+) -> MailboxResult<()> {
+    if check_pair(&owner.own_authority.decode()?, store).is_ok() {
+        return Ok(());
+    }
+    let key = [account.as_bytes().as_slice(), store.as_bytes().as_slice()].concat();
+    let check = tx
+        .open_table(schema::MAILBOX_CHECKS)?
+        .get(key.as_slice())?
+        .map(|value| decode_canonical_body(value.value()))
+        .transpose()?;
+    if allows(check, owner.authority_epoch) {
+        Ok(())
+    } else {
+        Err(MailboxError::StoreLimit)
     }
 }
 pub(super) fn check_pair(

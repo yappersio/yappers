@@ -1,4 +1,4 @@
-//! Preserving access is permitted only for a root-approved addition of a source.
+//! Root-approved provider changes may preserve authority access and allocation encryption.
 use super::*;
 
 pub(super) fn validate(
@@ -20,13 +20,22 @@ pub(super) fn validate(
         || before.seal_key != after.seal_key
         || state.epoch != old.epoch
         || state.mrs != old.mrs
-        || after.routes.len() <= before.routes.len()
     {
         return Err(MailboxError::Conflict);
     }
     for exact in before.routes.as_slice() {
         let route = exact.decode()?;
         let intro = route.store.decode()?;
+        if !after.routes.as_slice().iter().any(|candidate| {
+            candidate.decode().is_ok_and(|route| {
+                route
+                    .store
+                    .decode()
+                    .is_ok_and(|store| store.store_id == intro.store_id)
+            })
+        }) {
+            continue;
+        }
         let matching = after.routes.as_slice().iter().any(|exact| {
             exact.decode().is_ok_and(|candidate| {
                 candidate.read_grant == route.read_grant

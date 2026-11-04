@@ -44,7 +44,11 @@ pub(crate) const MAILBOX_FETCH_EVIDENCE: BytesTable =
     TableDefinition::new("mailbox_fetch_evidence");
 
 /// Exact byte-family table inventory shared by initialization and immutable diagnostics.
-pub(crate) const TABLES: [BytesTable; 29] = [
+pub(crate) const MAILBOX_CHECKS: BytesTable = TableDefinition::new("mailbox_checks");
+pub(crate) const MAILBOX_UPDATES: BytesTable = TableDefinition::new("mailbox_updates");
+pub(crate) const TABLES: [BytesTable; 31] = [
+    MAILBOX_CHECKS,
+    MAILBOX_UPDATES,
     MAILBOX_SEND_META,
     MAILBOX_SEND_INNER,
     MAILBOX_SEND_ARTIFACT,

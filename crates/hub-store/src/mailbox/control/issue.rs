@@ -22,6 +22,9 @@ impl MailboxRepository<'_> {
             .store_control(account, store)?
             .ok_or(MailboxError::PendingAuthority)?;
         let roster = control.roster.decode()?;
+        if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+            return Err(MailboxError::PendingAuthority);
+        }
         if roster.epoch != current.row().epoch {
             return Err(MailboxError::PendingAuthority);
         }

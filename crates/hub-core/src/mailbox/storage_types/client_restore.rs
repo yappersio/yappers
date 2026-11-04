@@ -159,13 +159,13 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Authenticated account-source ticket evidence awaiting complete latest peer authority.
-    ClientRecoveredTicketRow,max=2233,ext=64,{
+    ClientRecoveredTicketRow,max=2681,ext=64,{
         /// Local recovering/synchronizing account.
         account:AccountId,
         /// Issuer account, indexed independently of any publisher timestamp.
         peer:AccountId,
         /// Exact original received capability and authority access.
-        received:CanonicalBytes<crate::mailbox::sync_types::ReceivedTicket,2103>,
+        received:CanonicalBytes<crate::mailbox::sync_types::ReceivedTicket,2551>,
     }
 }
 mailbox_body! {

@@ -21,6 +21,46 @@ pub const MAX_RETENTION_SECONDS: u32 = MAX_RETENTION_DAYS as u32 * 24 * 60 * 60;
 pub const MAX_RETENTION_MS: u64 = MAX_RETENTION_SECONDS as u64 * 1000;
 use crate::codec::CanonicalBytes;
 
+crate::codec::extensions! {
+    /// Account-root proof binding a signup to this service and allocation.
+    pub struct SignupAccountExtensions {
+        /// Account root public key.
+        1 => account: AccountId,
+        /// Root signature over store, service key and allocation recovery keys.
+        2 => account_signature: Ed25519Signature,
+    }
+}
+
+crate::codec::extensions! {
+    /// Service-certified allocation owner, independent of its friends' grants.
+    pub struct AllocationOwnerExtensions {
+        /// Authenticated account admitted at signup.
+        1 => account: AccountId,
+    }
+}
+
+crate::codec::extensions! {
+    /// Root administration of an allocation's admission lifecycle.
+    pub struct RosterAdministrationExtensions {
+        /// Closed allocations keep their final reader access and refuse all new inbox writes.
+        1 => closed: bool,
+        /// Service authority bound by the account root's signup proof.
+        3 => service_key: [u8;32],
+        /// Account-root proof of ownership of this service's recovery keys.
+        5 => account_signature: Ed25519Signature,
+        /// Verification staging on a closed allocation; existing grants stay disabled.
+        7 => provisional: bool,
+        /// Signed routing needed by a returning device for its final read of a closed allocation.
+        60 => introduction: CanonicalBytes<super::service::StoreIntroduction, 476>,
+    }
+}
+
+impl std::fmt::Debug for CanonicalBytes<super::service::StoreIntroduction, 476> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("StoreIntroduction([SIGNED])")
+    }
+}
+
 mailbox_body! {
     /// Certified resource ceilings; their bytes reserve no storage by themselves.
     Plan, max = 98, ext = 64, {
@@ -57,7 +97,7 @@ impl Plan {
 
 mailbox_body! {
     /// Service-signed allocation binding and approved resource ceilings.
-    AllocationCertificate, max = 355, ext = 64, {
+    AllocationCertificate, max = 355, ext = 64, ext_type=AllocationOwnerExtensions, {
         /// Stable identity of the admitting store.
         store_id: StoreId,
         /// Seed-derived allocation identity admitted by the service.
@@ -107,7 +147,7 @@ mailbox_body! {
 
 mailbox_body! {
     /// Exact root-signed control image replayable by an active device.
-    RootSlotRoster, max = 10792, ext = 64, {
+    RootSlotRoster, max = 11368, ext = 640, ext_type=RosterAdministrationExtensions, {
         /// Stable store whose ledger fences roster replay.
         store_id: StoreId,
         /// Allocation controlled by this signed roster.
@@ -133,7 +173,7 @@ mailbox_body! {
 
 mailbox_body! {
     /// Describe admission request signed by its seed-derived recovery key.
-    SignupRequest, max = 679, ext = 64, {
+    SignupRequest, max = 743, ext = 128, ext_type=SignupAccountExtensions, {
         /// Requested stable allocation identity.
         allocation: AllocationId,
         /// Recovery verifier whose possession the signature proves.

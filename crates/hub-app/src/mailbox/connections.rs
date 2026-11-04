@@ -7,7 +7,7 @@ use hub_core::{codec::CanonicalBytes, governance::GovernanceEnvelope, ids::Accou
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{
     IrohEndpoint,
-    mailbox_catalog::{ConfiguredMailbox, MailboxCatalog},
+    mailbox_catalog::{MailboxCatalog, MailboxRoute},
     mailbox_probe::VerifiedStoreRoute,
     protocols::mailbox::{AuthenticatedReader, ClientError, MailboxClient, ReceivedFrames},
 };
@@ -255,9 +255,9 @@ impl AccountMailboxConnections {
         }
         let configured = self
             .catalog
-            .get(route.pin().store_id())
+            .route(route.pin().store_id())
             .ok_or(FetchError::Identity)?;
-        check_route(configured, route, corrected_now_ms)?;
+        check_route(&configured, route, corrected_now_ms)?;
         let pin = configured.pin();
         let account = self.account;
         let device = Arc::clone(&self.device);
@@ -345,7 +345,7 @@ impl AccountMailboxConnections {
 }
 
 fn check_route(
-    configured: &ConfiguredMailbox,
+    configured: &MailboxRoute,
     route: &VerifiedStoreRoute,
     now: u64,
 ) -> Result<(), FetchError> {

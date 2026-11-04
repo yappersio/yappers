@@ -158,7 +158,7 @@ async fn initialize_authorized(
         .flat_map(|row| row.proposals.into_inner())
         .map(|value| value.decode())
         .collect::<Result<Vec<_>, _>>()?;
-    let state = compose_initial_state(
+    let mut state = compose_initial_state(
         root,
         device,
         &authority,
@@ -166,6 +166,9 @@ async fn initialize_authorized(
         &proposals,
         &mut hub_crypto::OsEntropy,
     )?;
+    state.ext.initial_selection = Some(crate::mailbox::switching::selection_fingerprint(
+        &catalog, &providers,
+    ));
     let prepared_authority = app
         .store()
         .mailbox()
@@ -197,6 +200,7 @@ pub(in crate::mailbox) async fn admit(
     began: Instant,
     deadline: Instant,
 ) -> Result<InitialStore, InitialSetupError> {
+    let mut last = None;
     for (index, candidate) in configured.endpoints().iter().enumerate() {
         let until = store_turn_deadline(deadline, configured.endpoints().len() - index)?;
         let mut destination = IrohEndpointAddr::new(*candidate);
@@ -225,12 +229,14 @@ pub(in crate::mailbox) async fn admit(
             .await
         })
         .await;
-        if let Ok(Ok(admitted)) = result {
-            return Ok(admitted);
+        match result {
+            Ok(Ok(admitted)) => return Ok(admitted),
+            Ok(Err(error)) => last = Some(error),
+            Err(_) => last = Some(FetchError::Deadline.into()),
         }
         if Instant::now() >= deadline {
             break;
         }
     }
-    Err(FetchError::Deadline.into())
+    Err(last.unwrap_or_else(|| FetchError::Deadline.into()))
 }

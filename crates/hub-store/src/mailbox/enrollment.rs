@@ -18,9 +18,8 @@ mod complete;
 mod limit;
 mod retention;
 pub(in crate::mailbox) use complete::complete_in_write;
-use limit::check_pair;
 
-const MAX_TARGETS: usize = 3;
+const MAX_TARGETS: usize = hub_core::mailbox::sync_types::MAX_OWNED_STORES;
 impl MailboxRepository<'_> {
     /// Exact pending verified targets; missing devices are re-evaluated against current governance.
     pub fn pending_store_enrollments(
@@ -81,7 +80,7 @@ impl MailboxRepository<'_> {
             })
             .transpose()?;
         if let Some(owner) = owner {
-            check_pair(&owner.own_authority.decode()?, pending.store)?;
+            limit::check_pair_in_write(&tx, pending.account, pending.store, &owner)?;
         }
         if !frontier.matches_in_write(&tx, pending.account)? {
             return Err(MailboxError::StateChanged);

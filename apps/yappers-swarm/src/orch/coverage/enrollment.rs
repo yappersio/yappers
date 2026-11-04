@@ -124,16 +124,8 @@ pub(super) async fn pair_before_signup(exec: &Exec, stores: &mut Stores) -> Resu
 }
 
 pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(), String> {
-    let (a, b, _, _) = super::pair(exec)?;
+    let (_a, b, _, _) = super::pair(exec)?;
     ready(exec, &b.devices[0], 2).await?;
-    // The sender must independently trust the third service's pin before it can route there.
-    std::fs::write(
-        &stores.catalog,
-        serde_json::to_vec(&stores.sources).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| e.to_string())?;
-    super::online(exec, &a, false).await?;
-    super::online(exec, &a, true).await?;
     let source = &stores.sources[2];
     let id: hub_core::mailbox::ids::StoreId =
         serde_json::from_value(source["storeId"].clone()).map_err(|e| e.to_string())?;
@@ -141,8 +133,16 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
     call(
         exec,
         &b.devices[0],
-        "mailbox_set",
+        "mailbox_check",
         json!({"choice":"custom", "sources":[source]}),
+    )
+    .await?;
+    call(
+        exec,
+        &b.devices[0],
+        "mailbox_confirm",
+        json!({"settings":{"choice":"custom","sources":[source]},
+        "confirmation":"I know what I'm doing","language":"en"}),
     )
     .await?;
     poll(
@@ -166,8 +166,15 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
                 .is_some_and(|ids| ids.contains(&json!(store_id)))
     })
     .await?;
-    stores.down(0).await?;
-    stores.down(1).await?;
+    poll(
+        exec,
+        &b.devices[0],
+        "coverage_mailbox_state",
+        json!({}),
+        |v| v["updates"]["stored"] == 1,
+    )
+    .await?;
+    // Keep the sender's own receiving mailbox online for the durable ticket exchange.
     offline_delivery(exec).await?;
     poll(exec, &b.devices[0], "mailbox_status", json!({}), |v| {
         v["status"] == "configured" && v["deliveryHealth"] == "healthy"

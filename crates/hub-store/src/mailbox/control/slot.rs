@@ -37,7 +37,7 @@ pub struct PreparedSlot {
     frontier: Vec<GovernanceOpId>,
     owner: [u8; 32],
     roster_hash: [u8; 32],
-    roster: CanonicalBytes<RootSlotRoster, 10792>,
+    roster: CanonicalBytes<RootSlotRoster, 11368>,
     allocation: AllocationId,
     store: StoreId,
     slot: SlotId,

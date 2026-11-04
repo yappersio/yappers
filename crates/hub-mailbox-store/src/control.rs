@@ -22,6 +22,8 @@ use hub_core::{
 };
 use hub_crypto::mailbox::{verify_activation, verify_command, verify_roster};
 use redb::ReadableDatabase;
+#[cfg(test)]
+mod closed_tests;
 
 impl Store {
     /// Installs or restores an already root-signed certified allocation through an included slot.
@@ -178,13 +180,14 @@ impl Store {
 
     fn install_control(
         &self,
-        bytes: &CanonicalBytes<RootSlotRoster, 10792>,
+        bytes: &CanonicalBytes<RootSlotRoster, 11368>,
         actor: Option<(SlotId, Option<&CanonicalBytes<GovernanceEnvelope, 2048>>)>,
         kind: FrameKind,
         expected: Option<u64>,
         sample: ClockSample,
     ) -> Result<StoreCommit<ControlReply>> {
         let roster = bytes.decode()?;
+        self.check_account_owner(roster.certificate.decode()?.ext.account)?;
         verify_roster(
             &roster,
             self.config.service_key,

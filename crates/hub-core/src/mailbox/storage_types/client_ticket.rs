@@ -19,7 +19,7 @@ impl crate::mailbox::limits::WireMaximum for ClientTicketStatus {
 }
 mailbox_body! {
     /// Exact issuer-signed ticket installed only after latest complete authority validation.
-    ClientTicketRow,max=2445,ext=64,{
+    ClientTicketRow,max=2893,ext=512,ext_type=crate::mailbox::request::TicketExchangeExtensions,{
         /// Local intended contact.
         account:AccountId,
         /// Account that issued the capability.

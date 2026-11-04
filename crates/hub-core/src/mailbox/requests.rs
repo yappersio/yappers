@@ -34,9 +34,9 @@ impl crate::codec::ValidateField for AuthRole {}
 
 mailbox_body! {
     /// Fetches service discovery, optionally requesting certified admission.
-    Describe, max=714, ext=32, {
+    Describe, max=778, ext=32, {
         /// Recovery-key-signed signup or explicit plan increase request.
-        signup: Option<CanonicalBytes<SignupRequest, 679>>,
+        signup: Option<CanonicalBytes<SignupRequest, 743>>,
     }
 }
 mailbox_body! {
@@ -56,9 +56,9 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Portable roster installation, shared by Allocate and SlotSet.
-    ControlMutation, max=12957, ext=32, {
+    ControlMutation, max=13533, ext=32, {
         /// Complete root-signed roster and service allocation certificate.
-        roster: CanonicalBytes<RootSlotRoster, 10792>,
+        roster: CanonicalBytes<RootSlotRoster, 11368>,
         /// Included slot whose key proves this request's possession.
         actor_slot: SlotId,
         /// Required proof when the actor is a pending slot.
@@ -74,9 +74,9 @@ pub type SlotSet = ControlMutation;
 
 mailbox_body! {
     /// Explicit loss/compromise reset requiring direct seed recovery authority.
-    Reset, max=10900, ext=32, {
+    Reset, max=11476, ext=32, {
         /// Replacement root-signed roster with fresh recovery state.
-        roster: CanonicalBytes<RootSlotRoster, 10792>,
+        roster: CanonicalBytes<RootSlotRoster, 11368>,
         /// Current control revision expected before this reset.
         expected_revision: u64,
         /// Recovery-key request proof, not an ordinary slot signature.
@@ -85,9 +85,9 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Publishes a higher signed operating plan within the certified ceilings.
-    PlanSet, max=10906, ext=32, {
+    PlanSet, max=11482, ext=32, {
         /// Signed roster carrying the approved operating plan.
-        roster: CanonicalBytes<RootSlotRoster, 10792>,
+        roster: CanonicalBytes<RootSlotRoster, 11368>,
         /// Included active slot transporting the root's existing signature.
         actor_slot: SlotId,
         /// Actor slot's exporter/request/body-bound proof.
@@ -215,7 +215,7 @@ fn validate_plan_set(value: &PlanSet) -> Result<(), CanonicalShapeError> {
     validate_actor(&value.roster, value.actor_slot, false)
 }
 fn validate_actor(
-    roster: &CanonicalBytes<RootSlotRoster, 10792>,
+    roster: &CanonicalBytes<RootSlotRoster, 11368>,
     actor: SlotId,
     has_activation: bool,
 ) -> Result<(), CanonicalShapeError> {

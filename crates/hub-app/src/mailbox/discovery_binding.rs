@@ -23,7 +23,10 @@ pub(super) struct DiscoverySource {
 pub(super) struct DiscoveryBinding {
     pub(super) authority: AuthorityLocator,
     pub(super) bootstrap: RequestBootstrap,
-    pub(super) grants: BoundedVec<CanonicalBytes<StoreGrantState, 15395827>, 3>,
+    pub(super) grants: BoundedVec<
+        CanonicalBytes<StoreGrantState, 15395827>,
+        { hub_core::mailbox::sync_types::MAX_OWNED_STORES },
+    >,
 }
 
 /// Caller retains extension fields and signs the resulting bootstrap with its actual unlocked root.
@@ -37,7 +40,7 @@ pub(super) fn compose(
     authority_epoch: u32,
     authority_key_epoch: u32,
     request_epoch: u32,
-    rosters: &[CanonicalBytes<RootSlotRoster, 10792>],
+    rosters: &[CanonicalBytes<RootSlotRoster, 11368>],
     sources: Vec<DiscoverySource>,
     mut grants: Vec<CanonicalBytes<StoreGrantState, 15395827>>,
 ) -> MailboxResult<DiscoveryBinding> {

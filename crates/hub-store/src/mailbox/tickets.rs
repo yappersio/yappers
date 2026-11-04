@@ -32,6 +32,24 @@ pub struct TicketState {
     pub(super) fingerprint: [u8; 32],
 }
 impl TicketState {
+    /// Revalidates the persisted root service binding after reload, before using peer-scoped routes.
+    pub fn mailbox_access(
+        &self,
+    ) -> MailboxResult<Option<hub_crypto::mailbox::VerifiedPeerMailboxAccess>> {
+        self.row
+            .ext
+            .bootstrap
+            .as_ref()
+            .map(|bootstrap| {
+                hub_crypto::mailbox::verify_peer_mailbox_access(
+                    self.row.peer,
+                    &bootstrap.decode()?,
+                    &self.row.authority.decode()?,
+                )
+                .map_err(Into::into)
+            })
+            .transpose()
+    }
     /// Exact state/control commitment checked at the writer boundary.
     pub const fn fingerprint(&self) -> [u8; 32] {
         self.fingerprint

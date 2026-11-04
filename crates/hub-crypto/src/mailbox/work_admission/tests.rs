@@ -133,7 +133,7 @@ fn signup_excludes_work_signature_but_keeps_exact_plan_and_ext_value() {
         original.challenge().body_hash
     );
     request.requested_plan = None;
-    request.ext = postcard::from_bytes(&[3, 2, 1, 9]).unwrap();
+    request.ext = postcard::from_bytes(&[3, 4, 1, 9]).unwrap();
     assert_ne!(
         signup_work_binding(&request).unwrap().challenge().body_hash,
         original.challenge().body_hash

@@ -63,6 +63,7 @@ OPT_DNS_SUFFIX=""
 OPT_EMAIL=""
 OPT_PKARR=""
 OPT_VERSION=""
+OPT_ALLOW_ACCOUNTS=()
 ASSUME_YES=0
 
 # The options of the last run, read from $STATE_FILE.
@@ -73,6 +74,7 @@ DNS_SUFFIX=""
 EMAIL=""
 WITH_PKARR=0
 TLS_MODE=""
+ALLOW_ACCOUNTS=()
 
 ARCH=""
 WORK_DIR=""
@@ -95,6 +97,8 @@ Installs or upgrades a Yappers relay and mailbox on this server.
   --with-pkarr           Also run a pkarr server for address lookup on TCP 8443.
   --no-pkarr             Stop running the pkarr server.
   --version TAG          Install from this Yappers release instead of the latest.
+  --allow-account ID     Only this account may own a mailbox allocation (repeatable).
+                         Friends can still deliver. Omit on upgrades to keep the list.
   --yes                  Do not ask before changing anything.
   -h, --help             Show this help.
 
@@ -152,6 +156,18 @@ valid_domain() {
 
 valid_email() {
     [[ $1 =~ ^[A-Za-z0-9._%+-]+@([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,}$ ]]
+}
+
+valid_account() {
+    [[ $1 =~ ^[0-9a-f]{64}$ && $1 != 0000000000000000000000000000000000000000000000000000000000000000 ]]
+}
+
+mailbox_account_flags() {
+    local account
+    for account in "${ALLOW_ACCOUNTS[@]}"; do
+        valid_account "$account" || die "invalid mailbox account ID"
+        printf ' --allow-account %s' "$account"
+    done
 }
 
 valid_ipv4() {
@@ -411,6 +427,8 @@ parse_args() {
             --no-pkarr) OPT_PKARR=0 ;;
             --version) OPT_VERSION=${2:?--version needs a release tag}; shift ;;
             --version=*) OPT_VERSION=${1#*=} ;;
+            --allow-account) OPT_ALLOW_ACCOUNTS+=("${2:?--allow-account needs an account ID}"); shift ;;
+            --allow-account=*) OPT_ALLOW_ACCOUNTS+=("${1#*=}") ;;
             --yes | -y) ASSUME_YES=1 ;;
             -h | --help) usage; exit 0 ;;
             *) usage >&2; die "unknown option: $1" ;;
@@ -422,6 +440,7 @@ parse_args() {
 # Reads data, never shell code. Also used by yappers-server without re-deriving the name.
 load_state() {
     local key value
+    ALLOW_ACCOUNTS=()
     if [[ -r $STATE_FILE ]]; then
         while IFS='=' read -r key value; do
             case $key in
@@ -432,6 +451,7 @@ load_state() {
                 WITH_PKARR) WITH_PKARR=$value ;;
                 TLS_MODE) TLS_MODE=$value ;;
                 RELEASES_REPO) RELEASES_REPO=$value ;;
+                ALLOW_ACCOUNT) valid_account "$value" || die "invalid saved mailbox account ID"; ALLOW_ACCOUNTS+=("$value") ;;
             esac
         done <"$STATE_FILE"
     fi
@@ -440,6 +460,10 @@ load_state() {
 # Reads the options of the last run, then lets this run's options override them.
 merge_options() {
     load_state
+    if ((${#OPT_ALLOW_ACCOUNTS[@]})); then
+        ALLOW_ACCOUNTS=("${OPT_ALLOW_ACCOUNTS[@]}")
+    fi
+    mailbox_account_flags >/dev/null
     PREVIOUS_DOMAIN=$DOMAIN
     if [[ -n $OPT_DOMAIN ]]; then
         DOMAIN=${OPT_DOMAIN,,}
@@ -815,6 +839,7 @@ write_mailbox() {
     command="$OPT_DIR/current/hub-mailbox --data-dir $MAILBOX_DATA"
     command+=' --store-id ${HUB_MAILBOX_STORE_ID}'
     command+=" --bind-port $MAILBOX_PORT --relay-url https://$DOMAIN"
+    command+=$(mailbox_account_flags)
     if write_file "$UNIT_DIR/$MAILBOX_UNIT.d/selfhost.conf" 0644 root root <<EOF; then
 # Written by deploy/selfhost/install.sh: this server's mailbox flags.
 [Unit]
@@ -1112,7 +1137,11 @@ prune_releases() {
 }
 
 save_state() {
-    write_file "$STATE_FILE" 0644 root root <<EOF || true
+    local account
+    for account in "${ALLOW_ACCOUNTS[@]}"; do
+        valid_account "$account" || die "invalid mailbox account ID"
+    done
+    { cat <<EOF
 # The options of the last deploy/selfhost/install.sh run; a re-run starts from them.
 DOMAIN=$DOMAIN
 PUBLIC_IP=$PUBLIC_IP
@@ -1122,6 +1151,10 @@ WITH_PKARR=$WITH_PKARR
 TLS_MODE=$TLS_MODE
 RELEASES_REPO=$RELEASES_REPO
 EOF
+    for account in "${ALLOW_ACCOUNTS[@]}"; do
+        printf 'ALLOW_ACCOUNT=%s\n' "$account"
+    done
+    } | write_file "$STATE_FILE" 0644 root root || true
 }
 
 print_result() {

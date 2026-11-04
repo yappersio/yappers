@@ -17,7 +17,7 @@ mod direct;
 mod partial;
 
 #[tokio::test]
-async fn explicit_invite_waits_for_existing_account_work() {
+async fn explicit_invite_with_pending_roster_waits_for_existing_account_work() {
     let service = CurrentService::new(None).await;
     let (_directory, app, node) = service.account().await;
     let account = node.identity().account_id();
@@ -26,6 +26,50 @@ async fn explicit_invite_waits_for_existing_account_work() {
     let mut network = start(&app, &service).await;
     let resources = app.mailbox_resources.get(account).unwrap();
     let held = resources.fetch.begin_wait().await.unwrap();
+    // Cached discovery can return immediately; a new signed roster requires publication.
+    let root = app
+        .store()
+        .vault()
+        .unlock_root_password(
+            hub_store::VaultKey::new(account, hub_crypto::VaultRecordKind::Root),
+            &VaultPassword::new(ACCOUNT_PASSWORD),
+            now(),
+        )
+        .unwrap();
+    let catalog = app.mailbox_catalog().unwrap();
+    let mut state = app
+        .store()
+        .mailbox()
+        .current_sync_state(account)
+        .unwrap()
+        .unwrap();
+    let rosters = state
+        .rosters
+        .into_inner()
+        .into_iter()
+        .map(|exact| {
+            let mut roster = exact.decode().unwrap();
+            roster.revision += 1;
+            let key = catalog.pin(roster.store_id).unwrap().service_key();
+            let signed = root
+                .mailbox_root(roster.store_id)
+                .unwrap()
+                .recovery_signing()
+                .sign_root_slot_roster(key, roster)
+                .unwrap();
+            hub_core::codec::CanonicalBytes::from_value(&signed).unwrap()
+        })
+        .collect();
+    state.rosters = hub_core::bounded::BoundedVec::new(rosters).unwrap();
+    state.publisher_revision += 1;
+    let image = app
+        .store()
+        .mailbox()
+        .prepare_control_image(account, state, |store| {
+            catalog.pin(store).map(|pin| pin.service_key())
+        })
+        .unwrap();
+    app.store().mailbox().install_control_image(image).unwrap();
     let preparing = tokio::spawn(async move {
         let result = network.prepare_friend_invite(now()).await;
         (result, network)

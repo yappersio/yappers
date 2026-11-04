@@ -56,6 +56,7 @@ impl Store {
             tables::get(tx, schema::ALLOCATIONS, allocation.as_bytes())?
                 .ok_or(StoreError::Rebuild)?;
         let roster = control.roster.decode()?;
+        self.check_account_owner(roster.certificate.decode()?.ext.account)?;
         if roster.store_id != self.config.store_id || roster.allocation != allocation {
             return Err(StoreError::Identity);
         }
@@ -197,6 +198,9 @@ impl Store {
                 return Err(StoreError::Rebuild);
             }
             let roster = control.roster.decode()?;
+            if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+                return Err(StoreError::AllocationClosed);
+            }
             if row.epoch != roster.epoch {
                 return Err(StoreError::Denied);
             }
@@ -271,6 +275,12 @@ impl Store {
         }
         let grant: Grant =
             decode_canonical_body(update.payload.as_slice()).map_err(|_| StoreError::Denied)?;
+        if roster.ext.closed == Some(true)
+            || roster.ext.provisional == Some(true)
+                && row.ext.roster_revision != Some(roster.revision)
+        {
+            return Err(StoreError::AllocationClosed);
+        }
         if grant.state != GrantState::ACTIVE || row.epoch != roster.epoch {
             return Err(StoreError::Denied);
         }
