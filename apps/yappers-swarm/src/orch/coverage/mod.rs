@@ -15,6 +15,7 @@ mod friends;
 mod governance;
 mod groups;
 mod hidden;
+mod history;
 mod mailbox;
 mod messages;
 mod offline_signup;

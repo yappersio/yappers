@@ -573,7 +573,9 @@ pub use crate::state::swarm_coverage::receipt_preference;
 
 pub use crate::state::ConnectionPrivacy;
 pub use crate::state::swarm_coverage::directory_left_fixture;
-pub use crate::state::swarm_coverage::{effective_space_relays, ensure_space_session};
+pub use crate::state::swarm_coverage::{
+    effective_space_relays, ensure_space_session, history_evidence, space_message_time,
+};
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};
 

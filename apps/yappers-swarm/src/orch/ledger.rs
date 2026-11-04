@@ -66,6 +66,8 @@ pub struct MemberRecord {
     pub via: String,
     pub started_at: Option<u64>,
     pub joined_at: Option<u64>,
+    pub membership_operation_id: Option<String>,
+    pub history: BTreeMap<String, super::history::ChannelHistory>,
     pub approval_requested: bool,
     pub error: Option<String>,
 }
@@ -166,6 +168,8 @@ pub struct ItemRecord {
     pub text: String,
     pub files: Vec<FileRecord>,
     pub sent_at: Option<u64>,
+    /// The admitted create's signed time; `sent_at` is the action's wall time.
+    pub created_at_ms: Option<u64>,
     pub done_at: Option<u64>,
     /// `ok`, `failed`, `skipped`, `ambiguous` or `expected_refusal`.
     pub outcome: String,

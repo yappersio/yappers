@@ -2,6 +2,32 @@
 use super::DesktopState;
 use hub_store::mailbox::receipt_intent::ReceiptPreference;
 
+/// Lets the probe compare signed history without guessing join timing.
+pub fn history_evidence(state: &DesktopState, room: String) -> Result<serde_json::Value, String> {
+    let room = super::scoped_spaces::parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?;
+    state
+        .app
+        .scoped_rooms()
+        .swarm_history_evidence(room)
+        .map_err(|e| e.to_string())
+}
+
+/// Reads the admitted create's signed time without walking its channel or members.
+pub fn space_message_time(
+    state: &DesktopState,
+    room: String,
+    operation: String,
+) -> Result<Option<u64>, String> {
+    use super::scoped_spaces::{parse_scoped_operation_id, parse_scoped_room_id};
+    let room = parse_scoped_room_id(&room).map_err(|_| "invalid Space ID")?;
+    let operation = parse_scoped_operation_id(&operation).map_err(|_| "invalid operation ID")?;
+    state
+        .app
+        .scoped_rooms()
+        .swarm_message_created_at(room, operation)
+        .map_err(|e| e.to_string())
+}
+
 /// Uses the real policy repository; returns the previous choice for cleanup.
 pub fn receipt_preference(state: &DesktopState, enabled: Option<bool>) -> Result<bool, String> {
     let store = state.app.store();

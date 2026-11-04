@@ -536,6 +536,7 @@ fn fill_outcome(item: &mut ItemRecord, sent: Result<&Answer, &CallError>, starte
         Ok(answer) => {
             item.outcome = "ok".to_owned();
             item.sent_at = Some(answer.started_ms);
+            item.created_at_ms = answer.result["createdAtMs"].as_u64();
             item.done_at = Some(answer.finished_ms);
             item.delivery_path = answer.result["deliveryPath"].as_str().map(str::to_owned);
         }

@@ -251,9 +251,6 @@ pub struct VerifyConfig {
     pub attachment_share: f64,
     /// An action that still failed after its retries fails the run.
     pub fail_on_action_errors: bool,
-    /// Grace around a member's join for `from_grant` Spaces: a message this
-    /// close to the join is neither expected nor forbidden.
-    pub join_grace_ms: u64,
 }
 
 /// Voice in the activity window: per voice Space, one designated speaker per
@@ -508,7 +505,6 @@ impl Default for VerifyConfig {
         Self {
             attachment_share: 1.0,
             fail_on_action_errors: true,
-            join_grace_ms: 3_000,
         }
     }
 }

@@ -18,7 +18,6 @@ use tokio::time::Instant;
 
 use super::{FaultRecord, Faults};
 use crate::{
-    config::Config,
     now_ms,
     orch::{
         ledger::{self, AccountRecord, DeviceRecord, FriendRecord, ItemRecord, Ledger},
@@ -1314,13 +1313,9 @@ impl Faults {
     /// shown exactly once, with its text, on every device of both accounts
     /// (a refused one is not judged). Keeps the findings for the faults'
     /// verdicts and answers how many are hard.
-    pub fn verify_bots(
-        &self,
-        config: &Config,
-        dumps: &BTreeMap<String, Result<Value, String>>,
-    ) -> usize {
+    pub fn verify_bots(&self, dumps: &BTreeMap<String, Result<Value, String>>) -> usize {
         let (ledger, plan) = self.bot_view();
-        let verification = verify::verify(config, &plan, &ledger, dumps, None);
+        let verification = verify::verify(&plan, &ledger, dumps, None);
         let hard = verification.hard_count();
         *self
             .bot_findings
