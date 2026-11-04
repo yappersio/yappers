@@ -48,6 +48,8 @@ mod desktop {
     use super::*;
     mod authenticity;
     mod bounded_download;
+    #[cfg(any(target_os = "macos", test))]
+    mod macos_recovery;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -255,7 +257,33 @@ mod desktop {
             {
                 crate::windows_update::stage(&app, &ready.1, &ready.0.version)
             }
-            #[cfg(not(windows))]
+            #[cfg(target_os = "macos")]
+            {
+                use tauri::Manager;
+                let executable =
+                    tauri::utils::platform::current_exe().map_err(|_| "update_disk")?;
+                let bundle = executable
+                    .ancestors()
+                    .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+                    .ok_or("update_disk")?;
+                let recovery = app
+                    .path()
+                    .app_local_data_dir()
+                    .map_err(|_| "update_disk")?
+                    .join("update-recovery");
+                std::fs::create_dir_all(&recovery).map_err(|_| "update_disk")?;
+                let unique = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_err(|_| "update_disk")?
+                    .as_nanos();
+                macos_recovery::install(
+                    bundle,
+                    &recovery.join(format!("{unique}")),
+                    macos_recovery::copy_bundle,
+                    || ready.0.install(ready.1).map_err(updater_failure),
+                )
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
             {
                 let _ = app;
                 ready.0.install(ready.1).map_err(updater_failure)
