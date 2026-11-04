@@ -153,10 +153,23 @@ pub(super) async fn mentions(exec: &Exec) -> Result<(), String> {
     call(exec, &b.devices[0], "mark_read", json!({"spaceId":space})).await?;
     online(exec, &b, true).await?;
     for d in &b.devices {
+        let read_here = d == &b.devices[0];
         poll(exec, d, "dashboard", json!({"spaceId":space}), |v| {
-            v["mentionCount"] == 0 && v["unreadCount"] == 0
+            if read_here {
+                v["mentionCount"] == 0 && v["unreadCount"] == 0
+            } else {
+                v["mentionCount"].as_u64().is_some_and(|n| n > 0)
+                    && v["unreadCount"].as_u64().is_some_and(|n| n > 0)
+            }
         })
         .await?;
+        if !read_here {
+            call(exec, d, "mark_read", json!({"spaceId":space})).await?;
+            poll(exec, d, "dashboard", json!({"spaceId":space}), |v| {
+                v["mentionCount"] == 0 && v["unreadCount"] == 0
+            })
+            .await?;
+        }
     }
     Ok(())
 }

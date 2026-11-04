@@ -4985,3 +4985,102 @@ async fn empty_sibling_catch_up_keeps_the_first_live_message_unread_after_restar
         .unwrap();
     assert_eq!(unread_count(&sibling, room, channel), 1);
 }
+
+#[tokio::test]
+async fn first_catch_up_preserves_live_mentions_received_with_the_initial_history() {
+    let seed = fresh_seed();
+    let first = Device::import("catch-up-race-first", &seed).await;
+    let sibling = Device::import("catch-up-race-sibling", &seed).await;
+    let author = Device::create("catch-up-race-author").await;
+    pair(&first, &sibling);
+    let base = test_now_ms() - 60_000;
+    first
+        .app
+        .profile_authoring()
+        .set(
+            &first.device,
+            crate::ProfileUpdate {
+                display_name: hub_core::domain::ProfileDisplayName::new("Recipient".to_owned())
+                    .unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            base,
+        )
+        .unwrap();
+    first.app.rebuild_account_view(first.account_id()).unwrap();
+    author.app.scoped_room_runtime.index_knobs().pace_freely();
+    let (room, channel, _) = room_with_members(&author, &[&first], base);
+    send(&author, room, channel, "old history", base + 100);
+    register(&sibling, &author, room);
+    record_directory(&first);
+    sync_account_core(&first, &sibling);
+    import_room(&author, &sibling, room, channel);
+    let origin = sibling
+        .app
+        .store()
+        .room_scoped_room_origin(room)
+        .unwrap()
+        .unwrap();
+    assert_eq!(origin.origin, RoomScopedRoomOrigin::Synced);
+    assert!(
+        sibling
+            .app
+            .scoped_rooms()
+            .channel_read_marker(room, channel)
+            .unwrap()
+            .is_none()
+    );
+    send(
+        &author,
+        room,
+        channel,
+        "@Recipient live",
+        origin.first_admitted_ms + 10,
+    );
+    import_room(&author, &sibling, room, channel);
+    for _ in 0..10 {
+        if sibling
+            .app
+            .scoped_rooms()
+            .run_decrypt_chunk(&sibling.device, room)
+            .unwrap()
+            .emptied
+        {
+            break;
+        }
+    }
+    let before = sibling
+        .app
+        .scoped_rooms()
+        .spaces_dashboard(&sibling.device)
+        .unwrap();
+    assert_eq!((before[0].unread_count, before[0].mention_count), (2, 1));
+    let topic = index::channel_topic(room, channel).unwrap();
+    sibling
+        .app
+        .scoped_rooms()
+        .note_channel_caught_up_on_exchange(room, topic, true)
+        .unwrap();
+    let after = sibling
+        .app
+        .scoped_rooms()
+        .spaces_dashboard_for(&sibling.device, &[room])
+        .unwrap();
+    assert_eq!((after[0].unread_count, after[0].mention_count), (1, 1));
+    assert!(!after[0].mentions_partial);
+    let sibling = sibling.restart().await;
+    sibling
+        .app
+        .scoped_rooms()
+        .note_channel_caught_up_on_exchange(room, topic, true)
+        .unwrap();
+    let after = sibling
+        .app
+        .scoped_rooms()
+        .spaces_dashboard_for(&sibling.device, &[room])
+        .unwrap();
+    assert_eq!((after[0].unread_count, after[0].mention_count), (1, 1));
+}
