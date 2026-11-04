@@ -3064,6 +3064,13 @@ impl<'a> IndexBatch<'a> {
         operation: &SignedRoomScopedOperation,
     ) -> Result<ContentJudgment, ScopedRoomError> {
         let body = &operation.unsigned.id_body;
+        if matches!(
+            body.operation_kind,
+            RoomOperationKind::MESSAGE | RoomOperationKind::METADATA
+        ) && body.created_at_ms > self.due_bound()?
+        {
+            return Ok(ContentJudgment::Reject(ScopedRejectReason::InvalidPayload));
+        }
         if body.scope.kind != RoomScopeKind::WRITER_LANE {
             return Ok(ContentJudgment::Reject(
                 ScopedRejectReason::InvalidWriterLaneScope,
