@@ -171,6 +171,7 @@ fn slot_state_is_unknown_safe_and_backfill_cursor_is_bounded() {
             .unwrap(),
         ),
         push_registration: None,
+        push_decision_version: 0,
         ext: OpaqueExtensions::empty(),
     };
     assert!(encode_canonical_body(&slot).is_ok());

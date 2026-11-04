@@ -322,19 +322,15 @@ impl AccountMailboxFetch {
                         .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
                         .roster
                         .decode()?;
-                    if roster.ext.closed == Some(true) {
-                        if reader
+                    // Applying the root-closed roster atomically clears slot push
+                    // registrations. No independent preference write is needed.
+                    if roster.ext.closed == Some(true)
+                        && reader
                             .republish_roster(&mut opportunity, &mut OsEntropy)
                             .await
                             .is_err()
-                        {
-                            continue;
-                        }
-                        let mut id = [0; 16];
-                        hub_crypto::EntropySource::fill(&mut OsEntropy, &mut id)?;
-                        if reader.set_push(&mut opportunity, id, None).await.is_err() {
-                            continue;
-                        }
+                    {
+                        continue;
                     }
                     readers.push(reader);
                 }

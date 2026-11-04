@@ -248,6 +248,7 @@ fn all_eighteen_request_payloads_round_trip_with_their_registered_bounds() {
     check_request(
         FrameKind::PUSH_SET,
         &PushSet {
+            decision_version: 1,
             registration: None,
             ext: ext(),
         },

@@ -62,6 +62,8 @@ pub struct LastPushRegistration {
 /// Tokens deliberately have no Debug implementation here and never enter a UI snapshot.
 #[derive(Clone, Default)]
 pub struct PushRecord {
+    /// Persisted across restarts before sending either enable or disable.
+    pub decision_version: u64,
     pub push_choice: Option<bool>,
     pub platform_tokens: Option<PushRegistrationPlain>,
     pub last_registered: Option<LastPushRegistration>,
@@ -76,6 +78,7 @@ type Saved = (
     Option<(IrohEndpointId, PushGatewayKeyId, [u8; 32], u64)>,
     (u8, u8),
     bool,
+    u64,
 );
 
 impl PushRecord {
@@ -89,7 +92,7 @@ impl PushRecord {
             PushState::Unsupported(reason) => (4, reason as u8),
         };
         postcard::to_allocvec(&(
-            1_u8,
+            2_u8,
             self.push_choice,
             &self.platform_tokens,
             self.last_registered.map(|r| {
@@ -102,14 +105,22 @@ impl PushRecord {
             }),
             state,
             self.unregister_pending,
+            self.decision_version,
         ))
         .map_err(io::Error::other)
     }
 
     pub fn decode(bytes: &[u8]) -> io::Result<Self> {
-        let (version, push_choice, platform_tokens, last, state, unregister_pending): Saved =
-            postcard::from_bytes(bytes).map_err(io::Error::other)?;
-        if version != 1 {
+        let (
+            version,
+            push_choice,
+            platform_tokens,
+            last,
+            state,
+            unregister_pending,
+            decision_version,
+        ): Saved = postcard::from_bytes(bytes).map_err(io::Error::other)?;
+        if version != 2 {
             return Err(io::Error::other("unknown push settings version"));
         }
         if let Some(tokens) = &platform_tokens {
@@ -129,6 +140,7 @@ impl PushRecord {
             _ => return Err(io::Error::other("invalid push settings state")),
         };
         Ok(Self {
+            decision_version,
             push_choice,
             platform_tokens,
             state,

@@ -40,6 +40,7 @@ async fn committed_wake() -> Fixture {
         FrameKind::PUSH_SET,
         70,
         &PushSet {
+            decision_version: 1,
             registration: Some(
                 BoundedBytes::new(encode_canonical_body(&registration).unwrap()).unwrap(),
             ),

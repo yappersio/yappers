@@ -135,6 +135,7 @@ impl Store {
                     })?)
                 },
                 push_registration: None,
+                push_decision_version: 0,
                 ext: Default::default(),
             };
             crate::slot_counts::install(tx, allocation, slot, position)?;

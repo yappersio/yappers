@@ -123,6 +123,7 @@ async fn all_eighteen_operations_have_bounded_store_backed_handlers() {
         FrameKind::PUSH_SET,
         28,
         &PushSet {
+            decision_version: 1,
             registration: None,
             ext: Default::default(),
         },

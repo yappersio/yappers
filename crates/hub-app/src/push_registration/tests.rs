@@ -97,6 +97,7 @@ fn every_durable_state_round_trips_with_tokens_and_registration_metadata() {
         PushState::Unsupported(PushUnsupported::MailboxNoPush),
     ] {
         let record = PushRecord {
+            decision_version: 91,
             push_choice: Some(false),
             platform_tokens: Some(tokens(9)),
             last_registered: Some(registration()),
@@ -109,6 +110,7 @@ fn every_durable_state_round_trips_with_tokens_and_registration_metadata() {
         assert_eq!(loaded.platform_tokens, record.platform_tokens);
         assert_eq!(loaded.last_registered, record.last_registered);
         assert!(loaded.unregister_pending);
+        assert_eq!(loaded.decision_version, 91);
     }
 }
 
@@ -727,4 +729,29 @@ fn cold_wakes_keep_saved_delivery_on_or_off_before_webview_policy_arrives() {
         next(&cold_off, Instant::now()),
         Some((_, Action::Register(None, _)))
     ));
+}
+
+#[test]
+fn push_decision_counter_is_durable_before_send_and_does_not_depend_on_wall_time() {
+    let settings = Arc::new(Settings::default());
+    settings
+        .save(
+            &PushRecord {
+                decision_version: u64::MAX - 10,
+                ..PushRecord::default()
+            }
+            .encode()
+            .unwrap(),
+        )
+        .unwrap();
+    let push = PushRegistration::open(settings.clone(), true, false, Some(true)).unwrap();
+    push.start(false, true).unwrap();
+    registered(&push);
+    let first = record(&settings).decision_version;
+    assert_eq!(first, u64::MAX - 9);
+    drop(push);
+    let push = PushRegistration::open(settings.clone(), true, false, Some(true)).unwrap();
+    push.start(false, true).unwrap();
+    registered(&push);
+    assert!(record(&settings).decision_version > first);
 }

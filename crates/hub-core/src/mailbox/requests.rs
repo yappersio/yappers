@@ -158,7 +158,9 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Updates only the authenticated slot's existing R5 registration.
-    PushSet, max=675, ext=32, {
+    PushSet, max=685, ext=32, {
+        /// Nonzero monotonic owner decision, shared by enable and disable.
+        decision_version: u64,
         /// Exact current canonical R5 blob, or absent to clear it.
         registration: Option<BoundedBytes<640>>,
     }; validate = validate_push
@@ -281,6 +283,9 @@ fn validate_record_get(value: &RecordGet) -> Result<(), CanonicalShapeError> {
     Ok(())
 }
 fn validate_push(value: &PushSet) -> Result<(), CanonicalShapeError> {
+    if value.decision_version == 0 {
+        return Err(CanonicalShapeError::new("zero push decision version"));
+    }
     if let Some(bytes) = &value.registration {
         decode_canonical_body::<SealedPushRegistration>(bytes.as_slice()).map_err(child_error)?;
     }

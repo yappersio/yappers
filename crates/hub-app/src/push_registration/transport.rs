@@ -94,23 +94,24 @@ impl PushNetwork {
     ) -> Result<(), PushAttemptError> {
         super::sibling::wake(self, target).await
     }
-    /// Sets or clears this slot's unchanged R5 envelope at every selected store.
+    /// Sets or clears this slot's R5 envelope at every selected store.
+    /// `decision_version` is the persisted monotonic owner counter, not wall time.
     pub async fn register(
         &self,
         tokens: Option<PushRegistrationPlain>,
-        issued_at_ms: u64,
+        decision_version: u64,
     ) -> Result<Option<LastPushRegistration>, PushAttemptError> {
-        self.register_with_gateways(tokens, issued_at_ms, YAPPERS_PUSH_GATEWAYS)
+        self.register_with_gateways(tokens, decision_version, YAPPERS_PUSH_GATEWAYS)
             .await
     }
     /// Uses explicit installed gateway keys, never keys learned from a push blob.
     pub async fn register_with_gateways(
         &self,
         tokens: Option<PushRegistrationPlain>,
-        issued_at_ms: u64,
+        decision_version: u64,
         gateways: &[PushGatewayDescriptor],
     ) -> Result<Option<LastPushRegistration>, PushAttemptError> {
-        registration::register(self, tokens, issued_at_ms, gateways).await
+        registration::register(self, tokens, decision_version, gateways).await
     }
     /// One request to the existing fetch/ingress owner; no second fetch loop. A CALL returns
     /// once its fetch ends. A MESSAGE also waits for the Space catch-up it starts to settle,

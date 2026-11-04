@@ -35,7 +35,7 @@ pub trait PushHost: Send + Sync {
     fn register(
         &self,
         tokens: Option<PushRegistrationPlain>,
-        issued_at_ms: u64,
+        decision_version: u64,
     ) -> PushFuture<'_, Result<Option<LastPushRegistration>, PushAttemptError>>;
     fn changed(&self, snapshot: PushSnapshot);
 }
@@ -68,7 +68,6 @@ struct Machine {
     disable: bool,
     retry_at: Option<Instant>,
     refresh_at: Option<Instant>,
-    issued_at_ms: u64,
 }
 
 impl Machine {
@@ -169,7 +168,6 @@ impl PushRegistration {
             disable: false,
             retry_at: None,
             refresh_at: None,
-            issued_at_ms: 0,
         };
         machine.record.state = PushState::Unsupported(PushUnsupported::NoNativePush);
         Ok(Self {
@@ -328,7 +326,11 @@ impl PushRegistration {
             next.record.state = PushState::Pending;
             next.retry_at = None;
             next.refresh_at = None;
-            next.issued_at_ms = transport::wall_ms().max(next.issued_at_ms.saturating_add(1));
+            next.record.decision_version = next
+                .record
+                .decision_version
+                .checked_add(1)
+                .ok_or_else(|| io::Error::other("push decision version exhausted"))?;
             crate::run_store_work(|| self.storage.save(&next.record.encode()?))?;
             *m = next;
             Action::Register(
@@ -337,7 +339,7 @@ impl PushRegistration {
                 } else {
                     m.record.platform_tokens.clone()
                 },
-                m.issued_at_ms,
+                m.record.decision_version,
             )
         };
         let generation = if matches!(action, Action::Enable | Action::Disable) {
@@ -478,11 +480,11 @@ impl PushRegistration {
                         .map_err(PushAttemptError::Unsupported);
                     self.native_completed(generation, false, result, Instant::now())?
                 }
-                Some((generation, Action::Register(tokens, issued_at_ms))) => {
+                Some((generation, Action::Register(tokens, decision_version))) => {
                     tokio::select! {
                         biased;
                         _ = changes.changed() => continue,
-                        result = host.register(tokens, issued_at_ms) => self.completed(generation, result, Instant::now())?,
+                        result = host.register(tokens, decision_version) => self.completed(generation, result, Instant::now())?,
                     }
                 }
                 None => {
