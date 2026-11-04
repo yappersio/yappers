@@ -138,6 +138,7 @@ pub(crate) fn authority_template(
     manifest_id: hub_core::ids::ManifestId,
     pins: impl Fn(hub_core::mailbox::ids::StoreId) -> Option<Ed25519PublicKey>,
 ) -> Result<OfflineAuthority, MaterializeError> {
+    store.mailbox().check_current_device(account, device)?;
     let locator = store
         .mailbox()
         .confirmed_authority_locator(account, manifest_id)?;
@@ -145,7 +146,25 @@ pub(crate) fn authority_template(
         .mailbox()
         .preferred_device_certificate(account, device.device_id())?
         .ok_or(MailboxError::PendingAuthority)?;
-    let mut activation = None;
+    let certified = certificate.decode()?;
+    let activation = if certified.pending {
+        let rule = hub_core::mailbox::provisioning::ActivationRule {
+            account,
+            device: certified.device_id,
+            generation: certified.device_generation,
+            signing_key: certified.signing_key,
+            authorization_id: certified.authorization_id,
+            ext: Default::default(),
+        };
+        Some(
+            store
+                .mailbox()
+                .accepted_device_activation(account, &rule)?
+                .ok_or(MailboxError::PendingAuthority)?,
+        )
+    } else {
+        None
+    };
     for exact in locator.routes.as_slice() {
         let route = exact.decode()?;
         let introduction = route.store.decode()?;
@@ -176,16 +195,6 @@ pub(crate) fn authority_template(
         {
             return Err(MailboxError::PendingAuthority.into());
         }
-        if certificate.decode()?.pending && activation.is_none() {
-            let slot = store
-                .mailbox()
-                .prepare_slot(account, device, service, pin, None)?;
-            activation = slot.activation().cloned();
-        }
-    }
-    // A certificate that still says pending always carries its actual accepted ACT.
-    if certificate.decode()?.pending && activation.is_none() {
-        return Err(MailboxError::PendingAuthority.into());
     }
     Ok(OfflineAuthority {
         certificate,

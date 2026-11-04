@@ -8,7 +8,7 @@ use hub_crypto::{VaultPassword, VaultRecordKind};
 async fn pairing_before_signup_collects_current_device_proofs_and_finishes_creation() {
     let service = crate::service_test_support::CurrentService::new(None).await;
     let (_directory, app, node, root) = crate::service_test_support::fresh_account().await;
-    let (_sibling_dir, _sibling, keys) = crate::paired_account_test_support::join(
+    let (_sibling_dir, sibling, keys) = crate::paired_account_test_support::join(
         &app,
         &VaultPassword::new(crate::service_test_support::ACCOUNT_PASSWORD),
     )
@@ -72,6 +72,76 @@ async fn pairing_before_signup_collects_current_device_proofs_and_finishes_creat
                 .any(|slot| slot.decode().unwrap().slot_key == key.into_bytes())
         );
     }
+    service.configure(&sibling);
+    let catalog = sibling.mailbox_catalog().unwrap();
+    let prepared = sibling
+        .store()
+        .mailbox()
+        .prepare_control_image(account, state, |store| {
+            catalog.pin(store).map(|pin| pin.service_key())
+        })
+        .unwrap();
+    sibling
+        .store()
+        .mailbox()
+        .install_control_image(prepared)
+        .unwrap();
+    let sibling_node = sibling
+        .unlock_local_device_platform_user()
+        .await
+        .unwrap()
+        .bind(hub_net::EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    service.lookup(sibling_node.endpoint());
+    let card = sibling_node.prepare_local_hub_card(&sibling, now).unwrap();
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        if sibling
+            .publish_prepared_authority(
+                sibling_node.identity(),
+                sibling_node.endpoint(),
+                &keys,
+                &card,
+                now,
+            )
+            .await
+            .unwrap()
+            .complete()
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < until,
+            "paired publication converges"
+        );
+        tokio::task::yield_now().await;
+    }
+    let certificate = sibling
+        .store()
+        .mailbox()
+        .preferred_device_certificate(account, keys.device_id())
+        .unwrap()
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert!(certificate.pending);
+    let evidence = crate::mailbox::send::materialize::authority_template(
+        sibling.store(),
+        &keys,
+        account,
+        card.card().unsigned.manifest_id,
+        |store| catalog.pin(store).map(|pin| pin.service_key()),
+    )
+    .unwrap();
+    assert!(
+        evidence.activation.is_some(),
+        "a pending certificate retains its accepted activation even on an active slot"
+    );
+    sibling
+        .mailbox_resources
+        .close_from(sibling_node.endpoint().id());
+    sibling_node.shutdown().await;
     assert!(matches!(
         initialize(&app, &root, &node, now).await,
         Err(InitialSetupError::Binding)

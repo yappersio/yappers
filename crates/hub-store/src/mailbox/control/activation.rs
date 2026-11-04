@@ -7,6 +7,24 @@ use hub_core::{
     mailbox::provisioning::ActivationRule,
 };
 
+impl MailboxRepository<'_> {
+    /// Returns the original accepted own activation matching this certified device.
+    /// This historical proof grants no current membership or slot permission.
+    pub fn accepted_device_activation(
+        &self,
+        account: AccountId,
+        rule: &ActivationRule,
+    ) -> MailboxResult<Option<CanonicalBytes<GovernanceEnvelope, 2048>>> {
+        let read = self.store.database().begin_read()?;
+        accepted(account, account, rule, &mut |table, key| {
+            Ok(read
+                .open_table(table)?
+                .get(key)?
+                .map(|value| value.value().to_vec()))
+        })
+    }
+}
+
 /// Indexes an accepted bounded activation in the same current-authority transaction.
 pub(super) fn retain(
     tx: &redb::WriteTransaction,
