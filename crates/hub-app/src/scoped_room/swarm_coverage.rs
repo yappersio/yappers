@@ -1,9 +1,56 @@
-//! Swarm-only replica-order fixtures; excluded from every normal application build.
-use super::{ScopedRoomUseCases, governance};
+//! Swarm-only governance evidence and replica-order fixtures; excluded from normal builds.
+use super::{ScopedRoomError, ScopedRoomUseCases, governance, index};
 use hub_core::ids::{RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 
 impl ScopedRoomUseCases {
+    /// Signed read floors from the same governance state the readers use.
+    pub fn swarm_history_evidence(
+        &self,
+        room: RoomId,
+    ) -> Result<serde_json::Value, ScopedRoomError> {
+        use hub_room::ScopedChannelHistory;
+        use serde_json::json;
+        let local = self.local_account_id()?;
+        let state = governance::state(&self.app, room)?;
+        let membership = state
+            .membership(local)
+            .ok_or(ScopedRoomError::NotSpaceMember {
+                room_id: room,
+                account_id: local,
+            })?;
+        let hex = crate::swarm_hooks::sync_trace_hex;
+        let channels: serde_json::Map<String, serde_json::Value> = state.channels()
+            .map(|(channel, _)| {
+                let evidence = match state.channel_history(local, channel) {
+                    None => json!({"kind":"no_access"}),
+                    Some(ScopedChannelHistory::AllRetained) => json!({"kind":"all_retained"}),
+                    Some(ScopedChannelHistory::FromAnchor(anchor)) => json!({"kind":"from_anchor",
+                        "createdAtMs":anchor.created_at_ms,"operationId":hex(anchor.operation_id.as_bytes())}),
+                };
+                (hex(channel.as_bytes()), evidence)
+            }).collect();
+        Ok(json!({"membershipOperationId":hex(membership.as_bytes()), "channels":channels}))
+    }
+
+    /// Two point reads, scoped to a channel this Space actually contains.
+    pub fn swarm_message_created_at(
+        &self,
+        room: RoomId,
+        operation: RoomOperationId,
+    ) -> Result<Option<u64>, ScopedRoomError> {
+        let local = self.local_account_id()?;
+        let state = governance::state(&self.app, room)?;
+        super::authoring::require_space_member(&state, room, local)?;
+        let Some(place) = index::content_place(self.app.store(), operation)? else {
+            return Ok(None);
+        };
+        if state.channel(place.channel_id).is_none() {
+            return Ok(None);
+        }
+        index::history_position_time(self.app.store(), operation)
+    }
+
     /// Models a sibling's directory LEFT arriving before its Space governance.
     /// Uses the ordinary signed account writer and never changes the Room membership.
     pub fn swarm_directory_left(

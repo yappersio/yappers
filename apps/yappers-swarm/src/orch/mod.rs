@@ -7,6 +7,7 @@ mod chaos;
 mod coverage;
 mod exec;
 mod faults;
+mod history;
 mod infra_off;
 mod ledger;
 mod mirror;
@@ -1102,6 +1103,9 @@ async fn dump_all(run: &Arc<Run>, save: bool) -> BTreeMap<String, Result<Value, 
     let mut dumps = BTreeMap::new();
     while let Some(joined) = tasks.join_next().await {
         if let Ok((id, result)) = joined {
+            if let Ok(dump) = &result {
+                history::record_dump(&mut ledger::lock(&run.ledger), &id, dump);
+            }
             dumps.insert(id, result);
         }
     }
@@ -1133,7 +1137,7 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
         dumps = dump_all(run, false).await;
         verification = {
             let ledger = ledger::lock(&run.ledger);
-            verify::verify(&run.config, &run.plan, &ledger, &dumps, None)
+            verify::verify(&run.plan, &ledger, &dumps, None)
         };
         let hard = verification.hard_count();
         // The fault bots' end state, judged the same way against their own
@@ -1141,7 +1145,7 @@ async fn converge(run: &Arc<Run>, _exec: &Arc<Exec>) {
         let bot_hard = run
             .faults
             .as_ref()
-            .map_or(0, |faults| faults.verify_bots(&run.config, &dumps));
+            .map_or(0, |faults| faults.verify_bots(&dumps));
         // The moderation step's checks, on the same views.
         let moderation_hard = run.moderation.as_ref().map_or(0, |moderation| {
             let ledger = ledger::lock(&run.ledger);
@@ -1271,7 +1275,7 @@ async fn verify_files(run: &Arc<Run>) {
         .unwrap_or_default();
     let verification = {
         let ledger = ledger::lock(&run.ledger);
-        verify::verify(&run.config, &run.plan, &ledger, &dumps, Some(&results))
+        verify::verify(&run.plan, &ledger, &dumps, Some(&results))
     };
     let failed = results.values().filter(|outcome| outcome.is_err()).count();
     println!(

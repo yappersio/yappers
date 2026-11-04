@@ -18,7 +18,7 @@ use crate::{
 
 impl Faults {
     /// An online device of main account `account`, the first one first.
-    fn online_device(&self, account: &str) -> Option<String> {
+    pub(super) fn online_device(&self, account: &str) -> Option<String> {
         let ledger = ledger::lock(&self.ledger);
         let mut devices: Vec<String> = ledger
             .devices
@@ -34,13 +34,13 @@ impl Faults {
     }
 
     /// The fault's own switches on `device`.
-    async fn switches(&self, device: &str, args: Value) -> Result<Value, CallError> {
+    pub(super) async fn switches(&self, device: &str, args: Value) -> Result<Value, CallError> {
         self.call(device, "fault_switches", args)
             .await
             .map(|answer| answer.result)
     }
 
-    async fn counters(&self, device: &str) -> Value {
+    pub(super) async fn counters(&self, device: &str) -> Value {
         self.call(device, "fault_counters", json!({}))
             .await
             .map_or(Value::Null, |answer| answer.result["counters"].clone())
@@ -432,6 +432,9 @@ impl Faults {
         let target = match &shared {
             Some((space, a, b)) => {
                 record.data.insert("space".to_owned(), json!(space.0));
+                record
+                    .data
+                    .insert("writers".to_owned(), json!({"sideA": a, "sideB": b}));
                 match self.partition_target(space, a, b, &mut record).await {
                     Ok(target) => Some(target),
                     Err(reason) => {
@@ -651,15 +654,19 @@ impl Faults {
                     )
                     .filter(|account| !record.removed.contains_key(account))
                     .collect();
+                drop(ledger);
                 let a = members
                     .iter()
-                    .find(|member| a_accounts.contains(member))?
+                    .find(|member| {
+                        a_accounts.contains(member) && self.online_device(member).is_some()
+                    })?
                     .clone();
                 let b = members
                     .iter()
-                    .find(|member| !a_accounts.contains(member))?
+                    .find(|member| {
+                        !a_accounts.contains(member) && self.online_device(member).is_some()
+                    })?
                     .clone();
-                drop(ledger);
                 Some((space, a, b))
             })
         })
@@ -863,190 +870,6 @@ impl Faults {
             ),
         );
         record
-    }
-
-    // -- Network change ---------------------------------------------------------
-
-    /// The relay choice moves to a relay that does not answer (a network
-    /// restart on a new endpoint, with the default relays as the fallback),
-    /// then back (another restart); DMs to and from the device follow each.
-    ///
-    /// "A new endpoint" is a new iroh endpoint on new UDP sockets with the
-    /// same endpoint id: the id is the device's own key, which its signed
-    /// device list names, and the app refuses to bind under any other
-    /// (`hub-app` `local_device.rs`: `EndpointIdentityMismatch`). So each
-    /// step checks that the id stayed (`endpoint_id_kept_*`) and that the
-    /// bot's process closed a UDP socket it held and bound a new one
-    /// (`rebound_*`, from the OS socket table).
-    #[allow(clippy::too_many_lines)]
-    pub(super) async fn network_change(self: &Arc<Self>, fault: &MainFault) -> FaultRecord {
-        let mut record = FaultRecord::new(
-            "network_change",
-            fault.devices.clone(),
-            fault.accounts.clone(),
-        );
-        let (Some(device), Some(account)) = (
-            fault.devices.first().cloned(),
-            fault.accounts.first().cloned(),
-        ) else {
-            record.not_exercised("the plan named no device");
-            return record;
-        };
-        let writes = self.config.faults.network_change.writes;
-        let friends = self.main_friends(&account);
-        if friends.is_empty() {
-            record.not_exercised("the account has no friend to write to after the changes");
-        }
-        for (step, choice, setting) in [
-            (
-                "outage",
-                "custom",
-                json!({ "choice": "custom", "urls": ["http://127.0.0.1:9/"] }),
-            ),
-            ("restored", "default", json!({ "choice": "default" })),
-        ] {
-            let before = self.endpoint_id(&device).await;
-            let pid = self.fleet.slot(&device).map_or(0, |slot| slot.pid());
-            let sockets_before = os::udp_sockets(pid).await;
-            let started = now_ms();
-            record.data.insert(format!("{step}At"), json!(started));
-            let changed = self.call(&device, "fault_relays", setting).await;
-            // The answer names the choice now in force; `applies` is false
-            // on the local-only network, which uses no relays and so never
-            // restarts for a relay change.
-            let applied = changed.as_ref().ok().map(|answer| {
-                (
-                    answer.result["choice"].as_str() == Some(choice),
-                    answer.result["applies"] == true,
-                )
-            });
-            record.check(
-                &format!("restart_{step}"),
-                applied == Some((true, true)),
-                match &changed {
-                    Ok(answer) => format!(
-                        "the {} relays took over in {} ms (choice {}, applies {}, status {})",
-                        choice,
-                        answer.finished_ms.saturating_sub(started),
-                        answer.result["choice"],
-                        answer.result["applies"],
-                        answer.result["status"]["kind"]
-                    ),
-                    Err(error) => {
-                        format!("{} {}", error.code(), error.detail().unwrap_or_default())
-                    }
-                },
-            );
-            if applied.is_some_and(|(_, applies)| !applies) {
-                record.not_exercised(format!(
-                    "{step}: the relay choice does not apply on this network (local-only), so the network never restarted"
-                ));
-            }
-            // The device keeps its endpoint id through the restart.
-            let after = self.endpoint_id(&device).await;
-            match (&before, &after) {
-                (Ok(before), Ok(after)) => record.check(
-                    &format!("endpoint_id_kept_{step}"),
-                    before == after,
-                    format!("endpoint id {before} before, {after} after"),
-                ),
-                (before, after) => record.not_exercised(format!(
-                    "{step}: the endpoint id could not be read around the restart (before {:?}, after {:?})",
-                    before.as_ref().err(),
-                    after.as_ref().err()
-                )),
-            }
-            // And runs on new sockets: one it held is closed and a new one
-            // bound (the old endpoint's close may trail the answer a little).
-            match sockets_before {
-                Ok(sockets_before) => {
-                    let deadline = Instant::now() + Duration::from_secs(20);
-                    let sockets_after = loop {
-                        let now = os::udp_sockets(pid).await;
-                        let rebound = now.as_ref().is_ok_and(|now| {
-                            sockets_before.difference(now).next().is_some()
-                                && now.difference(&sockets_before).next().is_some()
-                        });
-                        if rebound || Instant::now() >= deadline {
-                            break now;
-                        }
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    };
-                    match sockets_after {
-                        Ok(sockets_after) => {
-                            let closed: Vec<&String> =
-                                sockets_before.difference(&sockets_after).collect();
-                            let bound: Vec<&String> =
-                                sockets_after.difference(&sockets_before).collect();
-                            record.check(
-                                &format!("rebound_{step}"),
-                                !closed.is_empty() && !bound.is_empty(),
-                                format!(
-                                    "process {pid}'s UDP sockets: closed {closed:?}, bound {bound:?} ({} before, {} after)",
-                                    sockets_before.len(),
-                                    sockets_after.len()
-                                ),
-                            );
-                        }
-                        Err(error) => record.not_exercised(format!(
-                            "{step}: the UDP sockets of process {pid} could not be read after the restart: {error}"
-                        )),
-                    }
-                }
-                Err(error) => record.not_exercised(format!(
-                    "{step}: the UDP sockets of process {pid} could not be read before the restart: {error}"
-                )),
-            }
-            let mut written = 0;
-            for index in 0..writes {
-                let Some(friend) = friends.get(index as usize % friends.len().max(1)).cloned()
-                else {
-                    break;
-                };
-                let (from, to, from_device) = if index % 2 == 0 {
-                    (account.clone(), friend.clone(), Some(device.clone()))
-                } else {
-                    let other = self.online_device(&friend);
-                    (friend.clone(), account.clone(), other)
-                };
-                let Some(from_device) = from_device else {
-                    continue;
-                };
-                let nonce = self
-                    .main_dm(
-                        &format!("fault/network_change/{step}/{index}"),
-                        &from_device,
-                        &from,
-                        &to,
-                        &format!("after the network change ({step})"),
-                    )
-                    .await;
-                record.items.push(nonce);
-                written += 1;
-                // Spread over the relay fallback's 20 s grace, so the
-                // record shows when sends work again.
-                tokio::time::sleep(Duration::from_secs(8)).await;
-            }
-            if written == 0 && !friends.is_empty() {
-                record.not_exercised(format!(
-                    "{step}: no DM was written after the change (no device of a friend online)"
-                ));
-            }
-            tokio::time::sleep(Duration::from_secs(20)).await;
-        }
-        record
-    }
-
-    /// `device`'s endpoint id, as its account's device list names it.
-    async fn endpoint_id(&self, device: &str) -> Result<String, String> {
-        let answer = self
-            .call(device, "fault_endpoint_id", json!({}))
-            .await
-            .map_err(|error| error.code())?;
-        answer.result["endpointId"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "no endpointId in the answer".to_owned())
     }
 }
 

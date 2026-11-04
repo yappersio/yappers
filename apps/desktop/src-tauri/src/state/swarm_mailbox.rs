@@ -1,4 +1,4 @@
-//! Coverage observations and lifecycle hooks, excluded from normal desktop/mobile builds.
+//! Coverage observations, fixtures and lifecycle hooks, excluded from normal desktop/mobile builds.
 use super::DesktopState;
 use serde_json::{Value, json};
 pub fn mailbox_state(state: &DesktopState, peer: Option<&str>) -> Result<Value, String> {
@@ -105,6 +105,13 @@ pub async fn expired_request(state: &DesktopState, code: &str) -> Result<Value, 
         json!({"requestId":super::encode_id(result.delivery.request_id.as_bytes()),
         "createdAtMs":created, "expiredAtMs":created + hub_crypto::mailbox::REQUEST_LIFETIME_MS}),
     )
+}
+
+/// Deliver the same generation-guarded notification as the native network monitor.
+pub async fn network_change(state: &DesktopState) -> Value {
+    let generation = state.network_change_generation();
+    let told = state.notify_network_change(generation).await;
+    json!({"notified":told.account, "generation":generation})
 }
 
 pub fn network_start_fault(state: &DesktopState, arm: bool) -> Result<Value, String> {

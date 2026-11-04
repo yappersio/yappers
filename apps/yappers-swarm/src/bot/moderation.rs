@@ -198,6 +198,7 @@ async fn mod_send(bot: &Bot, args: &Value) -> CmdResult {
         Ok(sent) => {
             let mut answer = to_json(&sent)?;
             answer["outcome"] = json!("sent");
+            super::commands::signed_space_time(bot, &space, &mut answer);
             answer["screen"] = before;
             Ok(answer)
         }

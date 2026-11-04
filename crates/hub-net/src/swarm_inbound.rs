@@ -20,14 +20,27 @@ pub(crate) fn remove(endpoint: iroh::EndpointId) {
         .unwrap_or_else(|e| e.into_inner())
         .remove(&endpoint);
 }
-/// Hold or release unknown-endpoint permits, returning the count; never changes the limits.
-pub fn occupy(endpoint: iroh::EndpointId, enabled: bool) -> Result<usize, String> {
+#[derive(Debug)]
+pub struct Occupancy {
+    pub held: usize,
+    pub released: usize,
+    pub limit: usize,
+    pub unknown_refused: bool,
+}
+
+/// Hold or release the actual stranger quota; never changes the limits.
+pub fn occupy(endpoint: iroh::EndpointId, enabled: bool) -> Result<Occupancy, String> {
     let mut entries = entries().lock().unwrap_or_else(|e| e.into_inner());
     let (runtime, held) = entries
         .get_mut(&endpoint)
         .ok_or("friend-packet router missing")?;
     let released = held.len();
     held.clear();
+    let limit = runtime
+        .limits()
+        .stranger_connections
+        .map_or(runtime.limits().max_connections, |limit| limit.total);
+    let mut unknown_refused = false;
     if enabled {
         for index in 0..runtime.limits().max_connections {
             let mut key = [0; 32];
@@ -39,18 +52,29 @@ pub fn occupy(endpoint: iroh::EndpointId, enabled: bool) -> Result<usize, String
                 Err(_) => break,
             }
         }
-        let expected = runtime
-            .limits()
-            .stranger_connections
-            .map_or(runtime.limits().max_connections, |limit| limit.total);
-        if held.len() != expected {
+        if held.len() != limit {
             return Err(format!(
-                "unknown occupancy {}/{expected}; waiting for old connections to close",
+                "unknown occupancy {}/{limit}; waiting for old connections to close",
                 held.len()
             ));
         }
+        unknown_refused = runtime
+            .try_acquire_inbound_connection(
+                iroh::SecretKey::from_bytes(&[254; 32]).public(),
+                Some("203.0.113.254".parse().expect("fixture address")),
+                false,
+            )
+            .is_err();
+        if !unknown_refused {
+            return Err("stranger admission still has capacity".to_owned());
+        }
     }
-    Ok(if enabled { held.len() } else { released })
+    Ok(Occupancy {
+        held: held.len(),
+        released,
+        limit,
+        unknown_refused,
+    })
 }
 
 #[cfg(test)]
@@ -64,8 +88,30 @@ mod tests {
         ));
         register(endpoint, runtime.clone());
         let held = occupy(endpoint, true).unwrap();
-        assert!(held > 0);
-        assert_eq!(occupy(endpoint, false).unwrap(), held);
+        assert_eq!(
+            held.held,
+            runtime.limits().stranger_connections.unwrap().total
+        );
+        assert!(held.unknown_refused);
+        assert!(
+            runtime
+                .try_acquire_inbound_connection(
+                    iroh::SecretKey::from_bytes(&[242; 32]).public(),
+                    Some("203.0.113.200".parse().unwrap()),
+                    false,
+                )
+                .is_err(),
+            "the stranger pool is saturated"
+        );
+        let known = runtime
+            .try_acquire_inbound_connection(
+                iroh::SecretKey::from_bytes(&[243; 32]).public(),
+                Some("203.0.113.201".parse().unwrap()),
+                true,
+            )
+            .expect("known peers keep their reserved capacity");
+        drop(known);
+        assert_eq!(occupy(endpoint, false).unwrap().released, held.held);
         let permits: Vec<_> = (0..runtime.limits().max_connections)
             .map(|_| runtime.try_acquire_connection().unwrap())
             .collect();

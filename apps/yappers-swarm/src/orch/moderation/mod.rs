@@ -103,6 +103,7 @@ pub struct ProbeRecord {
     pub text: String,
     pub segments: Vec<PlanSegment>,
     pub sent_at: Option<u64>,
+    pub created_at_ms: Option<u64>,
     pub done_at: Option<u64>,
     /// `sent`, `blocked` (refused by the filter, a typed outcome),
     /// `failed`, `ambiguous` or `skipped`.
@@ -300,7 +301,7 @@ impl Moderation {
         plan: &super::plan::Plan,
         dumps: &BTreeMap<String, Result<Value, String>>,
     ) -> usize {
-        let result = verify::verify(&self.config, plan, ledger, &self.records(), dumps);
+        let result = verify::verify(plan, ledger, &self.records(), dumps);
         let hard = result.hard_count();
         *lock(&self.last) = Some(result);
         hard + lock(&self.findings).len()
@@ -694,6 +695,7 @@ impl Moderation {
                 record.endpoint_mode = Self::endpoint_mode(exec, &done.device);
                 record.device = Some(done.device);
                 record.sent_at = Some(done.answer.started_ms);
+                record.created_at_ms = result["createdAtMs"].as_u64();
                 record.done_at = Some(done.answer.finished_ms);
                 record.revision = result["operationId"].as_str().map(str::to_owned);
                 record.screen = result["screen"].clone();
@@ -713,6 +715,7 @@ impl Moderation {
         }
         let sent_ok = record.outcome == "sent";
         let sent_at = record.sent_at.unwrap_or_default();
+        let signed_at = record.created_at_ms;
         let revision = record.revision.clone();
         self.record(&space.id, |space| {
             space.probes.insert(probe.key.clone(), record);
@@ -789,7 +792,7 @@ impl Moderation {
                     space,
                     space_id,
                     &probe,
-                    (sent_at, approved_at),
+                    (signed_at, approved_at),
                     until,
                 )
                 .await;
@@ -961,7 +964,7 @@ impl Moderation {
     }
 
     /// After an approval: every online device of a plain member whose
-    /// history holds the message (sent at `sent_at`) is read every 2 s until
+    /// history holds the signed message is read every 2 s until
     /// it shows it with no review, up to `until`.
     #[allow(clippy::too_many_arguments)]
     async fn poll_approval(
@@ -971,7 +974,7 @@ impl Moderation {
         space: &PlanSpace,
         space_id: &str,
         probe: &PlanProbe,
-        (sent_at, approved_at): (u64, u64),
+        (created_at_ms, approved_at): (Option<u64>, u64),
         until: Instant,
     ) {
         let mut except = moderation.moderators();
@@ -980,6 +983,9 @@ impl Moderation {
         // `member_devices` reads the ledger itself, so it runs before the ledger is held: the
         // ledger's lock is not reentrant, and holding it there froze the whole run.
         let members = Self::member_devices(exec, space, &except);
+        for (account, device) in &members {
+            let _ = exec.refresh_history(&space.id, account, device).await;
+        }
         let devices: Vec<(String, String)> = {
             let ledger = ledger::lock(&exec.ledger);
             let record = ledger.spaces.get(&space.id);
@@ -987,7 +993,18 @@ impl Moderation {
                 .into_iter()
                 .filter(|(account, _)| {
                     record.is_some_and(|record| {
-                        history_entitles(&self.config, record, account, sent_at)
+                        created_at_ms.is_some_and(|created| {
+                            history_entitles(
+                                record,
+                                account,
+                                record
+                                    .channels
+                                    .first()
+                                    .and_then(Option::as_deref)
+                                    .unwrap_or_default(),
+                                created,
+                            )
+                        })
                     })
                 })
                 .collect()

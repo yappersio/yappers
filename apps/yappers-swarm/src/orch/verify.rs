@@ -18,9 +18,9 @@
 //!   the activity window (`--chaos`). A message shows on every
 //!   device of every member, in its channel, readable, with its final text,
 //!   reactions, pin and files; a deleted one shows as deleted or not at all.
-//!   In a `from_grant` Space a member's devices show only what was sent after
-//!   the member joined: messages sent before the join started must not show,
-//!   and those within `join_grace_ms` of the join are not checked.
+//!   A channel with an anchored history shows content signed at or after
+//!   its actual membership or grant anchor. Both times come from
+//!   admitted operations; no wall-clock uncertainty window is excluded.
 //! - **Friends**: each device's accepted contacts are exactly the account's
 //!   accepted friendships (the blocked pair counts only once befriended
 //!   again); a declined request (ignored, then retired) shows no contact
@@ -321,26 +321,65 @@ fn membership(space: &SpaceRecord, account: &str) -> Membership {
     }
 }
 
-/// Whether `account`, a member of `space`, may read a message sent there at
-/// `sent_at` under the Space's history policy, so that its device showing
-/// it (or fetching its files) is expected: always in an `all_retained`
-/// Space and for the owner; in a `from_grant` one only what was sent at
-/// least `verify.join_grace_ms` after its join (earlier messages are hidden
-/// from it by design, those within the grace are not judged either way;
-/// see [`space_expect`]).
-#[must_use]
-pub fn history_entitles(config: &Config, space: &SpaceRecord, account: &str, sent_at: u64) -> bool {
-    if space.owner == account || space.history != "from_grant" {
-        return true;
+pub use super::history::entitles as history_entitles;
+
+fn history_view(
+    result: &mut Verification,
+    detail: &Value,
+    device: &str,
+    account: &str,
+    space: &SpaceRecord,
+) -> Option<BTreeMap<String, super::history::ChannelHistory>> {
+    let histories = super::history::channels(&detail["history"]).and_then(|histories| {
+        // The plan creates public channels; the UI also lists only channels it can read.
+        let listed = detail["channels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|channel| channel["channelId"].as_str());
+        for channel in space
+            .channels
+            .iter()
+            .filter_map(Option::as_deref)
+            .chain(listed)
+        {
+            match histories.get(channel) {
+                None => return Err(format!("no signed history evidence for channel {channel}")),
+                Some(super::history::ChannelHistory::NoAccess) => {
+                    return Err(format!(
+                        "member cannot read public/listed channel {channel}"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(histories)
+    });
+    match histories {
+        Ok(histories) => Some(histories),
+        Err(error) => {
+            result.find(
+                "space_history_evidence",
+                true,
+                device,
+                account,
+                None,
+                format!("{}: {error}; {}", space.plan_id, detail["historyError"]),
+            );
+            None
+        }
     }
-    space
-        .members
-        .get(account)
-        .and_then(|member| member.joined_at)
-        .is_some_and(|joined| sent_at >= joined + config.verify.join_grace_ms)
 }
 
-fn space_expect(config: &Config, space: &SpaceRecord, item: &ItemRecord, account: &str) -> Expect {
+fn space_expect(
+    result: &mut Verification,
+    device: &str,
+    space: &SpaceRecord,
+    item: &ItemRecord,
+    account: &str,
+    history: Option<&super::history::ChannelHistory>,
+) -> Expect {
+    use super::history::ChannelHistory;
     if membership(space, account) != Membership::Member {
         return Expect::Unknown;
     }
@@ -349,22 +388,25 @@ fn space_expect(config: &Config, space: &SpaceRecord, item: &ItemRecord, account
         "skipped" => return Expect::Absent,
         _ => return Expect::Unknown,
     }
-    if space.history == "from_grant" && space.owner != account {
-        let grace = config.verify.join_grace_ms;
-        let member = space.members.get(account);
-        let (Some(started), Some(joined), Some(sent)) = (
-            member.and_then(|member| member.started_at),
-            member.and_then(|member| member.joined_at),
-            item.sent_at,
-        ) else {
-            return Expect::Unknown;
-        };
-        if sent + grace <= started {
-            return Expect::Absent;
-        }
-        if sent < joined + grace {
-            return Expect::Unknown;
-        }
+    let visible = match history {
+        Some(ChannelHistory::NoAccess) => Some(false),
+        Some(ChannelHistory::AllRetained) => Some(true),
+        Some(history) => item.created_at_ms.map(|created| history.shows(created)),
+        None => None,
+    };
+    let Some(visible) = visible else {
+        result.find(
+            "space_history_evidence",
+            true,
+            device,
+            account,
+            Some(item),
+            "missing signed channel history or create time".into(),
+        );
+        return Expect::Unknown;
+    };
+    if !visible {
+        return Expect::Absent;
     }
     match deletion(item) {
         Some(true) => Expect::Deleted,
@@ -423,7 +465,6 @@ fn index<'a>(
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn verify(
-    config: &Config,
     plan: &Plan,
     ledger: &Ledger,
     dumps: &BTreeMap<String, Result<Value, String>>,
@@ -868,11 +909,19 @@ pub fn verify(
                     );
                 }
             }
+            let Some(histories) = history_view(&mut result, detail, &device.id, account, space)
+            else {
+                continue;
+            };
             let by_item = space_view(detail, &space_items_by_operation);
             for item in ledger.items.values().filter(|item| {
                 item.kind == "space" && item.space.as_deref() == Some(space.plan_id.as_str())
             }) {
-                let expect = settle(space_expect(config, space, item, account), item);
+                let history = item.channel.as_deref().and_then(|id| histories.get(id));
+                let expect = settle(
+                    space_expect(&mut result, &device.id, space, item, account, history),
+                    item,
+                );
                 judge_space(
                     &mut result,
                     ledger,
@@ -881,6 +930,7 @@ pub fn verify(
                     account,
                     item,
                     expect,
+                    history,
                     by_item.get(&item.nonce),
                 );
             }
@@ -1210,6 +1260,7 @@ fn judge_space(
     account: &str,
     item: &ItemRecord,
     expect: Expect,
+    history: Option<&super::history::ChannelHistory>,
     shown: Option<&Vec<(String, &Value)>>,
 ) {
     match expect {
@@ -1357,12 +1408,8 @@ fn judge_space(
                     account,
                     Some(item),
                     format!(
-                        "sent at {:?} before the join started at {:?}; shows (readable: {readable})",
-                        item.sent_at,
-                        space
-                            .members
-                            .get(account)
-                            .and_then(|member| member.started_at)
+                        "signed at {:?}, channel history {history:?}; shows (readable: {readable})",
+                        item.created_at_ms
                     ),
                 );
             }
@@ -1465,12 +1512,7 @@ fn catch_up_category(category: &str) -> &'static str {
 /// verification reads it.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn verify_catch_up(
-    config: &Config,
-    ledger: &Ledger,
-    scope: &CatchUpScope<'_>,
-    dump: &Value,
-) -> CatchUpCheck {
+pub fn verify_catch_up(ledger: &Ledger, scope: &CatchUpScope<'_>, dump: &Value) -> CatchUpCheck {
     let mut raw = Verification::default();
     let mut check = CatchUpCheck::default();
     let (device, account) = (scope.device, scope.account);
@@ -1542,7 +1584,7 @@ pub fn verify_catch_up(
         }
         items.insert(item.nonce.clone(), item);
     }
-    let as_of = Ledger {
+    let mut as_of = Ledger {
         accounts: ledger.accounts.clone(),
         devices: ledger.devices.clone(),
         friends: ledger.friends.clone(),
@@ -1551,6 +1593,7 @@ pub fn verify_catch_up(
         items,
         ..Ledger::default()
     };
+    super::history::record_dump(&mut as_of, device, dump);
     // DMs.
     let dm_index = dm_view(dump);
     for item in as_of.items.values().filter(|item| item.kind == "dm") {
@@ -1694,9 +1737,13 @@ pub fn verify_catch_up(
             );
             continue;
         };
+        let Some(histories) = history_view(&mut raw, detail, device, account, space) else {
+            continue;
+        };
         let by_item = space_view(detail, &by_operation);
         for item in space_items {
-            let expect = space_expect(config, space, item, account);
+            let history = item.channel.as_deref().and_then(|id| histories.get(id));
+            let expect = space_expect(&mut raw, device, space, item, account, history);
             if expect == Expect::Unknown {
                 continue;
             }
@@ -1709,6 +1756,7 @@ pub fn verify_catch_up(
                 account,
                 item,
                 expect,
+                history,
                 by_item.get(&item.nonce),
             );
         }
@@ -2159,41 +2207,146 @@ mod tests {
         }
     }
 
-    #[test]
-    fn history_entitles_only_what_follows_a_from_grant_join() {
-        let config = Config::smoke();
-        let grace = config.verify.join_grace_ms;
-        let mut space = SpaceRecord {
-            plan_id: "s1".to_owned(),
-            owner: "a04".to_owned(),
-            history: "from_grant".to_owned(),
+    fn anchored_history_fixture() -> (
+        SpaceRecord,
+        ItemRecord,
+        super::super::history::ChannelHistory,
+    ) {
+        let space = SpaceRecord {
+            owner: "owner".into(),
+            history: "from_grant".into(),
+            members: BTreeMap::from([(
+                "member".into(),
+                MemberRecord {
+                    joined_at: Some(1_000_400),
+                    ..MemberRecord::default()
+                },
+            )]),
             ..SpaceRecord::default()
         };
-        space.members.insert(
-            "a00".to_owned(),
-            MemberRecord {
-                account: "a00".to_owned(),
-                started_at: Some(100_000),
-                joined_at: Some(100_500),
-                ..MemberRecord::default()
-            },
-        );
-        // Before the join (seed 2's sm0031, 200 s before a00 joined), and
-        // within the grace after it: not the member's to read.
-        assert!(!history_entitles(&config, &space, "a00", 20_000));
-        assert!(!history_entitles(
-            &config,
+        let item = ItemRecord {
+            outcome: "ok".into(),
+            sent_at: Some(996_000),
+            created_at_ms: Some(1_000_199),
+            ..ItemRecord::default()
+        };
+        let anchor = super::super::history::ChannelHistory::FromAnchor {
+            created_at_ms: 1_000_200,
+            operation_id: "membership".into(),
+        };
+        (space, item, anchor)
+    }
+
+    #[test]
+    fn signed_history_checks_every_millisecond_even_when_send_started_earlier() {
+        let (space, mut item, anchor) = anchored_history_fixture();
+        let all = super::super::history::ChannelHistory::AllRetained;
+        for (created, history, expected) in [
+            (1_000_199, &anchor, Expect::Absent),
+            (1_000_200, &anchor, Expect::Visible),
+            (1_000_201, &anchor, Expect::Visible),
+            (1, &all, Expect::Visible),
+        ] {
+            item.created_at_ms = Some(created);
+            let mut result = Verification::default();
+            assert_eq!(
+                space_expect(
+                    &mut result,
+                    "device",
+                    &space,
+                    &item,
+                    "member",
+                    Some(history)
+                ),
+                expected
+            );
+            assert!(result.findings.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_readable_message_one_millisecond_before_the_anchor_is_a_hard_leak() {
+        let (space, item, anchor) = anchored_history_fixture();
+        let message = json!({"content":{"kind":"available","text":"before the anchor"}});
+        let shown = vec![("channel".into(), &message)];
+        let mut result = Verification::default();
+        let expect = space_expect(
+            &mut result,
+            "device",
             &space,
-            "a00",
-            100_500 + grace - 1
-        ));
-        assert!(history_entitles(&config, &space, "a00", 100_500 + grace));
-        // The owner reads everything; a member that never joined nothing.
-        assert!(history_entitles(&config, &space, "a04", 1));
-        assert!(!history_entitles(&config, &space, "a09", 500_000));
-        // An all_retained Space shows its whole history to every member.
-        space.history = "all_retained".to_owned();
-        assert!(history_entitles(&config, &space, "a00", 20_000));
+            &item,
+            "member",
+            Some(&anchor),
+        );
+        judge_space(
+            &mut result,
+            &Ledger::default(),
+            &space,
+            "device",
+            "member",
+            &item,
+            expect,
+            Some(&anchor),
+            Some(&shown),
+        );
+        assert!(
+            result
+                .findings
+                .iter()
+                .any(|finding| finding.category == "space_history_leak" && finding.hard)
+        );
+    }
+
+    #[test]
+    fn missing_signed_history_evidence_fails_the_probe() {
+        for history in [
+            Value::Null,
+            json!({"channels":{"channel":{"kind":"from_anchor",
+                "createdAtMs":u64::MAX,"operationId":"unresolved"}}}),
+            json!({"channels":{"channel":{"kind":"no_access"}}}),
+        ] {
+            let detail = json!({"history":history,"channels":[{"channelId":"channel"}]});
+            let mut result = Verification::default();
+            assert!(
+                history_view(
+                    &mut result,
+                    &detail,
+                    "device",
+                    "member",
+                    &SpaceRecord::default()
+                )
+                .is_none()
+            );
+            assert_eq!(result.hard_count(), 1);
+            assert_eq!(result.findings[0].category, "space_history_evidence");
+        }
+        let private = json!({"history":{"channels":{"hidden":{"kind":"no_access"}}},"channels":[]});
+        let mut result = Verification::default();
+        assert!(
+            history_view(
+                &mut result,
+                &private,
+                "device",
+                "member",
+                &SpaceRecord::default()
+            )
+            .is_some()
+        );
+        let (space, mut item, anchor) = anchored_history_fixture();
+        item.created_at_ms = None;
+        let mut result = Verification::default();
+        assert_eq!(
+            space_expect(
+                &mut result,
+                "device",
+                &space,
+                &item,
+                "member",
+                Some(&anchor)
+            ),
+            Expect::Unknown
+        );
+        assert_eq!(result.hard_count(), 1);
     }
 
     /// #51, owner decision 2026-10-19: a departed reactor's reactions are
