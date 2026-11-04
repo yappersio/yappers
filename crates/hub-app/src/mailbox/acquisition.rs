@@ -99,12 +99,14 @@ type Active = BTreeSet<(AccountId, AccountId)>;
 struct LeaseInner {
     active: Arc<Mutex<Active>>,
     key: (AccountId, AccountId),
+    changed: tokio::sync::watch::Sender<()>,
     _account: Option<super::fetch::FetchLease>,
 }
 impl Drop for LeaseInner {
     fn drop(&mut self) {
         if let Ok(mut active) = self.active.lock() {
             active.remove(&self.key);
+            self.changed.send_replace(());
         }
     }
 }
@@ -115,9 +117,18 @@ pub(crate) struct Lease {
 }
 /// One application-owned coordinator shared across account runtimes and setup flows.
 /// Clones share the global two-fetch limit and exact per-contact single-flight guard.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AcquisitionCoordinator {
     active: Arc<Mutex<Active>>,
+    changed: tokio::sync::watch::Sender<()>,
+}
+impl Default for AcquisitionCoordinator {
+    fn default() -> Self {
+        Self {
+            active: Default::default(),
+            changed: tokio::sync::watch::channel(()).0,
+        }
+    }
 }
 impl AcquisitionCoordinator {
     /// Creates the shared foreground coordinator without starting background activity.
@@ -140,6 +151,58 @@ impl AcquisitionCoordinator {
     ) -> Result<Lease, AcquisitionError> {
         self.enter_with_account(opportunity.account(), peer, Some(opportunity))
     }
+    /// Waits for foreground contention within the caller's original deadline.
+    pub(crate) async fn enter_until(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        deadline: tokio::time::Instant,
+    ) -> Result<Lease, AcquisitionError> {
+        self.wait_until(account, peer, None, deadline).await
+    }
+    /// Retains the account admission while waiting for the shared record allowance.
+    pub(crate) async fn enter_fetch_until(
+        &self,
+        opportunity: &super::fetch::FetchOpportunity,
+        peer: AccountId,
+    ) -> Result<Lease, AcquisitionError> {
+        self.wait_until(
+            opportunity.account(),
+            peer,
+            Some(opportunity),
+            opportunity.deadline(),
+        )
+        .await
+    }
+    async fn wait_until(
+        &self,
+        account: AccountId,
+        peer: AccountId,
+        opportunity: Option<&super::fetch::FetchOpportunity>,
+        deadline: tokio::time::Instant,
+    ) -> Result<Lease, AcquisitionError> {
+        // Subscribe before checking admission so the last detached job cannot release
+        // its lease between a Busy result and registration of this waiter.
+        let mut changed = self.changed.subscribe();
+        loop {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(hub_net::protocols::mailbox::ClientError::Timeout.into());
+            }
+            match self.enter_with_account(account, peer, opportunity) {
+                Ok(mut lease) => {
+                    lease.deadline = deadline;
+                    return Ok(lease);
+                }
+                Err(AcquisitionError::Busy) => {
+                    tokio::time::timeout_at(deadline, changed.changed())
+                        .await
+                        .map_err(|_| hub_net::protocols::mailbox::ClientError::Timeout)?
+                        .map_err(|_| AcquisitionError::Blocking)?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
     fn enter_with_account(
         &self,
         account: AccountId,
@@ -154,6 +217,7 @@ impl AcquisitionCoordinator {
             _inner: Arc::new(LeaseInner {
                 active: Arc::clone(&self.active),
                 key: (account, peer),
+                changed: self.changed.clone(),
                 _account: opportunity.map(super::fetch::FetchOpportunity::lease),
             }),
             deadline: opportunity.map_or_else(

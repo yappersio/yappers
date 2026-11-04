@@ -1,5 +1,6 @@
 use super::*;
 mod live_request;
+mod no_card;
 mod offline;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
