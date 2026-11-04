@@ -1540,10 +1540,17 @@ async fn a_tombstoned_message_drops_its_chips_and_references() {
             1_200,
         )
         .unwrap();
-    assert_eq!(
-        derived::message_rows(store, topic, sent.operation_id).unwrap(),
-        1,
-        "only the signed reaction state stays, uncounted (C3-06)"
+    assert!(
+        super::reaction_states::chips(
+            store,
+            topic,
+            sent.operation_id,
+            owner._identity.account_id(),
+            20
+        )
+        .unwrap()
+        .is_empty(),
+        "logical deletion hides chips before physical reclamation"
     );
     assert!(
         derived::referencing_creates(store, topic, origin_operation_id)
@@ -1554,6 +1561,17 @@ async fn a_tombstoned_message_drops_its_chips_and_references() {
         !scoped
             .channel_has_live_attachment_reference(room_id, channel_id, origin_operation_id, None)
             .unwrap()
+    );
+    for _ in 0..8 {
+        scoped.run_decrypt_chunk(owner.device(), room_id).unwrap();
+        if derived::message_rows(store, topic, sent.operation_id).unwrap() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        derived::message_rows(store, topic, sent.operation_id).unwrap(),
+        1,
+        "bounded cleanup retains only the signed state, uncounted (C3-06)"
     );
 }
 

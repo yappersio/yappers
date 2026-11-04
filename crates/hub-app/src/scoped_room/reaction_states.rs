@@ -75,6 +75,14 @@ pub(super) const REACTOR_RECOUNT: u8 = 5;
 /// A loss naming more subjects than this recounts the channel instead.
 const RECOUNT_SUBJECTS: usize = 16;
 
+mod cleanup;
+pub(super) use cleanup::{
+    REACTOR_DROP, TARGET_DROP, TARGET_FORGET, TARGET_RESTORE, forget_reactor, forget_target,
+};
+pub(super) use cleanup::{
+    clear_stale_state, hidden, queue_restore, restore_target, run_cleanup, settle_targets,
+    unhide_target,
+};
 const ZERO_ID: [u8; 32] = [0; 32];
 
 fn corrupt() -> ScopedRoomError {
@@ -434,10 +442,21 @@ pub(super) fn put(
         &reaction_states_key(topic, target, reactor),
         stored.encode()?,
     );
+    let epoch = if old.as_ref().is_none_or(|old| old.record != stored.record) {
+        cleanup::reactor_epoch(rows, topic, reactor)?
+            .to_be_bytes()
+            .to_vec()
+    } else {
+        rows.get(
+            Table::ReactionReactors,
+            &reaction_reactors_key(topic, reactor, target),
+        )?
+        .unwrap_or_default()
+    };
     rows.put(
         Table::ReactionReactors,
         &reaction_reactors_key(topic, reactor, target),
-        Vec::new(),
+        epoch,
     );
     Ok(())
 }
@@ -735,66 +754,6 @@ fn earliest_counting(
         .transpose()
 }
 
-/// The message `target` no longer shows undeleted: its chips leave and no
-/// state counts anything, the states kept -- or, once `deleted`, gone too.
-pub(super) fn forget_target(
-    rows: &mut Rows<'_>,
-    topic: RoomScopeId,
-    target: RoomOperationId,
-    deleted: bool,
-) -> Result<(), ScopedRoomError> {
-    for (start, end) in [
-        prefix_range(&pair(topic, target), REACTION_CHIPS_KEY_BYTES),
-        chip_rank_range(topic, target),
-    ] {
-        for (key, _) in rows.range(Table::ReactionChips, &start, &end, usize::MAX)? {
-            rows.delete(Table::ReactionChips, &key);
-        }
-    }
-    let (start, end) = prefix_range(&pair(topic, target), REACTION_STATES_KEY_BYTES);
-    for (key, value) in rows.range(Table::ReactionStates, &start, &end, usize::MAX)? {
-        let reactor = AccountId::from_bytes(id_at(&key, 64)?);
-        if deleted {
-            delete(rows, topic, target, reactor)?;
-            continue;
-        }
-        let mut stored = StoredState::decode(&value)?;
-        if stored.counted != 0 {
-            stored.counted = 0;
-            put(rows, topic, &stored)?;
-        }
-    }
-    Ok(())
-}
-
-/// Drops every state of `reactor` in `topic`, its counted emoji leaving the
-/// chips (a purge).
-pub(super) fn forget_reactor(
-    rows: &mut Rows<'_>,
-    topic: RoomScopeId,
-    reactor: AccountId,
-) -> Result<(), ScopedRoomError> {
-    let mut prefix = topic.as_bytes().to_vec();
-    prefix.extend_from_slice(reactor.as_bytes());
-    let (start, end) = prefix_range(&prefix, REACTION_STATES_KEY_BYTES);
-    for (key, _) in rows.range(Table::ReactionReactors, &start, &end, usize::MAX)? {
-        let target = RoomOperationId::from_bytes(id_at(&key, 64)?);
-        if let Some(stored) = get(rows, topic, target, reactor)? {
-            count(
-                rows,
-                topic,
-                target,
-                reactor,
-                &stored.counted_entries(),
-                &stored.set,
-                &[],
-            )?;
-        }
-        delete(rows, topic, target, reactor)?;
-    }
-    Ok(())
-}
-
 // ---------------------------------------------------------------------------
 // Reads.
 // ---------------------------------------------------------------------------
@@ -825,6 +784,12 @@ pub(super) fn chips(
     account_id: AccountId,
     limit: usize,
 ) -> Result<Vec<ScopedReactionSummary>, ScopedRoomError> {
+    if store
+        .room_scoped_index_get(Table::IndexMeta, &cleanup::hidden_key(topic, target))?
+        .is_some()
+    {
+        return Ok(Vec::new());
+    }
     // Which chips show is a function of the counted states alone, never of
     // the order they came in: the rank rows hold them most counted first,
     // then earliest reacted, then by the emoji's bytes ([`chip_rank_key`]),
@@ -999,6 +964,7 @@ impl ScopedRoomUseCases {
             if hub_crypto::verify_room_scoped_reaction_state(&record, manifest).is_err() {
                 continue;
             }
+            clear_stale_state(batch.rows(), topic, target, reactor)?;
             let held = get(batch.rows(), topic, target, reactor)?;
             // A held state of an earlier incarnation gives way to any of
             // the current one.
@@ -1065,6 +1031,7 @@ impl ScopedRoomUseCases {
         let Some(history) = state.channel_history(reader, channel_id) else {
             return Ok(Vec::new());
         };
+        self.settle_reaction_targets(room_id, topic, targets)?;
         let mut batch = IndexBatch::new(&self.app, room_id);
         let mut shown = Vec::with_capacity(targets.len());
         for target in targets {
@@ -1099,7 +1066,7 @@ mod tests {
         wire::{Ed25519Signature, WireVersion},
     };
 
-    fn stored_fixture() -> StoredState {
+    pub(super) fn stored_fixture() -> StoredState {
         StoredState {
             pending: true,
             counted: 0b10,
@@ -1190,6 +1157,7 @@ mod tests {
         app.store()
             .commit_room_scoped_index(&batch.finish().unwrap().rows)
             .unwrap();
+        cleanup::tests::drain(&app, room, topic, target.as_bytes(), TARGET_DROP, || {});
         assert!(
             app.store()
                 .room_scoped_index_range(Table::ReactionChips, &[], &[255; 256], usize::MAX)

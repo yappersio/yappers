@@ -1444,6 +1444,15 @@ pub(super) struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
+    pub(super) fn room_id(&self) -> RoomId {
+        self.room_id
+    }
+    pub(super) fn write_count(&self) -> usize {
+        self.written
+    }
+    pub(super) fn has_writes(&self) -> bool {
+        !self.writes.is_empty()
+    }
     fn new(store: &'a Store, room_id: RoomId) -> Self {
         Self {
             #[cfg(test)]
@@ -3934,6 +3943,7 @@ impl<'a> IndexBatch<'a> {
         let message = self.message(task.target, &create)?;
         if derives(create.standing, message.tombstones) {
             if task.phase != 6 {
+                super::reaction_states::unhide_target(&mut self.rows, topic, task.target)?;
                 task.phase = 6;
                 task.cursor = None;
                 self.derive(message.edit.map_or(task.target, |(_, edit)| edit))?;
@@ -6033,14 +6043,7 @@ impl<'a> IndexBatch<'a> {
         }
         self.derive(message.edit.map_or(target, |(_, edit)| edit))?;
         let topic = channel_topic(self.room_id, create.chain.lane.channel_id)?;
-        derived::requeue_states(
-            &mut self.rows,
-            self.room_id,
-            topic,
-            target,
-            None,
-            usize::MAX,
-        )?;
+        super::reaction_states::restore_target(&mut self.rows, topic, target)?;
         Ok(())
     }
 

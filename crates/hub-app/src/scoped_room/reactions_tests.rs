@@ -498,12 +498,6 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
     rooms
         .delete_message(device, room_id, channel_id, view.create_operation_id, 1_050)
         .expect("delete the message");
-    assert_eq!(
-        derived::message_rows(store, topic, view.create_operation_id)
-            .expect("count the message's derived rows"),
-        1,
-        "the deletion drops every derived row; the signed state stays, uncounted (C3-06)"
-    );
     let view = view_of(&owner, message);
     assert_eq!(view.content, ScopedMessageContent::Deleted);
     assert!(view.reactions.is_empty());
@@ -534,6 +528,17 @@ fn a_deleted_message_shows_no_reactions_and_no_pin() {
         .unpin_message(device, room_id, channel_id, message_id, 1_080)
         .expect("a deleted message's pin can still be ended");
     assert_eq!(unpins.len(), 1);
+    for _ in 0..8 {
+        rooms.run_decrypt_chunk(device, room_id).unwrap();
+        if derived::message_rows(store, topic, view.create_operation_id).unwrap() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        derived::message_rows(store, topic, view.create_operation_id).unwrap(),
+        1,
+        "bounded cleanup retains the signed state, uncounted (C3-06)"
+    );
 }
 
 #[test]
