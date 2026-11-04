@@ -1,16 +1,13 @@
 name: CI
 
-# Cheap automatic CI (owner decision, 2026-10-11, audit QA-01).
-#
-# - A push to master and a pull request to master run only the cheap Linux job
-#   (linux-compile). Docs-only changes (docs/**, *.md, .archive/**) run nothing.
-# - Every other job (Windows, macOS, Android, supply chain, fuzz, packaging) runs
-#   only when the `full` input is true: a manual run (the default) or a call from
-#   release.yml, which runs this whole workflow on the exact release commit for
-#   every v* tag and every manual release run, and packages only if it passes.
-# - This workflow has no tag trigger of its own; the tag run is the one Release calls.
-# Private repository: Actions minutes are paid, so CI runs only when the owner starts it (owner,
-# 2026-09-28 and 2026-10-14). The public repository carries its own CI.
+# Owner-dispatched CI (private repository; owner policy, 2026-09-28 and 2026-10-14).
+# Pushes, pull requests and tags do not start this workflow.
+# - workflow_dispatch defaults `full` to true and runs the full matrix.
+# - workflow_call defaults `full` to false (the cheap Linux compile job).
+# - The owner-dispatched release.yml calls with `full: true` on the selected
+#   release commit and packages only after validation passes. Tags alone do not
+#   start release.yml either; publishing its draft is a separate owner action.
+# The public repository carries its own CI policy.
 on:
   workflow_dispatch:
     inputs:

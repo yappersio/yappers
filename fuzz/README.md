@@ -59,8 +59,8 @@ AddressSanitizer the MSVC 14.29 runtime fails to initialize (`STATUS_DLL_INIT_FA
 with `-s none` libFuzzer faults in `VCRUNTIME140.dll` before it loads a corpus, old and new
 targets alike.
 
-Linux is the fuzz host. Corpus runs happen in the `fuzz-corpus` CI job (manual runs and the
-release run of a `v*` tag), which runs `scripts/fuzz-corpus.sh`: it builds every target
+Linux is the fuzz host. Corpus runs happen in the `fuzz-corpus` CI job (owner-dispatched
+full CI runs and full validation called by an owner-dispatched release), which runs `scripts/fuzz-corpus.sh`: it builds every target
 with the pinned toolchain and runs each once over a copy of its `fuzz/corpus/<target>`
 with `-runs=0`, executing every seed without mutating. The same script runs on any Linux
 or macOS host with that toolchain and cargo-fuzz installed.
