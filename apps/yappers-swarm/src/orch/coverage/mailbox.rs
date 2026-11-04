@@ -207,3 +207,57 @@ pub(super) async fn receipts(exec: &Exec) -> Result<(), String> {
     }
     result
 }
+
+/// Complete real ticket/grant work while both publishers can still finish it.
+pub(super) async fn confirm_handoff(
+    exec: &Exec,
+    a: &crate::orch::plan::PlanAccount,
+    b: &crate::orch::plan::PlanAccount,
+    aid: &str,
+    bid: &str,
+) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let mut next_foreground = tokio::time::Instant::now();
+    loop {
+        let mut ready = true;
+        let mut observations = Vec::new();
+        for (account, peer) in [(a, bid), (b, aid)] {
+            let v = call(
+                exec,
+                &account.devices[0],
+                "coverage_mailbox_state",
+                json!({"peer":peer}),
+            )
+            .await?;
+            ready &= v["sources"]
+                .as_array()
+                .is_some_and(|sources| sources.iter().any(|s| s["published"] == true))
+                && v["peerTicket"]["current"] == true
+                && (v["peerTicket"]["ticket"] == true
+                    || v["peerTicket"]["recoveredTicket"] == true);
+            observations.push(v);
+        }
+        if ready {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "mailbox capability handoff did not finish: {observations:?}"
+            ));
+        }
+        if tokio::time::Instant::now() >= next_foreground {
+            for account in [a, b] {
+                call(
+                    exec,
+                    &account.devices[0],
+                    "coverage_foreground_mailbox",
+                    json!({}),
+                )
+                .await?;
+            }
+            next_foreground = tokio::time::Instant::now() + Duration::from_secs(5);
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    Ok(())
+}

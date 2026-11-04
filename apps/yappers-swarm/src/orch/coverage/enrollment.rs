@@ -69,6 +69,7 @@ pub(super) async fn manifest_outage(exec: &Exec, stores: &mut Stores) -> Result<
     })
     .await?;
     wait_contact(exec, &b.devices[1], &aid, "accepted").await?;
+    super::mailbox::confirm_handoff(exec, &a, &b, &aid, &bid).await?;
     offline_delivery(exec).await
 }
 
@@ -166,6 +167,28 @@ pub(super) async fn custom_store(exec: &Exec, stores: &mut Stores) -> Result<(),
                 .is_some_and(|ids| ids.contains(&json!(store_id)))
     })
     .await?;
+    let aid = exec.real_account(&a.id).ok_or("sender missing")?;
+    let bid = exec.real_account(&b.id).ok_or("recipient missing")?;
+    // A provider preference does not rewrite a previously issued signed ticket.
+    // Fresh R is the supported authenticated re-sync of an established contact.
+    let invite = call(exec, &a.devices[0], "friend_code", json!({"kind":"invite"})).await?;
+    call(
+        exec,
+        &b.devices[0],
+        "request_friend",
+        json!({"kind":"invite","code":invite["code"],
+        "displayName":b.display_name,"expectedAccountId":aid}),
+    )
+    .await?;
+    poll(
+        exec,
+        &a.devices[0],
+        "coverage_mailbox_state",
+        json!({"peer":bid}),
+        |v| v["peerTicket"]["sources"] == json!([store_id]),
+    )
+    .await?;
+    super::mailbox::confirm_handoff(exec, &a, &b, &aid, &bid).await?;
     stores.down(0).await?;
     stores.down(1).await?;
     offline_delivery(exec).await?;

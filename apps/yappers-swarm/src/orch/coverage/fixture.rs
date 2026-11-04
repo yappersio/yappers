@@ -172,6 +172,10 @@ pub(super) async fn setup(exec: &Arc<Exec>) -> Result<(), String> {
             }
         }
     }
+    if matches!(exec.plan.coverage[0], 1 | 2 | 17 | 22 | 24) {
+        let (a, b, aid, bid) = super::pair(exec)?;
+        super::mailbox::confirm_handoff(exec, &a, &b, &aid, &bid).await?;
+    }
     Ok(())
 }
 

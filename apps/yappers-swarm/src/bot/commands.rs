@@ -132,8 +132,13 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             swarm_hooks::sibling_wake_fixture(&bot.state, a.opt_str("spaceId"))
                 .map_err(|e| CmdError::new("sibling_interests_fixture", e))
         }
+        "coverage_foreground_mailbox" => {
+            swarm_hooks::foreground_mailbox(&bot.state);
+            Ok(json!({"queued":true}))
+        }
         "coverage_mailbox_state" => {
-            swarm_hooks::mailbox_state(&bot.state).map_err(|e| CmdError::new("mailbox_fixture", e))
+            swarm_hooks::mailbox_state(&bot.state, a.opt_str("peer").as_deref())
+                .map_err(|e| CmdError::new("mailbox_fixture", e))
         }
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
         "mailbox_set" => {
