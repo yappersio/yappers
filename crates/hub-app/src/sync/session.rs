@@ -873,6 +873,9 @@ pub(super) fn decode_message_exact(
     bytes: &[u8],
     hash_limit: usize,
 ) -> Result<Message, DocumentSyncSessionError> {
+    if bytes.len() > AUTOMERGE_SYNC_MESSAGE_BYTES {
+        return Err(DocumentSyncSessionError::MessageMetadataExceeded);
+    }
     let message =
         Message::decode(bytes).map_err(|_| DocumentSyncSessionError::InvalidAutomergeMessage)?;
     if message.version != MessageVersion::V1 {
@@ -885,11 +888,50 @@ pub(super) fn decode_message_exact(
     }
     for have in &message.have {
         validate_hashes(&have.last_sync, hash_limit)?;
+        validate_bloom(&have.bloom.to_bytes())?;
     }
     if message.clone().encode() != bytes {
         return Err(DocumentSyncSessionError::InvalidAutomergeMessage);
     }
     Ok(message)
+}
+
+/// Automerge 0.10 generates ten bits per entry and seven probes. Empty filters
+/// have no encoding. Bound capacity as well: upstream probe arithmetic uses u32.
+fn validate_bloom(mut bytes: &[u8]) -> Result<(), DocumentSyncSessionError> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let invalid = || DocumentSyncSessionError::MessageMetadataExceeded;
+    let mut parameter = || -> Option<u32> {
+        let mut value = 0_u32;
+        for shift in (0..35).step_by(7) {
+            let (&byte, rest) = bytes.split_first()?;
+            bytes = rest;
+            if shift == 28 && byte > 15 {
+                return None;
+            }
+            value |= u32::from(byte & 127) << shift;
+            if byte & 128 == 0 {
+                return Some(value);
+            }
+        }
+        None
+    };
+    let entries = parameter().ok_or_else(invalid)?;
+    let bits_per_entry = parameter().ok_or_else(invalid)?;
+    let probes = parameter().ok_or_else(invalid)?;
+    let bits = entries.checked_mul(bits_per_entry).ok_or_else(invalid)?;
+    let capacity = bits.checked_add(7).ok_or_else(invalid)? / 8;
+    if entries == 0
+        || bits_per_entry != 10
+        || probes != 7
+        || capacity as usize > AUTOMERGE_SYNC_MESSAGE_BYTES
+        || bytes.len() != capacity as usize
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 /// Encodes a generated V1 `message`, keeping only as many of its changes as fit `max_bytes`.
@@ -1160,6 +1202,36 @@ mod tests {
             decode_message_exact(&v2.encode(), 64),
             Err(DocumentSyncSessionError::UnsupportedAutomergeMessageVersion)
         ));
+    }
+
+    #[test]
+    fn message_bloom_parameters_are_bounded_before_receive_and_generate() {
+        use automerge::sync::BloomFilter;
+
+        let encoded = message();
+        let normal = decode_message_exact(&encoded, 64).unwrap();
+        let mut receiver = AutoCommit::new();
+        receiver.put(ROOT, "local", "change").unwrap();
+        let mut state = State::new();
+        receiver
+            .sync()
+            .receive_sync_message(&mut state, normal)
+            .unwrap();
+        receiver.sync().generate_sync_message(&mut state);
+
+        for filter in [vec![1, 0, 7], vec![1, 10, 255, 255, 255, 255, 15, 0, 0]] {
+            let mut malformed = Message::decode(&encoded).unwrap();
+            malformed.have[0].bloom = BloomFilter::try_from(filter.as_slice()).unwrap();
+            assert!(decode_message_exact(&malformed.encode(), 64).is_err());
+        }
+        let oversized = BloomFilter::from_hashes(
+            vec![ChangeHash([1; 32]); AUTOMERGE_SYNC_MESSAGE_BYTES].iter(),
+        );
+        let mut malformed = Message::decode(&encoded).unwrap();
+        malformed.have[0].bloom = oversized;
+        assert!(decode_message_exact(&malformed.encode(), 64).is_err());
+        assert!(validate_bloom(&[1, 10, 7, 0]).is_err());
+        assert!(validate_bloom(&[255, 255, 255, 255, 15, 10, 7]).is_err());
     }
 }
 
