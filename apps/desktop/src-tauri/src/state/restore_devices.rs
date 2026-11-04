@@ -37,6 +37,8 @@ pub enum RestoreBackupSearchResponse {
     Installed {
         version: String,
         contacts: usize,
+        contacts_waiting: usize,
+        contacts_failed: usize,
         spaces: usize,
         /// Signed records and lanes that stay out until a friend or device syncs them.
         records_left: usize,
@@ -124,6 +126,8 @@ impl DesktopState {
             Some(RestoreBackupSearchStatus::Installed {
                 version,
                 contacts,
+                contacts_waiting,
+                contacts_failed,
                 spaces,
                 records_left,
             }) => {
@@ -132,6 +136,8 @@ impl DesktopState {
                 RestoreBackupSearchResponse::Installed {
                     version: version.to_string(),
                     contacts,
+                    contacts_waiting,
+                    contacts_failed,
                     spaces,
                     records_left,
                     ciphertext_hash: ciphertext_hash.map(|hash| encode_id(&hash)),

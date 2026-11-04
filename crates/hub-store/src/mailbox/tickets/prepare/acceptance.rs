@@ -120,6 +120,7 @@ impl MailboxRepository<'_> {
                     mailbox.reply_ticket.clone(),
                     mailbox.authority.clone(),
                     Some(mailbox.certificate.clone()),
+                    Some(mailbox.sender_bootstrap.clone()),
                     TicketSource {
                         latest: input.latest,
                         candidate: None,

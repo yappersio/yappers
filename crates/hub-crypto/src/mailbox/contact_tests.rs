@@ -195,7 +195,7 @@ fn first_contact_accepts_matching_latest_active_device_and_reply_authority() {
     );
     assert!(
         verify_request_for_current_manifest(&request, request.recipient, &current, |_| None)
-            .is_err()
+            .is_ok()
     );
     assert!(
         verify_request_for_current_manifest(&request, request.recipient, &current, |_| Some(
@@ -259,4 +259,31 @@ fn tampered_allocation_bound_route_id_fails_root_access_commitment() {
         verify_bootstrap_access(request.sender, &bootstrap, &locator, |_| Some(pin)),
         Err(crate::CryptoError::SigningIdentityMismatch)
     ));
+}
+
+#[test]
+fn root_scoped_home_service_does_not_allow_a_different_self_signed_service() {
+    let (request, _, _) = fixture();
+    let bootstrap = request
+        .mailbox()
+        .unwrap()
+        .sender_bootstrap
+        .decode()
+        .unwrap();
+    let mut locator = request.mailbox().unwrap().authority.decode().unwrap();
+    verify_bootstrap_access(request.sender, &bootstrap, &locator, |_| None).unwrap();
+    let mut route = locator.routes.as_slice().first().unwrap().decode().unwrap();
+    let mut introduction = route.store.decode().unwrap();
+    let impostor = MailboxSigningKey::from_seed(Zeroizing::new([91; 32]));
+    introduction.service_key = impostor.public_key().into_bytes();
+    introduction.signature = impostor
+        .sign_persistent(
+            PersistentDomain::StoreIntroduction,
+            &[],
+            &introduction.unsigned_bytes().unwrap(),
+        )
+        .unwrap();
+    route.store = CanonicalBytes::from_value(&introduction).unwrap();
+    locator.routes = BoundedVec::new(vec![CanonicalBytes::from_value(&route).unwrap()]).unwrap();
+    assert!(verify_bootstrap_access(request.sender, &bootstrap, &locator, |_| None).is_err());
 }

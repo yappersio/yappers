@@ -175,3 +175,91 @@ fn every_outcome_and_future_code_has_exact_empty_region_bytes() {
         Err(CanonicalWireError::Unknown(_))
     ));
 }
+
+use crate::mailbox_request_fixture as request_fixture;
+
+fn discovery_vector() -> Vec<u8> {
+    use crate::{
+        codec::CanonicalBytes,
+        ids::{AccountId, ManifestId},
+    };
+    let source = include_str!("../../../../testdata/wire-protocol/friend-recovery-vectors.txt");
+    let hex = source
+        .lines()
+        .find_map(|line| line.strip_prefix("snapshot-frame="))
+        .unwrap();
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    let frame: FriendRecoveryFrame = decode_canonical_body(&bytes).unwrap();
+    let mut snapshot: RecoveryReadSnapshot =
+        decode_canonical_body(frame.payload.as_slice()).unwrap();
+    let request = request_fixture::request(
+        AccountId::from_bytes([41; 32]),
+        AccountId::from_bytes([42; 32]),
+        ManifestId::from_bytes([43; 32]),
+    );
+    snapshot.ext.friend_discovery = Some(CanonicalBytes::from_value(&request.discovery()).unwrap());
+    snapshot.ext.unknown.push(4, vec![7, 8]);
+    let bytes = encode_canonical_body(&snapshot).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RecoveryReadSnapshot>(&bytes).unwrap(),
+        snapshot
+    );
+    bytes
+}
+
+fn discovery_request_vector() -> Vec<u8> {
+    let source = include_str!("../../../../testdata/wire-protocol/friend-recovery-vectors.txt");
+    let hex = source
+        .lines()
+        .find_map(|line| line.strip_prefix("read-unsigned="))
+        .unwrap();
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    let mut request: RecoveryReadUnsigned = decode_canonical_body(&bytes).unwrap();
+    request.ext.friend_discovery = Some(true);
+    let bytes = encode_canonical_body(&request).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RecoveryReadUnsigned>(&bytes).unwrap(),
+        request
+    );
+    bytes
+}
+
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    for byte in bytes {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text.push('\n');
+    text
+}
+
+#[test]
+fn recovery_discovery_uses_the_optional_region_and_round_trips_unknown_fields() {
+    assert_eq!(
+        hex(&discovery_request_vector()),
+        include_str!("../../../../testdata/wire-v1/friend-recovery-discovery-request.hex")
+    );
+    assert_eq!(
+        hex(&discovery_vector()),
+        include_str!("../../../../testdata/wire-v1/friend-recovery-discovery.hex")
+    );
+}
+
+#[test]
+#[ignore = "manual recovery discovery vector regeneration"]
+fn print_recovery_discovery_vector() {
+    let path = std::path::PathBuf::from(std::env::var_os("HUB_GOLDEN_OUTPUT").unwrap());
+    std::fs::write(&path, hex(&discovery_vector())).unwrap();
+    std::fs::write(
+        path.with_file_name("friend-recovery-discovery-request.hex"),
+        hex(&discovery_request_vector()),
+    )
+    .unwrap();
+}

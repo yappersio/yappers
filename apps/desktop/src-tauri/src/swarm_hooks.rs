@@ -175,11 +175,11 @@ fn spawn_last_resort_rebind(state: Arc<DesktopState>) {
 /// publishes the friend invite once it runs.
 pub fn spawn_network_start(state: Arc<DesktopState>) {
     tokio::spawn(async move {
-        network_start(&state).await;
+        state.keep_starting_network(|_| {}).await;
     });
 }
 
-/// The body of [`spawn_network_start`], awaited.
+/// One awaited startup for fixture actions; background services retain the retry owner.
 pub async fn network_start(state: &DesktopState) -> Option<u64> {
     let started = state.start_network().await;
     let _ = state.prepare_friend_invite_if_network_running().await;
@@ -573,7 +573,9 @@ pub use crate::state::swarm_coverage::receipt_preference;
 
 pub use crate::state::ConnectionPrivacy;
 pub use crate::state::swarm_coverage::directory_left_fixture;
-pub use crate::state::swarm_coverage::{effective_space_relays, ensure_space_session};
+pub use crate::state::swarm_coverage::{
+    effective_space_relays, ensure_space_session, history_evidence, space_message_time,
+};
 
 pub use crate::state::swarm_coverage::{push_test_register, push_test_wake};
 
@@ -630,5 +632,6 @@ pub fn log_export_probe(message_canary: &str) -> Result<serde_json::Value, Strin
 }
 
 pub use crate::state::swarm_mailbox::{
-    expired_request, foreground_mailbox, mailbox_state, network_start_fault, sibling_wake_fixture,
+    expired_request, foreground_mailbox, mailbox_state, network_change, network_start_fault,
+    sibling_wake_fixture,
 };

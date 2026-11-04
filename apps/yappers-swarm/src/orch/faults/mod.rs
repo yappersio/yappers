@@ -5,9 +5,8 @@
 //!   flight, a stay offline longer than the retry backoff's cap.
 //! - **Network faults** on them: a partition of whole accounts from the
 //!   rest while both sides write, then the heal; duplicated and delayed
-//!   sends; a network change (the relay choice changed twice, each a
-//!   network restart on a new endpoint, the first to a relay that does not
-//!   answer).
+//!   sends; a network-change notification after a controlled path outage,
+//!   with queued messages recovering in both directions without mailbox fallback.
 //! - **Storage and recovery faults** on dedicated bots: a full disk, files
 //!   an unclean shutdown leaves half-written, a device killed mid-pairing,
 //!   and a corrupted newest backup.
@@ -25,6 +24,7 @@
 pub mod analysis;
 mod bots;
 mod main_faults;
+mod network_change;
 mod os;
 pub mod plan;
 
@@ -431,6 +431,7 @@ impl Faults {
             return nonce;
         };
         let started = now_ms();
+        let mut attempts = 1;
         let sent = match file {
             Some(size) => {
                 let seed = crate::prng::fnv1a(key.as_bytes());
@@ -455,15 +456,24 @@ impl Faults {
                 .await
             }
             None => {
-                self.call(
-                    device,
-                    "send_space",
-                    json!({ "spaceId": space.1, "channelId": channel_id, "text": text }),
-                )
-                .await
+                // The same intent survives a changed local admission context; a receipt
+                // answers a committed retry without authoring a second message.
+                let args = json!({"spaceId":space.1,"channelId":channel_id,"text":text,
+                    "requestId":format!("{nonce:0>32}")});
+                loop {
+                    let result = self.call(device, "send_space", args.clone()).await;
+                    if matches!(&result, Err(error) if error.code() == "scoped_action_changed")
+                        && attempts < 3
+                    {
+                        attempts += 1;
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    } else {
+                        break result;
+                    }
+                }
             }
         };
-        item.attempts = 1;
+        item.attempts = attempts;
         fill_outcome(&mut item, sent.as_ref(), started);
         self.record_main_item(item);
         nonce
@@ -526,6 +536,7 @@ fn fill_outcome(item: &mut ItemRecord, sent: Result<&Answer, &CallError>, starte
         Ok(answer) => {
             item.outcome = "ok".to_owned();
             item.sent_at = Some(answer.started_ms);
+            item.created_at_ms = answer.result["createdAtMs"].as_u64();
             item.done_at = Some(answer.finished_ms);
             item.delivery_path = answer.result["deliveryPath"].as_str().map(str::to_owned);
         }

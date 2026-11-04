@@ -54,7 +54,7 @@ fn unknown_policy_state_or_critical_field_is_an_opaque_no_rights_decision() {
         let mut carrier = update(1, 1, 0, false).decode().unwrap();
         let mut policy = decode_canonical_body::<Grant>(carrier.payload.as_slice()).unwrap();
         if critical {
-            policy.ext.unknown.push(3, vec![42]);
+            policy.ext.unknown.push(9, vec![42]);
             carrier.payload = BoundedBytes::new(encode_canonical_body(&policy).unwrap()).unwrap();
         } else {
             policy.state = GrantState::from_code(77).unwrap();
@@ -130,7 +130,7 @@ fn unknown_carrier_still_rejects_trailing_and_noncanonical_bytes() {
 fn opaque_policy_does_not_hide_a_mismatched_carrier_identity() {
     let mut carrier = update(1, 1, 0, false).decode().unwrap();
     let mut policy = decode_canonical_body::<Grant>(carrier.payload.as_slice()).unwrap();
-    policy.ext.unknown.push(3, vec![42]);
+    policy.ext.unknown.push(9, vec![42]);
     carrier.payload = BoundedBytes::new(encode_canonical_body(&policy).unwrap()).unwrap();
     carrier.id = GrantId::from_bytes([7; 16]);
     let mut raw = postcard::to_allocvec(&carrier).unwrap();

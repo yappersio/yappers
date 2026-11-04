@@ -39,6 +39,8 @@ mod accepted_contact_manifest_adoption;
 mod accepted_contact_route;
 mod account_backup;
 mod account_backup_adoption;
+mod account_backup_friends;
+pub use account_backup_friends::PendingBackupFriend;
 mod canonical_value;
 pub mod reporting;
 pub use account_backup_adoption::{

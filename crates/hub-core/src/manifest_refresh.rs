@@ -87,7 +87,7 @@ crate::codec::extensions! {
     /// Accepted contacts can acquire mailbox access through normal authority refresh.
     pub struct ManifestRefreshPageExtensions {
         /// Exact signed TicketExchange, present only on the final cross-account page.
-        1 => mailbox_ticket: crate::codec::CanonicalBytes<crate::mailbox::request::TicketExchange, 2479>,
+        1 => mailbox_ticket: crate::codec::CanonicalBytes<crate::mailbox::request::TicketExchange, 2927>,
     }
 }
 
@@ -677,7 +677,7 @@ canonical_body!(
     "manifest-refresh-page-unsigned-v1",
     MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES,
     ManifestRefreshPageUnsigned::validate_shape;
-    ext = 2548;
+    ext = 2996;
     nested = |value: &ManifestRefreshPageUnsigned| {
 for nested_0 in value.envelopes.as_slice() {
 crate::codec::validate_nested_body(nested_0)?;

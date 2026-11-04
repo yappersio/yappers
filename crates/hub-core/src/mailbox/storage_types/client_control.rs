@@ -95,13 +95,13 @@ mailbox_body! {
 }
 mailbox_body! {
     /// Per-store signed roster and last observed service reconciliation state.
-    ClientStoreControlRow,max=10965,ext=64,{
+    ClientStoreControlRow,max=11541,ext=64,{
         /// Owning account.
         account:AccountId,
         /// Stable service identity.
         store:StoreId,
         /// Exact root-signed current roster.
-        roster:CanonicalBytes<RootSlotRoster,10792>,
+        roster:CanonicalBytes<RootSlotRoster,11368>,
         /// Last authenticated service incarnation; zero before first Auth.
         incarnation:[u8;16],
         /// Highest observed authenticated service control floor.

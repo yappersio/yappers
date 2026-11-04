@@ -47,7 +47,7 @@ fn recovery_and_authority_streams_are_exact_house_cb_concatenations() {
         let total = write_recovery_stream(&recovery, &pages, &mut recovered_bytes).unwrap();
         assert_eq!(total, recovered_bytes.len());
         let mut expected = postcard::to_allocvec(
-            &CanonicalBytes::<RecoveryStart, 65282781>::from_value(&recovery).unwrap(),
+            &CanonicalBytes::<RecoveryStart, 77080259>::from_value(&recovery).unwrap(),
         )
         .unwrap();
         for page in &pages {
@@ -80,7 +80,7 @@ fn recovery_and_authority_streams_are_exact_house_cb_concatenations() {
 
 fn recovery_bytes(summary: GovernanceSummary, pages: &[GovernancePageBytes]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    let start = CanonicalBytes::<RecoveryStart, 65282781>::from_value(&fixtures::recovery(summary))
+    let start = CanonicalBytes::<RecoveryStart, 77080259>::from_value(&fixtures::recovery(summary))
         .unwrap();
     write_canonical_child(&mut bytes, &start).unwrap();
     for page in pages {

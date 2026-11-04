@@ -16,7 +16,10 @@ pub enum DeliveryHealth {
 }
 
 impl MailboxPollHandle {
-    pub(crate) fn delivery_health(&self) -> DeliveryHealth {
+    pub(crate) fn delivery_health(
+        &self,
+        providers: &[hub_core::mailbox::ids::StoreId],
+    ) -> DeliveryHealth {
         if self.0.is_closed() {
             return DeliveryHealth::Unavailable;
         }
@@ -25,9 +28,23 @@ impl MailboxPollHandle {
             Some(
                 MailboxPollRuntimeOutcome::Completed(r) | MailboxPollRuntimeOutcome::Failed(r),
             ) if r.stores_selected > 0 => {
-                if r.stores_connected == 0 {
+                let selected = r
+                    .selected_store_ids
+                    .into_iter()
+                    .flatten()
+                    .filter(|store| providers.contains(store))
+                    .count();
+                let connected = r
+                    .connected_store_ids
+                    .into_iter()
+                    .flatten()
+                    .filter(|store| providers.contains(store))
+                    .count();
+                if selected == 0 {
+                    DeliveryHealth::Unknown
+                } else if connected == 0 {
                     DeliveryHealth::Unavailable
-                } else if r.stores_connected < r.stores_selected {
+                } else if connected < selected {
                     DeliveryHealth::Degraded
                 } else {
                     DeliveryHealth::Healthy
@@ -48,7 +65,11 @@ mod tests {
         let (commands, receiver) = tokio::sync::mpsc::channel(1);
         let (updates, snapshots) = tokio::sync::watch::channel(None);
         let handle = MailboxPollHandle(commands, snapshots);
-        assert_eq!(handle.delivery_health(), DeliveryHealth::Unknown);
+        let providers = [
+            hub_core::mailbox::ids::StoreId::from_bytes([1; 16]),
+            hub_core::mailbox::ids::StoreId::from_bytes([2; 16]),
+        ];
+        assert_eq!(handle.delivery_health(&providers), DeliveryHealth::Unknown);
         for (selected, connected, expected) in [
             (0, 0, DeliveryHealth::Unknown),
             (2, 0, DeliveryHealth::Unavailable),
@@ -60,17 +81,59 @@ mod tests {
                 outcome: MailboxPollRuntimeOutcome::Completed(MailboxPollReport {
                     stores_selected: selected,
                     stores_connected: connected,
+                    selected_store_ids: std::array::from_fn(|i| {
+                        (i < selected as usize).then_some(providers[i])
+                    }),
+                    connected_store_ids: std::array::from_fn(|i| {
+                        (i < connected as usize).then_some(providers[i])
+                    }),
                     ..MailboxPollReport::default()
                 }),
             }));
-            assert_eq!(handle.delivery_health(), expected);
+            assert_eq!(handle.delivery_health(&providers), expected);
         }
         updates.send_replace(Some(MailboxPollRuntimeSnapshot {
             trigger: MailboxPollTrigger::Manual,
             outcome: MailboxPollRuntimeOutcome::Running,
         }));
-        assert_eq!(handle.delivery_health(), DeliveryHealth::Unknown);
+        assert_eq!(handle.delivery_health(&providers), DeliveryHealth::Unknown);
         drop(receiver);
-        assert_eq!(handle.delivery_health(), DeliveryHealth::Unavailable);
+        assert_eq!(
+            handle.delivery_health(&providers),
+            DeliveryHealth::Unavailable
+        );
+    }
+
+    #[test]
+    fn retained_store_failure_does_not_degrade_current_providers() {
+        use crate::{MailboxPollReport, MailboxPollRuntimeSnapshot, MailboxPollTrigger};
+        use hub_core::mailbox::ids::StoreId;
+        let current = StoreId::from_bytes([1; 16]);
+        let retired = StoreId::from_bytes([2; 16]);
+        let (commands, _receiver) = tokio::sync::mpsc::channel(1);
+        let (_updates, snapshots) = tokio::sync::watch::channel(Some(MailboxPollRuntimeSnapshot {
+            trigger: MailboxPollTrigger::Manual,
+            outcome: MailboxPollRuntimeOutcome::Completed(MailboxPollReport {
+                stores_selected: 2,
+                stores_connected: 1,
+                selected_store_ids: [Some(current), Some(retired)],
+                connected_store_ids: [Some(current), None],
+                ..MailboxPollReport::default()
+            }),
+        }));
+        let handle = MailboxPollHandle(commands, snapshots);
+        assert_eq!(handle.delivery_health(&[current]), DeliveryHealth::Healthy);
+        assert_eq!(
+            handle.delivery_health(&[current, retired]),
+            DeliveryHealth::Degraded
+        );
+        assert_eq!(
+            handle.delivery_health(&[retired]),
+            DeliveryHealth::Unavailable
+        );
+        assert_eq!(
+            handle.delivery_health(&[StoreId::from_bytes([3; 16])]),
+            DeliveryHealth::Unknown
+        );
     }
 }

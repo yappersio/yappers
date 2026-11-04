@@ -4,6 +4,7 @@ import type { ContactSnapshot } from "../../../bridge/backend";
 
 
 export const peopleMessages = {
+  restoreWaiting: "Waiting for the restored contact to be verified.",
   title: "People",
   addFriend: "Add person",
   friendInvite: "Friend invite",
@@ -174,6 +175,8 @@ export const peopleMessages = {
   contextEmpty: "Select a person to see their profile here.",
   contactState: (state: ContactSnapshot["state"]): string => {
     switch (state) {
+      case "restoring":
+        return "Awaiting verification";
       case "pending":
         return "Pending";
       case "accepted":

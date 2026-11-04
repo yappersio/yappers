@@ -62,7 +62,14 @@ pub(crate) async fn resume_foreground(
             if !ready {
                 return Ok(());
             }
-        } else if next_target(app, account)?.is_none() {
+        } else if next_target(app, account)?.is_none()
+            && !super::super::switching::first_update_check_needed(
+                app,
+                account,
+                device,
+                hub_core::time::unix_now_ms_saturating(),
+            )?
+        {
             return Ok(());
         }
     }
@@ -115,6 +122,42 @@ async fn reconcile_with_root(
         return Ok(());
     }
     let providers = app.mailbox_providers()?;
+    let owner = app
+        .store()
+        .mailbox()
+        .current_control_image(account)?
+        .ok_or(InitialSetupError::Binding)?;
+    let current = owner
+        .row()
+        .own_authority
+        .decode()?
+        .routes
+        .as_slice()
+        .iter()
+        .map(|route| route.decode()?.store.decode().map(|intro| intro.store_id))
+        .collect::<Result<Vec<_>, _>>()?;
+    let catalog = app.mailbox_catalog()?;
+    let finishing_initial = owner.row().authority_epoch == 1
+        && current.iter().all(|store| providers.contains(store))
+        && owner.row().ext.initial_selection
+            == Some(super::super::switching::selection_fingerprint(
+                &catalog, &providers,
+            ));
+    let confirmed = providers.iter().all(|store| {
+        app.store()
+            .mailbox()
+            .mailbox_check(account, *store)
+            .ok()
+            .flatten()
+            .is_some_and(|check| {
+                check.confirmed && check.source_generation == owner.row().authority_epoch
+            })
+    });
+    if current != providers && (!finishing_initial || confirmed) {
+        return super::super::switching::resume(app, root, endpoint, device, now_ms).await;
+    }
+    super::super::switching::refresh_before_first_update(app, root, endpoint, device, now_ms)
+        .await?;
     app.store()
         .mailbox()
         .cleanup_store_enrollments(account, |store| providers.contains(&store))?;

@@ -27,7 +27,7 @@ impl AccountMailboxConnections {
         if opportunity.account() != self.account {
             return Err(FetchError::Identity);
         }
-        let configured = self.catalog.get(store).ok_or(FetchError::Identity)?;
+        let configured = self.catalog.route(store).ok_or(FetchError::Identity)?;
         let began = Instant::now();
         let mut last = None;
         let deadline = deadline.min(opportunity.deadline());

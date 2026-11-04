@@ -37,8 +37,10 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use hub_core::{
-        codec::{encode_canonical_body, encode_wire_frame},
-        friend_recovery::{FriendRecoveryFrame, FriendRecoveryKind, RecoveryReadUnsigned},
+        codec::{decode_canonical_body, encode_canonical_body, encode_wire_frame},
+        friend_recovery::{
+            FriendRecoveryFrame, FriendRecoveryKind, RecoveryReadRequest, RecoveryReadUnsigned,
+        },
         ids::IrohEndpointId,
         wire::WireVersion,
     };
@@ -125,5 +127,19 @@ mod tests {
                 &preimage(b"hub.friend-recovery-read-signature.v1", 0x002c, &body),
             );
         assert!(verify_friend_recovery_read(&foreign, claimant, service).is_err());
+    }
+    #[test]
+    fn discovery_opt_in_is_covered_by_the_existing_root_signature() {
+        let root = crate::RootSigningKey::from_seed(zeroize::Zeroizing::new([9; 32]));
+        let frame: FriendRecoveryFrame = decode_canonical_body(&golden("read-frame")).unwrap();
+        let mut request: RecoveryReadRequest =
+            decode_canonical_body(frame.payload.as_slice()).unwrap();
+        request.unsigned.ext.friend_discovery = Some(true);
+        let mut signed = root.sign_friend_recovery_read(request.unsigned).unwrap();
+        let claimant = signed.unsigned.claimant_endpoint_id;
+        let service = signed.unsigned.service_endpoint_id;
+        verify_friend_recovery_read(&signed, claimant, service).unwrap();
+        signed.unsigned.ext.friend_discovery = None;
+        assert!(verify_friend_recovery_read(&signed, claimant, service).is_err());
     }
 }

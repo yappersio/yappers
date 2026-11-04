@@ -194,7 +194,7 @@ impl Pending {
             epoch: state.epoch,
             authority_epoch: state.authority_epoch,
             request_epoch: state.request_epoch,
-            rosters: state.rosters.clone(),
+            rosters: BoundedVec::new(state.rosters.as_slice().to_vec()).unwrap(),
             certificate: CanonicalBytes::from_value(&certificate).unwrap(),
             root_bootstrap: state.root_bootstrap.clone(),
             own_authority: state.own_authority.clone(),

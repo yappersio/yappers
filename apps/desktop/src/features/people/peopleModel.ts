@@ -26,14 +26,14 @@ export function buildPeopleLibrary(
   const visible = queryActive
     ? contacts.filter(
         (contact) =>
-          (contact.state === "accepted" || contact.state === "pending") &&
+          (contact.state === "accepted" || contact.state === "pending" || contact.state === "restoring") &&
           matchesQuery(contact, normalizedQuery),
       )
     : [...contacts];
 
   return {
     accepted: visible.filter((contact) => contact.state === "accepted"),
-    pending: visible.filter((contact) => contact.state === "pending"),
+    pending: visible.filter((contact) => contact.state === "pending" || contact.state === "restoring"),
     ignored: queryActive
       ? []
       : visible.filter((contact) => contact.state === "ignored"),

@@ -40,11 +40,11 @@ fn critical_start_is_retained_by_cb_but_never_returned_as_usable_stream_metadata
     recovery.ext.unknown.push(3, vec![9]);
     let raw = encode_canonical_body(&recovery).unwrap();
     let child =
-        CanonicalBytes::<RecoveryStart, 65282781>::from_bytes_preserving_unknown(raw.clone())
+        CanonicalBytes::<RecoveryStart, 77080259>::from_bytes_preserving_unknown(raw.clone())
             .unwrap();
     let mut stream = Vec::new();
     write_canonical_child(&mut stream, &child).unwrap();
-    let retained = read_canonical_child::<RecoveryStart, 65282781>(&mut stream.as_slice()).unwrap();
+    let retained = read_canonical_child::<RecoveryStart, 77080259>(&mut stream.as_slice()).unwrap();
     assert_eq!(retained.as_bytes(), raw);
     assert!(matches!(
         read_recovery_stream(&mut stream.as_slice(), ignore),

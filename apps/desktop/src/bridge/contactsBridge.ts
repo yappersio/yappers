@@ -7,7 +7,7 @@ import type { AppSnapshot } from "./backend";
 
 export interface ContactSnapshot {
   accountId: string;
-  state: "pending" | "ignored" | "accepted" | "blocked";
+  state: "pending" | "ignored" | "accepted" | "blocked" | "restoring";
   requestId: string | null;
   profile: ContactProfileSnapshot | null;
   canAccept: boolean;

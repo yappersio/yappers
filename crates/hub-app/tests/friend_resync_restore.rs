@@ -26,6 +26,7 @@ use hub_net::EndpointMode;
 use tokio::sync::broadcast::{Receiver, error::TryRecvError};
 
 const BOUND: Duration = Duration::from_secs(60);
+static HINTS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 struct Device {
     name: &'static str,
@@ -266,6 +267,7 @@ async fn request(from: &mut Device, to: &mut Device) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_after_restart() {
+    let _hints = HINTS_LOCK.lock().await;
     if let Ok(filter) = std::env::var("FRIEND_RESYNC_LOG") {
         let _ = tracing_subscriber::fmt()
             .with_env_filter(filter)
@@ -550,4 +552,210 @@ async fn a_request_to_an_existing_friend_resyncs_both_sides_online_offline_and_a
     })
     .await
     .expect("friend re-sync must not hang");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn backup_list_only_friend_waits_for_real_resync_after_restart() {
+    use hub_core::{
+        account_state_export::{
+            ACCOUNT_STATE_EXPORT_SCHEMA, AccountStateExport, ExportPreferences,
+        },
+        bounded::{BoundedString, BoundedVec},
+        codec::{decode_canonical_body, encode_canonical_body},
+    };
+    use hub_crypto::{OsEntropy, VaultRecordKind};
+    if let Ok(filter) = std::env::var("FRIEND_RESYNC_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_test_writer()
+            .try_init();
+    }
+    let _hints = HINTS_LOCK.lock().await;
+    let directory = tempfile::tempdir().unwrap();
+    let service = current_mailbox::start(directory.path()).await;
+    let mut source = Device::open("backup-source", &service);
+    source
+        .app
+        .create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    source.start().await;
+    let mut target = Device::open("backup-target", &service);
+    pair(&mut source, &mut target).await;
+    target.stop().await;
+    let owner = source.account();
+    let mut included = Device::open("included-friend", &service);
+    let mut listed = Device::open("listed-friend", &service);
+    for friend in [&mut included, &mut listed] {
+        friend
+            .app
+            .create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        friend.start().await;
+        request(&mut source, friend).await;
+        until(
+            &mut [friend],
+            "initial request",
+            |devices| devices[0].contact(owner) == Some(ContactState::PENDING),
+            |_| String::new(),
+        )
+        .await;
+        let request_id = friend
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(friend.account())
+            .unwrap()
+            .unwrap()
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .find(|contact| contact.peer_account == owner)
+            .unwrap()
+            .request_id
+            .unwrap();
+        friend
+            .network()
+            .accept_friend(request_id, now_ms())
+            .await
+            .unwrap();
+        let peer = friend.account();
+        until(
+            &mut [&mut source, friend],
+            "initial acceptance",
+            |devices| devices[0].contact(peer) == Some(ContactState::ACCEPTED),
+            |_| String::new(),
+        )
+        .await;
+    }
+    let root = source
+        .app
+        .store()
+        .vault()
+        .unlock_root_windows(hub_store::VaultKey::new(owner, VaultRecordKind::Root))
+        .unwrap();
+    let backup = source
+        .app
+        .export_account_state(
+            Some(&root),
+            ExportPreferences {
+                language: BoundedString::new("en".into()).unwrap(),
+                theme: BoundedString::new("dark".into()).unwrap(),
+                requests_with_code: None,
+                requests_from_spaces: None,
+                protect_trusted_friends: None,
+                nicknames: Default::default(),
+                spaces: Default::default(),
+                desktop_documents: Default::default(),
+                ext: Default::default(),
+            },
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let mut snapshot: AccountStateExport =
+        decode_canonical_body(&root.open_account_backup(backup.bytes()).unwrap()).unwrap();
+    let peer = listed.account();
+    snapshot.relationships = BoundedVec::new(
+        snapshot
+            .relationships
+            .into_inner()
+            .into_iter()
+            .filter(|pair| pair.descriptor.peer_account != peer)
+            .collect(),
+    )
+    .unwrap();
+    let mut version = hub_core::account_backup::decode_account_backup(backup.bytes())
+        .unwrap()
+        .envelope
+        .unsigned
+        .metadata
+        .backup_version;
+    version.counter += 1;
+    let bytes = root
+        .seal_account_backup(
+            version,
+            ACCOUNT_STATE_EXPORT_SCHEMA,
+            &encode_canonical_body(&snapshot).unwrap(),
+            &mut OsEntropy,
+        )
+        .unwrap();
+    source.stop().await;
+    let adopted = target
+        .app
+        .adopt_account_backup(Some(&root), &bytes)
+        .unwrap();
+    assert_eq!(
+        (
+            adopted.contacts,
+            adopted.contacts_waiting,
+            adopted.contacts_failed
+        ),
+        (1, 1, 0)
+    );
+    assert_eq!(
+        target.contact(included.account()),
+        Some(ContactState::ACCEPTED)
+    );
+    assert_ne!(target.contact(peer), Some(ContactState::ACCEPTED));
+    assert!(
+        target
+            .app
+            .project_account(owner, now_ms())
+            .unwrap()
+            .contacts
+            .iter()
+            .any(|contact| contact.account_id == peer
+                && contact.state == hub_app::AccountContactState::Restoring
+                && !contact.can_accept)
+    );
+    let repeated = target
+        .app
+        .export_account_state(Some(&root), snapshot.preferences.clone(), &mut OsEntropy)
+        .unwrap();
+    let repeated: AccountStateExport =
+        decode_canonical_body(&root.open_account_backup(repeated.bytes()).unwrap()).unwrap();
+    assert_eq!(
+        repeated.contacts.len(),
+        2,
+        "a new backup keeps the waiting friend too"
+    );
+    assert_eq!(repeated.relationships.len(), 1);
+    target
+        .app
+        .finish_account_backup_adoption(adopted.ciphertext_hash)
+        .unwrap();
+    // The file journal is gone; only the durable recovery intent survives this restart.
+    hub_net::swarm_hooks::set_endpoint_hints(vec![
+        service.endpoint_addr(),
+        included.network().endpoint_addr().unwrap(),
+        listed.network().endpoint_addr().unwrap(),
+    ])
+    .unwrap();
+    target.restart().await;
+    until(
+        &mut [&mut target, &mut listed],
+        "list-only friendship verified through resync",
+        |devices| devices[0].contact(peer) == Some(ContactState::ACCEPTED),
+        |devices| {
+            format!(
+                "target={:?}, pending={:?}",
+                devices[0].contact(peer),
+                devices[0]
+                    .app
+                    .store()
+                    .pending_backup_friend(owner, peer)
+                    .unwrap()
+                    .map(|row| row.retry_at_ms)
+            )
+        },
+    )
+    .await;
+    target.audit();
+    listed.audit();
+    assert!(target.document_records(peer) > 0);
+    target.stop().await;
+    listed.stop().await;
+    included.stop().await;
+    service.shutdown().await.unwrap();
 }

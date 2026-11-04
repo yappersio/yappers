@@ -17,10 +17,10 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
 struct SignupPreimage {
-    signup: Option<BoundedBytes<679>>,
+    signup: Option<BoundedBytes<743>>,
     ext: OpaqueExtensions,
 }
-canonical_body!(SignupPreimage, "mailbox-signup-preimage", 714; ext=32);
+canonical_body!(SignupPreimage, "mailbox-signup-preimage", 778; ext=32);
 
 #[derive(Serialize, Deserialize)]
 struct ReadPreimage {

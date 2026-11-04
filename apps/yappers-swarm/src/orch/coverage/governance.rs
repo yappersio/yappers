@@ -14,6 +14,7 @@ pub(super) async fn governance(exec: &Exec) -> Result<(), String> {
     if b.devices.len() < 2 {
         return Err("hidden Space probe needs a paired member".into());
     }
+    super::history::from_grant(exec, &a, &b, &bid).await?;
     let (space, channel) = space_pair(exec, &a, &b, &bid).await?;
     let owner = &a.devices[0];
     let member = &b.devices[0];

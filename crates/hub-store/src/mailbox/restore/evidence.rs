@@ -75,7 +75,7 @@ fn put(
 pub(in crate::mailbox) fn retain_received(
     tx: &redb::WriteTransaction,
     account: AccountId,
-    received: &CanonicalBytes<ReceivedTicket, 2103>,
+    received: &CanonicalBytes<ReceivedTicket, 2551>,
 ) -> MailboxResult<()> {
     let peer = received.decode()?.peer;
     let row = ClientRecoveredTicketRow {

@@ -214,7 +214,7 @@ function BackupStep({ status, onSkip, onContinue, onUnlock }: {
           {installed !== null ? text.installed : status.kind === "found" ? text.found : status.kind === "needs_unlock" ? text.needsUnlock : text.searching}
         </h3>
         <p data-scope="restore-step" data-part="detail" className="hub-has-scope hub-scope-restore-step hub-has-part hub-part-detail">
-          {installed !== null ? text.installedDetail(installed.contacts, installed.spaces) : text.searchingDetail}
+          {installed !== null ? text.installedDetail(installed.contacts, installed.spaces, installed.contactsWaiting, installed.contactsFailed) : text.searchingDetail}
         </p>
       </div>
     </HubDialog>

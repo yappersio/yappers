@@ -24,7 +24,7 @@ export function parseContact(value: unknown): ContactSnapshot {
   exactKeys(contact, ["accountId", "state", "requestId", "profile", "canAccept", "canIgnore",
     "canBlock"], "Contact");
   assertScopedId(contact.accountId, "Contact account");
-  assertClosedValue(contact.state, ["pending", "ignored", "accepted", "blocked"], "Contact state");
+  assertClosedValue(contact.state, ["pending", "ignored", "accepted", "blocked", "restoring"], "Contact state");
   if (contact.requestId !== null) assertShortId(contact.requestId, "Contact request");
   if (contact.profile !== null) parseContactProfile(contact.profile);
   for (const key of ["canAccept", "canIgnore", "canBlock"]) assertBoolean(contact[key], key);

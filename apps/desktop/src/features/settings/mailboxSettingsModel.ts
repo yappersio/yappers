@@ -46,7 +46,7 @@ export function mailboxDraftDirty(draft: MailboxDraft, settings: MailboxSettings
   const saved = toMailboxDraft(settings);
   return (
     draft.choice !== saved.choice ||
-    (draft.choice === "custom" && draft.customText.trim() !== saved.customText.trim())
+    (draft.choice !== "operator" && draft.customText.trim() !== saved.customText.trim())
   );
 }
 
@@ -73,10 +73,10 @@ export function parseMailboxRouteText(text: string): MailboxRouteText {
 export function mailboxSettingInput(
   draft: MailboxDraft,
 ): { ok: true; input: MailboxSettingInput } | { ok: false; error: MailboxRouteTextError } {
-  if (draft.choice !== "custom") return { ok: true, input: { choice: draft.choice } };
+  if (draft.choice === "operator") return { ok: true, input: { choice: draft.choice } };
   const parsed = parseMailboxRouteText(draft.customText);
   return parsed.ok
-    ? { ok: true, input: { choice: "custom", sources: parsed.sources } }
+    ? { ok: true, input: { choice: draft.choice, sources: parsed.sources } }
     : parsed;
 }
 

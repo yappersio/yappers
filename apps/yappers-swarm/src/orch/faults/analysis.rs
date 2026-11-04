@@ -65,8 +65,8 @@ const DEVICE_CATEGORIES: [&str; 6] = [
 
 /// What the faults could not reach, said instead of faked.
 const NOT_COVERED: [&str; 7] = [
-    "Relay outage: the swarm runs no relay server of its own (iroh-relay's server is a dev feature), so the outage is a relay choice that does not answer (http://127.0.0.1:9/), applied as a network restart, with the default relays as the app's fallback; the default relays themselves are never cut.",
-    "Network change: a relay-choice change restarts the endpoint on new UDP sockets on the same machine (the bot process's sockets are compared before and after); the endpoint id stays the device's own, and no interface or IP address changes.",
+    "Relay outage: public relay servers are not stopped. The network-change fault cuts the selected devices' peer, sibling and mailbox paths through their native dial and accept switches.",
+    "Network change: the native owner is notified after the selected peer path is healed; queued messages must recover on those exact devices while sibling and mailbox paths stay excluded. No Windows interface or IP address is changed, so OS change detection itself is not exercised.",
     "Disk full: refused writes cover the redb account store only; the vault, settings files and the content blob store write through std::fs and are not refused.",
     "Backup: the holder keeps the newest valid copy (a corrupted newer offer is refused); restoring an account from that copy with the backup words is not driven.",
     "Pairing: the kills land at fixed offsets into the approval (200 and 300 ms); which stage each kill hit is not controlled.",
@@ -310,16 +310,16 @@ fn required_checks(kind: &str) -> Vec<String> {
             "changes_during_split",
         ]),
         "dup_delay" => owned(["switched_on", "duplicates_sent", "switched_off"]),
-        "network_change" => ["outage", "restored"]
-            .into_iter()
-            .flat_map(|step| {
-                [
-                    format!("restart_{step}"),
-                    format!("endpoint_id_kept_{step}"),
-                    format!("rebound_{step}"),
-                ]
-            })
-            .collect(),
+        "network_change" => owned([
+            "path_outage_exercised",
+            "outage_messages_isolated",
+            "native_network_change",
+            "queued_messages_recovered",
+            "runtime_ready",
+            "fault_released",
+            "same_process",
+            "endpoint_id_kept",
+        ]),
         "backup" => owned([
             "v1",
             "v2",
@@ -952,12 +952,13 @@ mod tests {
             "dm",
             "a01",
         ));
-        unfinished
-            .checks
-            .retain(|check| check.name != "endpoint_id_kept_restored");
-        let verdict = judged(&unfinished, &ledger);
-        assert_eq!(verdict.verdict, "FAIL");
-        assert!(reasons(&verdict).contains("`endpoint_id_kept_restored`"));
+        for missing in required_checks("network_change") {
+            let mut incomplete = unfinished.clone();
+            incomplete.checks.retain(|check| check.name != missing);
+            let verdict = judged(&incomplete, &ledger);
+            assert_eq!(verdict.verdict, "FAIL", "{missing}");
+            assert!(reasons(&verdict).contains(&format!("`{missing}`")));
+        }
 
         // A failed check fails it, and so does an incident on its device,
         // both without calling it not exercised.

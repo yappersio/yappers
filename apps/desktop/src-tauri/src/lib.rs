@@ -719,6 +719,8 @@ pub fn run() {
             composer_attachment_commands::add_dropped_space_attachments,
             composer_attachment_commands::add_dropped_dm_attachments,
             mailbox_commands::mailbox_settings,
+            mailbox_commands::check_mailbox_change,
+            mailbox_commands::confirm_mailbox_change,
             mailbox_commands::set_mailbox_settings,
             mailbox_commands::test_mailbox,
             connection_privacy_commands::connection_privacy_get,

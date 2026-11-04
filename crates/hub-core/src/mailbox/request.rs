@@ -264,9 +264,23 @@ impl std::fmt::Debug for RequestMailbox {
     }
 }
 
+crate::codec::extensions! {
+    /// Root-authorized receiving services carried through ordinary ticket exchange.
+    pub struct TicketExchangeExtensions {
+        /// Root signature binds service keys and authority access for the advertised generation.
+        1 => bootstrap: CanonicalBytes<RequestBootstrap, 456>,
+    }
+}
+
+impl std::fmt::Debug for CanonicalBytes<RequestBootstrap, 456> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("RequestBootstrap([REDACTED])")
+    }
+}
+
 mailbox_body! {
     /// Signed ticket exchange usable before a normal friend packet can be built.
-    TicketExchange, max=2479, ext=64, {
+    TicketExchange, max=2927, ext=512, ext_type=TicketExchangeExtensions, {
         /// Existing 16-byte delivery identity used for deterministic copy IDs.
         logical_id: DeliveryId,
         /// Issuing account identity.
@@ -292,7 +306,7 @@ mailbox_body! {
         payload: BoundedBytes<4096>,
     }; validate = validate_control
 }
-impl std::fmt::Debug for CanonicalBytes<TicketExchange, 2479> {
+impl std::fmt::Debug for CanonicalBytes<TicketExchange, 2927> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("TicketExchange([REDACTED])")
     }

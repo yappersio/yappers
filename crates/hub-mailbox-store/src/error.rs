@@ -8,6 +8,12 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 /// A storage failure or a refusal with a defined mailbox error code.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
+    /// Root has closed admission to this allocation.
+    #[error("mailbox allocation is closed")]
+    AllocationClosed,
+    /// Account is absent from this private service's allocation allowlist.
+    #[error("mailbox does not allow this account")]
+    AccountNotAllowed,
     /// Store format is unreadable by this implementation; preserve the files.
     #[error("mailbox store format is unsupported")]
     Format,
@@ -119,6 +125,8 @@ impl StoreError {
             return codes::STORE_FULL;
         }
         match self {
+            Self::AllocationClosed => codes::ALLOCATION_CLOSED,
+            Self::AccountNotAllowed => codes::ACCOUNT_NOT_ALLOWED,
             Self::Format => codes::UPDATE_REQUIRED,
             Self::Auth => codes::AUTH_FAILED,
             Self::Denied => codes::ADMISSION_DENIED,

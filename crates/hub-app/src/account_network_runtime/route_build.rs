@@ -157,13 +157,67 @@ pub(super) fn build_routes_selected(
                 Ok(snapshot) => snapshot,
                 Err(error) if is_peer_card_authority_conflict(&error) => {
                     tracing::warn!(peer = ?peer_account, ?error, "account network: contact card authority conflicts");
-                    unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-                    return Ok(());
+                    None
                 }
                 Err(error) => return Err(error.into()),
             };
             let Some(snapshot) = snapshot else {
                 unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
+                if accepted_peers.contains(&peer_account) {
+                    // Current peer-root evidence independently authorizes mailbox encryption
+                    // and known-contact admission while live-card synchronization is pending.
+                    if let Ok(manifest) = crate::delivery_retry::recipient_devices::current_manifest(
+                        app,
+                        identity.account_id(),
+                        peer_account,
+                    ) {
+                        let endpoints = manifest
+                            .id_body
+                            .active_devices
+                            .as_slice()
+                            .iter()
+                            .map(|entry| entry.iroh_endpoint_id)
+                            .collect::<BTreeSet<_>>();
+                        known_endpoints.extend(endpoints.iter().copied());
+                        peer_endpoints.insert(peer_account, endpoints);
+                        match DeliveryRetryRoute::new_mailbox_fallback(
+                            app,
+                            Arc::clone(&device),
+                            identity.account_id(),
+                            peer_account,
+                        ) {
+                            Ok(route) => {
+                                delivery.push(route);
+                                delivery_peers.insert(peer_account);
+                            }
+                            Err(error) => tracing::debug!(
+                                ?peer_account,
+                                ?error,
+                                "account network: cardless mailbox placement remains pending"
+                            ),
+                        }
+                        if let Ok(candidates) =
+                            crate::delivery_retry::recipient_devices::refresh_candidates(
+                                app,
+                                identity.account_id(),
+                                peer_account,
+                                now_ms()?,
+                            )
+                            && let Some(candidate) = candidates.first()
+                        {
+                            contact_refresh.push((
+                                (peer_account, candidate.device_id, candidate.generation),
+                                ManifestRefreshRetryRoute::new_for_contact(
+                                    identity.account_id(),
+                                    peer_account,
+                                    candidate.device_id,
+                                    candidate.generation,
+                                    candidate.destination.clone(),
+                                ),
+                            ));
+                        }
+                    }
+                }
                 return Ok(());
             };
             if accepted_peers.contains(&peer_account) {

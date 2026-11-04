@@ -283,3 +283,80 @@ fn shared_clones_allow_one_contact_and_two_global_fetches_until_last_job_release
     drop(second);
     assert!(clone.enter(account, peer).is_ok());
 }
+
+#[tokio::test(start_paused = true)]
+async fn foreground_wait_keeps_original_deadline_and_detached_contact_guard() {
+    let coordinator = AcquisitionCoordinator::new();
+    let account = hub_core::ids::AccountId::from_bytes([1; 32]);
+    let peer = hub_core::ids::AccountId::from_bytes([2; 32]);
+    let held = coordinator.enter(account, peer).unwrap();
+    let detached = held.clone();
+    drop(held);
+    let deadline = tokio::time::Instant::now() + super::super::fetch::MAX_FETCH_TIME;
+    let waiting = coordinator.enter_until(account, peer, deadline);
+    tokio::pin!(waiting);
+    std::future::poll_fn(|cx| {
+        assert!(waiting.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    tokio::time::advance(std::time::Duration::from_secs(2)).await;
+    drop(detached);
+    let admitted = waiting.await.unwrap();
+    assert_eq!(admitted.deadline, deadline);
+    assert!(matches!(
+        coordinator.enter_until(account, peer, deadline).await,
+        Err(AcquisitionError::Transport(
+            hub_net::protocols::mailbox::ClientError::Timeout
+        ))
+    ));
+    drop(admitted);
+    assert!(coordinator.enter(account, peer).is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn server_contention_retries_after_its_delay_without_resetting_the_turn() {
+    let f = Fixture::new();
+    let account = f.peer.account();
+    let peer = f.local.account();
+    let (mut source, locator) = publication(&f);
+    source.retry_later = 1;
+    let started = tokio::time::Instant::now();
+    let turn = AcquisitionCoordinator::new()
+        .opportunity(
+            Arc::new(f.store),
+            latest(account, peer, locator, None),
+            std::slice::from_ref(&source),
+            1000,
+            &mut Entropy(80),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(turn.state, AcquisitionState::Latest(_)));
+    assert_eq!(turn.pages, 2);
+    assert_eq!(source.calls.lock().unwrap().len(), 3);
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+}
+
+#[tokio::test(start_paused = true)]
+async fn repeated_server_contention_preserves_the_alternate_sources_request_allowance() {
+    let f = Fixture::new();
+    let account = f.local.account();
+    let mut first = Source::plain(1, RecordKind::RECOVERY, 1);
+    first.retry_later = usize::MAX;
+    let sources = [first, Source::plain(2, RecordKind::RECOVERY, 1)];
+    let turn = AcquisitionCoordinator::new()
+        .opportunity(
+            Arc::new(f.store),
+            recovery(account, None),
+            &sources,
+            1000,
+            &mut Entropy(90),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(turn.state, AcquisitionState::Staged));
+    assert_eq!(sources[0].calls.lock().unwrap().len(), 2);
+    assert_eq!(sources[1].calls.lock().unwrap().len(), 1);
+    assert_eq!(turn.pages, 1);
+}

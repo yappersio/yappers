@@ -98,10 +98,33 @@ impl ContactAttemptRuntime<'_> {
             })
             .await?;
         let prepared = Arc::new(prepared);
+        let access = self
+            .disk(deadline, move |store| {
+                store
+                    .mailbox()
+                    .load_ticket(
+                        key.account,
+                        store
+                            .mailbox()
+                            .load_send(key)?
+                            .ok_or(MailboxError::NotFound)?
+                            .row
+                            .peer,
+                    )?
+                    .map(|ticket| ticket.mailbox_access())
+                    .transpose()
+                    .map(Option::flatten)
+            })
+            .await?;
+        let scoped = access
+            .as_ref()
+            .map(|access| self.catalog.with_peer_access(access))
+            .transpose()
+            .map_err(|_| ContactAttemptError::Worker)?;
         let connection = ContactConnection::connect(
             self.client,
             self.endpoint,
-            self.catalog,
+            scoped.as_ref().unwrap_or(self.catalog),
             prepared.ticket().clone(),
             facts.now_ms,
             deadline,

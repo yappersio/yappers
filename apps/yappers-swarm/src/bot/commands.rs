@@ -128,10 +128,12 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             swarm_hooks::network_start_fault(&bot.state, a.bool_or("arm", false))
                 .map_err(|e| CmdError::new("network_start_fixture", e))
         }
-        "coverage_sibling_interests" => {
-            swarm_hooks::sibling_wake_fixture(&bot.state, a.opt_str("spaceId"))
-                .map_err(|e| CmdError::new("sibling_interests_fixture", e))
-        }
+        "coverage_sibling_interests" => swarm_hooks::sibling_wake_fixture(
+            &bot.state,
+            a.opt_str("spaceId"),
+            a.bool_or("inspect", false),
+        )
+        .map_err(|e| CmdError::new("sibling_interests_fixture", e)),
         "coverage_foreground_mailbox" => {
             swarm_hooks::foreground_mailbox(&bot.state);
             Ok(json!({"queued":true}))
@@ -141,6 +143,20 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .map_err(|e| CmdError::new("mailbox_fixture", e))
         }
         "mailbox_status" => Ok(to_json(&bot.state.mailbox_settings().await?)?),
+        "mailbox_check" => {
+            let setting =
+                serde_json::from_value(args).map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(&bot.state.check_mailbox_change(setting).await?)?)
+        }
+        "mailbox_confirm" => {
+            let setting = serde_json::from_value(args["settings"].clone())
+                .map_err(|e| CmdError::bad_args(e.to_string()))?;
+            Ok(to_json(
+                &bot.state
+                    .confirm_mailbox_change(setting, a.str("confirmation")?, a.str("language")?)
+                    .await?,
+            )?)
+        }
         "mailbox_set" => {
             let setting =
                 serde_json::from_value(args).map_err(|e| CmdError::bad_args(e.to_string()))?;
@@ -189,7 +205,19 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
             )
             .await
         }
+        "space_around" => to_json(
+            &bot.state
+                .scoped_channel_messages_around(
+                    a.str("spaceId")?,
+                    a.str("channelId")?,
+                    a.str("operationId")?,
+                    20,
+                )
+                .await?,
+        ),
         "spaces" => Ok(to_json(&bot.state.scoped_list_spaces().await?)?),
+        "space_history" => swarm_hooks::history_evidence(&bot.state, a.str("spaceId")?)
+            .map_err(|e| CmdError::new("history_evidence", e)),
         "create_space" => create_space(bot, &a).await,
         "space_channels" => Ok(to_json(
             &bot.state.scoped_space_channels(a.str("spaceId")?).await?,
@@ -993,7 +1021,7 @@ async fn redeem_join_link(bot: &Bot, a: &Args<'_>) -> CmdResult {
 }
 
 async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
-    to_json(
+    let mut sent = to_json(
         &bot.state
             .scoped_send_text_for_request(
                 a.str("spaceId")?,
@@ -1001,10 +1029,22 @@ async fn send_space(bot: &Bot, a: &Args<'_>) -> CmdResult {
                 a.str("text")?,
                 None,
                 a.strings("mentions"),
-                None,
+                a.opt_str("requestId"),
             )
             .await?,
-    )
+    )?;
+    signed_space_time(bot, &a.str("spaceId")?, &mut sent);
+    Ok(sent)
+}
+
+pub(super) fn signed_space_time(bot: &Bot, space: &str, sent: &mut Value) {
+    let Some(id) = sent["operationId"].as_str().map(str::to_owned) else {
+        return;
+    };
+    match swarm_hooks::space_message_time(&bot.state, space.to_owned(), id) {
+        Ok(created) => sent["createdAtMs"] = json!(created),
+        Err(error) => sent["historyEvidenceError"] = json!(error),
+    }
 }
 
 async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
@@ -1041,13 +1081,14 @@ async fn send_space_files(bot: &Bot, a: &Args<'_>) -> CmdResult {
             // harness retries with a new one, so it lets the old one go.
             let _ = bot
                 .state
-                .discard_space_attachment_selection(space, channel, token);
+                .discard_space_attachment_selection(space.clone(), channel, token);
         }
         to_json(&response?)
     }
     .await;
     let _ = std::fs::remove_dir_all(&folder);
     let mut sent = result?;
+    signed_space_time(bot, &space, &mut sent);
     sent["files"] = Value::Array(summaries);
     Ok(sent)
 }
@@ -1219,6 +1260,10 @@ async fn dump(bot: &Bot, a: &Args<'_>) -> CmdResult {
 
 async fn space_detail(bot: &Bot, space: &str) -> Value {
     let mut detail = json!({ "spaceId": space });
+    match swarm_hooks::history_evidence(&bot.state, space.to_owned()) {
+        Ok(evidence) => detail["history"] = evidence,
+        Err(error) => detail["historyError"] = json!(error),
+    }
     match bot.state.scoped_space_channels(space.to_owned()).await {
         Ok(channels) => {
             let channels = to_json(&channels).unwrap_or_default();

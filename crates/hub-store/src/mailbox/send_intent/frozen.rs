@@ -115,7 +115,7 @@ pub fn materialize_send(
         .collect::<MailboxResult<Vec<_>>>()?;
     Ok(FrozenSend { inner, headers })
 }
-fn header(
+pub(super) fn header(
     row: &ClientSendRow,
     ticket: &StoreTicket,
     not_after: u64,

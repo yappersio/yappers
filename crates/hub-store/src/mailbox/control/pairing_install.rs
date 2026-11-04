@@ -13,8 +13,56 @@ impl crate::Store {
     pub fn install_pairing_mailbox(
         &self,
         authority: PreparedAuthority,
-        mut mailbox: Option<PreparedControlImage>,
+        mailbox: Option<PreparedControlImage>,
     ) -> MailboxResult<()> {
+        self.install_mailbox_with_updates(authority, mailbox, &[])
+    }
+
+    /// Installs the verified root choice and its per-friend jobs atomically.
+    pub fn install_mailbox_with_updates(
+        &self,
+        authority: PreparedAuthority,
+        mut mailbox: Option<PreparedControlImage>,
+        jobs: &[hub_core::mailbox::storage_types::client_enrollment::ClientMailboxUpdate],
+    ) -> MailboxResult<()> {
+        if !jobs.is_empty()
+            && mailbox.as_ref().is_none_or(|image| {
+                jobs.iter().any(|job| {
+                    job.account != image.state.account
+                        || job.generation != image.state.authority_epoch
+                })
+            })
+        {
+            return Err(MailboxError::StateChanged);
+        }
+        if !jobs.is_empty() {
+            let identity = self
+                .local_identity()?
+                .ok_or(MailboxError::PendingAuthority)?;
+            if identity.kind() != crate::LocalIdentityKind::Root {
+                return Err(MailboxError::InvalidInput(
+                    "mailbox switch requires main device",
+                ));
+            }
+            let image = mailbox.as_ref().ok_or(MailboxError::PendingAuthority)?;
+            for route in image.state.own_authority.decode()?.routes.as_slice() {
+                let store = route.decode()?.store.decode()?.store_id;
+                let check = self
+                    .mailbox()
+                    .mailbox_check(identity.account_id(), store)?
+                    .ok_or(MailboxError::PendingAuthority)?;
+                if !check.confirmed
+                    || !check.final_verification
+                    || check.passed != 63
+                    || check.cleanup_pending
+                    || check.source_generation.checked_add(1) != Some(image.state.authority_epoch)
+                {
+                    return Err(MailboxError::InvalidInput(
+                        "checked typed mailbox confirmation required",
+                    ));
+                }
+            }
+        }
         let _identity = self
             .account_backup_guard
             .lock()
@@ -34,6 +82,7 @@ impl crate::Store {
         if let Some(mailbox) = &mut mailbox {
             apply_control_sequence(&tx, std::slice::from_mut(mailbox))?;
         }
+        crate::mailbox::switching::queue_updates(&tx, jobs)?;
         tx.commit()?;
         Ok(())
     }

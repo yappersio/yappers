@@ -41,13 +41,10 @@ use super::{
     SpaceRecord,
     plan::{HOLD_CLASSES, MASK_CLASSES, PlanEntry, PlanModeration, PlanSegment, hub_skew_ms},
 };
-use crate::{
-    config::Config,
-    orch::{
-        ledger::{self, Ledger},
-        plan::Plan,
-        verify::{Finding, history_entitles},
-    },
+use crate::orch::{
+    ledger::{self, Ledger},
+    plan::Plan,
+    verify::{Finding, history_entitles},
 };
 
 const DAY_MS: u64 = 86_400_000;
@@ -463,7 +460,6 @@ fn wrongly_held(released: Released) -> (&'static str, Fault) {
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn verify(
-    config: &Config,
     plan: &Plan,
     ledger: &Ledger,
     records: &[SpaceRecord],
@@ -771,7 +767,12 @@ pub fn verify(
             });
             let sent_at = expected.signed.0;
             for (device, account, dump) in &devices {
-                if !history_entitles(config, space, account, probe.sent_at.unwrap_or(sent_at)) {
+                if !history_entitles(
+                    space,
+                    account,
+                    probe.channel_id.as_deref().unwrap_or_default(),
+                    sent_at,
+                ) {
                     continue;
                 }
                 let reviewer = moderators.contains(*account) || *account == probe.author;
@@ -1111,6 +1112,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::config::Config;
     use crate::{
         orch::{
             ledger::{MemberRecord, SpaceRecord as LedgerSpace},
@@ -1127,7 +1129,6 @@ mod tests {
     const CHANNEL: &str = "C";
 
     struct World {
-        config: Config,
         plan: Plan,
         ledger: Ledger,
         record: SpaceRecord,
@@ -1150,6 +1151,10 @@ mod tests {
                         account: member,
                         started_at: Some(0),
                         joined_at: Some(1),
+                        history: BTreeMap::from([(
+                            CHANNEL.to_owned(),
+                            super::super::super::history::ChannelHistory::AllRetained,
+                        )]),
                         ..MemberRecord::default()
                     },
                 );
@@ -1186,7 +1191,6 @@ mod tests {
                 ..SpaceRecord::default()
             };
             Self {
-                config,
                 plan,
                 ledger,
                 record,
@@ -1307,7 +1311,6 @@ mod tests {
             dumps: &BTreeMap<String, Result<Value, String>>,
         ) -> ModerationVerification {
             verify(
-                &self.config,
                 &self.plan,
                 &self.ledger,
                 std::slice::from_ref(&self.record),

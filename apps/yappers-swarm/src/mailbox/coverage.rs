@@ -12,6 +12,37 @@ pub struct Stores {
     pub env: Vec<(String, String)>,
 }
 impl Stores {
+    /// Restricts a run-owned local service before a switch; never touches operator services.
+    pub async fn allow_only(
+        &mut self,
+        index: usize,
+        account: hub_core::ids::AccountId,
+    ) -> Result<(), String> {
+        if self.mode != EndpointMode::LocalOnly {
+            return Err("private switch coverage is local only".into());
+        }
+        self.down(index).await?;
+        let identity = Arc::new(
+            HostIdentity::open(
+                &self.root.join(index.to_string()),
+                StoreId::from_bytes([0x61 + index as u8; 16]),
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        let service = HostedService::start(
+            identity,
+            ServeOptions {
+                mode: self.mode,
+                bind_port: Some(self.ports[index]),
+                allowed_accounts: std::collections::BTreeSet::from([account]),
+                ..ServeOptions::default()
+            },
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        self.services[index] = Some(service);
+        Ok(())
+    }
     pub async fn start(root: PathBuf, count: usize, mode: EndpointMode) -> Result<Self, String> {
         std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let mut services = Vec::new();

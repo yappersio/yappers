@@ -104,6 +104,11 @@ impl WakeSink for Refusing {
 #[tokio::test]
 async fn gateway_batch_refusals_and_count_mismatches_preserve_the_bounded_durable_retry() {
     for (result, wait) in [
+        (Err(BatchError::Retry), 1_000),
+        (
+            Err(BatchError::RateLimited(std::time::Duration::ZERO)),
+            1_000,
+        ),
         (Err(BatchError::Refused), 60_000),
         (
             Err(BatchError::RateLimited(std::time::Duration::from_secs(180))),
@@ -116,11 +121,13 @@ async fn gateway_batch_refusals_and_count_mismatches_preserve_the_bounded_durabl
         (Ok(Vec::new()), 60_000),
     ] {
         let f = committed_wake().await;
+        let turn = super::super::push::flush_turn_with(&Refusing(result), &f.service)
+            .await
+            .unwrap();
+        assert_eq!(turn.attempted, 1);
         assert_eq!(
-            super::super::push::flush_with(&Refusing(result), &f.service)
-                .await
-                .unwrap(),
-            1
+            turn.retry_after,
+            Some(std::time::Duration::from_millis(wait))
         );
         let mut before = f.clock;
         before.wall_ms += wait - 1;

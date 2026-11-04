@@ -248,7 +248,8 @@ const PREVIEW_SERVER = {
 };
 
 function mailboxFor({ onboarding, server, offline, serverDown }) {
-  return {choice:server?"custom":"operator",customSources:server?[structuredClone(PREVIEW_MAILBOX_SOURCE)]:null,
+  return {accountId:onboarding?null:LOCAL_ACCOUNT_ID,canChange:!onboarding,pendingDevices:0,
+    choice:server?"custom":"operator",customSources:server?[structuredClone(PREVIEW_MAILBOX_SOURCE)]:null,
     operatorAvailable:!onboarding,...mailboxConfiguration(!onboarding, server?[PREVIEW_MAILBOX_SOURCE]:[]),
     deliveryHealth: offline || serverDown ? "unavailable" : onboarding ? "unknown" : "healthy"};
 }

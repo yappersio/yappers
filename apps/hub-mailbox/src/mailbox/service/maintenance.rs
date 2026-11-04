@@ -29,6 +29,7 @@ impl Shared {
         }
         // Hints are disposable; the round-robin store scan covers a busy/full cursor.
     }
+    #[cfg(test)]
     pub(in crate::mailbox) fn maintenance_pending(&self) -> bool {
         self.maintenance
             .try_lock()
@@ -41,7 +42,7 @@ impl Shared {
             self.store()?.maintenance_turn(sample, &mut cursor)
         })();
         match result {
-            Ok(progress) => progress,
+            Ok(progress) => progress.more_due_work,
             Err(error) => {
                 tracing::warn!(target: "hub_mailbox::mailbox", error_code = ?error.code(),
                     "mailbox maintenance failed");

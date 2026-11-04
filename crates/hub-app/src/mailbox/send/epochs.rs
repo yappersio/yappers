@@ -37,6 +37,9 @@ pub(crate) fn refresh(
         .map(|ticket| ticket.stores())
         .transpose()?
         .unwrap_or_default();
+    if let Some(ticket) = &ticket {
+        row = repo.retarget_unsaved_send(key, ticket, now_ms)?;
+    }
     let destinations = row.destinations.clone();
     for encoded in destinations.as_slice() {
         let destination = encoded.decode()?;

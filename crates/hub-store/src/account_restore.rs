@@ -2325,7 +2325,7 @@ mod tests {
             manifest: old_manifest.clone(),
             card: old_card.clone(),
             routes: RecoveryRoutes::new(vec![]).unwrap(),
-            ext: postcard::from_bytes(&[3, 2, 1, 7]).unwrap(),
+            ext: postcard::from_bytes(&[3, 4, 1, 7]).unwrap(),
         };
         let verified = store
             .prepare_account_restore_history(&snapshot, &history)

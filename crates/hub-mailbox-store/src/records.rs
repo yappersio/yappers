@@ -79,6 +79,13 @@ impl Store {
     ) -> Result<RecordMutation> {
         authority::understood(request)?;
         let access = self.current_slot(tx, actor, context)?;
+        let roster = self
+            .current_allocation(tx, access.allocation)?
+            .roster
+            .decode()?;
+        if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+            return Err(StoreError::AllocationClosed);
+        }
         let head = request.head.decode()?;
         policy::page_shape(&head, request.page_index, request.page.as_slice())?;
         let publisher = self.current_publisher_slot(tx, access.allocation, head.publisher_slot)?;
@@ -156,6 +163,13 @@ impl Store {
     /// Advances restart-safe record expiry/abandonment and bounded physical page reclamation.
     pub fn cleanup_records(&self, clock: ClockSample) -> Result<StoreCommit<usize>> {
         self.write(clock, true, |tx, now| self.maintain_records_tx(tx, now))
+    }
+
+    pub(crate) fn cleanup_record_work(
+        &self,
+        clock: ClockSample,
+    ) -> Result<StoreCommit<crate::MaintenanceOutcome>> {
+        self.write(clock, true, |tx, now| self.maintain_record_work_tx(tx, now))
     }
 
     pub(crate) fn cancel_record_candidates_tx(

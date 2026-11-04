@@ -413,6 +413,20 @@ impl PeerOwnerQueue {
     }
 }
 
+fn replace_active_route(
+    key: RetryRouteKey,
+    cancellations: &mut BTreeMap<RetryRouteKey, oneshot::Sender<()>>,
+    owners: &mut PeerOwnerQueue,
+) {
+    if let Some(cancel) = cancellations.remove(&key) {
+        // The old owner keeps its slot until its future drops. Its replacement
+        // then resolves the new route, rather than parking new work behind a
+        // stale manifest/card snapshot.
+        owners.queue([key], DeliveryRetryTrigger::NewWork);
+        let _ = cancel.send(());
+    }
+}
+
 struct ActiveBatch {
     remaining: BTreeSet<RetryRouteKey>,
     report: DeliveryRetryRuntimeReport,
@@ -548,6 +562,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         }
                         if changed {
                             peer_backoff.remove(&key);
+                            replace_active_route(key, &mut active_cancellations, &mut owners);
                         }
                         Ok(changed)
                     };
@@ -566,6 +581,10 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         fail_explicit_route(&mut explicit_retries, key);
                         if let Some(cancel) = active_cancellations.remove(&key) {
                             let _ = cancel.send(());
+                        }
+                        // A route replacement may already have sent cancellation.
+                        // Removal still joins that owner before acknowledging retirement.
+                        if owners.active.contains(&key) {
                             deferred_reply = reply.take();
                         }
                     }

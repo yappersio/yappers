@@ -158,9 +158,13 @@ pub(super) fn merge(
         discovery_ready: true,
         ext: hub_core::mailbox::sync_types::AuthorityKeyGeneration {
             key_epoch: state.ext.key_epoch,
+            initial_selection: state.ext.initial_selection,
             ..Default::default()
         },
     });
+    if row.ext.initial_selection.is_none() {
+        row.ext.initial_selection = state.ext.initial_selection;
+    }
     if row.account != state.account {
         return Err(MailboxError::Conflict);
     }

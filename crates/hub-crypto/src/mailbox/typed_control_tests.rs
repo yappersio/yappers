@@ -110,7 +110,7 @@ fn typed_service_and_recovery_issuance_match_independent_goldens() {
         Err(CryptoError::UnsupportedMailboxBody)
     ));
     let mut critical_roster = roster;
-    critical_roster.ext = postcard::from_bytes(&[3, 3, 1, 9]).unwrap();
+    critical_roster.ext = postcard::from_bytes(&[3, 9, 1, 9]).unwrap();
     assert!(matches!(
         recovery.sign_root_slot_roster(service.public_key(), critical_roster),
         Err(CryptoError::UnsupportedMailboxBody)

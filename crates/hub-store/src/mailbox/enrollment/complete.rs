@@ -7,6 +7,9 @@ pub(in crate::mailbox) fn complete_in_write(
     account: AccountId,
     roster: &hub_core::mailbox::provisioning::RootSlotRoster,
 ) -> MailboxResult<()> {
+    if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+        return Ok(());
+    }
     let target_key = key(b"enrollment/", account, roster.store_id);
     let proposals_key = key(b"slot-proposals/", account, roster.store_id);
     let pending = match get::<ClientPendingEnrollment>(tx, &target_key) {
@@ -82,6 +85,9 @@ pub(super) fn already_enrolled(
         return Ok(false);
     };
     let roster = row.roster.decode()?;
+    if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+        return Ok(false);
+    }
     if batch.context != *SlotProposalContext::enrollment(&roster.certificate.decode()?)?.digest() {
         return Ok(false);
     }

@@ -30,13 +30,16 @@ pub(super) async fn push(
     }
     // Establish P-only custody while the recipient can still publish the
     // asynchronous contact capabilities. Direct DMs alone do not prove that.
-    let endpoint =
-        call(exec, &b.devices[0], "fault_endpoint_id", json!({})).await?["endpointId"].clone();
+    let mut endpoints = Vec::new();
+    for device in &b.devices {
+        endpoints
+            .push(call(exec, device, "fault_endpoint_id", json!({})).await?["endpointId"].clone());
+    }
     call(
         exec,
         &a.devices[0],
         "coverage_deny",
-        json!({"deny":[endpoint]}),
+        json!({"deny":endpoints}),
     )
     .await?;
     let warm_nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-push-mailbox-ready");
@@ -181,6 +184,46 @@ pub(super) async fn sibling_wake(
     let (space, channel) = super::spaces::space_pair(exec, &a, &b, &bid).await?;
     let phone = &b.devices[0];
     let desktop = b.devices.get(1).ok_or("desktop sibling missing")?;
+    // M8 bootstraps a synced channel's first history as read. Settle that
+    // history before asking a distinct, subsequently unread message to wake it.
+    let prior_nonce = crate::nonce::item_nonce(exec.config.seed, "coverage-sibling-prior-history");
+    call(
+        exec,
+        &a.devices[0],
+        "send_space",
+        json!({"spaceId":space,"channelId":channel,
+        "text":crate::nonce::item_marker(&prior_nonce)}),
+    )
+    .await?;
+    let prior = poll(
+        exec,
+        desktop,
+        "space_find",
+        json!({"spaceId":space,"channelId":channel,
+        "nonce":prior_nonce}),
+        |_| true,
+    )
+    .await?;
+    poll(
+        exec,
+        desktop,
+        "coverage_sibling_interests",
+        json!({"inspect":true}),
+        |v| {
+            v["reads"].as_array().is_some_and(|reads| {
+                reads.iter().any(|r| {
+                    r["spaceId"] == space
+                        && r["channelId"] == channel
+                        && r["createdAtMs"].as_u64().is_some_and(|at| {
+                            prior["createdAtMs"]
+                                .as_u64()
+                                .is_some_and(|created| at >= created)
+                        })
+                })
+            })
+        },
+    )
+    .await?;
     let token = format!("swarm-{}-{}-first-slot", exec.config.seed, b.id);
     call(exec, phone, "push_test_register", json!({"token":token})).await?;
     call(

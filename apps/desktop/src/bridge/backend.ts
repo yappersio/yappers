@@ -645,6 +645,8 @@ export type RestoreBackupSearch =
       kind: "installed";
       version: string;
       contacts: number;
+      contactsWaiting: number;
+      contactsFailed: number;
       spaces: number;
       recordsLeft: number;
       ciphertextHash: string | null;

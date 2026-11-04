@@ -859,7 +859,7 @@ fn paginate_response(
     local_device: &DeviceKeyBundle,
     closure_id: hub_core::ids::ManifestRefreshClosureId,
     mailbox_ticket: Option<
-        hub_core::codec::CanonicalBytes<hub_core::mailbox::request::TicketExchange, 2479>,
+        hub_core::codec::CanonicalBytes<hub_core::mailbox::request::TicketExchange, 2927>,
     >,
 ) -> Result<PreparedManifestRefreshResponse, ManifestRefreshNetworkError> {
     let limit = usize::from(request.unsigned.limit);

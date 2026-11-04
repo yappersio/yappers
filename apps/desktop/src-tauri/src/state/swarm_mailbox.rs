@@ -1,4 +1,4 @@
-//! Coverage observations and lifecycle hooks, excluded from normal desktop/mobile builds.
+//! Coverage observations, fixtures and lifecycle hooks, excluded from normal desktop/mobile builds.
 use super::DesktopState;
 use serde_json::{Value, json};
 pub fn mailbox_state(state: &DesktopState, peer: Option<&str>) -> Result<Value, String> {
@@ -80,8 +80,32 @@ pub fn mailbox_state(state: &DesktopState, peer: Option<&str>) -> Result<Value, 
     } else {
         Value::Null
     };
+    let mut owned = Vec::new();
+    for id in repo
+        .owned_store_headers(identity.account_id())
+        .map_err(|e| e.to_string())?
+        .stores
+    {
+        let roster = repo
+            .store_control(identity.account_id(), id)
+            .map_err(|e| e.to_string())?
+            .ok_or("missing roster")?
+            .roster
+            .decode()
+            .map_err(|e| e.to_string())?;
+        owned.push(json!({"storeId":super::encode_id(id.as_bytes()),"closed":roster.ext.closed==Some(true),
+            "finalRead":repo.closed_mailbox_read(identity.account_id(),identity.device_id(),id,roster.revision).map_err(|e|e.to_string())?}));
+    }
+    let generation = owner
+        .as_ref()
+        .map_or(0, |owner| owner.row().authority_epoch);
+    let (total, staged, stored) = repo
+        .mailbox_update_progress(identity.account_id(), generation)
+        .map_err(|e| e.to_string())?;
     Ok(
-        json!({"owner":owner.is_some(),"certificate":certificate,"sources":sources,"peerTicket":peer_ticket}),
+        json!({"owner":owner.is_some(), "certificate":certificate, "sources":sources,"owned":owned,
+        "generation":generation,"updates":{"total":total,"staged":staged,"stored":stored},
+        "peerTicket":peer_ticket}),
     )
 }
 /// Author a genuinely expired signed request through the normal author at fixture time.
@@ -107,6 +131,13 @@ pub async fn expired_request(state: &DesktopState, code: &str) -> Result<Value, 
     )
 }
 
+/// Deliver the same generation-guarded notification as the native network monitor.
+pub async fn network_change(state: &DesktopState) -> Value {
+    let generation = state.network_change_generation();
+    let told = state.notify_network_change(generation).await;
+    json!({"notified":told.account, "generation":generation})
+}
+
 pub fn network_start_fault(state: &DesktopState, arm: bool) -> Result<Value, String> {
     let account = state
         .app
@@ -121,7 +152,11 @@ pub fn network_start_fault(state: &DesktopState, arm: bool) -> Result<Value, Str
     Ok(json!({"attempts":hub_app::swarm_hooks::network_start_attempts(account)}))
 }
 
-pub fn sibling_wake_fixture(state: &DesktopState, space: Option<String>) -> Result<Value, String> {
+pub fn sibling_wake_fixture(
+    state: &DesktopState,
+    space: Option<String>,
+    inspect: bool,
+) -> Result<Value, String> {
     if let Some(space) = space {
         let account = state
             .app
@@ -141,7 +176,30 @@ pub fn sibling_wake_fixture(state: &DesktopState, space: Option<String>) -> Resu
             true,
         )?;
     }
-    Ok(json!({"ready":state.app.swarm_sibling_wake_ready()}))
+    let reads = if inspect {
+        let account = state
+            .app
+            .store()
+            .local_identity()
+            .map_err(|e| e.to_string())?
+            .ok_or("account missing")?
+            .account_id();
+        state
+            .app
+            .store()
+            .room_scoped_read_markers(account)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(room, channel, p)| {
+                json!({"spaceId":super::encode_id(room.as_bytes()),
+                "channelId":super::encode_id(channel.as_bytes()),"createdAtMs":p.created_at_ms,
+                "operationId":super::encode_id(p.operation_id.as_bytes())})
+            })
+            .collect::<Vec<_>>()
+    } else {
+        vec![]
+    };
+    Ok(json!({"ready":state.app.swarm_sibling_wake_ready(),"reads":reads}))
 }
 
 /// Drives the same coalesced receive opportunity as a real foreground transition.

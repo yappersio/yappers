@@ -104,13 +104,25 @@ pub(crate) async fn import(
         catalog.pin(id).map(|pin| pin.service_key())
     })?;
     let discovery = verified.discovery()?;
+    let access = hub_crypto::mailbox::verify_peer_mailbox_access(
+        discovery.account_id,
+        &discovery.mailbox()?.bootstrap.decode()?,
+        &discovery.mailbox()?.authority.decode()?,
+    )?;
+    let scoped = catalog
+        .with_peer_access(&access)
+        .map_err(|_| FetchError::Identity)?;
+    let catalog = &scoped;
     let peer = discovery.account_id;
     // Hold the application-wide two-fetch/per-contact admission from before dial
     // through every blocking verification job, including cancellation.
-    let lease = context.acquisition.enter(local, peer)?;
-    let resources = context.resources.get(local)?;
     let began = Instant::now();
     let deadline = began + super::fetch::MAX_FETCH_TIME;
+    let lease = context
+        .acquisition
+        .enter_until(local, peer, deadline)
+        .await?;
+    let resources = context.resources.get(local)?;
     let locator = discovery.mailbox()?.authority.decode()?;
     let attempt = attempt_id(local, verified.exact().as_bytes());
     let sources = sources(
@@ -120,7 +132,7 @@ pub(crate) async fn import(
         &locator,
         now_ms,
         began,
-        began + super::fetch::MAX_FETCH_TIME / 2,
+        store_turn_deadline(deadline, 2)?,
     )
     .await;
     if sources.is_empty() {
@@ -155,10 +167,23 @@ pub(crate) async fn import(
         .map_err(|_| FetchError::Deadline)?
         .map_err(|_| FetchError::Poisoned)?;
     let request_discovery = verified.exact().clone();
-    let pins = catalog
-        .stores()
-        .map(|source| (source.pin().store_id(), source.pin().service_key()))
-        .collect::<Vec<_>>();
+    let pins = discovery
+        .mailbox()?
+        .authority
+        .decode()?
+        .routes
+        .as_slice()
+        .iter()
+        .map(|route| {
+            let intro = route.decode()?.store.decode()?;
+            Ok((
+                intro.store_id,
+                access
+                    .pin(intro.store_id)
+                    .ok_or(CanonicalWireError::NonCanonical)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, CanonicalWireError>>()?;
     let imported = timeout_at(
         deadline,
         tokio::task::spawn_blocking(move || {
@@ -193,7 +218,7 @@ pub(super) async fn sources(
         let Ok(intro) = route.store.decode() else {
             continue;
         };
-        let Some(configured) = catalog.get(intro.store_id) else {
+        let Some(configured) = catalog.route(intro.store_id) else {
             continue;
         };
         let Ok(turn_end) =

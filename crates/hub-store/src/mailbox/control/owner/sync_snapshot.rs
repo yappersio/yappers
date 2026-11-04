@@ -108,7 +108,7 @@ fn read_current(
         schema::MAILBOX_STORE_CONTROL,
         account.as_bytes(),
         16,
-        3,
+        hub_core::mailbox::sync_types::MAX_OWNED_STORES,
         ClientStoreControlRow::MAX_BODY_BYTES,
         |key, bytes| {
             let row = decode_canonical_body::<ClientStoreControlRow>(bytes)?;

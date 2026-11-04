@@ -473,9 +473,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            apps/desktop/package-lock.json
-            apps/website/package-lock.json
+          cache-dependency-path: apps/desktop/package-lock.json
 
       - name: Install cargo-deny 0.20.2
         run: cargo install cargo-deny --version 0.20.2 --locked
@@ -484,11 +482,6 @@ jobs:
         working-directory: apps/desktop
         run: npm ci
 
-      # The website audit needs only its lockfile; skipping install scripts keeps
-      # dependency code from running in this job.
-      - name: Install website dependencies
-        run: npm ci --ignore-scripts --prefix apps/website
-
       - name: Create dependency reports
         run: |
           mkdir -p supply-chain-reports
@@ -496,8 +489,6 @@ jobs:
           cargo metadata --format-version 1 --locked > supply-chain-reports/cargo-metadata.json
           npm ls --all --json --prefix apps/desktop > supply-chain-reports/npm-ls.json 2>&1 || true
           npm audit --audit-level=high --json --prefix apps/desktop > supply-chain-reports/npm-audit.json 2>&1 || true
-          npm ls --all --json --prefix apps/website > supply-chain-reports/npm-ls-website.json 2>&1 || true
-          npm audit --audit-level=high --json --prefix apps/website > supply-chain-reports/npm-audit-website.json 2>&1 || true
 
       - name: Check Rust advisories, bans, licenses, and sources
         run: cargo deny --locked -L error check advisories bans licenses sources
@@ -511,14 +502,6 @@ jobs:
         if: always()
         working-directory: apps/desktop
         run: npm audit --audit-level=high
-
-      # Reports high or critical advisories. Advisory until the DEP-02 triage
-      # (docs/operations/dependency-advisories.md) decides each one; the
-      # website is a secondary, separately deployed site.
-      - name: Audit website npm dependencies
-        if: always()
-        continue-on-error: true
-        run: npm audit --audit-level=high --prefix apps/website
 
       - name: Upload supply-chain reports
         if: always()

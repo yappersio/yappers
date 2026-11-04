@@ -98,7 +98,17 @@ pub fn issue_contact_ticket(
             issuer_device: device.device_id(),
             issuer_generation: device.generation(),
             signature: Ed25519Signature::from_bytes([0; 64]),
-            ext: Default::default(),
+            ext: hub_core::mailbox::ticket::ContactTicketExtensions {
+                provider_revision: Some(
+                    store
+                        .mailbox()
+                        .current_control_image(account)?
+                        .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
+                        .row()
+                        .authority_epoch,
+                ),
+                ..Default::default()
+            },
         },
     )?)
 }
@@ -196,6 +206,9 @@ pub fn compose_exchange(
         ticket: CanonicalBytes::from_value(&ticket)?,
         authority: discovery.mailbox()?.authority.clone(),
         signature: Ed25519Signature::from_bytes([0; 64]),
-        ext: Default::default(),
+        ext: hub_core::mailbox::request::TicketExchangeExtensions {
+            bootstrap: Some(discovery.mailbox()?.bootstrap.clone()),
+            ..Default::default()
+        },
     })?)
 }

@@ -148,6 +148,9 @@ pub(crate) fn approve(
                 .ok_or(CryptoError::SelectorMismatch)?
                 .decode()
                 .map_err(canonical)?;
+            if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+                continue;
+            }
             let secrets = roots(slot.store_id)?;
             if secrets.allocation() != slot.allocation
                 || roster.allocation != slot.allocation
@@ -230,6 +233,10 @@ pub(crate) fn approve(
         }
     }
     for exact in &rosters {
+        let roster = exact.decode().map_err(canonical)?;
+        if roster.ext.closed == Some(true) || roster.ext.provisional == Some(true) {
+            continue;
+        }
         if !named.contains(&exact.decode().map_err(canonical)?.store_id) {
             skipped.push(RootSlotSkip::NoProposal);
         }

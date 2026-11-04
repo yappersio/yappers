@@ -122,14 +122,14 @@ fn signed_read_preserves_nested_even_extensions_and_propagates_unknown_and_bound
     }
     let request = RecoveryReadRequest {
         version: WireVersion::new(),
-        unsigned: raw_unsigned(&core, &[3, 2, 1, 0xaa]),
+        unsigned: raw_unsigned(&core, &[3, 4, 1, 0xaa]),
         root_signature: Ed25519Signature::from_bytes([9; 64]),
     };
     let bytes = encode_canonical_body(&request).unwrap();
     let restored = decode_canonical_body::<RecoveryReadRequest>(&bytes).unwrap();
     assert_eq!(
         restored.unsigned.ext.unknown.iter().collect::<Vec<_>>(),
-        vec![(2, [0xaa].as_slice())]
+        vec![(4, [0xaa].as_slice())]
     );
     assert_eq!(encode_canonical_body(&restored).unwrap(), bytes);
     let critical = RecoveryReadRequest {
@@ -141,7 +141,7 @@ fn signed_read_preserves_nested_even_extensions_and_propagates_unknown_and_bound
         Err(CanonicalWireError::Unknown(UnknownPart::CriticalField(3)))
     ));
     for (size, valid) in [(251, true), (252, false)] {
-        let mut tail = vec![if size == 251 { 254 } else { 255 }, 1, 2, size as u8, 1];
+        let mut tail = vec![if size == 251 { 254 } else { 255 }, 1, 4, size as u8, 1];
         tail.extend(vec![0xaa; size]);
         let bounded = RecoveryReadRequest {
             unsigned: raw_unsigned(&core, &tail),

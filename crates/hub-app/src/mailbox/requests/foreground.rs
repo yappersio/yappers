@@ -306,6 +306,16 @@ impl HubApp {
                     .map_err(Box::new)?;
             return Ok(matches!(admitted, RequestAdmission::Published { .. }));
         }
+        let access = hub_crypto::mailbox::verify_peer_mailbox_access(
+            request.sender,
+            &request.mailbox()?.sender_bootstrap.decode()?,
+            &request.mailbox()?.authority.decode()?,
+        )
+        .map_err(hub_store::mailbox::MailboxError::from)?;
+        let scoped = catalog
+            .with_peer_access(&access)
+            .map_err(|_| ControlError::TrustBinding)?;
+        let catalog = &scoped;
         let exact = CanonicalBytes::from_value(&request.discovery())?;
         let verified = verify_discovery(event.account, exact, |store| {
             catalog.pin(store).map(|pin| pin.service_key())
@@ -314,7 +324,8 @@ impl HubApp {
         let locator = verified.discovery()?.mailbox()?.authority.decode()?;
         let admission = self
             .mailbox_acquisition
-            .enter_fetch(opportunity, event.peer)?;
+            .enter_fetch_until(opportunity, event.peer)
+            .await?;
         let resources = self
             .mailbox_resources
             .get(event.account)

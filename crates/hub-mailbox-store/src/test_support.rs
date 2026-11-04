@@ -47,18 +47,37 @@ impl Fixture {
             Plan::DEFAULT_CERTIFICATE,
             edit,
             TempDir::new().unwrap(),
+            None,
         )
     }
 
     pub(crate) fn with_plan(slots: usize, plan: Plan) -> Self {
-        Self::build(slots, plan, |_| {}, TempDir::new().unwrap())
+        Self::build(slots, plan, |_| {}, TempDir::new().unwrap(), None)
     }
 
     pub(crate) fn in_directory(dir: TempDir, slots: usize) -> Self {
-        Self::build(slots, Plan::DEFAULT_CERTIFICATE, |_| {}, dir)
+        Self::build(slots, Plan::DEFAULT_CERTIFICATE, |_| {}, dir, None)
     }
 
-    fn build(count: usize, plan: Plan, edit: impl FnOnce(&mut StoreConfig), dir: TempDir) -> Self {
+    pub(crate) fn private(count: usize, account: &hub_crypto::RootSigningKey) -> Self {
+        Self::build(
+            count,
+            Plan::DEFAULT_CERTIFICATE,
+            |config| {
+                config.allowed_accounts.insert(account.account_id());
+            },
+            TempDir::new().unwrap(),
+            Some(account),
+        )
+    }
+
+    fn build(
+        count: usize,
+        plan: Plan,
+        edit: impl FnOnce(&mut StoreConfig),
+        dir: TempDir,
+        account: Option<&hub_crypto::RootSigningKey>,
+    ) -> Self {
         assert!((1..=32).contains(&count));
         let service = MailboxSigningKey::from_seed([80; 32].into());
         let endpoint = MailboxSigningKey::from_seed([81; 32].into());
@@ -99,25 +118,25 @@ impl Fixture {
                 remote_endpoint: [u8::try_from(index).unwrap() + 100; 32],
             })
             .collect::<Vec<_>>();
+        let mut signup_body = SignupRequest {
+            allocation,
+            recovery_key: recovery.recovery_signing().public_key().into_bytes(),
+            recovery_encryption_key: recovery.recovery_encryption().public_key().into_bytes(),
+            requested_plan: None,
+            work: None,
+            signature: Ed25519Signature::from_bytes([0; 64]),
+            ext: Default::default(),
+        };
+        if let Some(account) = account {
+            account
+                .bind_mailbox_signup(store_id, service.public_key(), &mut signup_body)
+                .unwrap();
+        }
         let signup = recovery
             .recovery_signing()
             .sign_signup_describe(
                 Describe {
-                    signup: Some(
-                        CanonicalBytes::from_value(&SignupRequest {
-                            allocation,
-                            recovery_key: recovery.recovery_signing().public_key().into_bytes(),
-                            recovery_encryption_key: recovery
-                                .recovery_encryption()
-                                .public_key()
-                                .into_bytes(),
-                            requested_plan: None,
-                            work: None,
-                            signature: Ed25519Signature::from_bytes([0; 64]),
-                            ext: Default::default(),
-                        })
-                        .unwrap(),
-                    ),
+                    signup: Some(CanonicalBytes::from_value(&signup_body).unwrap()),
                     ext: Default::default(),
                 },
                 &contexts[0].exporter,

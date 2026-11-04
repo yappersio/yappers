@@ -219,6 +219,13 @@ impl MailboxExchange {
         if state.publisher_revision != page.publisher_revision {
             return self.reject_state(core, page.digest);
         }
+        let mut scoped = (*self.catalog).clone();
+        for roster in state.rosters.as_slice() {
+            scoped = scoped
+                .with_account_roster(account, &roster.decode().map_err(MailboxError::from)?)
+                .map_err(|_| MailboxError::PendingAuthority)?;
+        }
+        self.catalog = Arc::new(scoped);
         let prepared =
             match core
                 .app

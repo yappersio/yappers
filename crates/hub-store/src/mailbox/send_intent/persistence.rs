@@ -115,6 +115,7 @@ pub(super) fn save(
         )?;
     }
     save_usage(tx, &usage)?;
+    super::super::switching::observe_published(tx, row)?;
     super::retirement::index(tx, row)
 }
 fn own_topup_work(row: &ClientSendRow) -> MailboxResult<bool> {

@@ -27,6 +27,7 @@ pub struct ServiceConfig {
     pub(super) relays: BoundedVec<BoundedBytes<512>, 4>,
     pub(super) relay_hint: BoundedBytes<256>,
     pub(super) push_enabled: bool,
+    pub(super) allowed_accounts: std::collections::BTreeSet<hub_core::ids::AccountId>,
 }
 
 impl ServiceConfig {
@@ -50,6 +51,7 @@ impl ServiceConfig {
             relays: BoundedVec::new(Vec::new()).map_err(|_| ServiceConfigError::RelayCount)?,
             relay_hint: BoundedBytes::new(Vec::new()).map_err(|_| ServiceConfigError::RelayHint)?,
             push_enabled: false,
+            allowed_accounts: Default::default(),
         })
     }
 
@@ -81,6 +83,15 @@ impl ServiceConfig {
         self
     }
 
+    /// Restricts allocation owners; friends still use their existing write grants.
+    pub fn allowed_accounts(
+        mut self,
+        accounts: std::collections::BTreeSet<hub_core::ids::AccountId>,
+    ) -> Self {
+        self.allowed_accounts = accounts;
+        self
+    }
+
     /// Creates the reference store profile with a real native filesystem probe.
     pub fn store_config(&self, store_id: StoreId) -> StoreConfig {
         let mut config = StoreConfig::reference(
@@ -89,6 +100,7 @@ impl ServiceConfig {
             self.endpoint_key.public_key(),
         );
         let ownership = self.process_ownership.clone();
+        config.allowed_accounts = self.allowed_accounts.clone();
         config.capacity_probe = Some(Arc::new(move |path| {
             // Store-only blocking jobs can outlive the service future. Their
             // StoreConfig must retain the same instance lock until the DB closes.

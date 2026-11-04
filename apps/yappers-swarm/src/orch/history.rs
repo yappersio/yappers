@@ -1,0 +1,141 @@
+//! Exact signed history floors reported by each device's governance reader.
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+impl super::exec::Exec {
+    pub async fn refresh_history(
+        &self,
+        space: &str,
+        account: &str,
+        device: &str,
+    ) -> Result<(), String> {
+        let room = self.space_id(space).ok_or("Space ID missing")?;
+        let slot = self.fleet.slot(device).ok_or("device missing")?;
+        let answer = self
+            .fleet
+            .call(
+                &slot,
+                "space_history",
+                serde_json::json!({"spaceId":room}),
+                self.command_timeout(),
+            )
+            .await;
+        self.log.write(
+            &serde_json::json!({"event":"history_evidence", "space":space,
+            "account":account,"device":device,"evidence":answer.as_ref().ok().map(|v| &v.result),
+            "error":answer.as_ref().err().map(|e| e.code())}),
+        );
+        let answer = answer.map_err(|e| e.code())?;
+        let mut ledger = super::ledger::lock(&self.ledger);
+        if let Some(member) = ledger
+            .spaces
+            .get_mut(space)
+            .and_then(|s| s.members.get_mut(account))
+        {
+            record(member, &answer.result)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ChannelHistory {
+    NoAccess,
+    AllRetained,
+    FromAnchor {
+        created_at_ms: u64,
+        operation_id: String,
+    },
+}
+
+impl ChannelHistory {
+    #[must_use]
+    pub fn shows(&self, created_at_ms: u64) -> bool {
+        match self {
+            Self::NoAccess => false,
+            Self::AllRetained => true,
+            Self::FromAnchor {
+                created_at_ms: floor,
+                ..
+            } => created_at_ms >= *floor,
+        }
+    }
+}
+
+pub fn channels(evidence: &Value) -> Result<BTreeMap<String, ChannelHistory>, String> {
+    let channels: BTreeMap<String, ChannelHistory> =
+        serde_json::from_value(evidence["channels"].clone()).map_err(|e| e.to_string())?;
+    // Governance fails closed with MAX until an anchor's signed record is held.
+    if channels.values().any(|history| {
+        matches!(
+            history,
+            ChannelHistory::FromAnchor {
+                created_at_ms: u64::MAX,
+                ..
+            }
+        )
+    }) {
+        return Err("the signed anchor record is not available".into());
+    }
+    Ok(channels)
+}
+
+pub fn record(member: &mut super::ledger::MemberRecord, evidence: &Value) -> Result<(), String> {
+    let history = channels(evidence)?;
+    let membership = evidence["membershipOperationId"]
+        .as_str()
+        .ok_or("missing membership")?;
+    member.membership_operation_id = Some(membership.to_owned());
+    member.history = history;
+    Ok(())
+}
+
+/// Refreshes auxiliary fetch/moderation expectations; each final read is still judged
+/// against its own device's evidence, including malformed or missing evidence.
+pub fn record_dump(ledger: &mut super::ledger::Ledger, device: &str, dump: &Value) {
+    let Some(account) = ledger.devices.get(device).map(|d| d.account.clone()) else {
+        return;
+    };
+    for detail in dump["spaceDetails"].as_array().into_iter().flatten() {
+        if let Some(space) = ledger
+            .spaces
+            .values_mut()
+            .find(|space| space.space_id.as_deref() == detail["spaceId"].as_str())
+            && let Some(member) = space.members.get_mut(&account)
+        {
+            let _ = record(member, &detail["history"]);
+        }
+        for channel in detail["channels"].as_array().into_iter().flatten() {
+            for message in channel["messages"].as_array().into_iter().flatten() {
+                if let Some(marker) = message["content"]["text"]
+                    .as_str()
+                    .and_then(crate::nonce::item_of)
+                    && let Some(item) = ledger.items.get_mut(&marker)
+                {
+                    item.created_at_ms = message["createdAtMs"].as_u64();
+                }
+            }
+        }
+    }
+}
+
+#[must_use]
+pub fn entitles(
+    space: &super::ledger::SpaceRecord,
+    account: &str,
+    channel: &str,
+    created_at_ms: u64,
+) -> bool {
+    space.owner == account
+        || space
+            .members
+            .get(account)
+            .and_then(|member| member.history.get(channel))
+            .is_some_and(|history| history.shows(created_at_ms))
+}

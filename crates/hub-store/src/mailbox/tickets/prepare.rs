@@ -68,6 +68,7 @@ impl MailboxRepository<'_> {
             received.ticket.clone(),
             received.authority.clone(),
             None,
+            received.ext.bootstrap.clone(),
             TicketSource::current(latest),
         )
     }
@@ -95,6 +96,7 @@ impl MailboxRepository<'_> {
             exchange.ticket.clone(),
             exchange.authority.clone(),
             Some(exchange.certificate.clone()),
+            exchange.ext.bootstrap.clone(),
             TicketSource::current(latest),
         )
     }
@@ -129,6 +131,7 @@ impl MailboxRepository<'_> {
             request.mailbox()?.reply_ticket.clone(),
             request.mailbox()?.authority.clone(),
             Some(request.mailbox()?.certificate.clone()),
+            Some(request.mailbox()?.sender_bootstrap.clone()),
             TicketSource::current(latest),
         )
     }
@@ -138,6 +141,7 @@ impl MailboxRepository<'_> {
         ticket: CanonicalBytes<hub_core::mailbox::ticket::ContactTicket, 584>,
         authority: CanonicalBytes<AuthorityLocator, 1419>,
         certificate: Option<CanonicalBytes<DeviceCertificate, 262>>,
+        bootstrap: Option<CanonicalBytes<hub_core::mailbox::request::RequestBootstrap, 456>>,
         source: TicketSource<'_>,
     ) -> MailboxResult<PreparedTicket> {
         let TicketSource {
@@ -202,7 +206,10 @@ impl MailboxRepository<'_> {
             authority_fingerprint: latest.fingerprint(),
             revision,
             state: ClientTicketStatus::CURRENT,
-            ext: prior.map_or_else(Default::default, |row| row.ext),
+            ext: hub_core::mailbox::request::TicketExchangeExtensions {
+                bootstrap,
+                unknown: prior.map(|row| row.ext.unknown).unwrap_or_default(),
+            },
         };
         Ok(PreparedTicket {
             account,
@@ -250,6 +257,7 @@ impl MailboxRepository<'_> {
                 request.mailbox()?.reply_ticket.clone(),
                 request.mailbox()?.authority.clone(),
                 Some(request.mailbox()?.certificate.clone()),
+                Some(request.mailbox()?.sender_bootstrap.clone()),
                 TicketSource::candidate(candidate),
             )
         } else {
@@ -265,6 +273,7 @@ impl MailboxRepository<'_> {
                 exchange.ticket,
                 exchange.authority,
                 Some(exchange.certificate),
+                exchange.ext.bootstrap,
                 TicketSource::candidate(candidate),
             )
         }
@@ -327,6 +336,17 @@ fn nonregressing(
     old: &hub_core::mailbox::ticket::ContactTicket,
     new: &hub_core::mailbox::ticket::ContactTicket,
 ) -> MailboxResult<()> {
+    if new.ext.provider_revision.unwrap_or(0) < old.ext.provider_revision.unwrap_or(0) {
+        return Err(MailboxError::Stale);
+    }
+    let stores = |ticket: &hub_core::mailbox::ticket::ContactTicket| -> MailboxResult<std::collections::BTreeSet<StoreId>> {
+        ticket.stores.as_slice().iter().map(|store| Ok(store.decode()?.store_id)).collect()
+    };
+    if stores(old)? != stores(new)?
+        && new.ext.provider_revision.unwrap_or(0) <= old.ext.provider_revision.unwrap_or(0)
+    {
+        return Err(MailboxError::Stale);
+    }
     for before in old.stores.as_slice() {
         let before = before.decode()?;
         for after in new.stores.as_slice() {

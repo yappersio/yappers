@@ -24,6 +24,16 @@ impl MailboxRepository<'_> {
             .manifest()
             .map_err(|_| MailboxError::PendingAuthority)?;
         for mut approved in self.approved_slot_proposals(account)? {
+            if self
+                .store_control(account, approved.store)?
+                .is_some_and(|control| {
+                    control.roster.decode().map_or(true, |roster| {
+                        roster.ext.closed == Some(true) || roster.ext.provisional == Some(true)
+                    })
+                })
+            {
+                continue;
+            }
             if rows.len() < MAX_TARGETS && !rows.iter().any(|row| row.store == approved.store) {
                 let mut current = Vec::new();
                 for exact in approved.proposals.into_inner() {

@@ -212,7 +212,45 @@ impl AccountMailboxFetch {
             )?);
         }
         let selected = if fetch_network {
-            resources.fetch_stores(&headers.stores)?
+            let mut sources = Vec::new();
+            for service in &headers.stores {
+                let control = self
+                    .app
+                    .store()
+                    .mailbox()
+                    .store_control(self.account, *service)?
+                    .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?;
+                let roster = control.roster.decode()?;
+                if roster.ext.closed == Some(true) {
+                    let own = hub_crypto::mailbox::slot_id(
+                        self.device
+                            .derive_mailbox_slot(*service, roster.allocation)
+                            .map_err(hub_store::mailbox::MailboxError::from)?
+                            .public_key(),
+                        *service,
+                    )
+                    .map_err(hub_store::mailbox::MailboxError::from)?;
+                    if !roster
+                        .slots
+                        .as_slice()
+                        .iter()
+                        .any(|slot| slot.decode().is_ok_and(|slot| slot.slot == own))
+                    {
+                        continue;
+                    }
+                }
+                if roster.ext.closed != Some(true)
+                    || !self.app.store().mailbox().closed_mailbox_read(
+                        self.account,
+                        self.device.device_id(),
+                        *service,
+                        roster.revision,
+                    )?
+                {
+                    sources.push(*service);
+                }
+            }
+            resources.fetch_stores(&sources)?
         } else {
             Vec::new()
         };
@@ -275,7 +313,31 @@ impl AccountMailboxFetch {
             )
             .await
             {
-                Ok(Ok(reader)) => readers.push(reader),
+                Ok(Ok(mut reader)) => {
+                    let roster = self
+                        .app
+                        .store()
+                        .mailbox()
+                        .store_control(self.account, source)?
+                        .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
+                        .roster
+                        .decode()?;
+                    if roster.ext.closed == Some(true) {
+                        if reader
+                            .republish_roster(&mut opportunity, &mut OsEntropy)
+                            .await
+                            .is_err()
+                        {
+                            continue;
+                        }
+                        let mut id = [0; 16];
+                        hub_crypto::EntropySource::fill(&mut OsEntropy, &mut id)?;
+                        if reader.set_push(&mut opportunity, id, None).await.is_err() {
+                            continue;
+                        }
+                    }
+                    readers.push(reader);
+                }
                 Ok(Err(error)) => {
                     if matches!(error, FetchError::ControlFenced) {
                         // A source refusal is only a repair hint. The root recovery
@@ -305,6 +367,30 @@ impl AccountMailboxFetch {
         }
         self.replay_quarantine(&mut opportunity, &mut result)
             .await?;
+        for reader in &readers {
+            let service = super::fetch::FetchTransport::store_id(reader);
+            let roster = self
+                .app
+                .store()
+                .mailbox()
+                .store_control(self.account, service)?
+                .ok_or(hub_store::mailbox::MailboxError::PendingAuthority)?
+                .roster
+                .decode()?;
+            if roster.ext.closed == Some(true)
+                && opportunity
+                    .final_mailbox_empty(reader.reader())
+                    .await
+                    .unwrap_or(false)
+            {
+                self.app.store().mailbox().finish_closed_mailbox_read(
+                    self.account,
+                    self.device.device_id(),
+                    service,
+                    roster.revision,
+                )?;
+            }
+        }
         let report = result.fetch.get_or_insert_with(FetchReport::empty);
         report.items = MAX_FETCH_ITEMS - opportunity.remaining().0;
         report.charged_bytes = opportunity.charged_bytes();

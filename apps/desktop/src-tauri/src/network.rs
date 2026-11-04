@@ -1019,6 +1019,11 @@ impl DesktopNetwork {
             .and_then(|supervisor| supervisor.identity())
     }
 
+    pub(crate) fn mailbox_endpoint(&self) -> Option<hub_net::IrohEndpoint> {
+        self.full_supervisor()
+            .and_then(|supervisor| supervisor.mailbox_endpoint())
+    }
+
     /// Tells the running account endpoint that the device's network may have changed
     /// (`AccountNetworkSupervisor::network_change`); `false` while none runs.
     pub(crate) async fn network_change(&self) -> bool {

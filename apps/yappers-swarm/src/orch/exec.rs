@@ -1267,6 +1267,11 @@ impl Exec {
             );
         }
         let result = self.join_inner(space, member).await;
+        if let Ok((_, _, device)) = &result {
+            let _ = self
+                .refresh_history(&space.id, &member.account, device)
+                .await;
+        }
         let mut ledger = ledger::lock(&self.ledger);
         let record = ledger
             .spaces
@@ -1970,6 +1975,7 @@ impl Exec {
                 item.outcome = "ok".to_owned();
                 item.device = Some(done.device.clone());
                 item.sent_at = Some(done.answer.started_ms);
+                item.created_at_ms = done.answer.result["createdAtMs"].as_u64();
                 item.done_at = Some(done.answer.finished_ms);
                 item.attempts = done.attempts;
                 item.files = self.file_records(Some(&done.answer), &message.files);
@@ -2284,8 +2290,8 @@ impl Exec {
     /// [`PREFETCH_MEMBERS`] other members who stay -- never all of them, when
     /// more than one stays -- open up to [`PREFETCH_FILES`] of the author's
     /// files there that their history entitles them to read
-    /// ([`super::verify::history_entitles`]: in a `from_grant` Space nothing
-    /// from before a member's join), as people who saw them would have: the Space then has
+    /// ([`super::verify::history_entitles`], using the reported channel history),
+    /// as people who saw them would have: the Space then has
     /// holders besides the author, and the file check expects those files
     /// to stay fetchable by the members who did not open them
     /// (`file_fetch_failed`), while a file nobody opened
@@ -2321,10 +2327,17 @@ impl Exec {
         // check sees a member fetch them from the others after the removal.
         let openers = fetchers.len().saturating_sub(1).clamp(1, PREFETCH_MEMBERS);
         fetchers.truncate(openers);
-        // Each opener opens the author's first files its history entitles
-        // it to read: in a `from_grant` Space a member who joined later
-        // never sees what came before its join (the app hides it by
-        // design), so a fetch of those would only report the policy.
+        for account in &fetchers {
+            if let Some(device) = self
+                .account(account)
+                .devices
+                .iter()
+                .find(|device| self.fleet.slot(device).is_some_and(|slot| slot.is_online()))
+            {
+                let _ = self.refresh_history(&space.id, account, device).await;
+            }
+        }
+        // Each opener opens only what its current signed channel history shows.
         let per_fetcher: Vec<(String, Vec<PrefetchFile>)> = {
             let ledger = ledger::lock(&self.ledger);
             let Some(record) = ledger.spaces.get(&space.id) else {
@@ -2352,12 +2365,12 @@ impl Exec {
                     let files: Vec<PrefetchFile> = items
                         .iter()
                         .filter(|item| {
-                            item.sent_at.is_some_and(|sent| {
+                            item.created_at_ms.is_some_and(|created| {
                                 super::verify::history_entitles(
-                                    &self.config,
                                     record,
                                     &account,
-                                    sent,
+                                    item.channel.as_deref().unwrap_or_default(),
+                                    created,
                                 )
                             })
                         })

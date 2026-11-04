@@ -11,6 +11,8 @@
 //! the caller has installed the preferences too, so a crash at any point resumes from the same
 //! bytes. Preferences carry no signature: they apply only from a file no older than the newest
 //! backup this device knows (comparable apps restore settings from the newest backup only).
+mod friends;
+
 use crate::{
     HubApp, StateInvalidationScope,
     sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits},
@@ -54,6 +56,11 @@ pub struct AccountBackupAdoption {
     pub ciphertext_hash: [u8; 32],
     pub relation: AccountBackupVersionRelation,
     pub contacts: usize,
+    pub contacts_waiting: usize,
+    pub contacts_failed: usize,
+    pub omitted_records: u32,
+    pub omitted_preferences: u32,
+    pub omitted_metadata: u32,
     pub blocks: usize,
     pub spaces: usize,
     pub account_records_merged: usize,
@@ -343,6 +350,9 @@ impl HubApp {
         crate::account_view_publication::retry_view_publication(|| {
             self.rebuild_account_view(owner)
         })?;
+        let restored = self.current_account_view(owner)?;
+        let (contacts, contacts_waiting, contacts_failed) =
+            self.restore_backup_contact_list(root, identity, &snapshot, &restored)?;
         let _ = self.publish_state_invalidation(
             owner,
             [
@@ -351,23 +361,25 @@ impl HubApp {
                 StateInvalidationScope::NetworkRoutes,
             ],
         );
-        let restored = self.current_account_view(owner)?;
-        let contacts = snapshot
-            .contacts
+        let restored_blocks = self.store().account_blocks(owner)?;
+        let blocks = snapshot
+            .blocks
             .as_slice()
             .iter()
-            .filter(|contact| {
-                contact.state == hub_core::wire::ContactState::ACCEPTED
-                    && restored
-                        .snapshot
-                        .id_body
-                        .contacts
-                        .as_slice()
-                        .iter()
-                        .any(|actual| {
-                            actual.peer_account == contact.peer_account
-                                && actual.state == hub_core::wire::ContactState::ACCEPTED
-                        })
+            .filter(|block| restored_blocks.contains_key(&block.account_id))
+            .count();
+        let spaces = snapshot
+            .spaces
+            .as_slice()
+            .iter()
+            .filter(|space| {
+                restored
+                    .snapshot
+                    .id_body
+                    .space_directory
+                    .as_slice()
+                    .iter()
+                    .any(|current| current.room_id == space.room_id)
             })
             .count();
         Ok(AccountBackupAdoption {
@@ -376,10 +388,15 @@ impl HubApp {
             ciphertext_hash,
             relation,
             contacts,
-            blocks: snapshot.blocks.as_slice().len(),
-            spaces: snapshot.spaces.as_slice().len(),
+            contacts_waiting,
+            contacts_failed,
+            omitted_records: snapshot.omitted.account_records,
+            omitted_preferences: snapshot.omitted.preferences,
+            omitted_metadata: snapshot.omitted.metadata,
+            blocks,
+            spaces,
             account_records_merged,
-            account_records_left,
+            account_records_left: account_records_left + snapshot.omitted.account_records as usize,
             lanes_merged,
             lanes_left,
             preferences: (relation != AccountBackupVersionRelation::Older)
@@ -602,8 +619,24 @@ impl HubApp {
                 ));
             }
         }
-        let changed =
-            self.adopt_relationship_records(owner, peer, relationship.records.as_slice())?;
+        let mut conflicts = 0;
+        let changed = loop {
+            match self.adopt_relationship_records(owner, peer, relationship.records.as_slice()) {
+                Err(error)
+                    if conflicts < 3
+                        && matches!(
+                            error.downcast_ref::<hub_store::RelationshipStoreError>(),
+                            Some(
+                                hub_store::RelationshipStoreError::RetirementCasConflict
+                                    | hub_store::RelationshipStoreError::PublicationCasConflict
+                            )
+                        ) =>
+                {
+                    conflicts += 1;
+                }
+                result => break result?,
+            }
+        };
         Ok(if changed { new_lanes.len() } else { 0 })
     }
 }

@@ -1473,7 +1473,7 @@ impl<'a> Rows<'a> {
 
     /// The store under a batch's reads of `table`, if any.
     fn base_store(&self, table: Table) -> Option<&'a Store> {
-        if table == Table::LossSnapshots {
+        if matches!(table, Table::LossSnapshots | Table::WordFilterAdmissions) {
             Some(self.snapshots)
         } else {
             self.index
@@ -3219,6 +3219,14 @@ impl<'a> IndexBatch<'a> {
         let anchored = self.reconcile_anchor(operation_id, &row)?;
 
         let state = self.state()?;
+        if matches!(row.kind, ContentKind::Create | ContentKind::Edit) {
+            super::word_filter::admission::record(
+                &mut self.rows,
+                self.room_id,
+                operation_id,
+                &state,
+            )?;
+        }
         let first_of_chain = self.rows.get(Table::Chains, &chain.key())?.is_none();
         if first_of_chain {
             self.lane_stored(&chain, &state)?;

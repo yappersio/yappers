@@ -21,6 +21,25 @@ pub fn complete_store_enrollment(
     store: StoreId,
     now_ms: u64,
 ) -> Result<bool, InitialSetupError> {
+    complete(app, root, store, now_ms, true)
+}
+
+pub(in crate::mailbox) fn complete_staged(
+    app: &HubApp,
+    root: &RootVaultSession,
+    store: StoreId,
+    now_ms: u64,
+) -> Result<bool, InitialSetupError> {
+    complete(app, root, store, now_ms, false)
+}
+
+fn complete(
+    app: &HubApp,
+    root: &RootVaultSession,
+    store: StoreId,
+    now_ms: u64,
+    advertise: bool,
+) -> Result<bool, InitialSetupError> {
     let account = root.root().account_id();
     app.store()
         .mailbox()
@@ -66,7 +85,18 @@ pub fn complete_store_enrollment(
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .find(|roster| roster.store_id == store);
-    let roster = approve_roster(root, pin.service_key(), state.epoch, &pending, prior, slots)?;
+    let restricted = !advertise
+        && prior.as_ref().is_some_and(|roster| {
+            roster.ext.closed == Some(true) || roster.ext.provisional == Some(true)
+        });
+    let mut roster = approve_roster(root, pin.service_key(), state.epoch, &pending, prior, slots)?;
+    if restricted {
+        roster.ext.provisional = Some(true);
+        roster = root
+            .mailbox_root(store)?
+            .recovery_signing()
+            .sign_root_slot_roster(pin.service_key(), roster)?;
+    }
     let mut rosters = state.rosters.into_inner();
     rosters.retain(|value| {
         value
@@ -86,13 +116,15 @@ pub fn complete_store_enrollment(
         .current_control_image(account)?
         .ok_or(MailboxError::PendingAuthority)?;
     let authority_secret = MailboxSecret::from_bytes(owner.row().authority_mrs.into());
-    add_discovery_source(
-        root,
-        &mut state,
-        &pending,
-        &app.mailbox_providers()?,
-        &authority_secret,
-    )?;
+    if advertise {
+        add_discovery_source(
+            root,
+            &mut state,
+            &pending,
+            &app.mailbox_providers()?,
+            &authority_secret,
+        )?;
+    }
     let prepared_authority = app
         .store()
         .mailbox()
@@ -148,7 +180,7 @@ fn add_discovery_source(
     rebind_discovery(root, state, sources, additive.then_some(authority_secret))
 }
 
-pub(super) fn rebind_discovery(
+pub(in crate::mailbox) fn rebind_discovery(
     root: &RootVaultSession,
     state: &mut hub_core::mailbox::sync_types::MailboxSyncState,
     sources: Vec<super::super::discovery_binding::DiscoverySource>,
@@ -261,26 +293,30 @@ pub(in crate::mailbox) fn approve_roster(
     let certificate = pending.certificate.decode()?;
     let store = pending.store;
     let derived = root.mailbox_root(store)?;
-    let roster = derived.recovery_signing().sign_root_slot_roster(
-        service_key,
-        RootSlotRoster {
-            store_id: store,
-            allocation: certificate.allocation,
-            recovery_key: certificate.recovery_key,
-            recovery_encryption_key: certificate.recovery_encryption_key,
-            plan: certificate.plan,
-            certificate: pending.certificate.clone(),
-            revision: prior.as_ref().map_or(Ok(1), |roster| {
-                roster
-                    .revision
-                    .checked_add(1)
-                    .ok_or(InitialSetupError::Binding)
-            })?,
-            epoch,
-            slots: BoundedVec::new(enrolled)?,
-            signature: Ed25519Signature::from_bytes([0; 64]),
-            ext: prior.map(|roster| roster.ext).unwrap_or_default(),
-        },
-    )?;
+    let mut roster = RootSlotRoster {
+        store_id: store,
+        allocation: certificate.allocation,
+        recovery_key: certificate.recovery_key,
+        recovery_encryption_key: certificate.recovery_encryption_key,
+        plan: certificate.plan,
+        certificate: pending.certificate.clone(),
+        revision: prior.as_ref().map_or(Ok(1), |roster| {
+            roster
+                .revision
+                .checked_add(1)
+                .ok_or(InitialSetupError::Binding)
+        })?,
+        epoch,
+        slots: BoundedVec::new(enrolled)?,
+        signature: Ed25519Signature::from_bytes([0; 64]),
+        ext: prior.map(|roster| roster.ext).unwrap_or_default(),
+    };
+    root.root().bind_mailbox_roster(service_key, &mut roster)?;
+    roster.ext.introduction = Some(pending.introduction.clone());
+    roster.ext.closed = Some(false);
+    roster.ext.provisional = Some(false);
+    let roster = derived
+        .recovery_signing()
+        .sign_root_slot_roster(service_key, roster)?;
     Ok(roster)
 }

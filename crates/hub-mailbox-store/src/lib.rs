@@ -66,7 +66,7 @@ pub use group::{
     ReadyMutation,
 };
 pub use request_work::{VerifiedWork, WorkToVerify};
-pub use scheduling::MaintenanceCursor;
+pub use scheduling::{MaintenanceCursor, MaintenanceOutcome};
 pub use signup::SignupOptions;
 #[cfg(test)]
 mod test_support;

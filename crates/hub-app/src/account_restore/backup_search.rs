@@ -83,6 +83,8 @@ pub enum RestoreBackupSearchStatus {
     Installed {
         version: u64,
         contacts: usize,
+        contacts_waiting: usize,
+        contacts_failed: usize,
         spaces: usize,
         /// Signed records and lanes this device could not check yet: they stay out until a
         /// friend or device syncs them.
@@ -184,6 +186,7 @@ impl HubApp {
             until_ms: now_ms.saturating_add(SEARCH_WINDOW_MS),
             foreground: true,
         }));
+        self.account_restore.search.poke.notify_one();
     }
 
     /// The search's progress; `None` when this device has none.
@@ -263,6 +266,8 @@ impl HubApp {
         self.close_restore_backup_search(RestoreBackupSearchStatus::Installed {
             version: adoption.version.counter,
             contacts: adoption.contacts,
+            contacts_waiting: adoption.contacts_waiting,
+            contacts_failed: adoption.contacts_failed,
             spaces: adoption.spaces,
             records_left: adoption
                 .account_records_left
@@ -640,8 +645,18 @@ async fn or_cancel<T>(cancel: &CancellationToken, future: impl Future<Output = T
 }
 
 async fn run(app: Weak<HubApp>, mut search: Search, cancel: CancellationToken) {
-    let Some(window) = app.upgrade().and_then(|app| read_window(&app)) else {
-        return;
+    // A normal endpoint can start while its restore completion service is
+    // still retrying the mailbox. Keep its handler ready until Ready opens the search.
+    let window = loop {
+        let Some(app) = app.upgrade() else { return };
+        let wake = app.account_restore.search.poke.notified();
+        if let Some(window) = open_window(&app, unix_now_ms_saturating()) {
+            break window;
+        }
+        tokio::select! {
+            () = cancel.cancelled() => return,
+            () = wake => {}
+        }
     };
     let deadline = Instant::now()
         + Duration::from_millis(window.until_ms.saturating_sub(unix_now_ms_saturating()));

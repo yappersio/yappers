@@ -38,7 +38,10 @@ pub(super) fn request() -> RequestPlain {
     )
     .unwrap();
     ticket.issuer_generation = u32::MAX;
-    ticket.ext = ext();
+    ticket.ext = crate::mailbox::ticket::ContactTicketExtensions {
+        unknown: ext().unknown,
+        ..Default::default()
+    };
     result.ext.mailbox.as_mut().unwrap().reply_ticket =
         CanonicalBytes::from_value(&ticket).unwrap();
     let mut bootstrap = result.mailbox().unwrap().sender_bootstrap.decode().unwrap();

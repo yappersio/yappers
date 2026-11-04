@@ -337,7 +337,6 @@ impl Chaos {
                     let check = {
                         let ledger = ledger::lock(&exec.ledger);
                         verify_catch_up(
-                            &self.config,
                             &ledger,
                             &CatchUpScope {
                                 label: &label,
@@ -413,7 +412,6 @@ impl Chaos {
                     continue;
                 };
                 let check = verify_catch_up(
-                    &self.config,
                     ledger,
                     &CatchUpScope {
                         label: &label,

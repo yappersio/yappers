@@ -21,12 +21,16 @@ pub enum MailboxSetting {
     Custom {
         sources: CatalogSources,
     },
+    Mixed {
+        sources: CatalogSources,
+    },
 }
 impl MailboxSetting {
     pub(super) fn code(&self) -> &'static str {
         match self {
             Self::Operator => "operator",
             Self::Custom { .. } => "custom",
+            Self::Mixed { .. } => "mixed",
         }
     }
 }
@@ -65,16 +69,23 @@ impl DesktopMailboxSettings {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
     }
-    pub(super) fn selected<'a>(&'a self, choice: &'a MailboxSetting) -> &'a [MailboxCatalogSource] {
+    pub(super) fn selected(&self, choice: &MailboxSetting) -> Vec<MailboxCatalogSource> {
         match choice {
-            MailboxSetting::Operator => self.operator.as_slice(),
-            MailboxSetting::Custom { sources } => sources.as_slice(),
+            MailboxSetting::Operator => self.operator.as_slice().to_vec(),
+            MailboxSetting::Custom { sources } => sources.as_slice().to_vec(),
+            MailboxSetting::Mixed { sources } => {
+                let mut selected = sources.as_slice().to_vec();
+                selected.extend(self.operator.as_slice().first().cloned());
+                selected
+            }
         }
     }
     pub(super) fn sources(&self, choice: &MailboxSetting) -> Vec<MailboxCatalogSource> {
         let mut result = self.operator.as_slice().to_vec();
         let selected = match choice {
-            MailboxSetting::Custom { sources } => sources.as_slice(),
+            MailboxSetting::Custom { sources } | MailboxSetting::Mixed { sources } => {
+                sources.as_slice()
+            }
             _ => &[],
         };
         result.extend(
@@ -122,10 +133,17 @@ impl DesktopMailboxSettings {
         choice: &MailboxSetting,
         trusted: &hub_net::mailbox_catalog::MailboxCatalog,
     ) -> Result<Vec<hub_core::mailbox::ids::StoreId>, DesktopStateError> {
-        let selected = catalog::compile(self.selected(choice))
+        let selected = catalog::compile(&self.selected(choice))
             .map_err(|_| DesktopStateError::MailboxSettingsUnavailable)?;
+        if !selected.issues.is_empty()
+            || selected.catalog.stores().count() > 2
+            || matches!(choice,MailboxSetting::Custom {sources} if sources.as_slice().len()!=1)
+            || matches!(choice,MailboxSetting::Mixed {sources} if sources.as_slice().len()!=1 || self.operator.as_slice().is_empty())
+        {
+            return Err(DesktopStateError::MailboxSettingsUnavailable);
+        }
         let mut providers = Vec::new();
-        for store in selected.catalog.stores().take(2) {
+        for store in selected.catalog.stores() {
             if trusted
                 .pin(store.pin().store_id())
                 .is_none_or(|pin| pin.service_key() != store.pin().service_key())

@@ -64,6 +64,11 @@ pub fn packet(
         super::epochs::refresh(store, key, corrected_now_ms)?;
         return Ok(key);
     }
+    if let Some(ticket) = store.mailbox().load_ticket(key.account, intent.row.peer)? {
+        intent.row = store
+            .mailbox()
+            .retarget_unsaved_send(key, &ticket, corrected_now_ms)?;
+    }
     if intent.row.destinations.is_empty() {
         if store
             .mailbox()

@@ -20,6 +20,10 @@ pub struct MailboxPollReport {
     pub stores_selected: u8,
     /// Current slot readers established within the setup allowance.
     pub stores_connected: u8,
+    /// Store identities behind the bounded connection observation.
+    pub selected_store_ids: [Option<hub_core::mailbox::ids::StoreId>; 2],
+    /// Only services whose readers actually connected, in selected order.
+    pub connected_store_ids: [Option<hub_core::mailbox::ids::StoreId>; 2],
     /// Services with scoped setup failures.
     pub setup_failed: u8,
     /// Distinct store/copy pairs examined, at most 64.
@@ -41,7 +45,21 @@ impl MailboxPollReport {
     /// Projects counts without inventing message/receipt delivery from a body count.
     fn observed(result: &AccountFetchReport) -> Self {
         let fetch = result.fetch.as_ref();
+        let mut selected = result.selected.iter().copied();
+        let mut connected = result
+            .selected
+            .iter()
+            .copied()
+            .filter(|store| {
+                !result
+                    .setup_issues
+                    .iter()
+                    .any(|issue| issue.store == *store)
+            })
+            .take(result.connected);
         Self {
+            selected_store_ids: [selected.next(), selected.next()],
+            connected_store_ids: [connected.next(), connected.next()],
             stores_selected: u8::try_from(result.selected.len()).unwrap_or(u8::MAX),
             stores_connected: u8::try_from(result.connected).unwrap_or(u8::MAX),
             setup_failed: u8::try_from(result.setup_issues.len()).unwrap_or(u8::MAX),

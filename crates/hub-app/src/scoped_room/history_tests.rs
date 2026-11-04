@@ -463,6 +463,84 @@ fn a_member_joining_under_from_grant_reads_only_from_its_join() {
     assert_eq!(readable_texts(&owner, room_id, channel_id), expected);
 }
 
+#[test]
+fn a_signed_anchor_excludes_the_preceding_millisecond_on_each_read_path() {
+    let owner = TestAccount::create("history-anchor-owner");
+    let member = TestAccount::create("history-anchor-member");
+    let (room, channel) = room_with_members(&owner, &[], 1_000);
+    register_all(&[&owner, &member], room);
+    let rooms = owner.app.scoped_rooms();
+    rooms
+        .set_history_policy(
+            owner.device(),
+            room,
+            RoomHistoryEntitlement::FROM_GRANT,
+            2_000,
+        )
+        .unwrap();
+    let before = send(&owner, room, channel, "preanchor", 5_019);
+    let view = rooms
+        .scoped_message_view(owner.device(), room, channel, before)
+        .unwrap()
+        .unwrap();
+    rooms
+        .pin_message(owner.device(), room, channel, view.message_id, 5_019)
+        .unwrap();
+    assert_eq!(
+        rooms
+            .search_messages(owner.device(), room, channel, "preanchor", None, 20)
+            .unwrap()
+            .results
+            .len(),
+        1
+    );
+    let joined = join_through(&owner, &member, room, 5_000);
+    send(&owner, room, channel, "postanchor", 5_200);
+    catch_up(&owner, &member, room, channel);
+    let state = space_state(&member, room);
+    assert_eq!(
+        state.channel_history(member.account_id(), channel),
+        Some(hub_room::ScopedChannelHistory::FromAnchor(
+            hub_room::ScopedHistoryAnchor {
+                created_at_ms: 5_020,
+                operation_id: joined,
+            }
+        ))
+    );
+    assert_eq!(
+        index::history_position_time(owner.app.store(), before).unwrap(),
+        Some(5_019)
+    );
+    let reader = member.app.scoped_rooms();
+    assert_eq!(readable_texts(&member, room, channel), ["postanchor"]);
+    assert!(
+        reader
+            .scoped_message_view(member.device(), room, channel, before)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reader
+            .messages_around(member.device(), room, channel, before, 20)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        reader
+            .search_messages(member.device(), room, channel, "preanchor", None, 20)
+            .unwrap()
+            .results
+            .is_empty()
+    );
+    assert!(
+        reader
+            .pinned_messages(member.device(), room, channel, None)
+            .unwrap()
+            .messages
+            .is_empty()
+    );
+}
+
 /// A private channel's grant decides its grantee's history there: bob,
 /// granted `FROM_GRANT`, is shown only what follows his grant, while carol,
 /// granted `ALL_RETAINED`, reads the message sent before both grants too.

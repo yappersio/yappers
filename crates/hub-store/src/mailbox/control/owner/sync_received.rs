@@ -13,7 +13,7 @@ use hub_core::mailbox::{
 };
 use std::collections::BTreeMap;
 
-type Exact = CanonicalBytes<ReceivedTicket, 2103>;
+type Exact = CanonicalBytes<ReceivedTicket, 2551>;
 
 #[cfg(test)]
 mod tests;
@@ -40,7 +40,7 @@ pub(super) fn read(read: &redb::ReadTransaction, account: AccountId) -> MailboxR
                     peer: row.peer,
                     ticket: row.ticket,
                     authority: row.authority,
-                    ext: Default::default(),
+                    ext: row.ext,
                 })?)
             };
             Ok((row.peer, value))

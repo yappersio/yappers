@@ -145,7 +145,14 @@ impl AccountProtocolServer {
             .local_identity()
             .ok()
             .flatten()
-            .filter(|identity| app.restore_backup_search_open(*identity))
+            .filter(|identity| {
+                app.restore_backup_search_open(*identity)
+                    || app
+                        .account_restore_status()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|status| status.phase != crate::AccountRestorePhase::Ready)
+            })
             .and_then(|_| root.restore_rendezvous().ok())
             .map(Arc::new);
         root.lock();

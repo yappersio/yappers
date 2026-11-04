@@ -472,6 +472,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unknown_home_mailbox_can_send_one_full_64_wake_batch() {
+        let fixture = fixture();
+        let wakes = (0..64)
+            .map(|token| fixture.wake(token, PushWakeClass::MESSAGE, fixture.mailbox()))
+            .collect();
+        let (status, results) = post(&fixture.gateway, fixture.batch(wakes, 1, now_ms())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(results, vec![PushWakeResult::SENT; 64]);
+        assert_eq!(fixture.pushed.0.lock().unwrap().len(), 64);
+        let defaults = LimitsSection::default();
+        assert_eq!(defaults.unknown_mailbox_per_day, 5_000);
+        assert_eq!(defaults.message_spacing_ms, 3_000);
+        assert_eq!(defaults.messages_per_hour, 120);
+        assert_eq!(defaults.call_spacing_ms, 2_000);
+        assert_eq!(defaults.calls_per_hour, 30);
+    }
+
+    #[tokio::test]
     async fn bad_stale_and_replayed_batches_are_refused() {
         let fixture = fixture();
         let wake = || vec![fixture.wake(1, PushWakeClass::MESSAGE, fixture.mailbox())];

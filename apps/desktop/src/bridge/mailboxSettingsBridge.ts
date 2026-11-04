@@ -9,7 +9,7 @@ import {
   record,
 } from "./scopedValidation";
 
-export const MAILBOX_CHOICES = ["operator", "custom"] as const;
+export const MAILBOX_CHOICES = ["operator", "custom", "mixed"] as const;
 export type MailboxChoice = (typeof MAILBOX_CHOICES)[number];
 export const MAILBOX_TEST_ERRORS = [
   "invalid_catalog", "unreachable", "not_a_mailbox", "unavailable",
@@ -26,6 +26,9 @@ export interface MailboxCatalogSource {
   catalogEntry: number[];
 }
 export interface MailboxSettings {
+  accountId: string | null;
+  canChange: boolean;
+  pendingDevices: number;
   status: "missing_catalog" | "setup_pending" | "configured" | "unavailable";
   deliveryHealth: "unknown" | "healthy" | "degraded" | "unavailable";
   choice: MailboxChoice;
@@ -36,7 +39,7 @@ export interface MailboxSettings {
 }
 export type MailboxSettingInput =
   | { choice: "operator" }
-  | { choice: "custom"; sources: MailboxCatalogSource[] };
+  | { choice: "custom" | "mixed"; sources: MailboxCatalogSource[] };
 
 function bytes(value: unknown, field: string, limit: number, exact = false): number[] {
   const values = array(value, field);
@@ -82,19 +85,23 @@ function storeIds(value: unknown, field: string): string[] {
 export function parseMailboxSettings(value: unknown): MailboxSettings {
   const settings = record(value, "Mailbox settings");
   exactKeys(settings, [
-    "status", "deliveryHealth", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores",
+    "status", "deliveryHealth", "choice", "customSources", "operatorAvailable", "configuredStores", "unavailableStores", "accountId", "canChange", "pendingDevices",
   ], "Mailbox settings");
   assertClosedValue(settings.choice, MAILBOX_CHOICES, "Mailbox choice");
   assertClosedValue(settings.status, ["missing_catalog", "setup_pending", "configured", "unavailable"] as const, "Mailbox configuration status");
   assertClosedValue(settings.deliveryHealth, ["unknown", "healthy", "degraded", "unavailable"] as const, "Mailbox delivery health");
   assertBoolean(settings.operatorAvailable, "Operator configuration availability");
+  assertSafeCount(settings.pendingDevices, "Pending mailbox devices");
   const customSources = settings.customSources === null
     ? null
     : parseMailboxSources(settings.customSources, "Custom sources");
-  if ((settings.choice === "custom") !== (customSources !== null)) {
+  if ((settings.choice !== "operator") !== (customSources !== null)) {
     throw new BridgeValidationError("Custom configuration does not match choice");
   }
   return {
+    accountId: settings.accountId === null ? null : accountId(settings.accountId),
+    canChange: boolean(settings.canChange),
+    pendingDevices: settings.pendingDevices,
     status: settings.status,
     deliveryHealth: settings.deliveryHealth,
     choice: settings.choice,
@@ -103,6 +110,39 @@ export function parseMailboxSettings(value: unknown): MailboxSettings {
     configuredStores: storeIds(settings.configuredStores, "Configured services"),
     unavailableStores: storeIds(settings.unavailableStores, "Unavailable services"),
   };
+}
+
+function accountId(value: unknown): string {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/u.test(value)) throw new BridgeValidationError("Mailbox account ID is invalid");
+  return value;
+}
+function boolean(value: unknown): boolean { assertBoolean(value, "Mailbox main device"); return value; }
+
+export interface MailboxCheck {
+  store: string;
+  passed: number;
+  reason: "account_not_allowed" | "full" | "identity" | "check_failed" | "check_too_soon" | null;
+  checkedAt: number;
+}
+export function parseMailboxChecks(value: unknown): MailboxCheck[] {
+  const reports = array(value, "Mailbox checks");
+  if (reports.length < 1 || reports.length > 2) throw new BridgeValidationError("Mailbox check count is invalid");
+  return reports.map(value => {
+    const row = record(value, "Mailbox check");
+    exactKeys(row, ["store", "passed", "reason", "checked_at"], "Mailbox check");
+    assertSafeCount(row.passed, "Passed mailbox checks");
+    assertSafeCount(row.checked_at, "Mailbox check time");
+    if (row.passed > 63) throw new BridgeValidationError("Passed mailbox check bits are invalid");
+    if (row.reason !== null) assertClosedValue(row.reason, ["account_not_allowed", "full", "identity", "check_failed", "check_too_soon"] as const, "Mailbox check reason");
+    return { store: bytes(row.store, "Mailbox check store", 16, true).map(byte => byte.toString(16).padStart(2, "0")).join(""),
+      passed: row.passed, reason: row.reason, checkedAt: row.checked_at };
+  });
+}
+export async function checkMailboxChange(settings: MailboxSettingInput): Promise<MailboxCheck[]> {
+  return invoke<unknown>("check_mailbox_change", { settings }).then(parseMailboxChecks);
+}
+export async function confirmMailboxChange(settings: MailboxSettingInput, confirmation: string, language: "en" | "tr"): Promise<MailboxSettings> {
+  return invoke<unknown>("confirm_mailbox_change", { settings, confirmation, language }).then(parseMailboxSettings);
 }
 function parseMailboxTestResult(value: unknown): MailboxTestResult {
   const result = record(value, "Mailbox probe");

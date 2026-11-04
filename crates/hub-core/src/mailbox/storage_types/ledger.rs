@@ -59,7 +59,7 @@ impl AdmissionLedger {
     /// complete those checks and durably advance this floor before acknowledging.
     pub fn check_roster(
         &self,
-        bytes: &CanonicalBytes<RootSlotRoster, 10792>,
+        bytes: &CanonicalBytes<RootSlotRoster, 11368>,
     ) -> Result<FloorDecision, FloorError> {
         crate::codec::validate_nested_body(self)?;
         let roster = bytes.decode()?;

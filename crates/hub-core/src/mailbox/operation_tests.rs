@@ -155,7 +155,10 @@ fn all_eighteen_request_payloads_round_trip_with_their_registered_bounds() {
         message_wakes_per_hour: 3,
         call_wakes_per_hour: 4,
         state: GrantState::ACTIVE,
-        ext: ext(),
+        ext: crate::mailbox::grants::GrantExtensions {
+            unknown: ext().unknown,
+            ..Default::default()
+        },
     };
     let update = GrantUpdate {
         kind: GrantKind::WRITE,

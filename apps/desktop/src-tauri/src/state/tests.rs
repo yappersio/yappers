@@ -4499,3 +4499,56 @@ fn recovery_snapshot_serializes_frontend_contract() {
         1
     );
 }
+
+#[cfg(all(windows, feature = "swarm-hooks"))]
+#[tokio::test]
+async fn swarm_start_owner_retries_a_settings_failure_without_another_action() {
+    tokio::time::timeout(Duration::from_secs(120), async {
+        let mailbox = super::mailbox_test_support::Mailbox::new().await;
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(
+            DesktopState::open_with_network(
+                Some(directory.path()),
+                Some(DesktopNetworkConfig::local()),
+            )
+            .unwrap(),
+        );
+        state.create_account().await.unwrap();
+        mailbox.configure(&state).await;
+        state.start_network().await;
+        assert_eq!(state.network_condition().status, NetworkStatus::Ready);
+        let before = state.network_generation_value.load(Ordering::Acquire);
+        crate::swarm_hooks::spawn_network_start(Arc::clone(&state));
+        while state.network_generation_value.load(Ordering::Acquire) == before
+            || state.network_condition().status != NetworkStatus::Ready
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let generation = state.network_generation_value.load(Ordering::Acquire);
+        crate::network::set_full_network_start_error(
+            state.event_account_id().unwrap(),
+            generation,
+            hub_app::AccountNetworkSupervisorError::AuthorityUnstable,
+        );
+        {
+            let _transition = state.network_owner_transition.lock().await;
+            let mut network = state.network.lock().await;
+            assert!(
+                !state
+                    .restart_network_for_settings(&mut network, generation)
+                    .await
+            );
+        }
+        let recovered = tokio::time::timeout(Duration::from_secs(15), async {
+            while state.network_condition().status != NetworkStatus::Ready {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        assert!(state.shutdown_network().await.is_clean());
+        mailbox.shutdown().await;
+        recovered.expect("the swarm adapter retains the app's startup retry owner");
+    })
+    .await
+    .expect("the settings restart is bounded");
+}

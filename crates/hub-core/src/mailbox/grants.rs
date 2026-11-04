@@ -31,9 +31,17 @@ crate::wire::open_u16_registry!(
 impl crate::codec::ValidateField for GrantKind {}
 impl crate::codec::ValidateField for GrantState {}
 
+crate::codec::extensions! {
+    /// A temporary ordinary WRITE grant addressed only to the checking device's own slot.
+    pub struct GrantExtensions {
+        /// Store-scoped read slot; constrained to one item, 8 KiB and no wakes.
+        3 => probe_slot: super::ids::SlotId,
+    }
+}
+
 mailbox_body! {
     /// Contact write permission including its complete resource policy.
-    Grant, max = 134, ext = 64, {
+    Grant, max = 134, ext = 64, ext_type=GrantExtensions, {
         /// Nonzero grant identity; zero is implicit slot-authorized history.
         id: GrantId,
         /// Ed25519 verification key for the contact's write proof.
@@ -121,6 +129,17 @@ fn validate_store_state(state: &StoreGrantState) -> Result<(), CanonicalShapeErr
 }
 
 fn validate_grant(grant: &Grant) -> Result<(), CanonicalShapeError> {
+    if let Some(slot) = grant.ext.probe_slot
+        && (slot.is_zero()
+            || grant.max_items != 1
+            || grant.max_bytes > 8192
+            || grant.message_wakes_per_hour != 0
+            || grant.call_wakes_per_hour != 0)
+    {
+        return Err(CanonicalShapeError::new(
+            "verification grants are slot-scoped, single-item and wake-free",
+        ));
+    }
     if grant.id.as_bytes() == &[0; 16] {
         return Err(CanonicalShapeError::new(
             "grant zero is implicit slot authority",
