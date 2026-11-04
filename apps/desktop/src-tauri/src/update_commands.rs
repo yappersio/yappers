@@ -46,6 +46,7 @@ pub fn update_configuration(app: AppHandle) -> UpdateConfiguration {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod desktop {
     use super::*;
+    mod authenticity;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -140,6 +141,23 @@ mod desktop {
                 )
                 .await
                 .map_err(updater_failure)?;
+            let config = app.config();
+            let pubkey = config
+                .plugins
+                .0
+                .get("updater")
+                .and_then(|value| value["pubkey"].as_str())
+                .ok_or("update_configuration")?;
+            authenticity::verify(
+                &bytes,
+                &update.signature,
+                pubkey,
+                &update.version,
+                env!("HUB_DESKTOP_BUILD_TIMESTAMP")
+                    .parse()
+                    .expect("build timestamp"),
+            )
+            .map_err(str::to_owned)?;
             Ok::<_, String>((update, bytes))
         };
         let result = tokio::select! { biased;
