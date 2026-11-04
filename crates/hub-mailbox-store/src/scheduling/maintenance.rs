@@ -18,6 +18,9 @@ pub struct MaintenanceCursor {
     active: Option<AllocationId>,
     hints: VecDeque<AllocationId>,
     digest_turns: usize,
+    expiry_due: bool,
+    records_due: bool,
+    slots_due: bool,
 }
 
 impl MaintenanceCursor {
@@ -39,7 +42,7 @@ impl MaintenanceCursor {
     /// Concrete queued work may take another bounded turn after yielding to
     /// foreground requests. Otherwise the adapter may wait for its idle deadline.
     pub fn has_pending(&self) -> bool {
-        self.active.is_some() || !self.hints.is_empty()
+        self.expiry_due || self.records_due || self.active.is_some() || !self.hints.is_empty()
     }
 
     fn choose(&mut self, store: &Store) -> Result<Option<AllocationId>> {
@@ -71,30 +74,42 @@ impl MaintenanceCursor {
 }
 
 impl Store {
-    /// Performs exactly one bounded expiry, record, slot or grant-digest turn.
-    /// The adapter calls this between foreground jobs, never across network I/O.
-    /// Time-dependent maintenance pauses during a clock freeze; exact digest
-    /// rebuilding remains available. Errors advance the outer scan so one bad
-    /// namespace does not prevent work for other allocations. Returns whether
-    /// this turn performed bounded work; false requests an adapter idle backoff.
+    /// Performs one bounded maintenance domain, preserving all time and deletion fences.
+    /// Continuation includes understood due work in any domain, so an empty phase
+    /// cannot throttle another domain's backlog. A failed turn is never a hot retry.
     pub fn maintenance_turn(
         &self,
         sample: ClockSample,
         cursor: &mut MaintenanceCursor,
-    ) -> Result<bool> {
+    ) -> Result<MaintenanceOutcome> {
         let phase = cursor.phase;
         cursor.phase = (phase + 1) % 4;
-        match phase {
-            0 => return Ok(self.sweep_expired(sample)?.into_outcome() > 0),
-            1 => return Ok(self.cleanup_records(sample)?.into_outcome() > 0),
+        let processed = match phase {
+            0 => {
+                let work = self.sweep_expired_work(sample)?.into_outcome();
+                cursor.expiry_due = work.more_due_work;
+                work.processed
+            }
+            1 => {
+                let work = self.cleanup_record_work(sample)?.into_outcome();
+                cursor.records_due = work.more_due_work;
+                work.processed
+            }
             2 => {
                 cursor.digest_turns = 0;
+                cursor.slots_due = false;
                 cursor.active = cursor.choose(self)?;
                 if let Some(allocation) = cursor.active {
                     if self.clock_health(sample)?.admission_frozen {
                         return Err(StoreError::Clock);
                     }
-                    return Ok(self.maintain_slots(sample, allocation)?.into_outcome() > 0);
+                    let processed = self.maintain_slots(sample, allocation)?.into_outcome();
+                    // Revisit a productive allocation after its digest turn. A final
+                    // empty visit clears this conservative continuation hint.
+                    cursor.slots_due = processed > 0;
+                    processed
+                } else {
+                    0
                 }
             }
             3 => {
@@ -116,15 +131,32 @@ impl Store {
                         result => {
                             cursor.digest_turns = 0;
                             result?;
+                            if cursor.slots_due && !cursor.hint(allocation) {
+                                return Err(StoreError::Integrity);
+                            }
                         }
                     }
-                    return Ok(true);
+                    1
+                } else {
+                    0
                 }
             }
             _ => return Err(StoreError::Integrity),
-        }
-        Ok(false)
+        };
+        Ok(MaintenanceOutcome {
+            processed,
+            more_due_work: cursor.has_pending(),
+        })
     }
+}
+
+/// Result of one finite maintenance turn, independent of its rescheduling delay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MaintenanceOutcome {
+    /// Entries/pages reclaimed, slot rows visited, or one digest step performed.
+    pub processed: usize,
+    /// Another bounded turn can advance pending work without an idle wait.
+    pub more_due_work: bool,
 }
 
 #[cfg(test)]

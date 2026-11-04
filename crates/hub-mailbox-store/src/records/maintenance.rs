@@ -34,6 +34,14 @@ impl GcBudget {
 
 impl Store {
     pub(crate) fn maintain_records_tx(&self, tx: &WriteTransaction, now: u64) -> Result<usize> {
+        Ok(self.maintain_record_work_tx(tx, now)?.processed)
+    }
+    pub(crate) fn maintain_record_work_tx(
+        &self,
+        tx: &WriteTransaction,
+        now: u64,
+    ) -> Result<crate::MaintenanceOutcome> {
+        let mut moved = 0;
         let mut cursor: RecordMaintenanceCursor = tables::get(tx, schema::MAINTENANCE, b"records")?
             .unwrap_or(RecordMaintenanceCursor {
                 candidate_after: None,
@@ -56,6 +64,7 @@ impl Store {
             if now.saturating_sub(candidate.last_progress_ms) >= policy::DAY_MS {
                 let (allocation, kind, id) = decode_key(key)?;
                 self.abandon_candidate(tx, allocation, kind, id)?;
+                moved += 1;
             }
         }
         cursor.candidate_after = scan_cursor(&candidates)?;
@@ -74,6 +83,7 @@ impl Store {
             if u64::from(row.retire_after_day) <= now / policy::DAY_MS {
                 let (allocation, kind, id) = decode_key(key)?;
                 self.retire_to_gc(tx, allocation, kind, id)?;
+                moved += 1;
             }
         }
         cursor.retired_after = scan_cursor(&retired)?;
@@ -85,16 +95,34 @@ impl Store {
             1,
             1024,
         )?;
+        let mut more_gc = false;
         let removed = if let Some((key, _)) = garbage.first() {
-            cursor.gc_after =
-                Some(BoundedBytes::new(key.clone()).map_err(|_| StoreError::Integrity)?);
-            self.cleanup_record_prefix(tx, key, &mut GcBudget::new())?
+            let removed = self.cleanup_record_prefix(tx, key, &mut GcBudget::new())?;
+            if removed > 0 && tables::raw_get(tx, schema::RECORD_GC, key)?.is_some() {
+                // Retain the preceding cursor until this prefix's bounded page
+                // reclamation finishes; do not walk past its remaining pages.
+                more_gc = true;
+            } else {
+                cursor.gc_after =
+                    Some(BoundedBytes::new(key.clone()).map_err(|_| StoreError::Integrity)?);
+                let next = tables::scan_prefix(tx, schema::RECORD_GC, b"", Some(key), 1, 1024)?;
+                more_gc = removed > 0 && !next.is_empty();
+                if next.is_empty() {
+                    cursor.gc_after = None;
+                }
+            }
+            removed
         } else {
             cursor.gc_after = None;
             0
         };
         tables::put(tx, schema::MAINTENANCE, b"records", &cursor)?;
-        Ok(removed)
+        Ok(crate::MaintenanceOutcome {
+            processed: removed,
+            // Newly abandoned/retired records may sort before the GC cursor;
+            // one follow-up also reaches those after the scan wraps.
+            more_due_work: moved > 0 || more_gc,
+        })
     }
 
     pub(super) fn cleanup_record_prefix(

@@ -1,14 +1,25 @@
 //! Bounded, restartable expiry work; unexpired replay fences are never displaced.
+use crate::MaintenanceOutcome;
 use crate::transaction::WriteTransaction;
 use crate::{ClockSample, Result, Store, StoreCommit, StoreError, data, schema, tables};
 use hub_core::mailbox::ids::CopyId;
 
 impl Store {
-    /// Visits at most 128 expiry entries in one healthy-clock Immediate transaction.
+    /// Reclaims at most 128 expiry entries in one healthy-clock Immediate transaction.
+    /// One bounded index lookahead identifies remaining due work.
     pub fn sweep_expired(&self, sample: ClockSample) -> Result<StoreCommit<usize>> {
         self.write(sample, true, |tx, now| self.sweep_expired_tx(tx, now))
     }
     pub(crate) fn sweep_expired_tx(&self, tx: &WriteTransaction, now: u64) -> Result<usize> {
+        Ok(self.sweep_expired_work_tx(tx, now)?.processed)
+    }
+    pub(crate) fn sweep_expired_work(
+        &self,
+        sample: ClockSample,
+    ) -> Result<StoreCommit<MaintenanceOutcome>> {
+        self.write(sample, true, |tx, now| self.sweep_expired_work_tx(tx, now))
+    }
+    fn sweep_expired_work_tx(&self, tx: &WriteTransaction, now: u64) -> Result<MaintenanceOutcome> {
         let after = tables::raw_get(tx, schema::MAINTENANCE, b"expiry")?;
         let rows = tables::scan_prefix(
             tx,
@@ -20,6 +31,7 @@ impl Store {
         )?;
         let mut cursor = None;
         let mut removed = 0;
+        let mut advanced = false;
         for (key, _) in rows {
             let deadline = tables::u64_value(key.get(..8).ok_or(StoreError::Integrity)?)?;
             if deadline >= now {
@@ -45,9 +57,11 @@ impl Store {
                         }
                         data::terminalize_copy_tx(tx, &row, true)?;
                         removed += 1;
+                        advanced = true;
                     }
                     Ok(None) => {
                         tables::remove(tx, schema::EXPIRY, &key)?;
+                        advanced = true;
                     }
                     Err(error) if tables::unknown(&error) => {}
                     Err(error) => return Err(error),
@@ -62,15 +76,36 @@ impl Store {
                         removed += 1;
                     }
                     tables::remove(tx, schema::EXPIRY, &key)?;
+                    advanced = true;
                 }
                 _ => {}
             }
+        }
+        let more_due_work = if let Some(key) = cursor.as_deref() {
+            let next =
+                tables::scan_prefix(tx, schema::EXPIRY, &[], Some(key), 1, data::TURN_BYTES)?;
+            next.first().is_some_and(|(key, _)| {
+                // A malformed lookahead is handled by its own bounded turn;
+                // it cannot roll back the preceding valid reclamation page.
+                key.get(..8)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map(u64::from_be_bytes)
+                    .is_none_or(|deadline| deadline < now)
+            })
+        } else {
+            false
+        };
+        if !more_due_work {
+            cursor = None;
         }
         if let Some(key) = cursor {
             tables::raw_put(tx, schema::MAINTENANCE, b"expiry", &key)?;
         } else {
             tables::remove(tx, schema::MAINTENANCE, b"expiry")?;
         }
-        Ok(removed)
+        Ok(MaintenanceOutcome {
+            processed: removed,
+            more_due_work: advanced && more_due_work,
+        })
     }
 }

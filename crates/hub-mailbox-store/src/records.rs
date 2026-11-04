@@ -158,6 +158,13 @@ impl Store {
         self.write(clock, true, |tx, now| self.maintain_records_tx(tx, now))
     }
 
+    pub(crate) fn cleanup_record_work(
+        &self,
+        clock: ClockSample,
+    ) -> Result<StoreCommit<crate::MaintenanceOutcome>> {
+        self.write(clock, true, |tx, now| self.maintain_record_work_tx(tx, now))
+    }
+
     pub(crate) fn cancel_record_candidates_tx(
         &self,
         tx: &WriteTransaction,
