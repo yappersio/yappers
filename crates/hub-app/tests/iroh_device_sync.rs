@@ -1521,12 +1521,13 @@ async fn concurrent_signed_space_directory_converges_across_account_devices() {
     );
     let invalidation = invalidations.try_recv().unwrap();
     assert_eq!(invalidation.account_id, fixture.descriptor.account_id);
-    // Plan slice S37f: a changed Space directory changes the Space list too.
+    // A directory change refreshes the list and its cached dashboard summaries.
     assert_eq!(
         invalidation.scopes.as_ref(),
         &[
             StateInvalidationScope::AccountProjection,
-            StateInvalidationScope::SpaceList
+            StateInvalidationScope::SpaceList,
+            StateInvalidationScope::SpacesDashboard
         ]
     );
 

@@ -2338,8 +2338,8 @@ fn budget_send(
 /// each on an existing chain of another account, and the commit's bytes are
 /// counted on this thread alone
 /// (`hub_store::swarm_hooks::take_thread_writes`), so tests running beside it
-/// do not count. No runtime runs, so neither the decrypt worker nor the
-/// relayed flush commits here; the bloat report has their pages per commit.
+/// do not count. No runtime runs during measurement, so neither the decrypt
+/// worker nor the relayed flush commits here; the bloat report has their pages per commit.
 /// Prints one `PAGE_BUDGET` line with the measured mean and maximum.
 #[cfg(feature = "swarm-hooks")]
 #[test]
@@ -2489,6 +2489,20 @@ fn relayed_admission_pages_stay_within_budget() {
         {
             wait_out_rate_limit();
         }
+    }
+    // Finish the same permission work the runtime owns before measuring admissions.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !reader
+        .app
+        .scoped_rooms()
+        .run_decrypt_chunk(reader.device(), room_id)
+        .expect("reader runs its initial permission work")
+        .emptied
+    {
+        assert!(
+            Instant::now() < deadline,
+            "reader permission work did not settle"
+        );
     }
     for chunk in history.chunks(IMPORT_CHUNK) {
         let operations = chunk
