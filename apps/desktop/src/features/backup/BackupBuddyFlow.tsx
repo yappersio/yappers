@@ -2,6 +2,8 @@ import { applyBackupBuddyStatus } from "./backupBuddyStore";
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { ShieldCheck } from "lucide-react";
+import { commandErrorCode } from "../../bridge/commandErrors";
+import { commandErrorMessage } from "../../i18n/commandErrors";
 import { useI18n } from "../../i18n/I18nProvider";
 import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useRootPassword } from "../lock/useRootPassword";
@@ -25,7 +27,7 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
       : null,
   );
   const text = useBackupBuddyCopy();
-  const { messages } = useI18n();
+  const { messages, locale } = useI18n();
   const confirm = useConfirm();
   const password = useRootPassword(accountId);
   const [busy, setBusy] = useState(false);
@@ -92,9 +94,13 @@ export function BackupBuddyFlow({ accountId }: { accountId: string }) {
       if (!alive.current || backupBuddyStore.getState().accountId !== accountId) return;
       applyBackupBuddyStatus(accountId, next);
       toast.show({ tone: "positive", title: revoke ? text.stopped : text.done });
-    } catch {
+    } catch (error) {
       if (alive.current) {
-        toast.show({ tone: "danger", title: text.failed });
+        toast.show({
+          tone: "danger",
+          title: text.failed,
+          description: commandErrorMessage(locale, commandErrorCode(error)),
+        });
         void refreshBackupBuddies().catch(() => {});
       }
     } finally {

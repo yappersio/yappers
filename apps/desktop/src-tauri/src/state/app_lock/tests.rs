@@ -278,3 +278,32 @@ fn authenticated_unreadable_payload_is_not_a_password_failure() {
     assert_eq!(AppLockErrorKind::UnreadablePayload.code(), "store_corrupt");
     assert_eq!(AppLockErrorKind::UnreadablePayload.retry_at_ms(), None);
 }
+
+#[tokio::test]
+async fn a_password_account_opens_its_root_for_backups_with_the_app_password() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .create_account_with_password(Some("root password".to_owned()))
+        .await
+        .unwrap();
+    let identity = state.app.store().local_identity().unwrap().unwrap();
+    // Onboarding seals only the device vault with the password; the root stays with the OS
+    // keystore, so a backup's root opens after the app password checks out.
+    let root = state
+        .unlock_backup_root(
+            identity,
+            Some(zeroize::Zeroizing::new("root password".to_owned())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(root.root().account_id(), identity.account_id());
+    root.lock();
+    let wrong = state
+        .unlock_backup_root(
+            identity,
+            Some(zeroize::Zeroizing::new("wrong password".to_owned())),
+        )
+        .await;
+    assert!(matches!(wrong, Err(error) if error.code == "account_export_waiting_unlock"));
+}

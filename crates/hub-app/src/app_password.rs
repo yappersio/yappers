@@ -237,6 +237,24 @@ impl HubApp {
         }
     }
 
+    /// Confirms `password` before a root operation on an account whose app
+    /// password seals only the device vault (the root stays with the OS
+    /// keystore). Only the app password counts: the duress password is a
+    /// wrong one here, and a wrong entry backs the next one off. Nothing is
+    /// opened for later or re-sealed.
+    pub async fn confirm_app_password(
+        &self,
+        password: VaultPassword,
+        now_ms: u64,
+    ) -> Result<(), AppPasswordError> {
+        let _operation = self.app_password.operations.lock().await;
+        let identity = self.app_password_identity()?;
+        self.unlock_with_app_password(identity, password, now_ms)
+            .await?
+            .lock();
+        Ok(())
+    }
+
     /// Seals the device vault with `new`: from the OS keystore when no
     /// password is set (`current` must then be `None`), or from the current
     /// password, which `current` must name. The vault stays open.

@@ -355,40 +355,62 @@ impl DesktopState {
 }
 impl DesktopState {
     /// Unlocks `identity`'s root with `password`, or through the platform user without one.
+    /// An app password seals only the device vault when the root stays with the platform
+    /// user (every account made on this device): there `password` is checked against the
+    /// app password and the root then opens through the platform user.
     /// The password KDF and the platform prompt run with operations released.
     pub(super) async fn unlock_backup_root(
         &self,
         identity: hub_store::LocalIdentity,
         password: Option<zeroize::Zeroizing<String>>,
     ) -> Result<hub_crypto::RootVaultSession, AccountExportCommandError> {
-        match password {
-            Some(password) => {
-                if password.is_empty() || password.len() > 1024 {
-                    return Err(error("account_export_waiting_unlock"));
-                }
-                let password = VaultPassword::new(password.as_str());
-                let now = now_ms().map_err(|_| error("account_export_waiting_unlock"))?;
-                hub_app::run_store_work(|| {
-                    self.app.store().vault().unlock_root_password(
-                        VaultKey::new(identity.account_id(), VaultRecordKind::Root),
-                        &password,
-                        now,
-                    )
-                })
-                .map_err(map_vault_unlock_error)
-            }
-            None => self
-                .app
-                .unlock_local_root_platform_user()
-                .await
-                .map_err(|err| match err {
-                    hub_app::LocalRootUnlockError::Vault(err) => map_vault_unlock_error(err),
-                    hub_app::LocalRootUnlockError::RootIdentityMismatch => {
-                        error("account_export_stale")
-                    }
-                    _ => error("account_export_root_unavailable"),
-                }),
+        let Some(password) = password else {
+            return self.unlock_backup_root_platform_user().await;
+        };
+        if password.is_empty() || password.len() > 1024 {
+            return Err(error("account_export_waiting_unlock"));
         }
+        let password = VaultPassword::new(password.as_str());
+        let now = now_ms().map_err(|_| error("account_export_waiting_unlock"))?;
+        let key = VaultKey::new(identity.account_id(), VaultRecordKind::Root);
+        let protector = hub_app::run_store_work(|| self.app.store().vault().load(key))
+            .map_err(|err| map_vault_unlock_error(hub_store::VaultAccessError::Store(err)))?
+            .protector_kind();
+        if matches!(protector, hub_crypto::VaultProtectorKind::PasswordArgon2id) {
+            return hub_app::run_store_work(|| {
+                self.app
+                    .store()
+                    .vault()
+                    .unlock_root_password(key, &password, now)
+            })
+            .map_err(map_vault_unlock_error);
+        }
+        self.app
+            .confirm_app_password(password, now)
+            .await
+            .map_err(|err| match err {
+                hub_app::AppPasswordError::Wrong { .. }
+                | hub_app::AppPasswordError::Throttled { .. } => {
+                    error("account_export_waiting_unlock")
+                }
+                _ => error("account_export_unlock_unavailable"),
+            })?;
+        self.unlock_backup_root_platform_user().await
+    }
+
+    async fn unlock_backup_root_platform_user(
+        &self,
+    ) -> Result<hub_crypto::RootVaultSession, AccountExportCommandError> {
+        self.app
+            .unlock_local_root_platform_user()
+            .await
+            .map_err(|err| match err {
+                hub_app::LocalRootUnlockError::Vault(err) => map_vault_unlock_error(err),
+                hub_app::LocalRootUnlockError::RootIdentityMismatch => {
+                    error("account_export_stale")
+                }
+                _ => error("account_export_root_unavailable"),
+            })
     }
 }
 fn map_vault_unlock_error(err: hub_store::VaultAccessError) -> AccountExportCommandError {
