@@ -323,29 +323,40 @@
   }
 }
 
-/* Filenames and origins use the whole row; only the size and action share a line. */
+/* The stored files: a windowed list in a bounded scroller. A row is the name over its details,
+   with the action at the end; names and details wrap rather than stretch the row. */
 .settings-downloads { margin-block-start: var(--hub-space-2); scroll-margin-block: var(--hub-space-6); }
-.downloads-heading, .downloads-file-footer {
+.downloads-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--hub-space-3);
 }
-.downloads-heading h3, .downloads-loading { margin: 0; }
-.downloads-files { list-style: none; margin: 0; padding: 0; }
-.downloads-file { padding-block: var(--hub-space-4); border-bottom: 1px solid var(--hub-border-quiet); }
-.downloads-file:first-child { padding-block-start: 0; }
-.downloads-file:last-child { border-bottom: 0; }
-.downloads-name, .downloads-origin bdi {
-  display: block;
+.downloads-heading h3, .downloads-meta { margin: 0; }
+.downloads-empty { margin: 0; color: var(--hub-text-muted); }
+.downloads-scroller { max-block-size: min(60dvh, 30rem); overflow-y: auto; overscroll-behavior: contain; }
+.downloads-files { position: relative; list-style: none; margin: 0; padding: 0; }
+.downloads-file {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  padding-block: var(--hub-space-3);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+.downloads-text { min-width: 0; }
+.downloads-name, .downloads-meta bdi {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.downloads-origin { color: var(--hub-text-muted); margin-block: var(--hub-space-2); }
-.downloads-file-footer > span { min-width: 0; color: var(--hub-text-muted); }
-.downloads-file-footer > button { flex-shrink: 0; }
-.downloads-more { display: flex; justify-content: flex-end; }
-.downloads-loading { display: flex; align-items: center; gap: var(--hub-space-2); }
+.downloads-name { display: block; }
+.downloads-meta { color: var(--hub-text-muted); overflow-wrap: anywhere; }
+.downloads-file > button { flex-shrink: 0; }
+.downloads-loading { justify-content: flex-start; border-bottom: 0; color: var(--hub-text-muted); }
+.downloads-loading > span { display: inline-flex; align-items: center; gap: var(--hub-space-2); }
 @container hub-stage (width < 560px) {
   .settings-route:has(.settings-downloads) { padding-inline: var(--hub-space-2); }
   .settings-downloads > .hub-scope-surface.hub-part-header,
