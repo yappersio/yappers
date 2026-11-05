@@ -18,7 +18,6 @@ import {
   ShieldMinus,
   ShieldPlus,
   Tags,
-  TriangleAlert,
   Undo2,
   UserMinus,
   UserPlus,
@@ -263,7 +262,6 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                 </span>
                 {path !== null && (
                   <span data-scope="space-members" data-part="sub-path" data-path={path} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-path">
-                    {path === "relayed" && <TriangleAlert aria-hidden="true" size={12} />}
                     {path === "direct" ? admin.pathDirect : admin.pathRelayed}
                   </span>
                 )}
@@ -282,13 +280,10 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
               {admin.youTag}
             </b>
           ) : path !== null ? (
-            <>
-              {path === "relayed" && <TriangleAlert size={12} />}
-              <span data-scope="space-members" data-part="link-text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link-text">
-                <b>{path === "direct" ? admin.linkDirect : admin.linkRelay}</b>
-                {view.rttMs !== null && <span data-numeric="">{admin.rtt(view.rttMs)}</span>}
-              </span>
-            </>
+            <span data-scope="space-members" data-part="link-text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link-text">
+              <b>{path === "direct" ? admin.linkDirect : admin.linkRelay}</b>
+              {view.rttMs !== null && <span data-numeric="">{admin.rtt(view.rttMs)}</span>}
+            </span>
           ) : null}
         </span>
         <MemberTools view={view} items={items} tabIndex={tabIndex} context={context} />

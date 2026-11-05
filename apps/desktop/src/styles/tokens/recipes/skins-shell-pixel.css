@@ -27,11 +27,6 @@
     var(--hub-px) 0 0 var(--_nc);
 }
 
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-sysnav.hub-part-entry[data-destination="activity"] .hub-part-badge .hub-scope-badge.hub-part-root {
-
-    --hub-shadow-skins-shell-pixel-3: 0 0 0 var(--hub-px) var(--pixel-cream);
-}
-
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-switcher.hub-part-item[aria-current="page"] .hub-part-label {
 
     --hub-shadow-skins-shell-pixel-1: 0 calc(-1 * var(--hub-px)) 0 var(--_nc),

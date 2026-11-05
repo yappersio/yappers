@@ -185,17 +185,6 @@
     pointer-events: none;
   }
 
-  .hub-scope-tooltip.hub-part-content,
-  .hub-scope-menu.hub-part-item-shortcut {
-    font-family: var(--hub-font-mono);
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-  }
-
-  .hub-scope-dialog.hub-part-title {
-    font-family: var(--hub-font-label);
-    text-transform: uppercase;
-  }
 
   .hub-scope-scroll-area.hub-part-thumb {
     border-radius: var(--hub-radius-xs);

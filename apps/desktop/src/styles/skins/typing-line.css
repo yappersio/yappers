@@ -33,7 +33,9 @@
 .hub-exp-night {
   .hub-scope-typing-line.hub-part-root {
     color: var(--hub-text-secondary);
-    font: 400 12.5px/1 var(--hub-font-ui);
+    font: var(--hub-type-caption);
+    font-stretch: var(--hub-type-caption-stretch);
+    letter-spacing: var(--hub-type-caption-tracking);
   }
 
   .hub-scope-typing-line.hub-part-text b {
@@ -55,7 +57,9 @@
   }
 
   .hub-scope-typing-line.hub-part-root {
-    font: 400 12px/16px var(--hub-font-ui);
+    font: var(--hub-type-caption);
+    font-stretch: var(--hub-type-caption-stretch);
+    letter-spacing: var(--hub-type-caption-tracking);
   }
 }
 
@@ -118,7 +122,9 @@
 .hub-exp-relay {
   .hub-scope-typing-line.hub-part-root {
     padding-inline-start: 2px;
-    font: 400 12.5px/1 var(--hub-font-ui);
+    font: var(--hub-type-caption);
+    font-stretch: var(--hub-type-caption-stretch);
+    letter-spacing: var(--hub-type-caption-tracking);
   }
 
   .hub-scope-typing-line.hub-part-who {

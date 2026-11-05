@@ -36,7 +36,7 @@
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-field { position: static; inset: auto; inline-size: 100%; min-inline-size: 0; block-size: 48px; translate: none; transform: none; animation: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-root { display: block; inline-size: 100%; min-inline-size: 0; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-control { display: flex; inline-size: 100%; min-inline-size: 0; block-size: 48px; min-block-size: 48px; padding: 0; border: 0; background: transparent; box-shadow: none; }
-  .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-input { flex: 1; inline-size: 0; min-inline-size: 0; block-size: 48px; padding: 0 8px; font: 400 16px/24px var(--hub-font-ui); color: var(--mobile-header-ink, var(--hub-text-body)); }
+  .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-input { flex: 1; inline-size: 0; min-inline-size: 0; block-size: 48px; padding: 0 8px; font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); color: var(--mobile-header-ink, var(--hub-text-body)); }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-leading { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-search-field.hub-part-trailing button { min-inline-size: 48px; min-block-size: 48px; }
   .mobile-stage { position: relative; display: flex; flex: 1; min-block-size: 0; min-inline-size: 0; overflow: hidden; container: hub-stage / size; background: var(--hub-surface-reading-solid); }
@@ -80,7 +80,7 @@
   .mobile-shell .hub-scope-home-hero.hub-part-content { margin: 0; min-inline-size: 0; max-inline-size: 100%; }
   .mobile-shell .hub-scope-home-hero.hub-part-identity { position: static; }
   /* The greeting is one line (UI polish pass): a long name ends in an ellipsis. */
-  .mobile-shell .hub-scope-home-hero.hub-part-greeting { font-size: 24px; line-height: 1.25; max-inline-size: 100%; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .mobile-shell .hub-scope-home-hero.hub-part-greeting { max-inline-size: 100%; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-stage-content [data-selectable] { user-select: text; }
   /* Every switch on a phone: its text left, the switch right of it at every width (owner rule, #46,
      F02), one 44 px row. */
@@ -122,7 +122,7 @@
   .mobile-drawer-heading { display: flex; justify-content: space-between; align-items: center; min-block-size: 56px; gap: var(--hub-space-2); padding-inline: var(--hub-space-3); border-bottom: 1px solid var(--hub-line-default); }
   /* A drawer's heading speaks in the look's panel-title role. */
   .mobile-drawer-heading > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    font: var(--hub-type-panel-title); font-size: 16px; line-height: 24px; font-stretch: var(--hub-type-panel-title-stretch);
+    font: var(--hub-type-panel-title); font-stretch: var(--hub-type-panel-title-stretch); letter-spacing: var(--hub-type-panel-title-tracking);
     letter-spacing: var(--hub-type-panel-title-tracking); text-transform: var(--hub-type-panel-title-case); }
   .mobile-nav-body, .mobile-context-body { flex: 1; min-block-size: 0; min-inline-size: 0; overflow-y: auto; overscroll-behavior-y: contain; }
   .mobile-context-tools { flex: none; padding: var(--hub-space-2); border-bottom: 1px solid var(--hub-line-default); }
@@ -134,10 +134,10 @@
   .mobile-nav-footer .hub-scope-identity-strip.hub-part-root { display: grid; grid-template-columns: minmax(0, 1fr) 96px; grid-template-rows: auto auto; gap: 4px 8px; padding: 8px 12px; min-block-size: 0; block-size: auto; border: 0; border-top: 1px solid var(--hub-line-default); box-shadow: none; background: var(--hub-surface-nav-solid); }
   .mobile-nav-footer .hub-scope-identity-strip.hub-part-profile { grid-column: 1; grid-row: 1; display: flex; align-items: center; gap: 8px; min-inline-size: 0; min-block-size: 48px; padding: 0; }
   .mobile-nav-footer .hub-scope-identity-strip.hub-part-text { position: static; display: flex; flex-direction: column; min-inline-size: 0; }
-  .mobile-nav-footer .hub-scope-identity-strip.hub-part-name { font: 600 14px/20px var(--hub-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .mobile-nav-footer .hub-scope-identity-strip.hub-part-secondary { font: 400 12px/18px var(--hub-font-ui); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-nav-footer .hub-scope-identity-strip.hub-part-name { font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mobile-nav-footer .hub-scope-identity-strip.hub-part-secondary { font: var(--hub-type-meta); font-stretch: var(--hub-type-meta-stretch); letter-spacing: var(--hub-type-meta-tracking); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mobile-nav-footer .hub-scope-identity-strip.hub-part-actions { grid-column: 2; grid-row: 1; position: static; display: flex; gap: 0; }
-  .mobile-nav-footer .hub-scope-identity-strip.hub-part-friend-code { grid-column: 1; grid-row: 2; position: static; margin: 0; padding: 0; min-inline-size: 0; font: 400 12px/18px var(--hub-font-ui); text-align: start; }
+  .mobile-nav-footer .hub-scope-identity-strip.hub-part-friend-code { grid-column: 1; grid-row: 2; position: static; margin: 0; padding: 0; min-inline-size: 0; font: var(--hub-type-meta); font-stretch: var(--hub-type-meta-stretch); letter-spacing: var(--hub-type-meta-tracking); text-align: start; }
   .mobile-nav-footer .hub-scope-identity-strip.hub-part-status-control { grid-column: 2; grid-row: 2; position: static; inset: auto; justify-self: end; inline-size: 48px; block-size: 48px; }
   .mobile-nav-fallback { display: grid; padding: var(--hub-space-2); }
   .mobile-nav-fallback button { display: flex; align-items: center; gap: var(--hub-space-3); min-block-size: 48px; border: 0; text-align: start; background: transparent; color: inherit; font: inherit; }

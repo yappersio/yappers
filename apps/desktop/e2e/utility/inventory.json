@@ -456,21 +456,6 @@
       "sourceMarkers": ["export const ScopedChannelTimeline"]
     },
     {
-      "id": "scroll.scoped-space-side-panels",
-      "semanticKind": "scroll-owner",
-      "descriptorKind": null,
-      "sourceComponent": "src/features/scopedSpaces/ScopedSpacesRoute.tsx",
-      "styleOwners": ["src/styles/features/scoped-spaces.css"],
-      "classification": "frame-only",
-      "targetPrimitive": "ExistingDomOwner",
-      "compactBehavior": "unchanged",
-      "scrollOwner": ".scoped-member-panel and .scoped-space-settings-panel",
-      "phase002Invariant": "no-modal-contract",
-      "nonGoals": ["Scoped Space member/settings panel content"],
-      "coverage": [["scroll","src/styles/features/scoped-spaces.css","overflow:auto;",1]],
-      "sourceMarkers": ["export function ScopedSpacesRoute"]
-    },
-    {
       "id": "scroll.scoped-space-search-results",
       "semanticKind": "scroll-owner",
       "descriptorKind": null,

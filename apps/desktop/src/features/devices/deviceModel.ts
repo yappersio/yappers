@@ -53,18 +53,29 @@ export function deviceLabel(deviceId: string): string {
   return deviceId.slice(0, DEVICE_LABEL_LENGTH);
 }
 
+type NamedDevice = Pick<DeviceSnapshot, "deviceId" | "isLocal" | "name">;
+
 /**
- * A device's name wherever the interface lists devices (the ledger and map, Home, People, the
- * command palette): "This device" for the one in use, else its machine's name when this machine
- * knows it, else "Device" and the start of its id. One rule, so the same device never reads two
- * ways.
+ * A device's name wherever the interface lists devices (the ledger and map, the inspector, Home,
+ * People, the command palette): "This device" for the one in use, else its machine's name when
+ * this machine knows it, else "Another device", numbered when the account has several such
+ * devices. `devices` is the account's whole list, so the numbers are the same in every view and
+ * the same device never reads two ways; an id is never shown.
  */
 export function deviceDisplayName(
-  device: Pick<DeviceSnapshot, "deviceId" | "isLocal" | "name">,
-  text: Pick<MessageCatalog["devices"], "localDevice" | "deviceName">,
+  device: NamedDevice,
+  devices: readonly NamedDevice[],
+  text: Pick<MessageCatalog["devices"], "localDevice" | "otherDevice">,
 ): string {
   if (device.isLocal) return text.localDevice;
-  return device.name ?? text.deviceName(deviceLabel(device.deviceId));
+  if (device.name != null) return device.name;
+  const unnamed = [
+    ...new Set(
+      devices.filter((item) => !item.isLocal && item.name == null).map((item) => item.deviceId),
+    ),
+  ].sort();
+  const index = unnamed.indexOf(device.deviceId);
+  return text.otherDevice(unnamed.length > 1 && index >= 0 ? index + 1 : null);
 }
 
 export function deviceTargetKey(target: DeviceTarget): string {

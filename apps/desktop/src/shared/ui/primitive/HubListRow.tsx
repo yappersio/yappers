@@ -47,7 +47,7 @@ export const HubListRow = forwardRef<HTMLElement, HubListRowProps>(function HubL
         {label}
       </span>
       {meta !== undefined && (
-        <span data-scope="list-row" data-part="meta" data-type="meta" className="hub-has-scope hub-scope-list-row hub-has-part hub-part-meta">
+        <span data-scope="list-row" data-part="meta" data-type="caption" className="hub-has-scope hub-scope-list-row hub-has-part hub-part-meta">
           {meta}
         </span>
       )}

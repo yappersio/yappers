@@ -76,7 +76,7 @@ describe("DevicesRoute", () => {
 
   it("lists a device by its name and state, with no generation or endpoint words", () => {
     const html = render(<DevicesRoute projection={projection()} />);
-    const row = byRole(html, "button", "Open details for Device b");
+    const row = byRole(html, "button", "Open details for Another device");
     expect(row).not.toBeNull();
     expect(html).not.toMatch(/generation|endpoint|projected/i);
   });

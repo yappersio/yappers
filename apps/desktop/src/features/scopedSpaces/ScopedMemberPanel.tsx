@@ -3,7 +3,15 @@ import { MobileMembers } from "../../mobile/MobileMembers";
 import { memberMenuItems } from "./memberRowActions";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { ChevronDown, RefreshCw, Search, TriangleAlert, UserPlus, Zap } from "lucide-react";
+import {
+  ChevronDown,
+  RefreshCw,
+  Search,
+  TriangleAlert,
+  UserPlus,
+  Waypoints,
+  Zap,
+} from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -823,7 +831,7 @@ export function MeshFoot({
             </span>
           )}
           {relayed > 0 && (
-            <span data-scope="space-members" data-part="mesh-fact" data-tone="relay" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-fact">
+            <span data-scope="space-members" data-part="mesh-fact" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-mesh-fact">
               {admin.relayedCount(relayed)}
             </span>
           )}
@@ -849,8 +857,8 @@ export function MeshFoot({
               {admin.directCount(direct)}
             </p>
             {relayed > 0 && (
-              <p data-scope="space-members" data-part="sync-line" data-tone="relay" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
-                <TriangleAlert aria-hidden="true" size={12} />
+              <p data-scope="space-members" data-part="sync-line" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sync-line">
+                <Waypoints aria-hidden="true" size={12} />
                 {admin.relayedCount(relayed)}
               </p>
             )}
@@ -867,7 +875,7 @@ const MESH_MAX_NODES = 12;
 /**
  * Horizon's sync mesh (the mockup's `meshSVG`, still): you at the centre and
  * one node per live session around you (at most `MESH_MAX_NODES`, the relayed
- * ones in their share, a relayed one dashed in the relay colour). Decorative;
+ * ones in their share, a relayed one dashed). Decorative;
  * the card's text says the same, with every session counted. As the foot row's
  * `glyph` it draws small and leaves the "+N" to the open card.
  */

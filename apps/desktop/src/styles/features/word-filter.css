@@ -106,7 +106,7 @@
 
 /* A prefix entry (spam*) reads as its own thing: the star in the accent. */
 .hub-scope-word-filter.hub-part-chip[data-match="prefix"] .hub-part-chip-text {
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-word-filter.hub-part-presets {
@@ -213,7 +213,7 @@
 
 .hub-scope-review-queue.hub-part-meta b {
   color: var(--hub-text-primary);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-review-queue.hub-part-body {
@@ -257,12 +257,13 @@
   gap: var(--hub-space-1) var(--hub-space-2);
   margin: 0;
   color: var(--hub-warning-ink);
-  font-weight: 600;
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
 }
 
 .hub-scope-review-note.hub-part-left {
   color: var(--hub-text-secondary);
-  font-weight: 400;
 }
 
 .hub-scope-review-note:is(.hub-part-detail, .hub-part-matched) {

@@ -1,3 +1,1 @@
 /* Scoped recipes consumed by mobile/MobileVoice.css. Definitions stay on the recipient so local colour and geometry variables resolve there, rather than freezing at :root. */
-  .mobile-voice-person[data-speaking] .mobile-voice-avatar {
-    --hub-shadow-mobile-mobile-voice-1: 0 0 0 3px var(--hub-voice-speaking-glow); }

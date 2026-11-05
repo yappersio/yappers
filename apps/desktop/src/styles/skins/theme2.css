@@ -75,7 +75,9 @@ html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
   border-radius: var(--hub-radius-md);
   background: var(--hub-accent-soft);
   color: var(--hub-accent-ink);
-  font: 700 18px/1 var(--hub-font-display);
+  font: var(--hub-type-page-title);
+  font-stretch: var(--hub-type-page-title-stretch);
+  letter-spacing: var(--hub-type-page-title-tracking);
   clip-path: none;
 }
 
@@ -83,8 +85,9 @@ html .hub-scope-space-channel .hub-scope-channel-start.hub-part-mark {
   border-radius: 0;
   background: var(--hub-accent);
   color: var(--hub-text-on-accent);
-  font: 700 22px/1 var(--hub-font-display);
-  font-stretch: 87.5%;
+  font: var(--hub-type-page-title);
+  font-stretch: var(--hub-type-page-title-stretch);
+  letter-spacing: var(--hub-type-page-title-tracking);
   --hub-cut-tl: 0px;
   --hub-cut-tr: 8px;
   --hub-cut-br: 0px;

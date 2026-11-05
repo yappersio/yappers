@@ -1,171 +1,14 @@
 /*
- * The pre-rebuild base rules other packages' screens still use (the old
- * strip and buttons, fields, form errors, the activating screen's status
- * panel, contact rows), kept in hub.legacy until P1A-z retires the layer.
- * The onboarding, recovery and startup screens no longer use any of them:
- * their anatomy and each experience's dialect are in
+ * The pre-rebuild base rules the startup screens still use (the content well and the activating
+ * screen's status panel), kept in hub.legacy until P1A-z retires the layer. The onboarding,
+ * recovery and startup screens' own anatomy and each experience's dialect are in
  * styles/skins/onboarding.css.
  */
-.topbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 18px;
-  border-bottom: 1px solid var(--hub-border-quiet);
-  background: var(--hub-surface-sticky);
-}
-
-.brand {
-  font-size: 18px;
-  font-weight: 700;
-}
-
-.topbar-actions {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.icon-button {
-  width: 44px;
-  height: 44px;
-  display: inline-grid;
-  place-items: center;
-  border: 1px solid var(--hub-material-border);
-  border-radius: var(--hub-radius-technical);
-  color: var(--hub-text-subtle-9);
-  background: var(--hub-material-soft-fill);
-  box-shadow: var(--hub-depth-control);
-  cursor: pointer;
-}
-
-.icon-button:hover:not(:disabled) {
-  color: var(--hub-text-bright);
-  background: var(--hub-surface-interactive-hover);
-}
-
-.icon-button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.compact-icon-button {
-  width: 36px;
-  height: 36px;
-}
-
 .content {
   min-height: 0;
   display: grid;
   place-items: center;
   padding: 24px;
-}
-
-.workspace {
-  width: min(100%, 980px);
-  min-height: 320px;
-  display: grid;
-  grid-template-rows: auto 1fr;
-  border: 1px solid var(--hub-border-quiet);
-  border-radius: var(--hub-radius-technical);
-  background: var(--hub-surface-content);
-}
-
-.primary-button,
-.secondary-button {
-  min-height: 44px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 0 16px;
-  border-radius: var(--hub-radius-technical);
-  font-weight: 650;
-  box-shadow: var(--hub-depth-control);
-  cursor: pointer;
-}
-
-.primary-button {
-  border: 1px solid var(--hub-accent-primary);
-  color: var(--hub-legacy-text-on-accent);
-  background: var(--hub-accent-primary);
-}
-
-.primary-button:hover:not(:disabled) {
-  background: var(--hub-legacy-accent-hover);
-}
-
-.secondary-button {
-  border: 1px solid var(--hub-material-interactive-border);
-  color: var(--hub-text-primary);
-  background: var(--hub-material-interactive-fill);
-}
-
-.secondary-button:hover:not(:disabled) {
-  background: var(--hub-surface-interactive-strong);
-}
-
-.primary-button:focus-visible,
-.secondary-button:focus-visible {
-  border-color: var(--hub-border-focus);
-}
-
-.primary-button:disabled,
-.secondary-button:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.back-button,
-.field-icon-button {
-  width: 40px;
-  height: 40px;
-  display: inline-grid;
-  place-items: center;
-  border: 0;
-  border-radius: var(--hub-radius-technical);
-  color: var(--hub-text-secondary);
-  background: transparent;
-  cursor: pointer;
-}
-
-.back-button:hover,
-.field-icon-button:hover {
-  color: var(--hub-text-bright);
-  background: var(--hub-surface-interactive-hover);
-}
-
-.field {
-  width: min(100%, 420px);
-  display: grid;
-  gap: 7px;
-  text-align: left;
-  color: var(--hub-text-subtle-7);
-  font-size: 13px;
-}
-
-.field input {
-  width: 100%;
-  height: 44px;
-  padding: 0 12px;
-  border: 1px solid var(--hub-border-interactive);
-  border-radius: var(--hub-radius-technical);
-  color: var(--hub-text-primary);
-  background: var(--hub-surface-canvas);
-}
-
-.form-error {
-  margin: 0;
-  color: var(--hub-state-danger-text);
-  font-size: 13px;
-}
-
-.field-hint {
-  width: min(100%, 420px);
-  margin: -8px 0 0;
-  color: var(--hub-text-muted);
-  font-size: 12px;
-  text-align: left;
 }
 
 .status-panel {
@@ -179,55 +22,9 @@
   color: var(--hub-text-secondary);
 }
 
-.status-panel h1,
 .status-panel p {
   margin: 0;
-}
-
-.status-panel h1 {
-  color: var(--hub-text-primary);
-  font-size: 22px;
-  line-height: 1.3;
-}
-
-.status-panel p {
-  font-size: 14px;
-}
-
-.status-panel code {
-  color: var(--hub-text-subtle-3);
-  font-size: 13px;
-}
-
-.avatar,
-.contact-avatar {
-  flex: 0 0 auto;
-  display: grid;
-  place-items: center;
-  color: var(--hub-accent-primary);
-  background: var(--hub-surface-accent-muted);
-  border-radius: 50%;
-}
-
-.avatar {
-  width: 42px;
-  height: 42px;
-}
-
-.contact-copy {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.contact-list strong,
-.contact-list span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.contact-list span {
-  color: var(--hub-text-muted);
-  font-size: 12px;
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
 }

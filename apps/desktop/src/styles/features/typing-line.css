@@ -15,7 +15,9 @@
   /* Keep the typing text at the start of the row. */
   margin-inline-end: auto;
   color: var(--hub-text-tertiary);
-  font: 400 12px/1 var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
   pointer-events: none;
 }
 
@@ -46,7 +48,7 @@
 
 .hub-scope-typing-line.hub-part-text b {
   color: var(--hub-text-secondary);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-typing-line.hub-part-indicator {

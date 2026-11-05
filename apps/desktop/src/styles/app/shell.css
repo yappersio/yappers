@@ -406,7 +406,6 @@
 /* Three characters take the micro size, so they keep clear of the edges. */
 .hub-scope-switcher.hub-part-code[data-long] {
   font: var(--hub-type-micro);
-  font-weight: 700;
   letter-spacing: 0;
 }
 
@@ -1018,7 +1017,9 @@
 
 .hub-scope-identity-strip.hub-part-friend-code {
   color: var(--hub-text-tertiary);
-  font: 400 11px/14px var(--hub-font-mono);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
   min-block-size: 14px;
   justify-items: start;
 }

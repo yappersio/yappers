@@ -4,23 +4,23 @@
   /* Headings and the rows' names are one line (UI polish pass); paragraphs wrap. */
   .mobile-home h1, .mobile-home h2 { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-home p { white-space: normal; overflow-wrap: anywhere; }
-  .mobile-home h1 { font: var(--mobile-title, 600 20px/28px var(--hub-font-ui)); }
-  .mobile-home h2 { font: var(--hub-type-panel-title); font-size: 16px; line-height: 24px; font-stretch: var(--hub-type-panel-title-stretch);
+  .mobile-home h1 { font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
+  .mobile-home h2 { font: var(--hub-type-section-label); font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case);
     letter-spacing: var(--hub-type-panel-title-tracking); text-transform: var(--hub-type-panel-title-case); }
   .mobile-home-profile { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; gap: 8px; }
   .mobile-home-profile > div { min-inline-size: 0; }
-  .mobile-home-caption, .mobile-home-status { font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); color: var(--hub-text-secondary); }
+  .mobile-home-caption, .mobile-home-status { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   .mobile-home-section, .mobile-home-code, .mobile-home-notices { display: grid; gap: 8px; min-inline-size: 0; }
   .mobile-home-section-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-  .mobile-home-section-heading a { min-block-size: 48px; display: inline-flex; align-items: center; color: var(--hub-accent-ink); }
+  .mobile-home-section-heading a { min-block-size: 48px; display: inline-flex; align-items: center; color: var(--hub-accent-ink); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   .mobile-home-row, .mobile-home-request { display: flex; align-items: center; gap: 8px; min-block-size: 64px; padding: 8px; border-radius: var(--mobile-radius-control); background: var(--m-card-surface); color: inherit; text-decoration: none; }
   .mobile-home-row > span:first-child, .mobile-home-request > span:first-child { flex: 1; min-inline-size: 0; }
-  .mobile-home-row strong, .mobile-home-request strong { display: block; font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .mobile-home-row small, .mobile-home-request small { display: block; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); color: var(--hub-text-secondary); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .mobile-home-count { flex: none; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); min-inline-size: 24px; padding: 4px 8px; border-radius: var(--hub-radius-control); color: var(--hub-accent-ink); background: var(--hub-surface-selected); }
+  .mobile-home-row strong, .mobile-home-request strong { display: block; font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .mobile-home-row small, .mobile-home-request small { display: block; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .mobile-home-count { flex: none; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); min-inline-size: 24px; padding: 4px 8px; border-radius: var(--hub-radius-control); color: var(--hub-accent-ink); background: var(--hub-surface-selected); }
   .mobile-home-notices > a { display: block; min-block-size: 48px; padding: 8px; color: var(--hub-accent-ink); overflow-wrap: anywhere; }
   .mobile-home-code { padding: 16px; border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-panel); background: var(--m-card-surface); }
-  .mobile-home-code-value { font: 600 24px/32px var(--hub-font-mono); }
+  .mobile-home-code-value { font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); font-family: var(--hub-font-mono); }
   /* The code's actions share one row in equal widths; a label never wraps (UI polish pass). */
   .mobile-home-code-actions { display: flex; gap: 8px; }
   .mobile-home-code-actions button { flex: 1 1 0; min-inline-size: 0; min-block-size: 48px; }
@@ -30,14 +30,14 @@
   .mobile-home-dm { display: grid; grid-template-columns: 40px minmax(0, 1fr) max-content; align-items: center; gap: 8px; min-block-size: 64px; padding: 12px; box-sizing: border-box; border-radius: var(--mobile-radius-control); color: inherit; text-decoration: none; background: var(--m-card-surface); }
   .mobile-home-dm > .hub-scope-avatar { justify-self:center; align-self:center; margin:0; }
   .mobile-home-dm-copy { min-inline-size: 0; display: grid; gap: 4px; }
-  .mobile-home-dm-copy strong { font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .mobile-home-dm-copy small { font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); color: var(--hub-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .mobile-home-dm-meta { display: grid; justify-items: end; gap: 4px; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); color: var(--hub-text-secondary); }
+  .mobile-home-dm-copy strong { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-home-dm-copy small { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-home-dm-meta { display: grid; justify-items: end; gap: 4px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   .mobile-home-dm:active { background: var(--hub-surface-pressed); }
   .mobile-home-dm-skeleton { pointer-events: none; }
   .mobile-home-dm-skeleton :is(.mobile-home-skeleton-avatar, .mobile-home-skeleton-name, .mobile-home-skeleton-preview, .mobile-home-skeleton-time) { display: block; background: var(--hub-surface-selected); border-radius: var(--hub-radius-control); }
   .mobile-home-skeleton-avatar { inline-size: 40px; block-size: 40px; border-radius: 50%; }
-  .mobile-home-skeleton-name { inline-size: 60%; font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); block-size: 1lh; }
-  .mobile-home-skeleton-preview { inline-size: 90%; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); block-size: 1lh; }
-  .mobile-home-skeleton-time { inline-size: 40px; font: var(--mobile-caption, 400 12px/16px var(--hub-font-ui)); block-size: 1lh; }
+  .mobile-home-skeleton-name { inline-size: 60%; font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); block-size: 1lh; }
+  .mobile-home-skeleton-preview { inline-size: 90%; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); block-size: 1lh; }
+  .mobile-home-skeleton-time { inline-size: 40px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); block-size: 1lh; }
 }

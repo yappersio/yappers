@@ -133,25 +133,41 @@ describe("Device names", () => {
     expect(deviceLabel("local")).toBe("local");
   });
 
-  it("names a device alike in every list: This device, else Device and the start of its id", () => {
+  it("names a device alike in every list, never by its id", () => {
     const local = device("ed5c016a3f8b", 1, "active", true);
     const remote = device("3fa9c2b1d0e4", 2, "active", false);
-    expect(deviceDisplayName(local, enCatalog.devices)).toBe("This device");
-    expect(deviceDisplayName(remote, enCatalog.devices)).toBe("Device 3fa9c2b");
-    expect(deviceDisplayName(local, trCatalog.devices)).toBe("Bu cihaz");
-    expect(deviceDisplayName(remote, trCatalog.devices)).toBe("3fa9c2b cihaz\u{131}");
+    const list = [local, remote];
+    expect(deviceDisplayName(local, list, enCatalog.devices)).toBe("This device");
+    expect(deviceDisplayName(remote, list, enCatalog.devices)).toBe("Another device");
+    expect(deviceDisplayName(local, list, trCatalog.devices)).toBe("Bu cihaz");
+    expect(deviceDisplayName(remote, list, trCatalog.devices)).toBe("Di\u{11f}er cihaz");
+  });
+
+  it("numbers the unnamed other devices when there are several, alike in every view", () => {
+    const local = device("ed5c016a3f8b", 1, "active", true);
+    const first = device("3fa9c2b1d0e4", 2, "active", false);
+    const second = device("1b2c3d4e5f60", 1, "revoked", false);
+    const named = { ...device("9abcdef01234", 1, "active", false), name: "Studio-Mac" };
+    const list = [local, first, named, second];
+    expect(deviceDisplayName(second, list, enCatalog.devices)).toBe("Another device 1");
+    expect(deviceDisplayName(first, list, enCatalog.devices)).toBe("Another device 2");
+    expect(deviceDisplayName(first, [...list].reverse(), trCatalog.devices))
+      .toBe("Di\u{11f}er cihaz 2");
+    expect(deviceDisplayName(named, list, enCatalog.devices)).toBe("Studio-Mac");
   });
 
   it("names another device by its machine when this machine knows it", () => {
     const remote = { ...device("3fa9c2b1d0e4", 2, "active", false), name: "Studio-Mac" };
-    expect(deviceDisplayName(remote, enCatalog.devices)).toBe("Studio-Mac");
-    expect(deviceDisplayName({ ...remote, isLocal: true }, enCatalog.devices)).toBe("This device");
+    expect(deviceDisplayName(remote, [remote], enCatalog.devices)).toBe("Studio-Mac");
+    expect(deviceDisplayName({ ...remote, isLocal: true }, [remote], enCatalog.devices))
+      .toBe("This device");
   });
 
   it("does not name a device by its key version, which is a technical detail", () => {
     const first = device("3fa9c2b1d0e4", 1, "active", false);
     const second = device("3fa9c2b1d0e4", 2, "active", false);
-    const named = (value: DeviceSnapshot) => deviceDisplayName(value, enCatalog.devices);
+    const named = (value: DeviceSnapshot) =>
+      deviceDisplayName(value, [first, second], enCatalog.devices);
     expect(named(first)).toBe(named(second));
     expect(named(first)).not.toMatch(/generation|nesil/iu);
   });

@@ -1,8 +1,7 @@
 /*
  * The word filter per look (test round 1, T34b). The chips, the queue's rows and the held note take
- * their material, radius and type from each look's tokens; what a look adds here is its own dialect
- * for the small labels -- the groups' titles and the note's title -- and its own edge for a chip.
- * Imported into hub.skins by styles/imports/word-filter.css.
+ * their material, radius and type from each look's tokens; what a look adds here is its own edge
+ * for a chip. Imported into hub.skins by styles/imports/word-filter.css.
  */
 
 .hub-exp-sky {
@@ -13,15 +12,7 @@
 }
 
 .hub-exp-night {
-  /* The route bar's condensed caps for the labels; a chip is a lit outline. */
-  .hub-scope-word-filter.hub-part-group-title,
-  .hub-scope-review-note.hub-part-title {
-    font: var(--hub-type-kicker);
-    font-stretch: var(--hub-type-kicker-stretch);
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-  }
-
+  /* A chip is a lit outline. */
   .hub-scope-word-filter.hub-part-chip {
     background: transparent;
   }
@@ -32,17 +23,6 @@
   .hub-scope-word-filter.hub-part-chip {
     background: transparent;
     box-shadow: var(--hub-shadow-skins-word-filter-2);
-  }
-}
-
-.hub-exp-horizon {
-  /* Instrument labels: spaced small caps; a chip is a glass tag. */
-  .hub-scope-word-filter.hub-part-group-title,
-  .hub-scope-review-note.hub-part-title {
-    font: var(--hub-type-kicker);
-    font-stretch: var(--hub-type-kicker-stretch);
-    letter-spacing: 0.2em;
-    text-transform: uppercase;
   }
 }
 
@@ -60,15 +40,6 @@
 }
 
 .hub-exp-relay {
-  /* Terminal labels: condensed caps behind the panels' slashes. */
-  .hub-scope-word-filter.hub-part-group-title,
-  .hub-scope-review-note.hub-part-title {
-    font: var(--hub-type-kicker);
-    font-stretch: var(--hub-type-kicker-stretch);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-  }
-
   .hub-scope-word-filter.hub-part-chip {
     border-radius: 0;
     background: transparent;

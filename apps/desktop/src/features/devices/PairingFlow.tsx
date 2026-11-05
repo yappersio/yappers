@@ -12,7 +12,6 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
-import { deviceLabel } from "./deviceModel";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -38,7 +37,7 @@ export function PairDeviceModal({
   const [manual, setManual] = useState(!mobile);
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
-  const [approved, setApproved] = useState<{ deviceId: string } | null>(null);
+  const [approved, setApproved] = useState(false);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const formId = useId();
 
@@ -68,7 +67,7 @@ export function PairDeviceModal({
         return;
       }
       onSnapshot(response.snapshot);
-      setApproved({ deviceId: response.pairedDeviceId });
+      setApproved(true);
     } catch (error) {
       setErrorCode(commandErrorCode(error));
     } finally {
@@ -100,9 +99,9 @@ export function PairDeviceModal({
       dismissLocked={busy}
       busy={busy}
       closeLabel={messages.common.close}
-      initialFocus={mobile ? "surface" : approved === null ? fieldRef : "close"}
+      initialFocus={mobile ? "surface" : !approved ? fieldRef : "close"}
       contentProps={{ "data-pairing-sheet": mobile ? "" : undefined }}
-      title={approved === null ? messages.devices.pairNewDevice : messages.devices.pairingApproved}
+      title={!approved ? messages.devices.pairNewDevice : messages.devices.pairingApproved}
       feedback={
         errorCode === null ? undefined : (
           <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" data-selectable=""
@@ -113,7 +112,7 @@ export function PairDeviceModal({
         )
       }
       footer={
-        mobile && approved === null && !manual && payload === "" ? undefined : approved === null ? (
+        mobile && !approved && !manual && payload === "" ? undefined : !approved ? (
           <>
             {!mobile && <div data-scope="dialog" data-part="footer-secondary"
               className="hub-has-scope hub-scope-dialog hub-has-part hub-part-footer-secondary"
@@ -140,7 +139,7 @@ export function PairDeviceModal({
         )
       }
     >
-      {approved === null ? (
+      {!approved ? (
         <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}
           className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
         >
@@ -156,7 +155,7 @@ export function PairDeviceModal({
       ) : (
         <div className="device-governance-result" role="status">
           <PairingMotif look={effective.experience} />
-          <p>{messages.devices.pairingApprovedDetail(deviceLabel(approved.deviceId))}</p>
+          <p>{messages.devices.pairingApprovedDetail}</p>
         </div>
       )}
     </HubDialog>

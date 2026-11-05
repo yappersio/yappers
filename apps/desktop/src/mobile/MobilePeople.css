@@ -12,9 +12,9 @@
   /* Headings are one line (UI polish pass); paragraphs wrap. */
   .mobile-person-card :is(h2, h3) { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-person-card p { white-space: normal; overflow-wrap: anywhere; }
-  .mobile-person-card h2 { font: var(--mobile-title, 600 20px/28px var(--hub-font-ui)); }
-  .mobile-person-card h3 { font: var(--mobile-section, 600 16px/24px var(--hub-font-ui)); }
-  .mobile-person-card p { font: var(--mobile-body, 400 16px/24px var(--hub-font-ui)); }
+  .mobile-person-card h2 { font: var(--hub-type-dialog-title); font-stretch: var(--hub-type-dialog-title-stretch); letter-spacing: var(--hub-type-dialog-title-tracking); }
+  .mobile-person-card h3 { font: var(--hub-type-panel-title); font-stretch: var(--hub-type-panel-title-stretch); letter-spacing: var(--hub-type-panel-title-tracking); }
+  .mobile-person-card p { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); }
   .mobile-person-card .hub-scope-profile-banner.hub-part-root { block-size: 112px; min-block-size: 0; inline-size: 100%; }
   .mobile-person-identity { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 16px; }
   .mobile-person-identity > div { min-inline-size: 0; }

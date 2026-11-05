@@ -16,7 +16,10 @@
     background: var(--sky-react-bg, var(--hub-surface-sunken));
     box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
-    font: 600 12px/1 var(--hub-font-ui);
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   .hub-scope-reaction.hub-part-emoji {
@@ -47,8 +50,10 @@
     background: var(--night-react-bg, var(--hub-surface-sunken));
     box-shadow: var(--hub-shadow-skins-spaces-16);
     color: var(--hub-text-secondary);
-    font: 600 12.5px/1 var(--hub-font-label);
-    font-stretch: 87.5%;
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   .hub-scope-reaction:is(.hub-part-chip, .hub-part-add):hover {
@@ -76,7 +81,10 @@
     background: var(--hub-surface-raised);
     box-shadow: var(--hub-shadow-skins-spaces-18);
     color: var(--hub-text-secondary);
-    font: 600 12px/1 var(--hub-font-ui);
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   /* .react.is-mine: accent-soft, a 32 % accent ring, accent ink */
@@ -101,7 +109,10 @@
     background: var(--hub-surface-interactive);
     box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
-    font: 400 12px/1 var(--hub-font-ui);
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   .hub-scope-reaction.hub-part-chip[data-mine] {
@@ -128,14 +139,18 @@
     box-shadow:
       var(--hub-shadow-skins-spaces-21);
     color: var(--hub-text-secondary);
-    font: 400 13px/1 var(--hub-font-ui);
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   /* .rx b: 600 12 sign type, tracked 0.04em */
   .hub-scope-reaction.hub-part-count {
-    font: 600 12px/1 var(--hub-font-label);
-    font-stretch: 87.5%;
-    letter-spacing: 0.04em;
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   /* .rx.on: sky-100, sky-800 text, a sky-400 frame */
@@ -160,7 +175,10 @@
     background: var(--hub-surface-raised);
     box-shadow: var(--hub-shadow-skins-spaces-14);
     color: var(--hub-text-secondary);
-    font: 500 11px/1 var(--hub-font-mono);
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   /* .rx:hover: the line-2 ring */

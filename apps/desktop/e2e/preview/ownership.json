@@ -844,7 +844,6 @@
       "features/scopedSpaces/scopedTimelineAdapter.ts",
       "i18n/catalogs/en/scopedSpaces.ts",
       "i18n/catalogs/tr/scopedSpaces.ts",
-      "styles/features/scoped-spaces.css",
       "styles/features/spaces-channel.css",
       "styles/imports/p3.css",
       "styles/skins/spaces.css"

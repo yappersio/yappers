@@ -77,10 +77,6 @@
     --hub-shadow-skins-shell-night-15: 0 0 4px var(--night-line);
 }
 
-.hub-exp-night [data-map="night"] .hub-part-pulse[data-path="relayed"] {
-
-    --hub-shadow-skins-shell-night-16: 0 0 4px var(--hub-link-relay);
-}
 .hub-exp-night .hub-scope-night-service.hub-part-root {
 
     --hub-shadow-skins-shell-night-17: inset 0 0 0 1px var(--hub-line-subtle);

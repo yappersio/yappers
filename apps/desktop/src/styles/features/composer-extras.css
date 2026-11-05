@@ -326,7 +326,8 @@
   border-radius: var(--hub-long-text-radius, var(--hub-radius-md));
   background: var(--hub-surface-sunken);
   color: var(--hub-text-secondary);
-  font: 400 12px/1.5 var(--hub-font-mono);
+  font: var(--hub-type-caption);
+  font-family: var(--hub-font-mono);
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   user-select: text;

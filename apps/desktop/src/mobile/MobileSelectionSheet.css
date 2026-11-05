@@ -4,7 +4,7 @@
   :root[data-mobile-runtime] .mobile-selection-close { display: grid; place-items: center; width: 48px; height: 48px; border: 0; background: transparent; color: inherit; }
   :root[data-mobile-runtime] .mobile-selection-trigger { min-height: 48px; }
   :root[data-mobile-runtime] button.mobile-selection-trigger { min-width: 48px; }
-  :root[data-mobile-runtime] .mobile-selection-search { flex: none; margin: 0 12px 12px; width: calc(100% - 24px); min-height: 48px; padding: 12px; border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-control); background: var(--hub-surface-reading-solid); color: var(--hub-text-body); font: inherit; font-size: 16px; }
+  :root[data-mobile-runtime] .mobile-selection-search { flex: none; margin: 0 12px 12px; width: calc(100% - 24px); min-height: 48px; padding: 12px; border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-control); background: var(--hub-surface-reading-solid); color: var(--hub-text-body); font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); }
   :root[data-mobile-runtime] .mobile-selection-current { margin: 0 12px 12px; overflow-wrap: anywhere; color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .mobile-selection-sheet .mobile-menu-viewport { flex: 1; min-height: 0; }
   :root[data-mobile-runtime] .mobile-selection-sheet [aria-selected="true"] { background: var(--hub-surface-selected); }

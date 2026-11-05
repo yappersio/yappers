@@ -93,7 +93,7 @@ describe("DeviceInspector", () => {
   it("sits on the sheet's panel inset, under its own title", () => {
     const html = render([LOCAL, REMOTE], "remote");
     expect(hasPart(html, "sheet", "panel")).toBe(true);
-    const heading = byRole(html, "heading", "Device remote");
+    const heading = byRole(html, "heading", "Another device");
     expect(heading?.attrs.id).toBe("device-inspector-title");
   });
 
@@ -107,18 +107,19 @@ describe("DeviceInspector", () => {
     expect(shown("freebsd")).toContain("freebsd");
   });
 
-  it("names a device with a long id by the start of that id", () => {
+  it("never names a device by its id", () => {
     const longId = "ed5c016a3f8b9c2d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5";
     const html = render([LOCAL, device(longId, "active", false)], longId);
-    expect(byRole(html, "heading", "Device ed5c016")).not.toBeNull();
+    expect(byRole(html, "heading", "Another device")).not.toBeNull();
+    expect(splitText(html).visible).not.toContain("ed5c016");
     // The whole id is still there, in Technical details, for copying.
     expect(splitText(html).technical).toContain(longId);
   });
 
   it("marks the device in use as This device", () => {
     const { visible } = splitText(render([LOCAL, REMOTE], "local"));
-    expect(visible).toContain("Device local");
     expect(visible).toContain("This device");
+    expect(visible).not.toContain("Device local");
   });
 
   it("folds the ids and the key version into collapsed Technical details", () => {
@@ -171,7 +172,7 @@ describe("DeviceInspector", () => {
 
   it("speaks plain Turkish, with no generation or projection words", () => {
     const html = render([LOCAL, REMOTE], "remote", { locale: "tr" });
-    expect(html).toContain("remote cihaz\u0131");
+    expect(html).toContain("Di\u011fer cihaz");
     expect(html).toContain("Durum");
     expect(html).toContain("Teknik ayr\u0131nt\u0131lar");
     expect(html).toContain("Anahtar s\u00fcr\u00fcm\u00fc");

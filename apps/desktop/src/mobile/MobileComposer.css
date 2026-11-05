@@ -7,10 +7,10 @@
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-control .hub-scope-text-area.hub-part-input {
     box-sizing: border-box; display: block; field-sizing: fixed; inline-size: 100%; block-size: 48px;
     min-block-size: 48px; max-block-size: min(144px, 28dvh); padding-block: 12px; padding-inline: var(--hub-space-1);
-    font: var(--mobile-body, var(--hub-type-body)); resize: none; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+    font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); resize: none; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
   }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-attachments { max-block-size: min(120px, 24dvh); overflow-y: auto; }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-footer { display: flex; justify-content: end; min-block-size: 24px; padding: var(--hub-space-1) var(--hub-space-2); }
-  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-counter { display: inline; font: var(--mobile-caption); }
+  :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-counter { display: inline; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   :root[data-mobile-runtime] .hub-scope-composer.hub-part-root[data-counter-near] .hub-scope-composer.hub-part-hint { display: none; }
 }

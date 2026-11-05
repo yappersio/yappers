@@ -327,7 +327,7 @@ function PeopleContext({
           voiceLinks={null}
           devices={(devices?.items ?? []).map((device) => ({
             id: `${device.deviceId}:${device.deviceGeneration}`,
-            label: deviceDisplayName(device, messages.devices),
+            label: deviceDisplayName(device, devices?.items ?? [], messages.devices),
             state: device.status,
             local: device.isLocal,
           }))}

@@ -62,9 +62,8 @@
   /* .netmap background (dot grid and a neon haze) */
   --night-netmap-bg: radial-gradient(circle, rgba(150, 180, 255, 0.1) 1px, transparent 1.3px) 0 0 / 12px 12px,
     radial-gradient(90% 90% at 20% 50%, rgba(69, 227, 255, 0.06), transparent 70%);
-  /* .netmap .pulse fills: the first direct line, the relayed line, the others */
+  /* .netmap .pulse fills: the first direct line, the others */
   --night-pulse-first: #e9fcff;
-  --night-pulse-relay: #ffe7a8;
   --night-pulse-other: #ffe3c2;
   /* .status background */
   --night-service-bg: rgba(11, 17, 34, 0.85);
@@ -246,8 +245,9 @@
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
-  font: 700 16px/1 var(--hub-font-brand);
-  letter-spacing: 0.02em;
+  font: var(--hub-type-brand);
+  font-stretch: var(--hub-type-brand-stretch);
+  letter-spacing: var(--hub-type-brand-tracking);
   color: var(--hub-text-primary);
 }
 
@@ -265,10 +265,6 @@
 .hub-exp-night .hub-scope-wordmark.hub-part-root[data-size="sm"] .hub-part-mark {
   width: 20px;
   height: 20px;
-}
-
-.hub-exp-night .hub-scope-wordmark.hub-part-root[data-size="lg"] {
-  font-size: 24px;
 }
 
 .hub-exp-night .hub-scope-wordmark.hub-part-root[data-size="lg"] .hub-part-mark {
@@ -313,7 +309,6 @@
   color: var(--hub-badge-attention-fg);
   text-align: center;
   box-shadow: var(--hub-shadow-skins-shell-night-1);
-  font-family: var(--night-font-sign);
 }
 
 .hub-exp-night .hub-scope-night-route.hub-part-separator {
@@ -441,8 +436,9 @@
 .hub-exp-night .hub-scope-switcher.hub-part-item:not([data-current]) .hub-part-label {
   display: block;
   max-width: none;
-  font: 600 14.5px/1 var(--hub-font-display);
-  letter-spacing: 0.07em;
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
   text-transform: uppercase;
   color: inherit;
   /* The 1px top nudge is optical baseline alignment with the halo beside it.
@@ -475,7 +471,10 @@
   border-radius: var(--night-radius-badge);
   background: var(--hub-attention);
   color: var(--hub-badge-attention-fg);
-  font: 700 11.5px/18px var(--night-font-sign);
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
   text-align: center;
   box-shadow: var(--night-sodium-glow);
 }
@@ -522,7 +521,10 @@
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-code {
-  font: 700 10.5px/1 var(--night-font-sign);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-night .hub-scope-switcher.hub-part-item:not([data-action]) .hub-part-thumb[data-glyph] {
@@ -693,13 +695,16 @@
 }
 
 .hub-exp-night .hub-scope-identity-strip.hub-part-name {
-  font: 600 13.5px/17px var(--hub-font-ui);
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
   color: var(--hub-text-primary);
 }
 
 .hub-exp-night .hub-scope-identity-strip.hub-part-secondary {
-  font: 400 11.5px/15px var(--hub-font-ui);
-  letter-spacing: 0;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
   color: var(--hub-text-secondary);
 }
 
@@ -893,8 +898,10 @@
   border-radius: var(--hub-radius-avatar);
   background: var(--night-stop-bg);
   color: var(--hub-text-primary);
-  font: 600 11.5px/1 var(--hub-font-display);
-  letter-spacing: 0.03em;
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
   box-shadow:
     var(--hub-shadow-skins-shell-night-10);
 }
@@ -906,8 +913,9 @@
 .hub-exp-night .hub-scope-space-header.hub-part-name {
   min-width: 0;
   margin: 0;
-  font: 600 22px/1.1 var(--hub-font-display);
-  letter-spacing: 0.005em;
+  font: var(--hub-type-space-title);
+  font-stretch: var(--hub-type-space-title-stretch);
+  letter-spacing: var(--hub-type-space-title-tracking);
   color: var(--hub-text-primary);
   text-shadow: var(--night-sign-name-shadow);
 }
@@ -921,7 +929,9 @@
   min-height: 11.5px;
   margin: 6px 0 0;
   color: var(--hub-text-secondary);
-  font: 500 11.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
   white-space: nowrap;
 }
 
@@ -929,7 +939,7 @@
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1-5);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-exp-night .hub-scope-space-header.hub-part-online-dot {
@@ -1078,7 +1088,9 @@
 
 .hub-exp-night .hub-scope-channel-start .hub-part-title {
   margin-block-end: 6px;
-  font: 600 24px/1.2 var(--hub-font-display);
+  font: var(--hub-type-page-title);
+  font-stretch: var(--hub-type-page-title-stretch);
+  letter-spacing: var(--hub-type-page-title-tracking);
   color: var(--hub-text-primary);
 }
 
@@ -1236,8 +1248,10 @@
 }
 
 .hub-exp-night [data-map="night"] text {
-  font: 600 11.5px/1 var(--hub-font-display);
-  letter-spacing: 0.04em;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
   fill: var(--hub-text-body);
 }
 
@@ -1264,11 +1278,6 @@
 
 .hub-exp-night [data-map="night"] .hub-part-pulse[data-lane="0"] {
   background: var(--night-pulse-first);
-}
-
-.hub-exp-night [data-map="night"] .hub-part-pulse[data-path="relayed"] {
-  background: var(--night-pulse-relay);
-  box-shadow: var(--hub-shadow-skins-shell-night-16);
 }
 
 /* ======================================================================================
@@ -1310,8 +1319,9 @@
 .hub-exp-night .hub-scope-night-service.hub-part-title {
   margin: 0;
   padding-top: 1px;
-  font: 600 14.5px/1 var(--hub-font-display);
-  letter-spacing: 0.12em;
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
   text-transform: uppercase;
   color: var(--hub-text-primary);
 }
@@ -1319,7 +1329,9 @@
 .hub-exp-night .hub-scope-night-service.hub-part-detail {
   grid-column: 2;
   margin: 0;
-  font: 400 11.5px/1.4 var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
   color: var(--hub-text-secondary);
 }
 
@@ -1392,7 +1404,10 @@
   border-radius: var(--night-radius-hint);
   background: var(--night-chip-bg);
   box-shadow: var(--night-chip-edge);
-  font: 500 11.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
   color: var(--hub-text-body);
 }
 
@@ -1415,8 +1430,10 @@
   border-radius: var(--hub-radius-avatar);
   background: var(--night-stop-bg);
   color: var(--hub-text-primary);
-  font: 600 11.5px/1 var(--hub-font-display);
-  letter-spacing: 0.03em;
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
   box-shadow:
     var(--hub-shadow-skins-shell-night-10);
 }
@@ -1427,14 +1444,17 @@
 
 .hub-exp-night .hub-scope-night-peek.hub-part-name {
   margin: 0;
-  font: 600 21px/1 var(--hub-font-display);
-  letter-spacing: 0.01em;
+  font: var(--hub-type-panel-title);
+  font-stretch: var(--hub-type-panel-title-stretch);
+  letter-spacing: var(--hub-type-panel-title-tracking);
   color: var(--hub-text-primary);
 }
 
 .hub-exp-night .hub-scope-night-peek.hub-part-facts {
   margin: 5px 0 0;
-  font: 400 11.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
   color: var(--hub-text-secondary);
 }
 
@@ -1520,9 +1540,9 @@
 
 .hub-exp-night .hub-scope-home-hero.hub-part-greeting {
   color: var(--hub-text-on-art);
-  font: 600 24px/1.05 var(--hub-font-display);
-  font-stretch: 75%;
-  letter-spacing: 0.01em;
+  font: var(--hub-type-page-title);
+  font-stretch: var(--hub-type-page-title-stretch);
+  letter-spacing: var(--hub-type-page-title-tracking);
   text-shadow: var(--hub-text-on-art-shadow);
 }
 

@@ -1,5 +1,5 @@
 @layer hub.mobile {
-  .mobile-shell :is(.device-map-archive > span, .device-section-heading h2) { margin: 0; font: var(--mobile-section); color: var(--hub-text-primary); }
+  .mobile-shell :is(.device-map-archive > span, .device-section-heading h2) { margin: 0; font: var(--hub-type-panel-title); font-stretch: var(--hub-type-panel-title-stretch); letter-spacing: var(--hub-type-panel-title-tracking); color: var(--hub-text-primary); }
   .mobile-shell .device-map-archive { padding: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; }
   .mobile-shell .device-map-archive > ul { display: grid; gap: 0; padding: 0; }
   .mobile-shell .device-map-archive-item { display: flex; align-items: center; justify-content: space-between; gap: var(--hub-space-3); inline-size: 100%; min-block-size: var(--hub-hit-min); padding: var(--hub-space-3) 0; border: 0; border-block-end: 1px solid var(--hub-line-default); border-radius: 0; box-shadow: none; background: transparent; }

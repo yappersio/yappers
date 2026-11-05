@@ -799,7 +799,9 @@
     inset-inline: 14px var(--hub-space-2);
     top: 96px;
     color: var(--hub-text-on-art);
-    font: 700 19px / 1.1 var(--hub-font-display);
+    font: var(--hub-type-panel-title);
+    font-stretch: var(--hub-type-panel-title-stretch);
+    letter-spacing: var(--hub-type-panel-title-tracking);
     text-shadow: var(--sky-peek-name-shadow);
   }
 
@@ -808,7 +810,9 @@
     gap: 7px;
     padding: 10px var(--hub-space-2) var(--hub-space-1);
     color: var(--hub-text-secondary);
-    font: 400 13px / 1.35 var(--hub-font-ui);
+    font: var(--hub-type-meta);
+    font-stretch: var(--hub-type-meta-stretch);
+    letter-spacing: var(--hub-type-meta-tracking);
   }
 
   .hub-scope-space-peek.hub-part-fact {
@@ -855,12 +859,16 @@
 
   .hub-scope-identity-strip.hub-part-name {
     color: var(--hub-text-primary);
-    font: 600 14px / 1.25 var(--hub-font-ui);
+    font: var(--hub-type-row-title);
+    font-stretch: var(--hub-type-row-title-stretch);
+    letter-spacing: var(--hub-type-row-title-tracking);
   }
 
   .hub-scope-identity-strip.hub-part-secondary {
     color: var(--hub-text-tertiary);
-    font: 400 12px / 1.3 var(--hub-font-ui);
+    font: var(--hub-type-meta);
+    font-stretch: var(--hub-type-meta-stretch);
+    letter-spacing: var(--hub-type-meta-tracking);
   }
 
   .hub-scope-identity-strip.hub-part-actions {
@@ -1065,7 +1073,9 @@
     gap: var(--hub-space-1-5);
     min-width: 0;
     color: var(--hub-text-tertiary);
-    font: 400 12px / 1.35 var(--hub-font-ui);
+    font: var(--hub-type-meta);
+    font-stretch: var(--hub-type-meta-stretch);
+    letter-spacing: var(--hub-type-meta-tracking);
   }
 
   .hub-scope-space-header.hub-part-online {
@@ -1121,7 +1131,9 @@
 
   .hub-scope-space-header.hub-part-status {
     min-width: 0;
-    font: 400 12px / 1.35 var(--hub-font-ui);
+    font: var(--hub-type-meta);
+    font-stretch: var(--hub-type-meta-stretch);
+    letter-spacing: var(--hub-type-meta-tracking);
   }
 
   .hub-scope-space-header.hub-part-sync[data-tone="danger"] .hub-part-status {
@@ -1267,7 +1279,9 @@
   .hub-scope-channel-start.hub-part-title {
     max-width: 100%;
     color: var(--hub-text-primary);
-    font: 700 20px / 1.3 var(--hub-font-display);
+    font: var(--hub-type-page-title);
+    font-stretch: var(--hub-type-page-title-stretch);
+    letter-spacing: var(--hub-type-page-title-tracking);
   }
 
   .hub-scope-channel-start.hub-part-window {
@@ -1413,7 +1427,9 @@
     width: 560px;
     margin-left: -280px;
     color: var(--hub-text-on-art);
-    font: 400 14px / 1.35 var(--hub-font-ui);
+    font: var(--hub-type-body);
+    font-stretch: var(--hub-type-body-stretch);
+    letter-spacing: var(--hub-type-body-tracking);
     text-align: center;
     isolation: isolate;
   }
@@ -1469,7 +1485,9 @@
     color: var(--hub-text-on-art);
     background: var(--sky-portal-facts);
     box-shadow: var(--sky-portal-facts-edge);
-    font: 400 13px / 1.35 var(--hub-font-ui);
+    font: var(--hub-type-meta);
+    font-stretch: var(--hub-type-meta-stretch);
+    letter-spacing: var(--hub-type-meta-tracking);
   }
 
   .hub-scope-sky-portal.hub-part-title .hub-part-rule {

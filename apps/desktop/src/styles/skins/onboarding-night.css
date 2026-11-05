@@ -62,9 +62,9 @@
 
   /* The sign: condensed caps, the 2 px neon rule under it. */
   .hub-scope-onboarding-card.hub-part-title {
-    font: 600 34px/1 var(--hub-font-display);
-    font-stretch: 75%;
-    letter-spacing: 0.06em;
+    font: var(--hub-type-page-title);
+    font-stretch: var(--hub-type-page-title-stretch);
+    letter-spacing: var(--hub-type-page-title-tracking);
     text-transform: uppercase;
   }
 
@@ -144,10 +144,10 @@
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
-    font: 600 12px/1 var(--night-font-sign);
-    font-stretch: 75%;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    font: var(--hub-type-micro);
+    font-stretch: var(--hub-type-micro-stretch);
+    letter-spacing: var(--hub-type-micro-tracking);
+    text-transform: var(--hub-type-micro-case);
     flex: none;
   }
 
@@ -213,9 +213,9 @@
   }
 
   .hub-scope-onboarding.hub-part-choice-title {
-    font: 600 20px/1.2 var(--hub-font-display);
-    font-stretch: 75%;
-    letter-spacing: 0.05em;
+    font: var(--hub-type-panel-title);
+    font-stretch: var(--hub-type-panel-title-stretch);
+    letter-spacing: var(--hub-type-panel-title-tracking);
     text-transform: uppercase;
   }
 

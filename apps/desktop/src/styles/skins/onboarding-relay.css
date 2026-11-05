@@ -72,9 +72,9 @@
 
   /* The title: condensed caps, "02 //" before it. */
   .hub-scope-onboarding-card.hub-part-title {
-    font: 700 36px/0.95 var(--hub-font-display);
-    font-stretch: 75%;
-    letter-spacing: 0.015em;
+    font: var(--hub-type-page-title);
+    font-stretch: var(--hub-type-page-title-stretch);
+    letter-spacing: var(--hub-type-page-title-tracking);
     text-transform: uppercase;
   }
 
@@ -147,9 +147,9 @@
   }
 
   .hub-scope-onboarding.hub-part-choice-title {
-    font: 700 22px/1 var(--hub-font-display);
-    font-stretch: 75%;
-    letter-spacing: 0.03em;
+    font: var(--hub-type-panel-title);
+    font-stretch: var(--hub-type-panel-title-stretch);
+    letter-spacing: var(--hub-type-panel-title-tracking);
     text-transform: uppercase;
   }
 

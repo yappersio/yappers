@@ -22,8 +22,8 @@
   :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header { flex-wrap: nowrap; align-items: center; gap: var(--hub-space-1); padding: var(--hub-space-1) var(--hub-space-2); }
   :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header > .hub-part-close { order: -1; }
   :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header > .hub-part-heading { flex: 1 1 auto; min-inline-size: 0; }
-  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-title { overflow: hidden; overflow-wrap: normal; white-space: nowrap; color: inherit; font-size: 16px; line-height: 22px; }
-  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-description { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit; opacity: .72; font-size: 12px; line-height: 16px; }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-title { overflow: hidden; overflow-wrap: normal; white-space: nowrap; color: inherit; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
+  :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-description { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: inherit; opacity: .72; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header .hub-part-description * { display: inline; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-part-header-actions { flex: none; flex-wrap: nowrap; gap: 0; }
   :root[data-mobile-runtime] [data-mobile-viewer] > .hub-part-header :is(button, .hub-part-close) { color: inherit; }
@@ -39,7 +39,7 @@
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-controls { position: static; display: flex; flex-wrap: nowrap; align-items: center; gap: var(--hub-space-1); padding: var(--hub-space-1) var(--hub-space-2); opacity: 1; pointer-events: auto; inline-size: 100%; box-sizing: border-box; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-controls > * { flex: none; }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-seek { flex: 1 1 auto; min-inline-size: 48px; }
-  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-time { white-space: nowrap; font-size: 12px; }
+  :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-time { white-space: nowrap; font: var(--hub-type-meta); font-stretch: var(--hub-type-meta-stretch); letter-spacing: var(--hub-type-meta-tracking); }
   :root[data-mobile-runtime] [data-mobile-viewer] .hub-scope-viewer-player.hub-part-stage { touch-action: none; border-radius: 0; grid-template-rows: minmax(0, 1fr) auto; cursor: default; }
   :root[data-mobile-runtime] [data-mobile-viewer] [data-settling] { transition: transform var(--hub-motion-utility) var(--hub-ease-settle), opacity var(--hub-motion-utility) var(--hub-ease-settle); }
   :root[data-mobile-runtime][data-hub-motion="reduced"] [data-mobile-viewer] [data-settling] { transition: none; }

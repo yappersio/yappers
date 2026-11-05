@@ -3,11 +3,11 @@
   .mobile-voice-view { display:flex; flex:1 1 auto; flex-direction:column; block-size:100%; min-block-size:0; inline-size:100%; min-inline-size:0; color:var(--hub-text-body); background:var(--hub-surface-reading-solid); }
   .mobile-voice-header { min-inline-size:0; inline-size:100%; overflow:hidden; }
   .mobile-voice-header strong { display:block; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-  .mobile-voice-header small { display:block; font:var(--mobile-caption); color:var(--hub-text-secondary); }
+  .mobile-voice-header small { display:block; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color:var(--hub-text-secondary); }
   .mobile-voice-body { flex:1; min-block-size:0; overflow-y:auto; padding:var(--mobile-inset); }
   .mobile-voice-tiles { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; }
   .mobile-voice-person { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; gap:8px; min-inline-size:0; padding:16px 8px 12px; box-sizing:border-box; border:1px solid var(--hub-line-default); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); background:var(--hub-surface-reading-solid); }
-  .mobile-voice-person strong { display:block; max-inline-size:100%; font:var(--mobile-section); text-align:center; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-transform:none; }
+  .mobile-voice-person strong { display:block; max-inline-size:100%; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); text-align:center; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-transform:none; }
   .mobile-voice-avatar { border-radius:50%; padding:4px; border:2px solid transparent; }
   .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size:64px; block-size:64px; }
   .mobile-voice-person-flags { display:flex; gap:var(--hub-space-2); min-block-size:20px; color:var(--hub-text-secondary); }
@@ -18,31 +18,31 @@
   .mobile-voice-person-hit:active { background:color-mix(in srgb,var(--hub-text-primary) 6%,transparent); }
   .mobile-voice-person-hit:focus-visible { outline:2px solid var(--hub-focus-ring); outline-offset:-2px; }
   .mobile-voice-person > .hub-scope-icon-button { position:relative; z-index:var(--hub-layer-local-raised); }
-  .mobile-voice-muted-for-me { font:var(--mobile-caption); color:var(--hub-text-secondary); text-align:center; }
+  .mobile-voice-muted-for-me { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color:var(--hub-text-secondary); text-align:center; }
   /* Past the card cap the rows of a big room skip layout and paint while off screen. */
   .mobile-voice-tiles[data-crowd="list"] > .mobile-voice-person { content-visibility:auto; contain-intrinsic-size:auto 72px; }
   .mobile-voice-summary { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:12px; align-items:center; padding:16px 0 20px; border-block-end:1px solid var(--hub-line-default); }
   .mobile-voice-summary-copy { min-inline-size:0; }
-  .mobile-voice-summary-copy > p { margin:0 0 4px; font:var(--mobile-caption); color:var(--hub-text-secondary); text-transform:none; letter-spacing:normal; }
-  .mobile-voice-summary-copy :is(h1,h2) { margin:0; font:var(--mobile-display,var(--mobile-title)); color:var(--hub-text-body); text-transform:none; letter-spacing:normal; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-  .mobile-voice-summary-status { display:flex; align-items:center; gap:6px; min-inline-size:0; white-space:nowrap; margin-block-start:8px; font:var(--mobile-caption); color:var(--hub-text-secondary); }
+  .mobile-voice-summary-copy > p { margin:0 0 4px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color:var(--hub-text-secondary); text-transform:none; }
+  .mobile-voice-summary-copy :is(h1,h2) { margin:0; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); color:var(--hub-text-body); text-transform:none; min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .mobile-voice-summary-status { display:flex; align-items:center; gap:6px; min-inline-size:0; white-space:nowrap; margin-block-start:8px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color:var(--hub-text-secondary); }
   .mobile-voice-status-dot { flex:none; inline-size:6px; block-size:6px; border-radius:50%; background:var(--hub-text-secondary); }
   .mobile-voice-summary-art { display:grid; place-items:center; inline-size:88px; block-size:72px; overflow:hidden; }
   .mobile-voice-summary-art .mobile-space-art { inline-size:100%; block-size:100%; }
   .mobile-voice-section-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:20px 0 12px; }
-  .mobile-voice-section-heading h2 { margin:0; font:var(--mobile-section); text-transform:none; letter-spacing:normal; }
-  .mobile-voice-section-heading > span { font:var(--mobile-caption); color:var(--hub-text-secondary); }
+  .mobile-voice-section-heading h2 { margin:0; font: var(--hub-type-panel-title); font-stretch: var(--hub-type-panel-title-stretch); letter-spacing: var(--hub-type-panel-title-tracking); text-transform:none; }
+  .mobile-voice-section-heading > span { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color:var(--hub-text-secondary); }
   .mobile-voice-invite-card { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:8px; min-inline-size:0; padding:12px 8px; border:1px dashed var(--hub-line-strong); border-radius:var(--hub-radius-panel,var(--hub-radius-control)); color:var(--hub-text-secondary); background:transparent; }
-  .mobile-voice-invite-card > p { margin:0; font:var(--mobile-caption); text-align:center; overflow-wrap:anywhere; }
+  .mobile-voice-invite-card > p { margin:0; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); text-align:center; overflow-wrap:anywhere; }
   .mobile-voice-invite-card button { min-inline-size:0; max-inline-size:100%; min-block-size:48px; }
-  .mobile-voice-notice { margin-block:var(--hub-space-3); font:var(--mobile-body); overflow-wrap:anywhere; }
+  .mobile-voice-notice { margin-block:var(--hub-space-3); font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); overflow-wrap:anywhere; }
   .mobile-voice-footer { flex:none; background:var(--hub-surface-nav-solid); }
   .mobile-voice-footer > .call-join-actions { padding:8px 16px; }
   .mobile-voice-footer .call-join-actions > button { flex:1 1 auto; }
   /* In the call, alone: Invite above the call. */
   .mobile-voice-view > .mobile-voice-invite-card { flex:none; margin:var(--hub-space-3) var(--mobile-inset); }
   /* Push to talk (#30): one wide hold target over the controls, lit while the microphone sends. */
-  .mobile-voice-ptt { inline-size:100%; grid-column:1 / -1; display:flex; align-items:center; justify-content:center; gap:10px; block-size:auto; padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-control); background:var(--hub-surface-raised); color:var(--hub-text-primary); font:600 16px/24px var(--hub-font-ui); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
+  .mobile-voice-ptt { inline-size:100%; grid-column:1 / -1; display:flex; align-items:center; justify-content:center; gap:10px; block-size:auto; padding:16px; border:1px solid var(--hub-line-strong); border-radius:var(--hub-radius-control); background:var(--hub-surface-raised); color:var(--hub-text-primary); font: var(--hub-type-button); font-stretch: var(--hub-type-button-stretch); letter-spacing: var(--hub-type-button-tracking); text-transform: var(--hub-type-button-case); touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; cursor:pointer; }
   .mobile-voice-ptt[data-held] { background:var(--hub-accent); color:var(--hub-text-on-accent); border-color:transparent; }
   .mobile-voice-ptt:disabled { opacity:.5; cursor:default; }
   .mobile-voice-ptt > svg { inline-size:24px; block-size:24px; flex:none; }

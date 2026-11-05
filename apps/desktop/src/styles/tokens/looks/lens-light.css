@@ -97,7 +97,7 @@
   --hub-voice-toggle-on-bg: #fdedeb;
   --hub-voice-toggle-on-fg: #b8261b;
   --hub-link-direct: #1fa85a;
-  --hub-link-relay: #b07409;
+  --hub-link-relay: var(--hub-text-secondary);
   --hub-link-mailbox: #2d5bd7;
   --hub-link-unknown: #90949d;
   --hub-tick-pending: #898e97;

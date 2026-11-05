@@ -16,7 +16,7 @@
   :root[data-mobile-runtime] .mobile-context-body .hub-scope-space-members.hub-part-root { min-inline-size: 0; inline-size: 100%; }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-row { align-items: center; gap: var(--hub-space-2); padding-inline: var(--hub-space-3); }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-text { position: static; transform: none; min-inline-size: 0; flex: 1; }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-name { min-inline-size: 0; margin: 0; font: 600 16px/24px var(--hub-font-ui); }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-name { min-inline-size: 0; margin: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-sub { margin: 0; font: var(--hub-type-caption); }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-link { display: none; }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-you-tag { display: inline; margin-inline-start: var(--hub-space-2); font: var(--hub-type-caption); }
@@ -35,8 +35,6 @@
   }
   :root[data-mobile-runtime] .hub-scope-tooltip { display: none; }
   :root[data-mobile-runtime] .hub-scope-lock.hub-part-time {
-    font-size: clamp(32px, 10vw, 48px);
-    line-height: 1.15;
     white-space: nowrap;
   }
   :root[data-mobile-runtime][data-mobile-keyboard="open"] :is(.hub-scope-lock.hub-part-time, .hub-scope-lock.hub-part-date,

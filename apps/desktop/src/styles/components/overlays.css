@@ -832,7 +832,7 @@
 
 .hub-scope-confirm.hub-part-subject {
   color: var(--hub-text-primary);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
   overflow-wrap: anywhere;
 }
 

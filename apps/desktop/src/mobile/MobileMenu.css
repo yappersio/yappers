@@ -6,7 +6,7 @@
 :root[data-mobile-runtime] .mobile-menu-handle { display: grid; place-items: center; flex: 0 0 48px; width: 100%; padding: 0; border: 0; color: inherit; background: transparent; touch-action: none; }
 :root[data-mobile-runtime] .mobile-menu-handle span { width: 36px; height: 4px; border-radius: var(--mobile-radius-control); background: currentColor; opacity: .35; }
 :root[data-mobile-runtime] .mobile-menu-sheet header { display: flex; align-items: center; min-height: 48px; padding: 0 12px 8px; gap: 8px; }
-:root[data-mobile-runtime] .mobile-menu-sheet header h2 { flex: 1; margin: 0; min-width: 0; font: inherit; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root[data-mobile-runtime] .mobile-menu-sheet header h2 { flex: 1; margin: 0; min-width: 0; font: var(--hub-type-panel-title); font-stretch: var(--hub-type-panel-title-stretch); letter-spacing: var(--hub-type-panel-title-tracking); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 :root[data-mobile-runtime] .mobile-menu-sheet header button { min-width: 48px; min-height: 48px; }
 :root[data-mobile-runtime] .mobile-menu-viewport { min-height: 0; overflow-y: auto; overscroll-behavior-y: contain; padding: 0 8px; }
 :root[data-mobile-runtime] .mobile-menu-row { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 12px; border: 0; border-radius: var(--hub-radius-control); background: transparent; color: inherit; text-align: start; font: inherit; touch-action: pan-y; }
@@ -16,8 +16,8 @@
 :root[data-mobile-runtime] .mobile-menu-row[data-tone="danger"] { color: var(--hub-danger-ink); }
 :root[data-mobile-runtime] .mobile-menu-icon { width: 24px; flex: 0 0 24px; display: inline-flex; justify-content: center; }
 :root[data-mobile-runtime] .mobile-menu-text { flex: 1; min-width: 0; }
-:root[data-mobile-runtime] .mobile-menu-text small, :root[data-mobile-runtime] .mobile-menu-slider small { display: block; opacity: .7; font-size: .85em; margin-top: 4px; }
-:root[data-mobile-runtime] .mobile-menu-group { margin: 12px; opacity: .7; font-size: .85em; }
+:root[data-mobile-runtime] .mobile-menu-text small, :root[data-mobile-runtime] .mobile-menu-slider small { display: block; opacity: .7; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); margin-top: 4px; }
+:root[data-mobile-runtime] .mobile-menu-group { margin: 12px; opacity: .7; font: var(--hub-type-section-label); font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case); }
 :root[data-mobile-runtime] .mobile-menu-separator { margin: 8px 12px; border: 0; border-top: 1px solid var(--hub-line-default); }
 :root[data-mobile-runtime] .mobile-menu-slider { padding: 12px; min-height: 64px; }
 :root[data-mobile-runtime] .mobile-menu-slider [role="slider"] { min-width: 48px; min-height: 48px; }

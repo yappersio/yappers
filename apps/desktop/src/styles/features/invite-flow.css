@@ -427,7 +427,7 @@
   color: var(--hub-text-primary);
   font-family: var(--hub-font-mono);
   font-size: calc(var(--hub-type-body-size, 15px) * 2.1);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
   font-variant-numeric: tabular-nums;
   line-height: 1.2;
   letter-spacing: 0.1em;
@@ -580,7 +580,7 @@
   color: var(--hub-text-primary);
   font-family: var(--hub-font-mono);
   font-size: calc(var(--hub-type-body-size, 15px) * 1.2);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
   line-height: 1.2;
   letter-spacing: 0.08em;
   user-select: all;

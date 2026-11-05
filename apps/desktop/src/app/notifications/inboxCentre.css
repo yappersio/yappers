@@ -48,7 +48,10 @@
     margin: 0;
     padding: var(--hub-space-2) var(--hub-space-3);
     color: var(--hub-text-secondary);
-    font: var(--hub-type-caption);
+    font: var(--hub-type-section-label);
+    font-stretch: var(--hub-type-section-label-stretch);
+    letter-spacing: var(--hub-type-section-label-tracking);
+    text-transform: var(--hub-type-section-label-case);
   }
   .inbox-row {
     position: relative;
@@ -103,12 +106,10 @@
     white-space: normal;
     overflow-wrap: anywhere;
     font: var(--hub-type-body);
-    font-weight: 400;
     color: var(--hub-text-secondary);
   }
-  .inbox-title strong { font-weight: 600; }
-  .inbox-row[data-unread] .inbox-title { font-weight: 500; color: var(--hub-text-primary); }
-  .inbox-row[data-unread] .inbox-title strong { font-weight: 700; }
+  .inbox-title strong { font-weight: var(--hub-type-strong-weight); }
+  .inbox-row[data-unread] .inbox-title { color: var(--hub-text-primary); }
   .inbox-meta {
     display: flex;
     align-items: baseline;
@@ -166,9 +167,6 @@
     );
   }
   .hub-exp-night .inbox-group {
-    font-family: var(--hub-font-display);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
     border-block-end: var(--hub-line-width) solid var(--hub-line-default);
   }
   /* Lens: measured film dividers and circular lens mounts. */
@@ -181,7 +179,6 @@
     outline-offset: 2px;
   }
   .hub-exp-lens .inbox-group {
-    letter-spacing: 0.06em;
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
     background: repeating-linear-gradient(
         90deg,
@@ -200,7 +197,6 @@
   }
   .hub-exp-horizon .inbox-group {
     border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
-    letter-spacing: 0.05em;
   }
   /* Pixel City: dithered list dividers and stepped signal markers. */
   .hub-exp-pixel .inbox-row {
@@ -214,7 +210,6 @@
     background-repeat: no-repeat;
   }
   .hub-exp-pixel .inbox-group {
-    font-family: var(--hub-font-display);
     border-block-end: var(--hub-line-width) solid var(--hub-line-default);
     background: repeating-linear-gradient(90deg, var(--hub-line-subtle) 0 2px, transparent 2px 4px)
       bottom / 100% 2px no-repeat;
@@ -228,14 +223,7 @@
     border-block-end-color: var(--hub-line-default);
   }
   .hub-exp-relay .inbox-group {
-    text-transform: uppercase;
-    font-family: var(--hub-font-display);
-    letter-spacing: 0.08em;
     border-block: var(--hub-line-width) dashed var(--hub-line-default);
-  }
-  .hub-exp-relay .inbox-row time {
-    font-family: var(--hub-font-display);
-    letter-spacing: 0.06em;
   }
   /* Open Sky: soft tonal layers and cloud-lit edges, continuous with the page scrim. */
   .hub-exp-sky [data-inbox-centre] {

@@ -14,7 +14,6 @@
     .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-title { display:none; }
     .mobile-shell[data-platform="mobile"] .mobile-header-primary,
     .mobile-shell[data-platform="mobile"] .mobile-header-primary > [data-mobile-host] { block-size:var(--mobile-sky-lane); }
-    .mobile-shell[data-platform="mobile"] .mobile-header-title .mobile-title-fallback { font-family:var(--hub-font-display); font-weight:700; }
     .mobile-shell[data-platform="mobile"] :is(.mobile-header > button,.mobile-header-tools button) { display:grid; place-items:center; padding:0; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search [data-mobile-host="mobileSearch"],
     .mobile-shell[data-platform="mobile"] .mobile-header-search :is(.hub-scope-space-search-field.hub-part-root,.hub-scope-space-search-field.hub-part-trigger,.hub-scope-space-search-field.hub-part-field,.hub-scope-search-field.hub-part-control,.hub-scope-search-field.hub-part-input) { block-size:var(--mobile-sky-lane); min-block-size:var(--mobile-sky-lane); max-block-size:var(--mobile-sky-lane); }
@@ -37,9 +36,8 @@
     .mobile-sky-hero-window::after { content:""; position:absolute; inset:0; border-radius:inherit; background:var(--hub-home-welcome-scrim),var(--sky-window-glass); box-shadow:var(--hub-shadow-shared-experiences-sky-mobile-mobile-1); }
     .mobile-sky-greeting { position:relative; z-index:var(--hub-layer-local-raised); padding:24px 16px; background:transparent; }
     .mobile-sky-greeting .hub-scope-icon-button.hub-part-root { color:var(--hub-home-welcome-ink); }
-    .mobile-sky-greeting h1 { font:700 24px/32px var(--hub-font-display); }
+    .mobile-sky-greeting h1 { font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
     .mobile-home-section { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-panel); background:var(--mobile-sky-paper); box-shadow:var(--sky-shadow-glass); }
-    .mobile-home-section h2 { font-family:var(--hub-font-display); }
     :is(.mobile-home-row,.mobile-home-dm,.mobile-home-request) { border-radius:var(--mobile-radius-control); background:transparent; }
     .mobile-home > .mobile-home-request { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-panel); background:var(--hub-surface-reading-solid); box-shadow:var(--sky-shadow-glass); }
     .mobile-home-code { border-radius:var(--mobile-radius-panel); background:var(--mobile-sky-paper); box-shadow:var(--sky-shadow-glass); }
@@ -54,15 +52,13 @@
     .mobile-sky-window::after { content:""; position:absolute; inset:0; border-radius:inherit; background:var(--sky-window-glass); }
     .mobile-sky-window[data-current] { box-shadow:var(--sky-window-ring-current); }
     .mobile-sky-window[data-current]::before { content:""; position:absolute; inset-block-end:-9px; inset-inline-start:calc(50% - 2px); inline-size:4px; block-size:4px; border-radius:50%; background:var(--sky-window-pip); box-shadow:var(--sky-window-pip-shadow); }
-    .mobile-sky-window b { color:var(--sky-window-add-fg); font:700 12px/16px var(--hub-font-display); }
+    .mobile-sky-window b { color:var(--sky-window-add-fg); font: var(--hub-type-badge); font-stretch: var(--hub-type-badge-stretch); letter-spacing: var(--hub-type-badge-tracking); text-transform: var(--hub-type-badge-case); }
     .mobile-menu-sheet { border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-panel) var(--mobile-radius-panel) 0 0; box-shadow:var(--sky-shadow-glass); }
-    .mobile-menu-group, .mobile-chat-role { font-family:var(--hub-font-label); font-stretch:87.5%; letter-spacing:.04em; }
     .mobile-shell .hub-scope-composer.hub-part-root { margin:8px; border-radius:var(--mobile-radius-panel); box-shadow:var(--sky-composer-shadow); background:var(--hub-surface-reading-solid); }
     .mobile-sky-voice-stage { position:absolute; inset:0; overflow:hidden; }
     .mobile-sky-haze { position:absolute; inset:0; background:var(--sky-stage-haze); box-shadow:var(--sky-stage-haze-edge); }
     .mobile-voice-view[data-kit-stage] { background:transparent; }
     .mobile-voice-summary { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-panel); background:var(--hub-surface-chrome-solid); box-shadow:var(--sky-shadow-glass); }
-    .mobile-voice-summary-copy :is(h1,h2), .mobile-voice-section-heading h2 { font-family:var(--hub-font-display); }
     .mobile-voice-section-heading { padding:8px 12px; border-radius:var(--mobile-radius-panel); background:var(--hub-surface-chrome-solid); }
     .mobile-voice-person { border-radius:var(--mobile-radius-panel); border:1px solid var(--hub-line-default); padding:16px 8px 12px; background:var(--hub-surface-reading-solid); box-shadow:var(--sky-shadow-glass); }
     .mobile-sky-weather { position:absolute; inset:0; pointer-events:none; }
@@ -76,5 +72,5 @@
   .hub-exp-sky .mobile-sky-switch-cloud { position:absolute; inset-block:-20%; inline-size:75%; background:radial-gradient(ellipse at 50% 50%,var(--hub-surface-chrome-solid) 40%,var(--hub-surface-reading-solid) 65%,transparent 72%); }
   .hub-exp-sky .mobile-sky-switch-left { inset-inline-start:-20%; }
   .hub-exp-sky .mobile-sky-switch-right { inset-inline-end:-20%; }
-  .hub-exp-sky .mobile-sky-switch-title { position:absolute; inset-inline:24px; inset-block-start:52%; padding:12px 16px; border-radius:var(--mobile-radius-panel); background:var(--hub-surface-reading-solid); color:var(--hub-text-primary); font:700 24px/32px var(--hub-font-display); overflow-wrap:anywhere; box-shadow:var(--sky-shadow-glass); }
+  .hub-exp-sky .mobile-sky-switch-title { position:absolute; inset-inline:24px; inset-block-start:52%; padding:12px 16px; border-radius:var(--mobile-radius-panel); background:var(--hub-surface-reading-solid); color:var(--hub-text-primary); overflow-wrap:anywhere; box-shadow:var(--sky-shadow-glass); font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
 }
