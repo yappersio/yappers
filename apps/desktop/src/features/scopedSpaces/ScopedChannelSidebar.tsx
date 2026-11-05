@@ -1,6 +1,15 @@
 import { FolderPlus, Hash, LayoutGrid, Lock, Megaphone, Plus, RotateCcw, Settings } from "lucide-react";
-import { Reorder, useDragControls } from "motion/react";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type PointerEvent,
+} from "react";
 import { NavLink, useNavigate } from "react-router";
 
 import { buildSpaceChannelRoute, productLocationState } from "../../app/router/routeDescriptors";
@@ -27,7 +36,6 @@ import {
   isTouchContextMenu,
   startRowDrag,
   useScopedChannelMoves,
-  type RowHold,
   type ScopedChannelMoves,
 } from "./ScopedChannelMoveControls";
 import { SKELETON_DELAY_MS, useDelayed } from "./ScopedChannelView";
@@ -35,7 +43,7 @@ import { ScopedUnreadCount } from "./ScopedUnreadCount";
 import { ScopedVoiceChannelItem } from "./ScopedVoiceChannelItem";
 import { channelRowSign } from "./channelGlyphModel";
 import { isChannelListEmptySpace, scopedChannelMenuEntries } from "./scopedChannelMenu";
-import { scopedChannelDragOrder } from "./scopedChannelOrder";
+import type { ScopedChannelDropTarget } from "./scopedChannelOrder";
 import { fetchScopedSpaceChannels } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import {
@@ -128,6 +136,44 @@ interface RowManage {
   remove(channel: ScopedChannelSummary): void;
 }
 
+/** The list's drag of one row, which the row starts from its own press. */
+interface ListDrag {
+  press(
+    event: PointerEvent<HTMLElement>,
+    channel: ScopedChannelSummary,
+    moves: ScopedChannelMoves,
+  ): void;
+}
+
+/** The row being dragged and where it would land: a category, and its drop line's top in it. */
+interface DragView {
+  channelId: string;
+  target: { categoryId: string | null; lineTop: number | null } | null;
+}
+
+/** Whether dropping `channel` on `target` would leave it where it is. */
+function staysPut(
+  target: ScopedChannelDropTarget | null,
+  channel: ScopedChannelSummary,
+  moves: ScopedChannelMoves,
+): boolean {
+  return (
+    target === null ||
+    (target.categoryId === channel.categoryId && target.index === moves.ownIndex)
+  );
+}
+
+/** The category section `categoryId` names in `list` (the uncategorised one for `null`). */
+function categorySection(list: HTMLElement, categoryId: string | null): HTMLElement | null {
+  const sections = list.querySelectorAll<HTMLElement>(
+    '[data-scope="channel-list"][data-part="category"]',
+  );
+  return (
+    Array.from(sections).find((section) => (section.dataset.categoryId ?? null) === categoryId) ??
+    null
+  );
+}
+
 /**
  * The Space's channel list in the nav column (design-system 10.2):
  * categories as disclosures (uncategorised first, open by default, the
@@ -139,13 +185,15 @@ interface RowManage {
  * (test round 1, T40).
  *
  * An account that holds `manage_channels` (test round 1, T29b and T29c: the
- * owner, every Admin, and any role that grants it) reorders a row by dragging
- * the row itself -- nothing appears on hover, focus or selection (owner
- * decisions 2026-09-28); on a touch screen a long press starts the drag, and
- * lifting a finger that did not drag opens the menu -- with
- * Alt+ArrowUp/ArrowDown and the row's context menu as the same moves'
- * accessible path (`ScopedChannelMoveControls.tsx`); a failed move is a toast
- * and the row's position is unchanged. That menu also edits the channel and
+ * owner, every Admin, and any role that grants it) moves a row by dragging
+ * the row itself, within its category or into another (0.0.1 test #25) --
+ * nothing appears on hover, focus or selection (owner decisions 2026-09-28);
+ * while it drags, the target category lights up and a line marks where the
+ * row lands; on a touch screen a long press starts the drag, and lifting a
+ * finger that did not drag opens the menu -- with Alt+ArrowUp/ArrowDown and
+ * the row's context menu as the same moves' accessible path
+ * (`ScopedChannelMoveControls.tsx`); a failed move is a toast and the row's
+ * position is unchanged. That menu also edits the channel and
  * deletes it (`useScopedChannelManagement`). Each category header carries a
  * "+" that creates a channel in it, and a right click on the list's empty
  * space creates a channel or a category.
@@ -195,6 +243,47 @@ export function ScopedChannelSidebar({
     [actions, management.edit, management.remove],
   );
 
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<DragView | null>(null);
+  const listDrag = useMemo<ListDrag | null>(
+    () =>
+      manage === null
+        ? null
+        : {
+            press(event, channel, moves) {
+              const list = rootRef.current;
+              if (list === null) return;
+              startRowDrag(event, list, channel.channelId, {
+                started: () => setDrag({ channelId: channel.channelId, target: null }),
+                over: (target) => {
+                  let next: DragView["target"] = null;
+                  const section = target === null ? null : categorySection(list, target.categoryId);
+                  if (target !== null && section !== null && !staysPut(target, channel, moves)) {
+                    const top = section.getBoundingClientRect().top;
+                    next = {
+                      categoryId: target.categoryId,
+                      lineTop: target.lineY === null ? null : Math.round(target.lineY - top),
+                    };
+                  }
+                  setDrag((current) =>
+                    current === null ||
+                    (current.target?.categoryId === next?.categoryId &&
+                      current.target?.lineTop === next?.lineTop)
+                      ? current
+                      : { ...current, target: next },
+                  );
+                },
+                dropped: (target) => {
+                  if (target === null || staysPut(target, channel, moves)) return;
+                  void moves.moveTo(target.categoryId, target.index);
+                },
+                ended: () => setDrag(null),
+              });
+            },
+          },
+    [manage],
+  );
+
   // A right click on the list's empty space (not on a row) creates a channel or a category.
   const [listMenu, setListMenu] = useState<ContextMenuPosition | null>(null);
   const listEntries = useMemo<HubMenuEntry[]>(
@@ -224,9 +313,11 @@ export function ScopedChannelSidebar({
 
   return (
     <div
+      ref={rootRef}
       data-scope="channel-list"
       data-part="root"
       data-phase={phase}
+      data-dragging={drag !== null ? "" : undefined}
       onContextMenu={(event: MouseEvent<HTMLDivElement>) => {
         if (actions === null) return;
         const target = event.target instanceof Element ? event.target : null;
@@ -287,12 +378,17 @@ export function ScopedChannelSidebar({
           const open = !closedCategories.has(key);
           const name = group.category?.name ?? text.uncategorisedChannels;
           const hiddenUnread = open ? 0 : scopedGroupUnreadCount(group.channels, activeChannelId);
+          const dropTarget = drag?.target ?? null;
+          const dropHere =
+            dropTarget !== null && dropTarget.categoryId === (group.category?.categoryId ?? null);
           return (
             <section
               key={key}
               data-scope="channel-list"
               data-part="category"
-              data-uncategorised={group.category === null ? "" : undefined} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category"
+              data-category-id={group.category?.categoryId}
+              data-uncategorised={group.category === null ? "" : undefined}
+              data-drop-target={dropHere ? "" : undefined} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category"
             >
               <HubDisclosure
                 open={open}
@@ -317,6 +413,8 @@ export function ScopedChannelSidebar({
                   accountId={accountId}
                   spaceId={spaceId}
                   manage={manage}
+                  drag={listDrag}
+                  draggingId={drag?.channelId ?? null}
                   group={group}
                   categories={categories}
                   groups={groups}
@@ -326,6 +424,15 @@ export function ScopedChannelSidebar({
                   voice={voice}
                 />
               </HubDisclosure>
+              {dropHere && dropTarget.lineTop !== null && (
+                <span
+                  data-scope="channel-list"
+                  data-part="drop-line"
+                  aria-hidden="true"
+                  style={{ insetBlockStart: dropTarget.lineTop }}
+                  className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-drop-line"
+                />
+              )}
               {actions !== null && (
                 <span data-scope="channel-list" data-part="category-tool" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-category-tool">
                   <HubIconButton
@@ -353,28 +460,13 @@ export function ScopedChannelSidebar({
   );
 }
 
-/**
- * One category's rows, drag-and-drop reordering owned here (design-system
- * 10.2, owner decision 2026-09-28): the account that manages channels sees
- * `Reorder.Group` around plain rows, its `values` a *display* order this
- * component alone holds while a drag is live, seeded from and normally
- * equal to the category's real, authoritative order (`group.channels`).
- * Dragging one row updates only that local order (Motion's own live FLIP:
- * the other rows animate to make room, respecting reduced motion through
- * the app-wide `MotionConfig` every row's `layout` prop already answers
- * to); nothing is written until the drag ends, and then only if the row's
- * final index actually differs from where it started
- * (`ScopedChannelMoves.moveToIndex`, `TextRow`/`VoiceRow`'s own
- * `onDragEnd`). The display order is dropped back to `null` (reverting to
- * the real order) once that settles, whether it succeeded or not -- a
- * failed move's row has nothing to revert visually, since the real order
- * never changed. A reader who may not manage channels gets the original
- * static list: no drag machinery, no behaviour change.
- */
+/** One category's rows; a drag is the list's (`ListDrag`), which every row starts from its press. */
 function ChannelCategoryRows({
   accountId,
   spaceId,
   manage,
+  drag,
+  draggingId,
   group,
   categories,
   groups,
@@ -386,6 +478,8 @@ function ChannelCategoryRows({
   accountId: string;
   spaceId: string;
   manage: RowManage | null;
+  drag: ListDrag | null;
+  draggingId: string | null;
   group: ScopedChannelGroup;
   categories: readonly ScopedCategorySummary[];
   groups: readonly ScopedChannelGroup[];
@@ -394,67 +488,47 @@ function ChannelCategoryRows({
   onOpenStage(channelId: string): void;
   voice: ScopedSidebarVoice;
 }) {
-  const realOrder = useMemo(() => group.channels.map((channel) => channel.channelId), [group.channels]);
-  const [dragOrder, setDragOrder] = useState<string[] | null>(null);
-  const displayOrder = useMemo(() => scopedChannelDragOrder(realOrder, dragOrder), [realOrder, dragOrder]);
-  const byId = useMemo(
-    () => new Map(group.channels.map((channel) => [channel.channelId, channel])),
-    [group.channels],
-  );
-  // Stable, so the memoised rows keep bailing out while the voice rows' speaking state moves.
-  const settleDrag = useCallback(() => setDragOrder(null), []);
-
-  const rows = displayOrder.map((channelId, visualIndex) => {
-    const channel = byId.get(channelId);
-    if (channel === undefined) return null;
-    return channel.channelType === "voice" ? (
-      <VoiceRow
-        key={channelId}
-        accountId={accountId}
-        spaceId={spaceId}
-        channel={channel}
-        active={activeChannelId === channelId}
-        manage={manage}
-        categories={categories}
-        groups={groups}
-        voice={voice}
-        onOpenStage={onOpenStage}
-        visualIndex={visualIndex}
-        onDragSettled={settleDrag}
-      />
-    ) : (
-      <TextRow
-        key={channelId}
-        accountId={accountId}
-        spaceId={spaceId}
-        channel={channel}
-        active={activeChannelId === channelId}
-        manage={manage}
-        categories={categories}
-        groups={groups}
-        settingsOpen={channelSettingsChannelId === channelId}
-        visualIndex={visualIndex}
-        onDragSettled={settleDrag}
-      />
-    );
-  });
-
-  return manage !== null ? (
-    <Reorder.Group
-      as="ul"
-      axis="y"
-      data-scope="channel-list"
-      data-part="rows"
-      values={displayOrder}
-      onReorder={setDragOrder} className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-rows"
-    >
-      {rows}
-    </Reorder.Group>
-  ) : (
+  return (
     <ul data-scope="channel-list" data-part="rows" className="hub-has-scope hub-scope-channel-list hub-has-part hub-part-rows">
-      {rows}
+      {group.channels.map((channel) =>
+        channel.channelType === "voice" ? (
+          <VoiceRow
+            key={channel.channelId}
+            accountId={accountId}
+            spaceId={spaceId}
+            channel={channel}
+            active={activeChannelId === channel.channelId}
+            manage={manage}
+            drag={drag}
+            dragging={draggingId === channel.channelId}
+            categories={categories}
+            groups={groups}
+            voice={voice}
+            onOpenStage={onOpenStage}
+          />
+        ) : (
+          <TextRow
+            key={channel.channelId}
+            accountId={accountId}
+            spaceId={spaceId}
+            channel={channel}
+            active={activeChannelId === channel.channelId}
+            manage={manage}
+            drag={drag}
+            dragging={draggingId === channel.channelId}
+            categories={categories}
+            groups={groups}
+            settingsOpen={channelSettingsChannelId === channel.channelId}
+          />
+        ),
+      )}
     </ul>
   );
+}
+
+/** Keeps the browser's own drag of a row's link (or its text) from taking over the row's drag. */
+function preventNativeDrag(event: DragEvent<HTMLElement>): void {
+  event.preventDefault();
 }
 
 interface RowBase {
@@ -464,12 +538,12 @@ interface RowBase {
   active: boolean;
   /** What the row asks of the list; `null` while the reader may not manage channels. */
   manage: RowManage | null;
+  /** The list's drag; `null` while the reader may not manage channels. */
+  drag: ListDrag | null;
+  /** Whether this row is the one being dragged. */
+  dragging: boolean;
   categories: readonly ScopedCategorySummary[];
   groups: readonly ScopedChannelGroup[];
-  /** This row's index in the list as currently displayed (the live drag preview while dragging). */
-  visualIndex: number;
-  /** Clears the list's local drag-preview order once this row's move has settled, win or lose. */
-  onDragSettled(): void;
 }
 
 type MenuState = { position: ContextMenuPosition; anchor: HTMLElement | null } | null;
@@ -518,10 +592,10 @@ const TextRow = memo(function TextRow({
   channel,
   active,
   manage,
+  drag,
+  dragging,
   categories,
   groups,
-  visualIndex,
-  onDragSettled,
   settingsOpen,
 }: RowBase & {
   accountId: string;
@@ -531,10 +605,6 @@ const TextRow = memo(function TextRow({
   const text = messages.scopedSpaces;
   const { effective } = useAppearance();
   const moves = useScopedChannelMoves(spaceId, channel, categories, groups);
-  const dragControls = useDragControls();
-  const dragged = useRef(false);
-  const hold = useMemo<RowHold>(() => ({ dragged: () => dragged.current }), []);
-  const [dragging, setDragging] = useState(false);
   const [menu, setMenu] = useState<MenuState>(null);
   const readOnly = channel.mode === "read_only";
   // A channel the owner gave an icon shows it where the "#" is (test round 1, T19), unless the
@@ -554,15 +624,6 @@ const TextRow = memo(function TextRow({
   useEffect(() => {
     if (entries.length === 0) setMenu(null);
   }, [entries.length]);
-
-  function endDrag() {
-    setDragging(false);
-    if (visualIndex === moves.ownIndex) {
-      onDragSettled();
-      return;
-    }
-    void moves.moveToIndex(visualIndex).finally(onDragSettled);
-  }
 
   const content = (
     <>
@@ -640,22 +701,10 @@ const TextRow = memo(function TextRow({
     </>
   );
 
-  return manage !== null ? (
-    <Reorder.Item
-      as="li"
-      value={channel.channelId}
-      layout="position"
-      dragListener={false}
-      dragControls={dragControls}
-      onPointerDown={(event) => {
-        dragged.current = false;
-        startRowDrag(event, dragControls, hold);
-      }}
-      onDragStart={() => {
-        dragged.current = true;
-        setDragging(true);
-      }}
-      onDragEnd={endDrag}
+  return drag !== null ? (
+    <li
+      onPointerDown={(event) => drag.press(event, channel, moves)}
+      onDragStart={preventNativeDrag}
       onKeyDown={(event) => handleChannelMoveKeyDown(event, moves)}
       data-scope="channel-row"
       data-part="root"
@@ -670,7 +719,7 @@ const TextRow = memo(function TextRow({
       data-dragging={dragging ? "" : undefined} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-root"
     >
       {content}
-    </Reorder.Item>
+    </li>
   ) : (
     <li
       data-scope="channel-row"
@@ -695,10 +744,10 @@ function VoiceRow({
   channel,
   active,
   manage,
+  drag,
+  dragging,
   categories,
   groups,
-  visualIndex,
-  onDragSettled,
   voice,
   onOpenStage,
 }: RowBase & {
@@ -706,21 +755,8 @@ function VoiceRow({
   onOpenStage(channelId: string): void;
 }) {
   const moves = useScopedChannelMoves(spaceId, channel, categories, groups);
-  const dragControls = useDragControls();
-  const dragged = useRef(false);
-  const hold = useMemo<RowHold>(() => ({ dragged: () => dragged.current }), []);
-  const [dragging, setDragging] = useState(false);
   const connected = voice.connectedChannelId === channel.channelId;
   const entries = useRowMenuEntries(manage, channel, moves, accountId, spaceId);
-
-  function endDrag() {
-    setDragging(false);
-    if (visualIndex === moves.ownIndex) {
-      onDragSettled();
-      return;
-    }
-    void moves.moveToIndex(visualIndex).finally(onDragSettled);
-  }
 
   const content = (
     <>
@@ -746,22 +782,10 @@ function VoiceRow({
     </>
   );
 
-  return manage !== null ? (
-    <Reorder.Item
-      as="li"
-      value={channel.channelId}
-      layout="position"
-      dragListener={false}
-      dragControls={dragControls}
-      onPointerDown={(event) => {
-        dragged.current = false;
-        startRowDrag(event, dragControls, hold);
-      }}
-      onDragStart={() => {
-        dragged.current = true;
-        setDragging(true);
-      }}
-      onDragEnd={endDrag}
+  return drag !== null ? (
+    <li
+      onPointerDown={(event) => drag.press(event, channel, moves)}
+      onDragStart={preventNativeDrag}
       onKeyDown={(event) => handleChannelMoveKeyDown(event, moves)}
       data-scope="channel-row"
       data-part="root"
@@ -773,7 +797,7 @@ function VoiceRow({
       data-dragging={dragging ? "" : undefined} className="hub-has-scope hub-scope-channel-row hub-has-part hub-part-root"
     >
       {content}
-    </Reorder.Item>
+    </li>
   ) : (
     <li
       data-scope="channel-row"

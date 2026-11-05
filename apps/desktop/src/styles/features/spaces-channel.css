@@ -82,13 +82,27 @@
 /* ------------------------------------------------------------------ */
 /* Channel list.                                                        */
 
+/* A category's rows sit `--hub-channel-nest` in from its header, a guide line running down that
+ * inset at `--hub-channel-guide-x` (under the header's chevron, or its name where the chevron
+ * ends the header), so a channel reads as its category's (0.0.1 test #25). Each skin places
+ * both on its own header and rows. */
 .hub-scope-channel-list.hub-part-root {
+  --hub-channel-nest: var(--hub-space-4);
+  --hub-channel-guide-x: 10px;
+  --hub-channel-guide: var(--hub-line-subtle);
   position: relative;
   isolation: isolate;
   display: grid;
   align-content: start;
   min-width: 0;
   padding: var(--hub-space-1) var(--hub-space-2-5) var(--hub-space-2-5);
+}
+
+/* While a row drags: no text selection, and the grabbing hand over the whole list. */
+.hub-scope-channel-list.hub-part-root[data-dragging],
+.hub-scope-channel-list.hub-part-root[data-dragging] * {
+  cursor: grabbing;
+  user-select: none;
 }
 
 .hub-scope-channel-list.hub-part-decor {
@@ -103,6 +117,7 @@
 }
 
 .hub-scope-channel-list.hub-part-category {
+  position: relative;
   margin-block-start: var(--hub-space-3);
 }
 
@@ -154,10 +169,40 @@
 }
 
 .hub-scope-channel-list.hub-part-rows {
+  position: relative;
   display: grid;
   margin: 0;
-  padding: 0;
+  padding: 0 0 0 var(--hub-channel-nest);
   list-style: none;
+}
+
+.hub-scope-channel-list.hub-part-rows::before {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--hub-channel-guide-x);
+  inline-size: var(--hub-line-width);
+  background: var(--hub-channel-guide);
+  pointer-events: none;
+}
+
+/* The category a dragged row would land in lights its header; the line marks the place, drawn
+ * over the lifted row that the pointer holds. */
+.hub-scope-channel-list.hub-part-category[data-drop-target] > .hub-scope-disclosure
+  > .hub-part-trigger {
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-nav-hover);
+}
+
+.hub-scope-channel-list.hub-part-drop-line {
+  position: absolute;
+  z-index: var(--hub-layer-local-tooltip);
+  inset-inline: var(--hub-channel-nest) 0;
+  block-size: 2px;
+  margin-block-start: -1px;
+  border-radius: var(--hub-radius-pill);
+  background: var(--hub-accent);
+  pointer-events: none;
 }
 
 .hub-scope-channel-list.hub-part-skeleton {
@@ -268,13 +313,10 @@
 
 /* The lifted row while dragging (owner decision 2026-09-28): raised above
  * its siblings in the look's own elevation language (each skin's own
- * surface and shadow tokens), while the other rows animate aside to open
- * its drop gap -- Motion's own `layout` FLIP on every row, the same
- * "layout=position on followers" convention design-system 5.2 already
- * uses for list insertions, which already respects reduced motion through
- * the app-wide `MotionConfig`. */
+ * surface and shadow tokens), following the pointer while the drop line
+ * marks where it lands. */
 .hub-scope-channel-row.hub-part-root[data-dragging] {
-  z-index: var(--hub-layer-local-raised);
+  z-index: var(--hub-layer-local-overlay);
   border-radius: var(--hub-radius-row);
   background: var(--hub-surface-overlay-solid);
   box-shadow: var(--hub-shadow-raised);

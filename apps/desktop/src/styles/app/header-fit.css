@@ -33,9 +33,8 @@
   gap: var(--hub-space-1);
 }
 header.hub-scope-shell.hub-part-titlebar :is(
-  .hub-scope-sysnav[data-fit-axis="horizontal"], .hub-scope-window-controls.hub-part-root,
-  [data-shell-part="search"], .hub-scope-voice-chip.hub-part-root,
-  .hub-scope-status-pill.hub-part-root
+  .hub-scope-sysnav[data-fit-axis="horizontal"], [data-shell-part="search"],
+  .hub-scope-voice-chip.hub-part-root, .hub-scope-status-pill.hub-part-root
 ) {
   block-size: var(--hub-header-control-h);
   align-self: center;

@@ -311,6 +311,10 @@
 }
 
 /* Window controls: 46 wide on black, after a rule (the mockup's .tb-win). */
+.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-root {
+  border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle);
+}
+
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
   color: var(--hub-text-secondary);
 }
@@ -318,6 +322,11 @@
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):hover {
   color: var(--hub-text-primary);
   background: var(--hub-surface-hover);
+}
+
+.hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-close:hover {
+  color: var(--hub-window-close-hover-fg);
+  background: var(--hub-window-close-hover);
 }
 
 /* The search hovers as the window controls beside it do: a square tint, a brighter glyph. */

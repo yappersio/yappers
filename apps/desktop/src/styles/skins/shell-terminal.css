@@ -66,6 +66,11 @@
     background-image: var(--terminal-checker);
     background-size: var(--hub-space-1) var(--hub-space-1); }
 
+  /* The caption buttons invert on hover, the close one too (the mockup's .window-controls). */
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close):is(
+      :hover, :active) {
+    color: var(--hub-terminal-ink); background: var(--hub-terminal-paper); }
+
   .hub-scope-space-nav.hub-part-header { display: block; }
   .hub-scope-space-header.hub-part-root {
     position: relative; display: grid;

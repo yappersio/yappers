@@ -9,34 +9,13 @@
 // flank the moved channel at its intended position.
 //
 // No React, no store or bridge imports: everything here is a plain function
-// over an id array, so "computes the right neighbours at the top, middle and
-// bottom of a list" is testable without mocking anything.
+// over an id array (or, for a drag's drop target, over the list's measured
+// rows), so "computes the right neighbours at the top, middle and bottom of a
+// list" is testable without mocking anything.
 
 export interface ScopedChannelMoveNeighbors {
   afterChannelId: string | null;
   beforeChannelId: string | null;
-}
-
-/** Keeps a drag preview in the authoritative bucket: removed rows disappear and new rows join
- * at their returned position. The backend resolves equal placement keys by channel id; the UI
- * keeps that returned order rather than sorting the ids independently of their keys. */
-export function scopedChannelDragOrder(
-  orderedChannelIds: readonly string[],
-  dragOrder: readonly string[] | null,
-): string[] {
-  if (dragOrder === null) return [...orderedChannelIds];
-  const live = new Set(orderedChannelIds);
-  const preview = dragOrder.filter((id) => live.has(id));
-  const existing = new Set(preview);
-  for (let index = 0; index < orderedChannelIds.length; index += 1) {
-    const id = orderedChannelIds[index];
-    if (existing.has(id)) continue;
-    const following = orderedChannelIds.slice(index + 1).find((next) => existing.has(next));
-    const target = following === undefined ? preview.length : preview.indexOf(following);
-    preview.splice(target, 0, id);
-    existing.add(id);
-  }
-  return preview;
 }
 
 /**
@@ -90,4 +69,58 @@ export function scopedChannelMoveDownNeighbors(
   const currentIndex = orderedChannelIds.indexOf(channelId);
   if (currentIndex === -1 || currentIndex >= orderedChannelIds.length - 1) return null;
   return scopedChannelMoveNeighbors(orderedChannelIds, channelId, currentIndex + 1);
+}
+
+/** One category of the drawn list, as a drag measures it (viewport pixels, top to bottom). */
+export interface ScopedChannelDropZone {
+  categoryId: string | null;
+  top: number;
+  bottom: number;
+  /** Whether the category is open; a folded one draws no rows. */
+  open: boolean;
+  /** The category's drawn rows, top to bottom. */
+  rows: readonly { channelId: string; top: number; bottom: number }[];
+}
+
+/** Where a dragged channel would land. */
+export interface ScopedChannelDropTarget {
+  categoryId: string | null;
+  /** Its index among the category's other channels; `Infinity` is the end of a folded category. */
+  index: number;
+  /** The viewport y of the drop line, or `null` where the whole folded category is the target. */
+  lineY: number | null;
+}
+
+/**
+ * Where `draggedId`, held at viewport height `y`, would land: in the category
+ * nearest `y` (the one under it, else the closest across a gap), before the
+ * first of its other rows whose middle is below `y`. A folded category takes
+ * the channel at its end. `null` when the list draws no category.
+ */
+export function scopedChannelDropTarget(
+  zones: readonly ScopedChannelDropZone[],
+  y: number,
+  draggedId: string,
+): ScopedChannelDropTarget | null {
+  let zone: ScopedChannelDropZone | null = null;
+  let nearest = Number.POSITIVE_INFINITY;
+  for (const candidate of zones) {
+    const distance =
+      y < candidate.top ? candidate.top - y : y > candidate.bottom ? y - candidate.bottom : 0;
+    if (distance < nearest) {
+      nearest = distance;
+      zone = candidate;
+    }
+  }
+  if (zone === null) return null;
+  if (!zone.open) return { categoryId: zone.categoryId, index: Number.POSITIVE_INFINITY, lineY: null };
+  const rows = zone.rows.filter((row) => row.channelId !== draggedId);
+  const index = rows.filter((row) => (row.top + row.bottom) / 2 < y).length;
+  const lineY =
+    rows.length === 0
+      ? zone.bottom
+      : index < rows.length
+        ? rows[index].top
+        : rows[rows.length - 1].bottom;
+  return { categoryId: zone.categoryId, index, lineY };
 }

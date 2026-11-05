@@ -649,22 +649,29 @@
     box-shadow: var(--horizon-live-halo);
   }
 
-  /* .caption: 46 x 34 caption buttons in the top-right corner */
+  /* .caption: 46 x 34 caption buttons flush in the window's top-right corner */
   .hub-scope-window-controls.hub-part-root {
     z-index: var(--hub-layer-local-overlay);
-    height: 34px;
     position: relative;
-    align-self: center;
+    block-size: 34px;
+  }
+
+  .hub-scope-shell.hub-part-titlebar .hub-scope-window-controls.hub-part-root {
+    align-self: flex-start;
+    margin-inline-end: calc(-1 * var(--hub-layout-gutter));
   }
 
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
-    height: var(--hub-header-control-h);
     color: var(--hub-text-secondary);
   }
 
   .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):hover {
     color: var(--hub-text-primary);
     background: var(--horizon-caption-hover);
+  }
+
+  .hub-scope-window-controls.hub-part-close:hover {
+    color: var(--hub-window-close-hover-fg);
   }
 
   /* ---------------------------------------------------------------------------------------- */

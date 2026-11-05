@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  scopedChannelDragOrder,
+  scopedChannelDropTarget,
   scopedChannelMoveDownNeighbors,
   scopedChannelMoveNeighbors,
   scopedChannelMoveToCategoryNeighbors,
@@ -9,25 +9,13 @@ import {
 } from "./scopedChannelOrder";
 
 describe("newly created channel dragging", () => {
-  it("keeps authoritative equal-key tie order without sorting channel ids", () => {
-    expect(scopedChannelDragOrder(["z", "a", "new"], null)).toEqual(["z", "a", "new"]);
-  });
-
-  it("adds a new channel to an active drag and removes a deleted channel", () => {
-    expect(scopedChannelDragOrder(["a", "b", "new"], ["b", "removed", "a"])).toEqual([
-      "b", "a", "new",
-    ]);
-    expect(scopedChannelDragOrder(["a", "new", "b"], ["a", "b"])).toEqual(["a", "new", "b"]);
-  });
-
   it.each([
     [0, null, "a"],
     [1, "a", "b"],
     [2, "b", "c"],
     [3, "c", null],
   ])("drags a newly created channel to index %s", (index, after, before) => {
-    const order = scopedChannelDragOrder(["a", "b", "c", "new"], ["a", "b", "c"]);
-    expect(scopedChannelMoveNeighbors(order, "new", index as number)).toEqual({
+    expect(scopedChannelMoveNeighbors(["a", "b", "c", "new"], "new", index as number)).toEqual({
       afterChannelId: after,
       beforeChannelId: before,
     });
@@ -196,5 +184,85 @@ describe("scopedChannelMoveNeighbors (drag-and-drop drop targets)", () => {
       afterChannelId: "voice-general",
       beforeChannelId: "text-random",
     });
+  });
+});
+
+describe("scopedChannelDropTarget (dragging across categories)", () => {
+  // Two open categories and a folded one, rows 30 px tall.
+  const zones = [
+    {
+      categoryId: null,
+      top: 0,
+      bottom: 90,
+      open: true,
+      rows: [
+        { channelId: "a", top: 30, bottom: 60 },
+        { channelId: "b", top: 60, bottom: 90 },
+      ],
+    },
+    {
+      categoryId: "dev",
+      top: 110,
+      bottom: 200,
+      open: true,
+      rows: [
+        { channelId: "c", top: 140, bottom: 170 },
+        { channelId: "d", top: 170, bottom: 200 },
+      ],
+    },
+    { categoryId: "voice", top: 220, bottom: 250, open: false, rows: [] },
+  ];
+
+  it("drops between two rows of another category", () => {
+    expect(scopedChannelDropTarget(zones, 175, "a")).toEqual({
+      categoryId: "dev", index: 1, lineY: 170,
+    });
+  });
+
+  it("drops first in a category when held over its header", () => {
+    expect(scopedChannelDropTarget(zones, 120, "a")).toEqual({
+      categoryId: "dev", index: 0, lineY: 140,
+    });
+  });
+
+  it("drops last in a category under its last row", () => {
+    expect(scopedChannelDropTarget(zones, 199, "a")).toEqual({
+      categoryId: "dev", index: 2, lineY: 200,
+    });
+  });
+
+  it("counts the category's rows without the dragged one", () => {
+    expect(scopedChannelDropTarget(zones, 89, "a")).toEqual({
+      categoryId: null, index: 1, lineY: 90,
+    });
+    expect(scopedChannelDropTarget(zones, 40, "a")).toEqual({
+      categoryId: null, index: 0, lineY: 60,
+    });
+  });
+
+  it("takes the nearest category across the gap between two", () => {
+    expect(scopedChannelDropTarget(zones, 95, "c")?.categoryId).toBeNull();
+    expect(scopedChannelDropTarget(zones, 106, "c")?.categoryId).toBe("dev");
+    expect(scopedChannelDropTarget(zones, 400, "c")?.categoryId).toBe("voice");
+  });
+
+  it("puts a channel at the end of a folded category, which lights up whole", () => {
+    expect(scopedChannelDropTarget(zones, 230, "a")).toEqual({
+      categoryId: "voice", index: Number.POSITIVE_INFINITY, lineY: null,
+    });
+    expect(scopedChannelMoveNeighbors(["x", "y"], "a", Number.POSITIVE_INFINITY)).toEqual({
+      afterChannelId: "y", beforeChannelId: null,
+    });
+  });
+
+  it("drops under the header of an open empty category", () => {
+    const empty = [{ categoryId: "new", top: 0, bottom: 30, open: true, rows: [] }];
+    expect(scopedChannelDropTarget(empty, 10, "a")).toEqual({
+      categoryId: "new", index: 0, lineY: 30,
+    });
+  });
+
+  it("has no target in a list without categories", () => {
+    expect(scopedChannelDropTarget([], 10, "a")).toBeNull();
   });
 });

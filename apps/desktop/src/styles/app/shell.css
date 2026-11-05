@@ -183,6 +183,7 @@
 
 .hub-scope-shell.hub-part-window-strip-actions {
   display: flex;
+  align-self: stretch;
   align-items: center;
   gap: var(--hub-space-1);
   margin-inline-start: auto;
@@ -807,12 +808,13 @@
 }
 
 /* Window controls (Windows caption buttons, 46 px wide, tab stops in visual
- * order), with Lucide's rounded glyphs. */
+ * order), with Lucide's rounded glyphs. Each button's hover fill is the whole
+ * strip's height, ending flush at the window's edge (0.0.1 test #24). */
 
 .hub-scope-window-controls.hub-part-root {
   display: flex;
   align-self: stretch;
-  align-items: center;
+  align-items: stretch;
   flex: none;
 }
 
