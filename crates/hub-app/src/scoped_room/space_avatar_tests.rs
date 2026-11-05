@@ -478,3 +478,168 @@ async fn replaced_and_cleared_avatars_are_released() {
         "the cleared avatar is released"
     );
 }
+
+/// Checks that `owner` lists `room_id` with an avatar whose ciphertext it
+/// holds, and returns that avatar's image bytes.
+async fn held_avatar(owner: &TestAccount, room_id: RoomId) -> Vec<u8> {
+    let spaces = owner.app.scoped_rooms().list_spaces().unwrap();
+    let summary = spaces
+        .iter()
+        .find(|summary| summary.room_id == room_id)
+        .expect("space listed");
+    let avatar = summary.avatar.as_ref().expect("avatar summary present");
+    assert!(avatar.available, "{avatar:?}");
+    owner
+        .app
+        .scoped_rooms()
+        .space_avatar_image(&owner.blobs, room_id)
+        .await
+        .unwrap()
+        .expect("avatar image present")
+        .encoded
+}
+
+/// Test 0.0.1 #23: the avatar's pin wakes content reconciliation, which
+/// records a held blob with no owner as an unowned orphan, under the
+/// physical-blob barrier and with its own, later clock. The hook does that
+/// between the import and the owner's commit whenever the barrier is free,
+/// as the worker does; the set holds the barrier there, so the worker waits
+/// and the set made right after the Space works at once. Without the barrier
+/// the orphan record lands first and the owner is refused as a time
+/// regression, surfaced as storage unavailable.
+#[tokio::test]
+async fn avatar_set_right_after_create_waits_out_reconciliation() {
+    let owner = TestAccount::create("t23-owner-race").await;
+    let room_id = setup_space(&owner, 1_000);
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    let hook_ran = std::rc::Rc::clone(&ran);
+    let _hook = super::space_avatar::set_custody_hook(Box::new(move |app: &HubApp, key, bytes| {
+        hook_ran.set(true);
+        if let Ok(_barrier) = app.physical_blob_operations.try_lock() {
+            app.store()
+                .physical_blobs()
+                .admit_unowned(key, bytes, 1_200)
+                .expect("admit the blob as an unowned orphan");
+        }
+    }));
+    let source = avatar_png(9);
+
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            source.clone(),
+            owner.staging_dir(),
+            1_100,
+        )
+        .await
+        .expect("the avatar set right after the Space is saved");
+
+    assert!(ran.get(), "the custody hook ran");
+    assert_eq!(held_avatar(&owner, room_id).await, source);
+}
+
+/// Test 0.0.1 #23: a set that failed after its import left its pin and
+/// orphan blob behind; trying the same image again works at once instead of
+/// being refused by that older pin until maintenance clears it.
+#[tokio::test]
+async fn retrying_an_avatar_after_a_failed_set_works() {
+    let owner = TestAccount::create("t23-owner-retry").await;
+    let room_id = setup_space(&owner, 1_000);
+    let mut first = true;
+    let _hook = super::space_avatar::set_custody_hook(Box::new(move |app: &HubApp, key, bytes| {
+        if std::mem::take(&mut first) {
+            app.store()
+                .physical_blobs()
+                .admit_unowned(key, bytes, 1_200)
+                .expect("admit the blob as an unowned orphan");
+        }
+    }));
+    let source = avatar_png(5);
+
+    let failed = owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            source.clone(),
+            owner.staging_dir(),
+            1_100,
+        )
+        .await;
+    assert!(
+        matches!(failed, Err(ScopedRoomError::PhysicalBlob(_))),
+        "{failed:?}"
+    );
+
+    owner
+        .app
+        .scoped_rooms()
+        .set_space_avatar(
+            owner.device(),
+            &owner.blobs,
+            room_id,
+            source.clone(),
+            owner.staging_dir(),
+            1_300,
+        )
+        .await
+        .expect("the retried avatar is saved");
+    assert_eq!(held_avatar(&owner, room_id).await, source);
+}
+
+/// Test 0.0.1 #23: an image set before, replaced and not collected yet, can
+/// be set again.
+#[tokio::test]
+async fn an_earlier_avatar_can_be_set_again() {
+    let owner = TestAccount::create("t23-owner-again").await;
+    let room_id = setup_space(&owner, 1_000);
+    for (marker, now_ms) in [(2, 1_100), (4, 1_200), (2, 1_300)] {
+        owner
+            .app
+            .scoped_rooms()
+            .set_space_avatar(
+                owner.device(),
+                &owner.blobs,
+                room_id,
+                avatar_png(marker),
+                owner.staging_dir(),
+                now_ms,
+            )
+            .await
+            .expect("owner sets an avatar");
+    }
+    assert_eq!(held_avatar(&owner, room_id).await, avatar_png(2));
+}
+
+/// Setting the image the Space already shows authors nothing.
+#[tokio::test]
+async fn setting_the_current_avatar_again_changes_nothing() {
+    let owner = TestAccount::create("t23-owner-same").await;
+    let room_id = setup_space(&owner, 1_000);
+    let mut operations = Vec::new();
+    for now_ms in [1_100, 1_200] {
+        operations.push(
+            owner
+                .app
+                .scoped_rooms()
+                .set_space_avatar(
+                    owner.device(),
+                    &owner.blobs,
+                    room_id,
+                    avatar_png(6),
+                    owner.staging_dir(),
+                    now_ms,
+                )
+                .await
+                .expect("owner sets the avatar"),
+        );
+    }
+    assert_eq!(operations[0], operations[1]);
+    assert_eq!(held_avatar(&owner, room_id).await, avatar_png(6));
+}
