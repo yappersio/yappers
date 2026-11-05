@@ -35,7 +35,7 @@ export function HubCallout({ tone = "info", icon, title, headerAction, actions, 
           {icon}
         </span>
       )}
-      <strong data-scope="callout" data-part="title" data-type="body" className="hub-has-scope hub-scope-callout hub-has-part hub-part-title">
+      <strong data-scope="callout" data-part="title" data-type="row-title" className="hub-has-scope hub-scope-callout hub-has-part hub-part-title">
         {title}
       </strong>
       {headerAction !== undefined && (

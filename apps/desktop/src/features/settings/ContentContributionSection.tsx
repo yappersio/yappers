@@ -161,7 +161,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
   return (
     <SettingsPage
       titleId="settings-contribution-title"
-      scope={text.scopeDevice}
       title={isMobileRuntime() ? text.mobileDataStorage : text.contributionTitle}
       description={text.contributionDescription}
     >

@@ -25,7 +25,6 @@ export function SettingsDiagnosticsSection({
   return (
     <SettingsPage
       titleId="settings-diagnostics-title"
-      scope={messages.settings.scopeDevice}
       title={text.diagnostics}
     >
       <SettingsGroup>

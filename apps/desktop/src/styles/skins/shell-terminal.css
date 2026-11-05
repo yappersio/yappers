@@ -228,6 +228,25 @@
     animation: hub-primitive-fade-in var(--hub-motion-enter) var(--hub-ease-standard); }
   .hub-scope-home-hero.hub-part-content { background: var(--hub-surface-reading-solid); }
   .hub-scope-empty-art svg { inline-size: 100%; block-size: 100%; }
+
+  /* Buttons: a whole-pixel frame drawn as a border (snapped to the device grid at every position
+     and display scale; the inset shadow it replaces could paint an uneven corner), and the look's
+     instant dither on hover, as the mockup's, with no fading fill. */
+  .hub-scope-button.hub-part-root::before {
+    box-sizing: border-box;
+    border: var(--hub-line-width) solid transparent;
+    transition: none;
+  }
+  .hub-scope-button.hub-part-root[data-variant="secondary"]::before {
+    border-color: var(--hub-terminal-muted); box-shadow: none; }
+  .hub-scope-button.hub-part-root[data-variant="danger"]::before {
+    border-color: var(--hub-terminal-paper); box-shadow: none; }
+  .hub-scope-button.hub-part-root:is([data-variant="secondary"], [data-variant="ghost"]):hover:not(
+      [aria-disabled="true"])::before {
+    background: var(--terminal-checker-fill); }
+
+  /* Settings panels are framed in the look's line, as its columns are. */
+  .settings-group { border: var(--hub-line-width) solid var(--hub-line-subtle); }
 }
 
 @media (max-height: 720px) {

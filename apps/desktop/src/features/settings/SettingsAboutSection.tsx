@@ -32,7 +32,6 @@ export function SettingsAboutSection({ backend }: { backend: AppSnapshot["backen
   return (
     <SettingsPage
       titleId="settings-about-title"
-      scope={text.scopeDevice}
       title={text.aboutTitle}
     >
       <SettingsUpdates />

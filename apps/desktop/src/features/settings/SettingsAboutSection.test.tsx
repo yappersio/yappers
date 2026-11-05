@@ -19,7 +19,7 @@ describe("About copy", () => {
     const html = renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}><SettingsAboutSection backend={backend} /></I18nProvider>);
     const header = parts(parseMarkup(html), "settings-page", "header")[0];
     expect(parts(header, "settings-page", "description")).toHaveLength(0);
-    expect(textContent(header)).toContain(locale === "en" ? "This device" : "Bu cihaz");
+    expect(textContent(header)).not.toContain(locale === "en" ? "This device" : "Bu cihaz");
     expect(byRole(html, "heading", locale === "en" ? "About & diagnostics" : "Hakkında")).not.toBeNull();
     expect(parts(parseMarkup(html), "settings-page", "diagnostics")).toHaveLength(1);
     const exportRow = parts(parseMarkup(html), "settings-page", "row").find(row =>

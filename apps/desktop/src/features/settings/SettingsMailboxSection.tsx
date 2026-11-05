@@ -7,11 +7,12 @@ import { readServerLink } from "../../bridge/serverLinkBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
-import { SettingsGroup, SettingsPage, SettingsResult } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 import { parseMailboxRouteText, type MailboxRouteTextError } from "./mailboxSettingsModel";
 import { mailboxSwitchCopy } from "./mailboxSwitchCopy";
 
@@ -56,15 +57,19 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
 }) {
   const { messages, locale } = useI18n();
   const text = messages.mailbox;
-  return <SettingsPage titleId="mailbox-title" scope="settings-mailbox" title={text.title} description={text.description}>
+  return <SettingsPage titleId="mailbox-title" title={text.title} description={text.description}>
     {loading && <p role="status">{messages.common.loading}</p>}
     {loadError !== null && <SettingsResult tone="error">{text.loadError}
       <HubButton type="button" variant="secondary" onClick={onRetry}>{messages.common.retry}</HubButton>
     </SettingsResult>}
     {settings !== null && <>
       <SettingsGroup>
-        <dl><dt>{text.setupStatus}</dt><dd>{settings.status === "configured" ? text.setUp : text.notSetUp}</dd>
-          <dt>{text.deliveryHealth}</dt><dd>{text.health[settings.deliveryHealth]}</dd></dl>
+        <SettingsRow label={text.setupStatus}>
+          <span data-type="body">{settings.status === "configured" ? text.setUp : text.notSetUp}</span>
+        </SettingsRow>
+        <SettingsRow label={text.deliveryHealth}>
+          <span data-type="body">{text.health[settings.deliveryHealth]}</span>
+        </SettingsRow>
         {settings.status === "setup_pending" && <SettingsResult tone="warning">{text.setupPending}</SettingsResult>}
         {settings.pendingDevices > 0 && <SettingsResult tone="warning">{settings.pendingDevices} {mailboxSwitchCopy[locale].devicesPending}</SettingsResult>}
       </SettingsGroup>
@@ -133,11 +138,13 @@ function MailboxAdvanced({ settings, onChanged }: { settings: MailboxSettings; o
     } finally { if (live.current) setApplying(false); }
   }
   return <HubDisclosure open={open} onOpenChange={setOpen} trigger={text.advanced} heavy>
-    {settings.accountId !== null && <SettingsGroup title={text.account}>
-      <code style={{ overflowWrap: "anywhere" }}>{settings.accountId}</code>
-      <HubButton type="button" variant="secondary" onClick={() => { void navigator.clipboard.writeText(settings.accountId!).catch(() => setError(text.error)); }}>{text.copy}</HubButton>
+    {settings.accountId !== null && <SettingsGroup>
+      <SettingsRow label={text.account}>
+        <HubCopyField value={settings.accountId} label={text.account} copyLabel={text.copy}
+          copiedLabel={text.copied} failedLabel={text.error} format="middle" />
+      </SettingsRow>
     </SettingsGroup>}
-    {!settings.canChange ? <p>{text.main}</p> : <SettingsGroup title={text.change}>
+    {!settings.canChange ? <p data-type="body">{text.main}</p> : <SettingsGroup title={text.change} description={text.probe}>
       <HubRadioGroup legend={text.choices} value={choice} disabled={busy} options={[
         { value: "operator", label: text.operator, disabled: !settings.operatorAvailable },
         { value: "custom", label: text.custom },
@@ -145,25 +152,30 @@ function MailboxAdvanced({ settings, onChanged }: { settings: MailboxSettings; o
       ]} onValueChange={value => { reset(); setChoice(value as MailboxChoice); }} />
       {choice !== "operator" && <HubField label={text.route}><HubTextArea value={route} rowsMin={4} rowsMax={9} disabled={busy}
         onChange={event => { reset(); setRoute(event.target.value); }} /></HubField>}
-      <p>{text.probe}</p>
-      <HubButton type="button" variant="secondary" busy={checking} disabled={busy} onClick={() => void check()}>{checking ? text.checking : text.check}</HubButton>
-      <div aria-live="polite">
-        {checking && <p role="status">{text.checking}</p>}
+      <div aria-live="polite" data-scope="settings-mailbox" data-part="checks"
+        className="hub-has-scope hub-scope-settings-mailbox hub-has-part hub-part-checks">
         {checks.map(check => {
           const failed = text.labels.findIndex((_, index) => (check.passed & (1 << index)) === 0);
-          return <div key={check.store}>
-            <code style={{ overflowWrap: "anywhere" }}>{check.store}</code>
-            <ol>{text.labels.map((label, index) => <li key={label}>
+          return <div key={check.store} data-scope="settings-mailbox" data-part="check"
+            className="hub-has-scope hub-scope-settings-mailbox hub-has-part hub-part-check">
+            <code data-type="meta" style={{ overflowWrap: "anywhere" }}>{check.store}</code>
+            <ol>{text.labels.map((label, index) => <li key={label} data-type="caption">
               {label}: {(check.passed & (1 << index)) !== 0 ? text.passed : index === failed ? text.failed : text.pending}
-              {index === failed && <p>{check.reason !== null && check.reason !== "check_failed" ? text.reasons[check.reason] : text.failures[index]}</p>}
+              {index === failed && <p data-type="caption">{check.reason !== null && check.reason !== "check_failed" ? text.reasons[check.reason] : text.failures[index]}</p>}
             </li>)}</ol>
-            <p>{text.checked}: {new Date(check.checkedAt).toLocaleTimeString(locale)}</p>
+            <p data-type="meta">{text.checked}: {new Date(check.checkedAt).toLocaleTimeString(locale)}</p>
           </div>;
         })}
       </div>
-      <HubButton type="button" busy={applying} disabled={busy || !mailboxChecksPassed(checks)} onClick={() => void review()}>{text.review}</HubButton>
       {error !== null && <SettingsResult tone="error">{error}</SettingsResult>}
       {requested && <SettingsResult tone="warning">{text.requested}</SettingsResult>}
+      <div data-scope="settings-page" data-part="group-actions"
+        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-group-actions">
+        <HubButton type="button" variant="secondary" busy={checking} busyLabel={text.checking} disabled={busy}
+          onClick={() => void check()}>{text.check}</HubButton>
+        <HubButton type="button" variant="primary" busy={applying} disabled={busy || !mailboxChecksPassed(checks)}
+          onClick={() => void review()}>{text.review}</HubButton>
+      </div>
     </SettingsGroup>}
   </HubDisclosure>;
 }

@@ -115,8 +115,6 @@ export const settingsMessages = {
   sectionAbout: "About",
   sectionWorkspaces: "Workspaces",
   sectionVoice: "Voice & audio",
-  scopeAccount: "Account",
-  scopeDevice: "This device",
   languageSectionTitle: "Language",
   languagePickerLabel: "App language",
   languageSystem: (resolved: string): string => `System default (${resolved})`,

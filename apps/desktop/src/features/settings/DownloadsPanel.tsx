@@ -75,7 +75,7 @@ export function DownloadsPanel({ session }: { session: CurrentSession }) {
     {loaded && !reading && rows.length === 0 && <p>{more ? text.downloadsContinueHint : text.downloadsEmpty}</p>}
     <ul className="downloads-files">
       {rows.map((row) => <li key={row.key} className="downloads-file">
-        <bdi className="downloads-name" data-type="body">{visibleAttachmentName(row.fileName)}</bdi>
+        <bdi className="downloads-name" data-type="row-title">{visibleAttachmentName(row.fileName)}</bdi>
         <div className="downloads-origin" data-type="caption">
           {"space" in row.target && <bdi>{row.sender}</bdi>}
           <bdi>{row.location}</bdi>

@@ -76,7 +76,6 @@ export function SettingsNotificationsView({
   return (
     <SettingsPage
       titleId="settings-notifications-title"
-      scope={messages.settings.scopeDevice}
       title={text.title}
     >
       <InboxCategorySettings />

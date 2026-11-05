@@ -43,10 +43,10 @@ const interfaceSounds = (overrides: Partial<UISoundPreferences> = {}): UISoundPr
 });
 
 describe("the Notifications settings section", () => {
-  it("is a device page with a title, a description and its groups", () => {
+  it("is a page with a title and its groups, without a scope label", () => {
     const html = render(preferences());
     expect(byRole(html, "heading", "Notifications")).not.toBeNull();
-    expect(html).toContain("This device");
+    expect(html).not.toContain("This device");
     expect(html).toContain("Show desktop notifications");
     expect(html).toContain("Sounds");
     expect(hasPart(html, "settings-page", "root")).toBe(true);

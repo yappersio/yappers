@@ -18,7 +18,6 @@ export function SettingsLanguageSection() {
   return (
     <SettingsPage
       titleId="settings-language-title"
-      scope={text.scopeDevice}
       title={text.languageSectionTitle}
     >
       <SettingsGroup>

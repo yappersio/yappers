@@ -41,7 +41,7 @@ export function HubDisclosure({ open, onOpenChange, trigger, children, heavy = f
         <span data-scope="disclosure" data-part="indicator" aria-hidden="true" className="hub-has-scope hub-scope-disclosure hub-has-part hub-part-indicator">
           <ChevronGlyph />
         </span>
-        <span data-type="body">{trigger}</span>
+        <span data-type="row-title">{trigger}</span>
       </button>
       <div
         id={contentId}

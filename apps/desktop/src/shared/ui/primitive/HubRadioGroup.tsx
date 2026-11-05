@@ -51,7 +51,7 @@ export function HubRadioGroup({
       data-orientation={orientation}
       data-invalid={invalid === true ? "" : undefined}
     >
-      <legend data-scope="radio-group" data-part="label" data-type="body" className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-label">
+      <legend data-scope="radio-group" data-part="label" data-type="row-title" className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-label">
         {legend}
       </legend>
       <div data-scope="radio-group" data-part="items" data-orientation={orientation} className="hub-has-scope hub-scope-radio-group hub-has-part hub-part-items">
