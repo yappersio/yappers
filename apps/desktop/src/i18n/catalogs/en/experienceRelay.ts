@@ -12,7 +12,7 @@ export const experienceRelayMessages = {
     /** The visible words of the two buttons under the doors (their full labels come from the host). */
     create: "New Space",
     join: "Join",
-    /** The column's foot, under the seeded barcode: "Build 0.1.0" (the app's own version). */
+    /** The column's foot, under the seeded barcode: "Build 0.0.1" (the app's own version). */
     build: (version: string) => `Build ${version}`,
   },
   place: {
