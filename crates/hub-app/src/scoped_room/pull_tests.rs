@@ -4225,6 +4225,47 @@ async fn ranged_history_waits_for_pending_permission_reconciliation_without_reco
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn ranged_history_wakes_when_room_permission_work_changes_no_channel() {
+    let owner = TestAccount::create("history-index-wake-owner").await;
+    let member = TestAccount::create("history-index-wake-member").await;
+    let (room, channel) = join_space_with_members(&owner, &[&member], 1000);
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(&owner.device, room, channel, "seed", 2000)
+        .unwrap();
+    let state = governance::state(&owner.app, room).unwrap();
+    let mask = hub_room::GovernanceView::everyone_permissions(&*state).standing;
+    owner
+        .app
+        .scoped_rooms()
+        .set_everyone_permissions(&owner.device, room, mask, 2100)
+        .unwrap();
+    assert!(index::require_scope_permission_fresh(owner.app.store(), room, channel).is_err());
+    let (queue, mut frames) = sync::WriterQueue::new_for_test();
+    let mut reader = sync::HistoryReadProbe::new(&owner.app, room, member.account_id());
+    reader.select(&owner.app, room, channel, &queue).unwrap();
+    assert!(reader.due(&owner.app, room).is_none());
+    assert!(frames.try_recv().is_err());
+    for _ in 0..64 {
+        index::ensure_index_ready(&owner.app, room).unwrap();
+        if index::require_scope_permission_fresh(owner.app.store(), room, channel).is_ok() {
+            break;
+        }
+    }
+    index::require_scope_permission_fresh(owner.app.store(), room, channel).unwrap();
+    assert!(
+        reader.due(&owner.app, room).is_some(),
+        "finished room-wide index work must rearm history even without changed channel rows"
+    );
+    reader.drive(&owner.app, room, &queue).unwrap();
+    assert!(matches!(
+        queue.written_for_test(frames.try_recv().unwrap()).kind,
+        RoomScopedFrameKind::HistoryPull(_)
+    ));
+}
+
 const DAY_MS: u64 = 86_400_000;
 
 /// `member` opens its writer lane in `channel_id` at `from_ms` and writes
