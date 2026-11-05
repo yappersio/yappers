@@ -7,9 +7,8 @@ import {
   dismissToast,
   expireToasts,
   nextExpiry,
-  pauseToasts,
+  hoverToast,
   removeToast,
-  resumeToasts,
   showToast,
   toastDuration,
   updateToast,
@@ -17,53 +16,66 @@ import {
 } from "./toastQueue";
 
 describe("toast timing", () => {
-  it("scales info and positive with length, capped at 9 s", () => {
-    expect(toastDuration({ tone: "info", title: "Saved" })).toBe(4_000 + 50 * 5);
-    expect(toastDuration({ tone: "positive", title: "x".repeat(200) })).toBe(9_000);
-  });
-
-  it("gives warnings 8 s and keeps danger and progress until resolved", () => {
-    expect(toastDuration({ tone: "warning", title: "Storage limited" })).toBe(8_000);
-    expect(toastDuration({ tone: "danger", title: "Send failed" })).toBe("persistent");
-    expect(toastDuration({ tone: "progress", title: "Uploading" })).toBe("persistent");
-  });
-
-  it("keeps a toast with an action at least 8 s and honours an explicit duration", () => {
+  it("closes every toast after two seconds, whatever its tone, length or action", () => {
     const action = { label: "Undo", onAction: () => undefined };
-    expect(toastDuration({ tone: "info", title: "Moved", action })).toBe(8_000);
-    expect(toastDuration({ tone: "danger", title: "x", duration: 2_000 })).toBe(2_000);
+    expect(toastDuration({ tone: "info", title: "Saved" })).toBe(2_000);
+    expect(toastDuration({ tone: "positive", title: "x".repeat(200) })).toBe(2_000);
+    expect(toastDuration({ tone: "warning", title: "Storage limited" })).toBe(2_000);
+    expect(toastDuration({ tone: "danger", title: "Send failed" })).toBe(2_000);
+    expect(toastDuration({ tone: "info", title: "Moved", action })).toBe(2_000);
+  });
+
+  it("keeps a progress toast until its work settles and honours an explicit duration", () => {
+    expect(toastDuration({ tone: "progress", title: "Uploading" })).toBe("persistent");
+    expect(toastDuration({ tone: "danger", title: "x", duration: "persistent" })).toBe("persistent");
+    expect(toastDuration({ tone: "info", title: "x", duration: 500 })).toBe(500);
   });
 });
 
 describe("toast deck", () => {
-  it("dedupes by key: updates in place, restarts the timer, counts up", () => {
-    const first = showToast(EMPTY_DECK, "t1", { tone: "info", title: "Copied", dedupeKey: "copy" }, 0);
-    const second = showToast(first.state, "t2", { tone: "info", title: "Copied", dedupeKey: "copy" }, 1_000);
+  it("collapses identical toasts into one: same words, one timer restarted, counted", () => {
+    const first = showToast(EMPTY_DECK, "t1", { tone: "info", title: "Close pane", description: "Undo" }, 0);
+    const second = showToast(first.state, "t2", { tone: "info", title: "Close pane", description: "Undo" }, 1_000);
     expect(second.id).toBe("t1");
     expect(second.state.toasts).toHaveLength(1);
     expect(second.state.toasts[0]!.count).toBe(2);
     expect(second.state.toasts[0]!.runningSince).toBe(1_000);
+    const other = showToast(second.state, "t3", { tone: "info", title: "Close pane", description: "Other" }, 1_500);
+    expect(other.state.toasts).toHaveLength(2);
   });
 
-  it("expires on time, pauses keeping the rest, resumes", () => {
+  it("collapses by dedupe key too, and keeps progress toasts apart", () => {
+    const first = showToast(EMPTY_DECK, "t1", { tone: "info", title: "A", dedupeKey: "k" }, 0);
+    const second = showToast(first.state, "t2", { tone: "info", title: "B", dedupeKey: "k" }, 10);
+    expect(second.state.toasts).toHaveLength(1);
+    expect(second.state.toasts[0]!.options.title).toBe("B");
+    let state = showToast(EMPTY_DECK, "p1", { tone: "progress", title: "Sending" }, 0).state;
+    state = showToast(state, "p2", { tone: "progress", title: "Sending" }, 1).state;
+    expect(state.toasts).toHaveLength(2);
+  });
+
+  it("expires on time and pauses only while the pointer is over that toast", () => {
     let state = showToast(EMPTY_DECK, "t1", { tone: "warning", title: "Offline" }, 0).state;
-    expect(nextExpiry(state)).toBe(8_000);
-    state = pauseToasts(state, 3_000);
-    expect(nextExpiry(state)).toBeNull();
-    state = resumeToasts(state, 10_000);
-    expect(nextExpiry(state)).toBe(15_000);
-    const early = expireToasts(state, 14_999);
-    expect(early.expired).toHaveLength(0);
-    const due = expireToasts(state, 15_000);
+    state = showToast(state, "t2", { tone: "info", title: "Other" }, 0).state;
+    expect(nextExpiry(state)).toBe(2_000);
+    state = hoverToast(state, "t1", true, 500);
+    expect(state.toasts[0]!.runningSince).toBeNull();
+    expect(state.toasts[1]!.runningSince).toBe(0);
+    const other = expireToasts(state, 2_000);
+    expect(other.expired.map((toast) => toast.id)).toEqual(["t2"]);
+    state = hoverToast(other.state, "t1", false, 10_000);
+    expect(nextExpiry(state)).toBe(11_500);
+    expect(expireToasts(state, 11_499).expired).toHaveLength(0);
+    const due = expireToasts(state, 11_500);
     expect(due.expired.map((toast) => toast.id)).toEqual(["t1"]);
-    expect(due.state.toasts[0]!.closing).toBe(true);
-    expect(removeToast(due.state, "t1").toasts).toHaveLength(0);
+    expect(removeToast(due.state, "t1").toasts.map((toast) => toast.id)).toEqual(["t2"]);
   });
 
-  it("starts paused toasts paused", () => {
-    const paused = pauseToasts(EMPTY_DECK, 0);
-    const state = showToast(paused, "t1", { tone: "info", title: "Hi" }, 0).state;
-    expect(state.toasts[0]!.runningSince).toBeNull();
+  it("restarts a hovered toast's timer paused when an identical one arrives", () => {
+    let state = showToast(EMPTY_DECK, "t1", { tone: "info", title: "Copied" }, 0).state;
+    state = hoverToast(state, "t1", true, 100);
+    state = showToast(state, "t2", { tone: "info", title: "Copied" }, 200).state;
+    expect(state.toasts[0]!.remaining).toBe(2_000);
     expect(nextExpiry(state)).toBeNull();
   });
 
@@ -71,10 +83,16 @@ describe("toast deck", () => {
     let state = showToast(EMPTY_DECK, "t1", { tone: "progress", title: "Sending" }, 0).state;
     expect(nextExpiry(state)).toBeNull();
     state = updateToast(state, "t1", { tone: "positive", title: "Sent" }, 500);
-    expect(nextExpiry(state)).toBe(500 + 4_000 + 50 * 4);
+    expect(nextExpiry(state)).toBe(500 + 2_000);
     state = dismissToast(state, "t1");
     const unchanged = updateToast(state, "t1", { title: "Again" }, 600);
     expect(unchanged.toasts[0]!.options.title).toBe("Sent");
+  });
+
+  it("keeps the timer when an update repeats the tone", () => {
+    let state = showToast(EMPTY_DECK, "t1", { tone: "info", title: "Same" }, 0).state;
+    state = updateToast(state, "t1", { tone: "info", title: "Same" }, 1_500);
+    expect(nextExpiry(state)).toBe(2_000);
   });
 
   it("shows at most three, newest first, plus the ones leaving", () => {

@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { AudioLines, HeadphoneOff, Laptop, MicOff, Smartphone, TriangleAlert,
+import { AudioLines, HeadphoneOff, Laptop, MicOff, Smartphone, Waypoints,
   Video } from "lucide-react";
 import { memo, type ReactNode } from "react";
 import { useStore } from "zustand";
@@ -92,7 +92,8 @@ function pathShort(tile: VoiceTileModel, text: VoiceText): string | null {
     case "direct":
       return tile.rttMs === null ? text.pathDirect : text.pathDirectRtt(tile.rttMs);
     case "relayed":
-      return tile.rttMs === null ? text.pathRelayShort : text.pathRelayShortRtt(tile.rttMs);
+      // The relay chip says it, once, on the card.
+      return null;
     case "connecting":
       return text.linkConnecting;
     case "reconnecting":
@@ -104,7 +105,7 @@ function pathShort(tile: VoiceTileModel, text: VoiceText): string | null {
 
 /**
  * The path as one inline mark beside the name, so it never adds a line: this device (a laptop, a
- * phone on phones), a relayed link's warning sign, or the link's dot. Its words (with the round
+ * phone on phones), a relayed link's neutral sign, or the link's dot. Its words (with the round
  * trip) are its name and its tooltip, which a touch press opens too; the keyboard reaches them in
  * the person's menu, so the mark is no tab stop of its own.
  */
@@ -117,7 +118,7 @@ function VoicePathMark({ scope, path, label }: {
       <span data-scope={scope} data-part="path-icon" data-path={path} role="img" aria-label={label}
         className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-icon`}>
         {path === "self" ? <Device size={14} aria-hidden="true" />
-          : path === "relayed" ? <TriangleAlert size={12} aria-hidden="true" /> : (
+          : path === "relayed" ? <Waypoints size={12} aria-hidden="true" /> : (
             <span data-scope={scope} data-part="path-dot" aria-hidden="true"
               className={`hub-has-scope hub-scope-${scope} hub-has-part hub-part-path-dot`} />
           )}
@@ -141,9 +142,9 @@ function Meter({ bars }: { bars: number }) {
  * One participant on the voice stage (design-system 10.3): the stage avatar
  * with the pack's stage speaking ring and a mute or deafen badge, the name
  * (in full, and the first word some dialects print; "(you)" for this
- * device), the path mark beside it (This device, Direct, Through a relay, Connecting...,
- * Reconnecting..., in its tooltip), the state chip (Speaking, Muted, Deafened, Listening), with
- * the relay note on a relayed tile, and the Blocked
+ * device), the path mark beside it (This device, Direct, Connecting..., Reconnecting..., in its
+ * tooltip), the state chip (Speaking, Muted, Deafened, Listening), the relay chip on a relayed
+ * tile (the one place a relayed link shows, a plain detail), and the Blocked
  * notice by the name of someone the reader blocked. Everything shown
  * comes from voice events and presence; the parts only a few dialects draw
  * (the corner line, the device code, the "You" tag, the ripples and the
@@ -191,13 +192,9 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
   const path = voicePathLabel(tile, text);
   const corner = pathShort(tile, text);
   const look = useNameLook(tile.accountId);
-  const experience = useVoiceExperience();
-  // The concepts that say it in the relayed chip's tooltip (Night Transit, Aperture).
-  const relayHint =
-    experience === "night" || experience === "lens" ? text.tileRelayHint(experience) : null;
+  // The one place a relayed link shows on the card: a plain detail, never a warning.
   const relayChip = (
-    <span data-scope="voice-tile" data-part="relay-chip" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-chip">
-      <TriangleAlert size={13} />
+    <span data-scope="voice-tile" data-part="relay-chip" data-type="caption" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-chip">
       <span data-scope="voice-tile" data-part="relay-chip-label" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-chip-label">
         {text.viaRelay}
       </span>
@@ -243,11 +240,6 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         <span data-scope="voice-tile" data-part="corner" data-corner="top-end" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-corner" />
         <span data-scope="voice-tile" data-part="corner" data-corner="bottom-start" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-corner" />
         <span data-scope="voice-tile" data-part="corner" data-corner="bottom-end" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-corner" />
-        {tile.path === "relayed" && (
-          <HubTooltip kind="description" content={text.relayNodeHint}>
-            <span data-scope="voice-tile" data-part="relay-node" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-node" />
-          </HubTooltip>
-        )}
       </span>
       <span data-scope="voice-tile" data-part="topline" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-topline">
         <span data-scope="voice-tile" data-part="topline-path" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-topline-path">
@@ -261,12 +253,6 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         {tile.isLocal && (
           <span data-scope="voice-tile" data-part="you-tag" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-you-tag">
             {text.youTag}
-          </span>
-        )}
-        {tile.path === "relayed" && (
-          <span data-scope="voice-tile" data-part="relay-tag" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-tag">
-            <TriangleAlert size={12} />
-            {text.relayedTag}
           </span>
         )}
       </span>
@@ -288,11 +274,6 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
             {state === "muted" ? <MicOff size={16} /> : <HeadphoneOff size={16} />}
           </span>
         )}
-        {tile.path === "relayed" && (
-          <span data-scope="voice-tile" data-part="relay-badge" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-badge">
-            <TriangleAlert size={16} />
-          </span>
-        )}
         {tile.live && (
           <span data-scope="voice-tile" data-part="live" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-live">
             <ParticipantLiveBadge
@@ -307,14 +288,7 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
           </span>
         )}
       </span>
-      {tile.path === "relayed" &&
-        (relayHint === null ? (
-          relayChip
-        ) : (
-          <HubTooltip kind="description" content={relayHint}>
-            {relayChip}
-          </HubTooltip>
-        ))}
+      {tile.path === "relayed" && relayChip}
       <span data-scope="voice-tile" data-part="name" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-name">
         <span
           data-scope="voice-tile"
@@ -346,7 +320,9 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
             {text.youTag}
           </span>
         )}
-        {path !== null && <VoicePathMark scope="voice-tile" path={tile.path} label={path} />}
+        {path !== null && tile.path !== "relayed" && (
+          <VoicePathMark scope="voice-tile" path={tile.path} label={path} />
+        )}
         {tile.blocked && <ScopedVoiceBlockedTag />}
         <VoiceLocalMuteFlag accountId={tile.accountId} scope="voice-tile" />
       </span>
@@ -355,12 +331,6 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
         {shownSpeaking && <Meter bars={5} />}
         {label}
       </span>
-      {tile.path === "relayed" && (
-        <span data-scope="voice-tile" data-part="relay-note" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-relay-note">
-          <TriangleAlert size={14} aria-hidden="true" />
-          <span>{text.relayNote}</span>
-        </span>
-      )}
       <span data-scope="voice-tile" data-part="level" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-level">
         <i />
       </span>

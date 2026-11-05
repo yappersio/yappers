@@ -1,6 +1,8 @@
-// The toast deck's model (design-system 7.6), pure: showing (with dedupe),
-// updating, dismissing, the timing rules, pausing, the next expiry, and the
-// collapsed and expanded deck geometry. `toast.ts` drives it with one timer.
+// The toast deck's model (design-system 7.6), pure: showing (identical toasts
+// collapse into one), updating, dismissing, the timing rule (every toast closes
+// after two seconds; only the pointer over a toast pauses its timer), the next
+// expiry, and the collapsed and expanded deck geometry. `toast.ts` drives it
+// with one timer.
 
 export type ToastTone = "info" | "positive" | "warning" | "danger" | "progress";
 
@@ -33,6 +35,8 @@ export interface ToastRecord {
   count: number;
   /** Milliseconds left on the timer; null for persistent toasts. */
   remaining: number | null;
+  /** The pointer is over this toast: its timer is paused. */
+  hovered: boolean;
   /** When the timer last started running (`performance.now()`), null while paused. */
   runningSince: number | null;
   /** Leaving: the host plays the exit, then removes it. */
@@ -41,46 +45,46 @@ export interface ToastRecord {
 
 export interface ToastDeckState {
   toasts: readonly ToastRecord[];
-  paused: boolean;
 }
 
-export const EMPTY_DECK: ToastDeckState = { toasts: [], paused: false };
+export const EMPTY_DECK: ToastDeckState = { toasts: [] };
 
 /** At most this many toasts are visible; older ones wait (design-system 7.6). */
 export const MAX_VISIBLE_TOASTS = 3;
 
-// Timing rules of design-system 7.6 (logic timers).
-const SHORT_BASE_MS = 4_000;
-const PER_CHARACTER_MS = 50;
-const SHORT_MAX_MS = 9_000;
-const WARNING_MS = 8_000;
-const ACTION_MIN_MS = 8_000;
+/** Every toast closes after this long (owner decision, 2026-11-05). */
+export const TOAST_DURATION_MS = 2_000;
 
-/** How long a toast stays: info and positive by length, warning 8 s, danger and progress until resolved. */
+/**
+ * How long a toast stays: two seconds, whatever its tone or actions. A progress toast stays until
+ * its work settles (the outcome then closes after two seconds); `"persistent"` is for a toast
+ * that carries a decision the user must make.
+ */
 export function toastDuration(options: ToastOptions): number | "persistent" {
   if (options.duration !== undefined) return options.duration;
-  let duration: number | "persistent";
-  switch (options.tone) {
-    case "danger":
-    case "progress":
-      return "persistent";
-    case "warning":
-      duration = WARNING_MS;
-      break;
-    case "info":
-    case "positive": {
-      const characters = options.title.length + (options.description?.length ?? 0);
-      duration = Math.min(SHORT_MAX_MS, SHORT_BASE_MS + PER_CHARACTER_MS * characters);
-      break;
-    }
-  }
-  return options.action === undefined ? duration : Math.max(duration, ACTION_MIN_MS);
+  return options.tone === "progress" ? "persistent" : TOAST_DURATION_MS;
 }
 
-function timerFor(options: ToastOptions, paused: boolean, now: number): Pick<ToastRecord, "remaining" | "runningSince"> {
+function timerFor(
+  options: ToastOptions,
+  hovered: boolean,
+  now: number,
+): Pick<ToastRecord, "remaining" | "runningSince"> {
   const duration = toastDuration(options);
   if (duration === "persistent") return { remaining: null, runningSince: null };
-  return { remaining: duration, runningSince: paused ? null : now };
+  return { remaining: duration, runningSince: hovered ? null : now };
+}
+
+/** Two toasts say the same thing: one key, or one tone, title and description. */
+function sameToast(left: ToastOptions, right: ToastOptions): boolean {
+  if (left.dedupeKey !== undefined && left.dedupeKey === right.dedupeKey) return true;
+  // A progress toast follows its own work, so two of them stay two.
+  return (
+    left.tone !== "progress" &&
+    left.tone === right.tone &&
+    left.title === right.title &&
+    left.description === right.description
+  );
 }
 
 /** Shows a toast, or refreshes the open one with the same dedupe key. Returns the id shown. */
@@ -90,24 +94,28 @@ export function showToast(
   options: ToastOptions,
   now: number,
 ): { state: ToastDeckState; id: string } {
-  const existing =
-    options.dedupeKey === undefined
-      ? undefined
-      : state.toasts.find((toast) => !toast.closing && toast.options.dedupeKey === options.dedupeKey);
+  const existing = state.toasts.find((toast) => !toast.closing && sameToast(toast.options, options));
   if (existing !== undefined) {
     const refreshed: ToastRecord = {
       ...existing,
       options,
       count: existing.count + 1,
-      ...timerFor(options, state.paused, now),
+      ...timerFor(options, existing.hovered, now),
     };
     return {
       id: existing.id,
-      state: { ...state, toasts: [...state.toasts.filter((toast) => toast !== existing), refreshed] },
+      state: { toasts: [...state.toasts.filter((toast) => toast !== existing), refreshed] },
     };
   }
-  const record: ToastRecord = { id, options, count: 1, closing: false, ...timerFor(options, state.paused, now) };
-  return { id, state: { ...state, toasts: [...state.toasts, record] } };
+  const record: ToastRecord = {
+    id,
+    options,
+    count: 1,
+    closing: false,
+    hovered: false,
+    ...timerFor(options, false, now),
+  };
+  return { id, state: { toasts: [...state.toasts, record] } };
 }
 
 /** Changes a shown toast; a new tone or duration restarts its timer. Unknown and leaving ids are ignored. */
@@ -118,12 +126,14 @@ export function updateToast(
   now: number,
 ): ToastDeckState {
   return {
-    ...state,
     toasts: state.toasts.map((toast) => {
       if (toast.id !== id || toast.closing) return toast;
       const options = { ...toast.options, ...patch };
-      const retime = patch.tone !== undefined || patch.duration !== undefined;
-      return retime ? { ...toast, options, ...timerFor(options, state.paused, now) } : { ...toast, options };
+      // Only a changed tone or duration restarts the timer: a refresh with the same words must not.
+      const retime =
+        (patch.tone !== undefined && patch.tone !== toast.options.tone) ||
+        (patch.duration !== undefined && patch.duration !== toast.options.duration);
+      return retime ? { ...toast, options, ...timerFor(options, toast.hovered, now) } : { ...toast, options };
     }),
   };
 }
@@ -131,34 +141,31 @@ export function updateToast(
 /** Starts a toast's exit. */
 export function dismissToast(state: ToastDeckState, id: string): ToastDeckState {
   return {
-    ...state,
     toasts: state.toasts.map((toast) => (toast.id === id && !toast.closing ? { ...toast, closing: true } : toast)),
   };
 }
 
 /** Drops a toast whose exit has played. */
 export function removeToast(state: ToastDeckState, id: string): ToastDeckState {
-  return { ...state, toasts: state.toasts.filter((toast) => toast.id !== id) };
+  return { toasts: state.toasts.filter((toast) => toast.id !== id) };
 }
 
-/** Stops every timer, keeping what is left (hover, focus within, hidden window, blur, open modal). */
-export function pauseToasts(state: ToastDeckState, now: number): ToastDeckState {
-  if (state.paused) return state;
+/**
+ * The pointer enters or leaves one toast: while it is over, that toast's timer stops, keeping what
+ * is left; nothing else pauses a timer.
+ */
+export function hoverToast(state: ToastDeckState, id: string, hovered: boolean, now: number): ToastDeckState {
   return {
-    paused: true,
-    toasts: state.toasts.map((toast) =>
-      toast.remaining === null || toast.runningSince === null
-        ? toast
-        : { ...toast, remaining: Math.max(0, toast.remaining - (now - toast.runningSince)), runningSince: null },
-    ),
-  };
-}
-
-export function resumeToasts(state: ToastDeckState, now: number): ToastDeckState {
-  if (!state.paused) return state;
-  return {
-    paused: false,
-    toasts: state.toasts.map((toast) => (toast.remaining === null ? toast : { ...toast, runningSince: now })),
+    toasts: state.toasts.map((toast) => {
+      if (toast.id !== id || toast.hovered === hovered) return toast;
+      if (toast.remaining === null) return { ...toast, hovered };
+      if (hovered) {
+        const left =
+          toast.runningSince === null ? toast.remaining : Math.max(0, toast.remaining - (now - toast.runningSince));
+        return { ...toast, hovered, remaining: left, runningSince: null };
+      }
+      return { ...toast, hovered, runningSince: now };
+    }),
   };
 }
 

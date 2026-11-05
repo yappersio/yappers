@@ -7,7 +7,6 @@ import {
   createNoticeDesk,
   shareEndedNotice,
   shareFailureText,
-  shareLoweredNotice,
   watchEndedNotice,
   watchFailureText,
   type ScreenShareNotice,
@@ -41,6 +40,7 @@ const WATCH_IDLE: WatchState = {
   playing: false,
   size: null,
   notice: null,
+  catchingUp: false,
   video: true,
   ended: null,
 };
@@ -128,14 +128,10 @@ describe("what a watch that ended tells", () => {
   });
 });
 
-describe("the lowered-quality notices and the refusals", () => {
-  it("says the design's words for a slow upload and for the relay budget", () => {
-    expect(shareLoweredNotice(text, "slow_upload").title).toBe(
-      "Your connection is slow: quality lowered",
-    );
-    expect(shareLoweredNotice(text, "relay_budget").title).toBe(
-      "Relay limit: quality lowered",
-    );
+describe("the refusals", () => {
+  it("keeps the words for a slow upload and for the relay budget, for the badge's tooltip", () => {
+    expect(text.shareNotice("slow_upload")).toBe("Your connection is slow: quality lowered");
+    expect(text.shareNotice("relay_budget")).toBe("Relay limit: quality lowered");
   });
 
   it("explains a refused start and stays silent for a busy or cancelled one", () => {
@@ -191,26 +187,13 @@ describe("the notice desk", () => {
     expect(trCatalog.screenShare.soundBlocked).toContain("Sistem Ayarları");
   });
 
-  it("raises one toast per lowered-quality notice, however often the state is read", () => {
+  it("raises no toast for a lowered quality, however often it comes", () => {
     const { notices, shown } = desk();
-    const lowered = { ...SHARE_IDLE, notice: { kind: "slow_upload" as const, seq: 1 } };
-    notices.observe(lowered, WATCH_IDLE);
-    notices.observe({ ...lowered }, WATCH_IDLE);
-    notices.observe({ ...lowered, viewers: [AIKO] }, WATCH_IDLE);
-    expect(shown.map((notice) => notice.key)).toEqual(["share-lowered:slow_upload"]);
-    notices.observe(
-      { ...SHARE_IDLE, notice: { kind: "slow_upload" as const, seq: 2 } },
-      WATCH_IDLE,
-    );
-    notices.observe(
-      { ...SHARE_IDLE, notice: { kind: "relay_budget" as const, seq: 3 } },
-      WATCH_IDLE,
-    );
-    expect(shown.map((notice) => notice.key)).toEqual([
-      "share-lowered:slow_upload",
-      "share-lowered:slow_upload",
-      "share-lowered:relay_budget",
-    ]);
+    notices.observe(SHARE_IDLE, WATCH_IDLE);
+    for (const [seq, kind] of [[1, "slow_upload"], [2, "slow_upload"], [3, "relay_budget"]] as const) {
+      notices.observe({ ...SHARE_IDLE, notice: { kind, seq } }, WATCH_IDLE);
+    }
+    expect(shown).toEqual([]);
   });
 
   it("does not tell a notice that was already there when it opened", () => {
@@ -271,7 +254,7 @@ describe("the notice desk", () => {
       ended: { sharer: AIKO, reason: "app_locked", seq: 1 },
     });
     notices.observe(
-      { ...SHARE_IDLE, notice: { kind: "slow_upload", seq: 1 } },
+      { ...SHARE_IDLE, notice: { kind: "sound_blocked", seq: 1 } },
       { ...WATCH_IDLE, ended: { sharer: AIKO, reason: "app_locked", seq: 1 } },
     );
     expect(shown).toEqual([]);
@@ -280,7 +263,7 @@ describe("the notice desk", () => {
     expect(shown.map((notice) => notice.key)).toEqual([
       "share-ended:app_locked",
       "watch-ended:app_locked",
-      "share-lowered:slow_upload",
+      "share-sound-blocked",
     ]);
     notices.lockChanged();
     expect(shown).toHaveLength(3);
@@ -289,7 +272,7 @@ describe("the notice desk", () => {
   it("keeps one held notice per key, the newest", () => {
     const { notices, shown, state } = desk({ locked: true });
     for (const seq of [1, 2, 3]) {
-      notices.observe({ ...SHARE_IDLE, notice: { kind: "slow_upload", seq } }, WATCH_IDLE);
+      notices.observe({ ...SHARE_IDLE, notice: { kind: "sound_blocked", seq } }, WATCH_IDLE);
     }
     state.locked = false;
     notices.lockChanged();

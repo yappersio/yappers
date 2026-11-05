@@ -11,13 +11,6 @@
   }
 }
 
-.hub-exp-night {
-  /* Condensed caps for the small labels. */
-  .hub-scope-quality-fields.hub-part-label {
-    letter-spacing: 0.14em;
-  }
-}
-
 .hub-exp-lens {
   /* Engraved hairlines: the live section is a printed card. */
   .hub-scope-share-live.hub-part-root {
@@ -30,10 +23,14 @@
   }
 }
 
-.hub-exp-horizon {
-  /* Instrument labels. */
-  .hub-scope-quality-fields.hub-part-label {
-    letter-spacing: 0.2em;
+.hub-exp-terminal {
+  /* One ink: the health tokens are all paper, so the dot says it by fill: full, half, empty. */
+  .hub-scope-live-badge.hub-part-dot[data-health="weak"] {
+    background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+  }
+
+  .hub-scope-live-badge.hub-part-dot[data-health="bad"] {
+    background: transparent;
   }
 }
 

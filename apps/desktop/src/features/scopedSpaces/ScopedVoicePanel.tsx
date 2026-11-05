@@ -9,8 +9,6 @@ import {
   MicOff,
   PhoneOff,
   SignalHigh,
-  TriangleAlert,
-  Waypoints,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
@@ -62,8 +60,6 @@ import {
   type ScopedVoiceCommand,
 } from "./scopedVoiceStore";
 import {
-  voiceFirstName,
-  voiceJoinOrder,
   voiceTilePath,
   type VoicePeerLink,
 } from "./voiceStageModel";
@@ -115,39 +111,24 @@ function useShownCallNotice(notice: ScopedVoiceCallNotice | null): ScopedVoiceCa
   return reconnect !== null && shown !== reconnect ? null : notice;
 }
 
-/** How this device's voice links in its channel stand, as the panel shows them. */
-export interface VoicePanelLinks {
-  direct: number;
-  relayed: number;
-  /** The slowest measured round trip of the call's links, from presence. */
-  slowestRttMs: number | null;
-  /** The first relayed participant, named, with its round trip when measured. */
-  relayedPeer: { name: string; rttMs: number | null } | null;
-}
-
-function panelLinks(
+/**
+ * The slowest measured round trip of this device's voice links in the channel, from presence;
+ * `null` while none is measured. How a link runs (direct or through a relay) is told only on the
+ * person's card in the voice room.
+ */
+function slowestRoundTrip(
   participants: readonly ScopedVoiceParticipant[],
   links: ReadonlyMap<string, VoicePeerLink>,
-  nameOf: (accountId: string) => string,
-): VoicePanelLinks {
-  let direct = 0;
-  let relayed = 0;
-  let slowestRttMs: number | null = null;
-  let relayedPeer: VoicePanelLinks["relayedPeer"] = null;
-  for (const participant of voiceJoinOrder(participants)) {
+): number | null {
+  let slowest: number | null = null;
+  for (const participant of participants) {
     const path = voiceTilePath(participant);
     if (path !== "direct" && path !== "relayed") continue;
     const link = links.get(participant.accountId);
     const rttMs = link !== undefined && link.path === path ? link.rttMs : null;
-    if (rttMs !== null && (slowestRttMs === null || rttMs > slowestRttMs)) slowestRttMs = rttMs;
-    if (path === "direct") {
-      direct += 1;
-    } else {
-      relayed += 1;
-      relayedPeer ??= { name: voiceFirstName(nameOf(participant.accountId)), rttMs };
-    }
+    if (rttMs !== null && (slowest === null || rttMs > slowest)) slowest = rttMs;
   }
-  return { direct, relayed, slowestRttMs, relayedPeer };
+  return slowest;
 }
 
 /**
@@ -215,9 +196,9 @@ function ConnectedVoicePanel({
     voiceLinkSignature(participants),
   );
   const naming = useScopedNaming(channel.spaceId, participants);
-  const links = useMemo(
-    () => panelLinks(participants, presence.links, (member) => scopedAuthor(member, naming).name),
-    [participants, presence.links, naming],
+  const slowestRttMs = useMemo(
+    () => slowestRoundTrip(participants, presence.links),
+    [participants, presence.links],
   );
 
   useEffect(() => {
@@ -251,7 +232,7 @@ function ConnectedVoicePanel({
       errorCode={errorCode}
       pushToTalkKey={scopedVoiceBindingLabel(shortcut.binding, messages.voice)}
       globalShortcutStatus={shortcut.global ? globalShortcutStatus : "inactive"}
-      links={links}
+      slowestRttMs={slowestRttMs}
       speaking={speaking}
       selfSinceMs={self?.sinceMs ?? null}
       screenShare={
@@ -331,7 +312,7 @@ export function ScopedVoicePanel({
   errorCode,
   pushToTalkKey,
   globalShortcutStatus,
-  links,
+  slowestRttMs,
   speaking,
   selfSinceMs,
   screenShare,
@@ -352,7 +333,8 @@ export function ScopedVoicePanel({
   pushToTalkKey: string;
   /** The global push-to-talk shortcut's standing, `inactive` when it is not asked for. */
   globalShortcutStatus: ScopedVoiceGlobalShortcutStatus;
-  links: VoicePanelLinks;
+  /** The slowest round trip of the call's links, `null` while none is measured. */
+  slowestRttMs: number | null;
   /** Whether anyone speaks in the channel now (the signal bars move only then). */
   speaking: boolean;
   /** This device's own `sinceMs` in the channel, in Unix milliseconds, once the participants loaded. */
@@ -390,14 +372,6 @@ export function ScopedVoicePanel({
           : voice.pushToTalk && globalShortcutStatus === "failed"
             ? text.globalShortcutFailed(pushToTalkKey)
             : null;
-  const relayed = links.relayedPeer;
-  // Night Transit's concept names the relayed peer and says the audio stays encrypted.
-  const experience = useVoiceExperience();
-  const relayHint =
-    experience === "night" && relayed !== null
-      ? text.panelRelayHintSealed(relayed.name)
-      : text.relayChipHint;
-
   return (
     <section
       data-scope="voice-panel"
@@ -534,19 +508,19 @@ export function ScopedVoicePanel({
             )}
           </div>
         </div>
-        {links.slowestRttMs !== null && (
+        {slowestRttMs !== null && (
           <HubTooltip kind="description" content={text.pingHint}>
             <span
               data-scope="voice-panel"
               data-part="ping"
               role="img"
               tabIndex={0}
-              aria-label={text.pingLabel(links.slowestRttMs)}
+              aria-label={text.pingLabel(slowestRttMs)}
               className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ping"
             >
               <SignalHigh aria-hidden="true" size={14} />
               <span aria-hidden="true" data-numeric="">
-                {text.rttShort(links.slowestRttMs)}
+                {text.rttShort(slowestRttMs)}
               </span>
             </span>
           </HubTooltip>
@@ -558,61 +532,10 @@ export function ScopedVoicePanel({
             <VoiceClock sinceMs={selfSinceMs} label={text.inCallFor} />
           </span>
         )}
-        {links.relayed > 0 && (
-          <HubTooltip kind="description" content={relayHint}>
-            <span
-              data-scope="voice-panel"
-              data-part="relay-chip"
-              role="img"
-              tabIndex={0}
-              aria-label={text.relayChipLabel(links.relayed)}
-              className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relay-chip"
-            >
-              <TriangleAlert aria-hidden="true" size={13} />
-              <span data-scope="voice-panel" data-part="relay-count" aria-hidden="true"
-                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relay-count"
-              >
-                {text.relayChip(links.relayed)}
-              </span>
-              <span data-scope="voice-panel" data-part="relayed-count" aria-hidden="true"
-                className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relayed-count"
-              >
-                {text.relayedChip(links.relayed)}
-              </span>
-              {relayed !== null && (
-                <span data-scope="voice-panel" data-part="relay-peer" aria-hidden="true"
-                  className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-relay-peer"
-                >
-                  {text.relayPeer(relayed.name)}
-                  {relayed.rttMs !== null && (
-                    <span data-scope="voice-panel" data-part="relay-peer-rtt" data-numeric=""
-                      className={
-                        "hub-has-scope " +
-                        "hub-scope-voice-panel " +
-                        "hub-has-part " +
-                        "hub-part-relay-peer-rtt"
-                      }
-                    >
-                      {text.rttAfterDot(relayed.rttMs)}
-                    </span>
-                  )}
-                </span>
-              )}
-            </span>
-          </HubTooltip>
-        )}
       </div>
       <p data-scope="voice-panel" data-part="line"
         className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-line"
       >
-        {links.direct + links.relayed > 0 && (
-          <span data-scope="voice-panel" data-part="links" data-numeric=""
-            className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-links"
-          >
-            <Waypoints aria-hidden="true" size={13} />
-            {text.linkCounts(links.direct, links.relayed)}
-          </span>
-        )}
         {voice.pushToTalk && (
           <span data-scope="voice-panel" data-part="ptt-line"
             className="hub-has-scope hub-scope-voice-panel hub-has-part hub-part-ptt-line"

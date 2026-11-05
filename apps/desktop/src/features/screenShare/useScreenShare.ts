@@ -2,13 +2,14 @@
 // controller's states for `useSyncExternalStore`, what this device can share, and the one question
 // the calls ask of the share -- whether it is going, which the calls' words depend on.
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import type { StreamPeer } from "../../bridge/screenShareBridge";
+import type { ShareNotice, StreamPeer } from "../../bridge/screenShareBridge";
 
 import { screenShareCapabilities, type ScreenShareCapabilities } from "./capabilityProbe";
 import { liveBadgeMode, type LiveBadgeMode } from "./liveBadgeModel";
 import { shareController, type ShareControllerState } from "./shareController";
+import { SHARER_WEAK_MS, viewerCause, type StreamHealthCause } from "./streamHealth";
 import { watchController, type WatchController, type WatchState } from "./watchController";
 
 // The controllers live in the page, so what a server render (the markup tests) sees is the same
@@ -51,6 +52,33 @@ export function useLiveBadgeMode(
   facts: { own: boolean; blocked: boolean },
 ): LiveBadgeMode {
   return useWatchSelector((state) => liveBadgeMode(state, peer, facts));
+}
+
+/**
+ * What is wrong with this device's own stream, for its LIVE badge's dot: the last lowering of the
+ * quality, for `SHARER_WEAK_MS` (the backend never says it recovered). What was there when the
+ * badge mounted is not news.
+ */
+export function useShareHealthCause(): StreamHealthCause | null {
+  const seq = useShareSelector((state) => state.notice?.seq ?? 0);
+  const kind = useShareSelector((state) => state.notice?.kind ?? null);
+  const first = useRef(seq);
+  const [lowered, setLowered] = useState<{ cause: ShareNotice } | null>(null);
+  useEffect(() => {
+    if (seq === first.current || kind === null || kind === "sound_blocked") return;
+    setLowered({ cause: kind });
+  }, [seq, kind]);
+  useEffect(() => {
+    if (lowered === null) return undefined;
+    const timer = window.setTimeout(() => setLowered(null), SHARER_WEAK_MS);
+    return () => window.clearTimeout(timer);
+  }, [lowered]);
+  return lowered?.cause ?? null;
+}
+
+/** What is wrong with the stream this device watches, for the LIVE badge's dot. */
+export function useWatchHealthCause(): StreamHealthCause | null {
+  return useWatchSelector((state) => viewerCause(state.notice, state.catchingUp));
 }
 
 /** Whether this device's share is live or starting (a picker that is open is not one yet). */

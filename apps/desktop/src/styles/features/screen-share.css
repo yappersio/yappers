@@ -11,7 +11,7 @@
  */
 
 /* ------------------------------------------------------------------------
- * The LIVE badge: a pill with a pulsing dot. In a row (sm) "Watch" replaces "Live" while the
+ * The LIVE badge: a pill with a pulsing dot, set in the badge type role (data-type="badge"). In a row (sm) "Watch" replaces "Live" while the
  * badge is hovered or focused; in a tile or a list (md) both are always there.
  */
 .hub-scope-live-badge.hub-part-root {
@@ -30,16 +30,12 @@
   background: var(--_live-bg);
   color: var(--_live-fg);
   box-shadow: var(--hub-danger-fill-edge, none);
-  font: 700 10px/1 var(--hub-font-ui);
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
   white-space: nowrap;
   cursor: default;
 }
 
 .hub-scope-live-badge.hub-part-root[data-size="md"] {
   padding: 3px var(--hub-space-2-5) 3px var(--hub-space-2);
-  font-size: 11px;
 }
 
 .hub-scope-live-badge.hub-part-dot {
@@ -111,6 +107,34 @@
   display: grid;
   place-items: center;
   grid-area: 1 / 3;
+}
+
+/*
+ * Stream health (`streamHealth.ts`): the dot's colour is the only place it shows. A ring in the
+ * pill's own colour keeps any health colour readable on any pill; a look whose health tokens are
+ * one colour says it by fill instead (its skin).
+ */
+.hub-scope-live-badge.hub-part-dot[data-health] {
+  position: relative;
+  box-shadow: 0 0 0 1px currentColor;
+}
+
+.hub-scope-live-badge.hub-part-dot[data-health]::after {
+  content: "";
+  position: absolute;
+  inset: -6px;
+}
+
+.hub-scope-live-badge.hub-part-dot[data-health="good"] {
+  background: var(--hub-positive);
+}
+
+.hub-scope-live-badge.hub-part-dot[data-health="weak"] {
+  background: var(--hub-warning);
+}
+
+.hub-scope-live-badge.hub-part-dot[data-health="bad"] {
+  background: var(--hub-danger);
 }
 
 @keyframes hub-live-pulse {
@@ -198,10 +222,6 @@
 /* The tag slot holds no tag here: the card is its picture, its name and one line. */
 .hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item-tag {
   display: none;
-}
-
-.hub-scope-go-live.hub-part-body .hub-scope-choice-cards.hub-part-item-label {
-  font-weight: 600;
 }
 
 .hub-scope-go-live.hub-part-art {
@@ -360,20 +380,18 @@
   justify-content: center;
 }
 
-.hub-scope-share-panel :is(.hub-scope-icon-button, [data-variant="ghost"]) {
-  color: var(--_fg);
-}
-
-.hub-scope-share-panel :is(.hub-scope-icon-button, [data-variant="ghost"]):hover {
-  background: var(--_tint);
-}
-
-/* The panel's own palette: a panel may be dark in a light look (Pixel's deck). */
+/*
+ * The panel's own palette: a panel may be dark in a light look (Pixel's deck). The buttons in it
+ * stay the shared ones: the palette reaches them through the tokens they read, not through rules
+ * of their own.
+ */
 .hub-scope-share-panel.hub-part-root {
   --_fg: var(--hub-voice-panel-fg, var(--hub-text-body));
   --_muted: var(--hub-voice-panel-fg-muted, var(--hub-text-secondary));
   --_tint: color-mix(in srgb, var(--_fg) 8%, transparent);
   --_edge: color-mix(in srgb, var(--_fg) 16%, transparent);
+  --hub-action-ghost-fg: var(--_fg);
+  --hub-action-ghost-bg-hover: var(--_tint);
 }
 
 .hub-scope-share-live.hub-part-root {
@@ -399,7 +417,6 @@
   min-width: 0;
   margin: 0;
   overflow: hidden;
-  font: var(--hub-type-author);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -448,7 +465,6 @@
 .hub-scope-share-live.hub-part-quality-line {
   margin: 0;
   color: var(--_muted);
-  font: var(--hub-type-micro);
   white-space: nowrap;
 }
 
@@ -463,13 +479,30 @@
   border-radius: var(--hub-radius-sm);
   background: transparent;
   color: var(--_muted);
-  font: var(--hub-type-meta);
   cursor: pointer;
 }
 
 .hub-scope-share-live.hub-part-viewers:hover {
   background: var(--_tint);
   color: var(--_fg);
+}
+
+/* The sound switch is a row like every switch of the app: its label left, the switch right. */
+.hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-root {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--hub-space-4);
+  inline-size: 100%;
+}
+
+.hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-label {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-track {
+  grid-column: 2;
+  grid-row: 1;
 }
 
 .hub-scope-share-live.hub-part-actions {

@@ -17,8 +17,8 @@ describe("Toast title bounds without truncating its accessible content", () => {
   it.each(["en", "tr"] as const)("keeps the complete %s title in DOM and group naming without a native title attribute", (locale) => {
     const title = (locale === "en" ? "The selected operation could not finish; retry when the connection returns. " : "Seçilen işlem tamamlanamadı; bağlantı geri geldiğinde yeniden dene. ").repeat(12);
     const description = "C:/old-data/location remains unchanged. C:/current-data/location was selected.";
-    toastStore.setState({ paused: false, toasts: [{ id: "bounded-copy", options: { tone: "warning", title, description }, count: 1,
-      remaining: null, runningSince: null, closing: false }] }, true);
+    toastStore.setState({ toasts: [{ id: "bounded-copy", options: { tone: "warning", title, description }, count: 1,
+      hovered: false, remaining: null, runningSince: null, closing: false }] }, true);
     const html = renderToStaticMarkup(<I18nProvider initialPreference={locale} systemLanguages={[locale]}><ToastHost portal={false} /></I18nProvider>);
     const root = parseMarkup(html);
     const titleNode = parts(root, "title")[0];

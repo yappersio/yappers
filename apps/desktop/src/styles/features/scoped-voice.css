@@ -49,7 +49,6 @@
   background: var(--hub-surface-selected);
   box-shadow: var(--hub-surface-selected-edge);
   color: var(--hub-text-primary);
-  font-weight: 600;
 }
 
 .hub-scope-voice-channel.hub-part-row[aria-disabled="true"] {
@@ -101,7 +100,10 @@
 .hub-scope-voice-channel.hub-part-live {
   display: none;
   color: var(--hub-voice-live);
-  font-family: var(--hub-font-mono);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-scope-voice-channel.hub-part-count-in {
@@ -115,10 +117,12 @@
   border-radius: var(--hub-radius-pill);
   background: var(--hub-positive-soft);
   color: var(--hub-positive-ink);
-  font: var(--hub-type-meta);
-  font-weight: 600;
   opacity: 0;
   transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-scope-voice-channel.hub-part-row:hover .hub-part-join-hint,
@@ -140,8 +144,10 @@
   padding: 0 6px 0 8px;
   border-radius: var(--hub-radius-sm);
   color: var(--hub-text-secondary);
-  font: var(--hub-type-meta);
-  font-size: 13px;
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-scope-voice-participant.hub-part-root:hover {
@@ -150,7 +156,6 @@
 
 .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
-  font-weight: 600;
 }
 
 .hub-scope-voice-participant.hub-part-branch {
@@ -182,7 +187,10 @@
 .hub-scope-voice-participant.hub-part-you {
   flex: none;
   color: var(--hub-text-tertiary);
-  font-size: 12px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-scope-voice-participant.hub-part-flags {
@@ -201,10 +209,6 @@
   display: grid;
   place-items: center;
   color: var(--hub-danger);
-}
-
-.hub-scope-voice-participant.hub-part-flag[data-flag="relayed"] {
-  color: var(--hub-warning);
 }
 
 /* A link still connecting or reconnecting: a quiet dot, never a spinner. */
@@ -317,14 +321,15 @@
   gap: 6px;
   margin: 0;
   color: var(--hub-voice-panel-live);
-  font: var(--hub-type-meta);
-  font-size: 13px;
-  font-weight: 700;
   line-height: 1.25;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-scope-voice-panel.hub-part-state > svg {
@@ -425,29 +430,10 @@
   align-items: center;
   gap: 5px;
   color: var(--hub-voice-panel-fg-muted);
-  font: 500 11px/1 var(--hub-font-mono);
-}
-
-.hub-scope-voice-panel.hub-part-relay-chip {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 4px;
-  block-size: 22px;
-  padding: 0 7px 0 6px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-warning-soft);
-  box-shadow: var(--hub-shadow-features-scoped-voice-1);
-  color: var(--hub-warning-ink);
-  font: var(--hub-type-meta);
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.hub-scope-voice-panel.hub-part-relayed-count,
-.hub-scope-voice-panel.hub-part-relay-peer {
-  display: none;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 /* A second line only the dialects that print one show (Horizon's push to talk, Pixel City's links). */
@@ -458,11 +444,12 @@
   block-size: 16px;
   margin: 6px 0 0;
   color: var(--hub-voice-panel-fg-muted);
-  font: var(--hub-type-meta);
-  font-size: 11.5px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
-.hub-scope-voice-panel.hub-part-links,
 /* A call on forwarders (P-VOICE-FORWARDERS): whom this device relays, or Try another route. */
 .hub-scope-voice-panel.hub-part-call-line {
   display: flex;
@@ -470,8 +457,10 @@
   min-width: 0;
   margin: 6px 0 0;
   color: var(--hub-voice-panel-fg-muted);
-  font: var(--hub-type-meta);
-  font-size: 11.5px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-scope-voice-panel.hub-part-call-line > [data-truncate] {
@@ -630,10 +619,12 @@
   padding-inline-start: 12px;
   border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
   color: var(--hub-text-tertiary);
-  font: var(--hub-type-meta);
-  font-size: 13px;
   line-height: 18px;
   white-space: nowrap;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 /* One line: the Space name gives way first, then the count, each with an ellipsis. */
@@ -661,7 +652,6 @@
   gap: 2px;
 }
 
-.hub-scope-voice-stage.hub-part-links-chip,
 .hub-scope-voice-stage.hub-part-header-live,
 .hub-scope-voice-stage.hub-part-more {
   display: none;
@@ -734,9 +724,11 @@
   background: var(--hub-surface-chrome);
   box-shadow: var(--hub-shadow-raised);
   color: var(--hub-text-secondary);
-  font: var(--hub-type-meta);
-  font-weight: 600;
   white-space: nowrap;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-scope-voice-stage.hub-part-live-dot {
@@ -747,8 +739,10 @@
 }
 
 .hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
-  font-family: var(--hub-font-mono);
-  font-weight: 500;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 /*
@@ -862,7 +856,6 @@
 
 .hub-scope-voice-tile.hub-part-frame,
 .hub-scope-voice-tile.hub-part-topline,
-.hub-scope-voice-tile.hub-part-relay-badge,
 .hub-scope-voice-tile.hub-part-name-first,
 .hub-scope-voice-tile.hub-part-name-you-tag,
 .hub-scope-voice-tile.hub-part-meter {
@@ -929,27 +922,19 @@
   color: var(--hub-danger);
 }
 
+/* How a relayed link reaches the person: one plain line under the state, on the card only. */
 .hub-scope-voice-tile.hub-part-relay-chip {
-  position: absolute;
-  inset-block-start: 12px;
-  inset-inline-end: 12px;
   display: flex;
   align-items: center;
+  align-self: center;
   gap: 5px;
-  block-size: 24px;
-  padding: 0 8px 0 6px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-warning-soft);
-  box-shadow: var(--hub-shadow-features-scoped-voice-1);
-  color: var(--hub-warning-ink);
-  font: var(--hub-type-meta);
-  font-size: 11.5px;
-  font-weight: 600;
+  margin-block-start: 4px;
+  color: var(--hub-text-tertiary);
   white-space: nowrap;
 }
 
-.hub-scope-voice-tile.hub-part-relay-chip-rtt {
-  display: none;
+.hub-scope-voice-tile.hub-part-relay-chip-rtt::before {
+  content: "\00b7  " / "";
 }
 
 .hub-scope-voice-tile.hub-part-name {
@@ -960,7 +945,10 @@
   gap: 4px;
   max-inline-size: 100%;
   color: var(--hub-text-primary);
-  font: 700 16px/1.2 var(--hub-font-display);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 /* Each look sets the name's line box to its concept's; the truncating name keeps --hub-ink-room
@@ -977,7 +965,10 @@
 .hub-scope-voice-tile.hub-part-you {
   flex: none;
   color: var(--hub-text-tertiary);
-  font: 500 12px/1 var(--hub-font-ui);
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
 }
 
 .hub-scope-voice-tile.hub-part-state {
@@ -989,8 +980,10 @@
   block-size: 20px;
   margin-block-start: 5px;
   color: var(--hub-text-tertiary);
-  font: var(--hub-type-meta);
-  font-size: 13px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 /* A participant whose speaking this device cannot know has no words to show: the chip keeps its
@@ -1001,13 +994,11 @@
 
 .hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
   color: var(--hub-voice-live);
-  font-weight: 600;
 }
 
 .hub-scope-voice-tile.hub-part-state[data-state="muted"],
 .hub-scope-voice-tile.hub-part-state[data-state="deafened"] {
   color: var(--hub-danger);
-  font-weight: 600;
 }
 
 /* A level meter some dialects print in the speaking chip. */
@@ -1052,24 +1043,10 @@
   background: var(--hub-link-direct);
 }
 
-.hub-part-path-icon[data-path="relayed"] {
-  color: var(--hub-link-relay);
-}
-
-/* Not colour alone: a link still being reached is a ring, a relayed one a warning sign. */
+/* Not colour alone: a link still being reached is a ring. */
 .hub-part-path-icon:is([data-path="connecting"], [data-path="reconnecting"]) > .hub-part-path-dot {
   border: 1.5px solid var(--hub-link-unknown);
   background: transparent;
-}
-
-/* The relay sentence stays readable to assistive technology in every dialect; only some draw it. */
-.hub-scope-voice-tile.hub-part-relay-note {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
 }
 
 .hub-scope-voice-tile.hub-part-level {
@@ -1123,9 +1100,10 @@
   gap: 4px;
   min-width: 0;
   color: var(--hub-text-primary);
-  font: var(--hub-type-body);
-  font-size: 14px;
-  font-weight: 600;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-scope-voice-list-row.hub-part-name > [data-truncate] {
@@ -1235,9 +1213,11 @@
   gap: 4px;
   min-width: 0;
   color: var(--hub-text-primary);
-  font: var(--hub-type-body);
-  font-size: 14px;
   line-height: 18px;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-scope-voice-session.hub-part-peer-name > [data-truncate] {
@@ -1257,14 +1237,13 @@
   font: var(--hub-type-meta);
 }
 
-.hub-scope-voice-session.hub-part-peer-path[data-path="relayed"] {
-  color: var(--hub-warning-ink);
-}
-
 .hub-scope-voice-session.hub-part-peer-since {
   grid-column: 2;
   color: var(--hub-text-tertiary);
-  font: 500 10.5px/1.3 var(--hub-font-mono);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1379,7 +1358,6 @@
   }
 
   .hub-scope-voice-tile.hub-part-badge,
-  .hub-scope-voice-tile.hub-part-relay-badge,
   .hub-scope-voice-tile.hub-part-you-tag,
   .hub-scope-voice-tile.hub-part-name-you-tag,
   .hub-scope-voice-participant.hub-part-you-tag {

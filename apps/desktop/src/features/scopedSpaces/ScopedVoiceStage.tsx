@@ -560,18 +560,6 @@ export function ScopedVoiceStageView({
           <div data-scope="voice-stage" data-part="header-actions"
             className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-header-actions"
           >
-            {view.joined && view.counts.direct + view.counts.relayed > 0 && (
-              <span data-scope="voice-stage" data-part="links-chip"
-                className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-chip"
-              >
-                <span data-scope="voice-stage" data-part="links-dot" aria-hidden="true"
-                  className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-links-dot"
-                />
-                <b data-numeric="">
-                  {text.linkCountsList(view.counts.direct, view.counts.relayed)}
-                </b>
-              </span>
-            )}
             {view.liveSinceMs !== null && loaded && crowd !== "empty" && (
               <span data-scope="voice-stage" data-part="header-live"
                 className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-header-live"

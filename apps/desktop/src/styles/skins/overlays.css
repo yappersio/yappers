@@ -186,8 +186,7 @@
   }
 
   .hub-scope-tooltip.hub-part-content,
-  .hub-scope-menu.hub-part-item-shortcut,
-  .hub-scope-toast.hub-part-count {
+  .hub-scope-menu.hub-part-item-shortcut {
     font-family: var(--hub-font-mono);
     letter-spacing: 0.04em;
     text-transform: uppercase;

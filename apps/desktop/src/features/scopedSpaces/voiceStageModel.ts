@@ -199,18 +199,10 @@ export function voiceStageCrowd(count: number): VoiceStageCrowd {
 
 export interface VoiceStageCounts {
   connected: number;
-  direct: number;
-  relayed: number;
 }
 
 export function voiceStageCounts(tiles: readonly VoiceTileModel[]): VoiceStageCounts {
-  let direct = 0;
-  let relayed = 0;
-  for (const tile of tiles) {
-    if (tile.path === "direct") direct += 1;
-    else if (tile.path === "relayed") relayed += 1;
-  }
-  return { connected: tiles.length, direct, relayed };
+  return { connected: tiles.length };
 }
 
 /** The earliest `sinceMs` among the participants: how long the channel has been live as far as this device knows. */

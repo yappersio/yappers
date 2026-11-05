@@ -1133,6 +1133,9 @@ header.hub-scope-sheet.hub-part-header {
   margin-inline-start: var(--hub-space-1-5);
   color: var(--hub-text-tertiary);
   font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-scope-toast.hub-part-description {

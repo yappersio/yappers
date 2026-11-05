@@ -1,5 +1,4 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { TriangleAlert } from "lucide-react";
 import { memo, useId, useMemo } from "react";
 
 import type { ScopedVoiceDevice } from "../../bridge/scopedVoiceBridge";
@@ -9,7 +8,6 @@ import { useDecor } from "../../shared/theme/decorSlots";
 import { getThemePack } from "../../shared/theme/packRegistry";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
 
@@ -38,7 +36,7 @@ export function useVoiceContextMode(): VoiceContextMode {
  * and the other participants with their real paths (an edge only where a
  * voice link exists, live only once it connected); the other participants
  * (name, path, the measured round trip where presence has one, since when);
- * the relay notice when any link is relayed; and this device's audio, as
+ * and this device's audio, as
  * controls and as the summary some dialects print. The route mounts it
  * while the voice stage shows, the experience asks for it
  * (`useVoiceContextMode`) and no other side panel is open; it fills the
@@ -59,7 +57,6 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
   const LinkMap = useDecor("LinkMap");
   const Texture = useDecor("Texture");
   // The relay note's wording: Aperture's concept, or Relay's (every other session).
-  const noteLook = useVoiceExperience() === "lens" ? "lens" : "relay";
   const connectionId = useId();
   const audioId = useId();
   const deviceId = useCanonicalStore((state) =>
@@ -73,7 +70,6 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
     [view.tiles, text.you, text.rttShort],
   );
   const peers = useMemo(() => view.tiles.filter((tile) => !tile.isLocal), [view.tiles]);
-  const relayed = peers.filter((tile) => tile.path === "relayed");
   const linked = view.tiles.filter(
     (tile) => tile.isLocal || tile.path === "direct" || tile.path === "relayed",
   ).length;
@@ -155,23 +151,6 @@ export const ScopedVoiceSession = memo(function ScopedVoiceSession({
               />
             ))}
           </ul>
-          {view.joined && relayed.length > 0 && (
-            <HubCallout
-              data-voice-part="session-relay"
-              tone="warning"
-              icon={<TriangleAlert size={16} />}
-              title={text.relayNoticeTitle}
-            >
-              <b data-scope="voice-session" data-part="relay-lead" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-relay-lead">
-                {text.sessionRelayLead(
-                  relayed.map((tile) => tile.firstName),
-                  localeTag,
-                  noteLook,
-                )}
-              </b>{" "}
-              {text.sessionRelayBody(noteLook)}
-            </HubCallout>
-          )}
         </section>
         <section data-scope="voice-session" data-part="audio" aria-labelledby={audioId} className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-audio">
           <h3 id={audioId} data-scope="voice-session" data-part="heading" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-heading">
@@ -270,7 +249,6 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
         )}
       </span>
       <span data-scope="voice-session" data-part="peer-path" data-path={tile.path} data-numeric="" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-path">
-        {tile.path === "relayed" && <TriangleAlert size={12} aria-hidden="true" />}
         {path}
       </span>
       <span
@@ -279,7 +257,6 @@ const VoiceSessionPeer = memo(function VoiceSessionPeer({
         data-path={tile.path}
         aria-hidden="true" className="hub-has-scope hub-scope-voice-session hub-has-part hub-part-peer-kind"
       >
-        {tile.path === "relayed" && <TriangleAlert size={12} />}
         {tile.path === "relayed"
           ? text.pathRelayShort
           : tile.path === "direct"

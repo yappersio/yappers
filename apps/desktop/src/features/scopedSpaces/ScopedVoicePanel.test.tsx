@@ -6,11 +6,7 @@ import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole, countRole, hasPart, isPressed, parseMarkup, textContent } from "../../test/markup";
 
-import {
-  ScopedVoicePanel,
-  ScopedVoicePanelContainer,
-  type VoicePanelLinks,
-} from "./ScopedVoicePanel";
+import { ScopedVoicePanel, ScopedVoicePanelContainer } from "./ScopedVoicePanel";
 import type { ScopedVoiceGlobalShortcutStatus } from "./scopedVoicePushToTalk";
 import type { ScopedVoiceCommand } from "./scopedVoiceStore";
 
@@ -40,7 +36,7 @@ function render({
   pending = null,
   errorCode = null,
   globalShortcutStatus = "inactive",
-  links = NO_LINKS,
+  slowestRttMs = null,
   speaking = false,
   channelName = "lounge",
   spaceName = "Friends",
@@ -50,7 +46,7 @@ function render({
   pending?: ScopedVoiceCommand | null;
   errorCode?: string | null;
   globalShortcutStatus?: ScopedVoiceGlobalShortcutStatus;
-  links?: VoicePanelLinks;
+  slowestRttMs?: number | null;
   speaking?: boolean;
   channelName?: string | null;
   spaceName?: string | null;
@@ -69,7 +65,7 @@ function render({
         errorCode={errorCode}
         pushToTalkKey="`"
         globalShortcutStatus={globalShortcutStatus}
-        links={links}
+        slowestRttMs={slowestRttMs}
         speaking={speaking}
         selfSinceMs={null}
         onOpenStage={() => {}}
@@ -83,7 +79,6 @@ function render({
   );
 }
 
-const NO_LINKS: VoicePanelLinks = { direct: 0, relayed: 0, slowestRttMs: null, relayedPeer: null };
 
 /** Disabled the focusable way: `aria-disabled`, never the native attribute that drops focus to the body. */
 function isDisabled(html: string, name: string): boolean {
@@ -195,23 +190,9 @@ describe("ScopedVoicePanel", () => {
     expect(render({ globalShortcutStatus: "failed" })).not.toContain("works only in Yappers");
   });
 
-  it("shows the relay chip only while a link is relayed, with its count in words", () => {
-    expect(hasPart(render(), "voice-panel", "relay-chip")).toBe(false);
-    const html = render({
-      links: { direct: 2, relayed: 1, slowestRttMs: null, relayedPeer: { name: "Lucas", rttMs: 118 } },
-    });
-    expect(byRole(html, "img", "1 participant connected through a relay")).not.toBeNull();
-    expect(html).toContain("2 direct \u00b7 1 relay");
-    expect(html).toContain("Lucas via relay");
-    expect(html).toContain(" \u00b7 118 ms");
-    expect(
-      render({ links: { ...NO_LINKS, direct: 1, relayed: 2 }, locale: "tr" }),
-    ).toContain("2 kişi sunucu üzerinden bağlı");
-  });
-
   it("shows the slowest measured round trip only when presence measured one", () => {
     expect(hasPart(render(), "voice-panel", "ping")).toBe(false);
-    const html = render({ links: { ...NO_LINKS, direct: 2, slowestRttMs: 42 } });
+    const html = render({ slowestRttMs: 42 });
     expect(byRole(html, "img", "Slowest round trip in this call: 42 ms")).not.toBeNull();
   });
 

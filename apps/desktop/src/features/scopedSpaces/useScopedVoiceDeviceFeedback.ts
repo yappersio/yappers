@@ -121,7 +121,6 @@ function createGroup(accountId: string, activation: number): FeedbackGroup {
       tone: busy ? "progress" : "danger",
       title: busy ? messages.voice.devicesLoading : messages.settings.voiceTitle,
       description: busy ? undefined : messages.scopedSpaces.errorMessage(state.devicesErrorCode!),
-      duration: "persistent",
       owner: "voice-device-settings",
       dedupeKey: `voice-devices:${accountId}:${activation}`,
       action: { label: messages.common.retry, busy, onAction: retry },
