@@ -1,4 +1,4 @@
-import { snapshotFixture } from "./boundaryValidation.fixtures";
+import { friendFixture, snapshotFixture } from "./boundaryValidation.fixtures";
 import { parseAppSnapshot } from "./snapshotDto";
 import { parseContact } from "./contactDto";
 import { invoke } from "@tauri-apps/api/core";
@@ -25,6 +25,13 @@ it("validates contact command snapshots and friend control responses", async () 
   vi.mocked(invoke).mockResolvedValue({ account: { state: "ready", contacts: [{}] } });
   await expect(blockContact("a".repeat(64))).rejects.toMatchObject({ code: "bridge_validation_failed" });
   vi.mocked(invoke).mockResolvedValue({ snapshot: null });
+  await expect(requestFriend("invite", "name")).rejects.toMatchObject({ code: "bridge_validation_failed" });
+});
+
+it("accepts a friend request response, which has no delivery or packet id", async () => {
+  vi.mocked(invoke).mockResolvedValue({ ...friendFixture, deliveryId: null, packetId: null });
+  await expect(requestFriend("invite", "name")).resolves.toMatchObject({ deliveryId: null, packetId: null });
+  vi.mocked(invoke).mockResolvedValue({ ...friendFixture, deliveryId: null, packetId: "nope" });
   await expect(requestFriend("invite", "name")).rejects.toMatchObject({ code: "bridge_validation_failed" });
 });
 

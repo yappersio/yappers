@@ -1,6 +1,6 @@
 import { parseAppSnapshot } from "./snapshotDto";
 import {
-  assertBoolean, assertClosedValue, assertShortId, assertScopedId, exactKeys, record,
+  assertBoolean, assertClosedValue, assertOptionalScopedId, assertShortId, exactKeys, record,
 } from "./scopedValidation";
 import { invoke } from "@tauri-apps/api/core";
 import type { AppSnapshot } from "./backend";
@@ -93,8 +93,10 @@ export function parseFriendControlResponse(value: unknown): FriendControlRespons
     "receiptVerified", "outboxPending", "localFriendInvitePrepared", "deliveryStateDegraded",
     "networkRefreshFailed"], "Friend control response");
   const snapshot = parseAppSnapshot(response.snapshot);
-  for (const key of ["requestId", "deliveryId"]) assertShortId(response[key], key);
-  assertScopedId(response.packetId, "Friend packet");
+  // A request carries no delivery or packet id; only a decision (accept, ignore) has them.
+  assertShortId(response.requestId, "requestId");
+  if (response.deliveryId !== null) assertShortId(response.deliveryId, "deliveryId");
+  assertOptionalScopedId(response.packetId, "Friend packet");
   assertClosedValue(response.deliveryPath,
     ["direct_receipt", "mailbox_submitted", "deferred", "direct_only", "retry_later"], "Friend delivery path");
   for (const key of ["receiptVerified", "outboxPending", "localFriendInvitePrepared",
