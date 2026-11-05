@@ -1626,7 +1626,10 @@ async fn keeping_the_own_photo_waits_out_reconciliation() {
         .app
         .store()
         .physical_blobs()
-        .owners(hub_store::PhysicalBlobKey::from_bytes(*kept.hash.as_bytes()), 1)
+        .owners(
+            hub_store::PhysicalBlobKey::from_bytes(*kept.hash.as_bytes()),
+            1,
+        )
         .expect("read the photo's owners");
     assert_eq!(owners.len(), 1, "the photo has its owner");
     blobs.shutdown().await.expect("close the member's blobs");

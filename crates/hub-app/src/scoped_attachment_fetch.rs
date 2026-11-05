@@ -1790,7 +1790,10 @@ mod tests {
         .expect("the copy is kept");
 
         assert!(ran.get(), "the custody hook ran");
-        assert_eq!(app.store().physical_blobs().owners(key, 1).unwrap().len(), 1);
+        assert_eq!(
+            app.store().physical_blobs().owners(key, 1).unwrap().len(),
+            1
+        );
         drop(verified);
         blobs.shutdown().await.unwrap();
     }
