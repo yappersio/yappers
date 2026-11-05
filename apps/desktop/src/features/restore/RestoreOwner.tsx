@@ -32,7 +32,7 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCheckbox } from "../../shared/ui/primitive/HubCheckbox";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
-import { deviceLabel } from "../devices/deviceModel";
+import { deviceDisplayName, deviceLabel } from "../devices/deviceModel";
 import { completeRestoreBackupInstall } from "../settings/accountStateExport";
 
 import { coalescedReads, preselectedDevices, restorePollMs, restoreStepHolds, type RestorePhase } from "./restoreModel";
@@ -227,6 +227,7 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
   const confirm = useConfirm();
   const [chosen, setChosen] = useState(() => preselectedDevices(devices));
   const [busy, setBusy] = useState(false);
+  const named = devices.map((device) => ({ ...device, isLocal: false }));
   const now = Date.now();
   const seen = (atMs: number | null) => {
     if (atMs === null) return text.notSeen;
@@ -264,7 +265,7 @@ function DevicesStep({ devices, onDone }: { devices: OwnDeviceReview[]; onDone()
       </>}>
       <ul data-scope="restore-devices" data-part="list" className="hub-has-scope hub-scope-restore-devices hub-has-part hub-part-list">
         {devices.map((device) => {
-          const name = device.name ?? deviceLabel(device.deviceId);
+          const name = deviceDisplayName({ ...device, isLocal: false }, named, messages.devices);
           const platform = device.platform === null ? null : (text.platform[device.platform] ?? device.platform);
           return (
             <li key={device.deviceId} data-scope="restore-devices" data-part="row" data-unused={device.unused || undefined}

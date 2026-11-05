@@ -137,8 +137,7 @@
 
 .hub-scope-profile-photo.hub-part-label {
   color: var(--hub-text-primary);
-  font: var(--hub-type-body);
-  font-weight: 600;
+  font: var(--hub-type-row-title);
 }
 
 .hub-scope-profile-photo.hub-part-actions {

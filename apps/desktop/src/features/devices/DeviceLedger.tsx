@@ -48,7 +48,7 @@ export function DeviceLedger({
       </div>
       <ol className="device-ledger-list">
         {ordered.map((device) => {
-          const name = deviceDisplayName(device, messages.devices);
+          const name = deviceDisplayName(device, devices, messages.devices);
           const isSelected =
             selected !== null &&
             selected.deviceId === device.deviceId &&

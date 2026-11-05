@@ -31,7 +31,7 @@ const page: CSSProperties = {
   padding: 24,
   background: "var(--hub-surface-page, transparent)",
   color: "var(--hub-text-primary, inherit)",
-  font: "13px/1.4 var(--hub-font-ui, system-ui)",
+  font: "var(--hub-type-caption)",
 };
 
 // -- Space views -------------------------------------------------------------
@@ -236,9 +236,9 @@ export function LinkMapsSection() {
       new Map([[AIKO, { path: "direct" as const, rttMs: 24 }]]),
     );
     const voice = voiceLinkMap(tiles, messages.voice.you, messages.voice.rttShort);
-    const nameOf = (device: DeviceSnapshot) => deviceDisplayName(device, messages.devices);
     const devices = (list: DeviceSnapshot[]) =>
-      deviceLinkMap(list, messages.devices.localDevice, nameOf);
+      deviceLinkMap(list, messages.devices.localDevice, (device) =>
+        deviceDisplayName(device, list, messages.devices));
     return [
       peers("A Space: mixed direct, relayed and no session", "mixed", MIXED),
       peers("A Space: nobody reachable", "alone", MIXED.map((person) => ({ ...person, online: false }))),
@@ -254,7 +254,7 @@ export function LinkMapsSection() {
     <main data-gallery="link-maps" style={page}>
       {sets.map((set) => (
         <section key={set.id} data-gallery-map={set.id}>
-          <h2 style={{ margin: "0 0 8px", font: "600 12px/1.3 var(--hub-font-ui, system-ui)" }}>{set.title}</h2>
+          <h2 data-type="section-label" style={{ margin: "0 0 8px" }}>{set.title}</h2>
           <LinkMap nodes={set.nodes} edges={set.edges} focusId={set.nodes[0]?.id} />
         </section>
       ))}

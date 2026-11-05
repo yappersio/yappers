@@ -39,7 +39,10 @@
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
     box-shadow: var(--hub-shadow-skins-space-manage-1);
-    font: 700 11px/1 var(--night-font-sign, var(--hub-font-label));
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   /* Its header is 36 px with the label at the foot: the plus sits with the label. */
@@ -107,8 +110,10 @@
     --_fill: var(--hub-accent);
     --_ink: var(--hub-text-on-accent);
     border-radius: 0;
-    font: 600 12px/1 var(--hub-font-label);
-    font-stretch: 87.5%;
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
     clip-path: polygon(
       calc(var(--_s) * 2) 0,
       calc(100% - var(--_s) * 2) 0,
@@ -153,7 +158,10 @@
     --_ink: var(--hub-text-on-accent);
     /* The look sets every radius to nothing; the count is a circle all the same. */
     border-radius: var(--hub-radius-badge);
-    font: 700 10px/1 var(--hub-font-mono);
+    font: var(--hub-type-badge);
+    font-stretch: var(--hub-type-badge-stretch);
+    letter-spacing: var(--hub-type-badge-tracking);
+    text-transform: var(--hub-type-badge-case);
   }
 
   /* Its header is 32 px with the label at the foot, a hairline to the end, then the chevron. */

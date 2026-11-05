@@ -2,7 +2,6 @@
   :root.hub-exp-terminal[data-mobile-runtime] {
     --mobile-radius-control: 0px; --mobile-radius-panel: 0px;
     --mobile-paper-opacity: 100%;
-    --mobile-tab-font: var(--hub-type-nav-item);
     --mobile-tab-fill: var(--hub-text-primary);
     --mobile-border-width: var(--hub-line-width);
 
@@ -10,8 +9,6 @@
     .mobile-shell .mobile-header {
       border-block-end: var(--hub-line-width) solid var(--hub-line-subtle); }
     .mobile-header-detail { display: none; }
-    .mobile-channel-identity strong, .mobile-title-fallback { font: var(--hub-type-channel-title); }
-    .mobile-channel-identity small { font: var(--hub-type-micro); }
     .mobile-dock-space:is(:hover, :focus-visible) { background: var(--terminal-checker-fill); }
     .mobile-dock { overflow: hidden; }
     .mobile-dock .hub-scope-switcher.hub-part-root {
@@ -30,13 +27,11 @@
     .mobile-drawer-left .hub-scope-space-header.hub-part-name { display: none; }
     .mobile-shell .hub-scope-timeline.hub-part-item:first-child .hub-part-date-divider {
       inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
-    .mobile-chat-time, .mobile-inline-message-time { font: var(--hub-type-micro); }
     .mobile-shell .hub-scope-composer.hub-part-root {
       margin: var(--hub-space-2) var(--hub-space-4) var(--hub-space-4); }
     .mobile-shell .hub-scope-composer.hub-part-bar {
       border: 0; box-shadow: none; }
     .mobile-context-drawer {
       border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle); }
-    .mobile-members-heading { font: var(--hub-type-micro); }
   }
 }

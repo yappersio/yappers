@@ -143,6 +143,8 @@
   --hub-type-brand-stretch: 100%;
   --hub-type-brand-tracking: 0;
   --hub-type-brand-case: none;
+  /* the weight of an emphasised word in running text and of an unread name */
+  --hub-type-strong-weight: 600;
   /* motion (3.7) */
   --hub-motion-micro: 90ms;
   --hub-motion-control: 140ms;

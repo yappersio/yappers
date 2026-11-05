@@ -211,9 +211,10 @@
 
   /* The size and type in Relay's micro mono caps, the mockup's .att-file meta. */
   .hub-scope-attachment-tray.hub-part-note {
-    font: 500 9.5px/1 var(--hub-font-mono);
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
+    font: var(--hub-type-micro);
+    font-stretch: var(--hub-type-micro-stretch);
+    letter-spacing: var(--hub-type-micro-tracking);
+    text-transform: var(--hub-type-micro-case);
   }
 
   /* A file name is not shouted in the window's title. */

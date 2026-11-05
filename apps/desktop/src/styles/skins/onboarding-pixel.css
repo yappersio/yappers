@@ -36,7 +36,9 @@
   }
 
   .hub-scope-onboarding-card.hub-part-title {
-    font: 700 26px/1.15 var(--hub-font-display);
+    font: var(--hub-type-page-title);
+    font-stretch: var(--hub-type-page-title-stretch);
+    letter-spacing: var(--hub-type-page-title-tracking);
   }
 
   /* ---- progress: the dithered header band with a segmented meter ---- */
@@ -135,7 +137,9 @@
   }
 
   .hub-scope-onboarding.hub-part-choice-title {
-    font: 700 17px/1.3 var(--hub-font-display);
+    font: var(--hub-type-panel-title);
+    font-stretch: var(--hub-type-panel-title-stretch);
+    letter-spacing: var(--hub-type-panel-title-tracking);
   }
 
   /* ---- backup: the words on framed plates, numbered in Fira ---- */

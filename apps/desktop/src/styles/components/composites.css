@@ -957,7 +957,9 @@ button.hub-scope-message-group.hub-part-author:hover {
 }
 
 .hub-scope-composer.hub-part-context-title {
-  font-weight: 600;
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
   white-space: nowrap;
 }
 
@@ -1378,7 +1380,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-message-info.hub-part-note,
 .hub-scope-clock-help.hub-part-note { margin: var(--hub-space-3) 0 0; color: var(--hub-text-secondary); }
 .hub-scope-clock-help:is(.hub-part-lead, .hub-part-steps) { margin: 0 0 var(--hub-space-2); color: var(--hub-text-primary); overflow-wrap: anywhere; }
-.hub-scope-clock-help.hub-part-steps { font-weight: 600; user-select: text; }
+.hub-scope-clock-help.hub-part-steps { font-weight: var(--hub-type-strong-weight); user-select: text; }
 
 /* #32/#34: the restore step's backup search and its device list. */
 .hub-scope-restore-step.hub-part-body { display: grid; justify-items: center; gap: var(--hub-space-3); padding-block: var(--hub-space-6); text-align: center; }

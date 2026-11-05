@@ -113,8 +113,7 @@ export const deviceMessages = {
     "The new device gets full access to your account.",
   pairingEnterCode: "Enter code instead",
   pairingApproved: "Device approved",
-  pairingApprovedDetail: (shortDeviceId: string) =>
-    `Device ${shortDeviceId} was added. It may take a moment to catch up.`,
+  pairingApprovedDetail: "The device was added. It may take a moment to catch up.",
   adminSeedExplanation:
     "Lets this device manage your devices. The words are cleared once you submit.",
   revokeDevice: "Revoke device",
@@ -131,7 +130,8 @@ export const deviceMessages = {
     "The device was revoked, but some views may take a moment to update.",
   pairDevice: "Pair device",
   localDevice: "This device",
-  deviceName: (shortDeviceId: string) => `Device ${shortDeviceId}`,
+  otherDevice: (index: number | null) =>
+    index === null ? "Another device" : `Another device ${index}`,
   enableAdmin: "Enable admin",
   enableAdminSubtitle: "Enter your account's recovery words",
   seedWords: "Recovery words",

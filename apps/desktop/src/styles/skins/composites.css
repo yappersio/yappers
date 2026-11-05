@@ -23,11 +23,6 @@
   .hub-scope-composer.hub-part-send:is([data-phase="ready"], [data-phase="sending"])::after {
     box-shadow: var(--hub-glow-accent);
   }
-
-  .hub-scope-message-group.hub-part-time,
-  .hub-scope-message-row.hub-part-time {
-    font-family: var(--hub-font-label);
-  }
 }
 
 /* Aperture: floating white composer, radius 16; round send 38. */
@@ -176,11 +171,6 @@
 
   .hub-scope-attachment-card.hub-part-root {
     --hub-attachment-edge: inset 0 0 0 var(--hub-line-width) var(--hub-line-default);
-  }
-
-  .hub-scope-timeline.hub-part-divider-label {
-    font-family: var(--hub-font-mono);
-    text-transform: uppercase;
   }
 }
 

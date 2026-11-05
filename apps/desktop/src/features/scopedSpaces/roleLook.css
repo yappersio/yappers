@@ -61,7 +61,7 @@
     background: var(--hub-surface-reading-solid, var(--hub-surface-reading));
     box-shadow: var(--hub-shadow-features-scoped-spaces-role-look-1);
     color: var(--hub-text-primary);
-    font-weight: 600;
+    font-weight: var(--hub-type-strong-weight);
   }
   .hub-scope-role-preview.hub-part-note {
     margin: 0;

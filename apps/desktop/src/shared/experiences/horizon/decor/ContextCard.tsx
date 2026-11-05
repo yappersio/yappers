@@ -6,7 +6,7 @@
 // "Synced with 6 peers" and "last change 09:31" have no source, so they are
 // not drawn (honesty).
 
-import { Laptop, RefreshCw, TriangleAlert, Zap } from "lucide-react";
+import { Laptop, RefreshCw, TriangleAlert, Waypoints, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
@@ -55,7 +55,7 @@ export function ContextCard({ network, voiceLinks, devices }: ContextCardProps) 
             <Line icon={<Zap size={12} aria-hidden="true" />}>{text.direct(voiceLinks.direct)}</Line>
           )}
           {voiceLinks.relayed > 0 && (
-            <Line tone="warn" icon={<TriangleAlert size={12} aria-hidden="true" />}>
+            <Line icon={<Waypoints size={12} aria-hidden="true" />}>
               {text.relayed(voiceLinks.relayed)}
             </Line>
           )}

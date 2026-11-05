@@ -49,7 +49,7 @@
   .hub-scope-switcher.hub-part-item[aria-current] .hub-part-thumb {
     outline: var(--hub-line-width) solid currentColor; outline-offset: var(--hub-space-1); }
   .hub-scope-switcher.hub-part-root[data-density="names"] .hub-scope-switcher.hub-part-label {
-    display: block; font: var(--terminal-dock-label); }
+    display: block; font: var(--hub-type-nav-item); font-stretch: var(--hub-type-nav-item-stretch); letter-spacing: var(--hub-type-nav-item-tracking); }
   /* The shared short tier is icon-only in Threshold. */
   .hub-scope-switcher.hub-part-root:not([data-density="names"])
     .hub-scope-switcher.hub-part-label { display: none; }

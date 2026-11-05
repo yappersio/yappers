@@ -165,7 +165,9 @@
   --hub-chrome-badge-ring: var(--pixel-badge);
   --hub-chrome-badge-ring-selected: var(--pixel-badge);
   --hub-chrome-text-muted: var(--pixel-sign-ink);
-  font: 400 14px/20px var(--hub-font-ui);
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
 }
 
 .hub-exp-pixel .hub-scope-shell.hub-part-layout[data-layout="pixel"] {
@@ -341,9 +343,9 @@
   padding: 0 5px;
   transform: translateX(-50%);
   color: var(--pixel-cream);
-  font: 600 12px/16px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.07em;
+  font: var(--hub-type-brand);
+  font-stretch: var(--hub-type-brand-stretch);
+  letter-spacing: var(--hub-type-brand-tracking);
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -427,9 +429,6 @@
   background: var(--pixel-badge);
   box-shadow:
     var(--hub-shadow-skins-shell-pixel-1);
-  font-stretch: 87.5%;
-  letter-spacing: 0.02em;
-  font-family: var(--hub-font-label);
 }
 
 /* ======================================================================
@@ -561,9 +560,9 @@
     padding: 0 5px;
     transform: translateX(round(nearest, -50%, 1px));
     color: var(--pixel-sign-ink);
-    font: 600 12px/16px var(--hub-font-label);
-    font-stretch: 87.5%;
-    letter-spacing: 0.07em;
+    font: var(--hub-type-nav-item);
+    font-stretch: var(--hub-type-nav-item-stretch);
+    letter-spacing: var(--hub-type-nav-item-tracking);
     text-transform: uppercase;
     white-space: nowrap;
   }
@@ -613,7 +612,6 @@
 
 .hub-exp-pixel [data-layout="pixel"] [data-presentation="dock"] .hub-scope-switcher.hub-part-count {
   color: var(--pixel-cream);
-  font-weight: 700;
 }
 
 /* The mention count (`.badge.ment`), in the landmark's top-end corner (the rule at the end). */
@@ -629,9 +627,10 @@
   background: var(--pixel-badge);
   box-shadow:
     var(--hub-shadow-skins-shell-pixel-1);
-  font: 600 12px/16px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.02em;
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
 }
 
 /* Voice live here (`.lm-live`): a stepped equaliser on a roof plate. */
@@ -733,9 +732,9 @@
   max-width: none;
   padding: 0;
   border-radius: 0;
-  font: 600 12px/16px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.07em;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
   text-transform: uppercase;
 }
 
@@ -760,9 +759,9 @@
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-label,
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-status-pill.hub-part-label > * {
-  font: 700 12px/16px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.07em;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
   text-transform: uppercase;
 }
 
@@ -875,12 +874,16 @@
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-name {
   color: var(--hub-text-primary);
-  font: 600 14px/17px var(--hub-font-ui);
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-secondary {
   color: var(--hub-text-secondary);
-  font: 400 12px/17px var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-actions {
@@ -988,8 +991,9 @@
   margin: 0;
   overflow: hidden;
   color: inherit;
-  font: 700 19px/24px var(--hub-font-display);
-  letter-spacing: -0.01em;
+  font: var(--hub-type-space-title);
+  font-stretch: var(--hub-type-space-title-stretch);
+  letter-spacing: var(--hub-type-space-title-tracking);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1014,10 +1018,10 @@
   background: var(--_nc);
   box-shadow:
     var(--hub-shadow-skins-shell-pixel-1);
-  font: 600 12px/16px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+  font: var(--hub-type-kicker);
+  font-stretch: var(--hub-type-kicker-stretch);
+  letter-spacing: var(--hub-type-kicker-tracking);
+  text-transform: var(--hub-type-kicker-case);
 }
 
 .hub-exp-pixel .hub-scope-space-header.hub-part-retry {
@@ -1041,12 +1045,14 @@
   margin: 0;
   padding: 8px 16px 10px;
   color: var(--pixel-ink-500);
-  font: 400 12px/20px var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 .hub-exp-pixel .hub-scope-space-header.hub-part-meta b {
   color: var(--hub-text-secondary);
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-exp-pixel .hub-scope-space-header.hub-part-online-dot {
@@ -1070,7 +1076,9 @@
   left: 16px;
   margin: 0;
   color: var(--pixel-ink-500);
-  font: 400 12px/20px var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 .hub-exp-pixel .hub-scope-space-nav.hub-part-header:has(.hub-scope-space-header[data-members]) > .hub-part-count {
@@ -1127,15 +1135,18 @@
 .hub-exp-pixel .hub-scope-channel-start.hub-part-title {
   margin: 0 0 4px;
   color: var(--hub-text-primary);
-  font: 700 24px/30px var(--hub-font-display);
-  letter-spacing: -0.01em;
+  font: var(--hub-type-page-title);
+  font-stretch: var(--hub-type-page-title-stretch);
+  letter-spacing: var(--hub-type-page-title-tracking);
 }
 
 .hub-exp-pixel .hub-scope-channel-start.hub-part-body {
   max-width: 560px;
   margin: 0;
   color: var(--pixel-ink-500);
-  font: 400 14px/20px var(--hub-font-ui);
+  font: var(--hub-type-body);
+  font-stretch: var(--hub-type-body-stretch);
+  letter-spacing: var(--hub-type-body-tracking);
 }
 
 /* ======================================================================
@@ -1388,10 +1399,10 @@
   max-width: 72px;
   overflow: hidden;
   color: var(--hub-text-secondary);
-  font: 600 11px/14px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -1432,7 +1443,9 @@
 
 .hub-exp-pixel .hub-scope-space-peek.hub-part-name {
   margin: 6px 12px 0;
-  font: 700 17px/24px var(--hub-font-display);
+  font: var(--hub-type-panel-title);
+  font-stretch: var(--hub-type-panel-title-stretch);
+  letter-spacing: var(--hub-type-panel-title-tracking);
 }
 
 .hub-exp-pixel .hub-scope-space-peek.hub-part-facts {
@@ -1442,9 +1455,9 @@
   margin: 0 12px;
   padding: 0;
   color: var(--pixel-ink-500);
-  font: 600 12px/16px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.06em;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
   list-style: none;
   text-transform: uppercase;
 }
@@ -1550,10 +1563,10 @@
   gap: 8px;
   margin: 0;
   color: var(--pixel-plate-ink-2);
-  font: 600 12px/20px var(--hub-font-label);
-  font-stretch: 87.5%;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-kicker);
+  font-stretch: var(--hub-type-kicker-stretch);
+  letter-spacing: var(--hub-type-kicker-tracking);
+  text-transform: var(--hub-type-kicker-case);
 }
 
 .hub-exp-pixel .hub-scope-pixel-portal.hub-part-from {
@@ -1599,8 +1612,9 @@
 .hub-exp-pixel .hub-scope-pixel-portal.hub-part-name {
   margin: 0;
   overflow: hidden;
-  font: 700 28px/32px var(--hub-font-display);
-  letter-spacing: -0.01em;
+  font: var(--hub-type-display);
+  font-stretch: var(--hub-type-display-stretch);
+  letter-spacing: var(--hub-type-display-tracking);
   white-space: nowrap;
   text-overflow: ellipsis;
   /* 32/28 is just under 1.15: this display font's line box can still clip a
@@ -1643,13 +1657,17 @@
   gap: 8px;
   margin: 8px 0 0;
   color: var(--pixel-plate-ink-2);
-  font: 400 12px/20px var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 .hub-exp-pixel .hub-scope-pixel-portal.hub-part-fact-mono {
   margin-left: auto;
   color: var(--pixel-plate-ink-3);
-  font: 400 11px/16px var(--hub-font-mono);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 /* ======================================================================

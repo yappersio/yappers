@@ -13,6 +13,6 @@
 }
 @layer hub.mobile {
   :root[data-mobile-runtime] .mobile-person-card > .backup-buddy-profile { padding: 0; }
-  :root[data-mobile-runtime] .mobile-person-card .backup-buddy-note { font: var(--mobile-caption, 400 14px/20px var(--hub-font-ui)); }
+  :root[data-mobile-runtime] .mobile-person-card .backup-buddy-note { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   :root[data-mobile-runtime] .backup-buddy-note .backup-buddy-link { font-style: italic; font-synthesis: style; }
 }

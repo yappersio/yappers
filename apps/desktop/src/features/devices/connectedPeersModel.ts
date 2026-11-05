@@ -8,21 +8,25 @@ export function connectedBindingKey(binding: ConnectedPeerBinding): string {
 
 /**
  * Every connected peer's name, by endpoint: the name it gave, else the friend's name this account
- * knows it by, else one of this account's devices by its short id, else a short numbered label
- * ("Other 1"), so the map's labels fit under their nodes and never cut "Unknown" in half.
+ * knows it by, else "Another device" for one of this account's devices (numbered when there are
+ * several), else a short numbered label ("Other 1"), so the map's labels fit under their nodes and
+ * never cut "Unknown" in half. An id is never shown.
  */
 export function connectedPeerNames(
   snapshot: ConnectedPeersSnapshot,
   text: MessageCatalog["devices"],
   contactName: (accountId: string) => string | null,
 ): Map<string, string> {
+  const known = (peer: ConnectedPeer) =>
+    peer.displayName !== null && peer.displayName.trim() !== "" ? peer.displayName
+      : peer.accountId !== null ? contactName(peer.accountId) : null;
+  const siblings = snapshot.peers.filter((peer) => peer.isSibling && known(peer) === null);
   const names = new Map<string, string>();
   let others = 0;
   for (const peer of snapshot.peers) {
-    const known = peer.displayName !== null && peer.displayName.trim() !== "" ? peer.displayName
-      : peer.accountId !== null ? contactName(peer.accountId) : null;
-    names.set(peer.endpointId, known
-      ?? (peer.isSibling && peer.deviceId !== null ? text.deviceName(peer.deviceId.slice(0, 7))
+    const sibling = siblings.indexOf(peer);
+    names.set(peer.endpointId, known(peer)
+      ?? (sibling >= 0 ? text.otherDevice(siblings.length > 1 ? sibling + 1 : null)
         : text.connectedOtherPeer(++others)));
   }
   return names;

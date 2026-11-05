@@ -1,8 +1,5 @@
 /*
  * P3 import manifest (design-system 2.5): Spaces text and navigation.
- * P3's rules left styles/features/scoped-spaces.css for
- * styles/features/spaces-channel.css (the legacy "replace" path); the old
- * file keeps only P4's pre-rebuild rules, in hub.legacy.
  */
 @import url("../features/spaces-channel.css") layer(hub.features);
 @import url("../skins/spaces.css") layer(hub.skins);

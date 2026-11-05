@@ -70,8 +70,9 @@
   }
 
   .hub-scope-onboarding-card.hub-part-title {
-    font: 700 30px/1.15 var(--hub-font-display);
-    letter-spacing: -0.01em;
+    font: var(--hub-type-page-title);
+    font-stretch: var(--hub-type-page-title-stretch);
+    letter-spacing: var(--hub-type-page-title-tracking);
   }
 
   .hub-scope-onboarding-card.hub-part-lead {
@@ -200,7 +201,9 @@
   }
 
   .hub-scope-onboarding.hub-part-choice-title {
-    font: 700 17px/1.25 var(--hub-font-display);
+    font: var(--hub-type-panel-title);
+    font-stretch: var(--hub-type-panel-title-stretch);
+    letter-spacing: var(--hub-type-panel-title-tracking);
   }
 
   /* ---- backup: the words on white chips, numbered in Fira ---- */

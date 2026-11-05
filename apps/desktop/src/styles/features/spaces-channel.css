@@ -205,7 +205,7 @@
 }
 
 .hub-scope-channel-row[data-unread] > .hub-part-link .hub-part-name {
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-channel-row.hub-part-link[aria-current="page"] {
@@ -215,7 +215,7 @@
 }
 
 .hub-scope-channel-row.hub-part-link[aria-current="page"] .hub-part-name {
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-channel-row.hub-part-icon {
@@ -492,8 +492,10 @@
   padding: var(--hub-space-0-5) var(--hub-space-2);
   border-radius: var(--hub-radius-pill);
   color: var(--hub-accent-ink);
-  font: inherit;
-  font-weight: 600;
+  font: var(--hub-type-button);
+  font-stretch: var(--hub-type-button-stretch);
+  letter-spacing: var(--hub-type-button-tracking);
+  text-transform: var(--hub-type-button-case);
 }
 
 .hub-scope-space-channel.hub-part-notice-action:hover {
@@ -1010,7 +1012,10 @@
   background: var(--hub-surface-sunken);
   box-shadow: var(--hub-shadow-features-spaces-channel-1);
   color: var(--hub-text-secondary);
-  font: 600 12px/1 var(--hub-font-ui);
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
   font-variant-numeric: tabular-nums;
   cursor: pointer;
 }
@@ -1038,7 +1043,6 @@
 .hub-scope-reaction.hub-part-emoji,
 .hub-scope-reaction-picker.hub-part-emoji {
   font-family: "Segoe UI Emoji", var(--hub-font-ui);
-  font-weight: 400;
 }
 
 .hub-scope-reaction.hub-part-emoji {

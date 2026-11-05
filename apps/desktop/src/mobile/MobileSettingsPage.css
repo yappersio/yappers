@@ -1,7 +1,7 @@
 @layer hub.mobile {
   :root[data-mobile-runtime] .mobile-settings-page { min-inline-size: 0; inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-settings-page-groups { display: grid; gap: 8px; min-inline-size: 0; }
-  :root[data-mobile-runtime] :is(.mobile-settings-page-description,.mobile-settings-group-description) { font: var(--mobile-body); color: var(--hub-text-secondary); margin: 0 0 8px; }
+  :root[data-mobile-runtime] :is(.mobile-settings-page-description,.mobile-settings-group-description) { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); color: var(--hub-text-secondary); margin: 0 0 8px; }
   /* A row: the label (one line) and its description left, the control right, centered (UI polish
      pass); the label keeps at least 40% of the row. A wide control (slider, field, preview, a
      sentence of a value) always takes the full width under its label; a few modes open in a sheet
@@ -13,11 +13,11 @@
     column-gap: 12px; row-gap: 8px; min-inline-size: 0; padding-block: 8px;
   }
   :root[data-mobile-runtime] .mobile-settings-row[data-row-stacked] { grid-template-columns: minmax(0, 1fr); }
-  :root[data-mobile-runtime] .mobile-settings-row-label { min-inline-size: 0; font: var(--mobile-section); }
+  :root[data-mobile-runtime] .mobile-settings-row-label { min-inline-size: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
   :root[data-mobile-runtime] .mobile-settings-row-label > :is(label, span) {
     display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  :root[data-mobile-runtime] .mobile-settings-row-label p { margin: 4px 0 0; font: var(--mobile-caption); color: var(--hub-text-secondary); }
+  :root[data-mobile-runtime] .mobile-settings-row-label p { margin: 4px 0 0; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .mobile-settings-row-control { display: flex; justify-content: flex-end; min-inline-size: 0; max-inline-size: 100%; }
   :root[data-mobile-runtime] .mobile-settings-row[data-row-stacked] > .mobile-settings-row-control { display: block; }
   @media (width < 360px) {
@@ -34,7 +34,7 @@
   :root[data-mobile-runtime] .mobile-settings-group :is(
     .hub-scope-select.hub-part-root:has(> .hub-part-label:not([data-visibility="hidden"])),
     .hub-scope-field.hub-part-root[data-layout="row"]:has(> .hub-part-control .mobile-selection-trigger)
-  ) > .hub-part-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--mobile-section); color: var(--hub-text-primary); }
+  ) > .hub-part-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); color: var(--hub-text-primary); }
   :root[data-mobile-runtime] .mobile-settings-group .hub-scope-field.hub-part-root[data-layout="row"] > .hub-part-label > [data-type] { font: inherit; }
   /* With nothing to say, the field's message line takes no room: the label centres on the value. */
   :root[data-mobile-runtime] .mobile-settings-group .hub-scope-field.hub-part-root[data-layout="row"]:has(> .hub-part-message:empty) { grid-template-areas: "label control"; }

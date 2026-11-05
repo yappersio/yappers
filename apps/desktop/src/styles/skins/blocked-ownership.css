@@ -69,7 +69,8 @@
 }
 
 .hub-exp-relay .hub-scope-voice-blocked.hub-part-label {
-  font: 500 8.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }

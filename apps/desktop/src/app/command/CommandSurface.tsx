@@ -196,7 +196,8 @@ export function CommandSurface() {
       accountId: account?.accountId ?? null,
       contacts: account?.contacts ?? [],
       devices: account?.devices.items ?? [],
-      deviceName: (device) => deviceDisplayName(device, messages.devices),
+      deviceName: (device) =>
+        deviceDisplayName(device, account?.devices.items ?? [], messages.devices),
       recentActivity: recentActivity ?? [],
       providerActivity: providerActivity ?? [],
       spaces: spaces.map((space) => ({ spaceId: space.spaceId, name: space.name })),

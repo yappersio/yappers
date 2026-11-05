@@ -4,21 +4,19 @@
   .mobile-shell .hub-scope-home.hub-part-root { flex: none; }
   .mobile-shell .hub-scope-home.hub-part-panels { flex: none; }
   .mobile-shell .hub-scope-home-panel.hub-part-root { flex: none; min-block-size: 0; }
-  .mobile-shell .hub-scope-home-hero.hub-part-greeting { font-size: 20px; line-height: 28px; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-root { min-height: 0; gap: 0; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-art { position: relative; inset: auto; inline-size: 100%; height: 56px; block-size: 56px; min-height: 0; aspect-ratio: auto; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-content { --hub-text-primary: var(--mobile-home-text); --hub-text-body: var(--mobile-home-text); --hub-text-secondary: var(--mobile-home-secondary); position: relative; inset: auto; box-sizing: border-box; display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; grid-template-areas: "avatar identity actions"; align-items: center; inline-size: 100%; max-inline-size: 100%; gap: var(--hub-space-2); padding: var(--hub-space-3); color: var(--mobile-home-text); }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-content > .hub-scope-avatar { inline-size: 48px; block-size: 48px; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-identity { min-inline-size: 0; overflow: hidden; text-align: start; justify-self: stretch; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting { display: flex; flex-direction: column; align-items: flex-start; min-inline-size: 0; margin: 0; gap: 2px; white-space: nowrap; overflow: hidden; color: var(--mobile-home-text); text-align: start; }
-  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting-lead { display: block; min-inline-size: 0; max-inline-size: 100%; color: var(--mobile-home-secondary); font: var(--mobile-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting-name { display: block; min-inline-size: 0; max-inline-size: 100%; font: var(--mobile-title); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-status { min-inline-size: 0; margin: 2px 0 0; color: var(--mobile-home-secondary); font: var(--mobile-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: start; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting-lead { display: block; min-inline-size: 0; max-inline-size: 100%; color: var(--mobile-home-secondary); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-greeting-name { display: block; min-inline-size: 0; max-inline-size: 100%; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-status { min-inline-size: 0; margin: 2px 0 0; color: var(--mobile-home-secondary); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: start; }
   .mobile-shell[data-platform="mobile"] .hub-scope-home-hero.hub-part-actions { inline-size: 48px; }
   .mobile-shell .hub-scope-home-attention.hub-part-item a { display: inline-flex; align-items: center; min-inline-size: 48px; min-block-size: 48px; }
   .mobile-friends-toolbar { display: flex; flex-direction: column; flex: none; gap: var(--hub-space-2); padding: var(--hub-space-4); border-bottom: 1px solid var(--hub-line-default); }
 }
 
 @layer hub.mobile-skins {
-  .hub-exp-relay .mobile-friends-collections button { font-family: var(--hub-font-display); text-transform: uppercase; }
 }

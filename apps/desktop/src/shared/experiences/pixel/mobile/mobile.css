@@ -7,7 +7,6 @@
     --mobile-header-surface: var(--pixel-bar-1);
     --mobile-header-ink: var(--pixel-sign-ink);
     --mobile-navigation-surface: var(--pixel-dock);
-    --mobile-section: 700 15px/22px var(--hub-font-display);
     --m-dock-surface: var(--pixel-roof-900);
 
     .mobile-shell[data-platform="mobile"] .mobile-header { --hub-surface-hover: var(--pixel-cream); --hub-surface-selected: var(--pixel-cream); --hub-action-ghost-bg-hover: var(--pixel-cream);  border-block-end: var(--hub-px) solid var(--pixel-roof-900); }
@@ -48,9 +47,6 @@
     .mobile-pixel-dock-bed { display: block; block-size: 6px; background: repeating-linear-gradient(90deg,transparent 0 12px,var(--pixel-bar-5) 12px 14px,transparent 14px 24px); }
     .mobile-navigation-marker { inset-block: 1px; border: var(--hub-px) solid var(--pixel-roof-900); border-radius: 0; background: var(--pixel-cream); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-3); clip-path: polygon(4px 0,calc(100% - 4px) 0,calc(100% - 4px) 4px,100% 4px,100% calc(100% - 4px),calc(100% - 4px) calc(100% - 4px),calc(100% - 4px) 100%,4px 100%,4px calc(100% - 4px),0 calc(100% - 4px),0 4px,4px 4px); transition-timing-function: steps(4,jump-end); }
     .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop[aria-current] { color: var(--pixel-plate-ink); }
-    /* Font longhands where a percentage font-stretch rides along: the build minifier folds the two into
-       the `font` shorthand, where a percentage is invalid, and the whole declaration drops. */
-    .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-label { font-weight: 600; font-size: 12px; line-height: 18px; font-family: "Hub Bahnschrift",sans-serif; font-stretch: 75%; letter-spacing: .06em; text-transform: uppercase; }
     .mobile-shell[data-platform="mobile"] .mobile-navigation .mobile-navigation-stop:active { transform: translateY(var(--hub-press-shift)); background: transparent; }
     .mobile-dock { --hub-surface-hover: var(--pixel-roof-900); --hub-surface-selected: var(--pixel-roof-900); --hub-action-ghost-bg-hover: var(--pixel-roof-900); background: var(--pixel-roof-900); color: var(--pixel-sign-ink); }
     .mobile-dock > .hub-scope-icon-button, .mobile-dock-items .mobile-dock-space { color: var(--pixel-sign-ink); }
@@ -60,7 +56,6 @@
     .mobile-dock-rule { border-color: var(--pixel-sign-ink); }
     .mobile-space-icon-sign { border: var(--hub-px) solid var(--pixel-cream); }
     .mobile-menu-sheet { border: var(--hub-px) solid var(--hub-line-strong); border-radius: 0; box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-4); }
-    .mobile-menu-group { font-family: "Hub Bahnschrift",sans-serif; font-stretch: 75%; text-transform: uppercase; letter-spacing: .08em; }
     .mobile-menu-row:active { transform: translateY(var(--hub-press-shift)); }
     :is(.mobile-home-row,.mobile-home-dm,.mobile-home-request,.mobile-home-code) { border-radius: 0; border: var(--hub-px) solid var(--hub-line-strong); box-shadow: var(--hub-shadow-raised); }
     .mobile-pixel-hero { --hub-text-primary:var(--hub-home-welcome-ink); --hub-text-secondary:var(--hub-home-welcome-secondary); color:var(--hub-home-welcome-ink); position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; overflow:hidden; flex: none; border: var(--hub-px) solid var(--hub-line-strong); box-shadow: var(--hub-shadow-raised); }
@@ -80,13 +75,12 @@
     .mobile-voice-view[data-kit-stage] .mobile-voice-avatar { border-radius: 0; }
     .mobile-voice-view[data-kit-stage] .mobile-voice-avatar > .hub-scope-avatar.hub-part-root { inline-size: 72px; block-size: 72px; }
     .mobile-voice-summary { padding: 12px; border: var(--hub-px) solid var(--hub-line-strong); border-radius: 0; background: var(--hub-surface-reading-solid); }
-    .mobile-voice-summary-copy > p, .mobile-voice-section-heading { font-family: "Hub Bahnschrift",sans-serif; text-transform: uppercase; letter-spacing: .06em; }
     .mobile-voice-section-heading { padding: 8px; background: var(--hub-surface-reading-solid); border: var(--hub-px) solid var(--hub-line-strong); }
   }
   .hub-exp-pixel .mobile-pixel-switch-block { position: absolute; top: 0; width: 25%; height: 100%; background: var(--pixel-roof-900); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-5); }
   .hub-exp-pixel .mobile-pixel-switch-cover { position: absolute; inset: 0; background: var(--pixel-roof-900); }
   .hub-exp-pixel .mobile-pixel-switch-cover canvas { width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; opacity: .7; }
-  .hub-exp-pixel .mobile-pixel-switch-sign { position: absolute; inset-inline: 24px; inset-block-start: 36%; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 12px; background: var(--pixel-cream); color: var(--pixel-plate-ink); border: var(--hub-px) solid var(--pixel-roof-900); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-6); font: 700 22px/30px "Monda",sans-serif; text-align: center; overflow-wrap: anywhere; }
+  .hub-exp-pixel .mobile-pixel-switch-sign { position: absolute; inset-inline: 24px; inset-block-start: 36%; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 12px; background: var(--pixel-cream); color: var(--pixel-plate-ink); border: var(--hub-px) solid var(--pixel-roof-900); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-6); text-align: center; overflow-wrap: anywhere; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
   .hub-exp-pixel .mobile-backdrop-card { border-width: 2px; border-radius: 0; box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-7); }
   .hub-exp-pixel .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-line-strong); border-radius: 0; box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-8); }
   .hub-exp-pixel .mobile-profile-header { border: 2px solid var(--hub-line-strong); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-7); }

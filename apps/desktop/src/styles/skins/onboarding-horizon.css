@@ -65,10 +65,10 @@
   /* The title: light Bahnschrift, spaced caps, the display role at the panel's size. */
   .hub-scope-onboarding-card.hub-part-title {
     font: var(--hub-type-display);
-    font-size: 28px;
-    line-height: 1.15;
+    font: var(--hub-type-page-title);
+    font-stretch: var(--hub-type-page-title-stretch);
+    letter-spacing: var(--hub-type-page-title-tracking);
     font-stretch: var(--hub-type-display-stretch);
-    letter-spacing: 0.22em;
     text-transform: var(--hub-type-display-case);
   }
 
@@ -182,9 +182,10 @@
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
-    font: 500 10px/1 var(--hub-font-ui);
-    letter-spacing: 0.24em;
-    text-transform: uppercase;
+    font: var(--hub-type-micro);
+    font-stretch: var(--hub-type-micro-stretch);
+    letter-spacing: var(--hub-type-micro-tracking);
+    text-transform: var(--hub-type-micro-case);
   }
 
   .hub-scope-onboarding-card
@@ -251,7 +252,9 @@
   }
 
   .hub-scope-onboarding.hub-part-choice-title {
-    font: 600 17px/1.3 var(--hub-font-display);
+    font: var(--hub-type-panel-title);
+    font-stretch: var(--hub-type-panel-title-stretch);
+    letter-spacing: var(--hub-type-panel-title-tracking);
   }
 
   /* ---- backup: the words on glass tiles ---- */

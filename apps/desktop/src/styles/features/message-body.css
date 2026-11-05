@@ -18,7 +18,7 @@
 }
 
 .hub-scope-message-markup.hub-part-bold {
-  font-weight: 700;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-message-markup.hub-part-italic {
@@ -80,7 +80,7 @@
   border-radius: var(--msg-mention-radius, var(--hub-radius-xs));
   background: var(--msg-mention-bg, var(--hub-accent-soft));
   color: var(--msg-mention-ink, var(--hub-accent-ink));
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
   white-space: nowrap;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
@@ -201,7 +201,8 @@
   overflow: auto;
   overscroll-behavior: contain;
   color: inherit;
-  font: 400 12.5px/1.55 var(--hub-font-mono);
+  font: var(--hub-type-caption);
+  font-family: var(--hub-font-mono);
   font-variant-ligatures: none;
   tab-size: 4;
   white-space: pre;
@@ -224,8 +225,8 @@
 .hub-scope-message-markup [data-role="punctuation"] { color: var(--hub-code-punctuation); }
 .hub-scope-message-markup [data-role="comment"] { color: var(--hub-code-comment); font-style: italic; }
 .hub-scope-message-markup [data-role="meta"] { color: var(--hub-code-meta); }
-.hub-scope-message-markup [data-role="heading"] { color: var(--hub-text-primary); font-weight: 700; }
-.hub-scope-message-markup [data-role="strong"] { color: var(--hub-text-primary); font-weight: 700; }
+.hub-scope-message-markup [data-role="heading"] { color: var(--hub-text-primary); font-weight: var(--hub-type-strong-weight); }
+.hub-scope-message-markup [data-role="strong"] { color: var(--hub-text-primary); font-weight: var(--hub-type-strong-weight); }
 .hub-scope-message-markup [data-role="emphasis"] { color: var(--hub-text-primary); font-style: italic; }
 .hub-scope-message-markup [data-role="link"] { color: var(--hub-code-link); text-decoration: underline; }
 .hub-scope-message-markup [data-role="deleted"] { background: var(--hub-danger-soft); color: var(--hub-code-deleted); }
@@ -279,7 +280,9 @@
   padding: 0;
   padding-inline-start: calc(var(--_connector) + var(--hub-space-1-5));
   color: var(--msg-reply-ink, var(--hub-text-secondary));
-  font: 400 13px/20px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
   text-align: start;
 }
 
@@ -317,7 +320,7 @@
   max-inline-size: 40%;
   color: var(--hub-message-author, var(--hub-text-primary));
   font: inherit;
-  font-weight: 600;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-reply-quote.hub-part-excerpt {
@@ -543,7 +546,9 @@
   inset-block-start: var(--hub-space-4);
   inset-inline-start: var(--hub-space-4);
   color: var(--hub-text-tertiary);
-  font: 700 1.5rem/1 var(--hub-font-ui);
+  font: var(--hub-type-space-title);
+  font-stretch: var(--hub-type-space-title-stretch);
+  letter-spacing: var(--hub-type-space-title-tracking);
 }
 
 .hub-scope-link-embed.hub-part-poster-image ~ .hub-part-provider-glyph {
@@ -654,7 +659,8 @@
   background: var(--hub-surface-sunken);
   box-shadow: var(--hub-shadow-features-message-body-3);
   color: var(--hub-text-tertiary);
-  font: 400 12.5px/1.55 var(--hub-font-mono);
+  font: var(--hub-type-caption);
+  font-family: var(--hub-font-mono);
   overflow: auto;
   overflow-wrap: anywhere;
   user-select: text;
@@ -663,7 +669,7 @@
 /* The site is what the reader is trusting: it stands out from the rest of the address. */
 .hub-scope-link-confirm.hub-part-address-host {
   color: var(--hub-text-primary);
-  font-weight: 700;
+  font-weight: var(--hub-type-strong-weight);
 }
 
 .hub-scope-link-confirm.hub-part-address-before,

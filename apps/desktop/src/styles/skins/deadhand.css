@@ -10,7 +10,6 @@
    outranks them from this later import. */
 .hub-scope-panic.hub-part-root .hub-scope-onboarding-card.hub-part-title {
   color: var(--hub-danger-ink);
-  font-size: 22px;
   line-height: 1.2;
 }
 

@@ -5,15 +5,13 @@
  */
 @layer hub.mobile {
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-title-fallback {
-    font: var(--hub-type-page-title); font-size: 20px; line-height: 24px; font-stretch: var(--hub-type-page-title-stretch);
+    font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch);
     letter-spacing: var(--hub-type-page-title-tracking); text-transform: var(--hub-type-page-title-case);
-    /* Its clip keeps --hub-ink-room for a descender below the 24 px line (Horizon's "Activity"). */
+    /* Its clip keeps --hub-ink-room for a descender below the line (Horizon's "Activity"). */
     padding-block: var(--hub-ink-room); margin-block: calc(-1 * var(--hub-ink-room));
   }
-  /* A top-level tab's own title: the classic left-aligned large title (Telegram, WhatsApp, Signal). */
-  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] [data-tab-title] .mobile-title-fallback { font-size: 22px; line-height: 28px; }
   :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] :is(.mobile-channel-identity strong, .mobile-message-person-name, .mobile-voice-header strong) {
-    font: var(--hub-type-channel-title); font-size: 18px; line-height: 24px; font-stretch: var(--hub-type-channel-title-stretch);
+    font: var(--hub-type-channel-title); font-stretch: var(--hub-type-channel-title-stretch);
     letter-spacing: var(--hub-type-channel-title-tracking); text-transform: var(--hub-type-channel-title-case);
   }
   :root[data-mobile-runtime] .mobile-stage-content :is(.hub-scope-home-hero.hub-part-identity, .mobile-profile-name, .mobile-profile-status) { min-inline-size: 0; }

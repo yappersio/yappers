@@ -112,8 +112,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
     "Yeni cihaz hesabına tam erişim kazanır.",
   pairingEnterCode: "Bunun yerine kod gir",
   pairingApproved: "Cihaz onaylandı",
-  pairingApprovedDetail: (shortDeviceId: string) =>
-    `${shortDeviceId} cihazı eklendi. Eşitlenmesi biraz sürebilir.`,
+  pairingApprovedDetail: "Cihaz eklendi. Eşitlenmesi biraz sürebilir.",
   adminSeedExplanation:
     "Bu cihaz hesabının cihazlarını yönetebilir. Kelimeler gönderince silinir.",
   revokeDevice: "Cihazı kaldır",
@@ -130,7 +129,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
     "Cihaz kaldırıldı; bazı ekranların güncellenmesi biraz sürebilir.",
   pairDevice: "Cihaz eşleştir",
   localDevice: "Bu cihaz",
-  deviceName: (shortDeviceId: string) => `${shortDeviceId} cihazı`,
+  otherDevice: (index: number | null) =>
+    index === null ? "Diğer cihaz" : `Diğer cihaz ${index}`,
   enableAdmin: "Hesap yönetimini aç",
   enableAdminSubtitle: "Bu hesabın kurtarma kelimelerini gir",
   seedWords: "Kurtarma kelimeleri",

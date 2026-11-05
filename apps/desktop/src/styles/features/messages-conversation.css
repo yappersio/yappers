@@ -109,8 +109,10 @@
   padding: var(--hub-space-0-5) var(--hub-space-2);
   border-radius: var(--hub-radius-pill);
   color: var(--hub-accent-ink);
-  font: inherit;
-  font-weight: 600;
+  font: var(--hub-type-button);
+  font-stretch: var(--hub-type-button-stretch);
+  letter-spacing: var(--hub-type-button-tracking);
+  text-transform: var(--hub-type-button-case);
 }
 
 .hub-scope-messages-conversation.hub-part-notice-action:hover:not(:disabled) {

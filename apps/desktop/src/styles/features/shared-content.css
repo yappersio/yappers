@@ -244,7 +244,9 @@
   display: flex;
   min-inline-size: 0;
   color: var(--hub-text-primary);
-  font-weight: 600;
+  font: var(--hub-type-row-title);
+  font-stretch: var(--hub-type-row-title-stretch);
+  letter-spacing: var(--hub-type-row-title-tracking);
 }
 
 /* A link's host is one line of its own; its address runs on under it. */
@@ -360,7 +362,9 @@
   inline-size: 100%;
   min-inline-size: 0;
   text-align: start;
-  font-size: 12px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
 }
 
 /* The tile keeps to the name and the size; the rest is for a screen reader. */

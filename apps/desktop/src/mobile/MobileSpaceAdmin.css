@@ -2,7 +2,7 @@
   :root[data-mobile-runtime] .hub-scope-sheet.hub-part-content[data-space-settings] { display: flex; flex-direction: column; overflow: hidden; }
   :root[data-mobile-runtime] [data-space-settings] > .hub-scope-sheet.hub-part-header { flex: none; }
   :root[data-mobile-runtime] [data-space-settings] > .hub-scope-sheet.hub-part-body { flex: 1; min-block-size: 0; overflow-y: auto; }
-  :root[data-mobile-runtime] [data-space-settings] .hub-scope-accordion.hub-part-header { min-block-size: 56px; font: 600 16px/24px var(--hub-font-ui); }
+  :root[data-mobile-runtime] [data-space-settings] .hub-scope-accordion.hub-part-header { min-block-size: 56px; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
   :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-settings.hub-part-setting { display: flex; flex-direction: column; align-items: stretch; gap: var(--hub-space-3); min-inline-size: 0; padding-block: var(--hub-space-3); }
   :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-settings.hub-part-setting-text { min-inline-size: 0; overflow-wrap: anywhere; }
   :root[data-mobile-runtime] [data-space-settings] .hub-scope-space-settings.hub-part-setting > button { inline-size: 100%; min-block-size: 48px; }
@@ -29,7 +29,7 @@
     padding-block: var(--hub-space-3); border-block-end: 1px solid var(--hub-line-default);
   }
   :root[data-mobile-runtime] .hub-scope-space-avatar-editor.hub-part-root[data-layout="row"] .hub-part-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  :root[data-mobile-runtime] .hub-scope-space-avatar-editor.hub-part-root[data-layout="row"] .hub-part-message { margin: 2px 0 0; font: var(--mobile-caption); color: var(--hub-text-secondary); }
+  :root[data-mobile-runtime] .hub-scope-space-avatar-editor.hub-part-root[data-layout="row"] .hub-part-message { margin: 2px 0 0; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }
   :root[data-mobile-runtime] .space-settings-mobile-page { display: grid; gap: var(--hub-space-4); min-inline-size: 0; }
   /* Moderation on a phone (#30): the log's page runs with the settings page, not in a box of its own;
      a segmented choice keeps one line (UI polish pass). */

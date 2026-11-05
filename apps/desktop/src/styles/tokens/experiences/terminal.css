@@ -62,7 +62,6 @@
   --hub-glass-blur-stage: 0px;
   --hub-glass-saturate-stage: 1;
   --hub-font-ui: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
-  --terminal-dock-label: 400 10px/14px var(--hub-font-ui);
   /* Untyped UI headings stay sans; only the four short display roles use the grid. */
   --hub-font-display: var(--hub-font-ui);
   --hub-font-label: var(--hub-font-ui);
@@ -140,6 +139,8 @@
   --hub-type-brand-stretch: 100%;
   --hub-type-brand-tracking: 0;
   --hub-type-brand-case: none;
+  /* the weight of an emphasised word in running text and of an unread name */
+  --hub-type-strong-weight: 600;
   --hub-motion-micro: 90ms;
   --hub-motion-control: 180ms;
   --hub-motion-utility: 220ms;

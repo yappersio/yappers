@@ -56,7 +56,9 @@
 .hub-scope-pixel-building-picker.hub-part-art .hub-part-automatic {
   align-self: center;
   color: var(--hub-text-primary);
-  font: 700 22px/1 var(--hub-font-display);
+  font: var(--hub-type-panel-title);
+  font-stretch: var(--hub-type-panel-title-stretch);
+  letter-spacing: var(--hub-type-panel-title-tracking);
 }
 
 .hub-scope-pixel-building-picker.hub-part-name {

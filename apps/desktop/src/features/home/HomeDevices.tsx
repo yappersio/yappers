@@ -45,7 +45,8 @@ export function HomeDevices({
   const openInspector = useUtilityStore((state) => state.openInspector);
   const LinkMap = useDecor("LinkMap");
   const session = useCurrentSession(), reading = useDeviceConnections(accountId);
-  const nameOf = (device: DeviceSnapshot) => deviceDisplayName(device, messages.devices);
+  const nameOf = (device: DeviceSnapshot) =>
+    deviceDisplayName(device, devices.items, messages.devices);
   const { orbitDevices, hiddenCount } = deviceOrbitProjection(devices.items, MAX_HOME_DEVICE_NODES);
   const local = devices.items.find((device) => device.isLocal);
   // This device first, then the others the map shows.

@@ -1,11 +1,7 @@
-/* The phone's type and spacing roles (hub.mobile). Titles take the look's display face. */
+/* The phone's spacing and its larger body and caption sizes (hub.mobile); every other type role
+   is the look's own. */
 @layer hub.mobile {
   :root[data-mobile-runtime] {
-    --mobile-body: 400 16px/24px var(--hub-font-ui);
-    --mobile-caption: 400 12px/16px var(--hub-font-ui);
-    --mobile-title: 600 18px/24px var(--hub-font-display);
-    --mobile-section: 600 16px/24px var(--hub-font-ui);
-    --mobile-display: 600 20px/28px var(--hub-font-display);
     --mobile-inset: 16px;
     --mobile-gap: 8px;
     --mobile-hit: 48px;
@@ -20,13 +16,17 @@
     --m-tabbar-pad-top: 8px;
     --m-dock-surface: var(--hub-surface-sunken);
     --hub-hit-min: var(--mobile-hit);
-    --hub-type-body: var(--mobile-body);
-    --hub-type-caption: var(--mobile-caption);
-    font: var(--mobile-body);
+    --hub-type-body: 400 16px/24px var(--hub-font-ui);
+    --hub-type-caption: 400 12px/16px var(--hub-font-ui);
+    font: var(--hub-type-body);
+    font-stretch: var(--hub-type-body-stretch);
+    letter-spacing: var(--hub-type-body-tracking);
     -webkit-tap-highlight-color: transparent;
   }
   :root[data-mobile-runtime] :is(.mobile-header,.mobile-tabs) {
-    font: var(--mobile-title);
+    font: var(--hub-type-dialog-title);
+    font-stretch: var(--hub-type-dialog-title-stretch);
+    letter-spacing: var(--hub-type-dialog-title-tracking);
   }
   :root[data-mobile-runtime][data-mobile-keyboard="open"] .mobile-tabs { display: none; }
   :root[data-mobile-runtime] :is(button,[role="button"],a):active {

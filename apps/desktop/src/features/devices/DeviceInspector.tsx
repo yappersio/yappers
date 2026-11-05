@@ -16,7 +16,7 @@ import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { DeviceStateCue } from "./DeviceStateCue";
 import { deviceRevokeRequest } from "./deviceRevoke";
 import {
-  deviceLabel,
+  deviceDisplayName,
   deviceTargetKey,
   findProjectedDevice,
   type DevicesProjection,
@@ -53,7 +53,8 @@ export function DeviceInspector({
   const confirm = useConfirm();
   const [detailsOpen, setDetailsOpen] = useState(false);
   const device = findProjectedDevice(projection, target);
-  const name = device === null ? text.inspectorTitle : text.deviceName(deviceLabel(device.deviceId));
+  const name =
+    device === null ? text.inspectorTitle : deviceDisplayName(device, projection.devices, text);
 
   async function revoke() {
     const pending = device?.status === "pending";

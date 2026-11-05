@@ -410,7 +410,7 @@ function PickerView() {
       ))}
       <div style={{ width: 672 }}>
         <Section title="Onboarding (live, 672 px card)">
-          <span id="gallery-picker-onboarding" data-type="display" style={{ color: "var(--hub-text-primary)", fontSize: 40 }}>
+          <span id="gallery-picker-onboarding" data-type="display" style={{ color: "var(--hub-text-primary)" }}>
             {messages.appearance.pickerTitle}
           </span>
           <ExperiencePicker variant="onboarding" labelledBy="gallery-picker-onboarding" />
