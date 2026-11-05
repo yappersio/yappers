@@ -68,6 +68,7 @@ const ROLES = [
   "nav-item",
   "body",
   "author",
+  "row-title",
   "meta",
   "caption",
   "micro",

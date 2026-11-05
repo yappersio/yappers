@@ -129,7 +129,7 @@ export function HubChoiceCards({
       onKeyDown={handleKeyDown}
     >
       {labelledBy === undefined && (
-        <legend data-scope="choice-cards" data-part="label" data-type="body" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-label">
+        <legend data-scope="choice-cards" data-part="label" data-type="row-title" className="hub-has-scope hub-scope-choice-cards hub-has-part hub-part-label">
           {legend}
         </legend>
       )}

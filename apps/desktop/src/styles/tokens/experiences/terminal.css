@@ -84,7 +84,7 @@
   --hub-type-channel-title-stretch: 100%;
   --hub-type-channel-title-tracking: 0;
   --hub-type-channel-title-case: none;
-  --hub-type-panel-title: 500 13px/20px var(--hub-font-ui);
+  --hub-type-panel-title: 500 16px/22px var(--hub-font-ui);
   --hub-type-panel-title-stretch: 100%;
   --hub-type-panel-title-tracking: 0;
   --hub-type-panel-title-case: none;
@@ -108,6 +108,10 @@
   --hub-type-author-stretch: 100%;
   --hub-type-author-tracking: 0;
   --hub-type-author-case: none;
+  --hub-type-row-title: 500 14px/20px var(--hub-font-ui);
+  --hub-type-row-title-stretch: 100%;
+  --hub-type-row-title-tracking: 0;
+  --hub-type-row-title-case: none;
   --hub-type-meta: 400 11px/16px var(--hub-font-mono);
   --hub-type-meta-stretch: 100%;
   --hub-type-meta-tracking: 0;
@@ -120,7 +124,7 @@
   --hub-type-micro-stretch: 100%;
   --hub-type-micro-tracking: 0;
   --hub-type-micro-case: none;
-  --hub-type-badge: 600 10px/14px var(--hub-font-mono);
+  --hub-type-badge: 600 11px/14px var(--hub-font-mono);
   --hub-type-badge-stretch: 100%;
   --hub-type-badge-tracking: 0;
   --hub-type-badge-case: none;

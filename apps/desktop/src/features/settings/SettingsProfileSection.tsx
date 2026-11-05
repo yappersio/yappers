@@ -252,7 +252,6 @@ export function SettingsProfileSection({
   return (
     <SettingsPage
       titleId="settings-profile-title"
-      scope={messages.settings.scopeAccount}
       title={messages.settings.profileTitle}
     >
       <form data-scope="settings-profile" data-part="form" onSubmit={submit}

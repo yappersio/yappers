@@ -22,7 +22,6 @@ export function SettingsVoiceSection() {
   return (
     <SettingsPage
       titleId="settings-voice-title"
-      scope={text.scopeDevice}
       title={text.voiceTitle}
     >
       <SettingsGroup>

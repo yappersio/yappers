@@ -97,7 +97,7 @@ export function HubAccordion({ items, mode = "single", value, onValueChange, col
                 <span data-scope="accordion" data-part="indicator" aria-hidden="true" className="hub-has-scope hub-scope-accordion hub-has-part hub-part-indicator">
                   <ChevronGlyph />
                 </span>
-                <span data-type="body">{item.trigger}</span>
+                <span data-type="row-title">{item.trigger}</span>
               </button>
             </h3>
             <div

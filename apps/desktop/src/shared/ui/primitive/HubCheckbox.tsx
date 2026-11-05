@@ -169,7 +169,7 @@ export function HubCheckboxGroup({ legend, message, invalid, children, className
       data-part="root"
       data-invalid={invalid === true ? "" : undefined}
     >
-      <legend data-scope="checkbox-group" data-part="legend" data-type="body" className="hub-has-scope hub-scope-checkbox-group hub-has-part hub-part-legend">
+      <legend data-scope="checkbox-group" data-part="legend" data-type="row-title" className="hub-has-scope hub-scope-checkbox-group hub-has-part hub-part-legend">
         {legend}
       </legend>
       <CheckboxGroupContext value={{ messageId: hasMessage ? messageId : undefined, invalid: invalid === true }}>

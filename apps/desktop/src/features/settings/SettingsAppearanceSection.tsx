@@ -126,7 +126,6 @@ export function SettingsAppearanceSection({ accountId }: { accountId: string }) 
   return (
     <SettingsPage
       titleId={titleId}
-      scope={text.scopeDevice}
       title={text.appearanceTitle}
       actions={
         <HubButton type="button" variant="quiet" onClick={() => void resetAppearance()}>

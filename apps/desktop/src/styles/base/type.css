@@ -94,6 +94,14 @@ body {
   --_c: var(--hub-type-author-case);
 }
 
+/* A row's own title (a setting, a switch, a list row): between a panel title and body text. */
+[data-type="row-title"] {
+  --_t: var(--hub-type-row-title);
+  --_s: var(--hub-type-row-title-stretch);
+  --_k: var(--hub-type-row-title-tracking);
+  --_c: var(--hub-type-row-title-case);
+}
+
 [data-type="meta"] {
   --_t: var(--hub-type-meta);
   --_s: var(--hub-type-meta-stretch);

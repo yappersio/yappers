@@ -27,7 +27,6 @@ export function SettingsPrivacySection({ accountId, onOpenBlocked }: { accountId
   return (
     <SettingsPage
       titleId="settings-privacy-title"
-      scope={text.scopeAccount}
       title={text.privacyTitle}
     >
       {onOpenBlocked && <HubButton variant="quiet" data-settings-action="blocked" icon={<Ban size={18} />} trailing={<ChevronRight size={18} />} onClick={onOpenBlocked}>

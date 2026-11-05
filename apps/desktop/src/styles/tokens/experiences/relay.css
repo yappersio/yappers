@@ -96,7 +96,7 @@
   --hub-type-dialog-title-stretch: 87.5%;
   --hub-type-dialog-title-tracking: 0.03em;
   --hub-type-dialog-title-case: uppercase;
-  --hub-type-section-label: 500 10.5px/1.2 var(--hub-font-label);
+  --hub-type-section-label: 500 11px/1.2 var(--hub-font-label);
   --hub-type-section-label-stretch: 100%;
   --hub-type-section-label-tracking: 0.12em;
   --hub-type-section-label-case: uppercase;
@@ -112,7 +112,11 @@
   --hub-type-author-stretch: 100%;
   --hub-type-author-tracking: 0.01em;
   --hub-type-author-case: none;
-  --hub-type-meta: 400 10.5px/1.3 var(--hub-font-mono);
+  --hub-type-row-title: 500 15px/1.3 var(--hub-font-ui);
+  --hub-type-row-title-stretch: 100%;
+  --hub-type-row-title-tracking: 0;
+  --hub-type-row-title-case: none;
+  --hub-type-meta: 400 11px/1.3 var(--hub-font-mono);
   --hub-type-meta-stretch: 100%;
   --hub-type-meta-tracking: 0.03em;
   --hub-type-meta-case: none;
@@ -120,11 +124,11 @@
   --hub-type-caption-stretch: 100%;
   --hub-type-caption-tracking: 0;
   --hub-type-caption-case: none;
-  --hub-type-micro: 500 10px/1.2 var(--hub-font-mono);
+  --hub-type-micro: 500 10.5px/1.2 var(--hub-font-mono);
   --hub-type-micro-stretch: 100%;
   --hub-type-micro-tracking: 0.12em;
   --hub-type-micro-case: uppercase;
-  --hub-type-badge: 700 10px/1 var(--hub-font-mono);
+  --hub-type-badge: 700 11px/1 var(--hub-font-mono);
   --hub-type-badge-stretch: 100%;
   --hub-type-badge-tracking: 0;
   --hub-type-badge-case: none;

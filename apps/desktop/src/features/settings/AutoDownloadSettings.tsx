@@ -38,7 +38,7 @@ export function AutoDownloadSettings() {
         />
       </SettingsRow>
       <SettingsRow label={text.autoDownloadOtherFiles}>
-        <span data-scope="settings-page" data-part="value" data-type="meta"
+        <span data-scope="settings-page" data-part="value" data-type="body"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-value"
         >
           {text.autoDownloadOnTap}

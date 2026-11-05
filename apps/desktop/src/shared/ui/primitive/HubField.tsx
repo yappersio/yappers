@@ -126,7 +126,7 @@ export function HubField({
       data-required={required === true ? "" : undefined}
     >
       {!labelHidden && <label className="hub-field-label hub-has-scope hub-scope-field hub-has-part hub-part-label" data-scope="field" data-part="label" htmlFor={control.props.id}>
-        <span id={labelId} data-type="body">
+        <span id={labelId} data-type="row-title">
           {label}
         </span>
         {required === true ? (

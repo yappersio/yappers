@@ -116,8 +116,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionAbout: "Hakkında",
   sectionWorkspaces: "Çalışma alanları",
   sectionVoice: "Ses",
-  scopeAccount: "Hesap",
-  scopeDevice: "Bu cihaz",
   languageSectionTitle: "Dil",
   languagePickerLabel: "Uygulama dili",
   languageSystem: (resolved: string): string => `Sistem varsayılanı (${resolved})`,

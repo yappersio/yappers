@@ -81,7 +81,7 @@ export function HubSwitch({
           )}
         </span>
       </span>
-      <span id={labelId} data-scope="switch" data-part="label" data-type="body" className="hub-has-scope hub-scope-switch hub-has-part hub-part-label">
+      <span id={labelId} data-scope="switch" data-part="label" data-type="row-title" className="hub-has-scope hub-scope-switch hub-has-part hub-part-label">
         {label}
       </span>
       {description !== undefined && (

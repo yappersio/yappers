@@ -170,7 +170,7 @@ export function HubSlider({
       data-orientation={orientation}
       data-disabled={disabled ? "" : undefined}
     >
-      <span id={`${id}-label`} data-scope="slider" data-part="label" data-type="body" className="hub-has-scope hub-scope-slider hub-has-part hub-part-label">
+      <span id={`${id}-label`} data-scope="slider" data-part="label" data-type="row-title" className="hub-has-scope hub-scope-slider hub-has-part hub-part-label">
         {label}
       </span>
       {/* The thumb's aria-valuetext carries the value; the visible output is

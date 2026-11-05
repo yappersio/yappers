@@ -59,10 +59,6 @@
   color: var(--hub-text-muted);
 }
 
-.hub-scope-settings-page.hub-part-scope {
-  color: var(--hub-accent-primary);
-}
-
 .hub-scope-settings-page.hub-part-groups {
   display: grid;
   gap: var(--hub-space-5);
@@ -124,6 +120,12 @@
   gap: 0;
 }
 
+/* Every panel's title (a group's own, the Downloads panel's) reads above its rows. */
+.settings-group [data-type="panel-title"] {
+  margin: 0;
+  color: var(--hub-text-primary);
+}
+
 .settings-group > .hub-scope-surface.hub-part-header {
   padding: var(--hub-inset-card-top) var(--hub-inset-card) 0;
 }
@@ -157,6 +159,33 @@
 
 .hub-scope-settings-page.hub-part-group-description {
   margin: 0 0 var(--hub-space-2);
+  color: var(--hub-text-muted);
+}
+
+/* A panel's own buttons (Check, Review): one row at the panel's end, the main action last. */
+.hub-scope-settings-page.hub-part-group-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hub-space-2) var(--hub-gap-actions);
+  padding-block-start: var(--hub-space-3);
+}
+
+/* Mailbox checks: one block per store, its steps as caption lines. */
+.hub-scope-settings-mailbox.hub-part-checks {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.hub-scope-settings-mailbox.hub-part-checks:empty {
+  display: none;
+}
+
+.hub-scope-settings-mailbox.hub-part-check :is(ol, p) {
+  margin: var(--hub-space-1) 0 0;
+}
+
+.hub-scope-settings-mailbox.hub-part-check :is(code, p[data-type="meta"]) {
   color: var(--hub-text-muted);
 }
 
@@ -218,12 +247,15 @@
 }
 
 /* The card's own inset frames its rows: the first row starts and the last one ends at it, so the
-   header-to-content and content-to-edge gaps are the standard's, not a row's padding on top. */
-.hub-scope-settings-page.hub-part-rows > :first-child {
+   header-to-content and content-to-edge gaps are the standard's, not a row's padding on top (a
+   switch or slider row too, whose own padding rule is more specific). */
+.hub-scope-settings-page.hub-part-rows
+  > :is(*, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):first-child {
   padding-block-start: 0;
 }
 
-.hub-scope-settings-page.hub-part-rows > :last-child {
+.hub-scope-settings-page.hub-part-rows
+  > :is(*, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):last-child {
   padding-block-end: 0;
 }
 
@@ -335,7 +367,7 @@
 .settings-group .hub-scope-voice-settings .hub-scope-select.hub-part-label {
   min-width: 0;
   overflow: hidden;
-  font: var(--hub-type-body);
+  font: var(--hub-type-row-title);
   color: var(--hub-text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;

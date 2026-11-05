@@ -110,16 +110,35 @@
 }
 .hub-scope-button.hub-part-root[data-variant="link"] {
   color: var(--hub-text-link);
-  min-height: auto;
-  padding-inline: 0;
 }
 .hub-scope-button.hub-part-root[data-variant="link"]::before {
   background: transparent;
   box-shadow: none;
 }
-.hub-scope-button.hub-part-root[data-size="xs"] { min-height: var(--hub-control-xs); padding-inline: var(--hub-space-2); }
-.hub-scope-button.hub-part-root[data-size="sm"] { min-height: var(--hub-control-sm); padding-inline: var(--hub-space-3); }
-.hub-scope-button.hub-part-root[data-size="lg"] { min-height: var(--hub-control-lg); padding-inline: var(--hub-space-5); }
+/* One spec per size, in every look (the component standard): height, padding, gap and icon. The
+   label is always the button role; nothing a caller passes changes the font or the icon's size. */
+.hub-scope-button.hub-part-root[data-size="xs"] {
+  --_icon: var(--hub-icon-sm);
+  min-height: var(--hub-control-xs);
+  padding-inline: var(--hub-space-2);
+  gap: var(--hub-space-1-5);
+}
+.hub-scope-button.hub-part-root[data-size="sm"] {
+  --_icon: var(--hub-icon-sm);
+  min-height: var(--hub-control-sm);
+  padding-inline: var(--hub-space-3);
+  gap: var(--hub-space-1-5);
+}
+.hub-scope-button.hub-part-root[data-size="lg"] {
+  --_icon: var(--hub-icon-lg);
+  min-height: var(--hub-control-lg);
+  padding-inline: var(--hub-space-5);
+}
+/* A link is text in a line at every size. */
+.hub-scope-button.hub-part-root[data-variant="link"] {
+  min-height: auto;
+  padding-inline: 0;
+}
 .hub-scope-button.hub-part-root[aria-disabled="true"]:not([aria-busy="true"]) { color: var(--hub-text-disabled); cursor: default; }
 .hub-scope-button.hub-part-root[aria-disabled="true"]:not([aria-busy="true"])::before { opacity: 0.6; }
 /* A disabled primary keeps AA text (owner, 2026-10-22): secondary text on the idle action fill,
@@ -141,8 +160,14 @@
      hung the glyph 4 px below the label's middle. */
   align-content: center;
   flex: 0 0 auto;
-  inline-size: var(--hub-icon-md);
-  block-size: var(--hub-icon-md);
+  inline-size: var(--_icon, var(--hub-icon-md));
+  block-size: var(--_icon, var(--hub-icon-md));
+}
+/* A glyph (or the busy indicator) fills its slot whatever size its caller gave it. */
+.hub-scope-button.hub-part-icon > svg,
+.hub-scope-button.hub-part-icon > * > svg {
+  inline-size: 100%;
+  block-size: 100%;
 }
 /* The indicator takes the icon slot with a crossfade-in (the M3 busy morph). */
 .hub-scope-button.hub-part-root:not([data-state="idle"]) > .hub-part-icon > * {
@@ -176,6 +201,11 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.hub-scope-button:is(.hub-part-label, .hub-part-busy-label, .hub-part-done-label) [data-type] {
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
 }
 .hub-scope-button:is(.hub-part-label, .hub-part-busy-label, .hub-part-done-label):has(> *) {
   display: inline-flex;
@@ -816,7 +846,8 @@
 .hub-scope-choice-cards.hub-part-root[data-variant="compact"] .hub-part-item-label {
   grid-area: label;
   align-self: end;
-  font-weight: 600;
+  font: var(--hub-type-row-title);
+  letter-spacing: var(--hub-type-row-title-tracking);
 }
 .hub-scope-choice-cards.hub-part-root[data-variant="compact"] .hub-part-item-description {
   grid-area: description;
@@ -829,12 +860,16 @@
 .hub-scope-choice-cards.hub-part-item[data-disabled] { cursor: default; opacity: 0.6; }
 
 /* Switch (6.20) */
+/* One switch in every look and place (the component standard): its text left, the switch right of
+   it, one size; a description sits under the label and the switch centres on both lines. */
 .hub-scope-switch.hub-part-root {
   position: relative;
-  display: inline-grid;
-  grid-template-columns: auto 1fr;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  column-gap: var(--hub-space-2);
+  column-gap: var(--hub-space-4);
+  row-gap: var(--hub-space-0-5);
+  inline-size: 100%;
   cursor: pointer;
 }
 .hub-scope-switch.hub-part-input {
@@ -845,7 +880,9 @@
 }
 .hub-scope-switch.hub-part-track {
   position: relative;
+  grid-column: 2;
   grid-row: 1;
+  align-self: center;
   flex: 0 0 auto;
   inline-size: 36px;
   block-size: 20px;
@@ -883,33 +920,17 @@
    truncation tooltip; any nuance goes in the description. */
 .hub-scope-switch.hub-part-root { max-inline-size: 100%; }
 .hub-scope-switch.hub-part-label {
-  grid-column: 2;
+  grid-column: 1;
+  grid-row: 1;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--hub-text-primary);
 }
-.hub-scope-switch.hub-part-description { grid-column: 2; color: var(--hub-text-tertiary); }
+.hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; color: var(--hub-text-tertiary); }
+.hub-scope-switch.hub-part-root:has(> .hub-part-description) > .hub-part-track { grid-row: 1 / span 2; }
 .hub-scope-switch.hub-part-root[data-disabled] { cursor: default; opacity: 0.6; }
-/* In settings (the app's, a Space's, a channel's) and dialogs a switch is a row: its text left,
-   the switch right of it at every width (owner rule, F02; phones do the same in mobileShell.css). */
-:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-root {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: var(--hub-space-4);
-  row-gap: var(--hub-space-0-5);
-  inline-size: 100%;
-}
-:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-label { grid-column: 1; grid-row: 1; min-inline-size: 0; }
-:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-description { grid-column: 1; grid-row: 2; }
-:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"], [role="alertdialog"]) .hub-scope-switch.hub-part-track { grid-column: 2; grid-row: 1; align-self: center; }
-/* With a description the switch centres on both lines; without one, on its label. */
-:is(.settings-route, [data-space-settings], [data-channel-settings], [role="dialog"],
-  [role="alertdialog"]) .hub-scope-switch.hub-part-root:has(> .hub-part-description)
-  > .hub-part-track {
-  grid-row: 1 / span 2;
-}
 .hub-scope-switch.hub-part-root[data-busy] { cursor: progress; }
 .hub-scope-switch.hub-part-busy-indicator { display: grid; place-items: center; }
 

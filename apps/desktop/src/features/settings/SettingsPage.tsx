@@ -17,14 +17,12 @@ import { MobileSettingsGroup } from "../../mobile/MobileSettingsGroup";
 
 export function SettingsPage({
   titleId,
-  scope,
   title,
   description,
   actions,
   children,
 }: {
   titleId: string;
-  scope?: string;
   title: string;
   description?: string;
   /** The reserved action bar (a section's own buttons). */
@@ -42,13 +40,6 @@ export function SettingsPage({
       <header data-scope="settings-page" data-part="header"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-header"
       >
-        {scope !== undefined && (
-          <span data-scope="settings-page" data-part="scope" data-type="section-label"
-            className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-scope"
-          >
-            {scope}
-          </span>
-        )}
         <h2 id={titleId} data-type="page-title">
           {title}
         </h2>
@@ -75,9 +66,9 @@ export function SettingsPage({
 }
 
 /**
- * The save bar of a section that saves explicitly (Profile, Mailbox, Relays, Contribution), the
- * last child of its form. While the draft differs from what is saved, the bar says so, offers
- * Discard and rides the bottom of the view (a Save at the page's end sat below the fold).
+ * The save bar of a section that saves explicitly (Profile, Relays, Contribution), the last child
+ * of its form. It shows only while the draft differs from what is saved (or a save runs): then it
+ * says so, offers Discard and rides the bottom of the view.
  */
 export function SettingsSaveBar({
   dirty,
@@ -113,6 +104,8 @@ export function SettingsSaveBar({
       owner: "settings-save",
     });
   }, [feedback]);
+  // Nothing to save: no bar at all (a lone, disabled Save sat between the page's panels).
+  if (!dirty && !busy) return null;
   return (
     <footer data-scope="settings-page" data-part="actions" data-dirty={dirty ? "" : undefined}
       role={dirty ? "region" : undefined}
@@ -223,9 +216,9 @@ export function SettingsRow({
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row-label"
       >
         {htmlFor === undefined ? (
-          <span data-type="body">{label}</span>
+          <span data-type="row-title">{label}</span>
         ) : (
-          <label htmlFor={htmlFor} data-type="body">
+          <label htmlFor={htmlFor} data-type="row-title">
             {label}
           </label>
         )}

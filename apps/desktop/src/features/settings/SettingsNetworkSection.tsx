@@ -499,7 +499,6 @@ export function NetworkSettingsView({
   return (
     <SettingsPage
       titleId="settings-network-title"
-      scope={messages.settings.scopeDevice}
       title={text.title}
       description={text.description}
     >
