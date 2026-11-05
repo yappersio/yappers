@@ -23,7 +23,8 @@ import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { LiveBadge } from "../screenShare/LiveBadge";
 import { callMediaRuntime } from "./callMediaRuntime";
 import { StreamVolumeControl } from "../screenShare/StreamVolume";
-import { useWatchState } from "../screenShare/useScreenShare";
+import type { StreamHealthCause } from "../screenShare/streamHealth";
+import { useWatchHealthCause, useWatchState } from "../screenShare/useScreenShare";
 import { watchController, watchStageShown, type WatchController,
   type WatchEnded, type WatchPhase } from "../screenShare/watchController";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
@@ -70,6 +71,8 @@ export interface StreamStageViewProps {
   playing: boolean;
   info: StreamInfo | null;
   notice: ViewerNotice | null;
+  /** How the stream is doing, shown by the LIVE badge's dot. */
+  healthCause?: StreamHealthCause | null;
   ended: WatchEnded | null;
   fullscreen: boolean;
   /** The canvas host, once there is a watch to draw to. */
@@ -95,6 +98,7 @@ export function StreamStageView({
   playing,
   info,
   notice,
+  healthCause = null,
   ended,
   fullscreen,
   canvas,
@@ -152,7 +156,9 @@ export function StreamStageView({
         "data-scope": "stream-stage",
         "data-part": "top",
       })} >
-        {ended === null && <LiveBadge name={name} mode="static" size="md" />}
+        {ended === null && (
+          <LiveBadge name={name} mode="static" size="md" healthCause={healthCause} />
+        )}
         <span {...anatomyProps("span", {
         "data-scope": "stream-stage",
         "data-part": "name",
@@ -281,6 +287,7 @@ export function StreamStage({ name }: { name: string }) {
   const { messages } = useI18n();
   const text = messages.screenShare;
   const watch = useWatchState();
+  const healthCause = useWatchHealthCause();
   const layer = useLayerRoot("sheet");
   const shown = watchStageShown(watch);
   const { fullscreen, toggle, close } = useStageFullscreen(shown);
@@ -306,6 +313,7 @@ export function StreamStage({ name }: { name: string }) {
       playing={watch.playing}
       info={watch.info}
       notice={watch.notice}
+      healthCause={healthCause}
       ended={watch.ended}
       fullscreen={fullscreen}
       canvas={<StreamCanvas session={watch.session} label={text.viewportLabel(name)} />}
