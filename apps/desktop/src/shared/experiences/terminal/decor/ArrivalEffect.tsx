@@ -14,6 +14,8 @@ export function ArrivalEffect({ targetRef }: DecorSlotProps["ArrivalEffect"]) {
     const effect = run.current = owner.begin(target, true);
     void effect.reveal().catch(() => effect.dispose());
   });
-  useEffect(() => () => run.current?.dispose(), []);
+  // Settle at once on unmount, and forget the target, so a remount (StrictMode, a list that
+  // re-mounts the slot) plays the arrival again instead of skipping it as already seen.
+  useEffect(() => () => { run.current?.dispose(); run.current = null; last.current = null; }, []);
   return null;
 }

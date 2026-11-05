@@ -153,7 +153,7 @@ export function presenceHandlers(context) {
         space.members.some((member) => member.accountId === reader.accountId));
       return {
         accountId: reader.accountId, localDeviceId: reader.deviceId,
-        localDeviceGeneration: reader.deviceGeneration, capturedAtMs: Date.now(), partial,
+        localDeviceGeneration: reader.deviceGeneration, capturedAtMs: Date.now(), partial, refreshAtMs: null,
         people: accepted.slice(0, 1024).map((contact) => {
           const rows = shared.flatMap((space) => {
             const member = space.members.find((member) => member.accountId === contact.accountId);

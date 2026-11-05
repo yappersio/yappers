@@ -1770,8 +1770,16 @@ impl<'app> DeliveryRetry<'app> {
         let Some(receipt) = receipt else {
             return (false, LocalDiagnosticOutcome::Accepted, None);
         };
-        let delivery =
-            crate::latency_trace::Short(receipt.body.receipt.unsigned.delivery_id.as_bytes());
+        let unsigned = &receipt.body.receipt.unsigned;
+        let delivery = crate::latency_trace::Short(unsigned.delivery_id.as_bytes());
+        // The friend's own receipt answered a direct send: its app runs now (#3).
+        let answered = || {
+            self.app.direct_contacts.record(
+                unsigned.sender_account,
+                unsigned.receiver_account,
+                now_ms,
+            );
+        };
         let error = match self
             .app
             .deliveries()
@@ -1779,10 +1787,12 @@ impl<'app> DeliveryRetry<'app> {
         {
             Ok(hub_store::OutboxReceiptApplyOutcome::Applied { .. }) => {
                 tracing::info!(%delivery, "direct receipt: applied");
+                answered();
                 return (true, LocalDiagnosticOutcome::Accepted, None);
             }
             Ok(hub_store::OutboxReceiptApplyOutcome::AlreadyDelivered { .. }) => {
                 tracing::info!(%delivery, "direct receipt: already delivered");
+                answered();
                 return (true, LocalDiagnosticOutcome::Accepted, None);
             }
             Ok(

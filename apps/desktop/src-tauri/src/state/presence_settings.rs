@@ -409,6 +409,9 @@ pub struct ContactPresenceResponse {
     local_device_generation: u32,
     captured_at_ms: u64,
     partial: bool,
+    /// When the soonest online shown only from a direct answer ends: the
+    /// reader reads again then, since no event says so.
+    refresh_at_ms: Option<u64>,
     people: Vec<ContactPresenceDto>,
 }
 #[derive(Debug, Serialize)]
@@ -470,40 +473,68 @@ impl DesktopState {
         if !self.network_operation_is_current(context) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
+        let local = identity.account_id();
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                let account = row.account_id;
+                let direct = self.app.direct_contact_online_until(local, account, captured_at_ms);
+                contact_presence_row(row, partial, direct, confirmed.get(&account).copied())
+            })
+            .collect();
+        let refresh_at_ms = rows.iter().filter_map(|row| row.direct_until).min();
         Ok(ContactPresenceResponse {
-            account_id: encode_id(identity.account_id().as_bytes()),
+            account_id: encode_id(local.as_bytes()),
             local_device_id: encode_id(identity.device_id().as_bytes()),
             local_device_generation: identity.device_generation(),
             captured_at_ms,
             partial,
-            people: rows
-                .into_iter()
-                .map(|row| {
-                    let state = if row.online {
-                        "online"
-                    } else if row.hidden || row.visibility_known {
-                        "offline"
-                    } else {
-                        "unknown"
-                    };
-                    // HIDDEN and unknown DM-only visibility never borrow activity evidence.
-                    let last_seen_ms = if row.hidden || !row.visibility_known || row.online {
-                        None
-                    } else {
-                        row.last_seen_ms
-                            .into_iter()
-                            .chain(confirmed.get(&row.account_id).copied())
-                            .max()
-                    };
-                    ContactPresenceDto {
-                        account_id: encode_id(row.account_id.as_bytes()),
-                        state,
-                        hidden: row.hidden,
-                        last_seen_ms: last_seen_ms.map(|seen| seen.min(MAX_JS_SAFE_INTEGER)),
-                    }
-                })
-                .collect(),
+            refresh_at_ms: refresh_at_ms.map(|at| at.min(MAX_JS_SAFE_INTEGER)),
+            people: rows.into_iter().map(|row| row.dto).collect(),
         })
+    }
+}
+
+/// One contact's row, and until when it shows online only from a direct answer.
+struct ContactPresenceRow {
+    dto: ContactPresenceDto,
+    direct_until: Option<u64>,
+}
+
+/// Test round 0.0.1 #3: a friend shares no Space, or no fresh Space state of
+/// it arrived yet, while it answers this device over a live direct link (its
+/// packet or its receipt within `hub_app`'s direct contact window, `direct`):
+/// it shows online. A hidden or blocked friend never does, and neither does a
+/// partial read, whose rows the reader takes as offline evidence only.
+fn contact_presence_row(
+    row: &hub_app::ScopedContactPresence,
+    partial: bool,
+    direct: Option<u64>,
+    confirmed: Option<u64>,
+) -> ContactPresenceRow {
+    let direct_until = direct.filter(|_| !row.online && !row.hidden && !partial);
+    let online = row.online || direct_until.is_some();
+    let state = if online {
+        "online"
+    } else if row.hidden || row.visibility_known {
+        "offline"
+    } else {
+        "unknown"
+    };
+    // HIDDEN and unknown DM-only visibility never borrow activity evidence.
+    let last_seen_ms = if row.hidden || !row.visibility_known || online {
+        None
+    } else {
+        row.last_seen_ms.max(confirmed)
+    };
+    ContactPresenceRow {
+        dto: ContactPresenceDto {
+            account_id: encode_id(row.account_id.as_bytes()),
+            state,
+            hidden: row.hidden,
+            last_seen_ms: last_seen_ms.map(|seen| seen.min(MAX_JS_SAFE_INTEGER)),
+        },
+        direct_until,
     }
 }
 
@@ -934,6 +965,45 @@ mod contact_observation_tests {
         );
         assert_eq!(result.len(), 1);
         assert_eq!(result.get(&received.peer_account), Some(&300));
+    }
+    fn contact(
+        online: bool,
+        hidden: bool,
+        visibility_known: bool,
+    ) -> hub_app::ScopedContactPresence {
+        hub_app::ScopedContactPresence {
+            account_id: AccountId::from_bytes([3; 32]),
+            online,
+            hidden,
+            visibility_known,
+            last_seen_ms: visibility_known.then_some(100),
+        }
+    }
+    /// Test round 0.0.1 #3: a friend chatting over a live direct link with no
+    /// fresh Space state of it showed offline. Its direct answer shows it online.
+    #[test]
+    fn a_direct_answer_shows_a_dm_only_friend_online_until_its_window_ends() {
+        let dm_only = contact_presence_row(&contact(false, false, false), false, Some(900), None);
+        assert_eq!(dm_only.dto.state, "online");
+        assert_eq!(dm_only.dto.last_seen_ms, None);
+        assert_eq!(dm_only.direct_until, Some(900));
+        let known = contact_presence_row(&contact(false, false, true), false, Some(900), Some(200));
+        assert_eq!((known.dto.state, known.dto.last_seen_ms), ("online", None));
+        let silent = contact_presence_row(&contact(false, false, false), false, None, Some(200));
+        assert_eq!(silent.dto.state, "unknown");
+        let seen = contact_presence_row(&contact(false, false, true), false, None, Some(200));
+        assert_eq!((seen.dto.state, seen.dto.last_seen_ms), ("offline", Some(200)));
+        // Space evidence alone needs no read at the window's end.
+        let space_online = contact_presence_row(&contact(true, false, true), false, Some(900), None);
+        assert_eq!((space_online.dto.state, space_online.direct_until), ("online", None));
+    }
+    #[test]
+    fn a_hidden_friend_or_a_partial_read_never_shows_online_from_a_direct_answer() {
+        let hidden = contact_presence_row(&contact(false, true, false), false, Some(900), None);
+        assert_eq!((hidden.dto.state, hidden.direct_until), ("offline", None));
+        assert_eq!(hidden.dto.last_seen_ms, None);
+        let partial = contact_presence_row(&contact(false, false, false), true, Some(900), None);
+        assert_eq!((partial.dto.state, partial.direct_until), ("unknown", None));
     }
     #[test]
     fn large_contact_selection_preserves_latest_receipt_and_excludes_removed_peer() {

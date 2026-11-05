@@ -73,6 +73,7 @@ mod delivery_retry_runtime;
 mod device_catalog;
 mod device_connection_observations;
 mod device_management;
+mod direct_contacts;
 mod dm_attachment_audience;
 mod dm_attachment_maintenance_runtime;
 mod dm_attachments;
@@ -694,6 +695,8 @@ pub struct HubApp {
     /// their endpoint closes them (`AccountProtocolServer::shutdown`).
     friend_packet_connections: hub_net::ConnectionPool,
     dm_typing: Arc<dm_typing::DmTypingRegistry>,
+    /// Test round 0.0.1 #3: each friend's last direct answer ([`direct_contacts`]).
+    direct_contacts: direct_contacts::DirectContacts,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     /// Wakes the backup-buddy meetings when trust or this account's own backup changes.
@@ -892,6 +895,7 @@ impl HubApp {
             sibling_wake: Default::default(),
             friend_packet_connections: hub_net::ConnectionPool::default(),
             dm_typing: Arc::new(dm_typing::DmTypingRegistry::default()),
+            direct_contacts: Default::default(),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             backup_buddy_wake: tokio::sync::Notify::new(),

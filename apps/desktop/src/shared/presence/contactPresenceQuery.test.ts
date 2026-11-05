@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createContactPresenceQuery, PRESENCE_STALE_AFTER_MS, presenceBindingKey } from "./contactPresenceQuery";
 import type { ContactPresenceSnapshot } from "../../bridge/contactPresenceBridge";
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
-const snapshot = (): ContactPresenceSnapshot => ({ ...binding, capturedAtMs: 1000, partial: false, people: [] });
+const snapshot = (): ContactPresenceSnapshot => ({ ...binding, capturedAtMs: 1000, partial: false, refreshAtMs: null, people: [] });
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; }
 describe("presence reader lifetime", () => {
   it("coalesces reads and retires an old A -> B -> A result without replacing a new response", async () => {
