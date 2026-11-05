@@ -478,7 +478,9 @@ impl DesktopState {
             .iter()
             .map(|row| {
                 let account = row.account_id;
-                let direct = self.app.direct_contact_online_until(local, account, captured_at_ms);
+                let direct = self
+                    .app
+                    .direct_contact_online_until(local, account, captured_at_ms);
                 contact_presence_row(row, partial, direct, confirmed.get(&account).copied())
             })
             .collect();
@@ -992,10 +994,17 @@ mod contact_observation_tests {
         let silent = contact_presence_row(&contact(false, false, false), false, None, Some(200));
         assert_eq!(silent.dto.state, "unknown");
         let seen = contact_presence_row(&contact(false, false, true), false, None, Some(200));
-        assert_eq!((seen.dto.state, seen.dto.last_seen_ms), ("offline", Some(200)));
+        assert_eq!(
+            (seen.dto.state, seen.dto.last_seen_ms),
+            ("offline", Some(200))
+        );
         // Space evidence alone needs no read at the window's end.
-        let space_online = contact_presence_row(&contact(true, false, true), false, Some(900), None);
-        assert_eq!((space_online.dto.state, space_online.direct_until), ("online", None));
+        let space_online =
+            contact_presence_row(&contact(true, false, true), false, Some(900), None);
+        assert_eq!(
+            (space_online.dto.state, space_online.direct_until),
+            ("online", None)
+        );
     }
     #[test]
     fn a_hidden_friend_or_a_partial_read_never_shows_online_from_a_direct_answer() {
