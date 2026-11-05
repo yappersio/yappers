@@ -583,7 +583,14 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
         for op in &carried {
             doc.put(
                 ROOT,
-                account_document_operation_key(operation_id(op)),
+                if op.unsigned.id_body.document_id == old.document_id {
+                    hub_viewbase::account_document::carried_account_document_operation_key(
+                        operation_id(op),
+                        &old,
+                    )
+                } else {
+                    account_document_operation_key(operation_id(op))
+                },
                 ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
             )
             .unwrap();
@@ -679,7 +686,7 @@ fn rotation_preserves_original_left_against_late_joined_and_rejoin_in_both_order
 }
 
 #[test]
-fn generation_three_derives_carried_origins_and_refuses_other_documents() {
+fn generation_three_uses_explicit_carried_origins_and_refuses_other_documents() {
     use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
     use hub_viewbase::{
         account_document::{
@@ -733,7 +740,14 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
         for op in ops {
             doc.put(
                 ROOT,
-                account_document_operation_key(operation_id(op)),
+                if op.unsigned.id_body.document_id == origin.document_id {
+                    hub_viewbase::account_document::carried_account_document_operation_key(
+                        operation_id(op),
+                        &origin,
+                    )
+                } else {
+                    account_document_operation_key(operation_id(op))
+                },
                 ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
             )
             .unwrap();
@@ -751,8 +765,7 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
     .0;
     assert!(extracted.operations.contains(&profiles.device_b));
     let provenance = RotatingCheckpointDocument::from_extracted(&container, &extracted).unwrap();
-    // B1: the origin of a carried operation is derived from the account, so it survives the
-    // detach of its document and needs no retained catalog entry.
+    // B1: the explicit origin carried in the record key survives document detach.
     let missing =
         DocumentCatalog::new(fixture.account_id, std::slice::from_ref(&container.body)).unwrap();
     assert_eq!(
@@ -776,7 +789,42 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
         .0,
         extracted
     );
-    assert_eq!(missing.descriptor(origin.document_id), Some(&origin.body));
+    assert_eq!(missing.descriptor(origin.document_id), None);
+    let sparse =
+        AccountDocumentDescriptor::account_core_generation(fixture.account_id, u32::MAX).unwrap();
+    let sparse_catalog =
+        DocumentCatalog::new(fixture.account_id, std::slice::from_ref(&sparse.body)).unwrap();
+    assert!(sparse_catalog.descriptor(origin.document_id).is_none());
+    let mut unhinted = AutoCommit::new();
+    unhinted
+        .put(
+            ROOT,
+            account_document_operation_key(operation_id(&profiles.device_b)),
+            ScalarValue::Bytes(encode_canonical_body(&profiles.device_b).unwrap()),
+        )
+        .unwrap();
+    assert!(
+        extract_saved_account_document_with_catalog(
+            &sparse,
+            &unhinted.save(),
+            DocumentLimits::production(),
+            &sparse_catalog
+        )
+        .is_err()
+    );
+    let hinted = save(std::slice::from_ref(&profiles.device_b));
+    assert_eq!(
+        extract_saved_account_document_with_catalog(
+            &sparse,
+            &hinted,
+            DocumentLimits::production(),
+            &sparse_catalog
+        )
+        .unwrap()
+        .0
+        .operations,
+        vec![profiles.device_b.clone()]
+    );
     // Only account-core generations are origins: an operation of the account's note document
     // cannot be carried.
     let note = AccountDocumentDescriptor::note(fixture.account_id, 1, 1).unwrap();
@@ -821,7 +869,7 @@ fn generation_three_derives_carried_origins_and_refuses_other_documents() {
     );
     let future_catalog = DocumentCatalog::new(
         fixture.account_id,
-        &[origin.body, container.body.clone(), future.body],
+        &[origin.body.clone(), container.body.clone(), future.body],
     )
     .unwrap();
     assert!(
@@ -955,7 +1003,14 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
         for op in ops {
             doc.put(
                 ROOT,
-                account_document_operation_key(operation_id(op)),
+                if op.unsigned.id_body.document_id == old.document_id {
+                    hub_viewbase::account_document::carried_account_document_operation_key(
+                        operation_id(op),
+                        &old,
+                    )
+                } else {
+                    account_document_operation_key(operation_id(op))
+                },
                 ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
             )
             .unwrap();
@@ -984,7 +1039,14 @@ fn rotation_carried_authority_digest_barrier_and_freezes_agree_after_compaction(
                 for op in &carried {
                     doc.put(
                         ROOT,
-                        account_document_operation_key(operation_id(op)),
+                        if op.unsigned.id_body.document_id == old.document_id {
+                            hub_viewbase::account_document::carried_account_document_operation_key(
+                                operation_id(op),
+                                &old,
+                            )
+                        } else {
+                            account_document_operation_key(operation_id(op))
+                        },
                         ScalarValue::Bytes(encode_canonical_body(op).unwrap()),
                     )
                     .unwrap();
@@ -1321,7 +1383,8 @@ impl Fixture {
         manifests
             .validate_and_insert(&manifest, &governance_operations)
             .unwrap();
-        let documents = DocumentCatalog::new(account_id, &[]).unwrap();
+        let core = hub_viewbase::AccountDocumentDescriptor::account_core(account_id).unwrap();
+        let documents = DocumentCatalog::new(account_id, &[core.body]).unwrap();
 
         Self {
             root,

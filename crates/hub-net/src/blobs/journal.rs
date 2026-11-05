@@ -11,6 +11,7 @@ const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 const PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("pins");
 const DIRTY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("dirty");
 const BLOBS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("dirty_blobs");
+const DOWNLOADS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("downloads");
 const HASHES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hash_pins");
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -53,6 +54,7 @@ impl PinJournal {
             write.open_table(DIRTY)?;
             write.open_table(HASHES)?;
             write.open_table(BLOBS)?;
+            write.open_table(DOWNLOADS)?;
             write.commit()?;
             Ok(Arc::new(Self {
                 database: Mutex::new(Some(database)),
@@ -145,6 +147,7 @@ impl PinJournal {
                 .map(|v| v.value().to_vec());
             if let Some(hash) = live_hash {
                 write.open_table(BLOBS)?.remove(hash.as_slice())?;
+                write.open_table(DOWNLOADS)?.remove(hash.as_slice())?;
             }
             write
                 .open_table(DIRTY)?
@@ -231,9 +234,24 @@ pub trait ContentPinMutationObserver: std::fmt::Debug + Send + Sync {
 pub struct CheckedCiphertext {
     pub(super) hash: CiphertextBlobHash,
     pub(super) status: CiphertextBlobStatus,
+    download: Option<(u64, u64)>,
     _lease: CiphertextBlobLease,
 }
 impl CheckedCiphertext {
+    /// Conservative allocation charge for a journaled partial after its resume lease expires.
+    pub fn expired_partial_bytes(&self, now: u64) -> Option<u64> {
+        let (bytes, until) = self.download?;
+        if until > now {
+            return None;
+        }
+        match self.status {
+            CiphertextBlobStatus::Partial { size } => {
+                Some(size.filter(|size| *size > 0).unwrap_or(bytes))
+            }
+            _ => None,
+        }
+    }
+
     pub fn status(&self) -> CiphertextBlobStatus {
         self.status
     }
@@ -299,6 +317,7 @@ impl FilesystemBlobStore {
         Ok(CheckedCiphertext {
             hash,
             status,
+            download: self.download_lease(hash).await?,
             _lease: lease,
         })
     }
@@ -524,8 +543,24 @@ impl PinJournal {
     ) -> std::result::Result<(), BlobStoreError> {
         self.work("acknowledge blob transition", move |db| {
             let write = db.begin_write()?;
+            if let Some(value) = write
+                .open_table(DOWNLOADS)?
+                .get(hash.as_bytes().as_slice())?
+            {
+                let value = value.value();
+                if value.len() != 16 {
+                    return Err(std::io::Error::other("invalid download lease").into());
+                }
+                let until = u64::from_be_bytes(value[8..].try_into()?);
+                if until > hub_core::time::unix_now_ms_saturating() {
+                    return Ok(());
+                }
+            }
             write
                 .open_table(BLOBS)?
+                .remove(hash.as_bytes().as_slice())?;
+            write
+                .open_table(DOWNLOADS)?
                 .remove(hash.as_bytes().as_slice())?;
             write.commit()?;
             Ok(())
@@ -628,6 +663,133 @@ impl FilesystemBlobStore {
                 .scoped_changed(pin, size)
                 .map_err(|e| BlobStoreError::upstream("record scoped pin result", e))?;
         }
+        Ok(())
+    }
+}
+
+/// An interrupted download may resume for one hour; live transfers also hold the
+/// operation barrier, so expiry never collects a GET still writing.
+const DOWNLOAD_RESUME_MS: u64 = 60 * 60 * 1_000;
+impl FilesystemBlobStore {
+    pub(super) async fn begin_download(
+        &self,
+        hash: CiphertextBlobHash,
+        expected_bytes: u64,
+    ) -> std::result::Result<(), BlobStoreError> {
+        let until = hub_core::time::unix_now_ms_saturating().saturating_add(DOWNLOAD_RESUME_MS);
+        self.pin_journal
+            .work("record download lease", move |db| {
+                let write = db.begin_write()?;
+                let mut expected_bytes = expected_bytes;
+                let mut until = until;
+                if let Some(value) = write
+                    .open_table(DOWNLOADS)?
+                    .get(hash.as_bytes().as_slice())?
+                {
+                    let value = value.value();
+                    if value.len() != 16 {
+                        return Err(std::io::Error::other("invalid download lease").into());
+                    }
+                    expected_bytes = expected_bytes.max(u64::from_be_bytes(value[..8].try_into()?));
+                    until = until.max(u64::from_be_bytes(value[8..].try_into()?));
+                }
+                let value = [expected_bytes.to_be_bytes(), until.to_be_bytes()].concat();
+                write
+                    .open_table(DOWNLOADS)?
+                    .insert(hash.as_bytes().as_slice(), value.as_slice())?;
+                write
+                    .open_table(BLOBS)?
+                    .insert(hash.as_bytes().as_slice(), [].as_slice())?;
+                write.commit()?;
+                Ok(())
+            })
+            .await
+    }
+    /// Expected allocation bound and resume deadline of a durable download intent.
+    pub async fn download_lease(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<Option<(u64, u64)>, BlobStoreError> {
+        self.pin_journal
+            .work("read download lease", move |db| {
+                let read = db.begin_read()?;
+                let table = read.open_table(DOWNLOADS)?;
+                table
+                    .get(hash.as_bytes().as_slice())?
+                    .map(|value| {
+                        let bytes = value.value();
+                        if bytes.len() != 16 {
+                            return Err(std::io::Error::other("invalid download lease").into());
+                        }
+                        Ok((
+                            u64::from_be_bytes(bytes[..8].try_into()?),
+                            u64::from_be_bytes(bytes[8..].try_into()?),
+                        ))
+                    })
+                    .transpose()
+            })
+            .await
+    }
+}
+
+impl FilesystemBlobStore {
+    pub(super) async fn finish_download(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<(), BlobStoreError> {
+        self.pin_journal
+            .work("complete download lease", move |db| {
+                let write = db.begin_write()?;
+                {
+                    let mut table = write.open_table(DOWNLOADS)?;
+                    let previous = table
+                        .get(hash.as_bytes().as_slice())?
+                        .map(|v| v.value().to_vec());
+                    if let Some(mut value) = previous {
+                        value[8..].copy_from_slice(&0_u64.to_be_bytes());
+                        table.insert(hash.as_bytes().as_slice(), value.as_slice())?;
+                    }
+                }
+                write.commit()?;
+                Ok(())
+            })
+            .await
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn expire_download_for_test(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> std::result::Result<(), BlobStoreError> {
+        self.finish_download(hash).await
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FilesystemBlobStore {
+    /// Writes a real incomplete verified BAO prefix through the same durable
+    /// intent used by GET, without a transport or a test timing dependency.
+    pub async fn import_partial_for_test(
+        &self,
+        source: &Self,
+        hash: CiphertextBlobHash,
+        bytes: u64,
+    ) -> std::result::Result<(), BlobStoreError> {
+        let _operation = self.operations.read().await;
+        self.begin_download(hash, bytes).await?;
+        let ranges = iroh_blobs::protocol::ChunkRanges::chunks(0..16);
+        let raw = Hash::from_bytes(*hash.as_bytes());
+        let encoded = source
+            .inner
+            .blobs()
+            .export_bao(raw, ranges.clone())
+            .bao_to_vec()
+            .await
+            .map_err(|e| BlobStoreError::upstream("export partial test blob", e))?;
+        self.inner
+            .blobs()
+            .import_bao_bytes(raw, ranges, encoded)
+            .await
+            .map_err(|e| BlobStoreError::upstream("import partial test blob", e))?;
         Ok(())
     }
 }

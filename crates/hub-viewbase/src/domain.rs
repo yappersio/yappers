@@ -8,35 +8,22 @@ use hub_core::{
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::{AccountId, DeviceId, DocumentId, OperationId, ScopeId},
-    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
+    wire::{AccountOperationKind, DeviceOperationKind, DocumentKind},
 };
 
 use crate::source::AcceptedSourceOperation;
 
 pub const MAX_DOCUMENT_DESCRIPTORS: usize = 4_096;
 
-/// The account's document descriptors. Its newest account-core generation also stands for every
-/// earlier one (P-ACCOUNT-LOG AL6 B1): a rotated generation carries original operations that
-/// name earlier generations, whose documents may be detached. Those descriptors follow from the
-/// account alone and are derived on first use.
-#[derive(Clone, Debug)]
+/// The account's bounded explicit document descriptors. Generation numbers never
+/// imply descriptors: carried origins must be supplied with rotation evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentCatalog {
     account_id: AccountId,
     scope_id: ScopeId,
     descriptors: BTreeMap<DocumentId, DocumentIdBody>,
     newest_core: u32,
-    earlier_cores: Option<std::sync::OnceLock<BTreeMap<DocumentId, DocumentIdBody>>>,
 }
-
-impl PartialEq for DocumentCatalog {
-    fn eq(&self, other: &Self) -> bool {
-        self.account_id == other.account_id
-            && self.descriptors == other.descriptors
-            && self.earlier_cores.is_some() == other.earlier_cores.is_some()
-    }
-}
-
-impl Eq for DocumentCatalog {}
 
 impl DocumentCatalog {
     pub fn new(
@@ -52,6 +39,8 @@ impl DocumentCatalog {
             if descriptor.scope_id != expected_scope || descriptor.generation == 0 {
                 return Err(DocumentCatalogError::WrongAccountOrGeneration);
             }
+            crate::account_document::AccountDocumentDescriptor::new(account_id, descriptor.clone())
+                .map_err(|_| DocumentCatalogError::InvalidDescriptor)?;
             let document_id =
                 derive_document_id(descriptor).map_err(|_| DocumentCatalogError::Encoding)?;
             if let Some(existing) = catalog.insert(document_id, descriptor.clone())
@@ -68,25 +57,7 @@ impl DocumentCatalog {
             scope_id: expected_scope,
             descriptors: catalog,
             newest_core,
-            earlier_cores: Some(std::sync::OnceLock::new()),
         })
-    }
-
-    /// A bounded catalog of explicit descriptors only. In particular, a sparse core generation
-    /// never infers any preceding generations. Backup validation uses this after validating
-    /// each descriptor against its account and matching the original signed document identity.
-    pub fn new_without_inferred_generations(
-        account_id: AccountId,
-        descriptors: &[DocumentIdBody],
-    ) -> Result<Self, DocumentCatalogError> {
-        enforce_descriptor_limit(descriptors.len())?;
-        for body in descriptors {
-            crate::account_document::AccountDocumentDescriptor::new(account_id, body.clone())
-                .map_err(|_| DocumentCatalogError::InvalidDescriptor)?;
-        }
-        let mut catalog = Self::new(account_id, descriptors)?;
-        catalog.earlier_cores = None;
-        Ok(catalog)
     }
 
     #[must_use]
@@ -96,33 +67,17 @@ impl DocumentCatalog {
 
     #[must_use]
     pub fn descriptor(&self, document_id: DocumentId) -> Option<&DocumentIdBody> {
-        self.descriptors
-            .get(&document_id)
-            .or_else(|| self.earlier_cores()?.get(&document_id))
+        self.descriptors.get(&document_id)
+    }
+
+    pub fn descriptors(&self) -> impl Iterator<Item = &DocumentIdBody> {
+        self.descriptors.values()
     }
 
     /// The newest account-core generation the catalog lists, or one.
     #[must_use]
     pub fn newest_core_generation(&self) -> u32 {
         self.newest_core
-    }
-
-    fn earlier_cores(&self) -> Option<&BTreeMap<DocumentId, DocumentIdBody>> {
-        Some(self.earlier_cores.as_ref()?.get_or_init(|| {
-            (1..=self.newest_core)
-                .filter_map(|generation| {
-                    let body = DocumentIdBody {
-                        version: WireVersion::new(),
-                        scope_id: self.scope_id,
-                        document_kind: DocumentKind::ACCOUNT_CORE,
-                        partition: 0,
-                        generation,
-                    };
-                    let document_id = derive_document_id(&body).ok()?;
-                    (!self.descriptors.contains_key(&document_id)).then_some((document_id, body))
-                })
-                .collect()
-        }))
     }
 }
 
@@ -520,7 +475,7 @@ fn validate_document_placement(
     id_body: &hub_core::governance::OperationIdBody,
     documents: &DocumentCatalog,
 ) -> Result<DocumentIdBody, DomainOperationRejectionReason> {
-    // The catalog derives every core generation up to its newest, generation one included.
+    // Only explicitly supplied descriptors establish document identity.
     let account_core = documents
         .descriptor(id_body.document_id)
         .ok_or(DomainOperationRejectionReason::WrongDocumentPlacement)?;
@@ -552,49 +507,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_catalog_checks_sparse_descriptors_without_inferring_generations() {
+    fn sparse_max_catalog_refuses_unlisted_old_origin() {
         let owner = AccountId::from_bytes([44; 32]);
         let core = crate::account_document::AccountDocumentDescriptor::account_core_generation(
             owner,
             u32::MAX,
         )
         .unwrap();
-        let catalog = DocumentCatalog::new_without_inferred_generations(
-            owner,
-            std::slice::from_ref(&core.body),
-        )
-        .unwrap();
+        let catalog = DocumentCatalog::new(owner, std::slice::from_ref(&core.body)).unwrap();
         assert_eq!(catalog.descriptor(core.document_id), Some(&core.body));
-        assert!(
-            catalog.earlier_cores.is_none(),
-            "there is no generation-range cache"
-        );
         let first =
             crate::account_document::AccountDocumentDescriptor::account_core(owner).unwrap();
         assert_eq!(catalog.descriptor(first.document_id), None);
-        assert_ne!(
-            catalog,
-            DocumentCatalog::new(owner, std::slice::from_ref(&core.body)).unwrap()
-        );
-
         let mut malformed = core.body.clone();
         malformed.partition = 1;
-        let foreign = crate::account_document::AccountDocumentDescriptor::account_core_generation(
-            AccountId::from_bytes([45; 32]),
-            u32::MAX,
-        )
-        .unwrap();
-        for body in [malformed, foreign.body] {
-            assert_eq!(
-                DocumentCatalog::new_without_inferred_generations(owner, &[body]),
-                Err(DocumentCatalogError::InvalidDescriptor),
-            );
-        }
+        assert_eq!(
+            DocumentCatalog::new(owner, &[malformed]),
+            Err(DocumentCatalogError::InvalidDescriptor)
+        );
         assert!(matches!(
-            DocumentCatalog::new_without_inferred_generations(
-                owner,
-                &vec![core.body; MAX_DOCUMENT_DESCRIPTORS + 1],
-            ),
+            DocumentCatalog::new(owner, &vec![core.body; MAX_DOCUMENT_DESCRIPTORS + 1],),
             Err(DocumentCatalogError::QuotaExceeded { .. }),
         ));
     }
@@ -704,7 +636,7 @@ mod tests {
     }
 
     #[test]
-    fn account_core_profile_decodes_without_descriptor() {
+    fn account_core_profile_requires_an_explicit_descriptor() {
         let core = descriptor(DocumentKind::ACCOUNT_CORE, 0);
         let operation = operation(
             derive_document_id(&core).unwrap(),
@@ -713,8 +645,18 @@ mod tests {
         );
         let result = decode_domain_operations(
             account(),
-            &[operation],
+            std::slice::from_ref(&operation),
             &DocumentCatalog::new(account(), &[]).unwrap(),
+        );
+        assert!(result.decoded.is_empty());
+        assert_eq!(
+            result.rejected[0].reason,
+            DomainOperationRejectionReason::WrongDocumentPlacement
+        );
+        let result = decode_domain_operations(
+            account(),
+            &[operation],
+            &DocumentCatalog::new(account(), &[core]).unwrap(),
         );
         assert_eq!(result.decoded.len(), 1);
         assert!(matches!(

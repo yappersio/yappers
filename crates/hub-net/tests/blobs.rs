@@ -152,6 +152,26 @@ async fn run_restart_resume(root: &Path) -> Result<(), Box<dyn std::error::Error
     first_provider_store.shutdown().await?;
 
     let reopened = FilesystemBlobStore::load(&receiver_root).await?;
+    let (reserved, until) = reopened
+        .download_lease(first_stored.hash)
+        .await?
+        .expect("durable download intent survives restart");
+    assert!(reserved >= first_stored.ciphertext_size);
+    assert!(
+        reopened
+            .dirty_blob_page(None)
+            .await?
+            .0
+            .contains(&first_stored.hash)
+    );
+    let checked = reopened.checked_ciphertext(first_stored.hash).await?;
+    assert_eq!(checked.expired_partial_bytes(until - 1), None);
+    let expected = match checked.status() {
+        CiphertextBlobStatus::Partial { size } => size.unwrap_or(reserved),
+        _ => panic!("partial download expected"),
+    };
+    assert_eq!(checked.expired_partial_bytes(until), Some(expected));
+    drop(checked);
     assert!(matches!(
         reopened.ciphertext_status(first_stored.hash).await?,
         CiphertextBlobStatus::Partial { .. }

@@ -1175,7 +1175,23 @@ async fn fetch_and_keep(
     holder_account_id: Option<AccountId>,
     uploader: impl FnOnce() -> Option<DeviceId>,
 ) -> Result<(PhysicalBlobOwnerKind, Option<AccountId>), ScopedCiphertextFetchError> {
-    let (verified, provider_account_id) = match prepare_within_deadline(blobs, expected).await? {
+    let custody = fetched_custody(app, expected.content_id, holder_account_id);
+    let cache = matches!(
+        &custody.kind,
+        PhysicalBlobOwnerKind::ScopedAttachmentCopy(_)
+    );
+    let key = PhysicalBlobKey::from_bytes(*expected.ciphertext_blob_hash.as_bytes());
+    let prepared = prepare_within_deadline(blobs, expected).await?;
+    let reservation = crate::run_store_work(|| match &prepared {
+        SpaceBlobFetchPreparation::Local(_) => app
+            .store()
+            .reserve_present_blob(key, expected.ciphertext_bytes),
+        SpaceBlobFetchPreparation::Remote(_) => {
+            app.store()
+                .reserve_blob_download(key, expected.ciphertext_bytes, cache)
+        }
+    })?;
+    let (verified, provider_account_id) = match prepared {
         SpaceBlobFetchPreparation::Local(verified) => (verified, None),
         SpaceBlobFetchPreparation::Remote(_) => {
             fetch_with_targeted_retry(
@@ -1192,7 +1208,6 @@ async fn fetch_and_keep(
             .await?
         }
     };
-    let custody = fetched_custody(app, expected.content_id, holder_account_id);
     let kind = custody.kind.clone();
     install_scoped_attachment_custody(
         app,
@@ -1202,6 +1217,7 @@ async fn fetch_and_keep(
         expected.ciphertext_blob_hash,
         expected.ciphertext_bytes,
         &verified,
+        &reservation,
     )
     .await?;
     Ok((kind, provider_account_id))
@@ -1481,6 +1497,7 @@ fn fetched_custody(
 /// S24b): custody is keyed by content id alone, so installing it is
 /// identical machinery either way; `owner` is what [`fetched_custody`]
 /// chose.
+#[allow(clippy::too_many_arguments)]
 async fn install_scoped_attachment_custody(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
@@ -1489,6 +1506,7 @@ async fn install_scoped_attachment_custody(
     ciphertext_blob_hash: CiphertextBlobHash,
     ciphertext_bytes: u64,
     verified: &VerifiedSpaceBlobDownload,
+    reservation: &hub_store::BlobDownloadReservation,
 ) -> Result<(), ScopedCiphertextFetchError> {
     // Cancelled part way, this is a crash before the owner commit: at most an
     // orphan pin, which the collection's generic sweep reclaims.
@@ -1503,12 +1521,14 @@ async fn install_scoped_attachment_custody(
             ciphertext_blob_hash,
             ciphertext_bytes,
             verified,
+            reservation,
         ),
         ScopedCiphertextFetchError::Stalled,
     )
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn install_custody(
     app: &Arc<HubApp>,
     blobs: &FilesystemBlobStore,
@@ -1517,6 +1537,7 @@ async fn install_custody(
     ciphertext_blob_hash: CiphertextBlobHash,
     ciphertext_bytes: u64,
     verified: &VerifiedSpaceBlobDownload,
+    reservation: &hub_store::BlobDownloadReservation,
 ) -> Result<(), ScopedCiphertextFetchError> {
     let pin = ScopedAttachmentPin {
         content_id,
@@ -1529,9 +1550,13 @@ async fn install_custody(
     let key = PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
     // Store work (R-DESK-1): the owner commit writes, never inline on a worker.
     if let Err(error) = crate::run_store_work(|| {
-        app.store()
-            .physical_blobs()
-            .add_owner(key, ciphertext_bytes, owner, now_ms)
+        app.store().physical_blobs().add_owner_reserved(
+            key,
+            ciphertext_bytes,
+            owner,
+            now_ms,
+            reservation,
+        )
     }) {
         if pin_install == SpaceAttachmentPinInstall::Inserted {
             let _ = blobs.remove_scoped_attachment_pin_if_hash(pin).await;

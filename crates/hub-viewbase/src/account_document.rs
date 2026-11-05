@@ -298,6 +298,7 @@ impl VerifiedActorMetadata {
 /// through this API and never survive a cold reload without full verification.
 #[derive(Clone)]
 pub struct VerifiedAccountDocumentSchema {
+    origins: std::sync::Arc<std::collections::BTreeSet<u32>>,
     actors: std::sync::Arc<VerifiedActorMetadata>,
     context: std::sync::Arc<SchemaContext>,
     heads: Vec<automerge::ChangeHash>,
@@ -336,6 +337,13 @@ pub fn verify_account_document_schema(
     )?;
     ensure_no_account_document_schema_rejections(&extracted)?;
     let schema = VerifiedAccountDocumentSchema {
+        origins: std::sync::Arc::new(
+            extracted
+                .origin_descriptors
+                .iter()
+                .map(|body| body.generation)
+                .collect(),
+        ),
         actors: std::sync::Arc::new(actors),
         context: std::sync::Arc::new(SchemaContext {
             descriptor: descriptor.clone(),
@@ -442,7 +450,8 @@ pub fn validate_account_document_delta(
     let mut canonical_bytes = schema.counts.canonical_bytes;
     let mut unique = BTreeMap::<String, std::collections::BTreeSet<Vec<u8>>>::new();
     let mut rejected = Vec::new();
-    let origins = carried_origins(descriptor);
+    let mut origins = std::sync::Arc::clone(&schema.origins);
+
     for (change_index, change) in changes.iter().enumerate() {
         work.decoded_changes = work.decoded_changes.saturating_add(1);
         let expanded = change.decode();
@@ -466,9 +475,17 @@ pub fn validate_account_document_delta(
                 change_index: schema.counts.change_count + change_index,
                 operation_index,
             };
-            match classify_operation(operation, descriptor, location, catalog, origins.as_ref()) {
+            match classify_operation(operation, descriptor, location, catalog) {
                 ClassifiedOperation::Candidate(candidate) => {
                     let candidate = *candidate;
+                    if let Some(origin) = key_origin(&candidate.key, descriptor)
+                        && !origins.contains(&origin.body.generation)
+                    {
+                        if origins.len() >= crate::domain::MAX_DOCUMENT_DESCRIPTORS {
+                            return Err(DocumentError::InvalidDescriptor);
+                        }
+                        std::sync::Arc::make_mut(&mut origins).insert(origin.body.generation);
+                    }
                     unique
                         .entry(candidate.key)
                         .or_default()
@@ -515,6 +532,7 @@ pub fn validate_account_document_delta(
     }
     Ok(ValidatedAccountDocumentDelta {
         schema: VerifiedAccountDocumentSchema {
+            origins,
             actors,
             context: std::sync::Arc::clone(&schema.context),
             heads: candidate.get_heads(),
@@ -584,7 +602,7 @@ fn extract_account_document_history_with_work(
     let mut canonical_bytes = 0_usize;
     let mut candidates: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
     let mut rejected = Vec::new();
-    let origins = carried_origins(descriptor);
+
     for (change_index, change) in changes.iter().enumerate() {
         work.decoded_changes = work.decoded_changes.saturating_add(1);
         let expanded = change.decode();
@@ -609,7 +627,7 @@ fn extract_account_document_history_with_work(
                 change_index,
                 operation_index,
             };
-            match classify_operation(operation, descriptor, location, catalog, origins.as_ref()) {
+            match classify_operation(operation, descriptor, location, catalog) {
                 ClassifiedOperation::Candidate(candidate) => {
                     candidates
                         .entry(candidate.key.clone())
@@ -643,7 +661,14 @@ fn extract_account_document_history_with_work(
     });
     rejected.sort_by_key(|record| (record.change_index, record.operation_index));
 
+    let mut origin_descriptors = explicit_origins(document, descriptor)?;
+    origin_descriptors.sort_by_key(|body| derive_document_id(body).ok());
+    origin_descriptors.dedup();
+    if origin_descriptors.len() > crate::domain::MAX_DOCUMENT_DESCRIPTORS {
+        return Err(DocumentError::InvalidDescriptor);
+    }
     Ok(ExtractedDocument {
+        origin_descriptors,
         operations,
         rejected,
         change_count,
@@ -652,37 +677,55 @@ fn extract_account_document_history_with_work(
     })
 }
 
-/// The earlier account-core generations whose original operations an account-core document of
-/// generation two or more may carry (P-ACCOUNT-LOG AL6 B1): every one below its own, derived
-/// from the account. `None` for any other document.
-fn carried_origins(
-    descriptor: &AccountDocumentDescriptor,
-) -> Option<crate::domain::DocumentCatalog> {
-    if descriptor.body.document_kind != DocumentKind::ACCOUNT_CORE
-        || descriptor.body.partition != 0
-        || descriptor.body.generation < 2
+/// Collect descriptor hints without scanning a numeric generation range.
+pub fn explicit_origins(
+    document: &AutoCommit,
+    container: &AccountDocumentDescriptor,
+) -> Result<Vec<DocumentIdBody>, DocumentError> {
+    if container.body.document_kind != DocumentKind::ACCOUNT_CORE || container.body.generation < 2 {
+        return Ok(Vec::new());
+    }
+    let mut origins = BTreeMap::new();
+    for key in document.keys(automerge::ROOT) {
+        if let Some(origin) = key_origin(&key, container) {
+            origins.insert(origin.document_id, origin.body);
+            if origins.len() > crate::domain::MAX_DOCUMENT_DESCRIPTORS {
+                return Err(DocumentError::InvalidDescriptor);
+            }
+        }
+    }
+    Ok(origins.into_values().collect())
+}
+
+/// An explicit origin hint in a carried operation key. It supplies only the
+/// generation; account, scope, kind and partition are fixed by the container.
+/// Its derived ID must match the original signed operation's document ID.
+fn key_origin(
+    key: &str,
+    container: &AccountDocumentDescriptor,
+) -> Option<AccountDocumentDescriptor> {
+    let (_, generation) = key.strip_prefix(OPERATION_KEY_PREFIX)?.split_once('/')?;
+    let parsed: u32 = generation.parse().ok()?;
+    if parsed.to_string() != generation
+        || parsed == 0
+        || parsed >= container.body.generation
+        || container.body.document_kind != DocumentKind::ACCOUNT_CORE
     {
         return None;
     }
-    crate::domain::DocumentCatalog::new(
-        descriptor.account_id,
-        std::slice::from_ref(&descriptor.body),
-    )
-    .ok()
+    AccountDocumentDescriptor::account_core_generation(container.account_id, parsed).ok()
 }
 
-/// Whether an account-core document described by `descriptor` may carry an original operation
-/// that names `document_id`: one of the account's earlier core generations.
-#[must_use]
-pub fn carries_core_origin(
-    descriptor: &AccountDocumentDescriptor,
-    document_id: DocumentId,
-) -> bool {
-    carried_origins(descriptor).is_some_and(|origins| {
-        origins
-            .descriptor(document_id)
-            .is_some_and(|origin| origin.generation < descriptor.body.generation)
-    })
+/// Key for an operation carried from an explicitly known earlier core descriptor.
+pub fn carried_account_document_operation_key(
+    operation: OperationId,
+    origin: &AccountDocumentDescriptor,
+) -> String {
+    format!(
+        "{}/{}",
+        account_document_operation_key(operation),
+        origin.body.generation
+    )
 }
 
 /// Checks incoming changes' append-only schema and aggregate decode limits
@@ -709,7 +752,7 @@ pub fn validate_account_document_changes(
             limit: limits.max_operations,
         });
     }
-    let origins = carried_origins(descriptor);
+
     let mut canonical_bytes = 0_usize;
     for (change_index, change) in changes.iter().enumerate() {
         check_work()?;
@@ -732,8 +775,7 @@ pub fn validate_account_document_changes(
                         change_index,
                         operation_index
                     },
-                    catalog,
-                    origins.as_ref()
+                    catalog
                 ),
                 ClassifiedOperation::Rejected(_)
             ) {
@@ -748,8 +790,7 @@ fn classify_operation(
     operation: automerge::legacy::Op,
     descriptor: &AccountDocumentDescriptor,
     location: OperationLocation,
-    catalog: Option<&crate::domain::DocumentCatalog>,
-    origins: Option<&crate::domain::DocumentCatalog>,
+    _catalog: Option<&crate::domain::DocumentCatalog>,
 ) -> ClassifiedOperation {
     let key = match &operation.key {
         Key::Map(key) => Some(key.to_string()),
@@ -770,7 +811,16 @@ fn classify_operation(
     let Some(map_key) = key.as_deref() else {
         return reject(RejectedDocumentOperationReason::NonMapKey);
     };
-    let expected_id = match parse_account_document_operation_key(map_key) {
+    let (operation_key, hint) = map_key
+        .rsplit_once('/')
+        .filter(|(key, _)| key.len() == OPERATION_KEY_PREFIX.len() + OPERATION_KEY_HEX_BYTES)
+        .map_or((map_key, None), |(key, _)| {
+            (key, key_origin(map_key, descriptor))
+        });
+    if operation_key != map_key && hint.is_none() {
+        return reject(RejectedDocumentOperationReason::OperationDescriptorMismatch);
+    }
+    let expected_id = match parse_account_document_operation_key(operation_key) {
         Ok(id) => id,
         Err(reason) => return reject(reason),
     };
@@ -796,19 +846,13 @@ fn classify_operation(
     let id_body = &signed.unsigned.id_body;
     let carried = descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
         && descriptor.body.partition == 0
-        && [catalog, origins].into_iter().flatten().any(|catalog| {
-            catalog.account_id() == descriptor.account_id
-                && catalog
-                    .descriptor(id_body.document_id)
-                    .is_some_and(|origin| {
-                        origin.scope_id == descriptor.body.scope_id
-                            && origin.document_kind == DocumentKind::ACCOUNT_CORE
-                            && origin.partition == 0
-                            && origin.generation > 0
-                            && origin.generation <= descriptor.body.generation
-                    })
-        });
-    if id_body.account_id != descriptor.account_id
+        && hint
+            .as_ref()
+            .is_some_and(|origin| origin.document_id == id_body.document_id);
+    if hint
+        .as_ref()
+        .is_some_and(|origin| origin.document_id != id_body.document_id)
+        || id_body.account_id != descriptor.account_id
         || (id_body.document_id != descriptor.document_id && !carried)
         || id_body.scope_id != descriptor.body.scope_id
     {
@@ -876,6 +920,7 @@ pub fn parse_account_document_operation_key(
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ExtractedDocument {
+    pub origin_descriptors: Vec<DocumentIdBody>,
     pub operations: Vec<SignedOp>,
     pub rejected: Vec<RejectedDocumentOperation>,
     pub change_count: usize,

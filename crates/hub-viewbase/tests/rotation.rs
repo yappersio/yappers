@@ -50,6 +50,9 @@ struct World {
     governance_operations: Vec<GovernanceEnvelope>,
     governance: CompleteGovernance,
     manifests: ManifestCatalog,
+    origins: std::cell::RefCell<
+        BTreeMap<hub_core::ids::DocumentId, hub_core::governance::DocumentIdBody>,
+    >,
 }
 
 impl World {
@@ -91,6 +94,7 @@ impl World {
             governance_operations,
             governance,
             manifests,
+            origins: Default::default(),
         }
     }
 
@@ -120,7 +124,13 @@ impl World {
     }
 
     fn core(&self, generation: u32) -> AccountDocumentDescriptor {
-        AccountDocumentDescriptor::account_core_generation(self.account_id, generation).unwrap()
+        let descriptor =
+            AccountDocumentDescriptor::account_core_generation(self.account_id, generation)
+                .unwrap();
+        self.origins
+            .borrow_mut()
+            .insert(descriptor.document_id, descriptor.body.clone());
+        descriptor
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -207,18 +217,36 @@ impl View {
     }
 }
 
+fn document_bodies(
+    world: &World,
+    documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>,
+) -> Vec<hub_core::governance::DocumentIdBody> {
+    let mut bodies = BTreeMap::new();
+    for (generation, operations) in documents {
+        let container = world.core(*generation);
+        bodies.insert(container.document_id, container.body);
+        for operation in operations.values() {
+            let id = operation.unsigned.id_body.document_id;
+            bodies.insert(id, world.origins.borrow().get(&id).unwrap().clone());
+        }
+    }
+    bodies.into_values().collect()
+}
+
 /// Folds `documents` as a store holding exactly them does.
 fn fold(world: &World, documents: &BTreeMap<u32, BTreeMap<OperationId, SignedOp>>) -> View {
-    let bodies: Vec<_> = documents
-        .keys()
-        .map(|generation| world.core(*generation).body)
-        .collect();
+    let bodies = document_bodies(world, documents);
     let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
     let mut chains = BTreeMap::<_, Vec<SignedOp>>::new();
     let mut seen = BTreeSet::new();
     let mut rotations = BTreeMap::new();
     for (generation, operations) in documents {
         let extracted = ExtractedDocument {
+            origin_descriptors: bodies
+                .iter()
+                .filter(|body| body.generation < *generation)
+                .cloned()
+                .collect(),
             operations: operations.values().cloned().collect(),
             rejected: Vec::new(),
             change_count: 0,
@@ -505,11 +533,7 @@ impl Device {
         }
         let view = self.view(world);
         if let Some(applied) = view.rotating() {
-            let bodies: Vec<_> = self
-                .documents
-                .keys()
-                .map(|generation| world.core(*generation).body)
-                .collect();
+            let bodies = document_bodies(world, &self.documents);
             let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
             let key = &world.keys[self.index];
             let retention = rotation_retention(
@@ -1037,11 +1061,7 @@ fn a_trailing_device_rotates_and_every_store_keeps_a_few_generations() {
             devices[1].edit_profile(&world, &format!("draft {round}"));
             devices[1].edit_profile(&world, &format!("trailer {round}"));
             let view = devices[1].view(&world);
-            let bodies: Vec<_> = devices[1]
-                .documents
-                .keys()
-                .map(|generation| world.core(*generation).body)
-                .collect();
+            let bodies = document_bodies(&world, &devices[1].documents);
             let catalog = DocumentCatalog::new(world.account_id, &bodies).unwrap();
             let key = &world.keys[1];
             if rotation_trails(

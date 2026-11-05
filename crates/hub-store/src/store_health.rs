@@ -22,7 +22,7 @@
 use std::{
     path::Path,
     sync::{
-        Mutex, PoisonError,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -97,6 +97,7 @@ pub struct VolumeSpace {
 #[derive(Default)]
 pub(crate) struct StoreHealth {
     tables: Mutex<Vec<StoreTableHealth>>,
+    download_reserved: Arc<Mutex<u64>>,
     deferred_run: Mutex<()>,
     deferred_done: AtomicBool,
     relationship_repair_epoch: AtomicU64,
@@ -108,6 +109,89 @@ pub(crate) struct StoreHealth {
     pub(crate) deferred_runs: AtomicU64,
     #[cfg(test)]
     pub(crate) budget_scans: AtomicU64,
+}
+
+/// Process-owned disk admission, held through GET and owner commit. Dropping a
+/// cancelled or failed fetch releases its reservation without a blocking task.
+pub struct BlobDownloadReservation {
+    reserved: Arc<Mutex<u64>>,
+    key: PhysicalBlobKey,
+    bytes: u64,
+    charged: u64,
+}
+impl Drop for BlobDownloadReservation {
+    fn drop(&mut self) {
+        let mut held = self.reserved.lock().unwrap_or_else(PoisonError::into_inner);
+        *held = held.saturating_sub(self.charged);
+    }
+}
+impl BlobDownloadReservation {
+    pub(crate) fn covers(&self, store: &Store, key: PhysicalBlobKey, bytes: u64) -> bool {
+        Arc::ptr_eq(&self.reserved, &store.store_health.download_reserved)
+            && self.key == key
+            && self.bytes == bytes
+    }
+}
+impl Store {
+    /// Reserves a fetched copy's full allocation before any network GET. All
+    /// concurrent transfers using this store share the same admission counter.
+    /// Own content remains admitted below the reserve, as on ordinary owner writes.
+    pub fn reserve_blob_download(
+        &self,
+        key: PhysicalBlobKey,
+        bytes: u64,
+        cache: bool,
+    ) -> Result<BlobDownloadReservation, PhysicalBlobStoreError> {
+        self.reserve_blob_bytes(key, bytes, bytes, cache)
+    }
+    /// A complete blob already occupies disk; only its owner commit remains.
+    pub fn reserve_present_blob(
+        &self,
+        key: PhysicalBlobKey,
+        bytes: u64,
+    ) -> Result<BlobDownloadReservation, PhysicalBlobStoreError> {
+        self.reserve_blob_bytes(key, bytes, 0, false)
+    }
+    fn reserve_blob_bytes(
+        &self,
+        key: PhysicalBlobKey,
+        bytes: u64,
+        charged: u64,
+        cache: bool,
+    ) -> Result<BlobDownloadReservation, PhysicalBlobStoreError> {
+        let mut held = self
+            .store_health
+            .download_reserved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let total = held
+            .checked_add(charged)
+            .ok_or(PhysicalBlobStoreError::StorageFull)?;
+        let available = match self.storage_budget() {
+            StorageBudget::FreeSpace(free) => {
+                free.saturating_sub(CONTENT_STORAGE_FREE_RESERVE_BYTES)
+            }
+            StorageBudget::Fixed(_) => {
+                let status = self.health()?.storage;
+                status.budget_bytes.saturating_sub(
+                    status
+                        .own_bytes
+                        .saturating_add(status.cache_bytes)
+                        .saturating_add(status.pending_bytes),
+                )
+            }
+        };
+        if cache && charged > 0 && total > available {
+            return Err(PhysicalBlobStoreError::StorageFull);
+        }
+        *held = total;
+        Ok(BlobDownloadReservation {
+            reserved: Arc::clone(&self.store_health.download_reserved),
+            key,
+            bytes,
+            charged,
+        })
+    }
 }
 
 /// One check of a table, and how to repair it when the table only holds what

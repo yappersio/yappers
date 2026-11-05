@@ -99,9 +99,15 @@ fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
     let (disk_entries, entries) = (u16_at(tail, end + 8)?, u16_at(tail, end + 10)?);
     let (size, offset) = (u32_at(tail, end + 12)?, u32_at(tail, end + 16)?);
     let zip64 = entries == 0xffff || size == u32::MAX || offset == u32::MAX;
-    let (directory_end, entries, size) = if zip64 {
+    let (directory_end, entries, size, offset) = if zip64 {
         let locator = end.checked_sub(ZIP64_LOCATOR)?;
-        if !tail[locator..].starts_with(b"PK\x06\x07") || u32_at(tail, locator + 16)? != 1 {
+        if !tail[locator..].starts_with(b"PK\x06\x07")
+            || u32_at(tail, locator + 4)? != 0
+            || u32_at(tail, locator + 16)? != 1
+            || disk != 0
+            || directory_disk != 0
+            || disk_entries != entries
+        {
             return None;
         }
         // The locator's offset is the sender's: every sum on it is checked.
@@ -120,24 +126,33 @@ fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
         {
             return None;
         }
-        (record, u64_at(tail, at(32)?)?, u64_at(tail, at(40)?)?)
+        (
+            record,
+            u64_at(tail, at(32)?)?,
+            u64_at(tail, at(40)?)?,
+            u64_at(tail, at(48)?)?,
+        )
     } else {
         if disk != 0 || directory_disk != 0 || disk_entries != entries {
             return None;
         }
-        (end, u64::from(entries), u64::from(size))
+        (end, u64::from(entries), u64::from(size), u64::from(offset))
     };
     if entries > ARCHIVE_SCAN_MAX_ENTRIES || size > ARCHIVE_SCAN_MAX_DIRECTORY_BYTES {
         return None;
     }
     // The directory ends where the end records begin; data prepended to the
     // archive moves the recorded offset, so it is not trusted.
-    let directory = &tail[directory_end.checked_sub(usize::try_from(size).ok()?)?..directory_end];
+    let start = directory_end.checked_sub(usize::try_from(size).ok()?)?;
+    if offset > tail_start.checked_add(start as u64)? {
+        return None;
+    }
+    let directory = &tail[start..directory_end];
     let mut names = Vec::new();
     let mut at: usize = 0;
     for _ in 0..entries {
         let header = directory.get(at..at.checked_add(CENTRAL_HEADER)?)?;
-        if !header.starts_with(b"PK\x01\x02") {
+        if !header.starts_with(b"PK\x01\x02") || u16_at(header, 34)? != 0 {
             return None;
         }
         let flags = u16_at(header, 8)?;
@@ -175,14 +190,23 @@ fn entry_names(tail: &[u8], file_bytes: u64) -> Option<Vec<String>> {
             let len = usize::from(u16_at(extra, field + 2)?);
             let next = field.checked_add(4)?.checked_add(len)?;
             let data = extra.get(field + 4..next)?;
-            if id == UNICODE_PATH_EXTRA && data.len() > 5 {
+            if id == UNICODE_PATH_EXTRA {
+                if data.len() <= 5 || data[0] != 1 {
+                    return None;
+                }
                 names.push(String::from_utf8_lossy(&data[5..]).into_owned());
             }
             field = next;
         }
+        if field != extra.len() {
+            return None;
+        }
         at = extra_end.checked_add(comment_len)?;
+        if at > directory.len() {
+            return None;
+        }
     }
-    Some(names)
+    (at == directory.len()).then_some(names)
 }
 
 /// A name that runs a program, holds another archive, or leaves the folder
@@ -238,6 +262,62 @@ pub(crate) mod tests {
         file.extend_from_slice(&start.to_le_bytes());
         file.extend_from_slice(&[0, 0]);
         file
+    }
+
+    #[test]
+    fn inconsistent_directory_counts_and_field_bounds_fail_closed() {
+        let original = zip(&[("safe.txt", b"ok"), ("run.exe", b"bad")]);
+        for count in [0_u16, 1] {
+            let mut file = original.clone();
+            let end = file.len() - END_MIN;
+            file[end + 8..end + 10].copy_from_slice(&count.to_le_bytes());
+            file[end + 10..end + 12].copy_from_slice(&count.to_le_bytes());
+            assert!(archive_bytes_have_risky_entries(&file));
+        }
+        // ZIP64 has its own two entry counts; consuming the directory is
+        // required there as well, independently of the EOCD sentinels.
+        let end = original.len() - END_MIN;
+        let size = u32_at(&original, end + 12).unwrap() as u64;
+        let offset = u32_at(&original, end + 16).unwrap() as u64;
+        let mut zip64 = original[..end].to_vec();
+        zip64.extend_from_slice(b"PK\x06\x06");
+        zip64.extend_from_slice(&44_u64.to_le_bytes());
+        zip64.extend_from_slice(&[45, 0, 45, 0]);
+        zip64.extend_from_slice(&[0; 8]);
+        zip64.extend_from_slice(&2_u64.to_le_bytes());
+        zip64.extend_from_slice(&2_u64.to_le_bytes());
+        zip64.extend_from_slice(&size.to_le_bytes());
+        zip64.extend_from_slice(&offset.to_le_bytes());
+        zip64.extend_from_slice(b"PK\x06\x07");
+        zip64.extend_from_slice(&0_u32.to_le_bytes());
+        zip64.extend_from_slice(&(end as u64).to_le_bytes());
+        zip64.extend_from_slice(&1_u32.to_le_bytes());
+        let eocd = zip64.len();
+        zip64.extend_from_slice(&original[end..]);
+        zip64[eocd + 8..eocd + 12].fill(255);
+        zip64[eocd + 12..eocd + 20].fill(255);
+        for count in [0_u64, 1] {
+            let mut file = zip64.clone();
+            file[end + 24..end + 32].copy_from_slice(&count.to_le_bytes());
+            file[end + 32..end + 40].copy_from_slice(&count.to_le_bytes());
+            assert!(archive_bytes_have_risky_entries(&file));
+        }
+        let original = zip(&[("safe.txt", b"ok")]);
+        let end = original.len() - END_MIN;
+        let directory = u32_at(&original, end + 16).unwrap() as usize;
+        for field in [28, 30, 32] {
+            // name, extra, comment must fit the directory
+            let mut file = original.clone();
+            file[directory + field..directory + field + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+            assert!(archive_bytes_have_risky_entries(&file));
+        }
+        // A partial extra-field header is invalid even when its enclosing entry fits.
+        let mut file = original;
+        file[directory + 30..directory + 32].copy_from_slice(&1_u16.to_le_bytes());
+        file.insert(end, 0);
+        let size = u32_at(&file, end + 1 + 12).unwrap() + 1;
+        file[end + 1 + 12..end + 1 + 16].copy_from_slice(&size.to_le_bytes());
+        assert!(archive_bytes_have_risky_entries(&file));
     }
 
     #[test]

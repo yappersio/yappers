@@ -122,6 +122,14 @@ pub(super) async fn run_page(
     for group in hashes.chunks(CONCURRENCY) {
         let mut tasks = tokio::task::JoinSet::new();
         for hash in group.iter().copied() {
+            if blobs
+                .download_lease(hash)
+                .await?
+                .is_some_and(|(_, until)| until > now)
+            {
+                page.deferred = true;
+                continue;
+            }
             if crate::run_store_work(|| {
                 app.store()
                     .physical_blobs()
@@ -143,7 +151,9 @@ pub(super) async fn run_page(
                     match admit_checked(app, hash, &checked, now) {
                         Ok(count) => {
                             page.report.admitted_unowned_blobs += count;
-                            if matches!(checked.status(), CiphertextBlobStatus::Partial { .. }) {
+                            if matches!(checked.status(), CiphertextBlobStatus::Partial { .. })
+                                && checked.expired_partial_bytes(now).is_none()
+                            {
                                 page.deferred = true;
                             } else {
                                 blobs.acknowledge_blob_transition(hash).await?;
@@ -302,7 +312,11 @@ fn admit_checked(
     if crate::run_store_work(|| app.store().physical_blobs().get(key))?.is_some() {
         return Ok(0);
     }
-    if let CiphertextBlobStatus::Complete { size } = checked.status()
+    let bytes = match checked.status() {
+        CiphertextBlobStatus::Complete { size } => Some(size),
+        _ => checked.expired_partial_bytes(now),
+    };
+    if let Some(size) = bytes
         && size > 0
     {
         crate::run_store_work(|| app.store().physical_blobs().admit_unowned(key, size, now))?;

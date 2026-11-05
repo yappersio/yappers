@@ -291,7 +291,15 @@ fn rebuild_account_from_store_with_checkpoint(
             ((selector.device_id, selector.device_generation), operations)
         })
         .collect();
-    let documents = DocumentCatalog::new(account_id, document_descriptors)
+    let mut descriptors = document_descriptors.to_vec();
+    descriptors.extend(
+        rotations
+            .values()
+            .flat_map(|rotation| rotation.origin_descriptors().iter().cloned()),
+    );
+    descriptors.sort_by_key(|body| hub_core::governance::derive_document_id(body).ok());
+    descriptors.dedup();
+    let documents = DocumentCatalog::new(account_id, &descriptors)
         .map_err(AccountRebuildError::DocumentCatalog)?;
     let reduced = match admission {
         RebuildAdmission::StoreAdmitted => reduce_store_admitted_account_sources_with_rotation(

@@ -302,6 +302,54 @@ mod tests {
     use hub_core::ids::CiphertextBlobHash;
 
     #[tokio::test]
+    async fn expired_unowned_partial_is_accounted_and_collected_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("payload");
+        std::fs::write(&path, vec![17; 128 * 1024]).unwrap();
+        let source = FilesystemBlobStore::load(directory.path().join("source"))
+            .await
+            .unwrap();
+        let stored = source
+            .import_pinned_ciphertext(&path, ContentId::from_bytes([233; 32]))
+            .await
+            .unwrap();
+        let root = directory.path().join("partial");
+        let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+        blobs
+            .import_partial_for_test(&source, stored.hash, stored.ciphertext_size)
+            .await
+            .unwrap();
+        assert!(matches!(
+            blobs.ciphertext_status(stored.hash).await.unwrap(),
+            CiphertextBlobStatus::Partial { .. }
+        ));
+        blobs.shutdown().await.unwrap();
+        let blobs = FilesystemBlobStore::load(&root).await.unwrap();
+        let app = HubApp::open(Some(&directory.path().join("app"))).unwrap();
+        let now = hub_core::time::unix_now_ms_saturating();
+        reconcile_content_pins(&app, &blobs, now).await.unwrap();
+        let key = PhysicalBlobKey::from_bytes(*stored.hash.as_bytes());
+        assert!(
+            app.store().physical_blobs().get(key).unwrap().is_none(),
+            "live resume retains its journal lease"
+        );
+        blobs.expire_download_for_test(stored.hash).await.unwrap();
+        reconcile_content_pins(&app, &blobs, now).await.unwrap();
+        let record = app.store().physical_blobs().get(key).unwrap().unwrap();
+        assert_eq!(record.exact_bytes, stored.ciphertext_size);
+        crate::collect_next_content_gc(&app, &blobs, record.eligible_after_ms.unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            blobs.ciphertext_status(stored.hash).await.unwrap(),
+            CiphertextBlobStatus::Missing
+        );
+        blobs.shutdown().await.unwrap();
+        source.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn expired_reference_does_not_authorize_persistent_tag() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("ciphertext.bin");

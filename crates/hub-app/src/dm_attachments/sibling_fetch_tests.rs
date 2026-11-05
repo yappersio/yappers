@@ -728,13 +728,18 @@ async fn small_signed_attachment_cannot_import_a_large_blob() {
         .unwrap()
         .spawn()
         .unwrap();
-    fn disk_bytes(path: &std::path::Path) -> u64 {
+    // Metadata database allocation may change while recording the pre-GET lease.
+    // Keep ciphertext, outboard and staging bytes separate from that bookkeeping.
+    fn payload_bytes(path: &std::path::Path) -> u64 {
         std::fs::read_dir(path)
             .unwrap()
             .map(|entry| {
                 let entry = entry.unwrap();
-                if entry.file_type().unwrap().is_dir() {
-                    disk_bytes(&entry.path())
+                let name = entry.file_name();
+                if name == "blobs.db" || name == "pin-journal-v1.redb" {
+                    0
+                } else if entry.file_type().unwrap().is_dir() {
+                    payload_bytes(&entry.path())
                 } else {
                     entry.metadata().unwrap().len()
                 }
@@ -742,7 +747,7 @@ async fn small_signed_attachment_cannot_import_a_large_blob() {
             .sum()
     }
     let blob_root = peer.dir.path().join("blobs");
-    let before = disk_bytes(&blob_root);
+    let before = payload_bytes(&blob_root);
     let attachment = &attachments[0];
     assert!(
         fetch(&peer, sending.account, delivery, attachment)
@@ -790,10 +795,17 @@ async fn small_signed_attachment_cannot_import_a_large_blob() {
             .unwrap(),
         hub_net::CiphertextBlobStatus::Missing
     );
+    assert!(
+        peer.blobs
+            .download_lease(attachment.ciphertext_blob_hash)
+            .await
+            .unwrap()
+            .is_some()
+    );
     assert_eq!(
-        disk_bytes(&blob_root),
+        payload_bytes(&blob_root),
         before,
-        "mismatch must write zero bytes"
+        "mismatch must write zero payload bytes"
     );
     let _ = router.shutdown().await;
     peer.endpoint.close().await;

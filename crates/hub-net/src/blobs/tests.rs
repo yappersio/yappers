@@ -737,3 +737,29 @@ async fn misleading_descriptor_does_not_remove_a_shared_complete_blob() {
     );
     store.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn download_intent_is_durable_and_protects_live_resumes() {
+    let directory = tempfile::tempdir().unwrap();
+    let hash = CiphertextBlobHash::from_bytes([231; 32]);
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    store.begin_download(hash, 1024).await.unwrap();
+    let before = store.download_lease(hash).await.unwrap().unwrap();
+    store.shutdown().await.unwrap();
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    assert_eq!(store.download_lease(hash).await.unwrap(), Some(before));
+    assert!(store.dirty_blob_page(None).await.unwrap().0.contains(&hash));
+    assert!(matches!(
+        store.collect_exact_unpinned_ciphertext(hash).await,
+        Err(BlobStoreError::GcContentInUse)
+    ));
+    store.expire_download_for_test(hash).await.unwrap();
+    let checked = store.checked_ciphertext(hash).await.unwrap();
+    // A nonexistent payload costs no physical owner; a real partial uses its
+    // bounded expected allocation once the persisted resume window expires.
+    assert_eq!(checked.expired_partial_bytes(u64::MAX), None);
+    drop(checked);
+    store.acknowledge_blob_transition(hash).await.unwrap();
+    assert!(store.download_lease(hash).await.unwrap().is_none());
+    store.shutdown().await.unwrap();
+}

@@ -356,6 +356,7 @@ impl Fixture {
                 DocumentActor::new(DeviceId::from_bytes([65; 32]), 1).unwrap(),
                 DocumentLimits::production(),
                 operations,
+                test_origin_catalog(self.account_id),
             )
             .unwrap();
         assert_eq!(merge.refused, 0);
@@ -602,6 +603,7 @@ fn rotated_container_carries_only_earlier_core_generations() {
         actor.clone(),
         limits,
         &[own.clone(), earlier.clone()],
+        test_origin_catalog(fixture.account_id),
     )
     .unwrap();
     let bytes = container.save().unwrap();
@@ -615,7 +617,16 @@ fn rotated_container_carries_only_earlier_core_generations() {
             Err(DocumentError::OperationDescriptorMismatch)
         ));
     }
-    assert!(SignedOpDocument::create_with_operations(core(1), actor, limits, &[earlier]).is_ok());
+    assert!(
+        SignedOpDocument::create_with_operations(
+            core(1),
+            actor,
+            limits,
+            &[earlier],
+            test_origin_catalog(fixture.account_id),
+        )
+        .is_ok()
+    );
     assert!(
         SignedOpDocument::create_with_operations(
             core(1),
@@ -632,6 +643,7 @@ fn rotated_container_carries_only_earlier_core_generations() {
                 })
                 .unwrap(),
             )],
+            test_origin_catalog(fixture.account_id),
         )
         .is_err(),
         "generation one carries nothing"
@@ -791,6 +803,7 @@ fn rotation_crash_points_finish_on_the_next_pass() {
             DocumentActor::new(device.device_id(), device.generation()).unwrap(),
             DocumentLimits::production(),
             std::slice::from_ref(&late_block),
+            test_origin_catalog(fixture.account_id),
         )
         .unwrap();
     let view = fixture.snapshot();
@@ -1246,6 +1259,7 @@ fn a_backup_restores_sparse_original_cores_without_inferring_generation_ranges()
         actor.clone(),
         DocumentLimits::production(),
         std::slice::from_ref(&profile),
+        test_origin_catalog(fixture.account_id),
     )
     .unwrap();
     let mut cold = SignedOpDocument::load(
@@ -1675,6 +1689,7 @@ fn a_later_backup_origin_retains_domain_inert_source_predecessors() {
             DocumentActor::new(sibling.key.device_id(), sibling.key.generation()).unwrap(),
             DocumentLimits::production(),
             std::slice::from_ref(&anchor),
+            test_origin_catalog(fixture.account_id),
         )
         .unwrap();
     assert_eq!(merged.refused, 0);
@@ -1887,4 +1902,18 @@ fn declarations_carry_labels_refresh_daily_and_age_a_silent_sibling() {
     assert!(!app.own_device_inactive(fixture.account_id, key, at(29)));
     assert!(app.own_device_inactive(fixture.account_id, key, at(30)));
     assert!(!app.own_device_inactive(fixture.account_id, own, at(60)));
+}
+
+fn test_origin_catalog(account: AccountId) -> DocumentCatalog {
+    DocumentCatalog::new(
+        account,
+        &(1..=32)
+            .map(|generation| {
+                AccountDocumentDescriptor::account_core_generation(account, generation)
+                    .unwrap()
+                    .body
+            })
+            .collect::<Vec<_>>(),
+    )
+    .unwrap()
 }
