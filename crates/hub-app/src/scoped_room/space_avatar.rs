@@ -131,6 +131,8 @@ impl ScopedRoomUseCases {
     ///
     /// The avatar it replaces is released once the operation commits
     /// (owner decision 2026-10-24, [`Self::release_replaced_space_avatar`]).
+    /// Setting the image the Space already shows, held here, authors nothing
+    /// and returns the current avatar's operation.
     pub async fn set_space_avatar(
         &self,
         device: &DeviceKeyBundle,
@@ -159,6 +161,18 @@ impl ScopedRoomUseCases {
         let validated = hub_net::validate_room_avatar(encoded)?;
         let (image, encoded) = validated.into_parts();
 
+        // The image the Space already shows, held here: nothing to change.
+        let current = precheck_state.space_avatar();
+        let current_hash = current.map(|current| current.avatar.ciphertext_blob_hash);
+        if let Some(current) = current
+            && current.avatar.image.branding_id == image.branding_id
+        {
+            let held = PhysicalBlobKey::from_bytes(*current.avatar.ciphertext_blob_hash.as_bytes());
+            if self.app.store().physical_blobs().is_held(held)? {
+                return Ok(current.operation_id);
+            }
+        }
+
         let staging_directory = staging_directory.to_path_buf();
         let image_for_task = image.clone();
         let task: BlockingContentTask<PreparedSpaceAvatar, ScopedRoomError> =
@@ -174,6 +188,16 @@ impl ScopedRoomUseCases {
             task.wait().await.map_err(ScopedRoomError::from)??;
 
         let content_id = derive_space_avatar_content_id(room_id, image.branding_id);
+        let key = PhysicalBlobKey::from_bytes(*encrypted.avatar.ciphertext_blob_hash.as_bytes());
+        // Test 0.0.1 #23: the physical-blob barrier is held from the import
+        // until the upload's owner is committed. Naming the pin wakes content
+        // reconciliation, which records a held blob with no owner as an
+        // unowned orphan stamped with its own, later clock; the owner added
+        // after that was refused as a time regression
+        // (`PhysicalBlobStoreError::InvalidTime`). The worker admits orphans
+        // under this barrier and finds the owner committed once it gets it.
+        let blob_operation = self.app.acquire_physical_blob_operation().await;
+        self.release_stale_space_avatar_pin(blobs, content_id, current_hash, now_ms).await?;
         blobs
             .import_pinned_scoped_attachment_ciphertext(
                 staging.path(),
@@ -182,14 +206,17 @@ impl ScopedRoomUseCases {
                 encrypted.avatar.ciphertext_bytes,
             )
             .await?;
+        #[cfg(test)]
+        run_custody_hook(&self.app, key, encrypted.avatar.ciphertext_bytes);
         self.app.store().physical_blobs().add_owner(
-            PhysicalBlobKey::from_bytes(*encrypted.avatar.ciphertext_blob_hash.as_bytes()),
+            key,
             encrypted.avatar.ciphertext_bytes,
             PhysicalBlobOwner {
                 kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
             },
             now_ms,
         )?;
+        drop(blob_operation);
         // The blob store took its own copy on import (`add_path` uses
         // `ImportMode::Copy`), the same reasoning `stage_attachments`'s own
         // identical `drop(staging)` comment explains.
@@ -340,6 +367,50 @@ impl ScopedRoomUseCases {
         }
     }
 
+    /// Test 0.0.1 #23: clears what an earlier set of the same image left
+    /// under `content_id` -- the pin and upload of a set that failed after
+    /// its import, or an avatar replaced since and not collected yet -- so
+    /// that pin, naming the older ciphertext, does not refuse this set's own
+    /// as a conflict. Never touches `current`, the Space's current avatar
+    /// ciphertext, nor a pin another owner (a mirrored Space's copy) still
+    /// holds. The caller holds the physical-blob barrier.
+    async fn release_stale_space_avatar_pin(
+        &self,
+        blobs: &FilesystemBlobStore,
+        content_id: ContentId,
+        current: Option<CiphertextBlobHash>,
+        now_ms: u64,
+    ) -> Result<(), ScopedRoomError> {
+        let Some(stale) = blobs.scoped_attachment_pin(content_id).await? else {
+            return Ok(());
+        };
+        if Some(stale.hash) == current {
+            return Ok(());
+        }
+        let key = PhysicalBlobKey::from_bytes(*stale.hash.as_bytes());
+        let physical = self.app.store().physical_blobs();
+        if let Some(record) = physical.get(key)? {
+            physical.remove_owners(&[PhysicalBlobOwnerRemoval {
+                key,
+                exact_bytes: record.exact_bytes,
+                owners: vec![
+                    PhysicalBlobOwner {
+                        kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
+                    },
+                    PhysicalBlobOwner {
+                        kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id),
+                    },
+                ],
+                now_ms,
+            }])?;
+            if !physical.owners(key, 1)?.is_empty() {
+                return Ok(());
+            }
+        }
+        blobs.remove_scoped_attachment_pin_if_hash(stale).await?;
+        Ok(())
+    }
+
     /// Reads and verifies `room_id`'s current Space avatar image (ADR 0055
     /// plan slice S24b, owner decision 22): `Ok(None)` when the Space has no
     /// avatar set, [`ScopedRoomError::SpaceAvatarNotDownloaded`] when one is
@@ -471,4 +542,44 @@ fn encrypt_space_avatar_to_staging(
     std::io::Write::write_all(staging.as_file_mut(), &encrypted.ciphertext)?;
     staging.as_file().sync_all()?;
     Ok(PreparedSpaceAvatar { staging, encrypted })
+}
+
+/// What a test runs where content reconciliation may act on the imported
+/// avatar ciphertext before its owner is committed: the app, the blob key and
+/// its size.
+#[cfg(test)]
+type CustodyHook = Box<dyn FnMut(&crate::HubApp, PhysicalBlobKey, u64)>;
+
+#[cfg(test)]
+thread_local! {
+    static CUSTODY_HOOK: std::cell::RefCell<Option<CustodyHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Clears the hook [`set_custody_hook`] installed when dropped.
+#[cfg(test)]
+pub(super) struct CustodyHookGuard;
+
+#[cfg(test)]
+impl Drop for CustodyHookGuard {
+    fn drop(&mut self) {
+        CUSTODY_HOOK.with(|slot| slot.borrow_mut().take());
+    }
+}
+
+/// Runs `hook` in every [`ScopedRoomUseCases::set_space_avatar`] on this
+/// thread between the ciphertext's import and its owner's commit.
+#[cfg(test)]
+pub(super) fn set_custody_hook(hook: CustodyHook) -> CustodyHookGuard {
+    CUSTODY_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
+    CustodyHookGuard
+}
+
+#[cfg(test)]
+fn run_custody_hook(app: &crate::HubApp, key: PhysicalBlobKey, bytes: u64) {
+    CUSTODY_HOOK.with(|slot| {
+        if let Some(hook) = slot.borrow_mut().as_mut() {
+            hook(app, key, bytes);
+        }
+    });
 }
