@@ -133,7 +133,7 @@ describe("ScopedSpacesDashboardNav: cross-Space attention and voice", () => {
 
   it("blocks other voice joins during a pending operation without claiming they are already joining", () => {
     const html = render(SPACES, "en", { ...IDLE_VOICE, busy: true, joiningChannelId: null });
-    const buttons = descendants(list(html, "Live voice"), (node) => node.attrs["data-scope"] === "button" && node.attrs["data-part"] === "root");
+    const buttons = descendants(list(html, "Live voice"), (node) => node.attrs["data-part"] === "voice-row");
     expect(buttons.map((button) => button.attrs["aria-disabled"])).toEqual(["true", "true"]);
     expect(buttons.map((button) => button.attrs["aria-busy"])).toEqual([undefined, undefined]);
   });

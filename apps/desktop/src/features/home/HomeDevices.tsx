@@ -17,7 +17,6 @@ import {
   deviceTargetKey,
 } from "../devices/deviceModel";
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { HomePanel } from "./HomePanel";
@@ -110,28 +109,23 @@ export function HomeDevices({
                     <Laptop size={16} />
                   </span>
                   <span data-scope="home-devices" data-part="device-copy" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-copy">
-                    <span data-scope="home-devices" data-part="device-name" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-name">
+                    <span data-scope="home-devices" data-part="device-name" data-type="author" data-user-text="" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-name">
                       {nameOf(device)}
                     </span>
                     <span data-scope="home-devices" data-part="device-meta" data-type="caption" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-meta">
+                      {/* This device's row names its machine too; another's name already is it. */}
+                      {device.isLocal && device.name !== null && <>
+                        <span data-user-text="">{device.name}</span>
+                        <span aria-hidden="true">{" \u00b7 "}</span>
+                      </>}
                       {messages.devices.status(device.status)}
                       {/* A removed device has no connection to show, nor its separator. */}
                       {device.status !== "revoked" && <>
-                        <span aria-hidden="true">{" · "}</span>
+                        <span aria-hidden="true">{" \u00b7 "}</span>
                         <DeviceConnectionCue accountId={accountId} device={device} />
                       </>}
-                      <span aria-hidden="true">{" · "}</span>
-                      <span data-scope="home-devices" data-part="device-id" data-numeric="" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-device-id">
-                        {shortId(device.deviceId)}
-                      </span>
                     </span>
                   </span>
-                  <span
-                    data-scope="home-devices"
-                    data-part="state-dot"
-                    data-connection={connections.get(deviceTargetKey(device))?.state ?? "unknown"}
-                    aria-hidden="true" className="hub-has-scope hub-scope-home-devices hub-has-part hub-part-state-dot"
-                  />
                 </button>
               </li>
             ))}

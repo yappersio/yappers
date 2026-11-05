@@ -142,6 +142,12 @@ describe("Device names", () => {
     expect(deviceDisplayName(remote, trCatalog.devices)).toBe("3fa9c2b cihaz\u{131}");
   });
 
+  it("names another device by its machine when this machine knows it", () => {
+    const remote = { ...device("3fa9c2b1d0e4", 2, "active", false), name: "Studio-Mac" };
+    expect(deviceDisplayName(remote, enCatalog.devices)).toBe("Studio-Mac");
+    expect(deviceDisplayName({ ...remote, isLocal: true }, enCatalog.devices)).toBe("This device");
+  });
+
   it("does not name a device by its key version, which is a technical detail", () => {
     const first = device("3fa9c2b1d0e4", 1, "active", false);
     const second = device("3fa9c2b1d0e4", 2, "active", false);

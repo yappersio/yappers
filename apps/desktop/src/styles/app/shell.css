@@ -1310,6 +1310,12 @@
   font: var(--hub-type-micro);
 }
 
+/* A label sits on a plate of its map's ground, so a centred node's name ("This device") never
+   sits on the edges that leave it (test 0.0.1 #5). */
+.hub-scope-link-map.hub-part-label-ground {
+  fill: var(--hub-surface-sunken);
+}
+
 .hub-scope-voice-stage-decor.hub-part-root {
   position: absolute;
   inset: 0;

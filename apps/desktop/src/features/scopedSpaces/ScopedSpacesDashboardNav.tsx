@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { Hash, Lock, Volume2 } from "lucide-react";
+import { Hash, Lock, UsersRound, Volume2 } from "lucide-react";
 import type { MouseEvent, ReactNode } from "react";
 import { Link } from "react-router";
 
@@ -10,7 +10,7 @@ import type { ScopedDashboardChannel } from "../../bridge/scopedSpacesDashboardB
 import { useI18n } from "../../i18n/I18nProvider";
 import { GameIconWithFallback } from "../../shared/ui/icons/game/GameIconWithFallback";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
-import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubListRow } from "../../shared/ui/primitive/HubListRow";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
@@ -37,7 +37,6 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
   const rows = deriveScopedDashboardChannelRows(ordered);
   const pending = spaces.some((space) => space.channels === null);
   const unknown = loading ? text.dashboardLoading : text.dashboardUnknown;
-  const numbers = new Intl.NumberFormat(localeTag);
 
   return <div data-scope="spaces-dashboard-nav" data-part="root" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-root">
     <section aria-labelledby="dashboard-nav-spaces-title">
@@ -55,7 +54,7 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
           {rows.unread.map(({ space, channel }) => <li key={`${space.spaceId}:${channel.channelId}`}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
-              <span data-scope="spaces-dashboard-nav" data-part="channel-name" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-channel-name">
+              <span data-scope="spaces-dashboard-nav" data-part="channel-name" data-type="nav-item" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-channel-name">
                 {channel.name}
               </span>
               <span data-scope="spaces-dashboard-nav" data-part="space-name" data-type="caption"
@@ -74,18 +73,29 @@ export function ScopedSpacesDashboardNav({ accountId, spaces, voice, loading = t
             const connected = voice.connected?.spaceId === space.spaceId &&
               voice.connected.channelId === channel.channelId;
             const joining = voice.busy && voice.joiningChannelId === channel.channelId;
+            const blocked = voice.busy && !connected;
+            // A drawer row like the others: icon, the room over its Space, the people at the end.
             return <li key={`${space.spaceId}:${channel.channelId}`}>
-              <HubButton type="button" variant="quiet" size="sm" disabled={voice.busy && !connected}
-                busy={joining} icon={<Volume2 />} aria-describedby={`dashboard-nav-room-${space.spaceId}-${channel.channelId}-people`} aria-label={connected ?
+              {/* Blocked joins stay focusable (aria-disabled), as the shared buttons do. */}
+              <button type="button" aria-disabled={blocked || undefined} aria-busy={joining || undefined}
+                data-scope="spaces-dashboard-nav" data-part="voice-row" data-connected={connected ? "" : undefined}
+                aria-describedby={`dashboard-nav-room-${space.spaceId}-${channel.channelId}-people`} aria-label={connected ?
                   messages.voice.connectedChannel(channel.name) :
                   messages.voice.joinChannel(text.dashboardChannelInSpace(channel.name, space.name))}
-                onClick={(event) => voice.onJoin(space.spaceId, channel.channelId, event)}>
-                <span data-scope="spaces-dashboard-nav" data-part="voice-copy" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-voice-copy">
-                  <span data-user-text="">{channel.name}</span>
-                  <span data-type="caption" data-user-text="">{space.name}</span>
+                onClick={(event) => { if (!blocked) voice.onJoin(space.spaceId, channel.channelId, event); }}
+                className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-voice-row">
+                <span data-scope="spaces-dashboard" data-part="channel-icon" aria-hidden="true" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-icon">
+                  {joining ? <HubSpinner size={16} /> : <Volume2 />}
                 </span>
-                <span id={`dashboard-nav-room-${space.spaceId}-${channel.channelId}-people`} data-numeric="">{text.dashboardVoicePeople(channel.participants.length,numbers.format(channel.participants.length))}</span>
-              </HubButton>
+                <span data-scope="spaces-dashboard-nav" data-part="channel-name" data-type="nav-item" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-channel-name">
+                  {channel.name}
+                </span>
+                <span data-scope="spaces-dashboard-nav" data-part="space-name" data-type="caption" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard-nav hub-has-part hub-part-space-name">
+                  {space.name}
+                </span>
+                <VoicePeopleCount id={`dashboard-nav-room-${space.spaceId}-${channel.channelId}-people`}
+                  count={channel.participants.length} />
+              </button>
             </li>;
           })}
         </ul>}
@@ -118,6 +128,21 @@ function DashboardSpaceNavRow({ accountId, space }: { accountId: string; space: 
           partial={space.mentionsPartial} />} />
     </Link>
   </li>;
+}
+
+/**
+ * How many people are in a voice room: a person icon and the number, at a row's end (test 0.0.1
+ * #21); the words ("5 people") are for assistive technology, which `id` lets a row's button cite.
+ */
+export function VoicePeopleCount({ id, count }: { id: string; count: number }) {
+  const { localeTag, messages } = useI18n();
+  const formatted = new Intl.NumberFormat(localeTag).format(count);
+  return <span id={id} data-scope="spaces-dashboard" data-part="people-count" data-type="meta"
+    className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-people-count">
+    <UsersRound aria-hidden="true" size={14} />
+    <span aria-hidden="true" data-numeric="">{formatted}</span>
+    <HubVisuallyHidden>{messages.scopedSpaces.dashboardVoicePeople(count, formatted)}</HubVisuallyHidden>
+  </span>;
 }
 
 /**

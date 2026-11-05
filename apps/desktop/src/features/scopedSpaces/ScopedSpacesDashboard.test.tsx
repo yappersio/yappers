@@ -78,9 +78,10 @@ describe("ScopedSpacesDashboard", () => {
     expect(byRole(html, "list", "Spaces by latest activity")).not.toBeNull();
     expect(byRole(html, "list", "Spaces")).not.toBeNull();
     expect(parts(html, "card").map((card) => card.attrs["data-space-id"])).toEqual([SPACE, SECOND]);
-    expect(parts(html, "action-card")).toHaveLength(2);
+    // Create and Join are compact header actions, never cards of their own (#22).
+    expect(parts(html, "action-card")).toHaveLength(0);
     expect(byRole(html, "button", "Create Space")).not.toBeNull();
-    expect(byRole(html, "button", "Join with a code or link")).not.toBeNull();
+    expect(byRole(html, "button", "Join a Space")).not.toBeNull();
   });
 
   it("shows truthful counts, capped unread badges, activity, real channel links and named voice participants", () => {
@@ -159,7 +160,7 @@ describe("ScopedSpacesDashboard", () => {
     const html = render({ errorCode: "state_unavailable" }, "tr");
     expect(byRole(html, "combobox", "Space'leri sırala")).not.toBeNull();
     expect(byRole(html, "button", "Space oluştur")).not.toBeNull();
-    expect(byRole(html, "button", "Kodla katıl")).not.toBeNull();
+    expect(byRole(html, "button", "Bir Space'e katıl")).not.toBeNull();
     expect(html).toContain("Space&#x27;ler yenilenemedi");
     expect(html).toContain("8 üye");
     expect(html).toContain("Zebra Crew");

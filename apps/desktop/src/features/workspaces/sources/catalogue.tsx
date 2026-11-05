@@ -7,12 +7,17 @@ import { shortId } from "../../../shared/format/shortId";
 import { useGroups } from "../../groups/groupData";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "../../scopedSpaces/scopedSpaceQueries";
 import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
+import { sharerName } from "./sharerName";
+import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore, useScopedSpaceQueries, useScopedSpaceQuery } from "../../scopedSpaces/scopedSpaceQueryStore";
 import type { WorkspaceSource } from "../model/types";
 
 export interface WorkspaceSourceOption { source: WorkspaceSource; title: string; subtitle?: string; kind: WorkspaceSource["kind"] }
 export function useWorkspaceCatalogue(accountId: string, contacts: readonly ContactSnapshot[]) {
-  const { localeTag } = useI18n();
+  const { localeTag, messages } = useI18n();
+  const localName = useCanonicalStore(state => state.loadState.kind === "ready" &&
+    state.loadState.snapshot.account.state === "ready"
+    ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
   const tr = localeTag.startsWith("tr");
   const streams = useStore(streamers.store, state => state.entries);
   const list = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
@@ -37,11 +42,12 @@ export function useWorkspaceCatalogue(accountId: string, contacts: readonly Cont
     if (item.source.kind === "voice") {
       const voice = item.source;
       const live = streams[`${voice.spaceId}:${voice.channelId}`]?.streamers ?? [];
-      const shares: WorkspaceSourceOption[] = live.map(peer => ({ source: { kind: "share", spaceId: voice.spaceId, channelId: voice.channelId, streamId: peerKey(peer) }, kind: "share", title: `${tr ? "Ekran" : "Screen"} · ${contacts.find(contact => contact.accountId === peer.accountId)?.profile?.displayName ?? shortId(peer.accountId)}`, subtitle: item.title }));
+      const local = { accountId, name: localName, youLabel: messages.scopedSpaces.authorYou };
+      const shares: WorkspaceSourceOption[] = live.map(peer => ({ source: { kind: "share", spaceId: voice.spaceId, channelId: voice.channelId, streamId: peerKey(peer) }, kind: "share", title: `${messages.screenShare.screen} · ${sharerName(peer.accountId, voice, local, contacts)}`, subtitle: item.title }));
       return [item, ...shares];
     }
     return [item];
-  }), [items, streams, contacts, tr]);
+  }), [items, streams, contacts, tr, accountId, localName, messages]);
   const spaceRows = useMemo(() => spaces.map((space, i) => ({ id: space.spaceId, name: space.name, loaded: entries[i]?.kind === "channels" })), [spaces, entries]);
   return { items: options, loading: list === null || list.status === "loading" || groups.loading, spaces: spaceRows, loadSpace };
 }

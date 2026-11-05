@@ -23,7 +23,7 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
-import { defaultSpacePlace, useSpaceArt } from "../../state/appearance/spaceArtStore";
+import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import type { CatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useCatalogBackground } from "../../shared/ui/art/useCatalogBackground";
@@ -33,7 +33,7 @@ import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 
 import { ScopedSpaceAvatar } from "./ScopedSpaceAvatar";
 import { ScopedDashboardChannelLink, ScopedDashboardCounts, ScopedSpacesDashboardNav,
-  type ScopedDashboardVoiceActions } from "./ScopedSpacesDashboardNav";
+  type ScopedDashboardVoiceActions, VoicePeopleCount } from "./ScopedSpacesDashboardNav";
 import { filterScopedDashboardSpaces, recentScopedDashboardChannels, sortScopedDashboardSpaces,
   type ScopedDashboardSort, type ScopedDashboardSpace } from "./scopedSpacesDashboardModel";
 import { scopedAuthor, scopedMemberNames } from "./scopedTimelineAdapter";
@@ -133,8 +133,17 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
     {!mobile && <StageHeaderSlot>
       <div data-scope="spaces-dashboard" data-part="header" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-header">
         <h1 data-type="page-title" data-route-focus-fallback="" tabIndex={-1}>{text.dashboardTitle}</h1>
-        {/* The select's value says what it sorts by: its name stays for assistive technology only. */}
-        {sortControl}
+        {/* Create and Join are compact actions beside the sort, never cards of their own (#22).
+            The select's value says what it sorts by: its name stays for assistive technology. */}
+        <div data-scope="spaces-dashboard" data-part="actions" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-actions">
+          <HubButton type="button" variant="secondary" size="sm" icon={<Plus />} onClick={onCreate}>
+            {text.createSpace}
+          </HubButton>
+          <HubButton type="button" variant="secondary" size="sm" icon={<Link2 />} onClick={onJoin}>
+            {text.joinWithLinkTitle}
+          </HubButton>
+          {sortControl}
+        </div>
       </div>
     </StageHeaderSlot>}
     <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
@@ -167,14 +176,6 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
         {shown.map((space) => mobile ? <MobileSpaceRow key={space.spaceId} accountId={accountId} space={space} /> :
           <DashboardSpaceCard key={space.spaceId} accountId={accountId} space={space}
             contacts={contacts} localName={localName} voice={voice} loading={loading} />)}
-        {!mobile && <li data-scope="spaces-dashboard" data-part="action-cell" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-cell">
-          <DashboardActionCard artSeed="create-space">
-            <HubButton type="button" variant="secondary" icon={<Plus />} onClick={onCreate}>{text.createSpace}</HubButton>
-          </DashboardActionCard>
-          <DashboardActionCard artSeed="join-space">
-            <HubButton type="button" variant="secondary" icon={<Link2 />} onClick={onJoin}>{text.joinWithLink}</HubButton>
-          </DashboardActionCard>
-        </li>}
       </ul>
       <div data-scope="spaces-dashboard" data-part="voice-feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-voice-feedback">
         {voiceError !== null && <span data-type="caption">{text.errorMessage(voiceError)}</span>}
@@ -224,17 +225,6 @@ function DashboardBanner({ id }: { id: CatalogImageId }) {
   );
 }
 
-/** Create and Join: one button each over a picture from the look's own backdrop catalog. */
-function DashboardActionCard({ artSeed, children }: { artSeed: string; children: ReactNode }) {
-  const look = useStore(appliedAppearanceStore, (state) => state.effective.look);
-  return (
-    <div data-scope="spaces-dashboard" data-part="action-card" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-action-card">
-      <DashboardBanner id={defaultSpacePlace(artSeed, look).id} />
-      {children}
-    </div>
-  );
-}
-
 function DashboardSpaceCard({ accountId, space, contacts, localName, voice, loading }: {
   accountId: string; space: ScopedDashboardSpace; contacts: readonly ContactSnapshot[];
   localName: string | null; voice: ScopedDashboardVoiceActions; loading: boolean;
@@ -276,6 +266,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
           partial={space.mentionsPartial} />
         </span>
       </Link>
+      <div data-scope="spaces-dashboard" data-part="body" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-body">
       <div data-scope="spaces-dashboard" data-part="facts" data-type="caption" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-facts">
         <span>{space.memberCount === null ? text.dashboardUnknown :
           text.dashboardMembers(space.memberCount,numbers.format(space.memberCount))}</span>
@@ -297,7 +288,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
           <ul aria-label={text.dashboardRecentTitle}>{recent.map((channel) => <li key={channel.channelId}>
             <ScopedDashboardChannelLink accountId={accountId} spaceId={space.spaceId}
               spaceName={space.name} channel={channel}>
-              <span data-scope="spaces-dashboard" data-part="channel-name" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-name">
+              <span data-scope="spaces-dashboard" data-part="channel-name" data-type="nav-item" data-user-text="" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-channel-name">
                 {channel.name}
               </span>
               <ScopedDashboardCounts unread={channel.unreadCount} mentions={channel.mentionCount}
@@ -319,6 +310,7 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
           {text.dashboardVoiceMore(numbers.format(channels.length - SHOWN_VOICE_CHANNELS))}
         </DashboardMoreLink>}
       </section>}
+      </div>
     </article>
   </li>;
 }
@@ -357,7 +349,8 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
       disabled={voice.busy && !connected} aria-describedby={channel.participants.length>0?`dashboard-room-${spaceId}-${channel.channelId}-people`:undefined} aria-label={connected ? messages.voice.connectedChannel(channel.name) :
         messages.voice.joinChannel(channel.name)} onClick={(event) => voice.onJoin(spaceId, channel.channelId, event)}>
       <span data-user-text="">{channel.name}</span>
-      {channel.participants.length>0&&<span id={`dashboard-room-${spaceId}-${channel.channelId}-people`} data-numeric="">{messages.scopedSpaces.dashboardVoicePeople(channel.participants.length,new Intl.NumberFormat(localeTag).format(channel.participants.length))}</span>}
+      {channel.participants.length>0&&<VoicePeopleCount id={`dashboard-room-${spaceId}-${channel.channelId}-people`}
+        count={channel.participants.length} />}
     </HubButton>
     {channel.participants.length === 0 ? <p data-type="caption">{messages.scopedSpaces.dashboardVoiceEmpty}</p> :
       people(channel.participants.slice(0, SHOWN_PARTICIPANTS))}

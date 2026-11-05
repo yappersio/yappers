@@ -70,7 +70,7 @@
     overflow:hidden;
     text-overflow:ellipsis;
     white-space:nowrap;
-    font:var(--hub-type-label);
+    font:var(--hub-type-author);
   }
   .call-strip-label small {
     color:var(--hub-text-secondary);

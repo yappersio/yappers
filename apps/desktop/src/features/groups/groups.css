@@ -9,20 +9,23 @@
 }
 
 @layer hub.features {
-  .group-chat-list { display: grid; gap: 10px; padding: 12px; min-inline-size: 0; }
-  .group-list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--hub-text-primary); }
-  .group-list-toolbar strong { font-family: var(--hub-font-display); font-size: 18px; }
+  /* In the Messages drawer the list follows every drawer's structure: a section-label heading row,
+     rows of a nav-item title over a caption, quiet left-aligned notes (test 0.0.1 #21). */
+  .group-chat-list { display: grid; gap: var(--hub-space-2); padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4); min-inline-size: 0; }
+  /* Inside the Messages drawer the column's own insets already hold it. */
+  .hub-scope-messages-nav .group-chat-list { padding: 0; }
+  .group-list-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--hub-space-2); min-block-size: var(--hub-control-sm); padding-inline: var(--hub-space-2); color: var(--hub-text-tertiary); }
   .group-chat-rows,.group-member-list { list-style: none; margin: 0; padding: 0; }
   .group-chat-row { display: flex; align-items: center; border-block-end: var(--hub-line-width,1px) solid var(--hub-line-subtle); min-inline-size: 0; }
   .group-chat-link { flex: 1; min-inline-size: 0; display: flex; align-items: center; gap: 12px; padding: 14px 2px; color: var(--hub-text-primary); text-decoration: none; }
   .group-chat-link:focus-visible { outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring); outline-offset: -2px; }
   .group-row-body { min-inline-size: 0; flex: 1; display: grid; gap: 5px; }
-  .group-row-name { font-weight: 650; font-size: 15px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .group-row-preview { color: var(--hub-text-secondary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
-  .group-row-flags { display: flex; align-items: center; gap: 6px; min-block-size: 14px; color: var(--hub-text-secondary); font-size: 11px; }
-  .group-row-meta { align-self: stretch; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 8px; padding-block: 4px; font-size: 11px; color: var(--hub-text-secondary); font-variant-numeric: tabular-nums; }
-  .group-unread { display: grid; place-items: center; min-inline-size: 22px; block-size: 22px; padding-inline: 5px; border-radius: var(--hub-radius-badge); background: var(--hub-accent); color: var(--hub-text-on-accent); font-weight: 700; }
-  .group-list-empty { padding: 28px 16px; color: var(--hub-text-secondary); text-align: center; line-height: 1.5; }
+  .group-row-name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .group-row-preview { color: var(--hub-text-secondary); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .group-row-flags { display: flex; align-items: center; gap: 6px; min-block-size: 14px; color: var(--hub-text-secondary); }
+  .group-row-meta { align-self: stretch; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; gap: 8px; padding-block: 4px; font: var(--hub-type-meta); color: var(--hub-text-secondary); font-variant-numeric: tabular-nums; }
+  .group-unread { display: grid; place-items: center; min-inline-size: 22px; block-size: 22px; padding-inline: 5px; border-radius: var(--hub-radius-badge); background: var(--hub-accent); color: var(--hub-text-on-accent); font: var(--hub-type-badge); }
+  .group-list-empty { margin: 0; padding: var(--hub-space-1) var(--hub-space-2); color: var(--hub-text-tertiary); }
   .group-caption { color: var(--hub-text-secondary); font-size: 13px; line-height: 1.55; }
   .group-form { display: grid; gap: 16px; }
   .group-form > label { display: grid; gap: 8px; color: var(--hub-text-primary); font-size: 14px; }
@@ -71,7 +74,6 @@
   [data-platform="mobile"] .group-chat-stage { flex: 1; }
   [data-platform="mobile"] .mobile-header-title { min-inline-size: 0; flex: 1; }
   .hub-exp-pixel .group-chat-row,.hub-exp-pixel .group-member-list li { border-block-end-width: var(--hub-px); }
-  .hub-exp-relay .group-row-name,.hub-exp-relay .group-list-toolbar strong { font-family: var(--hub-font-label); }
 }
 
 @layer hub.features {

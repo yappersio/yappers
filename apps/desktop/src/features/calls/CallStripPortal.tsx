@@ -1,7 +1,9 @@
-import { StageNoticeSlot } from "../../app/shell/RegionSlots";
+import { useLocation } from "react-router";
+import { StageNoticeSlot, useNavColumnCollapsed } from "../../app/shell/RegionSlots";
 import { useStageNotices } from "../../app/shell/StageFrame";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { CallStrip } from "./CallStrip";
+import { callStripShown } from "./callStripPlacement";
 import { useCallStrip } from "./useCallStrip";
 
 /** The desktop's call strip over the stage; a phone shows its own in the voice bar. */
@@ -10,7 +12,8 @@ export function CallStripPortal() {
 }
 
 function DesktopCallStrip() {
-  const model = useCallStrip();
-  useStageNotices(model !== null);
-  return model && <StageNoticeSlot><CallStrip model={model} /></StageNoticeSlot>;
+  const model = useCallStrip(), { pathname } = useLocation(), navHidden = useNavColumnCollapsed();
+  const shown = model !== null && callStripShown(pathname, model, navHidden);
+  useStageNotices(shown);
+  return shown && model !== null && <StageNoticeSlot><CallStrip model={model} /></StageNoticeSlot>;
 }

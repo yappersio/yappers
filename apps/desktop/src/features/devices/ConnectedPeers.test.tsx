@@ -7,7 +7,7 @@ import { deviceMessages as en } from "../../i18n/catalogs/en/devices";
 import { deviceMessages as tr } from "../../i18n/catalogs/tr/devices";
 import { summariseLinkMap } from "../../shared/theme/linkMapModel";
 import { ConnectedPeersView } from "./ConnectedPeers";
-import { connectedPeersMap } from "./connectedPeersModel";
+import { connectedPeerNames, connectedPeersMap } from "./connectedPeersModel";
 import type { ConnectedPeersQueryState } from "./connectedPeersQuery";
 
 const peer = (id: string, paths: ConnectedPeer["paths"]): ConnectedPeer => ({ endpointId: id.repeat(64),
@@ -60,7 +60,7 @@ describe("Connected peers presentation", () => {
   );
   it("shows mixed/unknown as connected with neutral geometry, keeps same-account devices distinct", () => {
     const data = snapshot({ partial: true, peers: [peer("c", ["direct", "relayed"]), peer("d", ["unknown"])] });
-    const map = connectedPeersMap(data, en);
+    const map = connectedPeersMap(data, en, connectedPeerNames(data, en, () => null));
     expect(map.edges.every(edge => edge.path === null && edge.connected && !edge.live)).toBe(true);
     expect(map.nodes).toHaveLength(3);
     expect(summariseLinkMap(map.nodes, map.edges).status).toEqual({ kind: "live", links: 2 });
@@ -74,5 +74,14 @@ describe("Connected peers presentation", () => {
     const html = render(snapshot({ peers: [{ ...peer("c", ["direct"]), rttMs: 0, connectionCount: 2 }] }), "tr");
     expect(html).toContain("Bağlantılar"); expect(html).toContain("Doğrudan");
     expect(html).toContain("En kısa gecikme"); expect(html).not.toContain("127.0.0.1");
+  });
+  it("names a friend by their name and numbers the peers it cannot name, so labels fit", () => {
+    const friend = { ...peer("e", ["direct"]), accountId: "f".repeat(64) };
+    const data = snapshot({ peers: [peer("c", ["direct"]), friend, peer("d", ["relayed"])] });
+    const names = connectedPeerNames(data, en,
+      (accountId) => accountId === "f".repeat(64) ? "sam" : null);
+    expect([...names.values()]).toEqual(["Other 1", "sam", "Other 2"]);
+    expect(connectedPeersMap(data, en, names).nodes.map((node) => node.label))
+      .toEqual(["This device", "Other 1", "sam", "Other 2"]);
   });
 });

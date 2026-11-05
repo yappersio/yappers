@@ -7,7 +7,8 @@ import { SourceUnavailable } from "./WorkspaceSourceContent";
 import { useWorkspaceScopedData } from "./useWorkspaceScopedData";
 import { sourceAvailability } from "./sourceModel";
 import { useI18n } from "../../../i18n/I18nProvider";
-import { shortId } from "../../../shared/format/shortId";
+import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
+import { sharerName } from "./sharerName";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { ConnectedVoiceListRow, ConnectedVoiceTile, useVoiceChannelView } from "../../scopedSpaces/ScopedVoiceStage";
 import { scopedVoiceStore, useScopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
@@ -70,7 +71,12 @@ export function WorkspaceShareContent(props: WorkspaceSourceContentProps) {
   return <ShareBody {...props} spaceId={data.spaceId} channelId={data.channelId} />;
 }
 function ShareBody({ accountId, source, contacts, spaceId, channelId }: WorkspaceSourceContentProps & { spaceId: string; channelId: string }) {
-  const { localeTag } = useI18n(), tr = localeTag.startsWith("tr");
+  const { localeTag, messages } = useI18n(), tr = localeTag.startsWith("tr");
+  const localName = useCanonicalStore(state => state.loadState.kind === "ready" &&
+    state.loadState.snapshot.account.state === "ready"
+    ? state.loadState.snapshot.account.profile?.displayName ?? null : null);
+  const nameOf = (peerAccountId: string) => sharerName(peerAccountId, { spaceId, channelId },
+    { accountId, name: localName, youLabel: messages.scopedSpaces.authorYou }, contacts);
   const call = useScopedVoiceStore(state => state.voice?.channel);
   const [request, setRequest] = useState<StreamPeer | null>(null);
   const entry = useStore(streamers.store, state => state.entries[streamersKey(spaceId, channelId)]);
@@ -99,9 +105,9 @@ function ShareBody({ accountId, source, contacts, spaceId, channelId }: Workspac
     });
     return () => { latest = false; };
   }, [request]);
-  if (matches && watchStageShown(watch)) return <StreamStage name={contacts.find(contact => contact.accountId === watched.accountId)?.profile?.displayName ?? shortId(watched.accountId)} />;
+  if (matches && watchStageShown(watch)) return <StreamStage name={nameOf(watched.accountId)} />;
   if (entry === undefined || entry.status === "loading") return <SourceUnavailable loading />;
   if (entry.status === "error" && peers.length === 0) return <SourceUnavailable onRetry={() => void streamers.fetch(spaceId, channelId)} />;
   const choices = selected ? peers.filter(peer => peerKey(peer) === selected) : peers;
-  return <div className="workspace-voice">{error && <p role="alert">{error}</p>}{choices.length === 0 ? <p role="status">{selected ? (tr ? "Ekran paylaşımı sona erdi." : "Screen share ended.") : (tr ? "Şu anda ekran paylaşan yok." : "No one is sharing their screen.")}</p> : choices.map(peer => <HubButton key={peerKey(peer)} onClick={() => { setError(null); setRequest(peer); }}>{contacts.find(contact => contact.accountId === peer.accountId)?.profile?.displayName ?? shortId(peer.accountId)} · {tr ? "İzle" : "Watch"}</HubButton>)}</div>;
+  return <div className="workspace-voice">{error && <p role="alert">{error}</p>}{choices.length === 0 ? <p role="status">{selected ? (tr ? "Ekran paylaşımı sona erdi." : "Screen share ended.") : (tr ? "Şu anda ekran paylaşan yok." : "No one is sharing their screen.")}</p> : choices.map(peer => <HubButton key={peerKey(peer)} onClick={() => { setError(null); setRequest(peer); }}>{nameOf(peer.accountId)} · {tr ? "İzle" : "Watch"}</HubButton>)}</div>;
 }

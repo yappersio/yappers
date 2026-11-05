@@ -61,6 +61,27 @@
   cursor: pointer;
 }
 
+.hub-scope-people-nav.hub-part-share {
+  display: grid;
+  gap: var(--hub-space-2);
+  min-width: 0;
+}
+
+/* The friend code's heading lines up with the column's other section headings. */
+.hub-scope-people-nav .hub-scope-friend-code.hub-part-title {
+  display: flex;
+  align-items: center;
+  min-height: var(--hub-control-sm);
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+
+/* While the code is hidden for a screen share, its note starts where the rows' labels start. */
+.hub-scope-people-nav .hub-scope-short-code.hub-part-masked {
+  min-block-size: var(--hub-control-md);
+  padding-inline: var(--hub-space-2);
+}
+
 /* The long ticket's fallback: one quiet line under the friend code, no card of its own. */
 .hub-scope-people-nav.hub-part-invite {
   display: flex;
@@ -70,10 +91,10 @@
   padding-inline: var(--hub-space-2);
 }
 
-/* The QR button spans the column under the friend code card, its label centred. */
+/* The QR button is a row of the column, starting where the rows' labels start. */
 .hub-scope-people-nav.hub-part-invite > .hub-scope-button.hub-part-root {
   flex: 1 1 auto;
-  justify-content: center;
+  justify-content: flex-start;
 }
 
 .hub-scope-people-nav.hub-part-invite-note {
@@ -314,9 +335,13 @@
   padding: var(--hub-space-4) var(--hub-space-4) var(--hub-space-6);
 }
 
+/* The hint wraps inside a narrow column instead of running past its edge (test 0.0.1 #15c). */
 .hub-scope-people-context.hub-part-empty {
+  justify-items: stretch;
   margin: 0;
   color: var(--hub-text-tertiary);
+  overflow-wrap: break-word;
+  text-wrap: balance;
 }
 
 /* An empty People stage centres its one collection in the space below the
@@ -548,7 +573,6 @@
   border-color: transparent;
   background: var(--hub-positive-soft);
   color: var(--hub-positive-ink);
-  font-weight: 600;
 }
 
 .hub-scope-account-identity.hub-part-hint[data-tone="warning"] {
@@ -560,10 +584,6 @@
 .hub-scope-account-identity.hub-part-hint-text {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-
-.hub-scope-account-identity.hub-part-hint-name {
-  font-weight: inherit;
 }
 
 /* The code reads as one more chip beside the hints, drawn by its own chip so it lines up with them;
@@ -619,10 +639,9 @@
   display: inline-flex;
   flex-wrap: wrap;
   column-gap: 1ch;
-  font: var(--hub-type-caption);
-  font-family: var(--hub-font-mono);
+  font: var(--hub-type-meta);
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 .hub-scope-account-identity.hub-part-code-half {
@@ -667,8 +686,9 @@
 }
 
 .hub-scope-account-identity.hub-part-line-code {
-  font-family: var(--hub-font-mono);
+  font: var(--hub-type-meta);
   font-variant-numeric: tabular-nums;
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 .hub-scope-account-identity.hub-part-full {
@@ -683,8 +703,9 @@
 /* The full id in four rows of four groups, the code's own groups first. */
 .hub-scope-account-identity.hub-part-full-id {
   max-inline-size: 19.5ch;
-  font-family: var(--hub-font-mono);
+  font: var(--hub-type-meta);
   font-variant-numeric: tabular-nums;
+  letter-spacing: var(--hub-type-meta-tracking);
 }
 
 /* A banned row gives the identity its own line under the name and Unban, in the members panel and

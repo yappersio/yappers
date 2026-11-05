@@ -1,8 +1,8 @@
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate, useParams } from "react-router";
-import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
-import { NavSlot, ContextSlot, useContextColumn } from "../../app/shell/RegionSlots";
+import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { NavSlot, ContextSlot, useCollapseNavColumn, useContextColumn } from "../../app/shell/RegionSlots";
 import { usePublishWorkspaceConversation } from "../../app/notifications/workspaceConversation";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
@@ -17,6 +17,7 @@ import { toast } from "../../shared/ui/overlay/toast";
 import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, findSplit, insertWindow, leaves, promoteWindow, removeWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating, withoutPromotion } from "./model/tree";
 import { MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
 import { workspaceStore, useWorkspaceState } from "./state/workspaceStore";
+import { readNavCollapsed, writeNavCollapsed } from "./state/navColumn";
 import { useWorkspaceShortcuts } from "./shortcuts/useWorkspaceShortcuts";
 import type { WorkspaceCommand } from "./shortcuts/commands";
 import { useWorkspaceCatalogue } from "./sources/catalogue";
@@ -41,6 +42,10 @@ interface FormSession { kind: "rename" | "save"; anchor: HTMLElement | null; own
 export function WorkspaceRoute(props: Props) {
   const { locale } = useI18n();
   const text = workspaceCopy[locale];
+  // The left column folds away for more room (#19); the choice is this device's.
+  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
+  const toggleNav = () => { writeNavCollapsed(!navCollapsed); setNavCollapsed(!navCollapsed); };
+  useCollapseNavColumn(navCollapsed && !isMobileRuntime());
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
   // Slots are reused across accounts. A deferred action owns this exact route visit,
@@ -329,33 +334,38 @@ export function WorkspaceRoute(props: Props) {
   const rowState = useRef({ openSource, gestures, picker, windowCount: Object.keys(workspace.windows).length });
   rowState.current = { openSource, gestures, picker, windowCount: Object.keys(workspace.windows).length };
   const filter = useCallback((query: string) => catalogue.items.filter(item => `${item.title} ${item.subtitle ?? ""}`.toLocaleLowerCase(locale).includes(query.toLocaleLowerCase(locale))), [catalogue.items, locale]);
-  const spaceRows = useCallback(() => catalogue.spaces.filter(space => !space.loaded).map(space => <button type="button" key={space.id} className="workspace-space-row" onClick={() => { void catalogue.loadSpace(space.id); }}><span>{space.name}</span><Plus size={13} aria-hidden="true" /></button>), [catalogue.spaces, catalogue.loadSpace]);
+  const spaceRows = useCallback(() => catalogue.spaces.filter(space => !space.loaded).map(space => <button type="button" key={space.id} className="workspace-space-row" onClick={() => { void catalogue.loadSpace(space.id); }}><span data-type="nav-item" data-user-text="">{space.name}</span><Plus size={16} aria-hidden="true" /></button>), [catalogue.spaces, catalogue.loadSpace]);
   const sourceRows = useCallback((items: typeof catalogue.items, dialog = false) => items.map(item => {
     const Icon = workspaceSourceIcon(item.source.kind);
     return <button type="button" key={sourceKey(item.source)} className="workspace-source-row" onClick={event => { const row = rowState.current; if (!row.gestures.justDragged()) row.openSource(item.source, item.title, dialog ? row.picker?.direction : undefined, dialog ? row.picker?.anchorId : undefined, event.currentTarget, dialog ? row.picker?.dockEdge : undefined); }}
       onPointerDown={event => { const row = rowState.current; if (!dialog && row.windowCount < MAX_WORKSPACE_WINDOWS) row.gestures.source({ id: `window-${crypto.randomUUID()}`, source: item.source, title: item.title }, event); }}>
-      <Icon size={16} aria-hidden="true" /><span><strong>{item.title}</strong>{item.subtitle && <small>{item.subtitle}</small>}</span><Plus size={13} aria-hidden="true" />
+      <Icon size={16} aria-hidden="true" /><span><strong data-type="nav-item" data-user-text="">{item.title}</strong>{item.subtitle && <small data-type="caption" data-user-text="">{item.subtitle}</small>}</span><Plus size={16} aria-hidden="true" />
     </button>;
   }), []);
   const navMatches = useMemo(() => filter(navQuery), [filter, navQuery]);
-  const navList = useMemo(() => <div className="workspace-source-list">{spaceRows()}{catalogue.loading ? <p>{text.sourceLoading}</p> : sourceRows(navMatches)}{!catalogue.loading && navMatches.length === 0 && <p>{text.sourceEmpty}</p>}</div>,
+  const navList = useMemo(() => <div className="workspace-source-list">{spaceRows()}{catalogue.loading ? <p data-type="caption">{text.sourceLoading}</p> : sourceRows(navMatches)}{!catalogue.loading && navMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div>,
     [spaceRows, sourceRows, navMatches, catalogue.loading, text.sourceLoading, text.sourceEmpty]);
   const pickerMatches = picker === null ? [] : filter(pickerQuery);
 
   if (isMobileRuntime()) return <p className="workspace-desktop-only">{text.desktopOnly}</p>;
   if (!ready) return null;
   return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
-    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2>{text.workspaces}</h2><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={17} />, size: "compact" }} /></div>}>
+    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={toggleNav} /></span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
-        <div className="workspace-name">{workspace.name}</div>
-        <div className="workspace-slots">{state.document.order.map((id, index) => <button type="button" key={id} aria-current={id === workspace.id ? "page" : undefined} aria-label={`${index + 1}: ${state.document.workspaces[id].name}`} onClick={() => selectWorkspace(id)}>{index + 1}</button>)}</div>
+        <div className="workspace-name" data-type="section-label" data-user-text="">{workspace.name}</div>
+        <div className="workspace-slots">{state.document.order.map((id, index) => <button type="button" key={id} aria-current={id === workspace.id ? "page" : undefined} aria-label={`${index + 1}: ${state.document.workspaces[id].name}`} onClick={() => selectWorkspace(id)} data-type="meta">{index + 1}</button>)}</div>
         <HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} />
         {navList}
       </nav>
     </NavSlot>
-    <main className="workspace-route" data-workspace-id={workspace.id}
+    <main className="workspace-route" data-workspace-id={workspace.id} data-nav-collapsed={navCollapsed ? "" : undefined}
       onDoubleClick={event => { if (event.target === event.currentTarget || event.target === stage.current) openPicker(stage.current); }}
       onContextMenu={event => { if (event.target === event.currentTarget || event.target === stage.current) showMenu(undefined, event); }}>
+      {/* Folded away, the column leaves a rail with the one way back, where the column was. */}
+      {navCollapsed && <div className="workspace-nav-rail">
+        <HubIconButton size="sm" label={text.showColumn} pressed={false} aria-controls="hub-shell-nav"
+          icon={<PanelLeftOpen size={16} aria-hidden="true" />} onClick={toggleNav} />
+      </div>}
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
@@ -386,7 +396,7 @@ export function WorkspaceRoute(props: Props) {
     </main>
     {inspector && workspace.windows[inspector.id] && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={workspace.windows[inspector.id].source} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
-    <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p>{text.sourceEmpty}</p>}</div></div></HubDialog>
+    <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div></div></HubDialog>
     <HubPromptDialog open={form !== null} onClose={() => setForm(null)} title={form?.kind === "save" ? text.save : text.rename} fieldLabel={text.name} value={workspace.name} maxLength={80} submitLabel={form?.kind === "save" ? text.save : text.rename} cancelLabel={text.cancel} morphFrom={form?.anchor} validate={value => value.trim().length ? null : text.emptyName} onSubmit={submitForm} />
   </WorkspaceProfileProvider>;
 }

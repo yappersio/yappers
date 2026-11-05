@@ -1134,43 +1134,69 @@
   color: var(--hub-danger-ink);
 }
 
+/* The header's end: Create, Join and the sort, compact, in one row. */
+.hub-scope-spaces-dashboard.hub-part-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+/* The tiles (owner #22): one even grid; tiles in a row share their height. A lone Space takes two
+   columns and lays its channels beside its voice, so one Space never leaves the page empty. */
 .hub-scope-spaces-dashboard.hub-part-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
-  align-items: start;
-  gap: var(--hub-space-4);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  align-items: stretch;
+  gap: var(--hub-gap-group);
   inline-size: 100%;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.hub-scope-spaces-dashboard:is(.hub-part-card, .hub-part-action-card) {
+.hub-scope-spaces-dashboard.hub-part-card:only-child {
+  grid-column: span 2;
+}
+
+.hub-scope-spaces-dashboard.hub-part-card {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
   min-inline-size: 0;
-  padding: var(--hub-space-4);
-  border: var(--hub-dashboard-card-line, var(--hub-line-width)) solid var(--hub-line-subtle);
+  overflow: hidden;
+  border: var(--hub-dashboard-card-line, var(--hub-line-width)) solid
+    var(--hub-dashboard-card-edge, var(--hub-line-subtle));
   border-radius: var(--hub-dashboard-card-radius, var(--hub-radius-panel));
   background: var(--hub-surface-raised);
   box-shadow: var(--hub-dashboard-card-shadow, none);
+  container: dashboard-card / inline-size;
 }
 
-.hub-scope-spaces-dashboard.hub-part-card,
-.hub-scope-spaces-dashboard.hub-part-action-cell { min-block-size: 30rem; box-sizing: border-box; }
-.hub-scope-spaces-dashboard.hub-part-card { overflow:hidden; }
-.hub-scope-spaces-dashboard.hub-part-card > article { display: flex; flex-direction: column; }
-.hub-scope-spaces-dashboard.hub-part-action-cell { display:grid;grid-template-rows:repeat(2,minmax(0,1fr));gap:var(--hub-space-3); }
-.hub-scope-spaces-dashboard.hub-part-action-card { display:grid;place-items:center;min-block-size:0; }
-.hub-scope-spaces-dashboard.hub-part-identity { display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--hub-space-2);padding:var(--hub-space-2); }
+.hub-scope-spaces-dashboard.hub-part-card > article {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-inline-size: 0;
+}
 
-/* Space artwork fills the card. Looks can use their reading tint and ink;
- * the default photographic treatment keeps the original dark scrim. */
-.hub-scope-spaces-dashboard:is(.hub-part-card, .hub-part-action-card) {
+/* The cover: the Space's place as a band across the tile's top, its avatar and name on the band's
+   foot, starting on the same inset as everything under it. Without art the band is the look's
+   reading plate with its accent tint, never an empty box. */
+.hub-scope-spaces-dashboard.hub-part-space-link {
   position: relative;
   isolation: isolate;
-  /* No art/loading/error uses the look's own reading plate and accent tint. */
+  display: grid;
+  align-items: end;
+  min-block-size: 8.5rem;
+  overflow: hidden;
   background: linear-gradient(135deg,
-    color-mix(in srgb, var(--hub-accent) 8%, var(--hub-surface-reading-solid)),
+    color-mix(in srgb, var(--hub-accent) 14%, var(--hub-surface-reading-solid)),
     var(--hub-surface-reading-solid));
+  color: var(--hub-text-primary);
+  text-decoration: none;
+  transition: box-shadow var(--hub-motion-control) var(--hub-ease-standard);
 }
 
 .hub-scope-spaces-dashboard.hub-part-banner {
@@ -1179,7 +1205,6 @@
   z-index: var(--hub-layer-local-behind);
   display: block;
   overflow: hidden;
-  border-radius: inherit;
   pointer-events: none;
 }
 
@@ -1195,45 +1220,67 @@
 
 .hub-scope-spaces-dashboard.hub-part-banner > img[data-art-ready] { opacity: 1; }
 
+/* Over a picture the band's foot darkens so the name always reads. */
 .hub-scope-spaces-dashboard.hub-part-banner:has(> img[data-art-ready])::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--hub-dashboard-art-scrim, var(--hub-paint-features-spaces-channel-20));
+  background: linear-gradient(to bottom, transparent 20%,
+    var(--hub-dashboard-art-scrim, var(--hub-paint-features-spaces-channel-20)));
 }
 
-.hub-scope-spaces-dashboard:is(.hub-part-card, .hub-part-action-card):has(.hub-part-banner > img[data-art-ready]) {
+.hub-scope-spaces-dashboard.hub-part-space-link:has(.hub-part-banner > img[data-art-ready]) {
   --hub-text-primary: var(--hub-dashboard-ink, var(--hub-paint-features-spaces-channel-21));
-  --hub-text-body: var(--hub-dashboard-ink, var(--hub-paint-features-spaces-channel-21));
-  --hub-text-secondary: var(--hub-dashboard-secondary, var(--hub-paint-features-spaces-channel-22));
-  --hub-text-tertiary: var(--hub-dashboard-tertiary, var(--hub-paint-features-spaces-channel-23));
   color: var(--hub-text-primary);
   text-shadow: var(--hub-dashboard-text-shadow, var(--hub-paint-features-spaces-channel-24));
 }
 
-.hub-scope-spaces-dashboard.hub-part-card:has(.hub-part-banner > img[data-art-ready])
-  .hub-scope-spaces-dashboard.hub-part-voice-channel
-  > .hub-scope-button.hub-part-root:not([data-variant="primary"]) {
-  color: var(--hub-text-primary);
-}
-/* A Space's name is one line (UI polish pass); the ink room keeps accents above and below whole. */
-.hub-scope-spaces-dashboard.hub-part-identity h2 { margin:0;font:var(--hub-type-panel-title);min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  padding-block: var(--hub-ink-room); margin-block: calc(-1 * var(--hub-ink-room)); }
-.hub-scope-spaces-dashboard.hub-part-space-link {
+.hub-scope-spaces-dashboard.hub-part-identity {
   display: grid;
-  grid-template-columns: minmax(0,1fr);
-  flex-shrink:0;
-  overflow:hidden;
-  border-radius: var(--hub-radius-sm);
-  background: none;
-  transition:transform var(--hub-motion-control) var(--hub-ease-standard),box-shadow var(--hub-motion-control) var(--hub-ease-standard);
-  color: var(--hub-text-primary);
-  text-decoration: none;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-6) var(--hub-space-4) var(--hub-space-3);
 }
 
-.hub-scope-spaces-dashboard.hub-part-space-link > h2 {
-  margin: 0;
-  min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+/* A Space's name is one line (UI polish pass); the ink room keeps accents above and below whole. */
+.hub-scope-spaces-dashboard.hub-part-identity h2 {
+  min-inline-size: 0;
+  margin: calc(-1 * var(--hub-ink-room)) 0;
+  padding-block: var(--hub-ink-room);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hub-scope-spaces-dashboard.hub-part-space-link:hover {
+  box-shadow: var(--hub-shadow-features-spaces-channel-3);
+}
+
+/* The press moves the name, not the link: a transformed link would capture the card's backdrop. */
+.hub-scope-spaces-dashboard.hub-part-space-link:active > .hub-part-identity {
+  transform: scale(var(--hub-press-scale)) translateY(var(--hub-press-shift));
+}
+
+/* Under the cover: the facts, then the recent channels and the live voice. A wide tile (a lone
+   Space) sets the channels and the voice side by side. */
+.hub-scope-spaces-dashboard.hub-part-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--hub-space-3) var(--hub-gap-section);
+  padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-4);
+}
+
+.hub-scope-spaces-dashboard.hub-part-body > :is(.hub-part-facts, .hub-part-activity,
+  .hub-part-mentions-note) {
+  grid-column: 1 / -1;
+}
+
+@container dashboard-card (min-width: 560px) {
+  .hub-scope-spaces-dashboard.hub-part-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .hub-scope-spaces-dashboard.hub-part-badges {
@@ -1246,22 +1293,20 @@
 .hub-scope-spaces-dashboard.hub-part-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--hub-space-2) var(--hub-space-3);
-  margin-block-start: var(--hub-space-3);
+  gap: var(--hub-space-1) var(--hub-space-3);
   color: var(--hub-text-secondary);
 }
 
 .hub-scope-spaces-dashboard.hub-part-activity,
-.hub-scope-spaces-dashboard.hub-part-mentions-note,
-.hub-scope-spaces-dashboard.hub-part-action-card > p {
-  margin: var(--hub-space-2) 0 0;
+.hub-scope-spaces-dashboard.hub-part-mentions-note {
+  margin: calc(-1 * var(--hub-space-2)) 0 0;
   color: var(--hub-text-tertiary);
 }
 
 .hub-scope-spaces-dashboard:is(.hub-part-recent, .hub-part-voice-channels) {
-  margin-block-start: var(--hub-space-3);
   display: flex;
   flex-direction: column;
+  min-inline-size: 0;
 }
 
 .hub-scope-spaces-dashboard:is(.hub-part-recent, .hub-part-voice-channels) > h3 {
@@ -1304,7 +1349,6 @@
   gap: var(--hub-space-2);
   min-inline-size: 0;
   min-block-size: 32px;
-  font:var(--hub-type-caption);
   padding: var(--hub-space-1) var(--hub-space-2);
   border-radius: var(--hub-row-radius, var(--hub-radius-sm));
   color: var(--hub-text-secondary);
@@ -1329,12 +1373,48 @@
   margin-block-start: var(--hub-space-3);
 }
 
-.hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root,
-.hub-scope-spaces-dashboard-nav.hub-part-voice .hub-scope-button.hub-part-root {
+.hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root {
   inline-size: 100%;
   justify-content: flex-start;
-  font:var(--hub-type-caption);
 }
+
+/* A room's people: a person icon and the number, pushed to the row's end (test 0.0.1 #21). */
+.hub-scope-spaces-dashboard.hub-part-people-count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  margin-inline-start: auto;
+  color: var(--hub-text-secondary);
+  white-space: nowrap;
+}
+
+/* The drawer's live voice row: the same row as the unread channels above it. */
+.hub-scope-spaces-dashboard-nav.hub-part-voice-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 var(--hub-space-2);
+  inline-size: 100%;
+  min-block-size: 32px;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-row-radius, var(--hub-radius-sm));
+  background: none;
+  color: var(--hub-text-secondary);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-spaces-dashboard-nav.hub-part-voice-row:hover { background: var(--hub-surface-hover); }
+.hub-scope-spaces-dashboard-nav.hub-part-voice-row[aria-disabled="true"] { cursor: default; opacity: 0.6; }
+.hub-scope-spaces-dashboard-nav.hub-part-voice-row[data-connected] { color: var(--hub-text-primary); }
+.hub-scope-spaces-dashboard-nav.hub-part-voice-row:focus-visible {
+  outline: var(--hub-focus-width) solid var(--hub-focus-ring);
+  outline-offset: 2px;
+}
+
+.hub-scope-spaces-dashboard-nav.hub-part-voice-row > .hub-part-channel-icon { grid-row: 1 / span 2; }
+.hub-scope-spaces-dashboard-nav.hub-part-voice-row > .hub-part-people-count { grid-column: 3; grid-row: 1 / span 2; }
 
 .hub-scope-spaces-dashboard.hub-part-participants {
   display: grid;
@@ -1354,21 +1434,33 @@
 .hub-scope-spaces-dashboard.hub-part-participants > li > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hub-scope-spaces-dashboard.hub-part-voice-channel > p { margin: var(--hub-space-1) 0 0; color: var(--hub-text-tertiary); }
 
+/* Every drawer's structure (test 0.0.1 #21): the same insets, section gap and heading row as
+   Home's, People's and Messages' columns. */
 .hub-scope-spaces-dashboard-nav.hub-part-root {
   display: grid;
-  gap: var(--hub-space-6);
-  padding: var(--hub-space-3) var(--hub-space-2) var(--hub-space-5);
+  align-content: start;
+  gap: var(--hub-space-4);
+  padding: var(--hub-space-2) var(--hub-space-2) var(--hub-space-4);
+}
+
+.hub-scope-spaces-dashboard-nav.hub-part-root section {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
 }
 
 .hub-scope-spaces-dashboard-nav.hub-part-root h2 {
-  margin: 0 0 var(--hub-space-2);
+  display: flex;
+  align-items: center;
+  min-block-size: var(--hub-control-sm);
+  margin: 0;
   padding-inline: var(--hub-space-2);
   color: var(--hub-text-tertiary);
 }
 
 .hub-scope-spaces-dashboard-nav.hub-part-root section > p {
   margin: 0;
-  padding-inline: var(--hub-space-2);
+  padding: var(--hub-space-1) var(--hub-space-2);
   color: var(--hub-text-tertiary);
 }
 
@@ -1389,10 +1481,6 @@
 .hub-scope-spaces-dashboard-nav.hub-part-channel-name { grid-column: 2; min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hub-scope-spaces-dashboard-nav.hub-part-space-name { grid-column: 2; grid-row: 2; color: var(--hub-text-tertiary); min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .hub-scope-spaces-dashboard-nav.hub-part-channels .hub-part-badges { grid-column: 3; grid-row: 1 / span 2; }
-.hub-scope-spaces-dashboard-nav.hub-part-voice-copy { display: grid; text-align: start; min-inline-size: 0; }
-/* A voice channel's name and Space ("Lounge", "Tokyo Crew") keep their descenders inside the clip. */
-.hub-scope-spaces-dashboard-nav.hub-part-voice-copy > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-  padding-block: var(--hub-ink-room); margin-block: calc(-1 * var(--hub-ink-room)); }
 
 @media (max-width: 600px) {
   .hub-scope-spaces-dashboard.hub-part-root { padding-inline: var(--hub-space-3); }

@@ -45,9 +45,9 @@ export function projectReadyDevices(
 const DEVICE_LABEL_LENGTH = 7;
 
 /**
- * A device's name in the interface: the first characters of its id. The account snapshot carries
- * no device name or platform yet, and a hex id's start tells devices apart at a glance where the
- * middle-cut id (`shortId`) would not fit a narrow panel's title.
+ * A device's fallback name: the first characters of its id, for a device whose machine name this
+ * machine does not know. A hex id's start tells devices apart at a glance where the middle-cut id
+ * (`shortId`) would not fit a narrow panel's title.
  */
 export function deviceLabel(deviceId: string): string {
   return deviceId.slice(0, DEVICE_LABEL_LENGTH);
@@ -55,14 +55,16 @@ export function deviceLabel(deviceId: string): string {
 
 /**
  * A device's name wherever the interface lists devices (the ledger and map, Home, People, the
- * command palette): "This device" for the one in use, else "Device" and the start of its id. One
- * rule, so the same device never reads two ways.
+ * command palette): "This device" for the one in use, else its machine's name when this machine
+ * knows it, else "Device" and the start of its id. One rule, so the same device never reads two
+ * ways.
  */
 export function deviceDisplayName(
-  device: Pick<DeviceSnapshot, "deviceId" | "isLocal">,
+  device: Pick<DeviceSnapshot, "deviceId" | "isLocal" | "name">,
   text: Pick<MessageCatalog["devices"], "localDevice" | "deviceName">,
 ): string {
-  return device.isLocal ? text.localDevice : text.deviceName(deviceLabel(device.deviceId));
+  if (device.isLocal) return text.localDevice;
+  return device.name ?? text.deviceName(deviceLabel(device.deviceId));
 }
 
 export function deviceTargetKey(target: DeviceTarget): string {

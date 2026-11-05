@@ -67,7 +67,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         onContextMenu={event => { event.preventDefault(); event.stopPropagation(); props.onMenu(window.id, event); }}
         onKeyDown={event => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); event.stopPropagation(); props.onMenu(window.id, event); } }}>
         <Icon aria-hidden="true" className="workspace-window-kind" />
-        <div className="workspace-window-identity"><HubTooltip kind="truncation" label={props.title}><span className="workspace-window-title">{props.title}</span></HubTooltip>{props.subtitle && <HubTooltip kind="truncation" label={props.subtitle}><span className="workspace-window-subtitle">{props.subtitle}</span></HubTooltip>}</div>
+        <div className="workspace-window-identity"><HubTooltip kind="truncation" label={props.title}><span className="workspace-window-title" data-type="panel-title" data-user-text="">{props.title}</span></HubTooltip>{props.subtitle && <HubTooltip kind="truncation" label={props.subtitle}><span className="workspace-window-subtitle" data-type="caption" data-user-text="">{props.subtitle}</span></HubTooltip>}</div>
         <div className="workspace-window-actions">
           <HubIconButton
             label={props.floating ? text.tile : text.float}
@@ -86,7 +86,7 @@ export const WorkspaceWindow = memo(function WorkspaceWindow(props: Props) {
         </div>
         {searchOpen && <form className="workspace-window-search" onSubmit={event => { event.preventDefault(); event.stopPropagation(); setQuery(typedQuery.trim()); }}>
           <HubTextField leading={<Search size={13} aria-hidden="true" />} ref={searchInput} value={typedQuery} aria-label={`${searchLabel}: ${props.title}`} placeholder={searchLabel} onChange={event => setTypedQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); closeSearch(); } }} />
-          {matches !== null && query && <output aria-live="polite">{matches}</output>}<button type="button" aria-label={text.cancel} onClick={closeSearch}><X size={13} /></button>
+          {matches !== null && query && <output aria-live="polite" data-type="meta">{matches}</output>}<button type="button" aria-label={text.cancel} onClick={closeSearch}><X size={13} /></button>
         </form>}
       </header>
       <div className="workspace-window-body" data-workspace-body="true">
