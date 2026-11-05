@@ -868,3 +868,40 @@ fn a_last_pass_time_in_the_future_runs_the_pass() {
         Some(StoreTableState::Degraded)
     );
 }
+
+#[test]
+fn download_reservations_admit_before_get_and_commit_without_double_charge() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let reserve = CONTENT_STORAGE_FREE_RESERVE_BYTES;
+    store.set_storage_budget(StorageBudget::FreeSpace(reserve + 100));
+    let first_key = PhysicalBlobKey::from_bytes([211; 32]);
+    let second_key = PhysicalBlobKey::from_bytes([212; 32]);
+    let first = store.reserve_blob_download(first_key, 60, true).unwrap();
+    assert!(matches!(
+        store.reserve_blob_download(second_key, 60, true),
+        Err(PhysicalBlobStoreError::StorageFull)
+    ));
+    let second = store.reserve_blob_download(second_key, 40, true).unwrap();
+    // Both GETs have now written their admitted bytes. Commit at the reserve.
+    store.set_storage_budget(StorageBudget::FreeSpace(reserve));
+    store
+        .physical_blobs()
+        .add_owner_reserved(first_key, 60, copy_owner([213; 32]), NOW_MS, &first)
+        .unwrap();
+    store
+        .physical_blobs()
+        .add_owner_reserved(second_key, 40, copy_owner([214; 32]), NOW_MS, &second)
+        .unwrap();
+    assert_eq!(store.health().unwrap().storage.cache_bytes, 100);
+    drop(first);
+    drop(second);
+    assert_eq!(*store.store_health.download_reserved.lock().unwrap(), 0);
+    store.set_storage_budget(StorageBudget::FreeSpace(0));
+    let own = store.reserve_blob_download(first_key, 50, false).unwrap();
+    drop(own);
+    store.set_storage_budget(StorageBudget::FreeSpace(reserve + 50));
+    let aborted = store.reserve_blob_download(first_key, 50, true).unwrap();
+    drop(aborted);
+    assert!(store.reserve_blob_download(second_key, 50, true).is_ok());
+}

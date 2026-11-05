@@ -140,13 +140,39 @@ impl<'store> PhysicalBlobRepository<'store> {
         owner: PhysicalBlobOwner,
         now: u64,
     ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
+        self.add_owner_admitted(key, bytes, owner, now, false)
+    }
+    /// Commits bytes already admitted before GET; they are now on disk, so
+    /// free-space admission must not charge that growth a second time.
+    pub fn add_owner_reserved(
+        &self,
+        key: PhysicalBlobKey,
+        bytes: u64,
+        owner: PhysicalBlobOwner,
+        now: u64,
+        reservation: &crate::BlobDownloadReservation,
+    ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
+        if !reservation.covers(self.store, key, bytes) {
+            return Err(PhysicalBlobStoreError::StorageFull);
+        }
+        self.add_owner_admitted(key, bytes, owner, now, true)
+    }
+    fn add_owner_admitted(
+        &self,
+        key: PhysicalBlobKey,
+        bytes: u64,
+        owner: PhysicalBlobOwner,
+        now: u64,
+        reserved: bool,
+    ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
         let write = self.store.database().begin_write()?;
-        let cache = matches!(owner.kind, PhysicalBlobOwnerKind::ScopedAttachmentCopy(_));
+        let cache =
+            !reserved && matches!(owner.kind, PhysicalBlobOwnerKind::ScopedAttachmentCopy(_));
         let result = transaction::add_owner_in_write(&write, key, bytes, owner, now)?;
         let after = if result.1 != PhysicalBlobApply::Duplicate {
             match self.store.make_room_in_write(
                 &write,
-                bytes,
+                if reserved { 0 } else { bytes },
                 result.0.last_used_at_ms,
                 Some(key),
                 cache,
