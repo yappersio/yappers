@@ -96,7 +96,8 @@ export const DIRECT_MESSAGES = {
         "And a video of the develop process: https://video.example.com/watch/develop-c41",
         [file("develop-c41.mp4", "video/mp4", 48_200_113, "not_downloaded")],
       ],
-      ["out", 45, "Wow. Sending my layout back", [file("layout.png", "image/png", 432_000, "available")]],
+      // A JPEG named .jfif with the old progressive JPEG type, as Windows saves some photos (test 0.0.1 #8).
+      ["out", 45, "Wow. Sending my layout back", [file("layout-24deb4.jfif", "image/pjpeg", 209_100, "available")]],
       ["in", 20, "Perfect. The preview site is https://preview.example.com/kenji/shibuya-roll"],
       ["in", 19, "Also see https://film.example.com/c41-guide (page 4 has the times)"],
     ],

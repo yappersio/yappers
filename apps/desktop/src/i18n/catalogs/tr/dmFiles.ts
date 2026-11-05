@@ -18,7 +18,7 @@ export const dmFilesMessages: MessageCatalog["dmFiles"] = {
   save: "Kaydet…",
   saving: "Kaydediliyor…",
   saved: (destination: string) => `${destination} konumuna kaydedildi`,
-  savedOffline: "Çevrimdışı kayıtlı",
+  savedOffline: "Cihazda",
 
   // The pending row of a send with files.
   pendingFilesLabel: "Gönderilen dosyalar",

@@ -464,6 +464,21 @@ impl FilesystemBlobStore {
         result
     }
 
+    /// How many verified bytes of `hash` this store holds now: a running
+    /// download's progress (test 0.0.1 #10). Only reads the blob's bitfield.
+    pub async fn space_blob_local_bytes(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<u64, BlobStoreError> {
+        let local = self
+            .inner
+            .remote()
+            .local(HashAndFormat::raw(Hash::from_bytes(hash.into_bytes())))
+            .await
+            .map_err(|error| BlobStoreError::upstream("read attachment download progress", error))?;
+        Ok(local.local_bytes())
+    }
+
     /// Imports and pins one scoped ATTACHMENT channel object's ciphertext
     /// (ADR 0055 plan slice S23b2, owner decision 21) in an
     /// import-then-verify-then-pin shape: import through `add_path`/`temp_tag`

@@ -6,14 +6,26 @@ import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedA
 /** A UI budget, independent of the manual viewer's larger plaintext limit. */
 export const INLINE_ATTACHMENT_MAX_BYTES = 8 * 1_048_576;
 
+/**
+ * The image types the native side decodes (PNG and JPEG thumbnails, GIF and WebP previews), by the
+ * names and media types senders give them: JPEG's `.jfif`, `.jpe` and `.pjpeg` too. The native
+ * decoder reads the format from the bytes, so a name only decides whether a preview is tried.
+ */
+const PREVIEW_IMAGE_TYPES = new Set([
+  "image/png", "image/apng", "image/x-png", "image/jpeg", "image/jpg", "image/pjpeg", "image/gif",
+  "image/webp",
+]);
+const PREVIEW_IMAGE_EXTENSIONS = new Set(["png", "apng", "jpg", "jpeg", "jpe", "jfif", "pjpeg",
+  "pjp", "gif", "webp"]);
+
 export function inlineAttachmentKind(source: Pick<ViewerSource, "fileName" | "mediaType" | "sizeBytes">) {
   if (!Number.isSafeInteger(source.sizeBytes) || source.sizeBytes <= 0 || source.sizeBytes > INLINE_ATTACHMENT_MAX_BYTES) {
     return null;
   }
   const { kind } = detectFileKind(source.fileName, source.mediaType);
   if (kind === "image") {
-    const supported = ["image/png", "image/jpeg", "image/gif", "image/webp"].includes(source.mediaType.toLowerCase()) ||
-      ["png", "jpg", "jpeg", "gif", "webp"].includes(fileExtension(source.fileName).toLowerCase());
+    const type = source.mediaType.split(";")[0]?.trim().toLowerCase() ?? "";
+    const supported = PREVIEW_IMAGE_TYPES.has(type) || PREVIEW_IMAGE_EXTENSIONS.has(fileExtension(source.fileName));
     return supported ? kind : null;
   }
   return kind === "audio" ? kind : null;

@@ -18,7 +18,7 @@ export const dmFilesMessages = {
   save: "Save…",
   saving: "Saving…",
   saved: (destination: string) => `Saved to ${destination}`,
-  savedOffline: "Saved offline",
+  savedOffline: "On device",
 
   // The pending row of a send with files.
   pendingFilesLabel: "Files being sent",

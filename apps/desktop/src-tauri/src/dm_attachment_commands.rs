@@ -10,10 +10,10 @@ use tauri::{AppHandle, State};
 
 use crate::commands::{CommandError, RemoveSpaceAttachmentSelectionFileResponse, emit_revision};
 use crate::state::{
-    DesktopState, DesktopStateError, DiscardSpaceAttachmentSelectionResponse,
-    DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,
-    DmSharedContentResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    ScopedSharedContentResponse,
+    AttachmentDownloadProgress, DesktopState, DesktopStateError,
+    DiscardSpaceAttachmentSelectionResponse, DmAttachmentSelectionRef, DmExportAttachmentResponse,
+    DmFetchAttachmentResponse, DmSharedContentResponse, PacketDeliveryResponse,
+    PickSpaceAttachmentsResponse, ScopedSharedContentResponse,
 };
 
 /// Opens the native file picker and holds the picked files as a selection
@@ -259,6 +259,14 @@ pub async fn scoped_shared_content(
         .scoped_shared_content(space_id, channel_id, kind, before, limit)
         .await
         .map_err(Into::into)
+}
+
+/// The attachment downloads running now and how far each got (test 0.0.1 #10).
+#[tauri::command]
+pub async fn attachment_download_progress(
+    state: State<'_, DesktopState>,
+) -> Result<Vec<AttachmentDownloadProgress>, CommandError> {
+    Ok(state.attachment_download_progress().await)
 }
 
 /// Local IPC only; handle is bound to the active desktop/network/device and archived DM selectors.

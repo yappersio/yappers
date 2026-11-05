@@ -55,6 +55,7 @@ function render(file: DmAttachmentSnapshot, locale: "en" | "tr" = "en") {
         peerAccountId={PEER_ID}
         deliveryId={DELIVERY_ID}
         attachment={file}
+        peerName="Aiko"
       />
     </I18nProvider>,
   );
@@ -74,7 +75,7 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
     const html = render(attachment("available"));
     expect(byRole(html, "button", "Save\u{2026}")).not.toBeNull();
     expect(byRole(html, "button", "Preview report.pdf")).not.toBeNull();
-    expect(html).toContain("Saved offline");
+    expect(html).toContain("On device");
     expect(html).toContain('data-attachment-state="available"');
     expect(html).toContain("PDF");
     expect(html).toContain("2 KB");
@@ -84,7 +85,7 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
     const html = render(attachment("not_downloaded"));
     expect(byRole(html, "button", "Download")).not.toBeNull();
     expect(html).not.toContain('data-part="open"');
-    expect(html).not.toContain("Saved offline");
+    expect(html).not.toContain("On device");
   });
 
   it("a running download says so and offers to cancel it, with no download button", () => {

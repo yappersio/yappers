@@ -57,7 +57,7 @@ export function fileExtension(fileName: string): string {
 
 /** One row per family of extensions (space separated). */
 const EXTENSION_ROWS: readonly (readonly [FileKind, FileIcon, CodeLanguage | null, string])[] = [
-  ["image", "image", null, "png jpg jpeg jpe jfif gif webp avif apng bmp ico heic heif tif tiff"],
+  ["image", "image", null, "png jpg jpeg jpe jfif pjpeg pjp gif webp avif apng bmp ico heic heif tif tiff"],
   ["audio", "audio", null, "mp3 wav ogg oga opus flac m4a aac weba aif aiff"],
   ["video", "video", null, "mp4 m4v webm ogv mov mkv avi"],
   ["code", "code", "javascript", "js mjs cjs"],
@@ -204,6 +204,8 @@ const EXTENSION_MEDIA_TYPES: Readonly<Partial<Record<string, string>>> = {
   jpeg: "image/jpeg",
   jpe: "image/jpeg",
   jfif: "image/jpeg",
+  pjpeg: "image/jpeg",
+  pjp: "image/jpeg",
   gif: "image/gif",
   webp: "image/webp",
   avif: "image/avif",

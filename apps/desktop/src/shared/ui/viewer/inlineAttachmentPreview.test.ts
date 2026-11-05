@@ -21,6 +21,16 @@ describe("inline attachment budget", () => {
     expect(inlineAttachmentKind({ ...source(), fileName: "song.ogg", mediaType: "audio/ogg" })).toBe("audio");
     expect(inlineAttachmentKind({ ...source(), fileName: "notes.txt", mediaType: "text/plain" })).toBeNull();
   });
+  it.each([
+    ["photo.jfif", "application/octet-stream"], ["photo.jpe", ""], ["photo.pjpeg", "application/octet-stream"],
+    ["photo", "image/pjpeg"], ["photo", "image/jpeg; charset=binary"], ["photo.JFIF", "image/jpeg"],
+  ])("previews the JPEG variant %s (%s)", (fileName, mediaType) => {
+    expect(inlineAttachmentKind({ ...source(), fileName, mediaType })).toBe("image");
+  });
+  it("leaves images the native side cannot decode to the file card", () => {
+    expect(inlineAttachmentKind({ ...source(), fileName: "scan.tiff", mediaType: "image/tiff" })).toBeNull();
+    expect(inlineAttachmentKind({ ...source(), fileName: "photo.heic", mediaType: "image/heic" })).toBeNull();
+  });
   it("does not read plaintext after failed or departed downloads", async () => {
     const file = source();
     expect(await loadInlineAttachment(file, async () => false)).toBeNull();

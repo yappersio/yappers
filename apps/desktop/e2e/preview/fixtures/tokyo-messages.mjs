@@ -10,6 +10,13 @@ const itinerary = {
   bytes: 184_220,
   state: "not_downloaded",
 };
+/** A large file whose download runs for a while in the preview (test 0.0.1 #10-#12). */
+const synth = {
+  file: "5 Synth.wav",
+  type: "audio/wav",
+  bytes: 33_554_432,
+  state: "not_downloaded",
+};
 const crossing = {
   file: "shibuya-crossing.jpg",
   type: "image/jpeg",
@@ -94,7 +101,7 @@ export const TOKYO_MESSAGES = {
     ["elif", 2399, "Around 18k yen a night each"],
     ["aiko", 2300, "Booking it before it disappears"],
     ["sofia", 1800, "Who's in for Arashiyama on day two?"],
-    ["kenji", 1790, "Me"],
+    ["kenji", 1790, "Me. Recorded the bell at Hase-dera last time", { attachments: [synth] }],
     ["mert", 1780, "me, but not at sunrise"],
     ["aiko", 900, "Shinkansen tickets are on sale next Monday, I'll grab a block of six"],
     ["elif", 880, "You're the best"],

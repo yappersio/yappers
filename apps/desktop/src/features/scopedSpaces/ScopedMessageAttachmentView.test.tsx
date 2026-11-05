@@ -43,6 +43,7 @@ function render(state: ScopedAttachmentState) {
           channelId={CHANNEL_ID}
           createOperationId={CREATE_OPERATION_ID}
           attachment={attachment(state)}
+          channelName="general"
         />
       </ul>
     </I18nProvider>,
@@ -114,6 +115,7 @@ describe("ScopedMessageAttachmentView opens the viewer (test round 1, T4)", () =
           channelId={CHANNEL_ID}
           createOperationId={CREATE_OPERATION_ID}
           attachment={attachment("available")}
+          channelName="general"
         />
       </I18nProvider>,
     );

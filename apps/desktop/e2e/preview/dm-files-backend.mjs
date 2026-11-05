@@ -12,9 +12,8 @@
 import { addToSelection, droppedFiles, pastedFile } from "./composer-attachments.mjs";
 import { base64UrlFromHex, hexId } from "./ids.mjs";
 import { previewBoundedImage, previewFileBytes, previewSafety, previewThumbnail } from "./preview-files.mjs";
+import { previewDownloadProgress, previewFetchMs, trackPreviewDownload } from "./download-progress.mjs";
 
-/** How long a fetch runs before the file is held (or fails). */
-const FETCH_MS = 1_600;
 /** How long the files take to be staged before a send is queued. */
 const SEND_MS = 1_200;
 const SELECTION_LIFETIME_MS = 10 * 60_000;
@@ -305,7 +304,10 @@ export function createDmFileCommands({ world, host, conversation, sendText, deli
       file.state = "downloading";
       file.failure = null;
       file.cancelId = running.id;
-      const outcome = await Promise.race([sleep(FETCH_MS).then(() => "done"), cancelled]);
+      const fetchMs = previewFetchMs(file.bytes);
+      const untrack = trackPreviewDownload("dm", args.contentId, file.bytes, fetchMs);
+      const outcome = await Promise.race([sleep(fetchMs).then(() => "done"), cancelled]);
+      untrack();
       fetches.delete(args.contentId);
       delete file.cancelId;
       if (outcome === "cancelled") {
@@ -324,6 +326,9 @@ export function createDmFileCommands({ world, host, conversation, sendText, deli
       }
       file.state = "available";
       return { fetched: true };
+    },
+    attachment_download_progress() {
+      return previewDownloadProgress();
     },
     // Stops the running fetch the id names; false when none matches.
     dm_cancel_attachment_fetch(args) {

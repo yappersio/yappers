@@ -743,7 +743,7 @@ export const scopedSpacesMessages = {
   emptyChannelWelcome: (channelName: string) => `Welcome to #${channelName}`,
   emptyChannelText: "This is the start of the channel.",
   emptyChannelCaption: "No messages yet. Say hello.",
-  attachmentSavedOffline: "Saved offline",
+  attachmentSavedOffline: "On device",
 
   errorMessage: (code: string | null): string => commandErrorMessage("en", code, "scopedSpaces.errorMessage"),
 } as const;

@@ -563,6 +563,11 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
         ciphertext_blob_hash: reference.ciphertext_blob_hash,
         ciphertext_bytes: reference.ciphertext_bytes,
     };
+    let _progress = app.attachment_downloads.track(crate::RunningAttachmentDownload {
+        file: crate::AttachmentDownloadFile::Space(origin_operation_id),
+        ciphertext_blob_hash: reference.ciphertext_blob_hash,
+        ciphertext_bytes: reference.ciphertext_bytes,
+    });
     let (custody, provider_account_id) = fetch_and_keep(
         &app,
         endpoint,

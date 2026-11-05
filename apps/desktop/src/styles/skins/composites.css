@@ -188,3 +188,10 @@
 .hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child {
   padding-block-start: 0;
 }
+
+/* Every look: a hovered message lights as one band (test 0.0.1 #8). Its file cards let the row's
+ * fill through, so the text and the files never read as separate bands; each card keeps its
+ * edge. Above the per-look card fills in skins/spaces.css by specificity. */
+.hub-scope-message-row.hub-part-row:is(:hover, :focus-within) .hub-scope-attachment-card.hub-part-root {
+  --hub-attachment-bg: transparent;
+}
