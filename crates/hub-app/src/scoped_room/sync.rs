@@ -2396,6 +2396,11 @@ async fn run_scoped_sync_loop_body(
                 // anti-entropy tick rather than a dedicated timer -- see
                 // the module doc's "Account authority relay".
                 retry_stale_authority_requests(app, room_id, queue, &mut authority_relay)?;
+                // Recheck parked history even if its index-ready wake was missed.
+                app.scoped_room_runtime
+                    .history_backfill()
+                    .index_room_ready(app, room_id);
+                drive_ranged_history(app, room_id, queue, &mut peer)?;
                 // ADR 0055 plan slice S46g: objects a widened history now
                 // reads -- every topic whose objects-only pulls ran out
                 // tried again from its start, since the peer may have come

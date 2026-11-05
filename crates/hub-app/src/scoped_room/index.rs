@@ -7395,6 +7395,11 @@ pub(super) fn reconcile_permission_chunk(
     app.store()
         .commit_room_scoped_index_deferred(&batch.rows.into_delta())?;
     if !pending {
+        // A room-wide marker can finish without changing a channel row. History
+        // waiters still need to learn that their permission fence is now clear.
+        app.scoped_room_runtime
+            .history_backfill()
+            .index_room_ready(app, room_id);
         reconcile_own_read_through(app, room_id, &own, &BTreeSet::new())?;
     }
     Ok(PermissionChunk {

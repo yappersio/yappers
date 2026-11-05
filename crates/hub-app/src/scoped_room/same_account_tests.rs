@@ -77,6 +77,133 @@ const WAIT_FOR_HARD_BOUND: Duration = Duration::from_secs(900);
 const WAIT_FOR_POLL: Duration = Duration::from_secs(1);
 
 #[tokio::test(start_paused = true)]
+async fn a_restarted_device_receives_live_posts_after_ranged_history() {
+    init_test_logging();
+    let owner = Device::create("live-owner").await;
+    let reader = Device::create("live-reader").await;
+    let mut writers = Vec::new();
+    for _ in 0..10 {
+        writers.push(Device::create("live-writer").await);
+    }
+    let members: Vec<_> = writers.iter().collect();
+    let base = test_now_ms() - 60_000;
+    let (room, channel, _) = room_with_members(&owner, &members, base);
+    for (n, writer) in writers.iter().enumerate() {
+        send(writer, room, channel, &format!("history {n}"), base + 1000);
+        import_room(writer, &owner, room, channel);
+    }
+    reader
+        .app
+        .scoped_rooms()
+        .choose_join_history_window(
+            room,
+            hub_store::RoomScopedHistoryChoice::Last7Days,
+            test_now_ms(),
+        )
+        .unwrap();
+    let network = MemoryNetwork::new();
+    let first_run = spawn_runtime(&reader, &network);
+    network.restart_links(reader.endpoint_id());
+    first_run.shutdown().await.unwrap();
+    let reader = reader.restart_after_crash().await;
+    assert_eq!(
+        reader
+            .app
+            .store()
+            .room_scoped_history_window(room)
+            .unwrap()
+            .choice,
+        hub_store::RoomScopedHistoryChoice::Last7Days
+    );
+    let rule = super::ScopedWordFilterRule {
+        entries: vec![hub_core::room_scoped_control::RoomWordFilterEntry {
+            text: hub_core::bounded::BoundedString::new("holdword".to_owned()).unwrap(),
+            match_mode: hub_core::room_scoped_control::RoomWordFilterMatch::WORD,
+            action: hub_core::room_scoped_control::RoomWordFilterAction::HOLD,
+        }],
+        presets: Vec::new(),
+        hold_days: 7,
+    };
+    owner
+        .app
+        .scoped_rooms()
+        .set_word_filter(&owner.device, room, &rule, test_now_ms())
+        .unwrap();
+    for writer in &writers {
+        import_scope(&owner, writer, room, authoring::space_scope(room));
+    }
+    let owner_runtime = spawn_runtime(&owner, &network);
+    let reader_runtime = spawn_runtime(&reader, &network);
+    let mut ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room, reader.account_id(), test_now_ms())
+        .unwrap();
+    ticket.issuer_endpoint_hint = Some(loopback_endpoint_hint(owner.endpoint_id()));
+    reader_runtime.redeem_invite(ticket).await.unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(&owner.device, room, reader.account_id(), test_now_ms())
+        .unwrap();
+    wait_for(|| {
+        (0..writers.len()).all(|n| shows_text(&reader, room, channel, &format!("history {n}")))
+    })
+    .await;
+    let writer_runtimes: Vec<_> = writers
+        .iter()
+        .map(|writer| spawn_runtime(writer, &network))
+        .collect();
+    let mut held = Vec::new();
+    for (n, writer) in writers.iter().enumerate() {
+        send(
+            writer,
+            room,
+            channel,
+            &format!("live {n}"),
+            test_now_ms() + 1000,
+        );
+        held.push(
+            writer
+                .app
+                .scoped_rooms()
+                .send_text(
+                    &writer.device,
+                    room,
+                    channel,
+                    &format!("holdword live {n}"),
+                    test_now_ms() + 2000,
+                )
+                .unwrap()
+                .operation_id,
+        );
+    }
+    wait_for(|| {
+        (0..writers.len()).all(|n| shows_text(&reader, room, channel, &format!("live {n}")))
+    })
+    .await;
+    wait_for(|| {
+        reader
+            .app
+            .scoped_rooms()
+            .held_messages(&reader.device, room)
+            .is_ok_and(|queue| {
+                held.iter().all(|id| {
+                    queue
+                        .iter()
+                        .any(|item| item.message.create_operation_id == *id)
+                })
+            })
+    })
+    .await;
+    reader_runtime.shutdown().await.unwrap();
+    for runtime in writer_runtimes {
+        runtime.shutdown().await.unwrap();
+    }
+    owner_runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn an_admitted_own_account_message_from_a_distinct_device_never_adds_unread() {
     let seed = fresh_seed();
     let a = Device::import("own-unread-a", &seed).await;
@@ -210,6 +337,14 @@ impl Device {
     /// Closes this device's app and opens it again from the same data
     /// directory, as a process restart does: only durable state survives.
     async fn restart(self) -> Self {
+        self.restart_with_crash(false).await
+    }
+
+    async fn restart_after_crash(self) -> Self {
+        self.restart_with_crash(true).await
+    }
+
+    async fn restart_with_crash(self, crash: bool) -> Self {
         let Self {
             _dir: dir,
             app,
@@ -218,7 +353,17 @@ impl Device {
             password,
         } = self;
         drop(device);
-        drop(app);
+        if crash {
+            assert_eq!(Arc::strong_count(&app), 1);
+            let killed = std::thread::spawn(move || {
+                let _app = app;
+                panic!("simulated device kill: skip the store's closing commit");
+            })
+            .join();
+            assert!(killed.is_err());
+        } else {
+            drop(app);
+        }
         let app = Arc::new(HubApp::open(Some(dir.path())).expect("reopen the app"));
         let unlocked = app
             .unlock_local_device_password(&VaultPassword::new(&password), test_now_ms())
