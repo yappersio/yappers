@@ -3,6 +3,7 @@
 use super::*;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio::sync::Notify;
+mod startup;
 
 struct Work {
     calls: AtomicUsize,
@@ -11,6 +12,8 @@ struct Work {
     full: AtomicBool,
     foreground: AtomicBool,
     retry_after_ms: AtomicU64,
+    network_retry_after_ms: AtomicU64,
+    failures: AtomicUsize,
 }
 impl Work {
     fn new(blocked: bool) -> Arc<Self> {
@@ -21,6 +24,8 @@ impl Work {
             full: AtomicBool::new(false),
             foreground: AtomicBool::new(true),
             retry_after_ms: AtomicU64::new(0),
+            network_retry_after_ms: AtomicU64::new(0),
+            failures: AtomicUsize::new(0),
         })
     }
 }
@@ -44,6 +49,15 @@ impl ReceiveWork for Work {
         if let Some(gate) = &self.gate {
             gate.notified().await;
         }
+        if self
+            .failures
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Err(crate::mailbox::fetch::FetchError::Deadline.into());
+        }
         Ok(MailboxPollReport {
             stores_selected: 2,
             stores_connected: 2,
@@ -52,6 +66,10 @@ impl ReceiveWork for Work {
             acknowledged: 1,
             bounded_stop: self.full.load(Ordering::SeqCst),
             retry_after_ms: match self.retry_after_ms.swap(0, Ordering::SeqCst) {
+                0 => None,
+                delay => Some(delay),
+            },
+            network_retry_after_ms: match self.network_retry_after_ms.swap(0, Ordering::SeqCst) {
                 0 => None,
                 delay => Some(delay),
             },

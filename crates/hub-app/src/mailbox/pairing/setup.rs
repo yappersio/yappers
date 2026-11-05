@@ -101,6 +101,7 @@ pub(crate) async fn installed_slots(
     if pending > 0 {
         tracing::warn!(
             pending_stores = pending,
+            error = ?failure,
             "pairing mailbox stores remain pending"
         );
         return Err(failure.unwrap_or(FetchError::Deadline));

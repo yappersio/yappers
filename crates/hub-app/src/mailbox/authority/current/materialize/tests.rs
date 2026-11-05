@@ -12,6 +12,58 @@ use hub_store::mailbox::test_support::{Fixture, owner_publication_image, owner_s
 mod own_history;
 mod packet_send;
 
+#[test]
+fn a_missing_slot_on_one_store_does_not_hide_the_other_authority_source() {
+    let f = Fixture::new();
+    setup(&f);
+    let account = f.local.account();
+    let mut image = f
+        .store
+        .mailbox()
+        .current_sync_state(account)
+        .unwrap()
+        .unwrap();
+    let mut rosters = image.rosters.as_slice().to_vec();
+    let mut roster = rosters[1].decode().unwrap();
+    let other = f
+        .peer
+        .device
+        .derive_mailbox_slot(roster.store_id, roster.allocation)
+        .unwrap();
+    roster.slots = BoundedVec::new(vec![
+        CanonicalBytes::from_value(&RosterSlot {
+            slot: slot_id(other.public_key(), roster.store_id).unwrap(),
+            slot_key: other.public_key().into_bytes(),
+            pending: false,
+            activation_rule: None,
+            ext: Default::default(),
+        })
+        .unwrap(),
+    ])
+    .unwrap();
+    roster.revision += 1;
+    let roster = f
+        .local
+        .mnemonic
+        .derive_mailbox_root(roster.store_id)
+        .unwrap()
+        .recovery_signing()
+        .sign_root_slot_roster(owner_service().public_key(), roster)
+        .unwrap();
+    rosters[1] = CanonicalBytes::from_value(&roster).unwrap();
+    image.rosters = BoundedVec::new(rosters).unwrap();
+    image.publisher_revision += 1;
+    let prepared = f
+        .store
+        .mailbox()
+        .prepare_control_image(account, image, |_| Some(owner_service().public_key()))
+        .unwrap();
+    f.store.mailbox().install_control_image(prepared).unwrap();
+    let prepared = targets(&f.store, &f.local.device, &card(&f, 1), 1).unwrap();
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].service, Fixture::stores()[0]);
+}
+
 fn setup(f: &Fixture) {
     let mut image = owner_publication_image(f, 1, 1, 1);
     let mut rosters = Vec::new();

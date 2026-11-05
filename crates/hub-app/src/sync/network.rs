@@ -1181,6 +1181,7 @@ impl SyncInvalidationBaseline {
     ) -> Result<(), DeviceSyncNetworkError> {
         if report.mailbox_changed {
             app.signal_mailbox_work(account_id);
+            app.wake_mailbox_receive(account_id, crate::MailboxPollTrigger::ConfigurationChanged);
             app.wake_account_sync_from_sibling(account_id);
             let _ = app.publish_state_invalidation(
                 account_id,

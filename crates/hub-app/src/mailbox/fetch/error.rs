@@ -41,6 +41,27 @@ pub enum FetchError {
     Entropy(#[from] hub_crypto::EntropyError),
 }
 
+impl FetchError {
+    /// Transient failures can continue inside the receiver's finite foreground series.
+    pub(crate) fn network_retry_after_ms(&self) -> Option<u64> {
+        use hub_net::protocols::mailbox::ClientError;
+        match self {
+            Self::Deadline
+            | Self::Client(
+                ClientError::Connect(_)
+                | ClientError::Transport(_)
+                | ClientError::Io(_)
+                | ClientError::Timeout
+                | ClientError::Capacity,
+            ) => Some(1000),
+            Self::Client(ClientError::Refused { retry_after_ms, .. }) if *retry_after_ms > 0 => {
+                Some(u64::from(*retry_after_ms).max(1000))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Why one destination could not complete its bounded turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FetchIssueKind {

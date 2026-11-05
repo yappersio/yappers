@@ -110,6 +110,10 @@ async fn a_failed_store_or_wrong_get_ordinal_does_not_block_the_other_store() {
         assert_eq!(result.bodies, 1);
         assert_eq!(receiver.received, vec![CopyId::from_bytes([20; 32])]);
         assert_eq!(result.issues.len(), 1);
+        assert_eq!(
+            result.network_retry_after_ms,
+            (!bad_binding).then_some(1000)
+        );
     }
 }
 

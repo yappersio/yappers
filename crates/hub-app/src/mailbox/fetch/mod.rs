@@ -53,6 +53,8 @@ pub struct FetchReport {
     pub issues: Vec<FetchIssue>,
     /// Finite stop reason, with no hidden polling/reschedule behavior.
     pub stop: FetchStop,
+    /// A transient visit failure can continue inside the owner's finite foreground series.
+    pub network_retry_after_ms: Option<u64>,
 }
 impl FetchReport {
     pub(crate) fn empty() -> Self {
@@ -63,6 +65,7 @@ impl FetchReport {
             acknowledged: 0,
             issues: Vec::new(),
             stop: FetchStop::Idle,
+            network_retry_after_ms: None,
         }
     }
 }

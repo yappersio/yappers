@@ -40,6 +40,8 @@ pub struct MailboxPollReport {
     pub issues: u16,
     /// Earliest local held-ciphertext retry; this is not periodic phone polling.
     pub retry_after_ms: Option<u64>,
+    /// Transient source failure; continued only by the bounded foreground series.
+    pub network_retry_after_ms: Option<u64>,
 }
 impl MailboxPollReport {
     /// Projects counts without inventing message/receipt delivery from a body count.
@@ -74,6 +76,11 @@ impl MailboxPollReport {
             bounded_stop: result.replay_more
                 || fetch.is_some_and(|report| report.stop != FetchStop::Idle),
             retry_after_ms: result.retry_after_ms,
+            network_retry_after_ms: result
+                .network_retry_after_ms
+                .into_iter()
+                .chain(fetch.and_then(|report| report.network_retry_after_ms))
+                .min(),
             issues: u16::try_from(
                 result
                     .header_issues
