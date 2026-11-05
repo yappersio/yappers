@@ -28,6 +28,8 @@ async fn first_contact_fails_over_from_an_offline_card_device_to_its_online_sibl
             hub_app::import_friend_invite_on_endpoint(&requester.app, &endpoint, sender, &invite)
                 .await
                 .unwrap();
+        // The requester restarts below on the same port: release this endpoint handle first.
+        drop(endpoint);
         let offline_device = resolved.imported().card().unsigned.signer_device_id;
         assert_eq!(requester.contact(account), None);
         let mut recipients = vec![d1, d2, d3];
