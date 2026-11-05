@@ -1076,22 +1076,33 @@ async fn keep_own_member_photo(
     if custodies(app, photo.hash, content_id)? {
         return Ok(());
     }
-    let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
     let mut staging = tempfile::NamedTempFile::new_in(app.data_dir())?;
     staging.write_all(avatar.as_slice())?;
     staging.flush()?;
     let bytes = u64::from(photo.bytes);
+    let key = PhysicalBlobKey::from_bytes(*photo.hash.as_bytes());
+    // Test 0.0.1 #27: as a Space avatar's set does, the physical-blob
+    // barrier is held from the import until the owner is committed. Naming
+    // the pin wakes content reconciliation, which records a held blob with
+    // no owner as an unowned orphan stamped with its own clock; an owner
+    // stamped earlier than that is refused as a time regression. The clock
+    // is read under the barrier, after any orphan admitted before it.
+    let blob_operation = app.acquire_physical_blob_operation().await;
+    let now_ms = presence_now_ms().ok_or(ScopedRoomError::ClockUnavailable)?;
     blobs
         .import_pinned_scoped_attachment_ciphertext(staging.path(), content_id, photo.hash, bytes)
         .await?;
+    #[cfg(test)]
+    crate::custody_hook::run(app, key, bytes);
     app.store().physical_blobs().add_owner(
-        PhysicalBlobKey::from_bytes(*photo.hash.as_bytes()),
+        key,
         bytes,
         PhysicalBlobOwner {
             kind: PhysicalBlobOwnerKind::ScopedAttachment(content_id),
         },
         now_ms,
     )?;
+    drop(blob_operation);
     Ok(())
 }
 

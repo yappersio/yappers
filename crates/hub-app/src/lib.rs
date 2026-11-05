@@ -67,6 +67,8 @@ mod content_prepare;
 mod content_reconcile;
 mod content_resource_policy;
 mod content_serve;
+#[cfg(test)]
+mod custody_hook;
 mod deadhand;
 mod delivery;
 mod delivery_retry;

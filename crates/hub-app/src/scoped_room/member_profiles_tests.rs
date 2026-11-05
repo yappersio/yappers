@@ -1598,6 +1598,40 @@ async fn a_member_s_photo_is_named_by_hash_and_served_to_members_only() {
         .expect("close the joiner's blobs");
 }
 
+/// Test 0.0.1 #27: keeping the local account's photo names its pin, which
+/// wakes content reconciliation; that records a held blob with no owner as an
+/// unowned orphan, under the physical-blob barrier and with its own clock.
+/// The hook does that between the import and the owner's commit whenever the
+/// barrier is free, as the worker does, stamped later than the keep's clock.
+/// The keep holds the barrier there, so the worker waits and the photo is
+/// kept at once. Without the barrier the orphan lands first and the owner is
+/// refused as a time regression.
+#[tokio::test]
+async fn keeping_the_own_photo_waits_out_reconciliation() {
+    let member = TestAccount::create("t27-photo-race", "Member").await;
+    member.set_profile("Member", ProfileAvatarUpdate::Set(photo(41)), 3_000);
+    let blobs = FilesystemBlobStore::load(member._dir.path().join("blobs"))
+        .await
+        .expect("load the member's blob store");
+    let later = voice_presence::presence_now_ms().expect("read the clock") + 3_600_000;
+    let (_hook, ran) = crate::custody_hook::reconciliation_admits_at(later);
+
+    member_profiles::custody_own_member_photo(&member.app, &blobs)
+        .await
+        .expect("keep the member's photo");
+
+    assert!(ran.get(), "the custody hook ran");
+    let kept = MemberPhoto::of(photo(41).as_slice()).expect("a small photo");
+    let owners = member
+        .app
+        .store()
+        .physical_blobs()
+        .owners(hub_store::PhysicalBlobKey::from_bytes(*kept.hash.as_bytes()), 1)
+        .expect("read the photo's owners");
+    assert_eq!(owners.len(), 1, "the photo has its owner");
+    blobs.shutdown().await.expect("close the member's blobs");
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_pending_profile_photo_is_advertised_by_a_real_session_without_a_revision_change() {
     let owner = TestAccount::create("al6-pending-owner", "Owner").await;

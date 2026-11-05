@@ -511,17 +511,7 @@ async fn held_avatar(owner: &TestAccount, room_id: RoomId) -> Vec<u8> {
 async fn avatar_set_right_after_create_waits_out_reconciliation() {
     let owner = TestAccount::create("t23-owner-race").await;
     let room_id = setup_space(&owner, 1_000);
-    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
-    let hook_ran = std::rc::Rc::clone(&ran);
-    let _hook = super::space_avatar::set_custody_hook(Box::new(move |app: &HubApp, key, bytes| {
-        hook_ran.set(true);
-        if let Ok(_barrier) = app.physical_blob_operations.try_lock() {
-            app.store()
-                .physical_blobs()
-                .admit_unowned(key, bytes, 1_200)
-                .expect("admit the blob as an unowned orphan");
-        }
-    }));
+    let (_hook, ran) = crate::custody_hook::reconciliation_admits_at(1_200);
     let source = avatar_png(9);
 
     owner
@@ -550,7 +540,7 @@ async fn retrying_an_avatar_after_a_failed_set_works() {
     let owner = TestAccount::create("t23-owner-retry").await;
     let room_id = setup_space(&owner, 1_000);
     let mut first = true;
-    let _hook = super::space_avatar::set_custody_hook(Box::new(move |app: &HubApp, key, bytes| {
+    let _hook = crate::custody_hook::set(Box::new(move |app: &HubApp, key, bytes| {
         if std::mem::take(&mut first) {
             app.store()
                 .physical_blobs()

@@ -474,18 +474,29 @@ impl ScopedRoomUseCases {
             })?;
 
             let content_id = commitment.binding.content_id;
+            let key =
+                PhysicalBlobKey::from_bytes(*commitment.binding.ciphertext_blob_hash.as_bytes());
+            let bytes = commitment.binding.ciphertext_bytes;
+            // Test 0.0.1 #27: the physical-blob barrier is held from the
+            // import, which journals the hash, until this stage records the
+            // blob itself. Content reconciliation admits a journaled blob
+            // with no record as an unowned orphan under this barrier, with
+            // its own clock, later than `now_ms` read before the encryption;
+            // the record written below was then refused as a time
+            // regression. The worker finds the record once it gets the
+            // barrier and leaves it as it is.
+            let blob_operation = self.app.acquire_physical_blob_operation().await;
             let verified = blobs
                 .import_staged_scoped_attachment_ciphertext(
                     staging.path(),
                     content_id,
                     commitment.binding.ciphertext_blob_hash,
-                    commitment.binding.ciphertext_bytes,
+                    bytes,
                 )
                 .await?;
+            #[cfg(test)]
+            crate::custody_hook::run(&self.app, key, bytes);
             let app = Arc::clone(&self.app);
-            let key =
-                PhysicalBlobKey::from_bytes(*commitment.binding.ciphertext_blob_hash.as_bytes());
-            let bytes = commitment.binding.ciphertext_bytes;
             tokio::task::spawn_blocking(move || {
                 app.store()
                     .physical_blobs()
@@ -493,6 +504,7 @@ impl ScopedRoomUseCases {
             })
             .await
             .map_err(ScopedRoomError::from)??;
+            drop(blob_operation);
             // The blob store took its own copy (`add_path` imports with
             // `ImportMode::Copy`), so the staging ciphertext is released
             // here rather than held to the end of this call: for a large

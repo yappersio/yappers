@@ -1190,12 +1190,18 @@ impl Store {
         };
         let mut budget_after = None;
         if outcome.operations.as_slice() == [RoomScopedAdmissionItem::Inserted] {
+            // Test 0.0.1 #27: the staged record carries the stage's clock
+            // reading, which may be later than `now_ms` when the clock
+            // stepped back since; that is no reason to refuse the upload's
+            // owner as a time regression, as an own DM upload's is not.
+            let owned_at_ms =
+                crate::physical_blobs::transaction::effective_now_in_write(&write, key, now_ms)?;
             let (record, applied) = crate::physical_blobs::transaction::add_owner_in_write(
                 &write,
                 key,
                 binding.ciphertext_bytes,
                 owner,
-                now_ms,
+                owned_at_ms,
             )?;
             if applied != crate::PhysicalBlobApply::Duplicate {
                 budget_after = self.make_room_in_write(
