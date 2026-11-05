@@ -714,7 +714,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   emptyChannelWelcome: (channelName: string) => `#${channelName} kanalına hoş geldin`,
   emptyChannelText: "Kanalın başı burası.",
   emptyChannelCaption: "Henüz mesaj yok. Merhaba de.",
-  attachmentSavedOffline: "Çevrimdışı kayıtlı",
+  attachmentSavedOffline: "Cihazda",
 
   errorMessage: (code: string | null): string => commandErrorMessage("tr", code, "scopedSpaces.errorMessage"),
 };

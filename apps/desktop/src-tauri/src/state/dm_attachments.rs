@@ -317,6 +317,17 @@ pub struct DmFetchAttachmentResponse {
     fetched: bool,
 }
 
+/// Test 0.0.1 #10: one running attachment download, by the id its card knows (a DM file's
+/// content id, a Space file's origin operation id), and the ciphertext bytes held so far.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDownloadProgress {
+    kind: &'static str,
+    id: String,
+    received_bytes: u64,
+    total_bytes: u64,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DmExportAttachmentResponse {
@@ -763,6 +774,36 @@ impl DesktopState {
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             }
         }
+    }
+
+    /// The attachment downloads (DM and Space files) running now and how far each got. Empty
+    /// while content storage is closed or busy, so a progress read never waits on it.
+    pub async fn attachment_download_progress(&self) -> Vec<AttachmentDownloadProgress> {
+        let Some(blobs) = self.content_blobs.try_lock().ok().and_then(|held| held.clone()) else {
+            return Vec::new();
+        };
+        let mut progress = Vec::new();
+        for download in self.app.running_attachment_downloads() {
+            let Ok(received) = blobs.space_blob_local_bytes(download.ciphertext_blob_hash).await
+            else {
+                continue;
+            };
+            let (kind, id) = match download.file {
+                hub_app::AttachmentDownloadFile::DirectMessage(content_id) => {
+                    ("dm", encode_id(content_id.as_bytes()))
+                }
+                hub_app::AttachmentDownloadFile::Space(origin_operation_id) => {
+                    ("space", encode_id(origin_operation_id.as_bytes()))
+                }
+            };
+            progress.push(AttachmentDownloadProgress {
+                kind,
+                id,
+                received_bytes: received.min(download.ciphertext_bytes),
+                total_bytes: download.ciphertext_bytes,
+            });
+        }
+        progress
     }
 
     /// Cancels only the exact current session/device/delivery lease named by a downloading snapshot.

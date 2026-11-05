@@ -313,7 +313,7 @@ export function previewBoundedImage(fileName, bytes) {
 }
 
 export function previewThumbnail(fileName, bytes) {
-  if (bytes > 8 * 1_048_576 || !/\.(png|jpe?g)$/i.test(fileName)) return null;
+  if (bytes > 8 * 1_048_576 || !/\.(png|jpe?g|jpe|jfif|pjpeg)$/i.test(fileName)) return null;
   return { bytesBase64: btoa(String.fromCharCode(...previewPng(fileName, 128, 80))),
     mimeType: "image/png", width: 128, height: 80 };
 }
@@ -321,7 +321,7 @@ export function previewThumbnail(fileName, bytes) {
 export function previewSafety(fileName) {
   const extension = fileName.split(".").pop()?.toLowerCase() ?? "";
   const detectedType = ["gif", "webp"].includes(extension) ? extension
-    : ["png", "jpg", "jpeg"].includes(extension) ? "png"
+    : ["png", "jpg", "jpeg", "jpe", "jfif", "pjpeg"].includes(extension) ? "png"
       : ["wav", "mp3", "ogg", "opus"].includes(extension) ? "audio"
         : ["webm", "mp4", "mov"].includes(extension) ? "video"
           : ["txt", "md", "ts", "rs", "json"].includes(extension) ? "text" : "unknown";

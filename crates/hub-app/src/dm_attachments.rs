@@ -475,6 +475,11 @@ pub(crate) async fn fetch_direct_message_attachment(
     let resolved = resolve()?;
     let direction = resolved.direction;
     let attachment = resolved.attachment;
+    let _progress = app.attachment_downloads.track(crate::RunningAttachmentDownload {
+        file: crate::AttachmentDownloadFile::DirectMessage(content_id),
+        ciphertext_blob_hash: attachment.ciphertext_blob_hash,
+        ciphertext_bytes: attachment.ciphertext_bytes,
+    });
     let fetched = fetch_from_sources(
         app,
         endpoint,

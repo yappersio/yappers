@@ -102,6 +102,7 @@ import { adjacentSpace, switcherSpaceOrder } from "./switcherModel";
 import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
 import { Brand, HeaderSearch } from "./TitleStrip";
+import { HeaderDownloads } from "../../features/downloads/DownloadsMenu";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
 import { WindowControls } from "./WindowControls";
@@ -818,7 +819,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 home={<Brand homeFor={accountId} />}
                 sysnav={<SystemNav accountId={accountId} />}
                 switcher={<SwitcherHost accountId={accountId} data={switcher} />}
-                search={<HeaderSearch />}
+                search={<><HeaderSearch /><HeaderDownloads accountId={accountId} /></>}
                 status={
                   <div {...anatomyProps("div", {
         "data-scope": "shell",

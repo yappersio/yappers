@@ -1,0 +1,75 @@
+/* The Downloads window wears the Notifications window's frame (inboxCentre.css): the same size,
+ * body and per-look surfaces, and its groups and rows reuse the inbox row classes. Only what a
+ * download adds is styled here: the progress bar, the status and the toolbar's single action. */
+@layer hub.features {
+  [data-downloads-centre] {
+    inline-size: min(560px, calc(100vw - 2 * var(--hub-shell-gutter)));
+    block-size: min(720px, calc(100dvh - 2 * var(--hub-shell-gutter)));
+  }
+  [data-downloads-centre] > .hub-part-body {
+    padding: 0;
+    display: flex;
+    min-block-size: 0;
+    overflow: hidden;
+  }
+  .downloads-toolbar { justify-content: flex-end; }
+  .downloads-row:not([data-download-state="done"]) { cursor: default; }
+  .downloads-name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--hub-text-primary);
+  }
+  .downloads-status {
+    flex: none;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+  }
+  .downloads-row[data-download-state="failed"] .downloads-status { color: var(--hub-danger-ink); }
+  .downloads-progress { margin-block-start: var(--hub-space-1); }
+  [data-shell-part="downloads"] { color: var(--hub-text-secondary); }
+  header.hub-scope-shell.hub-part-titlebar [data-shell-part="downloads"] {
+    block-size: var(--hub-header-control-h);
+    align-self: center;
+  }
+  [data-shell-part="downloads"][data-running] { color: var(--hub-accent); }
+  .hub-exp-pixel [data-shell-part="downloads"]:not([data-running]) { color: var(--pixel-cream); }
+  .hub-exp-relay [data-layout="relay"] [data-shell-part="downloads"]::before { border-radius: 0; }
+  .hub-exp-relay [data-layout="relay"] [data-shell-part="downloads"]:hover:not(:disabled) {
+    color: var(--hub-text-primary);
+  }
+  .hub-exp-relay [data-layout="relay"] [data-shell-part="downloads"]:hover:not(:disabled)::before {
+    background: var(--hub-surface-hover);
+  }
+  /* The per-look window surfaces, as the Notifications window's. */
+  .hub-exp-night [data-downloads-centre] > .hub-part-header {
+    background: linear-gradient(
+      110deg,
+      color-mix(in srgb, var(--hub-accent) 8%, var(--hub-surface-reading)),
+      var(--hub-surface-reading)
+    );
+  }
+  .hub-exp-horizon [data-downloads-centre] {
+    background: radial-gradient(
+      ellipse at top,
+      color-mix(in srgb, var(--hub-accent) 9%, var(--hub-surface-reading)),
+      var(--hub-surface-reading) 65%
+    );
+  }
+  .hub-exp-sky [data-downloads-centre] {
+    background: radial-gradient(
+      ellipse at top left,
+      color-mix(in srgb, var(--hub-surface-reading) 93%, var(--hub-accent)),
+      var(--hub-surface-reading) 70%
+    );
+    border-color: var(--hub-line-default);
+  }
+  :root:has(.mobile-shell) [data-downloads-centre] {
+    inline-size: 100%;
+    block-size: var(--hub-mobile-viewport-height, 100dvh);
+    max-block-size: var(--hub-mobile-viewport-height, 100dvh);
+    --hub-motion-morph: 130ms;
+    --hub-motion-morph-out: 110ms;
+  }
+}

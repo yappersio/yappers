@@ -7,6 +7,8 @@ import { scopedSpacesDashboard } from "./scopedSpacesDashboardBridge";
 import { matchesSessionIdentity, type NativeSessionBinding } from "./sessionBinding";
 import type { CurrentSession } from "../state/session/currentSession";
 import { rememberLocalRemoval } from "../shared/files/localDownloadChoices";
+import type { DownloadProgressReport } from "../features/downloads/downloadsStore";
+import { array, assertClosedValue, assertSafeCount, assertScopedId, exactKeys, record } from "./scopedValidation";
 
 export type DownloadTarget = { dm: [string, string, string] } | { space: [string, string, string, string] };
 export interface DownloadRow {
@@ -95,4 +97,24 @@ export async function removeDownload(binding: NativeSessionBinding, row: Downloa
   rememberLocalRemoval(binding, `${kind}:${ids.at(-1)}`);
   await invoke("remove_download", { binding, target,
     expected: { fileName: row.fileName, mediaType: row.mediaType, plaintextBytes: row.plaintextBytes } });
+}
+
+/**
+ * The file downloads running now (test 0.0.1 #10): a DM file by its content id, a Space file by
+ * its origin operation id, with the ciphertext bytes held so far.
+ */
+export async function attachmentDownloadProgress(): Promise<DownloadProgressReport[]> {
+  return parseDownloadProgress(await invoke<unknown>("attachment_download_progress"));
+}
+
+export function parseDownloadProgress(value: unknown): DownloadProgressReport[] {
+  return array(value, "Download progress").map((item) => {
+    const report = record(item, "Download progress item");
+    exactKeys(report, ["kind", "id", "receivedBytes", "totalBytes"], "Download progress item");
+    assertClosedValue(report.kind, ["dm", "space"] as const, "Download progress kind");
+    assertScopedId(report.id, "Download progress id");
+    assertSafeCount(report.receivedBytes, "Download progress received bytes");
+    assertSafeCount(report.totalBytes, "Download progress total bytes");
+    return { kind: report.kind, id: report.id, receivedBytes: report.receivedBytes, totalBytes: report.totalBytes };
+  });
 }

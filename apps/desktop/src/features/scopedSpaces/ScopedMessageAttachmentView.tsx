@@ -24,10 +24,20 @@ import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
 
+import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
+import { downloadRunningLine } from "../downloads/downloadText";
+import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
 import { cancelScopedAttachmentWait, downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
+import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
 
-type Busy = "idle" | "downloading" | "exporting";
+/** The Space's name as the Space list holds it, for where a download came from; "" until read. */
+function spaceName(accountId: string, spaceId: string): string {
+  const state = scopedSpaceQueryStore.getState();
+  const list = state.accountId === accountId ? state.entries[SCOPED_SPACE_LIST_KEY] : undefined;
+  return list?.kind === "spaceList" ? (list.spaces.find((space) => space.spaceId === spaceId)?.name ?? "") : "";
+}
 
 /** A file's type as the concepts write it: its extension ("PDF"), else the media subtype. */
 export function scopedFileKind(fileName: string, mediaType: string): string {
@@ -64,7 +74,7 @@ export function scopedAttachmentViewerSource(
  * One received attachment as P1E's fixed-size card (design-system 6.49,
  * Appendix B): eligible images and user-requested audio get a reserved
  * inline preview; the card's meta line gives the file's type, its size and, for a
- * file already on this device, "Saved offline"; the action is an icon button
+ * file already on this device, "On device"; the action is an icon button
  * -- `available` saves to a folder the user picks, `not_downloaded` fetches
  * its ciphertext (the channel's invalidation then refetches the page and
  * flips the state; the card never marks it available itself) -- and
@@ -77,6 +87,11 @@ export function scopedAttachmentViewerSource(
  * over the card, under its Save button and before it in the tab order); the
  * viewer mounts on the first opening and stays, so its window can play its
  * exit.
+ *
+ * A download is an entry of the Downloads menu (`features/downloads`), not
+ * the card's own state: it goes on when the card unmounts (the reader left
+ * the channel), and a card that mounts again shows it running with its
+ * progress.
  *
  * The file name is another member's claimed data: the card renders it as
  * plain text, drops bidi controls and keeps the extension visible. Only a
@@ -95,6 +110,7 @@ export function ScopedMessageAttachmentView({
   channelId,
   createOperationId,
   attachment,
+  channelName,
   senderName,
   received = true,
   automatic = true,
@@ -105,6 +121,8 @@ export function ScopedMessageAttachmentView({
   channelId: string;
   createOperationId: string;
   attachment: ScopedMessageAttachment;
+  /** The channel's name, for where a download came from. */
+  channelName: string;
   senderName?: string;
   /** An author account different from the reader identifies a received file. */
   received?: boolean;
@@ -118,7 +136,7 @@ export function ScopedMessageAttachmentView({
   const confirm = useConfirm();
   const { effective } = useAppearance();
   const Texture = useDecor("Texture");
-  const [busy, setBusy] = useState<Busy>("idle");
+  const [exporting, setExporting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
@@ -131,26 +149,36 @@ export function ScopedMessageAttachmentView({
     [accountId, spaceId, channelId, createOperationId, attachment, senderName, messages.viewer.safety.sender, actionTarget],
   );
   const safety = useAttachmentSafety(viewerSource, attachment.state === "available", root);
+  const file: DownloadFile = { kind: "space", spaceId, channelId, createOperationId, originOperationId: attachment.originOperationId };
+  const entry = useDownloadEntry(accountId, file);
+  const running = attachment.state === "not_downloaded" && entry?.state === "running" ? entry : undefined;
   useLayoutEffect(() => {
     generation.current += 1;
-    setBusy("idle");
+    setExporting(false);
     setCancelling(false);
     setNote(null);
     return () => { generation.current += 1; };
   }, [actionTarget.key]);
 
   async function download(purpose: AttachmentFetchPurpose, expected: ExpectedAttachmentMetadata): Promise<boolean> {
-    if (busy !== "idle" || !actionTarget.isCurrent()) return false;
+    if (!actionTarget.isCurrent()) return false;
     generation.current += 1;
     const mine = generation.current;
-    setBusy("downloading");
     if (purpose === "manual") setNote(null);
-    const result = await downloadScopedAttachment(spaceId, channelId, createOperationId,
-      attachment.originOperationId, purpose, expected);
+    let failure: string | null = null;
+    // A file that waits for a holder leaves the menu: the card says it waits.
+    const outcome = await trackDownload({ accountId, file, fileName: expected.fileName, mediaType: expected.mediaType,
+      plaintextBytes: expected.plaintextBytes, senderName: senderName ?? "", received,
+      source: { kind: "space", spaceName: spaceName(accountId, spaceId), channelName }, listed: purpose === "manual" },
+    async () => {
+      const result = await downloadScopedAttachment(spaceId, channelId, createOperationId,
+        attachment.originOperationId, purpose, expected);
+      if (!result.ok) failure = result.errorCode;
+      return !result.ok ? "failed" : result.waiting ? "dropped" : "done";
+    });
     if (mine !== generation.current || !actionTarget.isCurrent()) return false;
-    setBusy("idle");
-    if (!result.ok && purpose === "manual") setNote({ tone: "danger", text: text.errorMessage(result.errorCode) });
-    return result.ok && !result.waiting;
+    if (failure !== null && purpose === "manual") setNote({ tone: "danger", text: text.errorMessage(failure) });
+    return outcome === "done";
   }
 
   async function cancelWait(): Promise<void> {
@@ -163,16 +191,15 @@ export function ScopedMessageAttachmentView({
     if (!result.ok) toast.show({ tone: "danger", title: text.errorMessage(result.errorCode) });
   }
 
-  async function run(kind: Exclude<Busy, "idle">): Promise<boolean> {
-    if (kind === "downloading") return download("manual", attachmentMetadataSnapshot(viewerSource));
-    if (busy !== "idle") return false;
+  async function save(): Promise<boolean> {
+    if (exporting) return false;
     generation.current += 1;
     const mine = generation.current;
-    setBusy(kind);
+    setExporting(true);
     setNote(null);
     const result = await saveAttachmentSafely({ source: viewerSource, confirm, text: messages.viewer.safety, save: saveFromViewer });
     if (mine !== generation.current || !actionTarget.isCurrent()) return false;
-    setBusy("idle");
+    setExporting(false);
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
       const savedLabel = mobileAttachmentRuntime() ? messages.viewer.mobileSaved : text.attachmentSaved(result.destination);
@@ -184,6 +211,7 @@ export function ScopedMessageAttachmentView({
 
   async function saveFromViewer(expected: ExpectedAttachmentMetadata): Promise<ViewerSaveResult> {
     const result = await saveScopedAttachment(spaceId, channelId, createOperationId, attachment.originOperationId, expected, actionTarget.isCurrent);
+    if (result.ok && result.destination !== null) markDownloadSaved(downloadKey(accountId, file), result.destination);
     return result.ok
       ? { ok: true, destination: result.destination }
       : { ok: false, message: attachmentSaveError(result.errorCode, text.errorMessage(result.errorCode), messages.viewer.safety) };
@@ -204,29 +232,29 @@ export function ScopedMessageAttachmentView({
       );
       break;
     case "available":
-    case "not_downloaded": {
-      const exporting = attachment.state === "available";
-      const running = busy === (exporting ? "exporting" : "downloading");
       action = (
         <HubIconButton
-          label={
-            running
-              ? exporting
-                ? text.attachmentSaving
-                : text.attachmentDownloading
-              : exporting
-                ? text.attachmentSave
-                : text.attachmentDownload
-          }
+          label={exporting ? text.attachmentSaving : text.attachmentSave}
           size="md"
-          icon={running ? <HubSpinner size={16} /> : <Download aria-hidden="true" />}
-          aria-busy={running || undefined}
-          aria-disabled={busy !== "idle" || undefined}
-          onClick={() => void run(exporting ? "exporting" : "downloading")}
+          icon={exporting ? <HubSpinner size={16} /> : <Download aria-hidden="true" />}
+          aria-busy={exporting || undefined}
+          aria-disabled={exporting || undefined}
+          onClick={() => void save()}
         />
       );
       break;
-    }
+    case "not_downloaded":
+      action = (
+        <HubIconButton
+          label={running === undefined ? text.attachmentDownload : text.attachmentDownloading}
+          size="md"
+          icon={running === undefined ? <Download aria-hidden="true" /> : <HubSpinner size={16} />}
+          aria-busy={running !== undefined || undefined}
+          aria-disabled={running !== undefined || undefined}
+          onClick={() => void download("manual", attachmentMetadataSnapshot(viewerSource))}
+        />
+      );
+      break;
     case "waiting":
       action = (
         <HubIconButton
@@ -252,10 +280,13 @@ export function ScopedMessageAttachmentView({
   }
 
   const kind = scopedFileKind(attachment.fileName, attachment.mediaType);
+  // While it downloads, the share done and the speed take the type's place on the one line; Relay
+  // names the type once, on its corner tag.
   const meta = [
-    kind,
+    running === undefined && effective.experience !== "relay" ? kind : "",
     formatBytes(attachment.plaintextBytes, localeTag, messages.common.units),
     attachment.state === "available" ? text.attachmentSavedOffline : "",
+    running === undefined ? "" : downloadRunningLine(running, localeTag, messages.common.units, messages.downloads),
   ]
     .filter((part) => part.length > 0)
     .join(" \u00b7 ");
@@ -291,8 +322,9 @@ export function ScopedMessageAttachmentView({
         name={attachment.fileName}
         mediaType={attachment.mediaType}
         size={meta}
-        state={scopedAttachmentCardState(attachment.state)}
+        state={running === undefined ? scopedAttachmentCardState(attachment.state) : "transferring"}
         action={action}
+        progress={running === undefined ? null : downloadFraction(running)}
         message={held ? { tone: "neutral", text: text.attachmentNewcomerHeld }
           : attachment.state === "waiting" ? { tone: "neutral", text: text.attachmentWaitingHolder } : note}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}

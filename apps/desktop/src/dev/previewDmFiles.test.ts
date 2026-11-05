@@ -258,7 +258,7 @@ describe("the preview's shared content (test round 1, T23)", () => {
     install();
     const media = await everyEntry(KENJI, "media");
     expect(fileNames(media)).toEqual([
-      "layout.png",
+      "layout-24deb4.jfif",
       "develop-c41.mp4",
       "shibuya-roll-01.jpg",
       "shibuya-roll-02.jpg",

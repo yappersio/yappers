@@ -12,8 +12,12 @@
 import { addToSelection, droppedFiles, pastedFile } from "./composer-attachments.mjs";
 import { base64UrlFromHex, hexCursor, hexId, parseHexCursor } from "./ids.mjs";
 import { previewBoundedImage, previewFileBytes, previewSafety, previewThumbnail } from "./preview-files.mjs";
+import { previewFetchMs, trackPreviewDownload } from "./download-progress.mjs";
 import { refuse, scope } from "./scoped-context.mjs";
 import { CIPHERTEXT_OVERHEAD_BYTES, channelModeFor } from "./scoped-state.mjs";
+
+/** Past this size a preview Space fetch takes its time (test 0.0.1 #10-#12). */
+const LARGE_FILE_BYTES = 8 * 1_048_576;
 
 const MAX_PAGE_LIMIT = 200;
 /** How long a sent message stays "sent" before a device of another account holds it. */
@@ -580,7 +584,7 @@ export function messageHandlers(context) {
       const text = typeof args.text === "string" && args.text.trim().length > 0 ? args.text : null;
       return appendMessage(space, channel, text, attachments, args.replyTo);
     },
-    scoped_fetch_attachment(args) {
+    async scoped_fetch_attachment(args) {
       const { space, channel, message, attachment } = findAttachment(args);
       if (!["automatic", "manual"].includes(args.purpose)) refuse("scoped_invalid_input");
       const expected = args.expectedMetadata;
@@ -614,6 +618,14 @@ export function messageHandlers(context) {
           ciphertextBytes: null,
           providerAccountId: null,
         };
+      }
+      // A large file takes a while, reported as the backend reports a running download; a small one
+      // lands at once.
+      if (attachment.plaintextBytes > LARGE_FILE_BYTES) {
+        const fetchMs = previewFetchMs(attachment.plaintextBytes);
+        const untrack = trackPreviewDownload("space", attachment.originOperationId, attachment.ciphertextBytes, fetchMs);
+        await new Promise((resolve) => setTimeout(resolve, fetchMs));
+        untrack();
       }
       attachment.state = "available";
       context.invalidate(scope.channel(space.spaceId, channel.channelId));

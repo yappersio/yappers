@@ -162,8 +162,8 @@ mod dm_attachments;
 mod dm_fetch_cancellation;
 use dm_attachments::DmAttachmentTransfers;
 pub use dm_attachments::{
-    DmAttachmentSelectionRef, DmExportAttachmentResponse, DmFetchAttachmentResponse,
-    DmSharedContentResponse, ScopedSharedContentResponse,
+    AttachmentDownloadProgress, DmAttachmentSelectionRef, DmExportAttachmentResponse,
+    DmFetchAttachmentResponse, DmSharedContentResponse, ScopedSharedContentResponse,
 };
 mod dm_calls;
 pub(crate) mod mailbox_settings;

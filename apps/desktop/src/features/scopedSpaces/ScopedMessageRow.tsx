@@ -433,6 +433,7 @@ export function ScopedMessageRow({
         channelId={channelId}
         createOperationId={message.createOperationId}
         attachment={attachment}
+        channelName={channelName}
         received={!own}
         automatic={message.newcomer !== true}
         newcomerSentAtMs={message.newcomer === true ? message.createdAtMs : undefined}

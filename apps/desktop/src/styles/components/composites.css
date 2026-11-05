@@ -846,7 +846,12 @@ button.hub-scope-message-group.hub-part-author:hover {
   unicode-bidi: isolate;
 }
 
+/* One line: type, size and state never wrap; a narrow card cuts the end. */
 .hub-scope-attachment-card.hub-part-size {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--hub-text-tertiary);
 }
 

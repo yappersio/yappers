@@ -14,6 +14,7 @@ import { deadhandMessages } from "./deadhand";
 import { deviceMessages } from "./devices";
 import { diagnosticsMessages } from "./diagnostics";
 import { dmFilesMessages } from "./dmFiles";
+import { downloadsMessages } from "./downloads";
 import { dockMessages } from "./dock";
 import { experienceHorizonMessages } from "./experienceHorizon";
 import { experienceLensMessages } from "./experienceLens";
@@ -72,6 +73,7 @@ export const trCatalog: MessageCatalog = {
   messageBody: messageBodyMessages,
   scopedSpaces: scopedSpacesMessages,
   dmFiles: dmFilesMessages,
+  downloads: downloadsMessages,
   composer: composerMessages,
   sharedContent: sharedContentMessages,
   roleLooks: roleLooksMessages,

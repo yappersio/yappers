@@ -49,6 +49,7 @@ mod account_view_publication;
 mod activity;
 mod app_password;
 mod archive_scan;
+mod attachment_downloads;
 mod attachment_fetch_deadline;
 mod attachment_fetch_intent;
 mod attachment_safety;
@@ -180,6 +181,7 @@ pub use archive_scan::{
     ARCHIVE_SCAN_TAIL_BYTES, archive_bytes_have_risky_entries, archive_tail_has_risky_entries,
     is_zip_family,
 };
+pub use attachment_downloads::{AttachmentDownloadFile, RunningAttachmentDownload};
 pub use attachment_fetch_deadline::AttachmentFetchPhase;
 pub use attachment_fetch_intent::{
     AUTO_ATTACHMENT_FETCH_BYTES, AttachmentFetchIntent, AttachmentFetchIntentError,
@@ -718,6 +720,8 @@ pub struct HubApp {
     dm_pin_awaited_deliveries: Mutex<BTreeSet<hub_core::ids::DeliveryId>>,
     /// Where each DM file's next fetch resumes among the devices that may hold it.
     dm_fetch_rotations: dm_attachments::FetchRotations,
+    /// Test 0.0.1 #10: the attachment downloads running now, for their progress.
+    attachment_downloads: attachment_downloads::AttachmentDownloads,
     /// Audit BE-03: an own attachment upload may lack its pin, so the next
     /// content maintenance pass runs `repair_scoped_attachment_pins`. Set at
     /// start and by a pin failure after an attachment send committed.
@@ -910,6 +914,7 @@ impl HubApp {
             dm_pin_cleanup_wake: tokio::sync::Notify::new(),
             dm_pin_awaited_deliveries: Mutex::new(BTreeSet::new()),
             dm_fetch_rotations: dm_attachments::FetchRotations::default(),
+            attachment_downloads: attachment_downloads::AttachmentDownloads::default(),
             scoped_pin_repair_requested: std::sync::atomic::AtomicBool::new(true),
             state_invalidations: Arc::new(state_invalidation::StateInvalidationPublisher::new()),
             scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
