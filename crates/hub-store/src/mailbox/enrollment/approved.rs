@@ -11,7 +11,7 @@ impl MailboxRepository<'_> {
         rows(&read, &prefix(b"approved-slots/", account))
     }
 
-    /// Sync uses at most one context per store, preferring any new attended enrollment.
+    /// Sync uses one context per store, including approved coverage of that same context.
     pub fn sync_slot_proposals(
         &self,
         account: AccountId,
@@ -23,6 +23,7 @@ impl MailboxRepository<'_> {
         let manifest = authority
             .manifest()
             .map_err(|_| MailboxError::PendingAuthority)?;
+        let devices = manifest.id_body.active_devices.as_slice();
         for mut approved in self.approved_slot_proposals(account)? {
             if self
                 .store_control(account, approved.store)?
@@ -34,25 +35,32 @@ impl MailboxRepository<'_> {
             {
                 continue;
             }
-            if rows.len() < MAX_TARGETS && !rows.iter().any(|row| row.store == approved.store) {
-                let mut current = Vec::new();
-                for exact in approved.proposals.into_inner() {
-                    let batch = exact.decode()?;
-                    if manifest
-                        .id_body
-                        .active_devices
-                        .as_slice()
-                        .iter()
-                        .any(|device| {
-                            device.device_id == batch.device
-                                && device.device_generation == batch.generation
-                        })
-                    {
-                        current.push(exact);
-                    }
+            let pending = rows.iter().find(|row| row.store == approved.store);
+            if pending.is_some_and(|row| row.context != approved.context)
+                || (pending.is_none() && rows.len() == MAX_TARGETS)
+            {
+                continue;
+            }
+            let mut current = std::collections::BTreeMap::new();
+            for exact in approved
+                .proposals
+                .as_slice()
+                .iter()
+                .chain(pending.into_iter().flat_map(|row| row.proposals.as_slice()))
+            {
+                let batch = exact.decode()?;
+                if devices.iter().any(|device| {
+                    device.device_id == batch.device && device.device_generation == batch.generation
+                }) {
+                    current.insert(batch.device, exact.clone());
                 }
-                approved.proposals = BoundedVec::new(current)
-                    .map_err(|_| MailboxError::Capacity(MailboxPool::Control))?;
+            }
+            let proposals = BoundedVec::new(current.into_values().collect())
+                .map_err(|_| MailboxError::Capacity(MailboxPool::Control))?;
+            if let Some(row) = rows.iter_mut().find(|row| row.store == approved.store) {
+                row.proposals = proposals;
+            } else {
+                approved.proposals = proposals;
                 rows.push(approved);
             }
         }
