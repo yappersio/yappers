@@ -779,12 +779,19 @@ impl DesktopState {
     /// The attachment downloads (DM and Space files) running now and how far each got. Empty
     /// while content storage is closed or busy, so a progress read never waits on it.
     pub async fn attachment_download_progress(&self) -> Vec<AttachmentDownloadProgress> {
-        let Some(blobs) = self.content_blobs.try_lock().ok().and_then(|held| held.clone()) else {
+        let Some(blobs) = self
+            .content_blobs
+            .try_lock()
+            .ok()
+            .and_then(|held| held.clone())
+        else {
             return Vec::new();
         };
         let mut progress = Vec::new();
         for download in self.app.running_attachment_downloads() {
-            let Ok(received) = blobs.space_blob_local_bytes(download.ciphertext_blob_hash).await
+            let Ok(received) = blobs
+                .space_blob_local_bytes(download.ciphertext_blob_hash)
+                .await
             else {
                 continue;
             };

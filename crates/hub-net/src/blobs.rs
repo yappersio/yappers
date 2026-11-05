@@ -475,7 +475,9 @@ impl FilesystemBlobStore {
             .remote()
             .local(HashAndFormat::raw(Hash::from_bytes(hash.into_bytes())))
             .await
-            .map_err(|error| BlobStoreError::upstream("read attachment download progress", error))?;
+            .map_err(|error| {
+                BlobStoreError::upstream("read attachment download progress", error)
+            })?;
         Ok(local.local_bytes())
     }
 

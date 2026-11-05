@@ -18,6 +18,7 @@ import { shortId } from "../../shared/format/shortId";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { useOwnedRetryFocus } from "../../shared/ui/focus/useOwnedRetryFocus";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import type { RefreshState } from "../../state/canonical/canonicalStore";
@@ -349,10 +350,11 @@ function HomeContext({
                     "hub-part-activity-time"
                   }
                 >
-                  <time dateTime={new Date(group.latestMs).toISOString()}
-                    title={formatDateTime(group.latestMs, localeTag)}>
-                    {formatActivityTime(group.latestMs, nowMs, localeTag)}
-                  </time>
+                  <HubTooltip label={formatDateTime(group.latestMs, localeTag)} kind="description">
+                    <time dateTime={new Date(group.latestMs).toISOString()}>
+                      {formatActivityTime(group.latestMs, nowMs, localeTag)}
+                    </time>
+                  </HubTooltip>
                 </span>
                 <span data-scope="home-context" data-part="activity-state" data-type="caption" data-state={group.state}
                   className={
