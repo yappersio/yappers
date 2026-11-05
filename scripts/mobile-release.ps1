@@ -41,8 +41,12 @@ try {
     $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
     $env:ORG_GRADLE_PROJECT_hubReleaseBenchmark = $Benchmark.IsPresent.ToString().ToLowerInvariant()
     if (!$PackageOnly) {
+        # Windows PowerShell 5.1 turns the CLI's stderr Info lines into terminating errors under Stop.
+        $ErrorActionPreference = 'Continue'
         & $cli android build --apk --split-per-abi --target $Architectures *> (Join-Path $artifacts 'build.log')
-        if ($LASTEXITCODE -ne 0) { throw "Release build failed; see $artifacts/build.log" }
+        $buildExit = $LASTEXITCODE
+        $ErrorActionPreference = 'Stop'
+        if ($buildExit -ne 0) { throw "Release build failed; see $artifacts/build.log" }
     }
     $manifest = @()
     foreach ($architecture in $Architectures) {
