@@ -277,6 +277,8 @@ impl FilesystemBlobStore {
         hash: CiphertextBlobHash,
     ) -> Result<StoredCiphertextBlob, BlobStoreError> {
         let _operation = self.operations.read().await;
+        self.begin_download(hash, CONTENT_MAX_CIPHERTEXT_BYTES)
+            .await?;
         let connection = crate::peer_protocol::connect_alpn(endpoint, provider, iroh_blobs::ALPN)
             .await
             .map_err(|error| BlobStoreError::upstream("connect provider", error))?;
@@ -296,6 +298,8 @@ impl FilesystemBlobStore {
                 }
             };
         self.pin_hash(content_id, hash).await?;
+        self.finish_download(CiphertextBlobHash::from_bytes(*hash.as_bytes()))
+            .await?;
         Ok(StoredCiphertextBlob {
             hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
             ciphertext_size,
@@ -359,6 +363,8 @@ impl FilesystemBlobStore {
         prepared: PreparedSpaceBlobFetch,
     ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
         let _operation = self.operations.read().await;
+        self.begin_download(prepared.expected_hash, prepared.expected_bytes)
+            .await?;
         let stalled_connection = connection.clone();
         let progress = self
             .inner
@@ -434,6 +440,11 @@ impl FilesystemBlobStore {
         range: PreparedSpaceBlobRange,
     ) -> Result<(), BlobStoreError> {
         let _operation = self.operations.read().await;
+        self.begin_download(
+            range.get.intent().ciphertext_blob_hash,
+            range.expected_bytes,
+        )
+        .await?;
         let stalled_connection = connection.clone();
         let progress = self
             .inner
@@ -547,6 +558,7 @@ impl FilesystemBlobStore {
             }
         }
         self.pin_journal.record_blob(expected_hash).await?;
+        self.finish_download(expected_hash).await?;
         Ok(VerifiedSpaceBlobDownload {
             stored: StoredCiphertextBlob {
                 hash: expected_hash,
@@ -925,6 +937,14 @@ impl FilesystemBlobStore {
         expected_pins: Vec<PhysicalBlobPin>,
         exclusive: tokio::sync::OwnedRwLockWriteGuard<()>,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        let hash = CiphertextBlobHash::from_bytes(*target.as_bytes());
+        if self
+            .download_lease(hash)
+            .await?
+            .is_some_and(|(_, until)| until > hub_core::time::unix_now_ms_saturating())
+        {
+            return Err(BlobStoreError::GcContentInUse);
+        }
         let expected = expected_pins.iter().copied().collect::<HashSet<_>>();
         for pin in self.list_content_pins_owned().await? {
             let physical_pin = PhysicalBlobPin::Content(pin.content_id);
@@ -978,6 +998,13 @@ impl FilesystemBlobStore {
         expected_pin: Option<ContentPin>,
         exclusive: tokio::sync::OwnedRwLockWriteGuard<()>,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        if self
+            .download_lease(target)
+            .await?
+            .is_some_and(|(_, until)| until > hub_core::time::unix_now_ms_saturating())
+        {
+            return Err(BlobStoreError::GcContentInUse);
+        }
         if let Some(pin) = expected_pin {
             self.remove_content_pin_if_hash_owned(pin).await?;
         }
