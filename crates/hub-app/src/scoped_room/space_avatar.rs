@@ -197,7 +197,8 @@ impl ScopedRoomUseCases {
         // (`PhysicalBlobStoreError::InvalidTime`). The worker admits orphans
         // under this barrier and finds the owner committed once it gets it.
         let blob_operation = self.app.acquire_physical_blob_operation().await;
-        self.release_stale_space_avatar_pin(blobs, content_id, current_hash, now_ms).await?;
+        self.release_stale_space_avatar_pin(blobs, content_id, current_hash, now_ms)
+            .await?;
         blobs
             .import_pinned_scoped_attachment_ciphertext(
                 staging.path(),
