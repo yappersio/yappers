@@ -23,7 +23,6 @@
 		6EB8E1626612C21AB8C79B13 /* IOSNativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0252C45C693B84D00B86062 /* IOSNativeBridge.swift */; };
 		795F30769AAA05E1121EEE59 /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3A36A5F3808C850862A1CD51 /* SystemConfiguration.framework */; };
 		846A0527149975300107D024 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = 3F11AE49315A4826F49CFDF3 /* assets */; };
-		84D7534CBEE8A6BE770DEB84 /* libapp.a in Resources */ = {isa = PBXBuildFile; fileRef = 282178541C56D55F09C23BF1 /* libapp.a */; };
 		A29077CA4F3BF11BE8C778DC /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1231BC1B15730FBB3131573D /* Metal.framework */; };
 		AECA086430C793C078859C14 /* AudioToolbox.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 544C4D399844CCB3682389F3 /* AudioToolbox.framework */; };
 		B2117C94C022AAE04D1FF375 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C46C12C197D27CA0D5CD53C5 /* MetalKit.framework */; };
@@ -65,7 +64,6 @@
 		253FD33236C2B2A9872B75E1 /* tests.rs */ = {isa = PBXFileReference; path = tests.rs; sourceTree = "<group>"; };
 		254A319EE9F96464F2D4661F /* sound.rs */ = {isa = PBXFileReference; path = sound.rs; sourceTree = "<group>"; };
 		25B850E51F7611F96C157F37 /* scoped_targeted_invites.rs */ = {isa = PBXFileReference; path = scoped_targeted_invites.rs; sourceTree = "<group>"; };
-		282178541C56D55F09C23BF1 /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
 		29BE6EB6D246850B39EC2805 /* attachment_safety_commands.rs */ = {isa = PBXFileReference; path = attachment_safety_commands.rs; sourceTree = "<group>"; };
 		2AD82F033CBCAB95A14EA24F /* friendship.rs */ = {isa = PBXFileReference; path = friendship.rs; sourceTree = "<group>"; };
 		2E2F5100880B347A92FCC2C7 /* attachment_image_preview_commands.rs */ = {isa = PBXFileReference; path = attachment_image_preview_commands.rs; sourceTree = "<group>"; };
@@ -327,14 +325,6 @@
 			path = device_revocation;
 			sourceTree = "<group>";
 		};
-		1312D38A3AD560FFABEA92E4 /* debug */ = {
-			isa = PBXGroup;
-			children = (
-				282178541C56D55F09C23BF1 /* libapp.a */,
-			);
-			path = debug;
-			sourceTree = "<group>";
-		};
 		2ECAB60BA093F23D324AB91B /* bindings */ = {
 			isa = PBXGroup;
 			children = (
@@ -496,7 +486,6 @@
 		A2A5ED94BA6712A12A9590DE /* arm64 */ = {
 			isa = PBXGroup;
 			children = (
-				1312D38A3AD560FFABEA92E4 /* debug */,
 			);
 			path = arm64;
 			sourceTree = "<group>";
@@ -649,7 +638,6 @@
 				A10B10000000000000000013 /* InfoPlist.strings in Resources */,
 				28E1C07D48CA5751F8D07DE7 /* LaunchScreen.storyboard in Resources */,
 				846A0527149975300107D024 /* assets in Resources */,
-				84D7534CBEE8A6BE770DEB84 /* libapp.a in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
