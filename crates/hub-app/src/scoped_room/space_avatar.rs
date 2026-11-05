@@ -208,7 +208,7 @@ impl ScopedRoomUseCases {
             )
             .await?;
         #[cfg(test)]
-        run_custody_hook(&self.app, key, encrypted.avatar.ciphertext_bytes);
+        crate::custody_hook::run(&self.app, key, encrypted.avatar.ciphertext_bytes);
         self.app.store().physical_blobs().add_owner(
             key,
             encrypted.avatar.ciphertext_bytes,
@@ -543,44 +543,4 @@ fn encrypt_space_avatar_to_staging(
     std::io::Write::write_all(staging.as_file_mut(), &encrypted.ciphertext)?;
     staging.as_file().sync_all()?;
     Ok(PreparedSpaceAvatar { staging, encrypted })
-}
-
-/// What a test runs where content reconciliation may act on the imported
-/// avatar ciphertext before its owner is committed: the app, the blob key and
-/// its size.
-#[cfg(test)]
-type CustodyHook = Box<dyn FnMut(&crate::HubApp, PhysicalBlobKey, u64)>;
-
-#[cfg(test)]
-thread_local! {
-    static CUSTODY_HOOK: std::cell::RefCell<Option<CustodyHook>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Clears the hook [`set_custody_hook`] installed when dropped.
-#[cfg(test)]
-pub(super) struct CustodyHookGuard;
-
-#[cfg(test)]
-impl Drop for CustodyHookGuard {
-    fn drop(&mut self) {
-        CUSTODY_HOOK.with(|slot| slot.borrow_mut().take());
-    }
-}
-
-/// Runs `hook` in every [`ScopedRoomUseCases::set_space_avatar`] on this
-/// thread between the ciphertext's import and its owner's commit.
-#[cfg(test)]
-pub(super) fn set_custody_hook(hook: CustodyHook) -> CustodyHookGuard {
-    CUSTODY_HOOK.with(|slot| *slot.borrow_mut() = Some(hook));
-    CustodyHookGuard
-}
-
-#[cfg(test)]
-fn run_custody_hook(app: &crate::HubApp, key: PhysicalBlobKey, bytes: u64) {
-    CUSTODY_HOOK.with(|slot| {
-        if let Some(hook) = slot.borrow_mut().as_mut() {
-            hook(app, key, bytes);
-        }
-    });
 }

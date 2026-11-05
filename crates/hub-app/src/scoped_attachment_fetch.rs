@@ -1550,11 +1550,20 @@ async fn install_custody(
         content_id,
         hash: ciphertext_blob_hash,
     };
+    let key = PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
+    // Test 0.0.1 #27: the physical-blob barrier is held from the pin until
+    // the owner is committed, and the clock is read under it. A copy already
+    // complete here has no download lease holding content reconciliation
+    // off; naming its pin wakes the worker, which records a held blob with no
+    // record as an unowned orphan stamped with its own clock, and an owner
+    // stamped earlier than that is refused as a time regression.
+    let blob_operation = app.acquire_physical_blob_operation().await;
     let pin_install = blobs
         .install_verified_scoped_attachment_pin(verified, pin)
         .await?;
+    #[cfg(test)]
+    crate::custody_hook::run(app, key, ciphertext_bytes);
     let now_ms = system_now_ms()?;
-    let key = PhysicalBlobKey::from_bytes(*ciphertext_blob_hash.as_bytes());
     // Store work (R-DESK-1): the owner commit writes, never inline on a worker.
     if let Err(error) = crate::run_store_work(|| {
         app.store().physical_blobs().add_owner_reserved(
@@ -1570,6 +1579,7 @@ async fn install_custody(
         }
         return Err(error.into());
     }
+    drop(blob_operation);
     crate::content_resource_policy::note_copy_arrived(app, ciphertext_bytes);
     Ok(())
 }
@@ -1725,5 +1735,63 @@ mod tests {
                 PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id)
             );
         }
+    }
+
+    /// Test 0.0.1 #27: a copy already complete here has no download lease
+    /// holding content reconciliation off, and naming its pin wakes the
+    /// worker, which records a held blob with no record as an unowned orphan,
+    /// under the physical-blob barrier and with its own clock. The hook does
+    /// that between the pin and the owner's commit whenever the barrier is
+    /// free, as the worker does, stamped later than the keep's clock. Keeping
+    /// the copy holds the barrier there, so the worker waits and the copy is
+    /// kept at once. Without the barrier the orphan lands first and the owner
+    /// is refused as a time regression.
+    #[tokio::test]
+    async fn keeping_a_local_copy_waits_out_reconciliation() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let blobs = FilesystemBlobStore::load(directory.path().join("blobs"))
+            .await
+            .unwrap();
+        let ciphertext = vec![0x5c_u8; 4_096];
+        let source = directory.path().join("copy.ciphertext");
+        std::fs::write(&source, &ciphertext).unwrap();
+        let hash = CiphertextBlobHash::from_bytes(*blake3::hash(&ciphertext).as_bytes());
+        let bytes = ciphertext.len() as u64;
+        let content_id = ContentId::from_bytes([9; 32]);
+        let staged = blobs
+            .import_staged_scoped_attachment_ciphertext(&source, content_id, hash, bytes)
+            .await
+            .unwrap();
+        let SpaceBlobFetchPreparation::Local(verified) =
+            blobs.prepare_space_blob_fetch(hash, bytes).await.unwrap()
+        else {
+            panic!("the copy is complete here");
+        };
+        drop(staged);
+        let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+        let reservation = app.store().reserve_present_blob(key, bytes).unwrap();
+        let later = hub_core::time::unix_now_ms().unwrap() + 3_600_000;
+        let (_hook, ran) = crate::custody_hook::reconciliation_admits_at(later);
+
+        install_scoped_attachment_custody(
+            &app,
+            &blobs,
+            content_id,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id),
+            },
+            hash,
+            bytes,
+            &verified,
+            &reservation,
+        )
+        .await
+        .expect("the copy is kept");
+
+        assert!(ran.get(), "the custody hook ran");
+        assert_eq!(app.store().physical_blobs().owners(key, 1).unwrap().len(), 1);
+        drop(verified);
+        blobs.shutdown().await.unwrap();
     }
 }
