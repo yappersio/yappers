@@ -217,9 +217,10 @@ export function StreamStageView({
 }
 
 /**
- * Full screen makes the whole window full screen and shows the stage alone (`setFullscreen` of the
- * window, not the element Fullscreen API): the stage moves to a layer of its own above the shell,
- * so no glass or transform of the shell's regions can cut it. Escape or a double click leaves it.
+ * Full screen makes the whole window full screen and shows the stage alone (`setWindowFullscreen`,
+ * not the element Fullscreen API): the stage moves to a layer of its own above the shell, so no
+ * glass or transform of the shell's regions can cut it. On macOS the window stays in its Space, so
+ * the page never turns hidden and the call keeps the stream. Escape or a double click leaves it.
  * Where there is no native window (the preview) the stage still covers the page.
  */
 function useStageFullscreen(active: boolean) {

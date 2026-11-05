@@ -1771,14 +1771,13 @@ mod tests {
                 "core:image:allow-new",
                 "core:window:allow-close",
                 "core:window:allow-internal-toggle-maximize",
-                // A watched stream's full screen (test round 1, T13).
-                "core:window:allow-is-fullscreen",
                 "core:window:allow-is-maximized",
                 "core:window:allow-is-visible",
                 "core:window:allow-minimize",
                 "core:window:allow-set-badge-count",
-                "core:window:allow-set-fullscreen",
                 "core:window:allow-set-overlay-icon",
+                // A watched stream's full screen, in the window's own Space on macOS (T13).
+                "core:window:allow-set-simple-fullscreen",
                 "core:window:allow-start-dragging",
                 "core:window:allow-toggle-maximize",
                 "deep-link:allow-get-current",
