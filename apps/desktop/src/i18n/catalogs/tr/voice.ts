@@ -32,8 +32,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   listening: "Dinliyor",
   linkConnecting: "Bağlanıyor…",
   linkReconnecting: "Yeniden bağlanıyor…",
-  linkRelayed: (name: string) =>
-    `${name} sunucu üzerinden; ses gecikebilir.`,
   blocked: "Engellendi",
   blockedHint: "Onu engelledin, bu yüzden sesini duymazsın.",
 
@@ -54,8 +52,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   kickerChannel: (number: string) => `SK ${number}`,
   kickerVoice: "Ses",
   participantsError: "Bu kanalda kimlerin olduğu yüklenemedi.",
-  linkCountsList: (direct: number, relayed: number) =>
-    relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan, ${relayed} sunucu`,
   rttShort: (ms: number) => `${ms} ms`,
   rttAfterDot: (ms: number) => ` · ${ms} ms`,
   pathSelf: "Bu cihaz",
@@ -64,17 +60,12 @@ export const voiceMessages: MessageCatalog["voice"] = {
   pathRelayed: "Sunucu üzerinden",
   pathRelayedRtt: (ms: number) => `Sunucu üzerinden · ${ms} ms`,
   pathRelayShort: "Sunucu",
-  pathRelayShortRtt: (ms: number) => `Sunucu · ${ms} ms`,
   viaRelay: "Sunucuyla",
-  relayedTag: "Sunucudan",
-  relayNote: "Sunucu üzerinden; ses gecikebilir.",
   emptyTitle: "Henüz kimse yok.",
   emptyDescription: "Başlamak için katıl.",
   joinVoice: "Sese katıl",
   callControls: "Ses kontrolleri",
   leaveShort: "Çık",
-  linkCounts: (direct: number, relayed: number) =>
-    relayed === 0 ? `${direct} doğrudan` : `${direct} doğrudan · ${relayed} sunucu`,
 
   // Voice session (context column).
   sessionTitle: "Ses oturumu",
@@ -89,26 +80,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
   connectionHeading: "Bağlantı",
   audioHeading: "Ses",
   joinedAt: (time: string) => `Katıldı: ${time}`,
-  relayNoticeTitle: "Sunucu üzerinden",
 
   // Şifreleme ifadeleri (sahip kararı 2026-09-26): kavramların çizdiği yerde, yalnızca doğruysa.
-  relayNodeHint: "Sunucu · sesini duyamaz",
-  tileRelayHint: (look: "night" | "lens") =>
-    look === "night"
-      ? "Sunucu üzerinden · yine uçtan uca şifreli"
-      : "Sunucu üzerinden. Yine uçtan uca şifreli.",
-  panelRelayHintSealed: (name: string) =>
-    `${name} sunucu üzerinden; ses uçtan uca şifreli kalır`,
-  sessionRelayLead: (names: readonly string[], locale: string, look: "relay" | "lens") => {
-    const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
-    return look === "lens"
-      ? `${list}, şimdilik sunucu üzerinden bağlı.`
-      : `${list}, sunucu üzerinden bağlı.`;
-  },
-  sessionRelayBody: (look: "relay" | "lens") =>
-    look === "lens"
-      ? "Ses uçtan uca şifreli kalır."
-      : "Ses uçtan uca şifreli kalır; sunucu duyamaz.",
 
   // Voice panel.
   panelLabel: "Ses",
@@ -118,14 +91,9 @@ export const voiceMessages: MessageCatalog["voice"] = {
   channelInSpace: (channel: string, space: string) => `${channel} / ${space}`,
   placeSeparator: " / ",
   openStage: (place: string) => `${place}. Ses sahnesini aç`,
-  relayChip: (count: number) => `${count} sunucu`,
-  relayedChip: (count: number) => `${count} sunucu üzerinden`,
-  relayPeer: (name: string) => `${name} sunucu üzerinden`,
   pttShort: "Bas-konuş",
   pingLabel: (ms: number) => `Buradaki en yüksek gecikme: ${ms} ms`,
   pingHint: "Bu aramadaki en yüksek gecikme.",
-  relayChipLabel: (count: number) => `${count} kişi sunucu üzerinden bağlı`,
-  relayChipHint: "Sunucu üzerinden; ses gecikebilir.",
   mute: "Mikrofonu kapat",
   deafen: "Sesi kapat",
   settings: "Ses ayarları",

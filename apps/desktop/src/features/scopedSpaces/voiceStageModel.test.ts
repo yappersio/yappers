@@ -179,7 +179,7 @@ describe("the stage's crowd and counts", () => {
       nameOf,
       NO_LINKS,
     );
-    expect(voiceStageCounts(tiles)).toEqual({ connected: 4, direct: 1, relayed: 1 });
+    expect(voiceStageCounts(tiles)).toEqual({ connected: 4 });
   });
 
   it("dates the channel from its earliest participant", () => {
@@ -390,8 +390,6 @@ describe("voiceLinkMap", () => {
     const map = voiceLinkMap(tiles, "You", rtt);
     expect(map.nodes.filter((node) => node.kind === "peer")).toHaveLength(1);
     expect(map.edges).toHaveLength(1);
-    // The stage counts one direct and one relayed link; the map draws the person once, by the better path.
-    expect(voiceStageCounts(tiles)).toMatchObject({ direct: 1, relayed: 1 });
   });
 });
 

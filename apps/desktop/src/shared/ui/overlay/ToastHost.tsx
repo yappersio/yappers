@@ -5,8 +5,7 @@
 // once per toast (transforms only). F8 focuses the newest toast, Escape
 // dismisses the focused one, a swipe right dismisses; toasts never steal
 // focus. They are read out through the app's live region (`toast.ts`), not
-// as live regions of their own. Timers pause while the pointer or focus is in the deck, the window
-// is hidden or blurred, or a modal is open.
+// as live regions of their own. A toast's timer pauses only while the pointer is over that toast.
 
 import { FloatingPortal } from "@floating-ui/react";
 import { Info, OctagonAlert, TriangleAlert } from "lucide-react";
@@ -26,7 +25,7 @@ import { promoteForGesture } from "../motion/promote";
 import {
   dismissToastByUser,
   finishToastExit,
-  setToastPause,
+  setToastHover,
   toastStore,
 } from "./toast";
 import { deckTransform, visibleToasts, type ToastRecord, type ToastTone } from "./toastQueue";
@@ -59,26 +58,6 @@ export function ToastHost({ portal = true }: { portal?: boolean }) {
   const beforeDeck = useRef<HTMLElement | null>(null);
   const shown = visibleToasts(deck);
   const any = shown.length > 0;
-
-  // Hidden or blurred windows pause the deck; listeners only while toasts exist.
-  useEffect(() => {
-    if (!any) return;
-    const visibility = () => setToastPause("hidden", document.visibilityState === "hidden");
-    const blur = () => setToastPause("blur", true);
-    const focus = () => setToastPause("blur", false);
-    visibility();
-    setToastPause("blur", !document.hasFocus());
-    document.addEventListener("visibilitychange", visibility);
-    window.addEventListener("blur", blur);
-    window.addEventListener("focus", focus);
-    return () => {
-      document.removeEventListener("visibilitychange", visibility);
-      window.removeEventListener("blur", blur);
-      window.removeEventListener("focus", focus);
-      setToastPause("hidden", false);
-      setToastPause("blur", false);
-    };
-  }, [any]);
 
   // F8 focuses the newest toast (design-system 8.4).
   useEffect(() => {
@@ -130,24 +109,18 @@ export function ToastHost({ portal = true }: { portal?: boolean }) {
         if (leaveTimer.current !== null) window.clearTimeout(leaveTimer.current);
         leaveTimer.current = null;
         setExpanded(true);
-        setToastPause("hover", true);
       }}
       onPointerLeave={(event) => {
         if (event.pointerType !== "mouse") return;
         leaveTimer.current = window.setTimeout(() => {
           leaveTimer.current = null;
           setExpanded(false);
-          setToastPause("hover", false);
         }, DECK_LEAVE_DELAY_MS);
       }}
-      onFocus={() => {
-        setExpanded(true);
-        setToastPause("focus", true);
-      }}
+      onFocus={() => setExpanded(true)}
       onBlur={(event) => {
         if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
         setExpanded(false);
-        setToastPause("focus", false);
       }}
       className="hub-has-scope hub-scope-toast hub-has-part hub-part-viewport"
     >
@@ -289,6 +262,12 @@ function ToastItem({
         if (event.key !== "Escape") return;
         event.preventDefault();
         onEscape();
+      }}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setToastHover(record.id, true);
+      }}
+      onPointerLeave={(event) => {
+        if (event.pointerType === "mouse") setToastHover(record.id, false);
       }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

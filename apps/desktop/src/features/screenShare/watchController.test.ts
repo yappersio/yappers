@@ -490,18 +490,18 @@ describe("the video, while the stage shows and while it does not", () => {
 });
 
 describe("the notices of a watch", () => {
-  it("shows Reconnecting and Catching up, and clears them at the next keyframe after the minimum", async () => {
+  it("shows Reconnecting on the stage and Catching up only as the badge's dot, and clears them at the next keyframe after the minimum", async () => {
     const { controller, watches, advance } = await started();
     const handlers = watches[0]!.handlers;
     handlers.onNotice("catching_up");
-    expect(controller.getState().notice).toBe("catching_up");
+    expect(controller.getState()).toMatchObject({ notice: null, catchingUp: true });
     handlers.onFrame(frame(1, true));
-    expect(controller.getState().notice).toBe("catching_up");
+    expect(controller.getState().catchingUp).toBe(true);
     await advance(NOTICE_MIN_MS);
     handlers.onFrame(frame(2));
-    expect(controller.getState().notice).toBe("catching_up");
+    expect(controller.getState().catchingUp).toBe(true);
     handlers.onFrame(frame(3, true));
-    expect(controller.getState().notice).toBeNull();
+    expect(controller.getState()).toMatchObject({ notice: null, catchingUp: false });
     handlers.onNotice("reconnecting");
     expect(controller.getState().notice).toBe("reconnecting");
   });
@@ -512,10 +512,10 @@ describe("the notices of a watch", () => {
     handlers.onNotice("catching_up");
     await advance(NOTICE_MAX_MS - 1);
     handlers.onFrame(frame(1));
-    expect(controller.getState().notice).toBe("catching_up");
+    expect(controller.getState().catchingUp).toBe(true);
     await advance(1);
     handlers.onFrame(frame(2));
-    expect(controller.getState().notice).toBeNull();
+    expect(controller.getState().catchingUp).toBe(false);
   });
 });
 

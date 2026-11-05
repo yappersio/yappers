@@ -20,7 +20,8 @@ import type { PresetCapability } from "./capabilityProbe";
 import { offeredPresets } from "./goLiveModel";
 import { changeShareQuality, changeShareSound, changeShareSource, stopShare } from "./shareActions";
 import type { ShareControllerState } from "./shareController";
-import { useScreenShareCapabilities, useShareState } from "./useScreenShare";
+import { useScreenShareCapabilities, useShareHealthCause, useShareState } from "./useScreenShare";
+import type { StreamHealthCause } from "./streamHealth";
 
 /**
  * The Quality popover of a live share (T13, SS6): the same two fields as the Go Live modal, applied
@@ -127,9 +128,11 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
   const text = messages.screenShare;
   const share = useShareState();
   const native = useScreenShareCapabilities()?.native === true;
+  const healthCause = useShareHealthCause();
   return (
     <ShareLiveView
       share={share}
+      healthCause={healthCause}
       nameOf={nameOf}
       showPreview={!native}
       onStop={() => void stopShare()}
@@ -145,6 +148,7 @@ export function ShareLiveSection({ nameOf }: { nameOf(accountId: string): string
 export function ShareLiveView({
   share,
   nameOf,
+  healthCause,
   previewLabel,
   showPreview = true,
   onStop,
@@ -165,6 +169,8 @@ export function ShareLiveView({
     | "soundAvailable"
   >;
   nameOf(accountId: string): string;
+  /** What is wrong with the stream, for the badge's dot (`null`: nothing). */
+  healthCause?: StreamHealthCause | null;
   previewLabel: string;
   /** `false` where Rust captures natively (macOS): the page holds no stream to preview. */
   showPreview?: boolean;
@@ -186,14 +192,20 @@ export function ShareLiveView({
       aria-label={text.panelLabel} className="hub-has-scope hub-scope-share-live hub-has-part hub-part-root"
     >
       <div data-scope="share-live" data-part="head" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-head">
-        <LiveBadge name="" label={text.youAreLive} mode="static" size="md" />
-        <p data-scope="share-live" data-part="title" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-title">
+        <LiveBadge
+          name=""
+          label={text.youAreLive}
+          mode="static"
+          size="md"
+          healthCause={healthCause}
+        />
+        <p data-scope="share-live" data-part="title" data-type="body" role="status" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-title">
           {share.surface === "window" ? text.window : text.screen}
         </p>
         <HubButton
           variant="danger"
           size="sm"
-          icon={<Square size={12} aria-hidden="true" />}
+          icon={<Square size={16} aria-hidden="true" />}
           data-share-part="stop"
           aria-label={text.stopLabel}
           state={stopping ? "busy" : "idle"}
@@ -215,7 +227,7 @@ export function ShareLiveView({
         )}
         <div data-scope="share-live" data-part="facts" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-facts">
           {share.quality !== null && (
-            <p data-scope="share-live" data-part="quality-line" data-numeric="" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-quality-line">
+            <p data-scope="share-live" data-part="quality-line" data-type="micro" data-numeric="" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-quality-line">
               {text.qualitySummary(
                 text.resolutionName(share.quality.resolution),
                 share.quality.frameRate,
@@ -229,7 +241,7 @@ export function ShareLiveView({
         <HubButton
           variant="ghost"
           size="sm"
-          icon={<MonitorUp size={14} aria-hidden="true" />}
+          icon={<MonitorUp size={16} aria-hidden="true" />}
           data-share-part="change-source"
           aria-label={text.changeSourceLabel}
           disabled={held}
@@ -242,7 +254,6 @@ export function ShareLiveView({
       {share.soundAvailable && (
         <div data-scope="share-live" data-part="sound" className="hub-has-scope hub-scope-share-live hub-has-part hub-part-sound">
           <HubSwitch
-            size="sm"
             checked={share.sound}
             disabled={held}
             label={text.includeSound}

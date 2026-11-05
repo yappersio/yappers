@@ -91,7 +91,10 @@ export interface WatchState {
   playing: boolean;
   /** The picture's size, once one is drawn. */
   size: { width: number; height: number } | null;
+  /** A notice the stage tells: the link is being made again. */
   notice: ViewerNotice | null;
+  /** The picture is catching up: the stage says nothing, the LIVE badge's dot is weak. */
+  catchingUp: boolean;
   /** Whether the sharer sends video to this device now. */
   video: boolean;
   overloaded?: true;
@@ -177,6 +180,7 @@ const IDLE: WatchState = {
   playing: false,
   size: null,
   notice: null,
+  catchingUp: false,
   video: true,
   overloaded: undefined,
   ended: null,
@@ -342,7 +346,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
   };
 
   const frameClearsNotice = (frame: ViewerFrame): boolean => {
-    if (state.notice === null) return false;
+    if (state.notice === null && !state.catchingUp) return false;
     const shown = dependencies.now() - noticeAt;
     return (frame.keyframe && shown >= NOTICE_MIN_MS) || shown >= NOTICE_MAX_MS;
   };
@@ -355,7 +359,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       if (session.over) return;
       session.healthy = true;
       // The picture is back: the notice of a watch made again on its own has nothing to say.
-      update({ playing: true, size, ...(session.auto ? { notice: null } : {}) });
+      update({ playing: true, size, ...(session.auto ? { notice: null, catchingUp: false } : {}) });
     },
     onFailed: (failure: DecodeFailure) => {
       if (session.over) return;
@@ -378,13 +382,13 @@ export function createWatchController(dependencies: WatchControllerDependencies)
     onFrame: (frame) => {
       if (session.over) return;
       if (session.generation !== null && frame.generation.toString() !== session.generation) return;
-      if (frameClearsNotice(frame)) update({ notice: null });
+      if (frameClearsNotice(frame)) update({ notice: null, catchingUp: false });
       session.decoder?.decode(frame);
     },
     onNotice: (notice) => {
       if (session.over) return;
       noticeAt = dependencies.now();
-      update({ notice });
+      update(notice === "catching_up" ? { catchingUp: true } : { notice });
     },
     onEnded: (reason) => {
       if (session.over) return;
@@ -436,6 +440,7 @@ export function createWatchController(dependencies: WatchControllerDependencies)
       playing: false,
       size: null,
       notice: auto ? "reconnecting" : null,
+      catchingUp: false,
       video: true,
       ended: null,
     });

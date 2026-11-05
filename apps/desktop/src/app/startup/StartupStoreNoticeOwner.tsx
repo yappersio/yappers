@@ -47,7 +47,7 @@ export function StartupStoreNoticeOwner() {
   useEffect(()=>{
     if(covered || modal)return;
     let live=true;
-    void session.deliver(()=>live&&!cover.current&&layerStack.modalDepth()===0,()=>{toast.show({tone:"warning",duration:"persistent",owner:"startup-store",
+    void session.deliver(()=>live&&!cover.current&&layerStack.modalDepth()===0,()=>{toast.show({tone:"warning",owner:"startup-store",
       title:words.current.iosBackupProtectionFailedTitle,description:words.current.iosBackupProtectionFailedDetail});}).catch(()=>{});
     return ()=>{live=false;};
   },[covered,modal,messages.feedback]);

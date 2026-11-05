@@ -41,8 +41,6 @@ export const voiceMessages = {
   listening: "Listening",
   linkConnecting: "Connecting\u2026",
   linkReconnecting: "Reconnecting\u2026",
-  linkRelayed: (name: string) =>
-    `${name} is via relay; audio may lag.`,
   // A participant the local account blocked (plan slice S40): still in the channel, never played.
   blocked: "Blocked",
   blockedHint: "You blocked them, so you don't hear them.",
@@ -72,10 +70,6 @@ export const voiceMessages = {
   kickerChannel: (number: string) => `VC ${number}`,
   kickerVoice: "Voice",
   participantsError: "Who is in this channel couldn't be loaded.",
-  linkCountsList: (direct: number, relayed: number) =>
-    relayed === 0
-      ? `${direct} direct`
-      : `${direct} direct, ${relayed} ${relayed === 1 ? "relay" : "relays"}`,
   rttShort: (ms: number) => `${ms} ms`,
   rttAfterDot: (ms: number) => ` \u00b7 ${ms} ms`,
   pathSelf: "This device",
@@ -84,19 +78,12 @@ export const voiceMessages = {
   pathRelayed: "Through a relay",
   pathRelayedRtt: (ms: number) => `Through a relay \u00b7 ${ms} ms`,
   pathRelayShort: "Relay",
-  pathRelayShortRtt: (ms: number) => `Relay \u00b7 ${ms} ms`,
   viaRelay: "Via relay",
-  relayedTag: "Relayed",
-  relayNote: "Via relay; audio may lag.",
   emptyTitle: "Nobody's here yet.",
   emptyDescription: "Join to start.",
   joinVoice: "Join voice",
   callControls: "Call controls",
   leaveShort: "Leave",
-  linkCounts: (direct: number, relayed: number) =>
-    relayed === 0
-      ? `${direct} direct`
-      : `${direct} direct \u00b7 ${relayed} ${relayed === 1 ? "relay" : "relays"}`,
 
   // Voice session (context column).
   sessionTitle: "Voice session",
@@ -111,26 +98,7 @@ export const voiceMessages = {
   connectionHeading: "Connection",
   audioHeading: "Audio",
   joinedAt: (time: string) => `Joined ${time}`,
-  relayNoticeTitle: "Through a relay",
 
-  relayNodeHint: "Relay \u00b7 can't hear your audio",
-  tileRelayHint: (look: "night" | "lens") =>
-    look === "night"
-      ? "Via relay \u00b7 still end-to-end encrypted"
-      : "Via relay. Still end-to-end encrypted.",
-  panelRelayHintSealed: (name: string) =>
-    `${name} is via relay; audio stays end-to-end encrypted`,
-  sessionRelayLead: (names: readonly string[], locale: string, look: "relay" | "lens") => {
-    const list = new Intl.ListFormat(locale, { type: "conjunction" }).format(names);
-    const verb = names.length === 1 ? "is" : "are";
-    return look === "lens"
-      ? `${list} ${verb} via relay for now.`
-      : `${list} ${verb} via relay.`;
-  },
-  sessionRelayBody: (look: "relay" | "lens") =>
-    look === "lens"
-      ? "Audio stays end-to-end encrypted."
-      : "Audio stays end-to-end encrypted; the relay can't hear it.",
 
   // Voice panel.
   panelLabel: "Voice",
@@ -140,17 +108,9 @@ export const voiceMessages = {
   channelInSpace: (channel: string, space: string) => `${channel} / ${space}`,
   placeSeparator: " / ",
   openStage: (place: string) => `${place}. Open the voice stage`,
-  relayChip: (count: number) => (count === 1 ? "1 relay" : `${count} relays`),
-  relayedChip: (count: number) => `${count} relayed`,
-  relayPeer: (name: string) => `${name} via relay`,
   pttShort: "PTT",
   pingLabel: (ms: number) => `Slowest round trip in this call: ${ms} ms`,
   pingHint: "The slowest delay to anyone in this call.",
-  relayChipLabel: (count: number) =>
-    count === 1
-      ? "1 participant connected through a relay"
-      : `${count} participants connected through a relay`,
-  relayChipHint: "Via relay; audio may lag.",
   mute: "Mute",
   deafen: "Deafen",
   settings: "Voice settings",

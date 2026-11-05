@@ -36,6 +36,7 @@ export function ShareViewers({
 ...(props),
 "data-scope": "share-live",
 "data-part": "viewers",
+"data-type": "meta",
 "data-empty": viewers.length === 0 ? "" : undefined,
 "aria-label": `${text.viewersLabel}: ${text.watchingCount(viewers.length)}`
 })}

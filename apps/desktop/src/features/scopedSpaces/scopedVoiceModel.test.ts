@@ -54,10 +54,10 @@ describe("scopedVoiceSpeakingKeys", () => {
 });
 
 describe("scopedVoiceLinkNotice", () => {
-  it("warns only for a link connected through a relay", () => {
-    expect(scopedVoiceLinkNotice({ state: "connected", path: "relayed", initiator: true })).toBe(
-      "relayed",
-    );
+  it("says nothing for a connected link, relayed or not", () => {
+    expect(
+      scopedVoiceLinkNotice({ state: "connected", path: "relayed", initiator: true }),
+    ).toBeNull();
     expect(
       scopedVoiceLinkNotice({ state: "connected", path: "direct", initiator: false }),
     ).toBeNull();

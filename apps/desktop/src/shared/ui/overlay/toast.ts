@@ -1,8 +1,7 @@
 // The toast service (design-system 7.6): `toast.show`, `update`, `dismiss`
 // and `promise`, usable from anywhere (no hook). One store, one timer for the
-// earliest expiry (none while nothing runs), paused while the pointer or
-// focus is in the deck, the window is hidden or blurred, or a modal is open.
-// A toast raised while a modal dialog with a feedback slot is open goes to
+// earliest expiry (none while nothing runs); every toast closes after two
+// seconds and only the pointer over a toast pauses that toast's timer. A toast raised while a modal dialog with a feedback slot is open goes to
 // that slot instead. The viewport sits in the stage's bottom-end corner:
 // `setToastAnchor` is how the shell (P2A) publishes the stage rectangle;
 // until it does, the viewport's corner is the window's.
@@ -16,10 +15,9 @@ import {
   EMPTY_DECK,
   dismissToast,
   expireToasts,
+  hoverToast,
   nextExpiry,
-  pauseToasts,
   removeToast,
-  resumeToasts,
   showToast,
   updateToast,
   type ToastDeckState,
@@ -38,9 +36,6 @@ export interface ToastContent {
   description?: string;
 }
 
-/** Why the deck is paused; the deck runs only when no reason holds. */
-export type ToastPauseReason = "hover" | "focus" | "hidden" | "blur" | "modal";
-
 /** A dialog's feedback slot that takes the toasts raised while it is the top live modal. */
 export interface ModalFeedbackSink {
   /** False once its dialog is closing: toasts then go to the deck. */
@@ -54,7 +49,6 @@ export const toastStore = createStore<ToastDeckState>()(() => EMPTY_DECK);
 
 let nextId = 1;
 let timer: number | null = null;
-const pauseReasons = new Set<ToastPauseReason>();
 const sinks: { id: number; sink: ModalFeedbackSink }[] = [];
 /** Toast ids that went to a dialog's feedback slot, and which slot. */
 const routed = new Map<ToastId, ModalFeedbackSink>();
@@ -194,18 +188,10 @@ export function finishToastExit(id: ToastId): void {
   set(removeToast(toastStore.getState(), id));
 }
 
-export function setToastPause(reason: ToastPauseReason, paused: boolean): void {
-  const before = pauseReasons.size > 0;
-  if (paused) pauseReasons.add(reason);
-  else pauseReasons.delete(reason);
-  const after = pauseReasons.size > 0;
-  if (before === after) return;
-  const state = toastStore.getState();
-  set(after ? pauseToasts(state, now()) : resumeToasts(state, now()));
+/** The pointer entered (`true`) or left (`false`) a toast: its timer stops while it is over. */
+export function setToastHover(id: ToastId, hovered: boolean): void {
+  set(hoverToast(toastStore.getState(), id, hovered, now()));
 }
-
-// Timers pause while a modal is open.
-layerStack.subscribe(() => setToastPause("modal", layerStack.modalDepth() > 0));
 
 /** A dialog registers its feedback slot while it is open; returns the unregistration. */
 export function registerModalFeedback(sink: ModalFeedbackSink): () => void {

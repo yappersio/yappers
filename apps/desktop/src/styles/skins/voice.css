@@ -126,15 +126,20 @@
 
 .hub-exp-sky .hub-scope-voice-stage.hub-part-title {
   max-inline-size: 320px;
-  font: 700 17px/1 var(--hub-font-display);
-  letter-spacing: -0.01em;
+  font: var(--hub-type-channel-title);
+  font-stretch: var(--hub-type-channel-title-stretch);
+  letter-spacing: var(--hub-type-channel-title-tracking);
+  text-transform: var(--hub-type-channel-title-case);
 }
 
 .hub-exp-sky .hub-scope-voice-stage.hub-part-meta {
   flex: none;
   padding-inline-start: 10px;
   color: var(--hub-text-tertiary);
-  font: 400 13px/18px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-sky .hub-scope-voice-stage.hub-part-meta-sep,
@@ -155,7 +160,10 @@
   border-radius: var(--hub-radius-pill);
   background: transparent;
   color: var(--hub-text-secondary);
-  font: 600 13px/1.35 var(--hub-font-ui);
+  font: var(--hub-type-button);
+  font-stretch: var(--hub-type-button-stretch);
+  letter-spacing: var(--hub-type-button-tracking);
+  text-transform: var(--hub-type-button-case);
 }
 
 .hub-exp-sky [data-voice-part="invite"]:hover,
@@ -281,18 +289,16 @@
   background: var(--sky-voice-signal-bg, var(--hub-positive-soft));
 }
 
-.hub-exp-sky .hub-scope-voice-panel.hub-part-relay-chip,
-.hub-exp-sky .hub-scope-voice-tile.hub-part-relay-chip {
-  box-shadow: var(--hub-shadow-skins-voice-4);
-}
-
 .hub-exp-sky .hub-scope-voice-tile.hub-part-level > i {
   background: linear-gradient(90deg, transparent, var(--sky-voice-level, var(--hub-voice-speaking)), transparent);
 }
 
 .hub-exp-sky .hub-scope-voice-panel.hub-part-where {
   color: var(--hub-text-tertiary);
-  font: 400 12px/16px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-sky .hub-scope-voice-panel.hub-part-controls {
@@ -310,7 +316,10 @@
   padding: 0 8px 0 var(--night-branch-x);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
-  font: 400 14.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-row:hover {
@@ -325,7 +334,6 @@
 .hub-exp-night .hub-scope-voice-channel.hub-part-row[data-active] {
   background: var(--hub-surface-selected);
   box-shadow: none;
-  font-weight: 600;
 }
 
 .hub-exp-night .hub-scope-voice-channel.hub-part-icon {
@@ -376,7 +384,10 @@
   padding: 0 8px 0 calc(var(--night-branch-x) + 36px);
   border-radius: var(--hub-radius-md);
   color: var(--hub-text-secondary);
-  font: 400 13.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-root > .hub-scope-avatar {
@@ -416,7 +427,6 @@
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
-  font-weight: 400;
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-name-full,
@@ -431,8 +441,10 @@
 .hub-exp-night .hub-scope-voice-participant.hub-part-you-tag {
   display: block;
   color: var(--night-text-lo);
-  font: 500 10.5px/1 var(--hub-font-ui);
-  text-transform: lowercase;
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
 }
 
 .hub-exp-night .hub-scope-voice-participant.hub-part-flags {
@@ -472,7 +484,10 @@
   grid-area: state;
   justify-self: start;
   gap: 7px;
-  font: 600 13.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-night .hub-scope-voice-panel.hub-part-state > svg {
@@ -486,7 +501,10 @@
   grid-area: ping;
   align-self: center;
   color: var(--hub-text-secondary);
-  font: 500 10.5px/1 var(--hub-font-mono);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-night .hub-scope-voice-panel.hub-part-ping > svg {
@@ -497,7 +515,10 @@
   grid-area: where;
   margin: 3px 0 0 23px;
   color: var(--hub-text-secondary);
-  font: 400 12.5px/16px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-night .hub-scope-voice-panel.hub-part-place {
@@ -506,7 +527,10 @@
 
 .hub-exp-night .hub-scope-voice-panel.hub-part-channel {
   color: var(--hub-voice-panel-fg);
-  font-weight: 600;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-night .hub-scope-voice-panel.hub-part-sep-slash {
@@ -521,39 +545,6 @@
   display: flex;
   margin-inline-start: auto;
   color: var(--night-text-lo);
-  font: 600 10.5px/1 var(--hub-font-display);
-  letter-spacing: 0.12em;
-}
-
-.hub-exp-night .hub-scope-voice-panel.hub-part-relay-chip {
-  grid-area: chip;
-  gap: 7px;
-  block-size: auto;
-  margin-block-start: 9px;
-  padding: 6px 8px;
-  border-radius: var(--hub-radius-md);
-  background: var(--hub-warning-soft);
-  box-shadow: var(--night-panel-warn-edge, none);
-  color: var(--hub-warning);
-  font: 500 11.5px/1.2 var(--hub-font-ui);
-}
-
-.hub-exp-night .hub-scope-voice-panel.hub-part-relay-chip > svg {
-  inline-size: 14px;
-  block-size: 14px;
-}
-
-.hub-exp-night .hub-scope-voice-panel.hub-part-relay-chip:has(.hub-part-relay-peer) .hub-part-relay-count {
-  display: none;
-}
-
-.hub-exp-night .hub-scope-voice-panel.hub-part-relay-peer {
-  display: inline;
-}
-
-.hub-exp-night .hub-scope-voice-panel.hub-part-relay-peer-rtt {
-  color: var(--night-rtt-text, var(--hub-warning-ink));
-  font-weight: 400;
 }
 
 .hub-exp-night .hub-scope-voice-panel.hub-part-controls {
@@ -606,8 +597,10 @@
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-title {
   padding-block-start: calc(1px + var(--hub-ink-room));
-  font: 600 24px/1 var(--hub-font-display);
-  letter-spacing: 0.01em;
+  font: var(--hub-type-channel-title);
+  font-stretch: var(--hub-type-channel-title-stretch);
+  letter-spacing: var(--hub-type-channel-title-tracking);
+  text-transform: var(--hub-type-channel-title-case);
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-meta {
@@ -617,7 +610,10 @@
   padding-inline-start: 0;
   border: 0;
   color: var(--hub-text-secondary);
-  font: 400 13.5px/1.2 var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 /* The separator between the name and the topic (`.chhead__sep`). */
@@ -630,33 +626,6 @@
   block-size: 20px;
   margin-block-start: -10px;
   background: var(--hub-line-default);
-}
-
-/* The links chip (`.sync`): "3 direct, 1 relay". */
-.hub-exp-night .hub-scope-voice-stage.hub-part-links-chip {
-  display: flex;
-  gap: 7px;
-  block-size: 28px;
-  margin-inline-end: 6px;
-  padding: 0 11px 0 10px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--night-sync-bg, var(--hub-positive-soft));
-  box-shadow: var(--night-sync-edge, var(--hub-voice-panel-edge));
-  color: var(--hub-text-primary);
-  font: 500 12.5px/1 var(--hub-font-ui);
-  white-space: nowrap;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-links-chip > b {
-  font-weight: 600;
-}
-
-.hub-exp-night .hub-scope-voice-stage.hub-part-links-dot {
-  inline-size: 6px;
-  block-size: 6px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-voice-live);
-  box-shadow: var(--night-sync-dot-glow, none);
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-more {
@@ -719,9 +688,10 @@
 .hub-exp-night .hub-scope-voice-stage.hub-part-live-label {
   margin-inline-start: -8px;
   color: var(--hub-voice-live);
-  font: 600 11.5px/1 var(--hub-font-display);
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
@@ -729,7 +699,10 @@
   padding-inline-start: 14px;
   border-inline-start: var(--hub-line-width) solid var(--hub-line-default);
   color: var(--hub-text-secondary);
-  font: 400 13.5px/1 var(--night-font-sign, var(--hub-font-label));
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-exp-night .hub-scope-voice-stage.hub-part-live .hub-part-short,
@@ -806,32 +779,8 @@
   background: linear-gradient(90deg, var(--night-line, var(--hub-accent)), transparent);
 }
 
-.hub-exp-night .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-frame::before,
-.hub-exp-night .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-frame::after,
-.hub-exp-night .hub-scope-voice-tile.hub-part-root:not(:nth-child(4n)):has(+ [data-path="relayed"]) .hub-part-frame::after {
-  background: repeating-linear-gradient(90deg, var(--hub-warning) 0 3px, transparent 3px 12px);
-}
-
-.hub-exp-night .hub-scope-voice-tile.hub-part-root[data-path="relayed"]:is(:nth-child(4n), :last-child) .hub-part-frame::after {
-  mask-image: linear-gradient(90deg, var(--hub-text-primary), transparent);
-}
-
 .hub-exp-night .hub-scope-voice-tile.hub-part-corner {
   display: none;
-}
-
-/* The relay node sits on the hop between a station and the relayed one (`.relaynode`). */
-.hub-exp-night .hub-scope-voice-tile.hub-part-root[data-path="relayed"]:not(:nth-child(4n + 1)) .hub-part-relay-node {
-  position: absolute;
-  inset-block-start: -8px;
-  inset-inline-start: -11px;
-  display: block;
-  inline-size: 22px;
-  block-size: 22px;
-  border-radius: var(--hub-radius-xs);
-  background: var(--hub-surface-sunken);
-  box-shadow: var(--hub-shadow-skins-voice-8);
-  transform: rotate(45deg);
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-avatar {
@@ -862,20 +811,6 @@
   color: var(--night-white, var(--hub-danger-fill-fg));
 }
 
-.hub-exp-night .hub-scope-voice-tile.hub-part-relay-badge {
-  position: absolute;
-  inset-block-start: 2px;
-  inset-inline-start: 2px;
-  display: grid;
-  place-items: center;
-  inline-size: 32px;
-  block-size: 32px;
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-warning);
-  box-shadow: var(--hub-shadow-skins-voice-9);
-  color: var(--hub-text-on-accent);
-}
-
 .hub-exp-night .hub-scope-voice-tile.hub-part-topline {
   position: absolute;
   inset-block-start: -26px;
@@ -885,8 +820,7 @@
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-topline-path,
-.hub-exp-night .hub-scope-voice-tile.hub-part-device-code,
-.hub-exp-night .hub-scope-voice-tile.hub-part-relay-tag {
+.hub-exp-night .hub-scope-voice-tile.hub-part-device-code{
   display: none;
 }
 
@@ -900,9 +834,10 @@
   background: var(--hub-accent);
   box-shadow: var(--night-you-glow, var(--hub-glow-accent));
   color: var(--hub-text-on-accent);
-  font: 600 11.5px/1 var(--hub-font-display);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-you-tag::after {
@@ -923,8 +858,10 @@
   order: 2;
   align-self: center;
   inline-size: min(190px, calc(100% - 18px));
-  font: 600 21px/1 var(--hub-font-display);
-  letter-spacing: 0.02em;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-you {
@@ -945,7 +882,10 @@
   background: var(--night-chip-neutral-bg, var(--hub-surface-hover));
   box-shadow: var(--hub-shadow-skins-voice-10);
   color: var(--hub-text-secondary);
-  font: 500 12.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-state > svg {
@@ -957,7 +897,6 @@
   background: var(--night-chip-speaking-bg, var(--hub-positive-soft));
   box-shadow: var(--night-chip-speaking-edge, var(--hub-voice-panel-edge));
   color: var(--hub-voice-live);
-  font-weight: 500;
 }
 
 /* The speaking chip's four bars (`.bars`), in place of the glyph. */
@@ -994,19 +933,10 @@
   background: var(--night-chip-bad-bg, var(--hub-danger-soft));
   box-shadow: var(--night-chip-bad-edge, none);
   color: var(--hub-danger-ink);
-  font-weight: 500;
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-relay-chip {
   display: flex;
-  background: var(--night-chip-relay-bg, var(--hub-warning-soft));
-  box-shadow: var(--night-chip-relay-edge, none);
-  color: var(--hub-warning);
-}
-
-.hub-exp-night .hub-scope-voice-tile.hub-part-root[data-path="relayed"]:not([data-state="listening"], [data-state="present"]) .hub-part-relay-chip,
-.hub-exp-night .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-state:is([data-state="listening"], [data-state="present"]) {
-  display: none;
 }
 
 .hub-exp-night .hub-scope-voice-tile.hub-part-state[data-state="present"] {
@@ -1033,7 +963,10 @@
   padding: 0 8px 0 12px;
   border-radius: var(--hub-radius-row);
   color: var(--hub-text-secondary);
-  font: 400 14px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-lens .hub-scope-voice-channel.hub-part-row[data-active] {
@@ -1049,7 +982,10 @@
 .hub-exp-lens .hub-scope-voice-channel.hub-part-live {
   display: flex;
   color: var(--hub-voice-live);
-  font: 500 11px/1 var(--hub-font-mono);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-lens .hub-scope-voice-channel.hub-part-row:has(.hub-part-live) .hub-part-count,
@@ -1066,17 +1002,22 @@
   padding: 0 8px 0 6px;
   border-radius: var(--hub-radius-sm);
   color: var(--hub-text-secondary);
-  font: 400 13px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-lens .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
-  font-weight: 400;
 }
 
 .hub-exp-lens .hub-scope-voice-participant.hub-part-you {
   color: var(--hub-text-tertiary);
-  font-size: 13px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-lens .hub-scope-voice-participant.hub-part-speaking-icon {
@@ -1106,8 +1047,7 @@
   box-shadow: var(--hub-shadow-skins-voice-12);
 }
 
-.hub-exp-lens .hub-scope-voice-panel.hub-part-bars,
-.hub-exp-lens .hub-scope-voice-panel.hub-part-relay-chip {
+.hub-exp-lens .hub-scope-voice-panel.hub-part-bars{
   display: none;
 }
 
@@ -1117,7 +1057,10 @@
 
 .hub-exp-lens .hub-scope-voice-panel.hub-part-state {
   flex: 1;
-  font: 600 13px/18px var(--hub-font-ui);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-lens .hub-scope-voice-panel.hub-part-ping {
@@ -1130,12 +1073,18 @@
   flex-basis: 100%;
   margin: 5px 0 11px;
   color: var(--hub-text-tertiary);
-  font: 400 12px/16px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-lens .hub-scope-voice-panel.hub-part-channel {
   color: var(--hub-text-secondary);
-  font-weight: 600;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-lens .hub-scope-voice-panel.hub-part-sep-slash {
@@ -1178,8 +1127,10 @@
 
 .hub-exp-lens .hub-scope-voice-stage.hub-part-title {
   max-inline-size: none;
-  font: 600 17px/22px var(--hub-font-display);
-  letter-spacing: -0.015em;
+  font: var(--hub-type-channel-title);
+  font-stretch: var(--hub-type-channel-title-stretch);
+  letter-spacing: var(--hub-type-channel-title-tracking);
+  text-transform: var(--hub-type-channel-title-case);
 }
 
 .hub-exp-lens .hub-scope-voice-stage.hub-part-meta {
@@ -1188,7 +1139,10 @@
   padding: 0;
   border: 0;
   color: var(--hub-text-tertiary);
-  font: 400 13px/18px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-lens .hub-scope-voice-stage.hub-part-meta-sep,
@@ -1251,7 +1205,10 @@
   background: var(--hub-surface-overlay);
   box-shadow: var(--hub-shadow-raised);
   color: var(--hub-text-secondary);
-  font: 600 12px/1 var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 /* The session foot (`.aside__foot`) holds only the node id. */
@@ -1261,7 +1218,10 @@
   padding: 14px 20px;
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
   color: var(--hub-text-secondary);
-  font: 400 12.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-footer-node {
@@ -1274,7 +1234,10 @@
 }
 
 .hub-exp-lens .hub-scope-voice-stage.hub-part-live .hub-scope-voice-clock {
-  font: 500 11px/1 var(--hub-font-mono);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-exp-lens .hub-scope-voice-stage.hub-part-scroll {
@@ -1315,8 +1278,7 @@
 }
 
 /* Mute and deafen sit on the lens; a relayed link's mark on its other side. */
-.hub-exp-lens .hub-scope-voice-tile.hub-part-badge,
-.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-badge {
+.hub-exp-lens .hub-scope-voice-tile.hub-part-badge{
   inset-block-end: -4px;
   inset-inline-end: -6px;
   display: grid;
@@ -1329,27 +1291,25 @@
   color: var(--hub-danger-ink);
 }
 
-.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-badge {
-  position: absolute;
-  inset-inline-start: -6px;
-  inset-inline-end: auto;
-  color: var(--hub-warning);
-}
-
-.hub-exp-lens .hub-scope-voice-tile.hub-part-badge > svg,
-.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-badge > svg {
+.hub-exp-lens .hub-scope-voice-tile.hub-part-badge > svg{
   inline-size: 15px;
   block-size: 15px;
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-name {
   order: 2;
-  font: 600 15px/20px var(--hub-font-ui);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-you {
   color: var(--hub-text-secondary);
-  font: 400 12px/20px var(--hub-font-ui);
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
 }
 
 /* The line under the name: Speaking in green; the lens's badge says muted or deafened, so the
@@ -1360,7 +1320,10 @@
   block-size: 18px;
   margin-block-start: 4px;
   color: var(--hub-text-secondary);
-  font: 500 12px/18px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
@@ -1373,12 +1336,6 @@
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-state:is([data-state="muted"], [data-state="deafened"], [data-state="listening"]) {
   color: transparent;
-}
-
-/* No per-person transport words on a card: the relayed mark on the lens says it, its sentence
- * stays for assistive technology (`relay-note`), and the voice session lists the links. */
-.hub-exp-lens .hub-scope-voice-tile.hub-part-relay-chip {
-  display: none;
 }
 
 .hub-exp-lens .hub-scope-voice-tile.hub-part-level {
@@ -1421,11 +1378,17 @@
 }
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-title {
-  font: 600 15px/20px var(--hub-font-display);
+  font: var(--hub-type-panel-title);
+  font-stretch: var(--hub-type-panel-title-stretch);
+  letter-spacing: var(--hub-type-panel-title-tracking);
+  text-transform: var(--hub-type-panel-title-case);
 }
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-count {
-  font: 400 13px/18px var(--hub-font-ui);
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-map {
@@ -1439,10 +1402,11 @@
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-heading {
   margin: 0 8px 4px;
-  font: 600 11.5px/16px var(--hub-font-label);
   font-stretch: 80%;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
 }
 
 .hub-exp-lens .hub-scope-voice-session.hub-part-peer-since {
@@ -1458,7 +1422,10 @@
   padding: 0 8px 0 10px;
   border-radius: var(--hub-radius-sm);
   color: var(--hub-text-secondary);
-  font: 400 14px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-channel.hub-part-row:hover {
@@ -1468,7 +1435,6 @@
 .hub-exp-horizon .hub-scope-voice-channel.hub-part-row[data-active] {
   background: var(--hub-surface-selected);
   box-shadow: var(--hub-surface-selected-edge);
-  font-weight: 400;
 }
 
 .hub-exp-horizon .hub-scope-voice-channel.hub-part-row[data-connected="true"] {
@@ -1476,7 +1442,10 @@
 }
 
 .hub-exp-horizon .hub-scope-voice-channel.hub-part-count {
-  font: 500 10.5px/1 var(--hub-font-mono);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-channel.hub-part-row[data-connected="true"] .hub-part-count {
@@ -1497,18 +1466,21 @@
   padding: 0 8px 0 36px;
   border-radius: var(--hub-radius-row);
   color: var(--hub-text-secondary);
-  font: 400 13px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
-  font-weight: 400;
 }
 
 .hub-exp-horizon .hub-scope-voice-participant.hub-part-you {
-  font: 600 10px/1 var(--hub-font-ui);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-participant.hub-part-flags {
@@ -1534,12 +1506,18 @@
 }
 
 .hub-exp-horizon .hub-scope-voice-panel.hub-part-state {
-  font: 650 13px/17px var(--hub-font-ui);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-panel.hub-part-where {
   color: var(--hub-text-secondary);
-  font: 400 12px/16px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-panel.hub-part-ping {
@@ -1547,8 +1525,7 @@
   color: var(--hub-text-secondary);
 }
 
-.hub-exp-horizon .hub-scope-voice-panel.hub-part-ping > svg,
-.hub-exp-horizon .hub-scope-voice-panel.hub-part-relay-chip {
+.hub-exp-horizon .hub-scope-voice-panel.hub-part-ping > svg{
   display: none;
 }
 
@@ -1582,11 +1559,10 @@
   order: 4;
   margin: 8px 0 0;
   color: var(--hub-text-tertiary);
-  font: 400 11.5px/14px var(--hub-font-ui);
-}
-
-.hub-exp-horizon .hub-scope-voice-panel.hub-part-line:has(.hub-part-ptt-line) .hub-part-links {
-  display: none;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 /* Header. */
@@ -1598,12 +1574,18 @@
 }
 
 .hub-exp-horizon .hub-scope-voice-stage.hub-part-title {
-  font: 600 17px/22px var(--hub-font-display);
+  font: var(--hub-type-channel-title);
+  font-stretch: var(--hub-type-channel-title-stretch);
+  letter-spacing: var(--hub-type-channel-title-tracking);
+  text-transform: var(--hub-type-channel-title-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-stage.hub-part-meta {
   color: var(--hub-text-secondary);
-  font: 400 13px/18px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-stage.hub-part-meta-sep,
@@ -1708,26 +1690,17 @@
   block-size: 22px;
   padding: 0 8px 0 6px;
   border-radius: var(--hub-radius-pill);
-  background: var(--hub-warning-soft);
-  box-shadow: var(--hub-shadow-skins-voice-18);
-  color: var(--hub-warning);
-  font: 650 10.5px/1 var(--hub-font-ui);
-  letter-spacing: 0.03em;
-}
-
-/* Horizon draws no link mark, so its relay chip carries the round trip: "Via relay · 80 ms". */
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-relay-chip-rtt {
-  display: inline;
-}
-
-.hub-exp-horizon .hub-scope-voice-tile.hub-part-relay-chip-rtt::before {
-  content: "\00b7  " / "";
+  background: var(--hub-surface-sunken);
+  color: var(--hub-text-secondary);
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-name {
   gap: 6px;
   margin-block-start: 18px;
-  font: 650 15px/1.3 var(--hub-font-ui);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 /* The local pod's "YOU" tag (`.pod__you`). */
@@ -1745,9 +1718,10 @@
   border-radius: var(--hub-radius-pill);
   background: var(--hub-accent-soft);
   color: var(--hub-accent);
-  font: 650 10px/1 var(--hub-font-ui);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-state {
@@ -1755,16 +1729,17 @@
   block-size: 16px;
   margin-block-start: 5px;
   color: var(--hub-text-tertiary);
-  font: 400 12px/16px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
-  font-weight: 600;
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-state:is([data-state="muted"], [data-state="deafened"]) {
   color: var(--hub-text-tertiary);
-  font-weight: 400;
 }
 
 .hub-exp-horizon .hub-scope-voice-tile.hub-part-state > svg {
@@ -1800,7 +1775,10 @@
   gap: 10px;
   block-size: 32px;
   border-radius: var(--hub-radius-xs);
-  font: 400 14px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-channel.hub-part-row[data-connected="true"] {
@@ -1808,7 +1786,6 @@
   box-shadow:
     var(--hub-shadow-skins-voice-19);
   color: var(--hub-positive-ink);
-  font-weight: 600;
 }
 
 .hub-exp-pixel .hub-scope-voice-channel.hub-part-row[data-connected="true"] .hub-part-icon {
@@ -1817,9 +1794,11 @@
 
 .hub-exp-pixel .hub-scope-voice-channel.hub-part-count {
   color: var(--hub-positive-ink);
-  font: 600 11px/16px var(--hub-font-label);
   font-stretch: 75%;
-  letter-spacing: 0.06em;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-channel.hub-part-join-hint {
@@ -1836,16 +1815,15 @@
   padding: 0 6px;
   border-radius: var(--hub-radius-xs);
   color: var(--hub-text-secondary);
-  font: 400 13px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-participant.hub-part-flags,
 .hub-exp-pixel .hub-scope-voice-participant.hub-part-flag {
   color: var(--hub-text-tertiary);
-}
-
-.hub-exp-pixel .hub-scope-voice-participant.hub-part-flag[data-flag="relayed"] {
-  color: var(--hub-warning-ink);
 }
 
 /* Deck (`.deck`): a night-blue block with a pixel frame; the state and the time, the place, the
@@ -1864,8 +1842,7 @@
   row-gap: 0;
 }
 
-.hub-exp-pixel .hub-scope-voice-panel.hub-part-signal,
-.hub-exp-pixel .hub-scope-voice-panel.hub-part-relay-chip {
+.hub-exp-pixel .hub-scope-voice-panel.hub-part-signal{
   display: none;
 }
 
@@ -1877,7 +1854,10 @@
   display: inline-flex;
   gap: 6px;
   margin-inline-end: auto;
-  font: 700 13px/20px var(--hub-font-ui);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-panel.hub-part-state > svg {
@@ -1888,7 +1868,10 @@
   display: flex;
   order: 2;
   color: var(--hub-voice-panel-fg-muted);
-  font: 400 11px/1 var(--hub-font-mono);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-panel.hub-part-where {
@@ -1896,24 +1879,29 @@
   flex-basis: 100%;
   margin-block-start: 2px;
   color: var(--hub-voice-panel-fg-muted);
-  font: 400 12px/20px var(--hub-font-ui);
   block-size: 20px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-panel.hub-part-channel {
   color: var(--hub-voice-panel-fg);
-  font-weight: 600;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 /* The links line is always there (`.deck-net`); push to talk's key takes it while on. */
 .hub-exp-pixel .hub-scope-voice-panel.hub-part-line {
   display: flex;
   margin: 6px 0 0;
-  font: 400 11.5px/1 var(--hub-font-ui);
-}
-
-.hub-exp-pixel .hub-scope-voice-panel.hub-part-line:has(.hub-part-ptt-line) .hub-part-links {
-  display: none;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-panel.hub-part-controls {
@@ -1940,13 +1928,19 @@
 }
 
 .hub-exp-pixel .hub-scope-voice-stage.hub-part-title {
-  font: 700 17px/24px var(--hub-font-display);
+  font: var(--hub-type-channel-title);
+  font-stretch: var(--hub-type-channel-title-stretch);
+  letter-spacing: var(--hub-type-channel-title-tracking);
+  text-transform: var(--hub-type-channel-title-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-stage.hub-part-meta {
   gap: 4px;
   color: var(--hub-text-tertiary);
-  font: 400 13px/18px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-stage.hub-part-meta-sep,
@@ -2072,12 +2066,18 @@
   align-self: center;
   gap: 8px;
   margin-block-start: 14px;
-  font: 700 18px/24px var(--hub-font-display);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-you {
   color: var(--hub-text-tertiary);
-  font: 400 13px/1 var(--hub-font-ui);
+  font: var(--hub-type-badge);
+  font-stretch: var(--hub-type-badge-stretch);
+  letter-spacing: var(--hub-type-badge-tracking);
+  text-transform: var(--hub-type-badge-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-state,
@@ -2093,7 +2093,10 @@
   background: var(--hub-surface-sunken);
   box-shadow: none;
   color: var(--hub-text-secondary);
-  font: 500 13px/1 var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
@@ -2113,13 +2116,8 @@
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-relay-chip {
   display: flex;
-  background: var(--hub-warning-soft);
-  color: var(--hub-warning-ink);
-  font-weight: 600;
 }
 
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-root[data-path="relayed"]:not([data-state="listening"], [data-state="present"]) .hub-part-relay-chip,
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-state:is([data-state="listening"], [data-state="present"]),
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-state[data-state="listening"] {
   display: none;
 }
@@ -2172,8 +2170,11 @@
   align-items: center;
   gap: 6px;
   color: var(--hub-text-tertiary);
-  font: 400 11px/1 var(--hub-font-mono);
   font-variant-ligatures: none;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-topline-path::before {
@@ -2183,26 +2184,9 @@
   background: var(--hub-link-direct);
 }
 
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-topline-path {
-  color: var(--hub-warning-ink);
-}
-
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-topline-path::before {
-  background: var(--hub-warning);
-}
-
 /* A tile with no path words (this device, no link) draws no corner bar either. */
 .hub-exp-pixel .hub-scope-voice-tile.hub-part-topline-path:empty {
   display: none;
-}
-
-.hub-exp-pixel .hub-scope-voice-tile.hub-part-relay-tag {
-  position: absolute;
-  inset-block-start: 12px;
-  inset-inline-end: 12px;
-  display: grid;
-  font-size: 0;
-  color: var(--hub-text-secondary);
 }
 
 /* No dock: one pill at the foot says the input mode (`.vfoot`). */
@@ -2219,8 +2203,10 @@
   padding: 0 6px 0 10px;
   border-radius: var(--hub-radius-xs);
   color: var(--hub-text-secondary);
-  font: 400 15px/1 var(--hub-font-display);
-  letter-spacing: 0.01em;
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-relay .hub-scope-voice-channel.hub-part-row:hover {
@@ -2235,7 +2221,6 @@
   background: var(--relay-voice-row-active, var(--hub-surface-selected));
   box-shadow: none;
   color: var(--hub-text-primary);
-  font-weight: 400;
 }
 
 .hub-exp-relay .hub-scope-voice-channel.hub-part-row[data-active]::before {
@@ -2249,8 +2234,10 @@
 
 .hub-exp-relay .hub-scope-voice-channel.hub-part-count {
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-relay .hub-scope-voice-channel.hub-part-join-hint {
@@ -2270,7 +2257,10 @@
   padding: 0 6px 0 5px;
   border-radius: var(--hub-radius-xs);
   color: var(--hub-text-secondary);
-  font: 400 13px/1 var(--hub-font-ui);
+  font: var(--hub-type-nav-item);
+  font-stretch: var(--hub-type-nav-item-stretch);
+  letter-spacing: var(--hub-type-nav-item-tracking);
+  text-transform: var(--hub-type-nav-item-case);
 }
 
 .hub-exp-relay .hub-scope-voice-participant.hub-part-root:hover {
@@ -2279,12 +2269,14 @@
 
 .hub-exp-relay .hub-scope-voice-participant.hub-part-root[data-speaking="true"] .hub-part-name {
   color: var(--hub-text-primary);
-  font-weight: 400;
 }
 
 .hub-exp-relay .hub-scope-voice-participant.hub-part-you {
   color: var(--hub-text-tertiary);
-  font-size: 13px;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-relay .hub-scope-voice-participant.hub-part-flags {
@@ -2339,10 +2331,10 @@
 .hub-exp-relay .hub-scope-voice-panel.hub-part-state {
   flex: none;
   max-inline-size: 100%;
-  font: 700 13px/1 var(--hub-font-display);
-  font-stretch: var(--hub-type-display-stretch);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-ping {
@@ -2350,9 +2342,10 @@
   order: 1;
   margin-inline-start: auto;
   color: var(--hub-text-secondary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-ping > svg {
@@ -2364,7 +2357,10 @@
   order: 3;
   margin-block-start: 6px;
   color: var(--hub-text-secondary);
-  font: 400 12.5px/16px var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-place {
@@ -2373,31 +2369,10 @@
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-channel {
   color: var(--hub-text-primary);
-  font-weight: 600;
-}
-
-.hub-exp-relay .hub-scope-voice-panel.hub-part-relay-chip {
-  order: 4;
-  align-self: end;
-  margin-inline-start: auto;
-  block-size: 16px;
-  margin-block-start: 6px;
-  padding: 0;
-  border-radius: var(--hub-radius-xs);
-  background: none;
-  box-shadow: none;
-  color: var(--hub-warning);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.hub-exp-relay .hub-scope-voice-panel.hub-part-relay-count {
-  display: none;
-}
-
-.hub-exp-relay .hub-scope-voice-panel.hub-part-relayed-count {
-  display: inline;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-relay .hub-scope-voice-panel.hub-part-controls {
@@ -2428,10 +2403,10 @@
   /* Its orange edge is the danger button's notched ring (styles/skins/relay-notch.css). */
   box-shadow: none;
   color: var(--hub-danger);
-  font: 700 12px/1 var(--hub-font-display);
-  font-stretch: var(--hub-type-display-stretch);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-button);
+  font-stretch: var(--hub-type-button-stretch);
+  letter-spacing: var(--hub-type-button-tracking);
+  text-transform: var(--hub-type-button-case);
 }
 
 .hub-exp-relay .hub-scope-voice-panel [data-voice-part="panel-leave"]:hover {
@@ -2468,9 +2443,10 @@
   display: flex;
   grid-area: kicker;
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-kicker);
+  font-stretch: var(--hub-type-kicker-stretch);
+  letter-spacing: var(--hub-type-kicker-tracking);
+  text-transform: var(--hub-type-kicker-case);
 }
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-kicker-sep::before,
@@ -2489,10 +2465,10 @@
 .hub-exp-relay .hub-scope-voice-stage.hub-part-title {
   grid-area: title;
   max-inline-size: none;
-  font: 700 27px/1 var(--hub-font-display);
+  font: var(--hub-type-channel-title);
   font-stretch: var(--hub-type-channel-title-stretch);
-  letter-spacing: 0.025em;
-  text-transform: uppercase;
+  letter-spacing: var(--hub-type-channel-title-tracking);
+  text-transform: var(--hub-type-channel-title-case);
 }
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-meta {
@@ -2502,7 +2478,10 @@
   padding-inline-start: 14px;
   border-inline-start-color: var(--hub-line-default);
   color: var(--hub-text-secondary);
-  font: 400 13.5px/1.2 var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-meta-sep,
@@ -2516,9 +2495,10 @@
   gap: 4px;
   padding: 0 6px;
   color: var(--hub-text-secondary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-exp-relay .hub-scope-voice-stage.hub-part-header-live::after {
@@ -2677,34 +2657,31 @@
   align-items: center;
   justify-content: space-between;
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
-.hub-exp-relay .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-topline-path {
-  color: var(--hub-warning);
+/* The relay chip takes the topline's start, where a relayed card has no path word of its own. */
+.hub-exp-relay .hub-scope-voice-tile.hub-part-relay-chip {
+  position: absolute;
+  inset-block-start: 16px;
+  inset-inline: 34px auto;
+  block-size: auto;
+  padding: 0;
+  background: transparent;
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-relay .hub-scope-voice-tile.hub-part-you-tag {
   padding: 3px 5px 2px;
   box-shadow: var(--hub-shadow-skins-voice-23);
   color: var(--hub-accent);
-}
-
-.hub-exp-relay .hub-scope-voice-tile.hub-part-relay-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  block-size: 22px;
-  padding: 0 7px;
-  background: var(--hub-warning-soft);
-  box-shadow: var(--hub-shadow-skins-voice-24);
-  color: var(--hub-warning);
-}
-
-.hub-exp-relay .hub-scope-voice-tile.hub-part-root[data-path="relayed"] .hub-part-device-code {
-  display: none;
 }
 
 .hub-exp-relay .hub-scope-voice-tile.hub-part-avatar {
@@ -2730,9 +2707,10 @@
 .hub-exp-relay .hub-scope-voice-tile.hub-part-name {
   align-self: center;
   margin-block-start: 30px;
-  font: 700 29px/1 var(--hub-font-display);
-  font-stretch: var(--hub-type-display-stretch);
-  letter-spacing: 0.035em;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 /* The corner line names a link's path; the mark stays in words for assistive technology. */
@@ -2750,7 +2728,6 @@
 
 /* The pack's square ring marks the speaker; no ripples, no level bar, no chip. */
 .hub-exp-relay .hub-scope-voice-tile.hub-part-you,
-.hub-exp-relay .hub-scope-voice-tile.hub-part-relay-chip,
 .hub-exp-relay .hub-scope-voice-tile.hub-part-level,
 .hub-exp-relay .hub-scope-voice-tile.hub-part-ripples {
   display: none;
@@ -2762,14 +2739,14 @@
   block-size: 14px;
   margin-block-start: 9px;
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-relay .hub-scope-voice-tile.hub-part-state[data-state="speaking"] {
   color: var(--hub-voice-live);
-  font-weight: 500;
 }
 
 /* The speaking line's five-bar meter (`.meter`), in place of the glyph. */
@@ -2808,41 +2785,6 @@
 
 .hub-exp-relay .hub-scope-voice-tile.hub-part-state:is([data-state="muted"], [data-state="deafened"]) {
   color: var(--hub-voice-toggle-on-bg);
-  font-weight: 500;
-}
-
-/* A relayed tile carries its note and a hazard stripe at its foot (`.t-note`, `.t-hz`). */
-.hub-exp-relay .hub-scope-voice-tile.hub-part-relay-note {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  inline-size: auto;
-  block-size: auto;
-  padding: 10px 18px 12px 34px;
-  overflow: visible;
-  clip-path: none;
-  color: var(--hub-text-secondary);
-  font: 400 12px/1.3 var(--hub-font-ui);
-  text-align: start;
-  white-space: normal;
-}
-
-.hub-exp-relay .hub-scope-voice-tile.hub-part-relay-note > svg {
-  flex: none;
-  color: var(--hub-warning);
-}
-
-.hub-exp-relay .hub-scope-voice-tile.hub-part-relay-note::after {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: 0;
-  block-size: 4px;
-  background: repeating-linear-gradient(-45deg, var(--hub-warning) 0 5px, transparent 5px 10px);
-  opacity: 0.8;
 }
 
 /* No dock: the stage foot carries the codec and the links, the mode and noise suppression, each
@@ -2884,9 +2826,10 @@
   gap: 7px;
   margin: 0;
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-kicker);
+  font-stretch: var(--hub-type-kicker-stretch);
+  letter-spacing: var(--hub-type-kicker-tracking);
+  text-transform: var(--hub-type-kicker-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-title {
@@ -2894,10 +2837,10 @@
   align-self: start;
   margin-block-start: 6px;
   color: var(--hub-text-primary);
-  font: 700 22px/1 var(--hub-font-display);
+  font: var(--hub-type-panel-title);
   font-stretch: var(--hub-type-panel-title-stretch);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  letter-spacing: var(--hub-type-panel-title-tracking);
+  text-transform: var(--hub-type-panel-title-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-title-session,
@@ -2912,10 +2855,11 @@
 .hub-exp-relay .hub-scope-voice-session.hub-part-count {
   grid-area: count;
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
   text-align: end;
-  text-transform: uppercase;
+  font: var(--hub-type-meta);
+  font-stretch: var(--hub-type-meta-stretch);
+  letter-spacing: var(--hub-type-meta-tracking);
+  text-transform: var(--hub-type-meta-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-count-connected {
@@ -2926,9 +2870,10 @@
   display: block;
   margin-block-end: 4px;
   color: var(--hub-accent);
-  font: 700 22px/1 var(--hub-font-display);
-  font-stretch: var(--hub-type-panel-title-stretch);
-  letter-spacing: 0.02em;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 /* The pack's map keeps its own inset (`.linkmap`). */
@@ -2949,9 +2894,10 @@
   margin: 0;
   padding: 16px 16px 6px;
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-section-label);
+  font-stretch: var(--hub-type-section-label-stretch);
+  letter-spacing: var(--hub-type-section-label-tracking);
+  text-transform: var(--hub-type-section-label-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-heading::after {
@@ -3001,7 +2947,10 @@
 .hub-exp-relay .hub-scope-voice-session.hub-part-peer-name {
   grid-row: 1;
   grid-column: 2;
-  font: 600 13.5px/1.2 var(--hub-font-ui);
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-peer-path,
@@ -3016,13 +2965,10 @@
   align-items: center;
   gap: 4px;
   color: var(--hub-text-secondary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-}
-
-.hub-exp-relay .hub-scope-voice-session.hub-part-peer-kind[data-path="relayed"] {
-  color: var(--hub-warning);
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-peer-latency {
@@ -3032,45 +2978,18 @@
   gap: 4px;
   margin-block-start: 6px;
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-peer-latency > b {
   color: var(--hub-text-primary);
-  font: 700 17px/1 var(--hub-font-display);
-  font-stretch: var(--hub-type-display-stretch);
-  letter-spacing: 0.02em;
-}
-
-.hub-exp-relay .hub-scope-voice-session.hub-part-peer[data-path="relayed"] .hub-part-peer-latency > b {
-  color: var(--hub-warning);
-}
-
-/* The relay note: a sunken box with an amber bar (`.pp-note`). */
-.hub-exp-relay [data-voice-part="session-relay"] {
-  display: block;
-  margin: 12px 16px 4px;
-  padding: 11px 12px;
-  border-radius: 0;
-  background: var(--hub-surface-reading-solid, var(--hub-surface-sunken));
-  box-shadow: var(--hub-shadow-skins-voice-26);
-  color: var(--hub-text-secondary);
-  font: 400 12.5px/1.45 var(--hub-font-ui);
-}
-
-.hub-exp-relay [data-voice-part="session-relay"] > .hub-part-icon {
-  display: none;
-}
-
-.hub-exp-relay [data-voice-part="session-relay"] > .hub-part-title {
-  display: none;
-}
-
-.hub-exp-relay .hub-scope-voice-session.hub-part-relay-lead {
-  color: var(--hub-text-primary);
-  font-weight: 600;
+  font: var(--hub-type-author);
+  font-stretch: var(--hub-type-author-stretch);
+  letter-spacing: var(--hub-type-author-tracking);
+  text-transform: var(--hub-type-author-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-audio-summary {
@@ -3087,7 +3006,10 @@
   block-size: 34px;
   border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
   color: var(--hub-text-primary);
-  font: 400 12.5px/1 var(--hub-font-ui);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
+  text-transform: var(--hub-type-caption-case);
 }
 
 .hub-exp-relay .hub-scope-voice-session.hub-part-audio-row > dt {
@@ -3126,9 +3048,10 @@
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
   background: var(--hub-bg-window);
   color: var(--hub-text-tertiary);
-  font: 500 9.5px/1 var(--hub-font-mono);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  font: var(--hub-type-micro);
+  font-stretch: var(--hub-type-micro-stretch);
+  letter-spacing: var(--hub-type-micro-tracking);
+  text-transform: var(--hub-type-micro-case);
 }
 
 /* ------------------------------------------------------------------ */

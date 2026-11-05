@@ -78,7 +78,6 @@ export function useScopedDeletedSpaces(accountId: string): void {
         toast.show({
           tone: "info",
           title: text.current.spaceDeletedByOwnerNotice(space.name),
-          duration: "persistent",
           dedupeKey: `space-deleted:${space.spaceId}`,
           owner: "scoped-spaces",
         });

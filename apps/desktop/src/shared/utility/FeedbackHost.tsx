@@ -29,8 +29,9 @@ const TOAST_TONE: Record<FeedbackTone, ToastTone> = {
 
 /**
  * The renderer of `feedbackStore` notices (design-system 7.6): every visible
- * notice is one persistent toast (the store owns expiry and canonical
- * resolution, unchanged), deduped by its semantic key; closing the toast
+ * notice is one toast (a persistent notice, one that needs an explicit
+ * resolution, stays until it is resolved; a transient one closes after two
+ * seconds like every toast), deduped by its semantic key; closing the toast
  * dismisses the notice, and a notice that leaves the store takes its toast
  * with it. The store's polite announcement goes to the app's live region.
  */
@@ -159,7 +160,7 @@ export function FeedbackHost() {
         notice.retry?.kind === "refresh-snapshot" && !retrying
           ? { label: messages.common.retry, onAction: () => void retry(notice) }
           : undefined,
-      duration: "persistent",
+      duration: notice.policy.durability === "persistent" ? "persistent" : undefined,
       dedupeKey: semanticKey,
       owner: feedbackOwnerKey(notice.owner),
       onDismiss: () => dismiss(notice),

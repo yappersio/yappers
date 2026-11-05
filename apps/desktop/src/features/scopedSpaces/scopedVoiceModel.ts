@@ -44,13 +44,13 @@ export function scopedVoiceSpeaksIn(
 
 /**
  * What a participant row says about this device's voice link to it:
- * `relayed` while it runs through a relay rather than directly -- the one
- * warning, since audio may lag -- `connecting` while it dials or awaits the
- * peer and `reconnecting` while it retries for any reason, both shown
- * without alarm, and `null` for a direct or unknown path and for a row with
- * no link (this device itself, or a channel this device has no media in).
+ * `connecting` while it dials or awaits the peer and `reconnecting` while it
+ * retries for any reason, both shown without alarm, and `null` for a
+ * connected link (a relayed one too: the person's card in the voice room
+ * tells that) and for a row with no link (this device itself, or a channel
+ * this device has no media in).
  */
-export type ScopedVoiceLinkNotice = "relayed" | "connecting" | "reconnecting";
+export type ScopedVoiceLinkNotice = "connecting" | "reconnecting";
 
 export function scopedVoiceLinkNotice(link: ScopedVoiceLink | null): ScopedVoiceLinkNotice | null {
   if (link === null) return null;
@@ -61,7 +61,7 @@ export function scopedVoiceLinkNotice(link: ScopedVoiceLink | null): ScopedVoice
     case "retrying":
       return "reconnecting";
     case "connected":
-      return link.path === "relayed" ? "relayed" : null;
+      return null;
   }
 }
 

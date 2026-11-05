@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { AudioLines, HeadphoneOff, Lock, MicOff, TriangleAlert, Volume2 } from "lucide-react";
+import { AudioLines, HeadphoneOff, Lock, MicOff, Volume2 } from "lucide-react";
 import { memo, useMemo, useState, type KeyboardEvent, type MouseEvent } from "react";
 
 import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
@@ -13,7 +13,6 @@ import {
   type ContextMenuPosition,
   type HubMenuEntry,
 } from "../../shared/ui/primitive/HubMenu";
-import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
@@ -233,9 +232,9 @@ export function ScopedVoiceChannelItem({
  * speaking ring -- said in words for assistive technology too -- its name
  * (this account shows its own profile name on any of its devices; in full,
  * and the first word some dialects print), "(you)" on this device, its mute
- * and deafen flags, and how this device's voice link to it stands. Only a
- * relayed link warns, with a tooltip saying why; a link still connecting or
- * reconnecting shows a quiet dot. Someone the reader blocked carries the
+ * and deafen flags, and how this device's voice link to it stands: a link still
+ * connecting or reconnecting shows a quiet dot, and a relayed link shows nothing
+ * (the person's card in the voice room tells it). Someone the reader blocked carries the
  * Blocked notice by the name. Anyone but this device opens a menu of the
  * person (right-click, the Menu key or Shift+F10): their volume here, Mute
  * for me, and the person actions of `spaceId`; a person muted for me wears a
@@ -366,20 +365,6 @@ export const ScopedVoiceParticipantRow = memo(function ScopedVoiceParticipantRow
           >
             <HeadphoneOff aria-hidden="true" size={14} />
           </span>
-        )}
-        {notice === "relayed" && (
-          <HubTooltip kind="description" content={text.linkRelayed(shown)}>
-            <span
-              data-scope="voice-participant"
-              data-part="flag"
-              data-flag="relayed"
-              role="img"
-              tabIndex={0}
-              aria-label={text.linkRelayed(shown)} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-flag"
-            >
-              <TriangleAlert aria-hidden="true" size={14} />
-            </span>
-          </HubTooltip>
         )}
         {(notice === "connecting" || notice === "reconnecting") && (
           <span data-scope="voice-participant" data-part="pending" data-link={notice} className="hub-has-scope hub-scope-voice-participant hub-has-part hub-part-pending">

@@ -73,7 +73,6 @@ export function HealthNotice() {
         tone: "warning",
         title: notice.title,
         description: notice.description,
-        duration: "persistent",
         dedupeKey: HEALTH_TOAST_DEDUPE_KEY,
         owner: "app-health",
         action: { label: text.saveLogs, onAction: () => void saveLogs() },

@@ -184,7 +184,7 @@ describe("ScopedVoiceChannelItem", () => {
     expect(render({ participants: [] })).not.toContain("voice-participant");
   });
 
-  it("says who speaks, the flags, a relayed link's warning and a retrying link's pending state", () => {
+  it("says who speaks, the flags and a retrying link's pending state, and nothing of a relayed link", () => {
     const html = render({
       participants: everyone,
       connected: true,
@@ -193,9 +193,7 @@ describe("ScopedVoiceChannelItem", () => {
     expect(html).toContain("Speaking");
     expect(byRole(html, "img", "Muted")).not.toBeNull();
     expect(byRole(html, "img", "Deafened")).not.toBeNull();
-    expect(
-      byRole(html, "img", "Lena is via relay; audio may lag."),
-    ).not.toBeNull();
+    expect(html).not.toContain("relay");
     expect(html).toContain("Reconnecting\u2026");
   });
 

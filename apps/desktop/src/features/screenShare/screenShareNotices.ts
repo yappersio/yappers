@@ -4,9 +4,10 @@
 //
 //   - A share or a watch that ended for a reason worth knowing is told once: a stop by the person
 //     and a call that ended are not news (`shareEndedNotice`, `watchEndedNotice`).
-//   - The sharer's "quality lowered" notices come with a `seq` that grows with each; the desk
-//     raises one toast per `seq`, however often the state is read. So does a native share's
-//     "no sound reaches your viewers", with a button to System Settings.
+//   - A native share's "no sound reaches your viewers" comes with a `seq` that grows with each;
+//     the desk raises one toast per `seq`, however often the state is read, with a button to
+//     System Settings. The sharer's "quality lowered" notices raise none: the LIVE badge's dot
+//     says how the stream is doing (`streamHealth.ts`).
 //   - A watch's ending shows on the stage while a stage shows; only when none does, a toast tells
 //     it. The app lock is the exception: it stops the share and the watch behind the lock screen,
 //     so it is told after the unlock, whichever stage shows.
@@ -42,14 +43,6 @@ export function watchEndedNotice(text: Text, reason: WatchEndedReason): ScreenSh
     title: text.watchEnded(reason),
     key: `watch-ended:${reason}`,
   };
-}
-
-/** "Your connection is slow: quality lowered" and its like. */
-export function shareLoweredNotice(
-  text: Text,
-  kind: "slow_upload" | "relay_budget",
-): ScreenShareNotice {
-  return { tone: "warning", title: text.shareNotice(kind), key: `share-lowered:${kind}` };
 }
 
 /** The share's sound heard nothing while other apps played (macOS). */
@@ -104,7 +97,7 @@ export interface NoticeDesk {
 
 export function createNoticeDesk(dependencies: NoticeDeskDependencies): NoticeDesk {
   let started = false;
-  let lastLoweredSeq = 0;
+  let lastNoticeSeq = 0;
   let lastShareEnded: ShareControllerState["ended"] = null;
   let lastWatchEndedSeq = 0;
   let waiting: ScreenShareNotice[] = [];
@@ -130,15 +123,14 @@ export function createNoticeDesk(dependencies: NoticeDeskDependencies): NoticeDe
       if (!started) {
         // What was already there when the desk opened was told before, or is no news.
         started = true;
-        lastLoweredSeq = share.notice?.seq ?? 0;
+        lastNoticeSeq = share.notice?.seq ?? 0;
         lastShareEnded = share.ended;
         lastWatchEndedSeq = watch.ended?.seq ?? 0;
         return;
       }
-      if (share.notice !== null && share.notice.seq !== lastLoweredSeq) {
-        lastLoweredSeq = share.notice.seq;
-        const { kind } = share.notice;
-        raise(kind === "sound_blocked" ? soundBlockedNotice(text) : shareLoweredNotice(text, kind));
+      if (share.notice !== null && share.notice.seq !== lastNoticeSeq) {
+        lastNoticeSeq = share.notice.seq;
+        if (share.notice.kind === "sound_blocked") raise(soundBlockedNotice(text));
       }
       if (share.ended !== lastShareEnded) {
         lastShareEnded = share.ended;
