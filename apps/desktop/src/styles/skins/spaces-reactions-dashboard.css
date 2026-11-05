@@ -194,6 +194,17 @@
   --hub-dashboard-card-shadow: calc(var(--hub-px) * 2) calc(var(--hub-px) * 2) 0 var(--hub-line-strong);
 }
 .hub-exp-relay { --hub-dashboard-card-radius: 0; }
+/* Threshold: square 1-bit tiles in the hairline every Threshold surface draws. */
+.hub-exp-terminal {
+  --hub-dashboard-card-radius: 0;
+  --hub-dashboard-card-edge: var(--hub-line-default);
+
+  /* A tile's cover without a picture is the look's checker, ruled off from the tile's body. */
+  .hub-scope-spaces-dashboard.hub-part-space-link {
+    background: var(--terminal-checker-fill);
+    border-block-end: var(--hub-line-width) solid var(--hub-line-default);
+  }
+}
 
 /* The stage, not the whole window, owns channel-header density. When a context
  * panel narrows the message area, keep every action reachable and turn only the

@@ -8,14 +8,13 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
-import { placeOfSpace, useSpaceTravel } from "../../app/shell/spaceTravel";
+import { useSpaceTravel } from "../../app/shell/spaceTravel";
 import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
 import { scopedUnreadDisplay } from "../scopedSpaces/scopedSpaceViewModel";
-import { HomeSpaceThumb } from "./HomeNav";
+import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
 import type { UnreadSpace } from "./unreadSpaces";
 
 /** At most this many Spaces; "See all" opens the Spaces screen for the rest. */
@@ -108,14 +107,12 @@ function UnreadSpaceRow({ accountId, row }: { accountId: string; row: UnreadSpac
 })}
       >
         <span data-scope="home-unread" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-icon">
-          <Mark spaceId={row.spaceId}>{row.avatar !== null ? (
-            <ScopedSpaceAvatar spaceId={row.spaceId} name={row.name} avatar={row.avatar} size="compact" />
-          ) : (
-            <HomeSpaceThumb place={placeOfSpace(row.spaceId)} size={32} />
-          )}</Mark>
+          <Mark spaceId={row.spaceId}>
+            <ScopedSpaceAvatar spaceId={row.spaceId} name={row.name} avatar={row.avatar} size="lg" />
+          </Mark>
         </span>
         <span data-scope="home-unread" data-part="copy" aria-hidden="true" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-copy">
-          <span data-scope="home-unread" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-name">
+          <span data-scope="home-unread" data-part="name" data-type="author" data-user-text="" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-name">
             {row.name}
           </span>
           <span data-scope="home-unread" data-part="channels" data-type="caption" className="hub-has-scope hub-scope-home-unread hub-has-part hub-part-channels">

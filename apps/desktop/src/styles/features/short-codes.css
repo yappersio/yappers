@@ -29,12 +29,11 @@
   margin: 0;
   overflow-wrap: anywhere;
   color: var(--hub-text-primary);
-  font-family: var(--hub-font-mono);
-  font-size: calc(var(--hub-type-body-size) * 1.85);
-  font-weight: 600;
+  /* A code is the card's headline: the look's channel-title role, in every look. */
+  font: var(--hub-type-channel-title);
+  font-stretch: var(--hub-type-channel-title-stretch);
   font-variant-numeric: tabular-nums;
-  line-height: 1.15;
-  letter-spacing: 0.08em;
+  letter-spacing: var(--hub-type-channel-title-tracking);
   user-select: all;
 }
 
@@ -89,14 +88,20 @@
   color: var(--hub-text-secondary);
 }
 
-/* The friend code while this device shares its screen: an empty line in the code's place, so the
-   card keeps its height; its only text is the screen readers' hint. */
+/* The friend code while this device shares its screen: one quiet line in the code's place that
+   says why, so the card keeps its height and never reads as empty. */
 .hub-scope-short-code.hub-part-masked {
   display: flex;
   align-items: center;
+  gap: var(--hub-space-2);
   min-block-size: var(--hub-space-12);
   margin: 0;
   color: var(--hub-text-secondary);
+}
+
+.hub-scope-short-code.hub-part-masked > svg {
+  flex: none;
+  color: var(--hub-text-tertiary);
 }
 
 .hub-scope-short-code:is(.hub-part-loading, .hub-part-empty) {
@@ -134,11 +139,6 @@
 
 .hub-scope-friend-code .hub-scope-short-code.hub-part-root {
   padding: var(--hub-space-3);
-}
-
-.hub-scope-friend-code .hub-scope-short-code.hub-part-code {
-  font-size: calc(var(--hub-type-body-size) * 1.45);
-  letter-spacing: 0.05em;
 }
 
 /* Copy, QR and rotation keep one compact row; their full names live in the

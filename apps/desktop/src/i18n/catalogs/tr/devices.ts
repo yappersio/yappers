@@ -27,7 +27,7 @@ export const deviceMessages: MessageCatalog["devices"] = {
   connectedPartial: "Bazı bağlantılar eksik olabilir.",
   connectedCaptured: "Son okuma",
   connectedCount: (count: number, partial: boolean) => `${partial ? "En az " : ""}${count} bağlı kişi`,
-  connectedUnknownPeer: (prefix: string) => `Bilinmeyen ${prefix}`,
+  connectedOtherPeer: (index: number) => `Diğer ${index}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Doğrudan" : path === "relayed" ? "Sunucu üzerinden" : "Yol bilinmiyor",
   connectedHeldPath: (path: string) => `Bağlı · ${path}`,
   connectedConnections: (count: number) => `${count} bağlantı`,

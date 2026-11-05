@@ -300,6 +300,38 @@ export function useContextColumnSuspended(): boolean {
   );
 }
 
+let navCollapses = 0;
+const navCollapseListeners = new Set<() => void>();
+
+function setNavCollapses(next: number) {
+  navCollapses = next;
+  for (const listener of navCollapseListeners) listener();
+}
+
+/**
+ * Hides the docked nav column while `active` holds, for a route with a collapse toggle of its own
+ * (Workspaces' left column, test 0.0.1 #19). The narrow-window drawer is not affected.
+ */
+export function useCollapseNavColumn(active: boolean): void {
+  useLayoutEffect(() => {
+    if (!active) return undefined;
+    setNavCollapses(navCollapses + 1);
+    return () => setNavCollapses(navCollapses - 1);
+  }, [active]);
+}
+
+/** Whether a route has collapsed the nav column (the shell's side of `useCollapseNavColumn`). */
+export function useNavColumnCollapsed(): boolean {
+  return useSyncExternalStore(
+    (listener) => {
+      navCollapseListeners.add(listener);
+      return () => navCollapseListeners.delete(listener);
+    },
+    () => navCollapses > 0,
+    () => false,
+  );
+}
+
 /** The user-written name inside the newest mounted slot of `kind`'s label, or null. */
 export function useSlotUserText(kind: keyof SlotState): string | null {
   const entries = useSyncExternalStore(

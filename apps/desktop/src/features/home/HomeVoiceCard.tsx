@@ -99,7 +99,7 @@ function ConnectedVoiceCard({ accountId, channel }: { accountId: string; channel
         >
           {messages.voice.connected}
         </p>
-        <p data-scope="home-voice" data-part="place" data-user-text=""
+        <p data-scope="home-voice" data-part="place" data-type="author" data-user-text=""
           className="hub-has-scope hub-scope-home-voice hub-has-part hub-part-place"
         >
           {place}

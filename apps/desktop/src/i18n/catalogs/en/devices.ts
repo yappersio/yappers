@@ -26,7 +26,7 @@ export const deviceMessages = {
   connectedPartial: "Some connections may be missing from this reading.",
   connectedCaptured: "Last read",
   connectedCount: (count: number, partial: boolean) => `${partial ? "At least " : ""}${count} connected`,
-  connectedUnknownPeer: (prefix: string) => `Unknown ${prefix}`,
+  connectedOtherPeer: (index: number) => `Other ${index}`,
   connectedPath: (path: "direct" | "relayed" | "unknown") => path === "direct" ? "Direct" : path === "relayed" ? "Relayed" : "Path unknown",
   connectedHeldPath: (path: string) => `Connected · ${path}`,
   connectedConnections: (count: number) => `${count} connection${count === 1 ? "" : "s"}`,

@@ -136,52 +136,57 @@ export function PeopleNav({
             );
           })}
         </ul>
-        {!isMobileRuntime() && <FriendCodeCard accountId={accountId} compact />}
-        <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}
-          className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite"
+        {/* The friend code and its QR fallback: one sharing block, the QR line right under it. */}
+        <div data-scope="people-nav" data-part="share"
+          className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-share"
         >
-          {friendInvite === null && preparingInvite ? (
-            <p data-scope="people-nav" data-part="invite-note" data-type="caption" role="status"
-              className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite-note"
-            >
-              <HubSpinner size={12} />
-              <span>{text.friendInvitePreparing}</span>
-            </p>
-          ) : friendInvite === null ? (
-            // The long ticket is only the short code's fallback: when it could not be prepared,
-            // one quiet line says so, with a compact retry beside it -- never a standing button.
-            <p data-scope="people-nav" data-part="invite-note" data-type="caption"
-              className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite-note"
-            >
-              <span>{text.friendInviteUnavailable}</span>
+          {!isMobileRuntime() && <FriendCodeCard accountId={accountId} compact />}
+          <div data-scope="people-nav" data-part="invite" aria-label={text.friendInvite}
+            className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite"
+          >
+            {friendInvite === null && preparingInvite ? (
+              <p data-scope="people-nav" data-part="invite-note" data-type="caption" role="status"
+                className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite-note"
+              >
+                <HubSpinner size={12} />
+                <span>{text.friendInvitePreparing}</span>
+              </p>
+            ) : friendInvite === null ? (
+              // The long ticket is only the short code's fallback: when it could not be prepared,
+              // one quiet line says so, with a compact retry beside it -- never a standing button.
+              <p data-scope="people-nav" data-part="invite-note" data-type="caption"
+                className="hub-has-scope hub-scope-people-nav hub-has-part hub-part-invite-note"
+              >
+                <span>{text.friendInviteUnavailable}</span>
+                <HubButton
+                  type="button"
+                  variant="link"
+                  size="xs"
+                  icon={<RefreshCw aria-hidden="true" size={12} />}
+                  onClick={onPrepareInvite}
+                >
+                  {text.prepareFriendInvite}
+                </HubButton>
+              </p>
+            ) : (
               <HubButton
                 type="button"
-                variant="link"
-                size="xs"
-                icon={<RefreshCw aria-hidden="true" size={12} />}
-                onClick={onPrepareInvite}
+                variant="quiet"
+                size="sm"
+                icon={<QrCode aria-hidden="true" size={14} />}
+                data-focus-origin="friend-code-qr-trigger"
+                onClick={() =>
+                  void openModal({
+                    kind: "friend-code-qr",
+                    target: { accountId },
+                    origin: "friend-code-qr-trigger",
+                  })
+                }
               >
-                {text.prepareFriendInvite}
+                {text.showFriendInviteQr}
               </HubButton>
-            </p>
-          ) : (
-            <HubButton
-              type="button"
-              variant="quiet"
-              size="sm"
-              icon={<QrCode aria-hidden="true" size={14} />}
-              data-focus-origin="friend-code-qr-trigger"
-              onClick={() =>
-                void openModal({
-                  kind: "friend-code-qr",
-                  target: { accountId },
-                  origin: "friend-code-qr-trigger",
-                })
-              }
-            >
-              {text.showFriendInviteQr}
-            </HubButton>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </NavSlot>

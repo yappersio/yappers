@@ -67,7 +67,7 @@ describe("Your friend code while this device shares its screen", () => {
       goLive();
       const html = draw(compact);
       expect(html).not.toContain(CODE);
-      expect(html).toContain('<span class="hub-visually-hidden">Friend code hidden while sharing</span>');
+      expect(html).toContain("<span>Friend code hidden while sharing</span>");
       expect(byRole(html, "button", "Show QR")).toBeNull();
       expect(byRole(html, "button", "Change code")).toBeNull();
       expect(html).not.toMatch(/Copy/u);
@@ -81,13 +81,13 @@ describe("Your friend code while this device shares its screen", () => {
     });
     const html = draw(false);
     expect(html).not.toContain(CODE);
-    expect(html).toContain('<span class="hub-visually-hidden">Friend code hidden while sharing</span>');
+    expect(html).toContain("<span>Friend code hidden while sharing</span>");
   });
 
   it("masks in Turkish too", () => {
     goLive();
     const html = draw(true, "tr");
     expect(html).not.toContain(CODE);
-    expect(html).toContain('<span class="hub-visually-hidden">Ekran paylaşırken arkadaş kodu gizli</span>');
+    expect(html).toContain("<span>Ekran payla\u015f\u0131rken arkada\u015f kodu gizli</span>");
   });
 });

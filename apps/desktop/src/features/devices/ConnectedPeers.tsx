@@ -1,15 +1,16 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { RefreshCw } from "lucide-react";
+import { Network, RefreshCw } from "lucide-react";
 import { getConnectedPeers, type ConnectedPeerBinding } from "../../bridge/connectedPeersBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { formatDateTime } from "../../i18n/format";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HomePanel } from "../home/HomePanel";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkeleton";
-import { canonicalStore } from "../../state/canonical/canonicalStore";
+import { canonicalStore, useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { appLockCovers, appLockStore } from "../lock/appLockStore";
-import { connectedBindingKey, connectedPeerName, connectedPeerPath, connectedPeersMap } from "./connectedPeersModel";
+import { connectedBindingKey, connectedPeerNames, connectedPeerPath, connectedPeersMap } from "./connectedPeersModel";
 import { createConnectedPeersQuery, type ConnectedPeersQueryState } from "./connectedPeersQuery";
 
 function currentIdentity(): string | null {
@@ -43,24 +44,33 @@ export function ConnectedPeers({ binding }: { binding: ConnectedPeerBinding }) {
     visible(); document.addEventListener("visibilitychange", visible);
     return () => { if (timer !== null) clearInterval(timer); document.removeEventListener("visibilitychange", visible); query.stop(); };
   }, [query]);
-  return <ConnectedPeersView state={state} onRefresh={() => void query.refresh(true)} />;
+  const contacts = useCanonicalStore((canonical) => canonical.loadState.kind === "ready" &&
+    canonical.loadState.snapshot.account.state === "ready"
+    ? canonical.loadState.snapshot.account.contacts : null);
+  const contactName = (accountId: string) =>
+    contacts?.find((contact) => contact.accountId === accountId)?.profile?.displayName ?? null;
+  return <ConnectedPeersView state={state} contactName={contactName}
+    onRefresh={() => void query.refresh(true)} />;
 }
 
-export function ConnectedPeersView({ state, onRefresh }: { state: ConnectedPeersQueryState; onRefresh(): void }) {
+export function ConnectedPeersView({ state, contactName = () => null, onRefresh }: {
+  state: ConnectedPeersQueryState; contactName?: (accountId: string) => string | null;
+  onRefresh(): void;
+}) {
   const { messages, localeTag } = useI18n();
   const text = messages.devices;
   const LinkMap = useDecor("LinkMap");
   const snapshot = state.snapshot;
-  const map = snapshot === null ? null : connectedPeersMap(snapshot, text);
-  return <section data-scope="connected-peers" data-part="root" aria-labelledby="connected-peers-heading"
+  const names = snapshot === null ? null : connectedPeerNames(snapshot, text, contactName);
+  const map = snapshot === null || names === null ? null : connectedPeersMap(snapshot, text, names);
+  return <HomePanel id="connected-peers-heading" panel="connections" icon={<Network size={16} />}
+    title={text.connectedTitle}
+    // Never disabled: a poll or a press in flight must not drop the keyboard focus on it.
+    meta={<HubButton variant="quiet" size="compact" icon={<RefreshCw size={16} aria-hidden="true" />}
+      onClick={onRefresh}>{text.connectedRefresh}</HubButton>}
+  ><div data-scope="connected-peers" data-part="root"
     className="hub-has-scope hub-scope-connected-peers hub-has-part hub-part-root"
   >
-    <div className="device-section-heading">
-      <div><h2 id="connected-peers-heading">{text.connectedTitle}</h2></div>
-      {/* Never disabled: a poll or a press in flight must not drop the keyboard focus on it. */}
-      <HubButton variant="quiet" size="compact" icon={<RefreshCw size={15} aria-hidden="true" />}
-        onClick={onRefresh}>{text.connectedRefresh}</HubButton>
-    </div>
     <p className="connected-peers-status" aria-live="polite" aria-atomic="true">
       {state.refreshing ? text.connectedUpdating : snapshot === null ?
         (state.errorCode === null ? text.connectedLoading : text.connectedReadFailed) :
@@ -78,11 +88,11 @@ export function ConnectedPeersView({ state, onRefresh }: { state: ConnectedPeers
       {snapshot.partial && <p data-type="caption">{text.connectedPartial}</p>}
       {snapshot.peers.length === 0 ? !snapshot.partial && <p>{text.connectedEmpty}</p> :
         <ul className="connected-peers-list">{snapshot.peers.map((peer) => <li key={peer.endpointId}>
-          <strong data-user-text="">{connectedPeerName(peer, text)}</strong>
-          <span>{connectedPeerPath(peer, text)} · {text.connectedConnections(peer.connectionCount)}
+          <strong data-type="author" data-user-text="">{names?.get(peer.endpointId)}</strong>
+          <span data-type="caption">{connectedPeerPath(peer, text)} · {text.connectedConnections(peer.connectionCount)}
             {peer.rttMs !== null && " · " + text.connectedRtt(peer.rttMs)}</span>
         </li>)}</ul>}
       <p data-type="caption">{text.connectedCaptured}: {formatDateTime(snapshot.capturedAtMs, localeTag)}</p>
     </>}
-  </section>;
+  </div></HomePanel>;
 }

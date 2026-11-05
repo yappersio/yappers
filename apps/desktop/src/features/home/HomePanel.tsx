@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 
 /**
- * One of Home's panels (THEME2): a titled card in the row under the hero --
- * your friend code, what needs you, your devices -- drawn in the look's card
- * dialect (`home-panel` parts, styles/skins/people-home.css). The panels of
- * one row share their height, so a quiet panel never reads as a hole.
+ * A page panel (THEME2): a titled card -- on Home your friend code, what needs
+ * you and your devices; on Devices the map and the connections -- drawn in the
+ * look's card dialect (`home-panel` parts, styles/skins/people-home.css), so
+ * every page's sections share one frame and heading. The panels of one row
+ * share their height, so a quiet panel never reads as a hole.
  */
 export function HomePanel({
   id,
@@ -17,7 +18,8 @@ export function HomePanel({
   children,
 }: {
   id: string;
-  panel: "code" | "attention" | "devices";
+  /** Which panel: Home's code, attention and devices; the Devices page's map and connections. */
+  panel: "code" | "attention" | "devices" | "device-map" | "connections";
   icon: ReactNode;
   title: string;
   /** A count or a link at the header's end. */
@@ -59,7 +61,7 @@ export function HomePanelHeader({ id, icon, title, meta }: {
         >
           {icon}
         </span>
-        <h2 id={id} data-scope="home-panel" data-part="title" data-type="section-label"
+        <h2 id={id} data-scope="home-panel" data-part="title" data-type="panel-title"
           className="hub-has-scope hub-scope-home-panel hub-has-part hub-part-title"
         >
           {title}

@@ -34,6 +34,22 @@ function point(placed: readonly PlacedLinkNode[], id: string): { x: number; y: n
   return found === undefined ? null : { x: found.x, y: found.y };
 }
 
+/**
+ * A node's name on a plate of the map's ground, so the edges that leave a centred node never run
+ * through its name ("This device", test 0.0.1 #5). The plate is sized from the label's columns.
+ */
+function NodeLabel({ x, y, text }: { x: number; y: number; text: string }) {
+  const width = [...text].length * LINK_MAP_FRAME.charW + 6;
+  return (
+    <>
+      <rect data-scope="link-map" data-part="label-ground" x={x - width / 2} y={y - 9} width={width}
+        height={LINK_MAP_FRAME.labelH + 2}
+        className="hub-has-scope hub-scope-link-map hub-has-part hub-part-label-ground" />
+      <text x={x} y={y} textAnchor="middle" data-type="micro" data-user-text="">{text}</text>
+    </>
+  );
+}
+
 export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotProps["LinkMap"]) {
   const { messages } = useI18n();
   const text = messages.shell.linkMap;
@@ -98,15 +114,8 @@ export function LinkMap({ nodes, edges, focusId, layout = "centre" }: DecorSlotP
               className="hub-has-scope hub-scope-link-map hub-has-part hub-part-node"
             >
               <circle cx={node.x} cy={node.y} r={node.node.kind === "self" ? SELF_R : NODE_R} />
-              <text
-                x={node.x}
-                y={node.y + (node.node.kind === "self" ? SELF_R : NODE_R) + 12}
-                textAnchor="middle"
-                data-type="micro"
-                data-user-text=""
-              >
-                {linkLabel(node.node, node.node.kind === "self" ? SELF_CHARS : LABEL_CHARS)}
-              </text>
+              <NodeLabel x={node.x} y={node.y + (node.node.kind === "self" ? SELF_R : NODE_R) + 12}
+                text={linkLabel(node.node, node.node.kind === "self" ? SELF_CHARS : LABEL_CHARS)} />
             </g>
           ),
         )}

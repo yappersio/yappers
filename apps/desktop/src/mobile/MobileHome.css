@@ -24,7 +24,7 @@
   /* The code's actions share one row in equal widths; a label never wraps (UI polish pass). */
   .mobile-home-code-actions { display: flex; gap: 8px; }
   .mobile-home-code-actions button { flex: 1 1 0; min-inline-size: 0; min-block-size: 48px; }
-  .mobile-home-code-placeholder { min-block-size: 128px; display: grid; align-content: center; }
+  .mobile-home-code-placeholder { min-block-size: 128px; display: flex; align-items: center; gap: 8px; margin: 0; color: var(--hub-text-secondary); }
   .mobile-home-qr { display: grid; justify-items: center; gap: 16px; min-inline-size: 0; text-align: center; }
   .mobile-home-row:active, .mobile-home-request:active { background: var(--hub-surface-pressed); }
   .mobile-home-dm { display: grid; grid-template-columns: 40px minmax(0, 1fr) max-content; align-items: center; gap: 8px; min-block-size: 64px; padding: 12px; box-sizing: border-box; border-radius: var(--mobile-radius-control); color: inherit; text-decoration: none; background: var(--m-card-surface); }

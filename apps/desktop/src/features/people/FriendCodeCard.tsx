@@ -1,4 +1,4 @@
-import { QrCode, RefreshCw } from "lucide-react";
+import { EyeOff, QrCode, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -57,8 +57,8 @@ export function changeFriendCodeRequest(
  * (Home); every sharing action is a labelled icon button in the same row,
  * including in People's compact nav. While this device shares
  * its screen (`useFriendCodeMasked`) the code, its actions and an open QR
- * dialog are simply gone, the card keeping its height; only a screen reader
- * hears why (owner 2026-10-03: no caption about it).
+ * dialog are gone and the card says why in one quiet line, so the section
+ * never reads as empty (test 0.0.1 #15c, #16).
  */
 export function FriendCodeCard({
   accountId,
@@ -100,10 +100,11 @@ export function FriendCodeCard({
   let body: ReactNode;
   if (masked) {
     body = (
-      <p data-scope="short-code" data-part="masked"
+      <p data-scope="short-code" data-part="masked" data-type="caption"
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-masked"
       >
-        <span className="hub-visually-hidden">{messages.shell.identity.friendCodeHidden}</span>
+        <EyeOff aria-hidden="true" size={16} />
+        <span>{messages.shell.identity.friendCodeHidden}</span>
       </p>
     );
   } else if (

@@ -1,4 +1,4 @@
-import { Copy, QrCode, RefreshCw } from "lucide-react";
+import { Copy, EyeOff, QrCode, RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   FRIEND_CODE_REFRESH_MS,
@@ -75,7 +75,7 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
   const waiting = entry === null || entry.phase === "loading" || (entry.phase === "failed" && showsNetworkLoader(network, entry));
   return <section className="mobile-home-code" aria-labelledby="mobile-friend-code-title">
     <h2 id="mobile-friend-code-title">{text.friendCodeTitle}</h2>
-    {masked ? <div className="mobile-home-code-placeholder"><span className="hub-visually-hidden">{messages.shell.identity.friendCodeHidden}</span></div>
+    {masked ? <p className="mobile-home-code-placeholder mobile-home-caption"><EyeOff aria-hidden="true" size={18} />{messages.shell.identity.friendCodeHidden}</p>
       : waiting ? <p className="mobile-home-code-placeholder" role="status">{network === "connecting" ? text.connecting : text.friendCodePreparing}</p>
       : entry?.phase === "failed" ? <><p role="alert">{messages.people.error(entry.errorCode)}</p><HubButton variant="secondary" onClick={() => void loadFriendCode(accountId, true)}>{text.friendCodeRetry}</HubButton></>
       : entry?.phase === "ready" ? <>

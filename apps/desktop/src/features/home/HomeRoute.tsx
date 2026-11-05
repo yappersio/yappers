@@ -30,7 +30,10 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileLanding.css";
 import { MobileHome } from "../../mobile/MobileHome";
 import { HomePanel } from "./HomePanel";
-import { deriveHomeAttention } from "./homeModel";
+import { deriveHomeAttention, formatActivityTime, groupRecentActivity } from "./homeModel";
+
+/** Lines in Home's recent activity, each one person's alike deliveries. */
+const MAX_ACTIVITY_LINES = 6;
 
 /** The local time of day, for the hero's greeting (design-system 10.10). */
 type GreetingPeriod = "morning" | "afternoon" | "evening" | "night";
@@ -217,6 +220,7 @@ function HomeContext({
     { status: "loading" } | { status: "ready"; items: ActivityItemSnapshot[] } | { status: "error"; code: string }
   >({ status: "loading" });
   const [reading, setReading] = useState(false);
+  const [nowMs] = useState(() => Date.now());
   const mounted = useRef(false);
   const generation = useRef(0);
   const readBusy = useRef(false);
@@ -308,8 +312,8 @@ function HomeContext({
           <ul data-scope="home-context" data-part="activity-list"
             className="hub-has-scope hub-scope-home-context hub-has-part hub-part-activity-list"
           >
-            {activity.items.slice(0, 6).map((item) => (
-              <li key={item.deliveryId} data-scope="home-context" data-part="activity-item"
+            {groupRecentActivity(activity.items, MAX_ACTIVITY_LINES).map((group) => (
+              <li key={group.key} data-scope="home-context" data-part="activity-item"
                 className="hub-has-scope hub-scope-home-context hub-has-part hub-part-activity-item"
               >
                 <span data-scope="home-context" data-part="activity-direction" aria-hidden="true"
@@ -320,13 +324,14 @@ function HomeContext({
                     "hub-part-activity-direction"
                   }
                 >
-                  {item.direction === "incoming" ? (
-                    <ArrowLeftRight aria-hidden="true" size={14} />
+                  {group.direction === "incoming" ? (
+                    <ArrowLeftRight aria-hidden="true" size={16} />
                   ) : (
-                    <ArrowRight aria-hidden="true" size={14} />
+                    <ArrowRight aria-hidden="true" size={16} />
                   )}
                 </span>
-                <span data-scope="home-context" data-part="activity-peer" data-user-text=""
+                <span data-scope="home-context" data-part="activity-peer" data-type="nav-item"
+                  data-user-text=""
                   className={
                     "hub-has-scope " +
                     "hub-scope-home-context " +
@@ -334,9 +339,9 @@ function HomeContext({
                     "hub-part-activity-peer"
                   }
                 >
-                  {peerName(item.peerAccountId)}
+                  {peerName(group.peerAccountId)}
                 </span>
-                <span data-scope="home-context" data-part="activity-time" data-type="caption"
+                <span data-scope="home-context" data-part="activity-time" data-type="meta"
                   className={
                     "hub-has-scope " +
                     "hub-scope-home-context " +
@@ -344,9 +349,12 @@ function HomeContext({
                     "hub-part-activity-time"
                   }
                 >
-                  {formatDateTime(item.createdAtMs, localeTag)}
+                  <time dateTime={new Date(group.latestMs).toISOString()}
+                    title={formatDateTime(group.latestMs, localeTag)}>
+                    {formatActivityTime(group.latestMs, nowMs, localeTag)}
+                  </time>
                 </span>
-                <span data-scope="home-context" data-part="activity-state" data-type="caption" data-state={item.state}
+                <span data-scope="home-context" data-part="activity-state" data-type="caption" data-state={group.state}
                   className={
                     "hub-has-scope " +
                     "hub-scope-home-context " +
@@ -354,7 +362,8 @@ function HomeContext({
                     "hub-part-activity-state"
                   }
                 >
-                  {messages.home.activityState(item.state)}
+                  {messages.home.activityState(group.state)}
+                  {group.count > 1 && <span data-numeric="">{` \u00d7${group.count}`}</span>}
                 </span>
               </li>
             ))}

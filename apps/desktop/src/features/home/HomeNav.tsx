@@ -11,6 +11,8 @@ import { useSpaceTravel, usePeerTravel } from "../../app/shell/spaceTravel";
 import { spaceUnread } from "../../app/shell/switcherModel";
 import { usePortalPrepare } from "../../app/shell/usePortalPrepare";
 import type { ContactSnapshot } from "../../bridge/backend";
+import type { ScopedSpaceAvatarSummary } from "../../bridge/scopedSpacesBridge";
+import { ScopedSpaceAvatar } from "../scopedSpaces/ScopedSpaceAvatar";
 import {
   scopedChannelsKey,
   SCOPED_SPACE_LIST_KEY,
@@ -19,12 +21,10 @@ import { useScopedSpaceQuery } from "../../features/scopedSpaces/scopedSpaceQuer
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
 import { shortId } from "../../shared/format/shortId";
-import type { PlaceRef } from "../../state/appearance/spaceArtStore";
-import { placeOfSpace } from "../../app/shell/spaceTravel";
-import { usePlaceArt } from "../../shared/ui/art/usePlaceArt";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import type { UiLayoutDocument } from "../../state/layout/schema";
 import { orderHomeSpaces } from "./homeDockOrder";
@@ -112,7 +112,8 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
       ) : (
         <ul ref={listRef} data-scope="home-nav" data-part="list" aria-labelledby="home-nav-spaces" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-list">
           {visible.map((space) => (
-            <HomeSpaceRow key={space.spaceId} accountId={accountId} spaceId={space.spaceId} name={space.name} reorder={reorder.bindings(space.spaceId, space.name)} />
+            <HomeSpaceRow key={space.spaceId} accountId={accountId} spaceId={space.spaceId} name={space.name}
+              avatar={space.avatar} reorder={reorder.bindings(space.spaceId, space.name)} />
           ))}
           {syncing.map((item) => (
             <HomeSyncingSpaceRow key={item.spaceId} text={text} state={item.state} />
@@ -125,7 +126,8 @@ function HomeSpacesSection({ accountId }: { accountId: string }) {
           to={productRoutePaths.spaces}
           state={productLocationState(accountId)}
           data-scope="home-nav"
-          data-part="show-all" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-show-all"
+          data-part="show-all"
+          data-type="nav-item" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-show-all"
         >
           {text.showAllSpaces}
         </Link>
@@ -138,11 +140,13 @@ function HomeSpaceRow({
   accountId,
   spaceId,
   name,
+  avatar,
   reorder,
 }: {
   accountId: string;
   spaceId: string;
   name: string;
+  avatar: ScopedSpaceAvatarSummary | null;
   reorder: ReturnType<ReturnType<typeof useHomeSpaceReorder>["bindings"]>;
 }) {
   const { messages } = useI18n();
@@ -150,7 +154,6 @@ function HomeSpaceRow({
   const prepare = usePortalPrepare(spaceId);
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
   const unread = spaceUnread(channelsEntry?.kind === "channels" ? channelsEntry.channels : null);
-  const place = placeOfSpace(spaceId);
 
   function onClick(event: MouseEvent<HTMLAnchorElement>) {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
@@ -179,7 +182,7 @@ function HomeSpaceRow({
 })}
       >
         <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
-          <HomeSpaceThumb place={place} />
+          <ScopedSpaceAvatar spaceId={spaceId} name={name} avatar={avatar} size="lg" />
         </span>
         <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
           <span data-scope="home-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
@@ -194,16 +197,6 @@ function HomeSpaceRow({
         )}
       </Link>
     </li>
-  );
-}
-
-/** A Space's place, small: Home's nav rows (24) and its unread Spaces (32). */
-export function HomeSpaceThumb({ place, size = 24 }: { place: PlaceRef; size?: 24 | 32 }) {
-  const art = usePlaceArt({ place, kind: "thumb" });
-  return (
-    <span data-scope="home-nav" data-part="space-thumb" data-size={size} className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-space-thumb">
-      {art.status === "url" && <img src={art.url} alt="" />}
-    </span>
   );
 }
 
@@ -230,17 +223,6 @@ function HomeSyncingSpaceRow({
         </span>
       </span>
     </li>
-  );
-}
-
-/** A friend's presence at the row's end: a dot named by its label; nothing while unknown. */
-function HomePersonPresence({ shown }: { shown: { label: string; dot: "online" | "offline" | null } }) {
-  if (shown.dot === null) return null;
-  return (
-    <span data-scope="home-nav" data-part="presence" data-presence={shown.dot} role="img"
-      aria-label={shown.label}
-      className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-presence"
-    />
   );
 }
 
@@ -308,7 +290,7 @@ function HomePeopleSection({
         </p>
       ) : (
         <ul data-scope="home-nav" data-part="list" aria-labelledby="home-nav-people" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-list">
-          {visible.map((entry) => (
+          {visible.map((entry) => { const shown = presenceOf(entry.contact.accountId); return (
             <li key={entry.contact.accountId} data-scope="home-nav" data-part="item" data-row="person" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-item">
               <Link
                 to={`${productRoutePaths.messages}/classic/${encodeURIComponent(entry.contact.accountId)}`}
@@ -320,17 +302,18 @@ function HomePeopleSection({
                 onClick={(event) => openPerson(event, entry.contact.accountId)} className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-root"
               >
                 <span data-scope="nav-item" data-part="icon" aria-hidden="true" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-icon">
-                  <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false} />
+                  <HubAvatar seed={entry.contact.accountId} name={entry.name} size="lg" standalone={false}
+                    presence={shown.dot} />
                 </span>
                 <span data-scope="nav-item" data-part="label" data-type="nav-item" className="hub-has-scope hub-scope-nav-item hub-has-part hub-part-label">
                   <span data-scope="home-nav" data-part="name" data-user-text="" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-name">
                     {entry.name}
                   </span>
                 </span>
-                <HomePersonPresence shown={presenceOf(entry.contact.accountId)} />
+                {shown.dot !== null && <HubVisuallyHidden>{shown.label}</HubVisuallyHidden>}
               </Link>
             </li>
-          ))}
+          ); })}
         </ul>
       )}
       {visible.length > 0 && (
@@ -338,7 +321,8 @@ function HomePeopleSection({
           to={productRoutePaths.people}
           state={productLocationState(accountId)}
           data-scope="home-nav"
-          data-part="show-all" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-show-all"
+          data-part="show-all"
+          data-type="nav-item" className="hub-has-scope hub-scope-home-nav hub-has-part hub-part-show-all"
         >
           {text.showAllPeople}
         </Link>

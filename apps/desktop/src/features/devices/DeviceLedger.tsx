@@ -13,7 +13,8 @@ import {
 
 /**
  * The device ledger (design-system 10.15, N): every device as a two-line row
- * (icon, name -- "This device" for the one in use --, state cue, chevron). A
+ * (icon, name -- "This device" for the one in use --, then one caption line: how an active
+ * device connects, or the state of any other, chevron). A
  * row's own anatomy matches `HubListRow`
  * (`data-scope="list-row"`, design-system 6.36) so it shares the shell's row
  * skin, but stays a real `<button>` -- one selection trigger per row, not a
@@ -70,17 +71,21 @@ export function DeviceLedger({
                 <span data-scope="list-row" data-part="icon" aria-hidden="true"
                   className="hub-has-scope hub-scope-list-row hub-has-part hub-part-icon"
                 >
-                  <Laptop size={18} />
+                  <Laptop size={16} />
                 </span>
                 <span data-scope="list-row" data-part="label" className="device-ledger-identity hub-has-scope hub-scope-list-row hub-has-part hub-part-label">
-                  <strong>{name}</strong>
-                  <DeviceStateCue status={device.status} />
-                  {accountId !== null && <DeviceConnectionCue accountId={accountId} device={device} />}
+                  <strong data-type="nav-item" data-user-text="">{name}</strong>
+                  {/* Signed in is the usual state, so an active row says only how it connects. */}
+                  <span className="device-ledger-cues" data-type="caption">
+                    {device.status !== "active" && <DeviceStateCue status={device.status} />}
+                    {accountId !== null && device.status === "active" &&
+                      <DeviceConnectionCue accountId={accountId} device={device} />}
+                  </span>
                 </span>
                 <span data-scope="list-row" data-part="end" aria-hidden="true"
                   className="hub-has-scope hub-scope-list-row hub-has-part hub-part-end"
                 >
-                  <ChevronRight size={17} />
+                  <ChevronRight size={16} />
                 </span>
               </button>
             </li>

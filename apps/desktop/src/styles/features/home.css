@@ -201,10 +201,6 @@
   box-shadow: none;
 }
 
-.hub-scope-home-panel .hub-scope-short-code.hub-part-code {
-  font-size: calc(var(--hub-type-body-size) * 1.75);
-}
-
 /* Sharing occupies one compact strip; it does not reserve a half-empty card row. */
 .hub-scope-home.hub-part-panels > .hub-scope-home-panel[data-panel="code"] {
   grid-column: 1 / -1;
@@ -348,7 +344,7 @@
 
 .hub-scope-home-devices.hub-part-device {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: var(--hub-space-3);
   inline-size: 100%;
@@ -392,22 +388,6 @@
 
 .hub-scope-home-devices.hub-part-device-meta {
   color: var(--hub-text-tertiary);
-}
-
-.hub-scope-home-devices.hub-part-device-id {
-  font-family: var(--hub-font-mono);
-  font-variant-numeric: tabular-nums;
-}
-
-.hub-scope-home-devices.hub-part-state-dot {
-  inline-size: var(--hub-space-2);
-  block-size: var(--hub-space-2);
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-text-tertiary);
-}
-
-.hub-scope-home-devices.hub-part-state-dot[data-connection="online"] {
-  background: var(--hub-positive);
 }
 
 .hub-scope-home-devices.hub-part-show-more {
@@ -487,20 +467,6 @@
   color: var(--hub-text-tertiary);
 }
 
-/* A friend's presence at the end of their row: the avatar's presence colours. */
-.hub-scope-home-nav.hub-part-presence {
-  flex: none;
-  inline-size: 8px;
-  block-size: 8px;
-  margin-inline-end: var(--hub-space-1);
-  border-radius: var(--hub-radius-avatar);
-  background: var(--hub-text-tertiary);
-}
-
-.hub-scope-home-nav.hub-part-presence[data-presence="online"] {
-  background: var(--hub-positive);
-}
-
 .hub-scope-home-nav.hub-part-name {
   display: block;
   min-width: 0;
@@ -514,23 +480,13 @@
   color: var(--hub-text-tertiary);
 }
 
-.hub-scope-home-nav.hub-part-space-thumb {
-  display: block;
-  inline-size: 24px;
-  block-size: 24px;
-  overflow: hidden;
-  border-radius: var(--hub-radius-control);
-  background: var(--hub-surface-raised);
-}
-
-.hub-scope-home-nav.hub-part-space-thumb img {
-  inline-size: 100%;
-  block-size: 100%;
-  object-fit: cover;
-}
-
+/* A Space still syncing from another device: an empty dashed square where its avatar will be. */
 .hub-scope-home-nav.hub-part-space-thumb[data-state="syncing"] {
+  display: block;
+  inline-size: 32px;
+  block-size: 32px;
   border: var(--hub-line-width) dashed var(--hub-line-default);
+  border-radius: var(--hub-radius-control);
 }
 
 .hub-scope-home-nav.hub-part-note {
@@ -572,21 +528,24 @@
 
 .hub-scope-home-context.hub-part-activity-list {
   display: grid;
-  gap: var(--hub-space-2);
+  gap: var(--hub-space-0-5);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
+/* One line per person and state: direction, name, state, time. */
 .hub-scope-home-context.hub-part-activity-item {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: var(--hub-space-1) var(--hub-space-2);
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--hub-space-2);
   min-width: 0;
+  min-block-size: var(--hub-control-sm);
 }
 
 .hub-scope-home-context.hub-part-activity-direction {
+  display: inline-grid;
   color: var(--hub-text-tertiary);
 }
 
@@ -598,15 +557,9 @@
   color: var(--hub-text-body);
 }
 
-.hub-scope-home-context.hub-part-activity-time,
-.hub-scope-home-context.hub-part-activity-state {
-  grid-column: 2 / 3;
+.hub-scope-home-context:is(.hub-part-activity-time, .hub-part-activity-state) {
   color: var(--hub-text-tertiary);
-}
-
-.hub-scope-home-context.hub-part-activity-state {
-  grid-column: 3 / 4;
-  grid-row: 1 / 2;
+  white-space: nowrap;
 }
 
 .hub-scope-home-context.hub-part-activity-state[data-state="failed"],
@@ -664,12 +617,10 @@
 
 .hub-scope-home-voice.hub-part-state {
   color: var(--hub-voice-panel-live);
-  font-weight: 600;
 }
 
 .hub-scope-home-voice.hub-part-place {
   color: var(--hub-voice-panel-fg);
-  font-weight: 600;
 }
 
 .hub-scope-home-voice.hub-part-people {
@@ -804,12 +755,6 @@
   block-size: 32px;
 }
 
-.hub-scope-home-nav.hub-part-space-thumb[data-size="32"] {
-  inline-size: 32px;
-  block-size: 32px;
-  border-radius: var(--hub-radius-md);
-}
-
 .hub-scope-home-unread.hub-part-copy {
   display: grid;
   gap: 1px;
@@ -825,7 +770,6 @@
 
 .hub-scope-home-unread.hub-part-name {
   color: var(--hub-text-primary);
-  font-weight: 600;
 }
 
 .hub-scope-home-unread.hub-part-count {
