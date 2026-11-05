@@ -328,15 +328,12 @@ mod shutdown_tests {
         .bind()
         .await
         .unwrap();
-        let address = endpoint
-            .addr()
-            .ip_addrs()
-            .find(|addr| addr.is_ipv4())
-            .copied()
-            .unwrap();
         let held = endpoint.clone();
         let (started, ready) = tokio::sync::oneshot::channel();
+        let (lifetime, mut released) = tokio::sync::oneshot::channel::<()>();
         let task = SiblingWakeRuntime(tokio::spawn(async move {
+            // Reverse local drop order closes this channel after the endpoint clone drops.
+            let _lifetime = lifetime;
             let _held = held;
             started.send(()).unwrap();
             std::future::pending::<()>().await;
@@ -344,12 +341,14 @@ mod shutdown_tests {
         ready.await.unwrap();
         endpoint.close().await;
         drop(endpoint);
-        assert!(
-            std::net::UdpSocket::bind(address).is_err(),
-            "the stalled task still owns the socket"
+        assert_eq!(
+            released.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
         );
         task.shutdown().await;
-        let _rebound = std::net::UdpSocket::bind(address)
-            .expect("wake shutdown must release its endpoint clone before returning");
+        assert_eq!(
+            released.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        );
     }
 }
