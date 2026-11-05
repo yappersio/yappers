@@ -43,6 +43,8 @@ use super::{ResolvedShortCode, ShortCodeUseError, ticket_binary};
 use crate::{
     AccountContactState, CurrentManifestAuthority, HubApp, ScopedEndpointHint, ScopedJoinLink,
 };
+#[path = "short_codes_tests/replicas.rs"]
+mod replicas;
 
 const ALICE_WORDS: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";

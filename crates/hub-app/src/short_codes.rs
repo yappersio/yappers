@@ -103,10 +103,10 @@ use hub_crypto::{
     DeviceKeyBundle, OsEntropy, PERMANENT_CODE_PREFIX, PermanentCode, SHORT_CODE_CHARS,
     SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_LIFETIME_MS,
     SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodePublisher,
-    ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret, open_permanent_ticket,
-    open_short_ticket, seal_permanent_ticket, seal_short_ticket, short_ticket_chunk_count,
+    ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret, seal_permanent_ticket,
+    seal_short_ticket,
 };
-use hub_net::short_code_registry::{ShortCodeRegistry, publish_all};
+use hub_net::short_code_registry::{ShortCodeLookup, ShortCodeRegistry, publish_all};
 use tokio::time::Instant;
 use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
@@ -971,12 +971,14 @@ impl<'app> ShortCodes<'app> {
         let input = input.trim();
         let opened = if input.starts_with(PERMANENT_CODE_PREFIX) {
             let code = PermanentCode::parse(input)?;
-            let chunks = fetch_chunks(registry, |index| code.record_seed(index)).await?;
-            open_permanent_ticket(&code, &chunks, now_ms)?
+            registry
+                .resolve_ticket(ShortCodeLookup::Permanent(&code), now_ms)
+                .await?
         } else {
             let code = ShortCode::parse(input)?;
-            let chunks = fetch_chunks(registry, |index| code.record_seed(index)).await?;
-            open_short_ticket(&code, &chunks, now_ms)?
+            registry
+                .resolve_ticket(ShortCodeLookup::Short(&code), now_ms)
+                .await?
         };
         match opened.kind {
             ShortTicketKind::FriendInvite => {
@@ -1165,29 +1167,6 @@ fn permanent_code(publisher: &ShortCodePublisher, friend: &FriendCodes) -> Optio
         publisher.public_key(),
         friend.permanent?,
     ))
-}
-
-/// The chunks the records `seed_of` names carry, record 0's first.
-async fn fetch_chunks(
-    registry: &dyn ShortCodeRegistry,
-    seed_of: impl Fn(u8) -> Zeroizing<[u8; 32]>,
-) -> Result<Vec<Vec<u8>>, ShortCodeUseError> {
-    let first = registry
-        .resolve(&seed_of(0))
-        .await?
-        .ok_or(ShortCodeUseError::NotFound)?;
-    let total = short_ticket_chunk_count(&first)?;
-    let mut chunks = Vec::with_capacity(total);
-    chunks.push(first);
-    for index in 1..total {
-        let index = u8::try_from(index).map_err(|_| ShortCodeUseError::Unreadable)?;
-        let chunk = registry
-            .resolve(&seed_of(index))
-            .await?
-            .ok_or(ShortCodeUseError::NotFound)?;
-        chunks.push(chunk);
-    }
-    Ok(chunks)
 }
 
 /// Publishes `chunks` as the records `seed_of` names, side by side: at most

@@ -82,6 +82,9 @@ use n0_future::{FuturesUnordered, StreamExt};
 use tokio::time::Instant;
 use url::Url;
 
+mod lookup;
+pub use lookup::{ShortCodeLookup, ShortCodeLookupError};
+
 use crate::{IrohEndpoint, relays::bundled_pkarr_relays};
 
 /// The DNS name, under the record's key, whose TXT strings carry a chunk.
@@ -134,6 +137,16 @@ pub trait ShortCodeRegistry: Send + Sync {
         &'a self,
         seed: &'a [u8; 32],
     ) -> ShortCodeRegistryFuture<'a, Result<Option<Vec<u8>>, ShortCodeRegistryError>>;
+
+    /// Opens a complete publisher-bound ticket; replicas must not mix sealed publications.
+    fn resolve_ticket<'a>(
+        &'a self,
+        code: ShortCodeLookup<'a>,
+        now_ms: u64,
+    ) -> ShortCodeRegistryFuture<'a, Result<hub_crypto::OpenedShortTicket, ShortCodeLookupError>>
+    {
+        Box::pin(lookup::single(self, code, now_ms))
+    }
 
     /// Publishes `packet`, a complete signed pkarr packet in wire form (a
     /// restore locator, see [`restore_locator_record`]), replacing any older
@@ -755,6 +768,15 @@ pub fn restore_locator_record(
 }
 
 impl ShortCodeRegistry for PkarrShortCodeRegistry {
+    fn resolve_ticket<'a>(
+        &'a self,
+        code: ShortCodeLookup<'a>,
+        now_ms: u64,
+    ) -> ShortCodeRegistryFuture<'a, Result<hub_crypto::OpenedShortTicket, ShortCodeLookupError>>
+    {
+        Box::pin(lookup::replicas(self, code, now_ms))
+    }
+
     fn publish<'a>(
         &'a self,
         seed: &'a [u8; 32],
@@ -975,6 +997,7 @@ pub mod test_support {
     use std::{
         collections::HashMap,
         sync::{Arc, Mutex},
+        time::Duration,
     };
 
     use iroh_dns::pkarr::SignedPacket;
@@ -1000,6 +1023,7 @@ pub mod test_support {
     pub struct SimulatedRelay {
         packets: Mutex<HashMap<iroh::PublicKey, SignedPacket>>,
         health: Mutex<Health>,
+        read_delay: Mutex<Option<(iroh::PublicKey, Duration)>>,
         /// How many of the next publishes it answers "too many requests".
         rate_limited: Mutex<usize>,
         /// iroh-dns-server's limit on the one address every write here
@@ -1017,6 +1041,7 @@ pub mod test_support {
             Arc::new(Self {
                 packets: Mutex::default(),
                 health: Mutex::new(health),
+                read_delay: Mutex::default(),
                 rate_limited: Mutex::default(),
                 limit: Mutex::default(),
                 refusals: Mutex::default(),
@@ -1069,6 +1094,11 @@ pub mod test_support {
 
         pub fn set_health(&self, health: Health) {
             *self.health.lock().unwrap() = health;
+        }
+
+        /// Delays one record's read without slowing the relay's other records.
+        pub fn delay_read(&self, seed: &[u8; 32], delay: Duration) {
+            *self.read_delay.lock().unwrap() = Some((record_key(seed), delay));
         }
 
         /// Answers the next `publishes` publishes "too many requests".
@@ -1138,6 +1168,12 @@ pub mod test_support {
         {
             Box::pin(async move {
                 self.answer().await?;
+                let delay = *self.read_delay.lock().unwrap();
+                if let Some((delayed, delay)) = delay
+                    && delayed == key
+                {
+                    tokio::time::sleep(delay).await;
+                }
                 Ok(self.packets.lock().unwrap().get(&key).cloned())
             })
         }
