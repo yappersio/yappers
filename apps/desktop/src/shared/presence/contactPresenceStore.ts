@@ -21,6 +21,9 @@ export function contactPresenceIndex(people: ContactPresenceSnapshot["people"]):
   return index;
 }
 const NO_PRESENCE: ReadonlyMap<string, PersonPresence> = new Map();
+/** The invalidations after which presence may read differently. */
+const presenceScopes: ReadonlySet<AppInvalidatedEvent["scopes"][number]["kind"]> =
+  new Set(["spacePresence", "conversation", "delivery", "dmHistory", "activity"]);
 const empty: ContactPresenceQueryState = { snapshot: null, stale: false };
 const entries = new Map<string, ReturnType<typeof entryFor>>();
 function networkReady() {
@@ -32,10 +35,17 @@ function entryFor(session: CurrentSession) {
   // pending work, never as an idle polling loop. Reader identity remains query-owned.
   let users = 0, trailing = false, lastStarted = -Infinity;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // #3: an online shown only from a friend's direct answer ends with no event; one read is due then.
+  let due: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<ContactPresenceSnapshot> | null = null;
   let queued: { binding: SessionIdentity; resolve(value: ContactPresenceSnapshot): void; reject(error: unknown): void } | null = null;
   const now = () => performance.now();
   const clearTimer = () => { if (timer !== null) clearTimeout(timer); timer = null; };
+  const clearDue = () => { if (due !== null) clearTimeout(due); due = null; };
+  const readAgainAt = (snapshot: ContactPresenceSnapshot) => {
+    clearDue();
+    if (users > 0 && snapshot.refreshAtMs !== null) due = setTimeout(() => { due = null; visible(); }, snapshot.refreshAtMs - snapshot.capturedAtMs);
+  };
   const wake = () => {
     if (users === 0) return;
     if (queued !== null) pump();
@@ -52,6 +62,7 @@ function entryFor(session: CurrentSession) {
     const reading = queued; queued = null;
     trailing = false; lastStarted = now();
     const flight = getContactPresence(reading.binding); inFlight = flight;
+    void flight.then(readAgainAt, () => undefined);
     void flight.then(reading.resolve, reading.reject).finally(() => {
       if (inFlight === flight) inFlight = null;
       // The query consumes the settled ticket before a requested trailing refresh.
@@ -78,12 +89,13 @@ function entryFor(session: CurrentSession) {
     },
   });
   // P-PRESENCE-SCALE: read again on each presence change the backend publishes (a `spacePresence`
-  // invalidation of any Space, a full one) and when the window shows again; nothing polls.
+  // invalidation of any Space, a full one), on direct-message traffic (a friend's direct answer
+  // shows it online, #3), at the time a reading names and when the window shows again; nothing polls.
   let unlisten: Promise<() => void> | null = null;
   const visible = () => { if (document.visibilityState !== "hidden") { trailing = true; requestRefresh(); } };
   const changed = (event: AppInvalidatedEvent) => {
     if (event.accountId !== session.accountId) return;
-    if (event.full || event.scopes.some((scope) => scope.kind === "spacePresence")) visible();
+    if (event.full || event.scopes.some((scope) => presenceScopes.has(scope.kind))) visible();
   };
   return { query, unused: () => users === 0, hold() {
     if (++users === 1) {
@@ -93,7 +105,7 @@ function entryFor(session: CurrentSession) {
       void unlisten.catch(() => undefined);
     }
     return () => { if (--users === 0) {
-      document.removeEventListener("visibilitychange", visible); clearTimer(); trailing = false;
+      document.removeEventListener("visibilitychange", visible); clearTimer(); clearDue(); trailing = false;
       const abandoned = queued; queued = null; abandoned?.reject(new Error("Presence reader ended")); query.stop();
       void unlisten?.then((stop) => stop(), () => undefined); unlisten = null;
     } };

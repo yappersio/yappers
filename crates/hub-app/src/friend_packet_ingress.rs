@@ -118,8 +118,13 @@ impl FriendPacketIngress {
     ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
+        let (local, sender) = (body.packet.to_account, body.packet.from_account);
         let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
+        if result.is_ok() {
+            // An accepted friend's packet over a live link: its app runs now (#3).
+            self.app.direct_contacts.record(local, sender, now_ms);
+        }
         result
     }
 

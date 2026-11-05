@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseContactPresence } from "./contactPresenceBridge";
 const binding = { accountId: "a".repeat(64), localDeviceId: "b".repeat(64), localDeviceGeneration: 1 };
-const value = () => ({ ...binding, capturedAtMs: 1000, partial: false,
+const value = () => ({ ...binding, capturedAtMs: 1000, partial: false, refreshAtMs: null,
   people: [{ accountId: "c".repeat(64), state: "online", hidden: false, lastSeenMs: null }] });
 describe("privacy-aware native presence boundary", () => {
   it("accepts a fresh visible account with no physical-link field", () => {
@@ -12,6 +12,12 @@ describe("privacy-aware native presence boundary", () => {
     const duplicate = value(); duplicate.people.push(duplicate.people[0]);
     expect(() => parseContactPresence(duplicate, binding)).toThrow();
     expect(() => parseContactPresence({ ...value(), partial: true }, binding)).toThrow();
+  });
+  it("takes a read-again time only after the capture and only with someone online", () => {
+    expect(parseContactPresence({ ...value(), refreshAtMs: 151_000 }, binding).refreshAtMs).toBe(151_000);
+    expect(() => parseContactPresence({ ...value(), refreshAtMs: 1000 }, binding)).toThrow();
+    const offline = { accountId: "c".repeat(64), state: "unknown", hidden: false, lastSeenMs: null };
+    expect(() => parseContactPresence({ ...value(), refreshAtMs: 151_000, people: [offline] }, binding)).toThrow();
   });
   it("hidden or unknown cannot borrow last-seen or online claims", () => {
     for (const row of [{ state: "online", hidden: true, lastSeenMs: null }, { state: "offline", hidden: true, lastSeenMs: 999 },
