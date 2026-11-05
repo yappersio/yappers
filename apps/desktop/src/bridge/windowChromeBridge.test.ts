@@ -25,8 +25,7 @@ function fakeWindow(overrides: Partial<ChromeWindow> = {}) {
     minimize: vi.fn(() => Promise.resolve()),
     toggleMaximize: vi.fn(() => Promise.resolve()),
     isMaximized: vi.fn(() => Promise.resolve(false)),
-    setFullscreen: vi.fn(() => Promise.resolve()),
-    isFullscreen: vi.fn(() => Promise.resolve(false)),
+    setSimpleFullscreen: vi.fn(() => Promise.resolve()),
     close: vi.fn(() => Promise.resolve()),
     onResized: vi.fn((handler: () => void) => {
       resized.push(handler);
@@ -120,28 +119,23 @@ describe("window chrome bridge", () => {
     await expect(isWindowMaximized()).resolves.toBe(false);
   });
 
-  it("makes the window full screen and says whether it is", async () => {
-    let fullscreen = false;
-    const { window } = fakeWindow({
-      setFullscreen: vi.fn((next: boolean) => {
-        fullscreen = next;
-        return Promise.resolve();
-      }),
-      isFullscreen: () => Promise.resolve(fullscreen),
-    });
+  it("makes the window full screen in the Space it is on, and ends it", async () => {
+    const { window } = fakeWindow();
     setChromeWindowForTest(() => window);
-    await expect(setWindowFullscreen(true)).resolves.toBe(true);
-    expect(window.setFullscreen).toHaveBeenLastCalledWith(true);
-    await expect(setWindowFullscreen(false)).resolves.toBe(false);
-    expect(window.setFullscreen).toHaveBeenLastCalledWith(false);
+    await expect(setWindowFullscreen(true)).resolves.toBeUndefined();
+    expect(window.setSimpleFullscreen).toHaveBeenLastCalledWith(true);
+    await expect(setWindowFullscreen(false)).resolves.toBeUndefined();
+    expect(window.setSimpleFullscreen).toHaveBeenLastCalledWith(false);
   });
 
-  it("is never full screen without a native window or when the call is refused", async () => {
+  it("does nothing without a native window and never throws when the call is refused", async () => {
     setChromeWindowForTest(() => null);
-    await expect(setWindowFullscreen(true)).resolves.toBe(false);
-    const { window } = fakeWindow({ setFullscreen: () => Promise.reject(new Error("refused")) });
+    await expect(setWindowFullscreen(true)).resolves.toBeUndefined();
+    const { window } = fakeWindow({
+      setSimpleFullscreen: () => Promise.reject(new Error("refused")),
+    });
     setChromeWindowForTest(() => window);
-    await expect(setWindowFullscreen(true)).resolves.toBe(false);
+    await expect(setWindowFullscreen(true)).resolves.toBeUndefined();
   });
 
   it("reports the maximise state now and after each resize, and stops cleanly", async () => {
