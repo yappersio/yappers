@@ -303,11 +303,19 @@
     box-shadow: var(--lens-ok-halo);
   }
 
-  /* `.cap`: 46 x 44. */
+  /* `.cap`: 46 x 44 in the window's top corner, over the top band's first row. */
+  [data-layout="lens"] .hub-scope-window-controls.hub-part-root {
+    align-self: flex-start;
+    block-size: 44px;
+  }
+
   [data-layout="lens"] .hub-scope-window-controls :is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
     width: 46px;
-    height: 44px;
     color: var(--hub-text-secondary);
+  }
+
+  [data-layout="lens"] .hub-scope-window-controls.hub-part-close:hover {
+    color: var(--hub-window-close-hover-fg);
   }
 
   /* ---------------------------------------------------------------------------------------- */

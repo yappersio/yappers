@@ -35,6 +35,7 @@
   .hub-scope-shell.hub-part-window-strip[data-pre-product]
     .hub-scope-window-controls.hub-part-root {
     margin-inline-start: 0;
+    overflow: hidden;
     border-radius: var(--hub-radius-pill);
     background: var(--horizon-glass-ornament);
     box-shadow: var(--horizon-pill-edge);

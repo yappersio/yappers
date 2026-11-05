@@ -435,7 +435,12 @@
     box-shadow: var(--sky-badge-ring);
   }
 
-  /* The window controls (`.winctl`). */
+  /* The window controls (`.winctl`): a glass pill like the title strip's other groups. */
+  .hub-scope-shell.hub-part-titlebar .hub-scope-window-controls.hub-part-root {
+    align-self: center;
+    block-size: var(--hub-header-control-h);
+  }
+
   .hub-scope-window-controls.hub-part-root {
     gap: var(--hub-space-0-5);
     padding: 3px;

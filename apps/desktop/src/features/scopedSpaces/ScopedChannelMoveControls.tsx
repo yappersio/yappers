@@ -1,4 +1,3 @@
-import type { DragControls } from "motion/react";
 import { ChevronDown, ChevronUp, FolderInput } from "lucide-react";
 import { useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 
@@ -10,10 +9,13 @@ import type { HubMenuEntry, HubMenuItem } from "../../shared/ui/primitive/menuMo
 
 import { moveScopedChannelAction } from "./scopedCategoryActions";
 import {
+  scopedChannelDropTarget,
   scopedChannelMoveDownNeighbors,
   scopedChannelMoveNeighbors,
   scopedChannelMoveToCategoryNeighbors,
   scopedChannelMoveUpNeighbors,
+  type ScopedChannelDropTarget,
+  type ScopedChannelDropZone,
   type ScopedChannelMoveNeighbors,
 } from "./scopedChannelOrder";
 import { createRowLongPress, swallowNextClick } from "./scopedRowLongPress";
@@ -26,8 +28,12 @@ export interface ScopedChannelMoves {
   ownIndex: number;
   moveUp(): Promise<void>;
   moveDown(): Promise<void>;
-  /** Places the channel at `targetIndex` of its own category's current order (a drag-and-drop drop). */
-  moveToIndex(targetIndex: number): Promise<void>;
+  /**
+   * Places the channel at `targetIndex` of `categoryId`'s current order, its
+   * own or another (a drag-and-drop drop); the index counts that category's
+   * other channels and is clamped to its end.
+   */
+  moveTo(categoryId: string | null, targetIndex: number): Promise<void>;
   /** "Move to category" targets: the other categories, and Channels when categorised. */
   targets: readonly HubMenuItem[];
   /** Every move as menu entries, for the row's context menu. */
@@ -144,8 +150,11 @@ export function useScopedChannelMoves(
       ownIndex,
       moveUp: () => run(channel.categoryId, up),
       moveDown: () => run(channel.categoryId, down),
-      moveToIndex: (targetIndex: number) =>
-        run(channel.categoryId, scopedChannelMoveNeighbors(own, channel.channelId, targetIndex)),
+      moveTo: (categoryId: string | null, targetIndex: number) =>
+        run(
+          categoryId,
+          scopedChannelMoveNeighbors(bucketOrder(categoryId), channel.channelId, targetIndex),
+        ),
       targets,
       menuEntries,
     };
@@ -162,20 +171,38 @@ export function handleChannelMoveKeyDown(event: KeyboardEvent<HTMLElement>, move
   void (event.key === "ArrowUp" ? moves.moveUp() : moves.moveDown());
 }
 
-/** What a row tells a held touch when it lets go. */
-export interface RowHold {
-  /** Whether Motion started dragging the row since the press began. */
-  dragged(): boolean;
+/** How far a press travels, in pixels, before it drags the row instead of clicking it. */
+const DRAG_START_PX = 4;
+
+/** How near the scrolling list's top or bottom edge, in pixels, a drag scrolls it. */
+const DRAG_EDGE_PX = 32;
+
+/** How far the list scrolls per frame while a drag rests at its edge. */
+const DRAG_EDGE_STEP_PX = 8;
+
+/** What a row's drag reports to the list that draws it. */
+export interface RowDragEvents {
+  /** The press travelled far enough to drag the row. */
+  started(): void;
+  /** Where the row would land now. */
+  over(target: ScopedChannelDropTarget | null): void;
+  /** The row was let go over `target`. */
+  dropped(target: ScopedChannelDropTarget | null): void;
+  /** The press is over, dragged or not. */
+  ended(): void;
 }
 
 /**
  * Starts a channel row's drag from the row itself (owner decisions,
  * 2026-09-28): nothing on the row shows a move control, on hover, focus or
- * selection. Only the primary button starts it, and Motion's pan threshold
- * keeps a click a click: the link still opens the channel and the voice row
- * still joins. The row's own tools (the settings gear) never start a drag.
- * A screen-reader or keyboard-only reader reorders with
+ * selection. Only the primary button starts it, and a press that travels
+ * less than `DRAG_START_PX` stays a click: the link still opens the channel
+ * and the voice row still joins. The row's own tools (the settings gear)
+ * never start a drag. A screen-reader or keyboard-only reader reorders with
  * `handleChannelMoveKeyDown` or the row's context menu instead.
+ *
+ * The row drags across the whole list (0.0.1 test #25): into another
+ * category, open or folded, and to any place in it (`followRowDrag`).
  *
  * On a touch screen a finger that goes down on a row would be scrolling the
  * list, so the drag waits for a long press (`scopedRowLongPress.ts`): a finger
@@ -184,22 +211,163 @@ export interface RowHold {
  */
 export function startRowDrag(
   event: PointerEvent<HTMLElement>,
-  controls: DragControls,
-  hold: RowHold,
+  list: HTMLElement,
+  channelId: string,
+  events: RowDragEvents,
 ): void {
   if (event.button !== 0) return;
   if (event.target instanceof Element && event.target.closest('[data-part="tool"]') !== null) return;
-  if (event.pointerType === "touch") {
-    holdToDrag(event.currentTarget, event.nativeEvent, controls, hold);
+  const row = event.currentTarget;
+  const down = event.nativeEvent;
+  if (event.pointerType !== "touch") {
+    followRowDrag(list, row, channelId, down, events);
     return;
   }
-  controls.start(event);
+  let dragged = false;
+  holdToDrag(
+    row,
+    down,
+    () => dragged,
+    () =>
+      followRowDrag(list, row, channelId, down, {
+        ...events,
+        started() {
+          dragged = true;
+          events.started();
+        },
+      }),
+  );
 }
 
 /** Whether the browser raised this context menu event for a touch, where a long press stands for the row's drag. */
 export function isTouchContextMenu(event: { nativeEvent: Event }): boolean {
   const native: Event & { pointerType?: string } = event.nativeEvent;
   return native.pointerType === "touch";
+}
+
+/** The list's categories and their drawn rows, as a drag measures them. */
+function dropZones(list: HTMLElement): ScopedChannelDropZone[] {
+  const sections = list.querySelectorAll<HTMLElement>(
+    '[data-scope="channel-list"][data-part="category"]',
+  );
+  return Array.from(sections, (section) => {
+    const box = section.getBoundingClientRect();
+    const rows = Array.from(
+      section.querySelectorAll<HTMLElement>('[data-scope="channel-row"][data-part="root"]'),
+    )
+      // A folded category's rows are hidden and draw no box.
+      .filter((row) => row.getClientRects().length > 0)
+      .map((row) => {
+        const rowBox = row.getBoundingClientRect();
+        return { channelId: row.dataset.channelId ?? "", top: rowBox.top, bottom: rowBox.bottom };
+      });
+    const open = section.querySelector('[data-scope="disclosure"][data-state="open"]') !== null;
+    return {
+      categoryId: section.dataset.categoryId ?? null,
+      top: box.top,
+      bottom: box.bottom,
+      open,
+      rows,
+    };
+  });
+}
+
+/** The nearest ancestor of `element` that scrolls vertically, if any. */
+function scrollingAncestor(element: HTMLElement): HTMLElement | null {
+  for (let node = element.parentElement; node !== null; node = node.parentElement) {
+    const overflow = getComputedStyle(node).overflowY;
+    if ((overflow === "auto" || overflow === "scroll") && node.scrollHeight > node.clientHeight) {
+      return node;
+    }
+  }
+  return null;
+}
+
+/**
+ * Follows the press `down` on `row` until it lets go: past `DRAG_START_PX`
+ * the row lifts and follows the pointer, the list scrolls while the pointer
+ * rests at its edge, and `events` hear where it would land. Escape puts the
+ * row back without a move.
+ */
+function followRowDrag(
+  list: HTMLElement,
+  row: HTMLElement,
+  channelId: string,
+  down: globalThis.PointerEvent,
+  events: RowDragEvents,
+): void {
+  const pointerId = down.pointerId;
+  const origin = { x: down.clientX, y: down.clientY };
+  const scroller = scrollingAncestor(list);
+  const scrollStart = scroller?.scrollTop ?? 0;
+  let pointerY = origin.y;
+  let dragging = false;
+  let target: ScopedChannelDropTarget | null = null;
+  let frame = 0;
+
+  function place() {
+    const scrolled = (scroller?.scrollTop ?? 0) - scrollStart;
+    row.style.transform = `translateY(${pointerY - origin.y + scrolled}px)`;
+    target = scopedChannelDropTarget(dropZones(list), pointerY, channelId);
+    events.over(target);
+  }
+  function scrollAtEdge() {
+    if (scroller !== null) {
+      const box = scroller.getBoundingClientRect();
+      const step =
+        pointerY < box.top + DRAG_EDGE_PX
+          ? -DRAG_EDGE_STEP_PX
+          : pointerY > box.bottom - DRAG_EDGE_PX
+            ? DRAG_EDGE_STEP_PX
+            : 0;
+      const before = scroller.scrollTop;
+      scroller.scrollTop += step;
+      if (scroller.scrollTop !== before) place();
+    }
+    frame = window.requestAnimationFrame(scrollAtEdge);
+  }
+  function onMove(event: globalThis.PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    pointerY = event.clientY;
+    if (!dragging) {
+      if (Math.hypot(event.clientX - origin.x, event.clientY - origin.y) < DRAG_START_PX) return;
+      dragging = true;
+      events.started();
+      frame = window.requestAnimationFrame(scrollAtEdge);
+    }
+    event.preventDefault();
+    place();
+  }
+  function onEnd(event: globalThis.PointerEvent) {
+    if (event.pointerId !== pointerId) return;
+    finish(event.type === "pointerup");
+  }
+  function onKey(event: globalThis.KeyboardEvent) {
+    if (!dragging || event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    finish(false);
+  }
+  function finish(drop: boolean) {
+    window.removeEventListener("pointermove", onMove);
+    window.removeEventListener("pointerup", onEnd);
+    window.removeEventListener("pointercancel", onEnd);
+    window.removeEventListener("keydown", onKey, true);
+    window.cancelAnimationFrame(frame);
+    row.style.transform = "";
+    if (dragging) {
+      // A mouse that dragged the row opens neither the channel nor the call when it lets go; a
+      // held finger's click is `holdToDrag`'s to swallow.
+      if (down.pointerType !== "touch") swallowNextClick(window);
+      if (drop) events.dropped(target);
+    }
+    events.ended();
+  }
+
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onEnd);
+  window.addEventListener("pointercancel", onEnd);
+  window.addEventListener("keydown", onKey, true);
 }
 
 /** Opens `row`'s context menu at `point`, by the same event a right click raises, so the row's own handler answers. */
@@ -212,12 +380,16 @@ function openRowMenu(row: HTMLElement, point: { x: number; y: number }): void {
   );
 }
 
-/** Waits for the long press of `down`'s finger, starts the drag then, and follows the finger until it lets go. */
+/**
+ * Waits for the long press of `down`'s finger, then calls `follow` to drag the
+ * row, and keeps the finger from scrolling the list until it lets go; a finger
+ * that did not drag (`dragged`) opens the row's menu then.
+ */
 function holdToDrag(
   row: HTMLElement,
   down: globalThis.PointerEvent,
-  controls: DragControls,
-  hold: RowHold,
+  dragged: () => boolean,
+  follow: () => void,
 ): void {
   const pointerId = down.pointerId;
   const press = createRowLongPress(() => {
@@ -227,7 +399,7 @@ function holdToDrag(
     window.addEventListener("pointerup", release);
     window.addEventListener("pointercancel", release);
     navigator.vibrate?.(12);
-    controls.start(down);
+    follow();
   });
 
   function onMove(event: globalThis.PointerEvent) {
@@ -254,7 +426,7 @@ function holdToDrag(
     if (event.type !== "pointerup") return;
     // A finger that held the row opens neither the channel nor the call when it lets go.
     swallowNextClick(window);
-    if (!hold.dragged()) openRowMenu(row, { x: event.clientX, y: event.clientY });
+    if (!dragged()) openRowMenu(row, { x: event.clientX, y: event.clientY });
   }
 
   press.down({ x: down.clientX, y: down.clientY });

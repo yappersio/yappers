@@ -784,14 +784,17 @@
   background: var(--_dot);
 }
 
-/* The window controls (`.winctl`) at the bar's top end. */
+/* The window controls (`.winctl`): 46 x 32 in the window's top corner, above the sky's
+   search plate row. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls.hub-part-root {
   z-index: var(--hub-layer-local-raised);
   position: relative;
+  align-self: flex-start;
+  block-size: var(--hub-header-control-h);
+  margin-block-start: calc(-1 * var(--hub-space-4));
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close) {
-  height: var(--hub-header-control-h);
   color: var(--hub-text-on-chrome);
 }
 
