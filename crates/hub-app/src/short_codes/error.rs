@@ -1,5 +1,6 @@
 //! Typed lookup errors; unknown current discovery stays feature-local.
 use hub_crypto::ShortCodeError;
+use hub_net::short_code_registry::ShortCodeLookupError;
 use hub_net::short_code_registry::ShortCodeRegistryError;
 
 /// Local lookup, canonical payload or registry failure.
@@ -71,6 +72,16 @@ impl From<ShortCodeRegistryError> for ShortCodeUseError {
             ShortCodeRegistryError::Corrupt => Self::Unreadable,
             ShortCodeRegistryError::Unreachable => Self::Unreachable,
             ShortCodeRegistryError::Expired => Self::Expired,
+        }
+    }
+}
+
+impl From<ShortCodeLookupError> for ShortCodeUseError {
+    fn from(error: ShortCodeLookupError) -> Self {
+        match error {
+            ShortCodeLookupError::NotFound => Self::NotFound,
+            ShortCodeLookupError::Registry(error) => error.into(),
+            ShortCodeLookupError::Ticket(error) => error.into(),
         }
     }
 }
