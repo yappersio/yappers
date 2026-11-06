@@ -389,8 +389,8 @@ impl HubApp {
         });
         let mut lanes_merged = 0;
         let mut lanes_left = 0;
-        // A merge takes the relationship records of the friends it brings back only: a pair this
-        // device holds newer records of (a removal since the copy, say) gets nothing from it.
+        // A merge brings nothing to the pair of a peer blocked here or removed since the copy:
+        // this device's newer records of it stand (the merge residual).
         let merged_relationships =
             snapshot
                 .relationships
@@ -398,8 +398,8 @@ impl HubApp {
                 .iter()
                 .filter(|relationship| {
                     returning.as_ref().is_none_or(|returning| {
-                        returning
-                            .friends
+                        !returning
+                            .pairs_left_alone
                             .contains(&relationship.descriptor.peer_account)
                     })
                 });

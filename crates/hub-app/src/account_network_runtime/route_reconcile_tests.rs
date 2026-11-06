@@ -933,6 +933,13 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
  {
     let mut fixture = Fixture::new();
     fixture.grow(1);
+    // The fixture friend holds no profile card: the network start would queue a card request
+    // to it (0.0.1 test #58), a row that is not this test's ordinary prefix.
+    fixture
+        .app
+        .profile_card_asks
+        .paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let local = fixture.identity.account_id();
     let peer = fixture.peers[0].root.account_id();
     let (mut runtime, mailbox) = start_fixture(&fixture).await;
@@ -1091,9 +1098,7 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
         .unwrap(),
         Some(Some(removal.envelope.delivery_id))
     );
-    // 101 ordinary deliveries, the removal, and the profile-card request the network start
-    // queues for this friend, whose card this device does not hold (0.0.1 test #58).
-    assert_eq!(book.work.removal_rows, 103);
+    assert_eq!(book.work.removal_rows, 102);
     fixture.app.notify_network_route_peer_changed(local, peer);
     runtime.reconcile_routes().await.unwrap();
     assert!(!runtime.route_reconcile.states.contains_key(&peer));

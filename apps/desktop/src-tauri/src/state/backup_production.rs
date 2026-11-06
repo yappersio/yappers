@@ -164,7 +164,9 @@ impl DesktopState {
                     || last.preferences != preferences
                     || last.at.elapsed() >= PRODUCTION_INTERVAL
             });
-        if !due {
+        // Nothing to back up while a restore's search is open: it is no production, so the
+        // first one after the search runs at once.
+        if !due || self.app.backups_held_back_for_restore() {
             return false;
         }
         let Ok(prepared) = self.prepare_desktop_account_export(input).await else {

@@ -174,6 +174,50 @@ async fn a_friend_removed_after_the_copy_stays_removed_and_is_not_listed() {
     bounded(owner_server.shutdown()).await;
 }
 
+/// A peer this device blocked since the copy was made takes nothing from it: no friend comes
+/// back and no relationship record of the pair is written, though this device holds none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_peer_blocked_after_the_copy_gets_no_relationship_records() {
+    let (owner, _owner_dir) = account();
+    let (friend, _friend_dir) = account();
+    let owner_server = bounded(BuddyServer::start(owner.clone())).await;
+    let friend_server = bounded(BuddyServer::start(friend.clone())).await;
+    befriend(&owner, &owner_server, &friend, &friend_server).await;
+    let local = owner_server.account();
+    let copy = owner
+        .export_account_state(Some(&root(&owner)), preferences(), &mut OsEntropy)
+        .unwrap();
+    let (target, _target_dir) = fresh_sibling(&owner);
+    let target_server = bounded(BuddyServer::start(target.clone())).await;
+    let target_root = root(&target);
+    target
+        .friend_private_decisions()
+        .block(
+            target_server.node.signing_device(),
+            friend_server.account(),
+            now_ms(),
+        )
+        .unwrap();
+    assert!(relationship_document(&target, local, friend_server.account()).is_none());
+
+    let preview = target
+        .preview_account_backup_merge(&target_root, copy.bytes())
+        .unwrap();
+    assert!(preview.friends.is_empty(), "a blocked peer is not listed");
+    let merged = target
+        .merge_account_backup(&target_root, copy.bytes())
+        .unwrap();
+    assert_eq!(merged.contacts, 0);
+    assert!(
+        relationship_document(&target, local, friend_server.account()).is_none(),
+        "the blocked peer's pair takes no record from the copy"
+    );
+    assert!(!friends_of(&target, local).contains(&friend_server.account()));
+    bounded(target_server.shutdown()).await;
+    bounded(friend_server.shutdown()).await;
+    bounded(owner_server.shutdown()).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_copy_adds_only_its_subset_and_never_lowers_the_lineage() {
     let (owner, _owner_dir) = account();

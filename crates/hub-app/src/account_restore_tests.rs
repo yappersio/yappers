@@ -1531,6 +1531,8 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             identity,
         );
         restored.skip_restore_backup_search();
+        // An onboarding that ended without a backup: nothing is sealed for the buddies yet.
+        assert!(restored.backups_held_back_for_restore());
         // The friend finds the locator with its grant, as its network start or a request makes
         // it look, and answers it (dialed by the full local address: a test machine's firewall
         // may refuse the one hinted address).
@@ -1600,6 +1602,7 @@ async fn a_restored_device_finds_and_installs_its_trusted_friends_backup() {
             !restored.restore_backup_search_open(identity),
             "an install ends it"
         );
+        assert!(!restored.backups_held_back_for_restore());
         search.shutdown().await;
         router.shutdown().await.unwrap();
         node.shutdown().await;
