@@ -122,5 +122,6 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     friendAcceptedBody: (name: string): string => `${name} arkadaşlık isteğini kabul etti.`,
     lockedTitle: "Yappers",
     lockedBody: "Yeni bir şey var. Görmek için Yappers'ın kilidini aç.",
+    untitledGroup: "Grup sohbeti",
   },
 };

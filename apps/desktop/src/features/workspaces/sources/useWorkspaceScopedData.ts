@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
 import { useGroups } from "../../groups/groupData";
+import { useGroupLabel } from "../../groups/groupMembers";
 import { fetchScopedChannelPermissions } from "../../scopedSpaces/scopedChannelPermissionsQuery";
 import { scopedChannelCapabilities } from "../../scopedSpaces/scopedChannelPermissionsModel";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "../../scopedSpaces/scopedSpaceQueries";
@@ -20,7 +21,7 @@ export function useWorkspaceScopedData(accountId: string, source: WorkspaceSourc
   const members = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const roles = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
   const channelPermissions = useScopedSpaceQuery(accountId, scopedChannelPermissionsKey(spaceId, channelId));
-  const groups = useGroups(accountId);
+  const groups = useGroups(accountId), label = useGroupLabel();
   const group = target.kind === "group" ? groups.groups.find(row => row.groupId === target.groupId) ?? null : null;
   const space = list?.kind === "spaceList" ? list.spaces.find(row => row.spaceId === spaceId) ?? null : null;
   const knownMember = target.kind === "group" ? group !== null && !group.archived && !group.syncing : space !== null && !space.archived && (space.isMember || space.isOwner);
@@ -37,5 +38,5 @@ export function useWorkspaceScopedData(accountId: string, source: WorkspaceSourc
   const channel = channels?.kind === "channels" ? channels.channels.find(row => row.channelId === channelId) ?? null : null;
   const permissions = useMemo(() => usableScopedPermissions(space), [space]);
   const capabilities = scopedChannelCapabilities(permissions, channelPermissions?.kind === "channelPermissions" ? channelPermissions.permissions : null);
-  return { ...ids, target, list, channels, members, roles, group, groups, space, channel, localName, permissions, capabilities, knownMember, name: group?.name ?? space?.name ?? "" };
+  return { ...ids, target, list, channels, members, roles, group, groups, space, channel, localName, permissions, capabilities, knownMember, name: group ? label(group) : space?.name ?? "" };
 }

@@ -384,7 +384,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
     onSelect: () => {
       const group = groupDataSnapshot().accountId === localAccountId ? groupDataSnapshot().groups.find(row => row.groupId === spaceId) : undefined;
       const source = group ? { kind: "group" as const, groupId: spaceId, channelId } : { kind: "channel" as const, spaceId, channelId };
-      const opened = openWorkspaceSource({ accountId: localAccountId, source, title: group?.name ?? channelName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
+      const opened = openWorkspaceSource({ accountId: localAccountId, source, title: group?.name || channelName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
       if (opened.status === "opened") publishWorkspaceJump(localAccountId, spaceId, channelId, message.messageId);
     },
   });

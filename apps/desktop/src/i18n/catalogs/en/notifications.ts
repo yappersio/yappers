@@ -126,5 +126,6 @@ export const notificationsMessages = {
     friendAcceptedBody: (name: string): string => `${name} accepted your friend request.`,
     lockedTitle: "Yappers",
     lockedBody: "You have new activity. Unlock Yappers to see it.",
+    untitledGroup: "Group chat",
   },
 };

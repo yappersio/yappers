@@ -100,6 +100,11 @@ describe("the Space join preview", () => {
     await expect(scopedPreviewJoin("7K2P9-QXMAB")).resolves.toEqual(unreachableCode);
   });
 
+  it("accepts an unnamed group's empty name", async () => {
+    vi.mocked(invoke).mockResolvedValue({ ...OPEN, details: { ...DETAILS, spaceName: "" } });
+    await expect(scopedPreviewJoin("yapinvite1:AAAA")).resolves.toMatchObject({ details: { spaceName: "" } });
+  });
+
   it("rejects a preview whose parts disagree", async () => {
     for (const preview of [
       { ...OPEN, details: null },
@@ -110,7 +115,7 @@ describe("the Space join preview", () => {
       { ...OPEN, spaceId: "not an id" },
       { ...OPEN, details: { ...DETAILS, onlineCount: 13 } },
       { ...OPEN, details: { ...DETAILS, admission: "maybe" } },
-      { ...OPEN, details: { ...DETAILS, spaceName: "" } },
+      { ...OPEN, details: { ...DETAILS, spaceName: 7 } },
       { ...OPEN, extra: 1 },
     ]) {
       vi.mocked(invoke).mockResolvedValue(preview);

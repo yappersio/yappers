@@ -30,7 +30,9 @@ mod group_calls;
 mod swarm_coverage;
 pub use group_calls::ScopedGroupCall;
 mod groups;
-pub use groups::{ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo};
+pub use groups::{
+    ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember,
+};
 mod admission;
 pub use admission::{
     ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,

@@ -19,6 +19,8 @@ export interface GroupInfo {
   textChannelId: string;
   voiceChannelId: string;
   memberCount: number;
+  /** Up to three other members, never this account, in a stable order: a list row's stack and name before the page loads the members. */
+  previewMembers: GroupPreviewMember[];
   avatarOperationId: string | null;
   lastActivityMs: number;
   previewOperationId: string | null;
@@ -40,6 +42,8 @@ export interface GroupInfo {
   archived: boolean;
   updateRequired: boolean;
 }
+/** A member a group's list row shows before its page loads; `displayName` is the profile name this device holds, if any. */
+export interface GroupPreviewMember { accountId: string; displayName: string | null }
 export interface GroupInvitation { accountId: string; operationId: string | null; pendingApproval: boolean; linkText: string | null; failed: boolean }
 export interface CreatedGroup { genesisOperationId: string; group: GroupInfo; invitations: GroupInvitation[] }
 export interface GroupCall {

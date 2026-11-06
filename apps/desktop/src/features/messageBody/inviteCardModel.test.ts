@@ -103,6 +103,13 @@ describe("the card for each answer", () => {
     expect(inviteCardFacts(answer("invalid", { details: null, spaceId: null })).name).toBeNull();
   });
 
+  it("names an unnamed group by the reader's fallback for its id", () => {
+    const unnamed = answer("open", { details: { ...DETAILS, spaceName: "" } });
+    expect(inviteCardFacts(unnamed, id => (id === SPACE ? "Aiko, Mert" : "Group chat")).name).toBe("Aiko, Mert");
+    expect(inviteCardFacts(unnamed, () => "Grup sohbeti").name).toBe("Grup sohbeti");
+    expect(inviteCardFacts(answer("open"), () => "Group chat").name).toBe("Harbour Club");
+  });
+
   it("opens a Space the reader is in", () => {
     expect(inviteCardFacts(answer("alreadyMember"))).toMatchObject({
       tone: "member",

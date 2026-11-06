@@ -476,6 +476,16 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "groups" => Ok(to_json(&bot.state.scoped_list_groups().await?)?),
+        // A rename or description edit, as the group settings dialog saves it; an empty name unnames.
+        "group_update" => Ok(to_json(
+            &bot.state
+                .scoped_update_group_info(
+                    a.str("groupId")?,
+                    a.opt_str("name"),
+                    a.opt_str("description"),
+                )
+                .await?,
+        )?),
         "group_action" => Ok(to_json(
             &bot.state
                 .scoped_group_action(a.str("groupId")?, a.str("action")?, a.opt_str("accountId"))
