@@ -2862,7 +2862,7 @@ async fn handle_inbound_frame(
         // authority relay" for the full request/serve/validate picture.
         // ADR 0062 R6: a peer's removal heads; an authority this device holds
         // older than one of them is fetched from the peer.
-        RoomScopedFrameKind::AuthorityHeads { heads } => {
+        RoomScopedFrameKind::AuthorityHeads { heads, .. } => {
             let local = app.scoped_rooms().local_account_id().ok();
             for head in heads.into_inner() {
                 if Some(head.account_id) == local || head.account_id == peer_account_id {
@@ -3641,6 +3641,7 @@ pub(super) fn retry_stale_authority_requests(
             version: WireVersion::new(),
             kind: RoomScopedFrameKind::AuthorityHeads {
                 heads: hub_core::bounded::BoundedVec::new(heads)?,
+                ext: Default::default(),
             },
         })?;
     }
@@ -4291,12 +4292,12 @@ async fn handle_heads_digest(
     // (`note_topic_exchange`) fires for an equal digest with any peer, a sibling device of the
     // same account included.
     let other_account = app.scoped_rooms().local_account_id().ok() != Some(peer_account_id);
-    if other_account {
-        app.scoped_room_runtime
-            .note_digest_exchange(room_id, topic, own == digest);
-    }
-    if other_account && own == digest {
-        super::sweep::fix_device_pasts(app, device, room_id);
+    if other_account
+        && app
+            .scoped_room_runtime
+            .note_digest_exchange(room_id, topic, own == digest)
+    {
+        caught_up_on(app, device, room_id, topic);
     }
     note_topic_exchange(app, room_id, topic, own == digest);
     if own == digest {
@@ -5263,11 +5264,21 @@ fn handle_topic_pull_end(
         // The M8 catch-up marker fires for any peer's completed pull (see the digest call
         // site's own comment); the in-memory record stays other-account-only.
         note_topic_exchange(app, room_id, topic, true);
-        if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id) {
-            app.scoped_room_runtime
-                .note_digest_exchange(room_id, topic, true);
-            super::sweep::fix_device_pasts(app, device, room_id);
+        if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id)
+            && app
+                .scoped_room_runtime
+                .note_digest_exchange(room_id, topic, true)
+        {
+            caught_up_on(app, device, room_id, topic);
         }
+    }
+}
+
+/// ADR 0062 R3, H6: this device just caught up on `topic` of `room_id`; the Space scope's catch-up
+/// completing is when a removed sibling's past gets fixed, never each equal digest.
+fn caught_up_on(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId, topic: RoomScopeId) {
+    if derive_room_scope_id(&super::authoring::space_scope(room_id)).ok() == Some(topic) {
+        super::sweep::fix_device_pasts(app, device, room_id);
     }
 }
 

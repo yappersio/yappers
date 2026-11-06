@@ -866,13 +866,20 @@ fn signed_before_removal(
 }
 
 /// Why an operation of a device its author's account removed is refused here (ADR 0062), if
-/// it is. A writer-lane operation is refused above the top every sibling fix of the device's
-/// past in this room names for its lane (R3), and, like any other, when signed at or after the
-/// removal (R1). A governance operation is refused under R1 only while no fix exists here:
-/// once one does, the evaluator judges it against the fixes, with no effect outside them, so a
-/// record another member built on is stored and nothing is stranded (R2).
+/// it is. A record a fix of the device's past names as a chain top -- an effective fix `state`
+/// holds, or one of `batch_tops`, the tops the verified fixes of the same batch name -- is never
+/// refused, so a batch in any order strands no fix (H5); for writer-lane content only a first
+/// fix's top counts, as a later fix keeps nothing new, while a governance record a later fix
+/// names is stored without effect, so a sibling that built on it is never wedged (R2). Else one
+/// at or below the top the
+/// device's first fixes name for its chain is the past a sibling held: the evaluator and the
+/// content index judge it. Above that top a writer-lane operation is refused (R3); a governance
+/// operation, like every operation of a device no fix covers yet, is refused when signed at or
+/// after the removal (R1) -- a record signed before it is stored, with effect only within the
+/// fixes, so nothing another member built on is stranded (R2).
 fn removed_device_refusal(
     state: &GovernanceState,
+    batch_tops: &BTreeSet<RoomOperationId>,
     authority: &AcceptedRoomAccountAuthority,
     operation: &SignedRoomScopedOperation,
 ) -> Result<Option<ScopedAdmissionRejectReason>, ScopedRoomError> {
@@ -884,16 +891,20 @@ fn removed_device_refusal(
         return Ok(None);
     }
     let (account, device, generation) = signer_of(operation);
-    if body.scope.kind == RoomScopeKind::WRITER_LANE {
-        let scope_id = derive_room_scope_id(&body.scope)?;
-        if state
-            .device_fixed_top(account, device, generation, scope_id)
-            .is_some_and(|top| body.author_seq > top)
-        {
+    let operation_id = operation.unsigned.operation_id;
+    let content = body.scope.kind == RoomScopeKind::WRITER_LANE;
+    if batch_tops.contains(&operation_id)
+        || state.device_fix_names(account, device, generation, operation_id, content)
+    {
+        return Ok(None);
+    }
+    let scope_id = derive_room_scope_id(&body.scope)?;
+    match state.device_fixed_top(account, device, generation, scope_id) {
+        Some(top) if body.author_seq <= top => return Ok(None),
+        Some(_) if content => {
             return Ok(Some(ScopedAdmissionRejectReason::RefusedAboveCut));
         }
-    } else if state.device_fixed(account, device, generation) {
-        return Ok(None);
+        _ => {}
     }
     Ok((!signed_before_removal(authority, operation)).then_some(
         ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
@@ -904,7 +915,74 @@ fn removed_device_refusal(
     ))
 }
 
+/// The fixes of removed devices' pasts among `operations` (ADR 0062 R3).
+fn device_past_fixes<'a>(
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
+) -> impl Iterator<Item = hub_core::room_scoped_control::RoomDevicePastFixedAction> {
+    operations.into_iter().filter_map(|operation| {
+        match decode_room_scoped_control_action(operation) {
+            Ok(DecodedRoomScopedControlAction::DevicePastFixed(fix)) => Some(fix),
+            _ => None,
+        }
+    })
+}
+
+/// The chain tops the fixes among `operations` name (ADR 0062 H5).
+fn fix_tops<'a>(
+    operations: impl IntoIterator<Item = &'a SignedRoomScopedOperation>,
+) -> BTreeSet<RoomOperationId> {
+    device_past_fixes(operations)
+        .flat_map(|fix| {
+            fix.tops
+                .as_slice()
+                .iter()
+                .map(|top| top.operation_id)
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 impl ScopedRoomUseCases {
+    /// ADR 0062 R3, H5: once a batch stores a fix of a removed device's past, the removed
+    /// devices' content of the batch is judged again against the fixes the room holds now --
+    /// what the fix named passed before it landed, and stays only if the fix took effect, and
+    /// nothing above a first fix's top passes -- and the room forgets what it refused, so what
+    /// the fix covers is fetched again.
+    fn refuse_unfixed_content(
+        &self,
+        room_id: RoomId,
+        authorities: &BTreeMap<AccountId, Arc<AcceptedRoomAccountAuthority>>,
+        waiting: &mut Vec<SignedRoomScopedOperation>,
+        report: &mut ScopedAdmissionReport,
+        dropped: &mut BTreeSet<RoomOperationId>,
+    ) -> Result<(), ScopedRoomError> {
+        let repairs = self.app.scoped_room_runtime.repairs();
+        repairs.forgive_refused(room_id);
+        let state = governance::state(&self.app, room_id)?;
+        let none = BTreeSet::new();
+        let mut refused = Vec::new();
+        for operation in std::mem::take(waiting) {
+            let reason = match authorities.get(&operation.unsigned.id_body.author_account_id) {
+                Some(authority) => removed_device_refusal(&state, &none, authority, &operation)?,
+                None => None,
+            };
+            match reason {
+                Some(reason) => {
+                    let operation_id = operation.unsigned.operation_id;
+                    report.rejected.push(ScopedAdmissionRejection {
+                        operation_id,
+                        reason,
+                    });
+                    dropped.insert(operation_id);
+                    refused.push(operation);
+                }
+                None => waiting.push(operation),
+            }
+        }
+        repairs.refused(room_id, &refused);
+        Ok(())
+    }
+
     /// ADR 0055 plan slice S37d: one authority round of `room_id`'s
     /// operations waiting on a newer authority of their author, which
     /// `super::sync` runs on every anti-entropy tick of each session before
@@ -1483,25 +1561,39 @@ impl ScopedRoomUseCases {
                 }
             }
 
-            if let Some(reason) = removed_device_refusal(&removal_state, authority, &operation)? {
-                let signer = signer_of(&operation);
-                tracing::debug!(
-                    room = ?room_id,
-                    operation = ?operation_id,
-                    author = ?signer.0,
-                    device = ?signer.1,
-                    ?reason,
-                    "scoped admission: refusing an operation of a removed device"
-                );
-                refused_removed.push(operation.clone());
-                report.rejected.push(ScopedAdmissionRejection {
-                    operation_id,
-                    reason,
-                });
-                dropped.insert(operation_id);
-                continue;
-            }
             signature_passed.insert(operation_id, operation);
+        }
+        // ADR 0062: a removed device's operations, judged once every candidate's signature is
+        // checked, so the verified fixes of the batch count (H5).
+        let batch_tops = fix_tops(signature_passed.values());
+        let mut removed = Vec::new();
+        for (operation_id, operation) in &signature_passed {
+            let authority = &resolved_authorities[&operation.unsigned.id_body.author_account_id];
+            if let Some(reason) =
+                removed_device_refusal(&removal_state, &batch_tops, authority, operation)?
+            {
+                removed.push((*operation_id, reason));
+            }
+        }
+        for (operation_id, reason) in removed {
+            let operation = signature_passed
+                .remove(&operation_id)
+                .expect("judged above");
+            let signer = signer_of(&operation);
+            tracing::debug!(
+                room = ?room_id,
+                operation = ?operation_id,
+                author = ?signer.0,
+                device = ?signer.1,
+                ?reason,
+                "scoped admission: refusing an operation of a removed device"
+            );
+            refused_removed.push(operation);
+            report.rejected.push(ScopedAdmissionRejection {
+                operation_id,
+                reason,
+            });
+            dropped.insert(operation_id);
         }
         self.app
             .scoped_room_runtime
@@ -1597,6 +1689,15 @@ impl ScopedRoomUseCases {
         // the whole buffer.
         let governance_moved = !stored_governance.is_empty() || !governance_changed.is_empty();
         let mut waiting = content;
+        if device_past_fixes(&stored_governance).next().is_some() {
+            self.refuse_unfixed_content(
+                room_id,
+                &resolved_authorities,
+                &mut waiting,
+                &mut report,
+                &mut dropped,
+            )?;
+        }
         if !sweep && governance_moved {
             let buffered = runtime.pending_where(room_id, |entry| {
                 !touched.contains(&entry.operation.unsigned.operation_id) && wakeable_content(entry)
@@ -2544,7 +2645,9 @@ impl ScopedRoomUseCases {
                 },
             };
             let state = governance::state(&self.app, room_id)?;
-            if removed_device_refusal(&state, &authority, &entry.operation)?.is_some() {
+            if removed_device_refusal(&state, &BTreeSet::new(), &authority, &entry.operation)?
+                .is_some()
+            {
                 continue;
             }
             let registry::PendingScopedOperation {

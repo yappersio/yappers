@@ -1,24 +1,28 @@
 //! ADR 0062 R3: a sibling fixes a removed device's past in each Space.
 //!
-//! An active device of the account authors, in the Space scope of every Space it holds, a
-//! `DEVICE_PAST_FIXED` record for each device its account removed: its causal past bounds the
-//! removed device's Space-scope chain, and it names the top of each chain of that device this
-//! store holds in the Space's channel scopes and writer lanes. Every member's evaluator then
-//! judges the removed device's records against the fixes: what no fix keeps has no effect,
-//! whatever date its signer claims. Nothing is held and no channel-scope record is written, so
-//! nothing can wait on a channel the removed device founded.
+//! An active device of the account authors, in the Space scope of every Space it holds, one
+//! `DEVICE_PAST_FIXED` record for each device its account removed. The fix names the top of each
+//! chain of that device this store holds -- the Space scope's, channel scopes' and writer lanes'
+//! -- at the moment the fix is written: a persisted snapshot of what the sibling knew. Every
+//! member's evaluator and content index then judge the removed device's records against the
+//! first fixes: what no first fix keeps has no effect, whatever date its signer claims, and a
+//! chain no first fix names keeps nothing (fail-closed, H2). Nothing is held and no
+//! channel-scope record is written, so nothing can wait on a channel the removed device founded.
 //!
-//! It runs once this device has caught up on the Space and on every channel another account
-//! reads with it (the digest exchange of `super::sync`), as its own account's authority changes
-//! (`super::sweep`, the moment a removal lands) and on each equal digest. A fix is authored when
-//! the Space has none of the device yet, or when this store knows a chain of the device past
-//! what the fixes already name; several fixes combine by union, so a fuller one only widens.
+//! It runs when this device learns of a removal (`super::sweep`, its own account's authority
+//! changing) and when it completes catching up on a Space (`super::sync`, the Space scope's
+//! digest exchange with another account turning equal), never on each digest (H6). It waits only
+//! for the Space scope, never for channels: a channel this store lacks gets no top. The fix
+//! itself is the memo: a device that fixed a removed device in a Space never authors another
+//! there, across restarts too (C1). Each active sibling authors its own; one that had seen
+//! another's keeps nothing new, but the governance records it names are stored without effect,
+//! so a sibling that built on one, unaware of the removal, is never wedged.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::BoundedVec,
-    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomScopeId},
+    ids::{AccountId, DeviceId, RoomId, RoomScopeId},
     limits::ROOM_DEVICE_PAST_TOPS,
     room_scope::{RoomScopeKind, derive_room_scope_id},
     room_scoped_control::{RoomDevicePastFixedAction, RoomDevicePastTop, RoomScopedControlAction},
@@ -31,10 +35,9 @@ use crate::StateInvalidationScope;
 
 impl ScopedRoomUseCases {
     /// Authors, as `device`, the fixes of the pasts of its account's removed devices that
-    /// `room_id` still needs (see the module doc). Nothing while this device is not caught up on
-    /// the Space and the channels another account reads with it, while its own account is no
-    /// member or the Space is deleted, or while this device is itself removed. Returns how many
-    /// fixes it committed.
+    /// `room_id` has none of yet (see the module doc). Nothing while this device is not caught up
+    /// on the Space scope, while its own account is no member or the Space is deleted, or while
+    /// this device is itself removed. Returns how many fixes it committed.
     pub(super) fn complete_device_past_fixes(
         &self,
         device: &DeviceKeyBundle,
@@ -43,60 +46,42 @@ impl ScopedRoomUseCases {
     ) -> Result<usize, ScopedRoomError> {
         let author = self.local_account_authority(room_id)?;
         let account_id = author.account_id();
-        let removed: Vec<(DeviceId, u32)> = author
-            .removed_devices()
-            .map(|(device, _)| device)
-            .filter(|removed| *removed != (device.device_id(), device.generation()))
-            .collect();
-        if removed.is_empty()
-            || author
-                .device_removed_at(device.device_id(), device.generation())
-                .is_some()
-        {
+        let own = (device.device_id(), device.generation());
+        if author.device_removed_at(own.0, own.1).is_some() {
             return Ok(0);
         }
         let state = governance::state(&self.app, room_id)?;
-        if !state.is_member(account_id) || state.is_archived() {
-            return Ok(0);
-        }
-        let runtime = &self.app.scoped_room_runtime;
-        let space = authoring::space_scope(room_id);
-        if !runtime.caught_up(room_id, derive_room_scope_id(&space)?) {
-            return Ok(0);
-        }
-        let channels: BTreeSet<RoomChannelId> =
-            state.channels().map(|(channel_id, _)| channel_id).collect();
-        for channel_id in &channels {
-            let channel = authoring::channel_scope(room_id, *channel_id);
-            let readers = state.channel_readers(*channel_id);
-            let waits = readers.contains(&account_id)
-                && readers.iter().any(|reader| *reader != account_id)
-                && !state.is_channel_archived(*channel_id);
-            if waits && !runtime.caught_up(room_id, derive_room_scope_id(&channel)?) {
-                return Ok(0);
-            }
-        }
-        let store = self.app.store();
-        let scopes: Vec<_> = store
-            .room_scoped_known_scopes(room_id)?
-            .into_iter()
-            .filter(|scope| {
-                scope.channel_id.is_some()
-                    && (scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
-                        || (scope.kind == RoomScopeKind::WRITER_LANE
-                            && scope.subject_account_id == Some(account_id)))
+        // The memo (C1, H6): a removed device this device fixed here needs no second fix.
+        let removed: Vec<(DeviceId, u32)> = author
+            .removed_devices()
+            .map(|(removed, _)| removed)
+            .filter(|removed| {
+                *removed != own && !state.device_fixed_by(account_id, removed.0, removed.1, own)
             })
             .collect();
+        if removed.is_empty() || !state.is_member(account_id) || state.is_archived() {
+            return Ok(0);
+        }
+        let space = authoring::space_scope(room_id);
+        let space_id = derive_room_scope_id(&space)?;
+        if !self.app.scoped_room_runtime.caught_up(room_id, space_id) {
+            return Ok(0);
+        }
+        let store = self.app.store();
+        let mut scopes = vec![space];
+        scopes.extend(
+            store
+                .room_scoped_known_scopes(room_id)?
+                .into_iter()
+                .filter(|scope| {
+                    scope.channel_id.is_some()
+                        && (scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
+                            || (scope.kind == RoomScopeKind::WRITER_LANE
+                                && scope.subject_account_id == Some(account_id)))
+                }),
+        );
         let mut committed = 0;
-        let mut checked = runtime
-            .device_pasts_fixed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
         for (device_id, generation) in removed {
-            if !checked.insert((room_id, device_id, generation)) {
-                continue;
-            }
             let mut tops: BTreeMap<RoomScopeId, RoomDevicePastTop> = BTreeMap::new();
             for scope in &scopes {
                 let (next, tip) =
@@ -113,53 +98,42 @@ impl ScopedRoomUseCases {
                     );
                 }
             }
-            let fixed = state.device_fixed(account_id, device_id, generation);
-            let fuller: Vec<RoomDevicePastTop> = tops
-                .into_values()
-                .filter(|top| {
-                    !fixed
-                        || state
-                            .device_fixed_top(account_id, device_id, generation, top.scope_id)
-                            .is_none_or(|known| top.author_seq > known)
-                })
-                .collect();
-            if fixed && fuller.is_empty() {
-                continue;
+            let space_top = tops.remove(&space_id);
+            let mut tops: Vec<RoomDevicePastTop> = tops.into_values().collect();
+            if tops.len() + usize::from(space_top.is_some()) > ROOM_DEVICE_PAST_TOPS {
+                tracing::warn!(
+                    room = ?room_id,
+                    chains = tops.len(),
+                    "scoped rooms: a removed device holds more chains than one fix names; \
+                     the rest keep nothing"
+                );
+                tops.truncate(ROOM_DEVICE_PAST_TOPS - 1);
             }
-            let chunks: Vec<&[RoomDevicePastTop]> = if fuller.is_empty() {
-                vec![&[]]
-            } else {
-                fuller.chunks(ROOM_DEVICE_PAST_TOPS).collect()
+            tops.extend(space_top);
+            tops.sort_by_key(|top| top.scope_id);
+            let action = RoomDevicePastFixedAction {
+                version: WireVersion::new(),
+                subject_account_id: account_id,
+                device_id,
+                device_generation: generation,
+                tops: BoundedVec::new(tops)?,
+                ext: Default::default(),
             };
-            for chunk in chunks {
-                let action = RoomDevicePastFixedAction {
-                    version: WireVersion::new(),
-                    subject_account_id: account_id,
-                    device_id,
-                    device_generation: generation,
-                    tops: BoundedVec::new(chunk.to_vec())?,
-                    ext: Default::default(),
-                };
-                action.validate_shape()?;
-                let control = RoomScopedControlAction::device_past_fixed(&action)?;
-                self.author_space_setting(
-                    device,
-                    room_id,
-                    &control,
-                    vec![StateInvalidationScope::Space { room_id }],
-                    now_ms,
-                )?;
-                committed += 1;
-            }
+            action.validate_shape()?;
+            let control = RoomScopedControlAction::device_past_fixed(&action)?;
+            self.author_space_setting(
+                device,
+                room_id,
+                &control,
+                vec![StateInvalidationScope::Space { room_id }],
+                now_ms,
+            )?;
+            committed += 1;
             tracing::info!(
                 room = ?room_id,
                 "scoped rooms: fixed the past of a device the account removed"
             );
         }
-        *runtime
-            .device_pasts_fixed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = checked;
         Ok(committed)
     }
 

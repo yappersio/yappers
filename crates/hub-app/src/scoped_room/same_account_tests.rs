@@ -3249,10 +3249,12 @@ fn mark_caught_up(device: &Device, room_id: RoomId) {
     }
 }
 
-/// ADR 0062 R2/R3: the builder exception is gone. A removed device's rename signed after the
-/// removal, which an unaware sibling built on, is refused where no fix exists yet (its builder
-/// waits, nothing is released); once the remover fixed the removed device's past, both are
-/// stored -- nothing is stranded -- and the removed device's rename has no effect.
+/// ADR 0062 R1/R2/R3, C1: the builder exception is gone. A removed device's rename signed after
+/// the removal, which an unaware sibling built on, is refused where no fix names it (its builder
+/// waits, nothing is released) -- the remover's fix among them, as the remover never held it.
+/// Once the unaware sibling learns of the removal and fixes too, naming the rename it holds,
+/// both are stored -- nothing is wedged -- and the rename has no effect: the sibling's fix came
+/// after the remover's, and a later fix keeps nothing new.
 #[tokio::test(start_paused = true)]
 async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases_nothing() {
     let seed = fresh_seed();
@@ -3311,6 +3313,7 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
                 }
     }));
 
+    // The remover never held the rename: its fix names no top for it, so it stays refused.
     mark_caught_up(&first, room_id);
     let fixes = first
         .app
@@ -3320,13 +3323,129 @@ async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases
     assert_eq!(fixes, 1);
     import_scope(&first, &member, room_id, space);
     let report = rooms
-        .admit_batch(room_id, vec![revoked, genuine], Vec::new())
+        .admit_batch(room_id, vec![revoked.clone(), genuine.clone()], Vec::new())
         .expect("admit them again");
-    assert!(report.admitted.contains(&revoked_rename), "{report:?}");
-    assert!(report.admitted.contains(&rename), "{report:?}");
+    assert!(!report.admitted.contains(&revoked_rename), "{report:?}");
+    // The fix is the memo: no second fix by the same device, across restarts too (C1).
+    assert_eq!(
+        first
+            .app
+            .scoped_rooms()
+            .complete_device_past_fixes(&first.device, room_id, test_now_ms())
+            .expect("fix again"),
+        0
+    );
+
+    // The sibling that built on it learns of the removal after the remover's fix: its own fix
+    // keeps nothing new, but names the rename, which every member then stores without effect,
+    // so the sibling's chain is not wedged.
+    merge_governance(&third, &first);
+    register(&third, &member, room_id);
+    import_scope(&first, &third, room_id, space);
+    mark_caught_up(&third, room_id);
+    assert_eq!(
+        third
+            .app
+            .scoped_rooms()
+            .complete_device_past_fixes(&third.device, room_id, test_now_ms())
+            .expect("the sibling fixes too"),
+        1
+    );
+    import_scope(&third, &member, room_id, space);
     let state = space_state(&member, room_id);
+    assert!(state.is_admitted(revoked_rename));
+    assert!(state.is_admitted(rename));
     assert!(!state.is_effective(revoked_rename));
     assert!(state.is_effective(rename));
+}
+
+/// ADR 0062 H5: a removed device's rename dated two minutes past the removal (its clock ahead),
+/// which an unaware sibling held when it learned of the removal and fixed, arrives at a member in
+/// one batch with that fix, in either order: the fix names it, so it is never refused, and the
+/// fix -- a first fix -- keeps it.
+#[tokio::test(start_paused = true)]
+async fn a_fixs_top_dated_past_the_removal_is_admitted_in_any_batch_order() {
+    for reversed in [false, true] {
+        let seed = fresh_seed();
+        let first = Device::import("devloss-h5-first", &seed).await;
+        let second = Device::import("devloss-h5-second", &seed).await;
+        let third = Device::import("devloss-h5-third", &seed).await;
+        let member = Device::create("devloss-h5-member").await;
+        pair(&first, &second);
+        pair(&first, &third);
+        pair(&second, &third);
+        let base = test_now_ms() - 60_000;
+        let (room_id, _, _) = room_with_members(&first, &[&member], base);
+        let space = authoring::space_scope(room_id);
+        import_scope(&first, &second, room_id, space);
+        import_scope(&first, &third, room_id, space);
+
+        revoke(&first, &second);
+        let skewed = second
+            .app
+            .scoped_rooms()
+            .rename_space(&second.device, room_id, "Skewed", test_now_ms() + 120_000)
+            .expect("the removed device renames the Space");
+        import_scope(&second, &third, room_id, space);
+        merge_governance(&third, &first);
+        mark_caught_up(&third, room_id);
+        assert_eq!(
+            third
+                .app
+                .scoped_rooms()
+                .complete_device_past_fixes(&third.device, room_id, test_now_ms())
+                .expect("the sibling fixes"),
+            1
+        );
+        let mut batch: Vec<SignedRoomScopedOperation> =
+            authoring::fetch_scope_operations(third.app.store(), space)
+                .expect("read the Space scope");
+        batch.sort_by_key(|operation| operation.unsigned.id_body.created_at_ms);
+        if reversed {
+            batch.reverse();
+        }
+        register(&member, &first, room_id);
+        member
+            .app
+            .scoped_rooms()
+            .admit_batch(room_id, batch, Vec::new())
+            .expect("admit the batch");
+        let state = space_state(&member, room_id);
+        assert!(state.is_admitted(skewed), "reversed {reversed}");
+        assert!(state.is_effective(skewed), "reversed {reversed}");
+    }
+}
+
+/// ADR 0062 H4: a device whose clock steps back an hour keeps writing: its Space records and
+/// its messages are stamped and admitted, never refused as dated before their parents.
+#[tokio::test(start_paused = true)]
+async fn a_clock_stepping_back_an_hour_never_wedges_the_own_chain() {
+    let owner = Device::create("devloss-h4-owner").await;
+    let member = Device::create("devloss-h4-member").await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = room_with_members(&owner, &[&member], base);
+    let rooms = owner.app.scoped_rooms();
+    let ahead = rooms
+        .rename_space(&owner.device, room_id, "Ahead", base + 10_000)
+        .expect("rename the Space");
+    let behind = rooms
+        .rename_space(&owner.device, room_id, "Behind", base + 10_000 - 3_600_000)
+        .expect("rename the Space with the clock an hour back");
+    send(&owner, room_id, channel_id, "ahead", base + 11_000);
+    send(
+        &owner,
+        room_id,
+        channel_id,
+        "behind",
+        base + 11_000 - 3_600_000,
+    );
+    register(&member, &owner, room_id);
+    import_room(&owner, &member, room_id, channel_id);
+    let state = space_state(&member, room_id);
+    assert!(state.is_effective(ahead));
+    assert!(state.is_effective(behind));
+    assert!(shows_text(&member, room_id, channel_id, "ahead"));
+    assert!(shows_text(&member, room_id, channel_id, "behind"));
 }
 
 /// ADR 0062 R3: once the remover fixed the removed device's past, a message the device signs

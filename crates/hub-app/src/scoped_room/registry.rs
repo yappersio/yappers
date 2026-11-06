@@ -514,9 +514,6 @@ pub(crate) struct ScopedRoomRuntime {
     /// ADR 0062 R6: per room, each account this device holds a device removal of, to its current
     /// manifest -- what `AuthorityHeads` tells session peers.
     removal_heads: Mutex<BTreeMap<RoomId, BTreeMap<AccountId, hub_core::ids::ManifestId>>>,
-    /// ADR 0062 R3: the (room, removed device) pairs this device fixed, or found fixed, while
-    /// caught up: never checked again in this run.
-    pub(super) device_pasts_fixed: Mutex<BTreeSet<(RoomId, DeviceId, u32)>>,
     /// R-SYNC-6: the authorities of `Requester` and `Invitee` peers, which the store keeps only
     /// once their account is admitted; see [`Self::hold_unadmitted`].
     unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
@@ -1683,18 +1680,25 @@ impl ScopedRoomRuntime {
     /// `equal`, it held every head the peer held of the topic, which a device
     /// loss waits for (`super::denial`'s "Device losses"). A sibling's digest
     /// is never noted: a fresh device of the same account can be as far
-    /// behind as this one.
-    pub(super) fn note_digest_exchange(&self, room_id: RoomId, topic: RoomScopeId, equal: bool) {
+    /// behind as this one. Returns whether the exchange found `topic` caught up where the last
+    /// one had not.
+    pub(super) fn note_digest_exchange(
+        &self,
+        room_id: RoomId,
+        topic: RoomScopeId,
+        equal: bool,
+    ) -> bool {
         let mut caught_up = self
             .caught_up
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         let topics = Arc::make_mut(caught_up.entry(room_id).or_default());
-        if equal {
-            topics.insert(topic);
+        let newly = if equal {
+            topics.insert(topic)
         } else {
             topics.remove(&topic);
-        }
+            false
+        };
         drop(caught_up);
         if equal {
             let mut exchanges = self
@@ -1704,6 +1708,7 @@ impl ScopedRoomRuntime {
             let count = exchanges.entry((room_id, topic)).or_default();
             *count = count.saturating_add(1);
         }
+        newly
     }
 
     /// P-SPACE-SCALE SS5: notes that the index wrote the key-grant rows of a seal of `room_id`,

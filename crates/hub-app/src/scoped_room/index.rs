@@ -2923,9 +2923,11 @@ impl<'a> IndexBatch<'a> {
                 )));
             }
             // ADR 0062 R4: never dated before a parent it names, beyond the
-            // future-dated slack.
-            if parent_body.created_at_ms
-                > body.created_at_ms.saturating_add(hub_room::FUTURE_DATED_MS)
+            // future-dated slack; the author's own previous operation is
+            // exempt (H4), so a clock that stepped back never wedges a lane.
+            if body.previous_operation_id != Some(parent_id)
+                && parent_body.created_at_ms
+                    > body.created_at_ms.saturating_add(hub_room::FUTURE_DATED_MS)
             {
                 return Ok(Err(ContentJudgment::Reject(
                     ScopedRejectReason::ClockBeforeParent,

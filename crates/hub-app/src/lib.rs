@@ -179,6 +179,8 @@ mod stream_runtime;
 mod supported_friend_content;
 #[cfg(feature = "swarm-hooks")]
 pub mod swarm_hooks;
+#[cfg(feature = "swarm-hooks")]
+pub use scoped_room::set_swarm_hooks_historical_signer;
 pub mod sync;
 
 pub use archive_scan::{

@@ -596,6 +596,35 @@ pub(super) fn causal_parents_excluding(
     Ok(hub_core::bounded::BoundedVec::new(heads)?)
 }
 
+/// ADR 0062 H4: the time an operation of this device in `scope` is signed at: `now_ms`, or
+/// the newest of its previous operation and causal parents -- held in `batch` or the store --
+/// when that is later, so a clock stepping back never dates an own operation before what it
+/// names, which every peer would refuse (`ClockBeforeParent`).
+pub(super) fn chain_stamp(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    previous: Option<RoomOperationId>,
+    parents: &RoomOperationCausalParents,
+    batch: &[SignedRoomScopedOperation],
+    now_ms: u64,
+) -> Result<u64, ScopedRoomError> {
+    let scope_id = derive_room_scope_id(&scope)?;
+    let mut stamp = now_ms;
+    for named in parents.as_slice().iter().chain(previous.as_ref()) {
+        let created = match batch
+            .iter()
+            .find(|operation| operation.unsigned.operation_id == *named)
+        {
+            Some(operation) => Some(operation.unsigned.id_body.created_at_ms),
+            None => store
+                .room_scoped_durable_operation(scope_id, *named)?
+                .map(|operation| operation.unsigned.id_body.created_at_ms),
+        };
+        stamp = stamp.max(created.unwrap_or(0));
+    }
+    Ok(stamp)
+}
+
 /// Every `WRITER_LANE` scope of `channel_id` this store holds, from its
 /// registry of known scopes (ADR 0055 plan slices S21, S31b, S34b and S34d):
 /// one per (account, membership incarnation) with an operation admitted

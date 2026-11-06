@@ -2495,6 +2495,15 @@ impl Repairs {
         });
     }
 
+    /// ADR 0062 H5: a fix of a removed device's past landed in `room_id`, so what the room
+    /// refused may be that fix's past now: it is forgotten, and wanted again when advertised.
+    pub(super) fn forgive_refused(&self, room_id: RoomId) {
+        self.room(room_id).change(|state, _| {
+            state.refused.clear();
+            state.refused_ids.clear();
+        });
+    }
+
     /// SR-A1: of `waiting`, operations an admission of `room_id` leaves
     /// pending, the ids of the writer-lane ones lying more than
     /// [`REPAIR_LIVE_WINDOW`] positions past their chain's tip -- this

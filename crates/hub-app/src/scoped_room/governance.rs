@@ -1436,6 +1436,9 @@ fn sign_with_pending(
         header,
         action: control,
     };
+    // ADR 0062 H4: never dated before what it names, whatever this clock says.
+    let stamp =
+        authoring::chain_stamp(app.store(), scope, previous, &causal_parents, batch, now_ms)?;
     let id_body = RoomScopedOperationIdBody {
         ext: Default::default(),
         version: WireVersion::new(),
@@ -1443,12 +1446,12 @@ fn sign_with_pending(
         author_account_id: account_id,
         author_device_id: device.device_id(),
         author_device_generation: device.generation(),
-        author_manifest_id: author.current_manifest().manifest_id,
+        author_manifest_id: signing_manifest(author, device),
         author_seq,
         previous_operation_id: previous,
         causal_parents,
         authority: envelope,
-        created_at_ms: now_ms,
+        created_at_ms: stamp,
         operation_kind: RoomOperationKind::GOVERNANCE,
         operation_body: BoundedBytes::new(encode_canonical_body(&record)?)?,
     };
@@ -1472,6 +1475,8 @@ fn sign_with_pending(
             == Some(&GovernanceVerdict::NoEffect(
                 ScopedRejectReason::GroupApprovalRequired,
             ));
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    let pending_allowed = pending_allowed || super::swarm_hooks_historical_signer();
     if !report.refused.is_empty()
         || (verdict != Some(&GovernanceVerdict::Effective) && !pending_allowed)
     {
@@ -1483,6 +1488,37 @@ fn sign_with_pending(
     governance.authored.insert(operation_id, input);
     governance.authored_changed.extend(report.changed);
     Ok(signed)
+}
+
+/// The manifest `device` signs under: the account's current one. Under the swarm hooks'
+/// historical signer (ADR 0062 round 3, a removed device as a thief's modified client would sign)
+/// it is the newest manifest that still lists the device.
+fn signing_manifest(
+    author: &AcceptedRoomAccountAuthority,
+    device: &DeviceKeyBundle,
+) -> hub_core::ids::ManifestId {
+    #[cfg(any(test, feature = "swarm-hooks"))]
+    if super::swarm_hooks_historical_signer()
+        && let Some(manifest) = author
+            .manifests()
+            .all_manifests()
+            .filter(|manifest| {
+                author
+                    .manifests()
+                    .active_device(
+                        author.account_id(),
+                        manifest.manifest_id,
+                        device.device_id(),
+                        device.generation(),
+                    )
+                    .is_some()
+            })
+            .max_by_key(|manifest| manifest.id_body.generation)
+    {
+        return manifest.manifest_id;
+    }
+    let _ = device;
+    author.current_manifest().manifest_id
 }
 
 /// The checkpoint `placeholder` names, with the commitments of the causal

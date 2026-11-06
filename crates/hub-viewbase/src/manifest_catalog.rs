@@ -424,6 +424,11 @@ impl ManifestCatalog {
         self.manifests.get(&manifest_id)
     }
 
+    /// Every manifest the catalog holds, current and historical.
+    pub fn all_manifests(&self) -> impl Iterator<Item = &DeviceManifest> {
+        self.manifests.values()
+    }
+
     #[must_use]
     pub fn historical_source_shares_catalog_storage(
         &self,

@@ -370,35 +370,43 @@ pub async fn backdated_record(
         .await
         .map_err(|e| format!("{e:?}"))?;
     let rooms = state.app.scoped_rooms();
-    let operation = match kind.as_str() {
-        "post" => {
-            let channel = super::scoped_spaces::parse_scoped_channel_id(&target)
-                .map_err(|_| "invalid channel ID")?;
-            rooms
-                .send_text(
-                    device.signing_device(),
-                    room,
-                    channel,
-                    "backdated [n:dead00000001]",
-                    created_at_ms,
-                )
-                .map_err(|e| format!("{e:?}"))?
-                .operation_id
-        }
-        "kick" => {
-            let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
-            rooms
-                .kick_member(device.signing_device(), room, subject, created_at_ms)
-                .map_err(|e| format!("{e:?}"))?
-        }
-        "transfer" => {
-            let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
-            rooms
-                .transfer_ownership(device.signing_device(), room, subject, created_at_ms)
-                .map_err(|e| format!("{e:?}"))?
-        }
-        _ => return Err("unknown backdated kind".to_owned()),
+    // ADR 0062 round 3: governance signed as a thief's modified client would, under the newest
+    // manifest that still lists this removed device, whatever this device's evaluator says.
+    hub_app::set_swarm_hooks_historical_signer(kind != "post");
+    let sign = || -> Result<_, String> {
+        Ok(match kind.as_str() {
+            "post" => {
+                let channel = super::scoped_spaces::parse_scoped_channel_id(&target)
+                    .map_err(|_| "invalid channel ID")?;
+                rooms
+                    .send_text(
+                        device.signing_device(),
+                        room,
+                        channel,
+                        "backdated [n:dead00000001]",
+                        created_at_ms,
+                    )
+                    .map_err(|e| format!("{e:?}"))?
+                    .operation_id
+            }
+            "kick" => {
+                let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
+                rooms
+                    .kick_member(device.signing_device(), room, subject, created_at_ms)
+                    .map_err(|e| format!("{e:?}"))?
+            }
+            "transfer" => {
+                let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
+                rooms
+                    .transfer_ownership(device.signing_device(), room, subject, created_at_ms)
+                    .map_err(|e| format!("{e:?}"))?
+            }
+            _ => return Err("unknown backdated kind".to_owned()),
+        })
     };
+    let operation = sign();
+    hub_app::set_swarm_hooks_historical_signer(false);
+    let operation = operation?;
     Ok(serde_json::json!({ "operationId": super::encode_id(operation.as_bytes()) }))
 }
 
