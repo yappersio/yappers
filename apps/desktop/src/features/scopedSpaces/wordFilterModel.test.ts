@@ -9,6 +9,7 @@ import {
   entryKey,
   entryLabelProblem,
   groupEntries,
+  highlightMatches,
   holdDaysValid,
   parseEntryLabels,
   presetAction,
@@ -231,5 +232,35 @@ describe("how long a held message waits", () => {
     expect(canDeleteHeld("a", "a", false)).toBe(true);
     expect(canDeleteHeld("a", "b", false)).toBe(false);
     expect(canDeleteHeld("a", "b", true)).toBe(true);
+  });
+});
+
+describe("the matched words in a held message", () => {
+  it("marks a word the entry names, whatever its case, and keeps the text around it", () => {
+    expect(highlightMatches("Buy CASINO now", ["casino"])).toEqual([
+      { text: "Buy ", hit: false },
+      { text: "CASINO", hit: true },
+      { text: " now", hit: false },
+    ]);
+  });
+
+  it("marks a whole word for a word entry and the start of a word for a prefix entry", () => {
+    expect(highlightMatches("casinos", ["casino"])).toEqual([{ text: "casinos", hit: false }]);
+    expect(highlightMatches("casinos open", ["casino*"])).toEqual([
+      { text: "casinos", hit: true },
+      { text: " open", hit: false },
+    ]);
+  });
+
+  it("finds a word through diacritics and repeated letters, as the filter does", () => {
+    expect(highlightMatches("Sıksss işte", ["siks"])[0]).toEqual({ text: "Sıksss", hit: true });
+    expect(highlightMatches("café", ["cafe"])).toEqual([{ text: "café", hit: true }]);
+  });
+
+  it("marks every match and returns the text whole when nothing matches", () => {
+    expect(highlightMatches("spam eggs spam", ["spam"]).filter((segment) => segment.hit)).toHaveLength(2);
+    expect(highlightMatches("hello", ["spam"])).toEqual([{ text: "hello", hit: false }]);
+    expect(highlightMatches("hello", [])).toEqual([{ text: "hello", hit: false }]);
+    expect(highlightMatches("", ["spam"])).toEqual([]);
   });
 });

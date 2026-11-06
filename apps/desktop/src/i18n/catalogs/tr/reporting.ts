@@ -43,6 +43,7 @@ export const reportingMessages = {
   more: "Daha fazla yükle",
   spaceFull: "İletilmeyi bekleyen çok fazla şikayet var. Daha sonra tekrar dene.",
   paced: "Çok sayıda şikayet gönderdin. Bir saat sonra tekrar dene.",
+  staff: "Yöneticiler ve moderatörler şikayet edilemez. Yönetimin kötüye kullanımı için Space'i şikayet et.",
   error: "İşlem tamamlanamadı. Tekrar dene.",
   matches: "Mesajla eşleşiyor",
   differs: "Mesajdan farklı",

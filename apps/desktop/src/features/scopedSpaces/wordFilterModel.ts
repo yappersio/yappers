@@ -20,6 +20,53 @@ const DAY_MS = 24 * 60 * 60 * 1_000;
 const HOUR_MS = 60 * 60 * 1_000;
 const MINUTE_MS = 60 * 1_000;
 
+// -- The matched words in a held message ---------------------------------------------------------
+
+/** A word folded as the filter folds it, near enough to find it in the text: case, diacritics, repeated letters. */
+function foldWord(word: string): string {
+  return word
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/\u0131/g, "i")
+    .toLocaleLowerCase("en")
+    .replace(/(\p{L})\1+/gu, "$1");
+}
+
+export interface TextSegment {
+  text: string;
+  /** The segment is a word a filter entry matched. */
+  hit: boolean;
+}
+
+/**
+ * `body` cut into the plain runs and the words that `entries` (labels: `word`, or `salak*` for a
+ * prefix) matched, to draw the matched words marked (0.0.1 test #51). Matching is the filter's
+ * own, folded near enough to find the word; one the filter caught through a look-alike letter may
+ * stay unmarked, which the "Matched" line still names. Pure.
+ */
+export function highlightMatches(body: string, entries: readonly string[]): TextSegment[] {
+  const wanted = entries
+    .map((label) => {
+      const prefix = label.endsWith("*");
+      return { word: foldWord(prefix ? label.slice(0, -1) : label), prefix };
+    })
+    .filter((entry) => entry.word.length > 0);
+  if (wanted.length === 0) return body.length === 0 ? [] : [{ text: body, hit: false }];
+  const segments: TextSegment[] = [];
+  let last = 0;
+  for (const match of body.matchAll(/[\p{L}\p{N}]+/gu)) {
+    const folded = foldWord(match[0]);
+    const hit = wanted.some((entry) => (entry.prefix ? folded.startsWith(entry.word) : folded === entry.word));
+    if (!hit) continue;
+    const start = match.index ?? 0;
+    if (start > last) segments.push({ text: body.slice(last, start), hit: false });
+    segments.push({ text: match[0], hit: true });
+    last = start + match[0].length;
+  }
+  if (last < body.length) segments.push({ text: body.slice(last), hit: false });
+  return segments;
+}
+
 // -- What a word may be -------------------------------------------------------------------------
 
 /** Why a typed word is not one the protocol admits (or cannot join the list); each has its line. */

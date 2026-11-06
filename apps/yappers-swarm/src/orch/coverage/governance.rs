@@ -24,8 +24,11 @@ pub(super) async fn governance(exec: &Exec) -> Result<(), String> {
     })
     .await?;
     permissions(exec, owner, member, &space, &channel, &bid).await?;
+    categories(exec, owner, member, &space).await?;
     pins(exec, &a, &b, &space, &channel).await?;
     moderation(exec, owner, member, &space, &channel).await?;
+    approve_held(exec, owner, member, &space, &channel).await?;
+    staff_report(exec, member, &space, &aid).await?;
     let incarnation = membership(exec, &space).await?;
     hidden::hidden(exec, &space, &incarnation).await
 }
@@ -248,4 +251,153 @@ async fn membership(exec: &Exec, space: &Value) -> Result<Value, String> {
     let input = json!({"spaceId":space,"accountId":aid});
     poll(exec, member, "transfer_owner", input, |_| true).await?;
     Ok(incarnation)
+}
+
+/// ADR 0061 (0.0.1 test #39): a category's override reaches a channel
+/// synced with it on another account's device, not one keeping its own; a
+/// sync puts the category's back; a channel placed in a category starts
+/// synced. Each step is read on the member's device, over the network.
+async fn categories(exec: &Exec, owner: &str, member: &str, space: &Value) -> Result<(), String> {
+    let category = call(
+        exec,
+        owner,
+        "create_category",
+        json!({"spaceId":space,"name":"coverage-category"}),
+    )
+    .await?["categoryId"]
+        .clone();
+    let mut channels = Vec::new();
+    for name in ["cat-synced", "cat-own"] {
+        let input = json!({"spaceId":space,"name":name});
+        let channel = call(exec, owner, "create_channel", input).await?["channelId"].clone();
+        let input = json!({"spaceId":space,"channelId":channel,"categoryId":category});
+        call(exec, owner, "move_channel", input).await?;
+        channels.push(channel);
+    }
+    let (synced, own) = (&channels[0], &channels[1]);
+    let held = |v: &Value, name: &str| {
+        v["permissions"]
+            .as_array()
+            .is_some_and(|p| p.iter().any(|x| x == name))
+    };
+    // A channel placed in a category starts synced.
+    let input = json!({"spaceId":space,"channelId":synced});
+    poll(exec, member, "channel_permissions", input, |v| {
+        v["synced"] == true && v["categoryId"] == category
+    })
+    .await?;
+    // Editing a synced channel makes it keep its own.
+    let input = json!({"spaceId":space,"channelId":own,
+        "target":{"kind":"everyone"},"allow":[],"deny":["add_reactions"]});
+    call(exec, owner, "set_channel_override", input).await?;
+    let input = json!({"spaceId":space,"categoryId":category,
+        "target":{"kind":"everyone"},"allow":[],"deny":["attach_files"]});
+    call(exec, owner, "set_category_override", input).await?;
+    let input = json!({"spaceId":space,"channelId":synced});
+    poll(exec, member, "channel_permissions", input, |v| {
+        v["synced"] == true && !held(v, "attach_files") && held(v, "add_reactions")
+    })
+    .await?;
+    let input = json!({"spaceId":space,"channelId":own});
+    poll(exec, member, "channel_permissions", input, |v| {
+        v["synced"] == false && held(v, "attach_files") && !held(v, "add_reactions")
+    })
+    .await?;
+    // A plain member changes no category.
+    let input = json!({"spaceId":space,"categoryId":category,
+        "target":{"kind":"everyone"},"allow":["attach_files"],"deny":[]});
+    if call(exec, member, "set_category_override", input)
+        .await
+        .is_ok()
+    {
+        return Err("plain member changed a category's permissions".into());
+    }
+    // Sync puts the category's overrides back in place of the channel's own.
+    call(
+        exec,
+        owner,
+        "sync_channel",
+        json!({"spaceId":space,"channelId":own}),
+    )
+    .await?;
+    let input = json!({"spaceId":space,"channelId":own});
+    poll(exec, member, "channel_permissions", input, |v| {
+        v["synced"] == true && !held(v, "attach_files") && held(v, "add_reactions")
+    })
+    .await?;
+    // A channel created in the category later follows it at once.
+    let input = json!({"spaceId":space,"name":"cat-new"});
+    let fresh = call(exec, owner, "create_channel", input).await?["channelId"].clone();
+    let input = json!({"spaceId":space,"channelId":fresh,"categoryId":category});
+    call(exec, owner, "move_channel", input).await?;
+    let input = json!({"spaceId":space,"channelId":fresh});
+    poll(exec, member, "channel_permissions", input, |v| {
+        v["synced"] == true && !held(v, "attach_files")
+    })
+    .await?;
+    Ok(())
+}
+
+/// #49: the owner (and every moderator) cannot be reported as a member.
+async fn staff_report(exec: &Exec, member: &str, space: &Value, aid: &str) -> Result<(), String> {
+    let refused = call(
+        exec,
+        member,
+        "report_submit",
+        json!({"spaceId":space,
+        "nonce":"49494949494949494949494949494949",
+        "createdAtMs":crate::now_ms(),
+        "targetKind":2,
+        "targetAccount":aid,
+        "reason":1,
+        "note":"coverage staff report",
+        "evidence":[]}),
+    )
+    .await;
+    match refused {
+        Err(code) if code == "scoped_report_target_staff" => Ok(()),
+        other => Err(format!(
+            "report of the owner was not refused as staff: {other:?}"
+        )),
+    }
+}
+
+/// #51: a held message stays hidden from a member until a moderator
+/// approves it from the queue, then shows.
+async fn approve_held(
+    exec: &Exec,
+    owner: &str,
+    member: &str,
+    space: &Value,
+    channel: &Value,
+) -> Result<(), String> {
+    let input = json!({"spaceId":space,"channelId":channel,"text":"coverageheld approve-probe"});
+    call(exec, owner, "mod_send", input).await?;
+    let input = json!({"spaceId":space});
+    poll(exec, owner, "held_messages", input, |v| {
+        v.to_string().contains("approve-probe")
+    })
+    .await?;
+    let input = json!({"spaceId":space,"markers":["approve-probe"]});
+    let before = call(exec, member, "mod_find", input.clone()).await?;
+    if before["found"]["approve-probe"]
+        .to_string()
+        .contains("coverageheld approve-probe")
+    {
+        return Err("member read a held message before approval".into());
+    }
+    let approve = json!({"spaceId":space,"marker":"approve-probe"});
+    call(exec, owner, "approve_held", approve).await?;
+    poll(exec, member, "mod_find", input, |v| {
+        v["found"]["approve-probe"]
+            .to_string()
+            .contains("coverageheld approve-probe")
+    })
+    .await?;
+    let input = json!({"spaceId":space});
+    poll(exec, owner, "held_messages", input, |v| {
+        !v.to_string().contains("approve-probe")
+    })
+    .await?;
+    Ok(())
 }

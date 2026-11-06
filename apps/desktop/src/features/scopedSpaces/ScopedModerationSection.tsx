@@ -1,5 +1,6 @@
-// Space settings > Moderation: the local log for any moderation permission.
-// Only moderate_messages also grants the review queue and word filter editor;
+// Space settings > Moderation: the reports and the held messages first (the work waiting), then the
+// local log for any moderation permission.
+// Only moderate_messages also grants the held-messages queue and word filter editor;
 // manage_channels with delete_others_messages the old-message prune
 // (P-MODERATION-SCALE).
 
@@ -17,6 +18,7 @@ import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { ScopedModerationLog } from "./ScopedModerationLog";
 import { ScopedPruneControl } from "./ScopedPruneControl";
 import { ScopedReports } from "../reporting/ScopedReports";
+import { ScopedBannedPage } from "./ScopedBannedPage";
 
 export function ScopedModerationSection({
   permissions,
@@ -69,6 +71,22 @@ export function ScopedModerationSection({
       }).name,
     [accountId, contacts, localName, memberNames, messages.scopedSpaces.authorYou],
   );
+  // A banned person is named only when this device knows their name; never by an id.
+  const banNaming = useMemo(
+    () => ({
+      nameOf: (author: string) => {
+        const named = scopedAuthor(author, {
+          localAccountId: accountId,
+          localName,
+          youLabel: messages.scopedSpaces.authorYou,
+          contacts: contacts ?? [],
+          memberNames,
+        });
+        return named.kind === "id" ? null : named.name;
+      },
+    }),
+    [accountId, contacts, localName, memberNames, messages.scopedSpaces.authorYou],
+  );
   const channelNames = useMemo(
     () => new Map(channels.map((channel) => [channel.channelId, channel.name])),
     [channels],
@@ -82,8 +100,6 @@ export function ScopedModerationSection({
     <div data-scope="word-filter" data-part="section"
       className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-section"
     >
-      {canPrune && <ScopedPruneControl spaceId={spaceId} spaceName={spaceName} />}
-      <ScopedModerationLog spaceId={spaceId} names={logNames} />
       {mayReadReports(permissions) && <>
         <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
           className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
@@ -92,7 +108,7 @@ export function ScopedModerationSection({
         </h5>
         <ScopedReports spaceId={spaceId} permissions={permissions} />
       </>}
-      {canModerateMessages && <>
+      {canModerateMessages && (
         <ScopedReviewQueue
           spaceId={spaceId}
           accountId={accountId}
@@ -100,6 +116,13 @@ export function ScopedModerationSection({
           nameOf={nameOf}
           canDeleteOthers={canDeleteOthers}
         />
+      )}
+      {(permissions.includes("ban") || permissions.includes("unban")) && (
+        <ScopedBannedPage spaceId={spaceId} naming={banNaming} />
+      )}
+      {canPrune && <ScopedPruneControl spaceId={spaceId} spaceName={spaceName} />}
+      <ScopedModerationLog spaceId={spaceId} names={logNames} />
+      {canModerateMessages && <>
         <h5 data-scope="word-filter" data-part="group-title" data-type="panel-title"
           className="hub-has-scope hub-scope-word-filter hub-has-part hub-part-group-title"
         >

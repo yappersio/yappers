@@ -3622,6 +3622,20 @@ fn authorize_governance(
                 ScopedAuthorization::Admit
             }
         }
+        // ADR 0061: the oracle does not model category permissions; it
+        // judges their authority only.
+        DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_) => require_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_ROLES,
+            ScopedRejectReason::RolePermissionDenied,
+        ),
+        DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_) => require_channel_permission(
+            state,
+            operation,
+            RoomPermissions::MANAGE_ROLES,
+            ScopedRejectReason::RolePermissionDenied,
+        ),
         DecodedRoomScopedControlAction::RoleDefined(action) => {
             authorize_role_defined(state, operation, &action)
         }
@@ -8677,6 +8691,9 @@ fn apply_admitted_governance(
                 );
             }
         }
+        // ADR 0061: not modelled by the oracle.
+        DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
+        | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_) => {}
         DecodedRoomScopedControlAction::RoleUpdated(action) => {
             let place = ScopedSpacePlace::of(state, operation);
             if let Some(role) = state.roles.get_mut(&action.role_id) {

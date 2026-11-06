@@ -1,3 +1,4 @@
+import { holdsReportModeration } from "../reporting/reportPermissions";
 import { canReportSpace, openReport, personReport } from "../reporting/reportStore";
 import { createElement } from "react";
 import {
@@ -7,12 +8,20 @@ import {
 import type { MessageCatalog } from "../../i18n/types";
 import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
+import { toast } from "../../shared/ui/overlay/toast";
 import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
+import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
 import type { MemberView } from "./memberSections";
 import type { ScopedModerationTarget } from "./scopedModerationActions";
-import { scopedMemberMenuActions, type ScopedLocalStanding } from "./scopedRoleModel";
-import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import { setScopedMemberRoleAction } from "./scopedRoleActions";
+import {
+  canManageScopedMemberRoles,
+  scopedMemberMenuActions,
+  scopedRoleToggleEnabled,
+  type ScopedLocalStanding,
+} from "./scopedRoleModel";
+import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 function memberRowOf(accountId: string): HTMLElement | null {
   return document.querySelector<HTMLElement>(`[data-scope="space-members"][data-part="row"][data-account-id="${CSS.escape(accountId)}"]`);
 }
@@ -46,6 +55,41 @@ export interface MemberRowContext {
 
 type SpacesText = MessageCatalog["scopedSpaces"];
 
+/**
+ * The Roles submenu of a member's context menu (0.0.1 test #98; pure): every role of the Space as a
+ * checkable item, checked while the member holds it, a click toggling it at once (`toggle`). A role
+ * the reader may not grant -- one carrying a permission the reader lacks -- is disabled unless the
+ * member already holds it (a held role can always be taken off). `null` for a reader who may not
+ * manage this member's roles, or a Space with no roles.
+ */
+export function memberRolesSubmenu(
+  view: Pick<MemberView, "member" | "name">,
+  standing: ScopedLocalStanding,
+  held: readonly ScopedPermission[],
+  roles: readonly ScopedRoleSummary[],
+  label: string,
+  toggle: (role: ScopedRoleSummary, assign: boolean) => void,
+): HubMenuEntry | null {
+  if (roles.length === 0 || !canManageScopedMemberRoles(standing, view.member)) return null;
+  return {
+    kind: "submenu",
+    id: "roles",
+    label,
+    icon: createElement(Tags, { "aria-hidden": true, size: 15 }),
+    items: roles.map((role) => {
+      const assigned = view.member.roleIds.includes(role.roleId);
+      return {
+        kind: "checkbox" as const,
+        id: `role-${role.roleId}`,
+        label: role.name,
+        checked: assigned,
+        disabled: !scopedRoleToggleEnabled(role, assigned, held),
+        onCheckedChange: (checked: boolean) => toggle(role, checked),
+      };
+    }),
+  };
+}
+
 export function memberMenuItems(
   view: MemberView,
   context: MemberRowContext,
@@ -63,7 +107,9 @@ export function memberMenuItems(
     for (const action of memberRelationActions(context.relationOf(accountId))) {
       items.push(relationItem(action, () => context.onRelation(action, accountId, view.name), text, sending));
     }
-    if (canReportSpace(context.spaceId)) {
+    // The Space's owner, Admins and moderators cannot be reported (0.0.1 test #49).
+    const roles = context.rolesEntry?.kind === "roles" ? context.rolesEntry.roles : [];
+    if (canReportSpace(context.spaceId) && !holdsReportModeration(member, roles)) {
       items.push({
         id: "report", label: messages.reporting.report, tone: "danger",
         icon: createElement(Flag, { "aria-hidden": true, size: 15 }),
@@ -71,7 +117,24 @@ export function memberMenuItems(
       });
     }
   }
-  if (view.roles.length > 0 && onViewRoles !== undefined) {
+  const allRoles = context.rolesEntry?.kind === "roles" ? context.rolesEntry.roles : [];
+  const rolesMenu = memberRolesSubmenu(view, standing, context.held, allRoles, text.memberRolesMenu, (role, assign) => {
+    void setScopedMemberRoleAction(scopedSpaceQueryStore, context.spaceId, role.roleId, accountId, assign).then(
+      (result) => {
+        if (!result.ok) {
+          toast.show({
+            tone: "danger",
+            title: text.memberRoleFailed(role.name),
+            description: text.errorMessage(result.errorCode),
+            dedupeKey: `member-role:${accountId}:${role.roleId}`,
+          });
+        }
+      },
+    );
+  });
+  if (rolesMenu !== null) {
+    items.push(rolesMenu);
+  } else if (view.roles.length > 0 && onViewRoles !== undefined) {
     items.push({
       id: "viewRoles",
       label: text.memberRolesLabel(view.name),

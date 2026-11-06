@@ -118,6 +118,11 @@ pub(super) fn verified(
     if s.room_id != room || !report_fresh(s.created_at_ms, now) {
         return Err(ReportError::Denied);
     }
+    if s.target_account
+        .is_some_and(|target| moderator_at(state, target, s.created_at_ms))
+    {
+        return Err(ReportError::TargetIsStaff);
+    }
     hub_crypto::reporting::verify_space_report(
         key_at(
             authority,

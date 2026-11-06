@@ -9,7 +9,10 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomOperationId},
+    ids::{
+        AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
+        RoomOperationId,
+    },
     room_scope::RoomScopeIdBody,
     room_scoped_control::DecodedRoomScopedControlAction,
     room_scoped_governance::{
@@ -54,6 +57,8 @@ pub(super) enum Watch {
     /// Every `ACCESS(channel, *)`.
     AccessOf(RoomChannelId),
     OverridesOf(RoomChannelId),
+    /// Every `CATEGORY_OVERRIDE(category, *)` (ADR 0061).
+    CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
     /// Every record this build cannot apply whose unknown part is critical

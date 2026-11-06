@@ -99,6 +99,8 @@ pub(super) enum SubjectId {
     Approval(RoomChannelId, RoomOperationId),
     Everyone,
     Override(RoomChannelId, RoomPermissionOverrideTarget),
+    /// ADR 0061: one target's override of a category.
+    CategoryOverride(RoomCategoryId, RoomPermissionOverrideTarget),
     JoinLink(RoomOperationId),
     Unknown(u16, UnknownSubjectBody),
 }
@@ -178,6 +180,10 @@ impl SubjectId {
             SubjectKey::PermissionOverride { channel_id, target } => {
                 Self::Override(channel_id, target)
             }
+            SubjectKey::CategoryPermissionOverride {
+                category_id,
+                target,
+            } => Self::CategoryOverride(category_id, target),
             SubjectKey::JoinLink(link) => Self::JoinLink(link),
             SubjectKey::Unknown { tag, body } => Self::Unknown(tag, body),
         }
@@ -195,6 +201,9 @@ impl SubjectId {
             Self::Device(account_id, _, _) => vec![Watch::DevicesOf(account_id)],
             Self::Access(channel_id, _) => vec![Watch::AccessOf(channel_id)],
             Self::Override(channel_id, _) => vec![Watch::OverridesOf(channel_id)],
+            Self::CategoryOverride(category_id, _) => {
+                vec![Watch::CategoryOverridesOf(category_id)]
+            }
             Self::Epoch(_, epoch_id) => vec![Watch::EpochId(epoch_id)],
             _ => Vec::new(),
         }
@@ -219,6 +228,7 @@ pub fn is_loss(action: &DecodedRoomScopedControlAction) -> bool {
             | DecodedRoomScopedControlAction::OwnershipTransferred(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
             | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
+            | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
     )
 }
 
@@ -257,6 +267,10 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
             RoomPermissionOverrideTarget::Role { role_id } => vec![role_id],
             _ => Vec::new(),
         },
+        Action::CategoryPermissionOverrideSet(action) => match action.target {
+            RoomPermissionOverrideTarget::Role { role_id } => vec![role_id],
+            _ => Vec::new(),
+        },
         Action::ChannelKeyEpoch(epoch) => epoch
             .ext
             .audience
@@ -292,6 +306,7 @@ pub(crate) fn action_references(action: &DecodedRoomScopedControlAction) -> Vec<
         | Action::ContentPruned(_)
         | Action::ChannelSlowModeSet(_)
         | Action::NewMemberWaitSet(_)
+        | Action::ChannelPermissionSyncSet(_)
         | Action::Unknown(_) => Vec::new(),
     }
 }
@@ -477,6 +492,13 @@ pub(crate) fn implied_subject_keys<'a>(
             channel_id: channel?,
             target: action.target,
         }],
+        Action::CategoryPermissionOverrideSet(action) => {
+            vec![SubjectKey::CategoryPermissionOverride {
+                category_id: action.category_id,
+                target: action.target,
+            }]
+        }
+        Action::ChannelPermissionSyncSet(_) => vec![field_of(ChannelField::PermissionSync)?],
         Action::GovernanceCheckpoint(_) => vec![checkpoint_subject(channel)],
         // P-MODERATION-SCALE: a purge and a prune are events, writing no
         // subject; slow mode and the new-member wait are settings.
@@ -535,6 +557,9 @@ fn read_allowed(action: &DecodedRoomScopedControlAction, subject: SubjectId) -> 
         (Action::Denial(_) | Action::MemberPurged(_), SubjectId::Admin(_)) => true,
         (Action::RoleUpdated(update), SubjectId::Assign(_, role_id)) => update.role_id == role_id,
         (Action::ChannelPermissionOverrideSet(action), SubjectId::Role(role_id)) => {
+            matches!(action.target, RoomPermissionOverrideTarget::Role { role_id: target } if target == role_id)
+        }
+        (Action::CategoryPermissionOverrideSet(action), SubjectId::Role(role_id)) => {
             matches!(action.target, RoomPermissionOverrideTarget::Role { role_id: target } if target == role_id)
         }
         (Action::RoleAssigned(assignment), SubjectId::Role(role_id)) => {
@@ -732,6 +757,7 @@ pub(super) fn conflict_class(action: &DecodedRoomScopedControlAction) -> u8 {
         | Action::OwnershipTransferred(_)
         | Action::SpaceEveryonePermissionsSet(_)
         | Action::ChannelPermissionOverrideSet(_)
+        | Action::CategoryPermissionOverrideSet(_)
         | Action::JoinLinkCreated(_) => 1,
         _ => 0,
     }

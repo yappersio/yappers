@@ -147,7 +147,7 @@ describe("groupScopedChannels", () => {
     expect(groups[1]!.channels.map((c) => c.channelId)).toEqual(["cat-a-1", "cat-a-2"]);
   });
 
-  it("omits a category with no channels in it", () => {
+  it("omits a category with no channels in it for a reader who cannot manage channels", () => {
     const channels = [channel("only-one", "cat-a")];
     const categories = [
       { categoryId: "cat-a", name: "Category A" },
@@ -155,6 +155,30 @@ describe("groupScopedChannels", () => {
     ];
     const groups = groupScopedChannels(channels, categories);
     expect(groups.map((group) => group.category?.categoryId)).toEqual(["cat-a"]);
+    expect(
+      groupScopedChannels(channels, categories, false).map((group) => group.category?.categoryId),
+    ).toEqual(["cat-a"]);
+  });
+
+  it("draws an empty category, in its place, for a reader who manages channels (#38)", () => {
+    const channels = [channel("only-one", "cat-b")];
+    const categories = [
+      { categoryId: "cat-empty", name: "Empty" },
+      { categoryId: "cat-b", name: "Category B" },
+      { categoryId: "cat-last", name: "Last" },
+    ];
+    const groups = groupScopedChannels(channels, categories, true);
+    expect(groups.map((group) => group.category?.categoryId)).toEqual([
+      "cat-empty",
+      "cat-b",
+      "cat-last",
+    ]);
+    expect(groups[0]!.channels).toEqual([]);
+  });
+
+  it("draws only empty categories, and no uncategorised group, when nothing else exists", () => {
+    const groups = groupScopedChannels([], [{ categoryId: "cat-empty", name: "Empty" }], true);
+    expect(groups.map((group) => group.category?.categoryId)).toEqual(["cat-empty"]);
   });
 
   it("folds a channel with an unrecognised categoryId into the uncategorised group instead of dropping it", () => {

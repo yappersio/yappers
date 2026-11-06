@@ -4,6 +4,7 @@ import {
   SCOPED_CHANNEL_OVERRIDABLE_PERMISSIONS,
   type ScopedChannelPermissionOverride,
   type ScopedPermission,
+  type ScopedPermissionTarget,
 } from "../../bridge/scopedChannelPermissionsBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -12,7 +13,6 @@ import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubSegmented } from "../../shared/ui/primitive/HubSegmented";
 
-import { setScopedChannelPermissionOverrideAction } from "./scopedChannelPermissionsActions";
 import {
   addableScopedTargets,
   choicesInheritAll,
@@ -26,7 +26,7 @@ import {
   SCOPED_PERMISSION_CHOICES,
   type ScopedPermissionChoices,
 } from "./scopedChannelPermissionsModel";
-import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import type { ScopedActionResult } from "./scopedSpaceActions";
 
 /** The rule the dialog edits, with its target's display name; `null` adds a rule. */
 export interface ScopedChannelPermissionEditTarget {
@@ -35,7 +35,7 @@ export interface ScopedChannelPermissionEditTarget {
 }
 
 /**
- * A channel's permission rule in a dialog (7f; the section's "Add rule" and
+ * A channel's or category's permission rule in a dialog (7f; the section's "Add rule" and
  * each rule's Edit open this, as `ScopedChannelAccessRuleDialog` does for
  * access). Adding asks for whom -- everyone or a role no rule names yet -- and
  * editing keeps the target. Each permission a channel overrides is a row with
@@ -51,8 +51,7 @@ export interface ScopedChannelPermissionEditTarget {
 export function ScopedChannelPermissionDialog({
   open,
   onClose,
-  spaceId,
-  channelId,
+  setOverride,
   overrides,
   roles,
   held,
@@ -61,8 +60,12 @@ export function ScopedChannelPermissionDialog({
 }: {
   open: boolean;
   onClose(): void;
-  spaceId: string;
-  channelId: string;
+  /** Writes the target's whole layer; the channel's or the category's own write. */
+  setOverride(
+    target: ScopedPermissionTarget,
+    allow: readonly ScopedPermission[],
+    deny: readonly ScopedPermission[],
+  ): Promise<ScopedActionResult>;
   overrides: readonly ScopedChannelPermissionOverride[];
   roles: readonly ScopedRoleSummary[];
   /** What the local account may do in the channel. */
@@ -98,14 +101,7 @@ export function ScopedChannelPermissionDialog({
       return;
     }
     const { allow, deny } = overrideOfChoices(choices);
-    const result = await setScopedChannelPermissionOverrideAction(
-      scopedSpaceQueryStore,
-      spaceId,
-      channelId,
-      target,
-      allow,
-      deny,
-    );
+    const result = await setOverride(target, allow, deny);
     if (!result.ok) return { ok: false, message: text.errorMessage(result.errorCode) };
     onClose();
   }

@@ -17,7 +17,7 @@
 
 import { canReportSpace, openReport } from "../reporting/reportStore";
 import {
-  Flag, FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus,
+  Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Network, Plus, Settings, UserPlus,
 } from "lucide-react";
 import {
   lazy,
@@ -120,8 +120,10 @@ import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdap
 import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
 import type { SceneRegion } from "./sceneParking";
+import { ScopedHeldMessagesNotice } from "./ScopedHeldMessagesNotice";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
 import { scopedJoinsStore, useScopedJoinRequestCount } from "./scopedJoins";
+import { useScopedHeldCount } from "./useScopedHeldCount";
 
 
 /**
@@ -133,7 +135,8 @@ export type ScenePanel =
   | { kind: "auto" }
   | { kind: "none" }
   | { kind: "members" }
-  | { kind: "settings" }
+  /** Space settings; \`section\` opens one of its sections at once (Moderation, from the held-messages count). */
+  | { kind: "settings"; section?: "moderation" }
   | { kind: "search"; channelId: string; previous: ScenePanel }
   | { kind: "pins"; channelId: string }
   | { kind: "shared"; channelId: string };
@@ -603,8 +606,15 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const createCategory = useCallback(() => setCreateCategoryOpen(true), []);
   const channelListActions = useMemo<ScopedChannelListActions | null>(
     () =>
-      canManageChannels ? { openSettings: openChannelSettings, createChannel: createChannelIn, createCategory } : null,
-    [canManageChannels, createCategory, createChannelIn, openChannelSettings],
+      canManageChannels
+        ? {
+            canManageRoles: capabilities.manageRoles,
+            openSettings: openChannelSettings,
+            createChannel: createChannelIn,
+            createCategory,
+          }
+        : null,
+    [canManageChannels, capabilities.manageRoles, createCategory, createChannelIn, openChannelSettings],
   );
   const openInvite = useCallback(() => setInviteOpen(true), []);
   const retryChannels = useCallback(() => {
@@ -613,6 +623,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   // -- region content --------------------------------------------------------------
   const joinRequests = useScopedJoinRequestCount(spaceId);
+  // Held messages wait in Moderation for the members who may approve them (#51).
+  const heldCount = useScopedHeldCount(spaceId, active && capabilities.moderateMessages && canOpenSettings);
+  const openHeldMessages = useCallback(() => setPanel({ kind: "settings", section: "moderation" }), []);
   const menuEntries: HubMenuEntry[] = [];
   if (canInvite) {
     menuEntries.push({
@@ -620,6 +633,14 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       label: text.invitePeople,
       icon: <UserPlus aria-hidden="true" />,
       onSelect: openInvite,
+    });
+  }
+  if (heldCount > 0) {
+    menuEntries.push({
+      id: "held-messages",
+      label: messages.wordFilter.section.heldMenuEntry(heldCount),
+      icon: <MessageSquareWarning aria-hidden="true" />,
+      onSelect: openHeldMessages,
     });
   }
   if (canInvite && joinRequests > 0) {
@@ -745,6 +766,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         <HubCallout tone="warning" className="space-update-required" title={text.updateToManage} />
       )}
       {canInvite && <ScopedJoinRequestsNotice spaceId={spaceId} />}
+      <ScopedHeldMessagesNotice count={heldCount} onReview={openHeldMessages} />
       <ScopedChannelSidebar
         accountId={accountId}
         spaceId={spaceId}
@@ -921,6 +943,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               requestsEntry={requestsEntry}
               rolesEntry={rolesEntry}
               membersEntry={membersEntry}
+              initialSection={panel.kind === "settings" ? panel.section : undefined}
               onClose={() => setPanel({ kind: "auto" })}
             />
           ),
@@ -1004,6 +1027,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           channelName={settingsTarget?.name ?? ""}
           channelIcon={settingsTarget?.icon ?? null}
           accessEntry={accessEntry}
+          categoryName={categories.find((category) => category.categoryId === settingsTarget?.categoryId)?.name ?? null}
           permissionsEntry={settingsPermissionsEntry}
           canEditPermissions={canEditPermissions}
           membersEntry={membersEntry}

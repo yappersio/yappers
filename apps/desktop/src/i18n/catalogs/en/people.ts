@@ -163,7 +163,6 @@ export const peopleMessages = {
     memberLink: "Invite link from",
     unnamedLink: "A member's invite link",
     sharedSpaces: (count: number) => (count === 1 ? "Shared Space" : "Shared Spaces"),
-    banned: "Banned here",
     bannedBefore: "Banned here before",
     removedBefore: "Removed from here before",
     noteLabel: "Their note",

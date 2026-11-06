@@ -229,11 +229,12 @@ pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };
 pub use scoped_channel_permissions::{
-    ScopedChannelPermissionsResponse, ScopedPermissionTargetInput,
+    ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
+    ScopedPermissionTargetInput,
 };
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
-    ScopedSpaceModerationResponse,
+    ScopedSpaceBansResponse, ScopedSpaceModerationResponse,
 };
 pub use scoped_roles::{
     ScopedDefineRoleResponse, ScopedOperationsResponse, ScopedSpaceRolesResponse,

@@ -10,7 +10,8 @@ pub use crate::room_moderation_controls::{
     RoomNewMemberWaitSetAction,
 };
 pub use crate::room_permission_controls::{
-    RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget,
+    RoomCategoryPermissionOverrideSetAction, RoomChannelPermissionOverrideSetAction,
+    RoomChannelPermissionSyncSetAction, RoomPermissionOverrideTarget,
     RoomSpaceEveryonePermissionsSetAction,
 };
 use crate::wire::closed_u16_registry;
@@ -253,7 +254,13 @@ open_kind!(
     CONTENT_PRUNED = 47,
     CHANNEL_SLOW_MODE_SET = 49,
     SPACE_INFRASTRUCTURE_SET = 50,
-    NEW_MEMBER_WAIT_SET = 51
+    NEW_MEMBER_WAIT_SET = 51,
+    // ADR 0061: a category's permission override in SPACE_GOVERNANCE, read
+    // by reference by every channel synced with the category, and a
+    // channel's sync with its category in its own CHANNEL_AUTHORITY scope.
+    // Odd codes: they change what members may do.
+    CATEGORY_PERMISSION_OVERRIDE_SET = 53,
+    CHANNEL_PERMISSION_SYNC_SET = 55
 );
 // Test round 1, T34: how a word-filter entry matches -- a whole word, or a
 // word's start, for suffixed forms -- and what a match does: masks the
@@ -576,7 +583,8 @@ fn takes_statement_free(action: &DecodedRoomScopedControlAction) -> bool {
         | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
         | DecodedRoomScopedControlAction::OwnershipTransferred(_)
         | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
-        | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => true,
+        | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
+        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_) => true,
         DecodedRoomScopedControlAction::Denial(denial) => {
             denial.kind == RoomScopedDenialKind::MEMBER_LEFT
         }

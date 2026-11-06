@@ -235,6 +235,16 @@ fn draft_writes(
             channel_id: in_channel()?,
             target: action.target,
         }],
+        Action::CategoryPermissionOverrideSet(action) => {
+            vec![SubjectKey::CategoryPermissionOverride {
+                category_id: action.category_id,
+                target: action.target,
+            }]
+        }
+        Action::ChannelPermissionSyncSet(_) => vec![SubjectKey::ChannelField {
+            channel_id: in_channel()?,
+            field: ChannelField::PermissionSync,
+        }],
         Action::GovernanceCheckpoint(_) => vec![super::subject::checkpoint_subject(channel)],
         Action::MemberPurged(_) | Action::ContentPruned(_) => Vec::new(),
         Action::ChannelSlowModeSet(_) => vec![SubjectKey::ChannelField {
@@ -496,6 +506,12 @@ fn draft_reads(
             }
             _ => Vec::new(),
         },
+        Action::CategoryPermissionOverrideSet(action) => match action.target {
+            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role { role_id } => {
+                vec![SubjectKey::Role(role_id)]
+            }
+            _ => Vec::new(),
+        },
         Action::RoleAssigned(assignment) => vec![
             SubjectKey::Role(assignment.role_id),
             SubjectKey::Admin(assignment.subject_membership_operation_id),
@@ -717,19 +733,19 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
             }
         }));
         for target in targets {
-            let versions = ctx.override_versions(channel, target);
+            // ADR 0061: a channel synced with its category names the
+            // category's overrides.
+            let Some(subject) = ctx.effective_override_subject(channel, target) else {
+                continue;
+            };
+            let versions = ctx.override_versions_of(subject);
             authority.extend(
                 versions
                     .iter()
                     .filter(|node| {
-                        !versions.iter().any(|other| {
-                            other != *node
-                                && ctx.dominates(
-                                    *other,
-                                    SubjectId::Override(channel, target),
-                                    **node,
-                                )
-                        })
+                        !versions
+                            .iter()
+                            .any(|other| other != *node && ctx.dominates(*other, subject, **node))
                     })
                     .map(|node| graph.nodes[*node].id()),
             );

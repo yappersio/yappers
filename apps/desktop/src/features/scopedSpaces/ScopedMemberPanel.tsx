@@ -39,7 +39,6 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
-import { ScopedBannedList } from "./ScopedBannedList";
 import { ScopedInviteDialog } from "./ScopedInviteDialog";
 import type { MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
@@ -330,10 +329,6 @@ export function ScopedMemberPanel({
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
-      bans={moderation?.canUnban ? moderation.bans.map(ban => { const author = scopedAuthor(ban.accountId, naming); return {
-        accountId: ban.accountId, name: author.kind === "id" ? messages.messages.mobileNameUnavailable : author.name,
-        known: author.kind !== "id",
-      }; }) : []} onUnban={accountId => unbanScopedMemberAction(scopedSpaceQueryStore, spaceId, accountId)}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
       notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
@@ -494,14 +489,6 @@ export function ScopedMemberPanel({
                 <p data-scope="space-members" data-part="alone" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-alone">
                   {admin.onlyYou}
                 </p>
-              )}
-              {moderation !== null && moderation.canUnban && moderation.bans.length > 0 && (
-                <ScopedBannedList
-                  spaceId={spaceId}
-                  bans={moderation.bans}
-                  metrics={metrics}
-                  naming={naming}
-                />
               )}
             </>
           }

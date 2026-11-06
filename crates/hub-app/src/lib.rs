@@ -555,7 +555,9 @@ pub use scoped_room::{
     ScopedAdmissionRejection, ScopedAdmissionReport, ScopedLaneGap, ScopedNewlyAdmitted,
 };
 pub use scoped_room::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
-pub use scoped_room::{ScopedChannelPermissionOverride, ScopedChannelPermissions};
+pub use scoped_room::{
+    ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
+};
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,

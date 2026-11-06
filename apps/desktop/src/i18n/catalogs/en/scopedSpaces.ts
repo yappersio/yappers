@@ -216,6 +216,18 @@ export const scopedSpacesMessages = {
   bannedHeading: "Banned",
   unbanMember: "Unban",
   unbanMemberLabel: (name: string) => `Unban ${name}`,
+  // The banned page of Space settings > Moderation (0.0.1 test #93).
+  bansSearchLabel: "Find a banned person",
+  bansSearchPlaceholder: "Search by name",
+  bansUnknownPerson: "Name unavailable",
+  bansEmpty: "No one is banned.",
+  bansNoMatch: "No banned person has that name.",
+  bansLoading: "Loading banned people",
+  bansMeta: (date: string | null, by: string | null): string =>
+    date !== null && by !== null ? `Banned ${date} by ${by}` : date !== null ? `Banned ${date}` : by !== null ? `Banned by ${by}` : "Banned",
+  unbanTitle: (name: string) => `Unban ${name}?`,
+  unbanDetail: "They can join the Space again with a new invite.",
+  unbanned: (name: string) => `${name} was unbanned.`,
   spaceDepartedNotice: (name: string) => `You're no longer a member of ${name}.`,
 
   // P-MODERATION-SCALE: purges, prunes, slow mode and the new-member wait.
@@ -281,6 +293,9 @@ export const scopedSpacesMessages = {
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Admin",
   memberRolesLabel: (name: string) => `Roles held by ${name}`,
+  memberMenuLabel: "Member actions",
+  memberRolesMenu: "Roles",
+  memberRoleFailed: (roleName: string) => `Could not change ${roleName}`,
   manageRoles: "Manage roles",
   manageRolesLabel: (name: string) => `Manage roles for ${name}`,
   memberRolesEmpty: "No roles yet. Create one in Space settings.",
@@ -466,6 +481,19 @@ export const scopedSpacesMessages = {
   removePermissionRuleLabel: (name: string) => `Remove the rule for ${name}`,
   removePermissionRuleTitle: (name: string) => `Remove the rule for ${name}?`,
   removePermissionRuleDetail: "Permissions in this channel go back to what the Space gives.",
+  removeCategoryPermissionRuleDetail: "Permissions in this category go back to what the Space gives.",
+  categoryPermissionsTitle: (name: string) => `Permissions of ${name}`,
+  categoryPermissionsEmpty: "No rules. Channels synced with this category use the Space's permissions.",
+  // A channel's standing against its category's permissions (synced or its own).
+  syncWithCategory: "Sync with category",
+  syncWithCategoryTitle: (channel: string, category: string) => `Sync #${channel} with ${category}?`,
+  syncWithCategoryDetail: "The channel's own permission rules are replaced by the category's.",
+  syncWithCategoryConfirm: "Sync",
+  syncedWithCategoryToast: "Synced with the category",
+  permissionsSyncedWith: (category: string) => `Synced with ${category}`,
+  permissionsSyncedTip: "This channel follows its category's permissions. Change the category and the channel follows. Edit a rule here and the channel keeps its own.",
+  permissionsOwn: "Own permissions",
+  permissionsOwnTip: "This channel has its own rules, so category changes don't reach it. Sync to follow the category again.",
   attachFilesNotAllowed: "You can't attach files in this channel.",
 
   copyLink: "Copy link",

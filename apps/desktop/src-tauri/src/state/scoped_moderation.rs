@@ -42,7 +42,8 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 
 // -- Response DTOs --
 
-/// Mirrors [`ScopedSpaceModeration`]: `bans` is empty unless `can_unban`.
+/// Mirrors [`ScopedSpaceModeration`]. The bans are read on their own
+/// (`scoped_space_bans`, #93), never with the member list.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedSpaceModerationResponse {
@@ -54,6 +55,12 @@ pub struct ScopedSpaceModerationResponse {
     can_prune: bool,
     can_set_new_member_wait: bool,
     new_member_wait_minutes: u16,
+}
+
+/// #93: the Space's bans for the bans page of Space settings.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedSpaceBansResponse {
     bans: Vec<ScopedSpaceBanDto>,
 }
 
@@ -140,6 +147,8 @@ fn parse_channel_ids(
 struct ScopedSpaceBanDto {
     account_id: String,
     ban_operation_ids: Vec<String>,
+    banned_at_ms: Option<u64>,
+    banned_by_account_id: Option<String>,
 }
 
 fn scoped_space_ban_dto(ban: ScopedSpaceBan) -> ScopedSpaceBanDto {
@@ -148,8 +157,10 @@ fn scoped_space_ban_dto(ban: ScopedSpaceBan) -> ScopedSpaceBanDto {
         ban_operation_ids: ban
             .ban_operation_ids
             .iter()
-            .map(|operation_id| encode_id(operation_id.as_bytes()))
+            .map(|id| encode_id(id.as_bytes()))
             .collect(),
+        banned_at_ms: ban.banned_at_ms,
+        banned_by_account_id: ban.banned_by.map(|account| encode_id(account.as_bytes())),
     }
 }
 
@@ -165,11 +176,6 @@ fn scoped_space_moderation_response(
         can_prune: moderation.can_prune,
         can_set_new_member_wait: moderation.can_set_new_member_wait,
         new_member_wait_minutes: moderation.new_member_wait_minutes,
-        bans: moderation
-            .bans
-            .into_iter()
-            .map(scoped_space_ban_dto)
-            .collect(),
     }
 }
 
@@ -408,6 +414,25 @@ impl DesktopState {
         Ok(scoped_space_moderation_response(moderation))
     }
 
+    /// #93: the Space's bans for the bans page of Space settings. Signs
+    /// nothing. Needs `ban` or `unban`.
+    pub async fn scoped_space_bans(
+        &self,
+        space_id: String,
+    ) -> Result<ScopedSpaceBansResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let _operation = self.operations.lock().await;
+        self.ready_account()?;
+        let bans = self
+            .app
+            .scoped_rooms()
+            .space_bans(room_id)
+            .map_err(map_scoped_projection_error)?;
+        Ok(ScopedSpaceBansResponse {
+            bans: bans.into_iter().map(scoped_space_ban_dto).collect(),
+        })
+    }
+
     /// The four writes' shared order (see this module's own doc): `author`
     /// runs under `self.operations` with the unlocked device and the time
     /// read there.
@@ -605,12 +630,9 @@ mod tests {
         let members = members["members"].as_array().unwrap();
         assert_eq!(members.len(), 1);
         assert_eq!(members[0]["isOwner"], true);
-        let moderation = owner
-            .scoped_space_moderation(space_id.clone())
-            .await
-            .unwrap();
-        let moderation = serde_json::to_value(moderation).unwrap();
-        assert_eq!(moderation["bans"], json!([]), "a kick is no ban");
+        let bans = owner.scoped_space_bans(space_id.clone()).await.unwrap();
+        let bans = serde_json::to_value(bans).unwrap();
+        assert_eq!(bans["bans"], json!([]), "a kick is no ban");
 
         assert!(matches!(
             owner.scoped_kick_member(space_id, member_account_id).await,
@@ -639,7 +661,6 @@ mod tests {
                 "canPrune": true,
                 "canSetNewMemberWait": true,
                 "newMemberWaitMinutes": 0,
-                "bans": [],
             })
         );
 
@@ -649,17 +670,18 @@ mod tests {
             .unwrap();
         let banned = serde_json::to_value(banned).unwrap();
         let ban_operation_id = banned["operationId"].as_str().unwrap().to_owned();
-        let moderation = owner
-            .scoped_space_moderation(space_id.clone())
-            .await
-            .unwrap();
+        let bans = owner.scoped_space_bans(space_id.clone()).await.unwrap();
+        let bans = serde_json::to_value(bans).unwrap();
+        assert_eq!(bans["bans"][0]["accountId"], json!(member_account_id));
         assert_eq!(
-            serde_json::to_value(moderation).unwrap()["bans"],
-            json!([{
-                "accountId": member_account_id,
-                "banOperationIds": [ban_operation_id],
-            }])
+            bans["bans"][0]["banOperationIds"],
+            json!([ban_operation_id])
         );
+        assert_eq!(
+            bans["bans"][0]["bannedByAccountId"],
+            json!(account_id_of(&owner))
+        );
+        assert!(bans["bans"][0]["bannedAtMs"].as_u64().is_some());
         let members = owner
             .scoped_space_members_page(space_id.clone(), None, 500)
             .await
@@ -678,12 +700,8 @@ mod tests {
             .unwrap();
         let unbanned = serde_json::to_value(unbanned).unwrap();
         assert_eq!(unbanned["operationId"].as_str().unwrap().len(), 64);
-        let moderation = owner
-            .scoped_space_moderation(space_id.clone())
-            .await
-            .unwrap();
-        let moderation = serde_json::to_value(moderation).unwrap();
-        assert_eq!(moderation["bans"], json!([]));
+        let bans = owner.scoped_space_bans(space_id.clone()).await.unwrap();
+        assert_eq!(serde_json::to_value(bans).unwrap()["bans"], json!([]));
         assert!(matches!(
             owner.scoped_unban_member(space_id, member_account_id).await,
             Err(DesktopStateError::Scoped(ScopedErrorKind::NotFound))
@@ -739,7 +757,6 @@ mod tests {
                 "canPrune": false,
                 "canSetNewMemberWait": false,
                 "newMemberWaitMinutes": 0,
-                "bans": [],
             })
         );
 

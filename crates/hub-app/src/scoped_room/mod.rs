@@ -245,7 +245,9 @@ mod connected_peers;
 mod dashboard;
 pub use connected_peers::{ScopedConnectedPeerIdentities, ScopedConnectedPeerIdentity};
 mod channel_permissions;
-pub use channel_permissions::{ScopedChannelPermissionOverride, ScopedChannelPermissions};
+pub use channel_permissions::{
+    ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
+};
 mod pins;
 mod projection;
 pub use dashboard::{ScopedDashboardChannel, ScopedDashboardParticipant, ScopedSpaceDashboard};

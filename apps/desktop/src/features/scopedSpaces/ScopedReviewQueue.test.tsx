@@ -46,6 +46,8 @@ function render(props: Partial<ReviewQueueViewProps> = {}, locale: Locale = "en"
     now: NOW,
     onApprove: () => undefined,
     onDelete: () => undefined,
+    onApproveMany: () => undefined,
+    onDeleteMany: () => undefined,
     onRefresh: () => undefined,
     ...props,
   };
@@ -247,7 +249,8 @@ describe("the rows built from what the backend holds", () => {
 describe("in Turkish", () => {
   it("speaks Turkish, with none of the English left", () => {
     const html = render({ rows: [row("1", { channelLabel: "#genel" })] }, "tr");
-    expect(html).toContain("\u0130ncelemede bekleyenler");
+    expect(html).toContain("Bekleyen mesajlar");
+    expect(html).toContain("T\u00fcm\u00fcn\u00fc se\u00e7");
     expect(html).toContain("1 mesaj");
     expect(html).toContain("E\u015fle\u015fen: casino");
     expect(html).toContain("6 g\u00fcn kald\u0131");
@@ -255,7 +258,7 @@ describe("in Turkish", () => {
     expect(byRole(html, "button", "Ada ki\u015fisinin mesaj\u0131n\u0131 sil")).not.toBeNull();
     expect(byRole(html, "button", "Yenile")).not.toBeNull();
     expect(html).not.toContain("Approve");
-    expect(html).not.toContain("Held for review");
+    expect(html).not.toContain("Held messages");
     expect(render({}, "tr")).toContain("\u0130ncelemede bekleyen bir \u015fey yok.");
   });
 });

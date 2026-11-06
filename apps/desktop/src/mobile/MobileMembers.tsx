@@ -17,23 +17,19 @@ import { MobileSelectionSheet } from "./MobileSelectionSheet";
 import { useMobileMessagePress } from "./useMobileMessagePress";
 import "./MobileMembers.css";
 
-type BanView = { accountId: string; name: string; known: boolean };
-type MobileMemberItem = MemberListItem | { kind: "ban-head"; key: string } | { kind: "ban-row"; key: string; ban: BanView };
-export function MobileMembers({ items, bans = [], onUnban, phase, error, query, onQuery, onRetry, onShown, onOpen, actionsOf, onInvite, notice, after, searchComplete = true }: {
+export function MobileMembers({ items, phase, error, query, onQuery, onRetry, onShown, onOpen, actionsOf, onInvite, notice, after, searchComplete = true }: {
   items: readonly MemberListItem[]; phase: string; error: string | null; query: string; onQuery(value: string): void;
   onRetry(): void; onShown(accountIds: string[], nearEnd: boolean): void; onOpen(view: MemberView): void;
   actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onInvite?: () => void; notice?: ReactNode; after?: ReactNode;
-  bans?: readonly BanView[]; onUnban?(accountId: string): Promise<{ ok: true } | { ok: false; errorCode: string }>;
   searchComplete?: boolean;
 }) {
   const { messages } = useI18n();
   const scroll = useRef<HTMLDivElement>(null);
-  const list = useMemo<MobileMemberItem[]>(() => [...items, ...(bans.length > 0 ? [{ kind: "ban-head" as const, key: "ban-head" },
-    ...bans.map(ban => ({ kind: "ban-row" as const, key: `ban-${ban.accountId}`, ban }))] : [])], [items, bans]);
+  const list = items;
   const [heldId, setHeldId] = useState<string | null>(null);
   const heldIndex = items.findIndex(item => item.kind === "row" && item.view.accountId === heldId);
   const rows = useVirtualizer({ count: list.length, getScrollElement: () => scroll.current,
-    getItemKey: index => list[index]!.key, estimateSize: index => list[index]!.kind === "head" || list[index]!.kind === "ban-head" ? 40 : 80, overscan: 6,
+    getItemKey: index => list[index]!.key, estimateSize: index => list[index]!.kind === "head" ? 40 : 80, overscan: 6,
     rangeExtractor: range => [...new Set([...defaultRangeExtractor(range), ...(heldIndex >= 0 ? [heldIndex] : [])])].sort((a, b) => a - b) });
   const visible = rows.getVirtualItems();
   const shownKey = visible.map(item => item.key).join("|");
@@ -52,36 +48,15 @@ export function MobileMembers({ items, bans = [], onUnban, phase, error, query, 
       : <div ref={scroll} className="mobile-members-scroll">
         <div style={{ blockSize: rows.getTotalSize(), position: "relative" }}>
           {visible.map(item => <div key={item.key} data-index={item.index} ref={rows.measureElement} style={{ position: "absolute", top: 0, insetInline: 0, transform: `translateY(${item.start}px)` }}>
-            {list[item.index]!.kind === "head" ? <MemberHeading item={list[item.index] as MemberListItem} /> : list[item.index]!.kind === "row" ?
+            {list[item.index]!.kind === "head" ? <MemberHeading item={list[item.index]!} /> :
               <MobileMemberRow view={(list[item.index] as Extract<MemberListItem, { kind: "row" }>).view} onOpen={onOpen} actionsOf={actionsOf}
-                onHeld={(accountId, held) => setHeldId(current => held ? accountId : current === accountId ? null : current)} /> :
-              list[item.index]!.kind === "ban-head" ? <h3 className="mobile-members-heading">{messages.scopedSpaces.bannedHeading}</h3> :
-              <MobileBannedRow ban={(list[item.index] as Extract<MobileMemberItem, { kind: "ban-row" }>).ban} onUnban={onUnban} />}
+                onHeld={(accountId, held) => setHeldId(current => held ? accountId : current === accountId ? null : current)} />}
           </div>)}
         </div>
         {items.length === 0 && searchComplete && <p className="mobile-members-empty">{query.trim() ? messages.spaceAdmin.findNone : messages.scopedSpaces.memberPanelEmpty}</p>}
         {after}
       </div>}
   </section>;
-}
-
-function MobileBannedRow({ ban, onUnban }: { ban: BanView; onUnban?: (accountId: string) => Promise<{ ok: true } | { ok: false; errorCode: string }> }) {
-  const { messages } = useI18n();
-  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
-  const generation = useRef(0);
-  useEffect(() => () => { ++generation.current; }, [ban.accountId]);
-  async function run() {
-    if (busy || !onUnban) return;
-    const ticket = ++generation.current; setBusy(true); setError(null);
-    const result = await onUnban(ban.accountId);
-    if (generation.current !== ticket) return;
-    setBusy(false); if (!result.ok) setError(messages.scopedSpaces.errorMessage(result.errorCode));
-  }
-  return <div className="mobile-banned-row"><HubAvatar seed={ban.accountId} name={ban.known ? ban.name : ""} size="lg" standalone={false} />
-    <span><span className="mobile-member-name">{ban.name}</span>{error && <span role="alert">{error}</span>}</span>
-    <HubButton variant="secondary" busy={busy} disabled={!onUnban} onClick={() => void run()}>{messages.scopedSpaces.unbanMember}</HubButton>
-    <AccountIdentity accountId={ban.accountId} />
-  </div>;
 }
 
 function MemberHeading({ item }: { item: MemberListItem }) {

@@ -3,7 +3,7 @@
 use crate::{
     bounded::BoundedBytes,
     codec::{CanonicalBody, CanonicalShapeError, ExtensionRegion, OpaqueExtensions, private},
-    ids::RoomOperationId,
+    ids::{RoomCategoryId, RoomOperationId},
     limits::{SMALL_EXTENSION_BYTES, UNKNOWN_SUBJECT_BODY_BYTES},
     room_permissions::RoomPermissions,
     room_scoped_governance::UnknownSubjectBody,
@@ -13,6 +13,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 pub const SPACE_EVERYONE_PERMISSIONS_SET_KIND_CODE: u16 = 41;
 pub const CHANNEL_PERMISSION_OVERRIDE_SET_KIND_CODE: u16 = 43;
+/// ADR 0061: a category's override of one target, in the Space scope. Odd:
+/// it changes what members may do in every channel that inherits it.
+pub const CATEGORY_PERMISSION_OVERRIDE_SET_KIND_CODE: u16 = 53;
+/// ADR 0061: whether a channel inherits its category's overrides, in the
+/// channel's own scope. Odd for the same reason.
+pub const CHANNEL_PERMISSION_SYNC_SET_KIND_CODE: u16 = 55;
 pub const ATTACH_FILES_BIT: u8 = 14;
 pub const PIN_MESSAGES_BIT: u8 = 15;
 pub const STREAM_BIT: u8 = 16;
@@ -27,6 +33,9 @@ const TARGET_BYTES: usize = 3 + 1 + TARGET_BODY_BYTES;
 pub const EVERYONE_PERMISSIONS_ACTION_BYTES: usize = 1 + 10 + SMALL_EXTENSION_BYTES;
 pub const CHANNEL_PERMISSION_OVERRIDE_ACTION_BYTES: usize =
     1 + TARGET_BYTES + 10 + 10 + SMALL_EXTENSION_BYTES;
+pub const CATEGORY_PERMISSION_OVERRIDE_ACTION_BYTES: usize =
+    CHANNEL_PERMISSION_OVERRIDE_ACTION_BYTES + 32;
+pub const CHANNEL_PERMISSION_SYNC_ACTION_BYTES: usize = 1 + 1 + SMALL_EXTENSION_BYTES;
 const _: () = assert!(TARGET_BODY_BYTES >= 32 && TARGET_BODY_BYTES < 128);
 const _: () = assert!(32 + TARGET_BYTES <= UNKNOWN_SUBJECT_BODY_BYTES);
 
@@ -93,36 +102,70 @@ pub struct RoomChannelPermissionOverrideSetAction {
 }
 impl RoomChannelPermissionOverrideSetAction {
     fn check(&self) -> Result<(), CanonicalShapeError> {
-        if matches!(self.target, RoomPermissionOverrideTarget::Role { role_id }
-            if role_id.as_bytes() == &[0; 32])
-        {
-            return Err(CanonicalShapeError::new("permission override role is zero"));
-        }
-        if self.allow.bits() & self.deny.bits() != 0 {
-            return Err(CanonicalShapeError::new(
-                "permission override allow/deny overlap",
-            ));
-        }
-        let requested = self.allow.bits() | self.deny.bits();
-        let known_non_overridable =
-            RoomPermissions::ALL_ASSIGNABLE.bits() & !CHANNEL_OVERRIDABLE_BITS;
-        if requested & known_non_overridable != 0 {
-            return Err(CanonicalShapeError::new(
-                "permission is not channel overridable",
-            ));
-        }
-        if matches!(self.target, RoomPermissionOverrideTarget::Unknown { .. })
-            || requested & !CHANNEL_OVERRIDABLE_BITS != 0
-        {
-            // The action changes authority. Unsupported future target/permission
-            // semantics preserve the whole action as critical unknown, never
-            // apply just the subset this reader happens to understand.
-            return Err(CanonicalShapeError::unknown(
-                CHANNEL_PERMISSION_OVERRIDE_SET_KIND_CODE,
-            ));
-        }
-        Ok(())
+        check_override(
+            self.target,
+            self.allow,
+            self.deny,
+            CHANNEL_PERMISSION_OVERRIDE_SET_KIND_CODE,
+        )
     }
+}
+
+/// ADR 0061: one target's override of a category, which every channel placed
+/// in the category and synced with it reads by reference. Same target and
+/// permission rules as a channel override.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomCategoryPermissionOverrideSetAction {
+    pub version: WireVersion,
+    pub category_id: RoomCategoryId,
+    pub target: RoomPermissionOverrideTarget,
+    pub allow: RoomPermissions,
+    pub deny: RoomPermissions,
+    pub ext: OpaqueExtensions,
+}
+
+/// ADR 0061: `synced` makes the channel inherit its category's overrides and
+/// sets its own aside ("sync with category"); `false` makes it keep its own.
+/// A channel with no such record is synced.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelPermissionSyncSetAction {
+    pub version: WireVersion,
+    pub synced: bool,
+    pub ext: OpaqueExtensions,
+}
+
+fn check_override(
+    target: RoomPermissionOverrideTarget,
+    allow: RoomPermissions,
+    deny: RoomPermissions,
+    kind_code: u16,
+) -> Result<(), CanonicalShapeError> {
+    if matches!(target, RoomPermissionOverrideTarget::Role { role_id }
+        if role_id.as_bytes() == &[0; 32])
+    {
+        return Err(CanonicalShapeError::new("permission override role is zero"));
+    }
+    if allow.bits() & deny.bits() != 0 {
+        return Err(CanonicalShapeError::new(
+            "permission override allow/deny overlap",
+        ));
+    }
+    let requested = allow.bits() | deny.bits();
+    let known_non_overridable = RoomPermissions::ALL_ASSIGNABLE.bits() & !CHANNEL_OVERRIDABLE_BITS;
+    if requested & known_non_overridable != 0 {
+        return Err(CanonicalShapeError::new(
+            "permission is not channel overridable",
+        ));
+    }
+    if matches!(target, RoomPermissionOverrideTarget::Unknown { .. })
+        || requested & !CHANNEL_OVERRIDABLE_BITS != 0
+    {
+        // The action changes authority. Unsupported future target/permission
+        // semantics preserve the whole action as critical unknown, never
+        // apply just the subset this reader happens to understand.
+        return Err(CanonicalShapeError::unknown(kind_code));
+    }
+    Ok(())
 }
 impl private::Sealed for RoomSpaceEveryonePermissionsSetAction {}
 impl CanonicalBody for RoomSpaceEveryonePermissionsSetAction {
@@ -143,5 +186,36 @@ impl CanonicalBody for RoomChannelPermissionOverrideSetAction {
     }
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.check()
+    }
+}
+impl private::Sealed for RoomCategoryPermissionOverrideSetAction {}
+impl CanonicalBody for RoomCategoryPermissionOverrideSetAction {
+    const BODY_NAME: &'static str = "room-category-permission-override-set-action-v1";
+    const MAX_BODY_BYTES: usize = CATEGORY_PERMISSION_OVERRIDE_ACTION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.category_id.as_bytes() == &[0; 32] {
+            return Err(CanonicalShapeError::new(
+                "permission override category is zero",
+            ));
+        }
+        check_override(
+            self.target,
+            self.allow,
+            self.deny,
+            CATEGORY_PERMISSION_OVERRIDE_SET_KIND_CODE,
+        )
+    }
+}
+impl private::Sealed for RoomChannelPermissionSyncSetAction {}
+impl CanonicalBody for RoomChannelPermissionSyncSetAction {
+    const BODY_NAME: &'static str = "room-channel-permission-sync-set-action-v1";
+    const MAX_BODY_BYTES: usize = CHANNEL_PERMISSION_SYNC_ACTION_BYTES;
+    const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
+    fn extensions(&self) -> Option<&dyn ExtensionRegion> {
+        Some(&self.ext)
     }
 }

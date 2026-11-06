@@ -334,3 +334,46 @@ fn reporting_sibling_copies_of_own_reports_take_no_rate_slot() {
         .unwrap();
     assert!(store.private_report_meta(room, id).unwrap().is_some());
 }
+
+/// #49 (owner decision): the owner, Admins and moderators cannot be
+/// reported as members; a plain member stays reportable.
+#[test]
+fn reporting_staff_targets_are_refused_with_their_own_error() {
+    let owner = Account::new();
+    let member = Account::new();
+    let room = joined(&owner, &member);
+    // A plain member stays reportable, and reports the owner in vain.
+    owner
+        .app
+        .scoped_rooms()
+        .submit_report(owner.device(), statement(&owner, room, member.id), 1100)
+        .unwrap();
+    let refused = member.app.scoped_rooms().submit_report(
+        member.device(),
+        statement(&member, room, owner.id),
+        1100,
+    );
+    assert!(
+        matches!(refused, Err(ReportError::TargetIsStaff)),
+        "{:?}",
+        refused.err()
+    );
+    // Once an Admin, the member is staff too.
+    owner
+        .app
+        .scoped_rooms()
+        .appoint_admin(owner.device(), room, member.id, 1150)
+        .unwrap();
+    let mut report = statement(&owner, room, member.id);
+    report.nonce = [2; 16];
+    report.created_at_ms = 1200;
+    let refused = owner
+        .app
+        .scoped_rooms()
+        .submit_report(owner.device(), report, 1200);
+    assert!(
+        matches!(refused, Err(ReportError::TargetIsStaff)),
+        "{:?}",
+        refused.err()
+    );
+}

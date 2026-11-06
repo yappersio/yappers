@@ -7884,3 +7884,214 @@ fn word_filter_ranking_runs_only_when_a_filter_record_moves() {
         "the record the second one saw gives way"
     );
 }
+
+impl SignedPermissionStory<'_> {
+    fn category(&mut self) -> hub_core::ids::RoomCategoryId {
+        let body = hub_core::room_category::RoomCategoryIdBody {
+            version: WireVersion::new(),
+            room_id: self.story.room(),
+            nonce: self.story.builder.nonce(),
+        };
+        let id = derive_room_category_id(&body).unwrap();
+        self.control(
+            0,
+            None,
+            RoomScopedControlAction::category_created(
+                &hub_core::room_scoped_control::RoomCategoryCreatedAction {
+                    version: WireVersion::new(),
+                    kind: hub_core::room_scoped_control::RoomCategoryCreatedKind::GENESIS,
+                    category: body,
+                    name: RoomChannelName::new("text".into()).unwrap(),
+                    order_key: hub_core::fractional_index::OrderKey::first(),
+                    ext: Default::default(),
+                },
+            )
+            .unwrap(),
+        );
+        id
+    }
+    fn place(
+        &mut self,
+        channel: RoomChannelId,
+        category: Option<hub_core::ids::RoomCategoryId>,
+    ) -> RoomOperationId {
+        self.control(
+            0,
+            Some(channel),
+            RoomScopedControlAction::channel_placement_set(
+                &hub_core::room_scoped_control::RoomChannelPlacementSetAction {
+                    version: WireVersion::new(),
+                    category_id: category,
+                    order_key: hub_core::fractional_index::OrderKey::first(),
+                    ext: Default::default(),
+                },
+            )
+            .unwrap(),
+        )
+    }
+    fn sync(&mut self, author: usize, channel: RoomChannelId, synced: bool) -> RoomOperationId {
+        self.control(
+            author,
+            Some(channel),
+            RoomScopedControlAction::channel_permission_sync_set(
+                &hub_core::room_permission_controls::RoomChannelPermissionSyncSetAction {
+                    version: WireVersion::new(),
+                    synced,
+                    ext: Default::default(),
+                },
+            )
+            .unwrap(),
+        )
+    }
+    fn category_override(
+        &mut self,
+        author: usize,
+        category: hub_core::ids::RoomCategoryId,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+        allow: RoomPermissions,
+        deny: RoomPermissions,
+    ) -> RoomOperationId {
+        self.control(
+            author,
+            None,
+            RoomScopedControlAction::category_permission_override_set(
+                &hub_core::room_permission_controls::RoomCategoryPermissionOverrideSetAction {
+                    version: WireVersion::new(),
+                    category_id: category,
+                    target,
+                    allow,
+                    deny,
+                    ext: Default::default(),
+                },
+            )
+            .unwrap(),
+        )
+    }
+    fn member_holds(&mut self, channel: RoomChannelId, bit: RoomPermissions) -> bool {
+        self.evaluator
+            .current_state()
+            .channel_permissions(MEMBER, channel)
+            .unwrap()
+            .contains(bit)
+    }
+    fn rebuild_matches(&mut self) {
+        let state = self.evaluator.current_state();
+        assert_eq!(state.first_difference(&self.evaluator.state()), None);
+    }
+}
+
+/// ADR 0061: a category's override reaches every channel synced with it by
+/// reference, one record per change; a channel with its own overrides keeps
+/// them; syncing sets them aside; a moved synced channel follows its new
+/// category; a channel placed in a category starts synced.
+#[test]
+fn category_overrides_reach_synced_channels_by_reference() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mask = plain_member_bits()
+        .union(RoomPermissions::ADD_REACTIONS)
+        .union(RoomPermissions::ATTACH_FILES)
+        .union(RoomPermissions::STREAM);
+    let mut history = SignedPermissionStory::new(&cast, 761, mask);
+    history.join(2);
+    let category = history.category();
+    let other = history.category();
+    // Created in the category: synced, with no record of its own.
+    let synced = history.channel();
+    history.place(synced, Some(category));
+    let own = history.channel();
+    history.place(own, Some(category));
+    let outside = history.channel();
+    {
+        let state = history.evaluator.current_state();
+        assert_eq!(state.channel_permission_source(synced), Some(category));
+        assert_eq!(state.channel_permission_source(own), Some(category));
+        assert_eq!(state.channel_permission_source(outside), None);
+    }
+    // A channel keeping its own overrides.
+    let keep = history.sync(0, own, false);
+    assert_eq!(
+        history.evaluator.verdict(keep),
+        Some(&GovernanceVerdict::Effective)
+    );
+    history.override_(
+        0,
+        own,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::ADD_REACTIONS,
+    );
+    // One category record denies attachments in every synced channel.
+    let deny = history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::ATTACH_FILES,
+    );
+    assert_eq!(
+        history.evaluator.verdict(deny),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert!(!history.member_holds(synced, RoomPermissions::ATTACH_FILES));
+    assert!(history.member_holds(synced, RoomPermissions::ADD_REACTIONS));
+    assert!(history.member_holds(own, RoomPermissions::ATTACH_FILES));
+    assert!(!history.member_holds(own, RoomPermissions::ADD_REACTIONS));
+    assert!(history.member_holds(outside, RoomPermissions::ATTACH_FILES));
+    {
+        let state = history.evaluator.current_state();
+        assert_eq!(state.channel_permission_source(own), None);
+        assert!(state.channel_keeps_own_permissions(own));
+        assert_eq!(state.permission_overrides(synced).count(), 1);
+        assert_eq!(state.category_permission_overrides(category).count(), 1);
+        assert!(
+            state
+                .channel_permissions(OWNER, synced)
+                .unwrap()
+                .contains(RoomPermissions::ATTACH_FILES)
+        );
+    }
+    history.rebuild_matches();
+    // Sync sets the channel's own overrides aside: it follows the category.
+    let sync = history.sync(0, own, true);
+    assert_eq!(
+        history.evaluator.verdict(sync),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert!(!history.member_holds(own, RoomPermissions::ATTACH_FILES));
+    assert!(history.member_holds(own, RoomPermissions::ADD_REACTIONS));
+    assert_eq!(
+        history
+            .evaluator
+            .current_state()
+            .channel_permission_source(own),
+        Some(category)
+    );
+    // A moved synced channel inherits its new category.
+    history.place(synced, Some(other));
+    assert!(history.member_holds(synced, RoomPermissions::ATTACH_FILES));
+    assert_eq!(
+        history
+            .evaluator
+            .current_state()
+            .channel_permission_source(synced),
+        Some(other)
+    );
+    // A synced channel taken out of every category has no overrides: its
+    // own were set aside.
+    history.place(own, None);
+    assert!(history.member_holds(own, RoomPermissions::ADD_REACTIONS));
+    assert!(history.member_holds(own, RoomPermissions::ATTACH_FILES));
+    history.rebuild_matches();
+    // A plain member changes neither a category's overrides nor a sync.
+    let refused = history.category_override(
+        2,
+        other,
+        Target::Everyone,
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    assert!(!history.evaluator.verdict(refused).unwrap().is_effective());
+    let refused = history.sync(2, synced, false);
+    assert!(!history.evaluator.verdict(refused).unwrap().is_effective());
+}

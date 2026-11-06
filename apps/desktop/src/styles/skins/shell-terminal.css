@@ -183,7 +183,7 @@
   .hub-scope-voice-panel.hub-part-controls {
     grid-template-columns: repeat(auto-fit, minmax(var(--hub-space-8), 1fr)); }
   .hub-scope-voice-panel [data-voice-part^="panel-"] { block-size: var(--hub-space-8); }
-  .hub-scope-join-requests-notice.hub-part-root {
+  :is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root {
     color: var(--hub-text-body); background: var(--hub-surface-raised); }
   /* Static one-bit chrome uses the shared glyphs and keeps their measured boxes. */
   .lucide, :is(.hub-scope-sysnav, .hub-scope-icon-button,

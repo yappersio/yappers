@@ -97,7 +97,7 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     saveConfirmAction: "Kaydet",
     saveChanged: "Bu arada kelime filtresi değişti. Hiçbir şey kaydedilmedi.",
 
-    queueTitle: "İncelemede bekleyenler",
+    queueTitle: "Bekleyen mesajlar",
     queueLead:
       "Bekletilen mesajlar burada; yalnızca yazarı ve moderatörler görür.",
     queueEmpty: "İncelemede bekleyen bir şey yok.",
@@ -123,6 +123,22 @@ export const wordFilterMessages: MessageCatalog["wordFilter"] = {
     deleteGone: "Bu mesaj zaten silinmiş.",
     approved: "Mesaj onaylandı.",
     deleted: "Mesaj silindi.",
+    selectAll: "Tümünü seç",
+    selectRow: (author: string): string => `${author} kişisinin mesajını seç`,
+    selectedCount: (count: number): string => `${count} seçili`,
+    approveSelected: "Seçilenleri onayla",
+    deleteSelected: "Seçilenleri sil",
+    approvedMany: (count: number): string => `${count} mesaj onaylandı.`,
+    approveManyPartial: (done: number, failed: number): string =>
+      `${done} onaylandı, ${failed} onaylanamadı.`,
+    deletedMany: (count: number): string => `${count} mesaj silindi.`,
+    deleteManyPartial: (done: number, failed: number): string =>
+      `${done} silindi, ${failed} silinemedi.`,
+    deleteManyConfirmTitle: (count: number): string => `${count} bekleyen mesaj silinsin mi?`,
+    deleteManyConfirmAction: (count: number): string => `${count} mesajı sil`,
+    heldNotice: (count: number): string => `${count} bekleyen mesaj`,
+    heldNoticeReview: "İncele",
+    heldMenuEntry: (count: number): string => `Bekleyen mesajlar (${count})`,
 
     timeLeft: (unit: "days" | "hours" | "minutes" | "soon" | "expired", count: number): string => {
       switch (unit) {

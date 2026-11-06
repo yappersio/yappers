@@ -158,6 +158,8 @@ pub enum ChannelField {
     Icon,
     Checkpoint,
     SlowMode,
+    /// ADR 0061: `CHANNEL_PERMISSION_SYNC_SET`, an odd code.
+    PermissionSync,
     /// A field this build does not know, by its code.
     Unknown(u16),
 }
@@ -170,6 +172,7 @@ open_field!(
     Icon = 3,
     Checkpoint = 4,
     SlowMode = 5,
+    PermissionSync = 7,
 );
 
 /// The body of a subject this build does not know, kept byte for byte so a
@@ -298,6 +301,12 @@ pub enum SubjectKey {
     /// revocation it had seen; an invite through an unlimited link only reads
     /// it. Tag 24, even: a build that does not know it ignores the record.
     JoinLink(RoomOperationId),
+    /// `CATEGORY_OVERRIDE(category, target)` (ADR 0061): one target's
+    /// override of a category. Tag 25, odd: it changes authority.
+    CategoryPermissionOverride {
+        category_id: RoomCategoryId,
+        target: RoomPermissionOverrideTarget,
+    },
     /// A subject this build does not know, including unallocated20/22.
     Unknown {
         tag: u16,
@@ -317,6 +326,10 @@ impl SubjectKey {
                 target: RoomPermissionOverrideTarget::Unknown { .. },
                 ..
             } => Some(23),
+            Self::CategoryPermissionOverride {
+                target: RoomPermissionOverrideTarget::Unknown { .. },
+                ..
+            } => Some(25),
             Self::SpaceField(SpaceField::Unknown(code))
             | Self::ChannelField {
                 field: ChannelField::Unknown(code),
@@ -334,6 +347,16 @@ impl SubjectKey {
             Self::Space | Self::SpaceField(_) | Self::SpaceArchived | Self::Everyone => Ok(()),
             Self::PermissionOverride { channel_id, target } => {
                 reject_zero_id(channel_id.as_bytes())?;
+                if let RoomPermissionOverrideTarget::Role { role_id } = target {
+                    reject_zero_id(role_id.as_bytes())?;
+                }
+                Ok(())
+            }
+            Self::CategoryPermissionOverride {
+                category_id,
+                target,
+            } => {
+                reject_zero_id(category_id.as_bytes())?;
                 if let RoomPermissionOverrideTarget::Role { role_id } = target {
                     reject_zero_id(role_id.as_bytes())?;
                 }
@@ -562,6 +585,20 @@ impl Serialize for SubjectKey {
                 tuple.serialize_element(&23_u16)?;
                 tuple.serialize_element(&RawBody(&bytes))?;
             }
+            Self::CategoryPermissionOverride {
+                category_id,
+                target,
+            } => {
+                let bytes = postcard::to_allocvec(&(category_id, target))
+                    .map_err(serde::ser::Error::custom)?;
+                if bytes.len() > UNKNOWN_SUBJECT_BODY_BYTES {
+                    return Err(serde::ser::Error::custom(
+                        "category override subject exceeds opaque subject bound",
+                    ));
+                }
+                tuple.serialize_element(&25_u16)?;
+                tuple.serialize_element(&RawBody(&bytes))?;
+            }
             Self::JoinLink(link_operation_id) => {
                 tuple.serialize_element(&24_u16)?;
                 tuple.serialize_element(&RawBody(link_operation_id.as_bytes()))?;
@@ -704,6 +741,28 @@ impl<'de> Deserialize<'de> for SubjectKey {
                         }
                         SubjectKey::PermissionOverride {
                             channel_id: value.0,
+                            target: value.1,
+                        }
+                    }
+                    25 => {
+                        let body = next!(sequence, BoundedBytes<UNKNOWN_SUBJECT_BODY_BYTES>);
+                        let (value, trailing): (
+                            (RoomCategoryId, RoomPermissionOverrideTarget),
+                            &[u8],
+                        ) = postcard::take_from_bytes(body.as_slice())
+                            .map_err(de::Error::custom)?;
+                        if !trailing.is_empty()
+                            || postcard::to_allocvec(&value)
+                                .map_err(de::Error::custom)?
+                                .as_slice()
+                                != body.as_slice()
+                        {
+                            return Err(de::Error::custom(
+                                "category override subject body is noncanonical",
+                            ));
+                        }
+                        SubjectKey::CategoryPermissionOverride {
+                            category_id: value.0,
                             target: value.1,
                         }
                     }

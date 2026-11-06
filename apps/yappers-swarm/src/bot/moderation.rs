@@ -51,6 +51,105 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             async { to_json(&bot.state.scoped_held_messages(get("spaceId")?).await?) }.await
         }
         "approve_held" | "reject_held" => approve_held(bot, args, cmd == "reject_held").await,
+        // ADR 0061: category permissions as the channel list and settings
+        // drive them.
+        "create_category" => {
+            async {
+                to_json(
+                    &bot.state
+                        .scoped_create_category(get("spaceId")?, get("name")?)
+                        .await?,
+                )
+            }
+            .await
+        }
+        "move_channel" => {
+            async {
+                let category = args
+                    .get("categoryId")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                to_json(
+                    &bot.state
+                        .scoped_move_channel(
+                            get("spaceId")?,
+                            get("channelId")?,
+                            category,
+                            None,
+                            None,
+                        )
+                        .await?,
+                )
+            }
+            .await
+        }
+        "channel_permissions" => {
+            async {
+                to_json(
+                    &bot.state
+                        .scoped_channel_permissions(get("spaceId")?, get("channelId")?)
+                        .await?,
+                )
+            }
+            .await
+        }
+        "category_permissions" => {
+            async {
+                to_json(
+                    &bot.state
+                        .scoped_category_permissions(get("spaceId")?, get("categoryId")?)
+                        .await?,
+                )
+            }
+            .await
+        }
+        "set_channel_override" | "set_category_override" => {
+            async {
+                let target = serde_json::from_value(args["target"].clone())
+                    .map_err(|e| CmdError::bad_args(e.to_string()))?;
+                let list = |key: &str| -> Vec<String> {
+                    args[key]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                };
+                let done = if cmd == "set_channel_override" {
+                    bot.state
+                        .scoped_set_channel_permission_override(
+                            get("spaceId")?,
+                            get("channelId")?,
+                            target,
+                            list("allow"),
+                            list("deny"),
+                        )
+                        .await?
+                } else {
+                    bot.state
+                        .scoped_set_category_permission_override(
+                            get("spaceId")?,
+                            get("categoryId")?,
+                            target,
+                            list("allow"),
+                            list("deny"),
+                        )
+                        .await?
+                };
+                to_json(&done)
+            }
+            .await
+        }
+        "sync_channel" => {
+            async {
+                to_json(
+                    &bot.state
+                        .scoped_sync_channel_permissions(get("spaceId")?, get("channelId")?)
+                        .await?,
+                )
+            }
+            .await
+        }
         "appoint_admin" => {
             async {
                 to_json(

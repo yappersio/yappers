@@ -198,8 +198,7 @@
 }
 
 /* A row: avatar, name and line, the end column, the tools over the end on hover and focus. */
-.hub-scope-space-members.hub-part-row,
-.hub-scope-space-members.hub-part-banned-row {
+.hub-scope-space-members.hub-part-row {
   position: relative;
   display: flex;
   align-items: center;
@@ -436,26 +435,6 @@
   margin: 8px 10px;
   color: var(--hub-text-tertiary);
   font: var(--hub-type-caption);
-}
-
-/* Banned: its own group after the members. */
-.hub-scope-space-members.hub-part-banned-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.hub-scope-space-members.hub-part-banned-row {
-  min-height: 44px;
-}
-
-.hub-scope-space-members.hub-part-banned-message {
-  color: var(--hub-danger-ink);
-  font: var(--hub-type-caption);
-}
-
-.hub-scope-space-members.hub-part-banned-message:empty {
-  display: none;
 }
 
 /* Feet. */
@@ -1196,6 +1175,26 @@
   align-self: flex-start;
 }
 
+/* Where a channel stands against its category's rules (#39): the state and its (?) left, Sync right. */
+.hub-scope-space-channel-permissions.hub-part-sync {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+}
+
+.hub-scope-space-channel-permissions.hub-part-sync-state {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-space-channel-permissions.hub-part-sync > .hub-scope-button {
+  margin-inline-start: auto;
+}
+
 /* Permission rules (7f): the Access rows' look, with the allowed and denied permissions under the name. */
 .hub-scope-space-channel-permissions.hub-part-row {
   display: flex;
@@ -1485,7 +1484,7 @@
 .hub-scope-pending-joins.hub-part-row[data-status="declined"] .hub-part-status { color: var(--hub-danger-ink); }
 
 /* #36: "3 join requests · Review" above a Space's channels and members for its approvers. */
-.hub-scope-join-requests-notice.hub-part-root {
+:is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -1496,8 +1495,8 @@
   color: var(--hub-text-primary);
   font: var(--hub-type-caption);
 }
-.hub-scope-join-requests-notice.hub-part-text { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
-.hub-scope-join-requests-notice.hub-part-root > svg { flex: none; }
+:is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-text { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+:is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root > svg { flex: none; }
 
 /* #52: the person-or-role picker: the look's combobox field, then an in-flow list of matches. */
 .hub-scope-grantee-picker.hub-part-root { display: grid; gap: var(--hub-space-1); min-inline-size: 0; }

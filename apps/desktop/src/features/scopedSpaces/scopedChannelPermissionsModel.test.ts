@@ -14,6 +14,7 @@ import {
   overrideOfChoices,
   scopedChannelCapabilities,
   scopedChoiceOffered,
+  scopedChannelKeepsOwnPermissions,
 } from "./scopedChannelPermissionsModel";
 
 const MODS = "a".repeat(64);
@@ -35,8 +36,17 @@ function role(roleId: string): ScopedRoleSummary {
 const ROLES = [role(MODS), role(GUESTS)];
 
 function channel(permissions: ScopedChannelPermissions["permissions"]): ScopedChannelPermissions {
-  return { permissions, everyone: [], overrides: [] };
+  return { permissions, everyone: [], overrides: [], synced: false, categoryId: null };
 }
+
+describe("scopedChannelKeepsOwnPermissions", () => {
+  it("is true only for a channel in a category that is not synced with it", () => {
+    expect(scopedChannelKeepsOwnPermissions({ synced: false, categoryId: "cat" })).toBe(true);
+    expect(scopedChannelKeepsOwnPermissions({ synced: true, categoryId: "cat" })).toBe(false);
+    expect(scopedChannelKeepsOwnPermissions({ synced: false, categoryId: null })).toBe(false);
+    expect(scopedChannelKeepsOwnPermissions(null)).toBe(false);
+  });
+});
 
 describe("scopedChannelCapabilities", () => {
   it("follows the channel's permissions, not the Space's, once the backend states them", () => {

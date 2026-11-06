@@ -48,6 +48,7 @@ const ENTRY: ScopedSpaceChannelsEntry = {
 };
 
 const MANAGER: ScopedChannelListActions = {
+  canManageRoles: false,
   openSettings: () => {},
   createChannel: () => {},
   createCategory: () => {},

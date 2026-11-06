@@ -360,7 +360,7 @@ fn scoped_space_avatar_image_dto(image: ScopedSpaceAvatarImage) -> ScopedSpaceAv
 
 /// The category id counterpart of `scoped_spaces.rs`'s own id parsers, on
 /// the same lowercase-hex, 32-byte encoding.
-fn parse_scoped_category_id(value: &str) -> Result<RoomCategoryId, DesktopStateError> {
+pub(super) fn parse_scoped_category_id(value: &str) -> Result<RoomCategoryId, DesktopStateError> {
     decode_hex_32(value)
         .map(RoomCategoryId::from_bytes)
         .ok_or_else(scoped_invalid_input)

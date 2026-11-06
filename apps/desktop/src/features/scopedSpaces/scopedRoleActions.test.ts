@@ -287,7 +287,6 @@ describe("transferScopedOwnershipAction", () => {
       canPrune: false,
       canSetNewMemberWait: false,
       newMemberWaitMinutes: 0,
-      bans: [],
     });
     const store = createScopedSpaceQueryStore();
 
@@ -313,7 +312,6 @@ describe("transferScopedOwnershipAction", () => {
       canPrune: false,
       canSetNewMemberWait: false,
       newMemberWaitMinutes: 0,
-      bans: [],
     });
     const summary = {
       spaceId: SPACE_ID,

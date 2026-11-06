@@ -3,6 +3,7 @@ import { useCallback, useMemo, useState } from "react";
 
 import type {
   ScopedChannelPermissionOverride,
+  ScopedPermission,
   ScopedPermissionTarget,
 } from "../../bridge/scopedChannelPermissionsBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
@@ -18,6 +19,7 @@ import {
   ScopedChannelPermissionDialog,
   type ScopedChannelPermissionEditTarget,
 } from "./ScopedChannelPermissionDialog";
+import { ScopedChannelSyncRow } from "./ScopedChannelSyncRow";
 import { fetchScopedChannelPermissions } from "./scopedChannelPermissionsQuery";
 import { setScopedChannelPermissionOverrideAction } from "./scopedChannelPermissionsActions";
 import {
@@ -25,23 +27,30 @@ import {
   listedScopedOverrides,
   scopedPermissionTargetName,
 } from "./scopedChannelPermissionsModel";
-import { scopedSpaceQueryStore, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import type { ScopedActionResult } from "./scopedSpaceActions";
+import {
+  scopedSpaceQueryStore,
+  type ScopedQueryEntry,
+  type ScopedQueryStatus,
+} from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
+import { useScopedSyncChannelPermissions } from "./useScopedSyncChannelPermissions";
 
 /**
  * The confirmation a rule's removal needs before it runs, as a request for the
- * confirmation service (pure): it names the target and says its permissions
- * here go back to the Space's; `run` clears the rule while the dialog stays
- * open and busy, and a typed refusal shows in its feedback line.
+ * confirmation service (pure): it names the target and says (`detail`) its
+ * permissions here go back to the Space's; `run` clears the rule while the
+ * dialog stays open and busy, and a typed refusal shows in its feedback line.
  */
 export function scopedRemovePermissionRuleRequest(
   name: string,
+  detail: string,
   text: MessageCatalog["scopedSpaces"],
   run: () => Promise<ConfirmActionResult<void>>,
 ): ConfirmRequest {
   return {
     title: text.removePermissionRuleTitle(name),
-    description: text.removePermissionRuleDetail,
+    description: detail,
     confirmLabel: text.removePermissionRule,
     tone: "danger",
     action: () => run(),
@@ -50,8 +59,8 @@ export function scopedRemovePermissionRuleRequest(
 
 /** Asks to confirm a rule's removal and clears the target's override once given. */
 function useScopedRemovePermissionRule(
-  spaceId: string,
-  channelId: string,
+  detail: string,
+  setOverride: ScopedPermissionLayers["setOverride"],
 ): (target: ScopedPermissionTarget, name: string) => void {
   const { messages } = useI18n();
   const confirm = useConfirm();
@@ -59,52 +68,81 @@ function useScopedRemovePermissionRule(
   return useCallback(
     (target: ScopedPermissionTarget, name: string) => {
       void confirm(
-        scopedRemovePermissionRuleRequest(name, text, async () => {
-          const result = await setScopedChannelPermissionOverrideAction(
-            scopedSpaceQueryStore,
-            spaceId,
-            channelId,
-            target,
-            [],
-            [],
-          );
+        scopedRemovePermissionRuleRequest(name, detail, text, async () => {
+          const result = await setOverride(target, [], []);
           return result.ok
             ? { ok: true }
             : { ok: false, message: text.errorMessage(result.errorCode) };
         }),
       );
     },
-    [channelId, confirm, spaceId, text],
+    [confirm, detail, setOverride, text],
   );
 }
 
 /**
- * A channel's Permissions section (7f), for an account holding `manage_roles`
- * (the backend asks it of whoever writes an override): the rules that change
- * what a role or everyone may add reactions to, attach, pin or stream here --
- * everyone, then roles -- each with its allowed and denied permissions, Edit,
- * and a danger Remove behind a confirmation naming the target, then "Add rule".
- * Adding and editing happen in `ScopedChannelPermissionDialog`, so the section
- * grows only by its rules, as the Access section does. `entry` is the
- * channel's permissions entry, which every `space` invalidation refetches; a
- * failed refresh keeps the list with its error line.
+ * What a permission-rules list reads and edits, whether a channel's or a category's: the entry's
+ * status, the rules and what the reader holds, a reload for a failed read, and the write of one
+ * target's whole layer (both lists empty clears it).
  */
-export function ScopedChannelPermissionsSection({
-  spaceId,
-  channelId,
-  entry,
+export interface ScopedPermissionLayers {
+  entry: { status: ScopedQueryStatus; errorCode: string | null } | null;
+  /** `null` until a read first succeeds. */
+  permissions: {
+    permissions: readonly ScopedPermission[];
+    overrides: readonly ScopedChannelPermissionOverride[];
+  } | null;
+  reload(): void;
+  setOverride(
+    target: ScopedPermissionTarget,
+    allow: readonly ScopedPermission[],
+    deny: readonly ScopedPermission[],
+  ): Promise<ScopedActionResult>;
+}
+
+/** Where a channel stands against its category's rules (0.0.1 test #39). */
+export interface ScopedChannelSyncInfo {
+  synced: boolean;
+  categoryName: string;
+  /** Replaces the channel's own rules with the category's, after its own confirmation. */
+  onSync(): void;
+}
+
+/**
+ * The permission rules of one channel or category (7f; categories 0.0.1 test #39), for an account
+ * holding `manage_roles` (the backend asks it of whoever writes an override): the rules that
+ * change what a role or everyone may add reactions to, attach, pin or stream -- everyone, then
+ * roles -- each with its allowed and denied permissions, Edit, and a danger Remove behind a
+ * confirmation naming the target, then "Add rule". A channel in a category also states whether it
+ * follows the category's rules or keeps its own, with Sync as the way back (`sync`). Adding and
+ * editing happen in `ScopedChannelPermissionDialog`, so the section grows only by its rules, as
+ * the Access section does. A failed refresh keeps the list with its error line.
+ */
+export function ScopedPermissionRules({
+  kind,
+  label,
+  heading,
+  layers,
   roles,
+  sync = null,
 }: {
-  spaceId: string;
-  channelId: string;
-  entry: ScopedQueryEntry | null;
+  kind: "channel" | "category";
+  /** The section's accessible name. */
+  label: string;
+  /** The visible title; `null` where a dialog title already says it. */
+  heading: string | null;
+  layers: ScopedPermissionLayers;
   roles: readonly ScopedRoleSummary[];
+  sync?: ScopedChannelSyncInfo | null;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
-  const remove = useScopedRemovePermissionRule(spaceId, channelId);
-  const data = entry?.kind === "channelPermissions" ? entry : null;
-  const stated = data?.permissions ?? null;
+  const { entry, reload, setOverride } = layers;
+  const remove = useScopedRemovePermissionRule(
+    kind === "channel" ? text.removePermissionRuleDetail : text.removeCategoryPermissionRuleDetail,
+    setOverride,
+  );
+  const stated = layers.permissions;
   const overrides = useMemo(() => stated?.overrides ?? [], [stated]);
   const held = stated?.permissions ?? [];
   const phase = scopedListPhase(entry, stated === null ? 0 : 1);
@@ -130,17 +168,21 @@ export function ScopedChannelPermissionsSection({
         : null,
     ]
       .filter((part) => part !== null)
-      .join(" \u00b7 ");
+      .join(" · ");
 
   return (
-    <section data-scope="space-channel-permissions" data-part="root" aria-label={text.channelPermissionsHeading}
+    <section data-scope="space-channel-permissions" data-part="root" aria-label={label}
       className="hub-empty-body hub-has-scope hub-scope-space-channel-permissions hub-has-part hub-part-root"
     >
-      <h3 data-scope="space-channel-permissions" data-part="title"
-        className="hub-has-scope hub-scope-space-channel-permissions hub-has-part hub-part-title"
-      >
-        {text.channelPermissionsHeading}
-      </h3>
+      {heading !== null && (
+        <h3 data-scope="space-channel-permissions" data-part="title"
+          className="hub-has-scope hub-scope-space-channel-permissions hub-has-part hub-part-title"
+        >
+          {heading}
+        </h3>
+      )}
+
+      {phase === "ready" && sync !== null && <ScopedChannelSyncRow sync={sync} />}
 
       {phase === "loading" && (
         <div data-scope="space-channel-permissions" data-part="loading" role="status" aria-label={text.channelPermissionsLoading}
@@ -156,23 +198,18 @@ export function ScopedChannelPermissionsSection({
           kind="error"
           description={text.errorMessage(entry?.errorCode ?? null)}
           actions={
-            <HubButton
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={() => void fetchScopedChannelPermissions(scopedSpaceQueryStore, spaceId, channelId)}
-            >
+            <HubButton type="button" variant="secondary" size="sm" onClick={reload}>
               {text.retry}
             </HubButton>
           }
         />
       )}
 
-      {phase === "ready" && data?.status === "error" && (
+      {phase === "ready" && entry?.status === "error" && (
         <p data-scope="space-channel-permissions" data-part="message" role="alert"
           className="hub-has-scope hub-scope-space-channel-permissions hub-has-part hub-part-message"
         >
-          {text.errorMessage(data.errorCode)}
+          {text.errorMessage(entry.errorCode)}
         </p>
       )}
 
@@ -182,7 +219,7 @@ export function ScopedChannelPermissionsSection({
             <p data-scope="space-channel-permissions" data-part="hint"
               className="hub-has-scope hub-scope-space-channel-permissions hub-has-part hub-part-hint"
             >
-              {text.channelPermissionsEmpty}
+              {kind === "channel" ? text.channelPermissionsEmpty : text.categoryPermissionsEmpty}
             </p>
           ) : (
             <ul data-scope="space-channel-permissions" data-part="list"
@@ -253,8 +290,7 @@ export function ScopedChannelPermissionsSection({
               key={dialog.serial}
               open={dialogOpen}
               onClose={() => setDialogOpen(false)}
-              spaceId={spaceId}
-              channelId={channelId}
+              setOverride={setOverride}
               overrides={overrides}
               roles={roles}
               held={held}
@@ -264,5 +300,68 @@ export function ScopedChannelPermissionsSection({
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * A channel's Permissions section (7f): its rules (the entry's effective ones; a synced channel
+ * states its category's) and where it stands against its category's. `entry` is the channel's
+ * permissions entry, which every `space` invalidation refetches.
+ */
+export function ScopedChannelPermissionsSection({
+  spaceId,
+  channelId,
+  channelName,
+  categoryName,
+  entry,
+  roles,
+}: {
+  spaceId: string;
+  channelId: string;
+  channelName: string;
+  /** The name of the category the channel sits in, if any. */
+  categoryName: string | null;
+  entry: ScopedQueryEntry | null;
+  roles: readonly ScopedRoleSummary[];
+}) {
+  const { messages } = useI18n();
+  const text = messages.scopedSpaces;
+  const data = entry?.kind === "channelPermissions" ? entry : null;
+  const stated = data?.permissions ?? null;
+  const askSync = useScopedSyncChannelPermissions(spaceId);
+  const layers = useMemo<ScopedPermissionLayers>(
+    () => ({
+      entry: data,
+      permissions: stated,
+      reload: () => void fetchScopedChannelPermissions(scopedSpaceQueryStore, spaceId, channelId),
+      setOverride: (target, allow, deny) =>
+        setScopedChannelPermissionOverrideAction(
+          scopedSpaceQueryStore,
+          spaceId,
+          channelId,
+          target,
+          allow,
+          deny,
+        ),
+    }),
+    [channelId, data, spaceId, stated],
+  );
+  const sync =
+    stated !== null && stated.categoryId !== null && categoryName !== null
+      ? {
+          synced: stated.synced,
+          categoryName,
+          onSync: () => askSync(channelId, channelName, categoryName),
+        }
+      : null;
+  return (
+    <ScopedPermissionRules
+      kind="channel"
+      label={text.channelPermissionsHeading}
+      heading={text.channelPermissionsHeading}
+      layers={layers}
+      roles={roles}
+      sync={sync}
+    />
   );
 }

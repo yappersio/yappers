@@ -179,6 +179,9 @@ struct Book {
     reads: BTreeMap<Part, Vec<Dep>>,
     /// What each record gave.
     contributed: BTreeMap<RoomOperationId, Vec<Contribution>>,
+    /// ADR 0061: each override loss to the channels whose applying
+    /// overrides hold it.
+    loss_holders: BTreeMap<RoomOperationId, usize>,
     /// Each account to the admitted records founding its incarnations.
     founders_of: BTreeMap<AccountId, BTreeSet<RoomOperationId>>,
     /// Each account to the effective acceptances naming it.
@@ -920,25 +923,57 @@ impl Book {
             })
         });
         state.categories.set(category_id, category);
+        let overrides = ctx.category_overrides(category_id);
+        state
+            .category_overrides
+            .set(category_id, (!overrides.is_empty()).then_some(overrides));
     }
 
     /// One channel's current settings and placement: its first effective
     /// creation's, with its current fields.
     fn channel(&mut self, state: &mut GovernanceState, ctx: &Ctx<'_>, channel: RoomChannelId) {
         let graph = ctx.graph();
-        let overrides = ctx.channel_overrides(channel);
+        // ADR 0061: the overrides that apply are the category's while the
+        // channel is synced with one, read by reference; its own stay for
+        // its checkpoint and for when it keeps its own again.
+        let own = ctx.channel_overrides(channel);
+        let source = super::inherited_category(ctx, channel);
+        let keeps_own = super::keeps_own_permissions(ctx, channel);
+        // A synced channel in no category has none: its own records were
+        // set aside by its sync.
+        let overrides = match source {
+            _ if keeps_own => own.clone(),
+            Some(category) => ctx.category_overrides(category),
+            None => BTreeMap::new(),
+        };
+        state
+            .own_overrides
+            .set(channel, (!own.is_empty()).then_some(own));
+        state.permission_sources.set(channel, source);
+        state.own_permissions.set(
+            channel,
+            (super::permission_sync(ctx, channel) == Some(false)).then_some(()),
+        );
         let overrides = (!overrides.is_empty()).then_some(overrides);
         if state.view.channel_overrides.get(&channel) != overrides.as_ref() {
+            // A category's loss stands in every channel synced with it, so
+            // each loss is counted by the channels holding it.
             if let Some(old) = state.view.channel_overrides.get(&channel) {
                 for layer in old.values() {
                     for loss in &layer.losses {
-                        state.permission_losses.remove(&loss.revocation_id);
+                        let count = self.loss_holders.entry(loss.revocation_id).or_default();
+                        *count = count.saturating_sub(1);
+                        if *count == 0 {
+                            self.loss_holders.remove(&loss.revocation_id);
+                            state.permission_losses.remove(&loss.revocation_id);
+                        }
                     }
                 }
             }
             if let Some(next) = &overrides {
                 for (target, layer) in next {
                     for loss in &layer.losses {
+                        *self.loss_holders.entry(loss.revocation_id).or_default() += 1;
                         state
                             .permission_losses
                             .insert(loss.revocation_id, (Some(channel), *target));
@@ -1404,6 +1439,7 @@ fn contributions(ctx: &Ctx<'_>, node: NodeId) -> Vec<Contribution> {
                 cutoffs: ScopedChainCutoffs::from_list(&denial.cutoffs)
                     .with_scope_chains(frontier_held(ctx, node, denial.subject_account_id, None)),
                 ended,
+                issuer_account_id: graph.nodes[node].author(),
             }));
         }
         (Action::DeviceRevoked(loss), _) if effective => {

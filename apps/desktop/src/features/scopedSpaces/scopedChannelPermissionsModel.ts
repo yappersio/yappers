@@ -52,6 +52,17 @@ export function scopedChannelCapabilities(
   };
 }
 
+/**
+ * Whether a channel in a category keeps permission rules of its own (0.0.1 test #39), which "Sync
+ * with category" would replace. A channel in no category has no category to follow, and one that is
+ * synced has nothing of its own; an answer not yet read says nothing.
+ */
+export function scopedChannelKeepsOwnPermissions(
+  channel: Pick<ScopedChannelPermissions, "synced" | "categoryId"> | null,
+): boolean {
+  return channel !== null && channel.categoryId !== null && !channel.synced;
+}
+
 /** How one permission stands for an override's target. */
 export type ScopedPermissionChoice = "inherit" | "allow" | "deny";
 
