@@ -1132,6 +1132,10 @@
   color: var(--hub-kbd-fg);
 }
 .hub-scope-kbd.hub-part-key {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  block-size: calc(1em + var(--hub-space-1) + var(--hub-space-0-5));
   text-align: center;
   padding: 0 var(--hub-space-1-5);
   border-radius: var(--hub-radius-xs);
@@ -1143,6 +1147,8 @@
 .hub-scope-kbd.hub-part-root > .hub-scope-kbd.hub-part-key {
   min-inline-size: 1.9em;
 }
+.hub-scope-kbd.hub-part-label { line-height: 1; }
+.hub-scope-kbd.hub-part-label[data-trim] { text-box: trim-both cap alphabetic; overflow: visible; }
 .hub-scope-kbd.hub-part-separator { opacity: 0.6; }
 
 /* ShortcutRecorder (6.29): a stepped opacity pulse while listening (two
@@ -1854,13 +1860,17 @@
   padding-block: var(--hub-ink-room);
   margin-block: calc(-1 * var(--hub-ink-room));
 }
-/* A count's figures centre in their pill on the digits themselves (cap height to baseline), not
-   on the font's ascent and descent box, which sets them off-centre (0.0.1 test). Figures and "+"
-   have no descender and no accent, so the trimmed box needs no ink room; a text label keeps it. */
-.hub-scope-badge.hub-part-root:is([data-kind="count"], [data-kind="attention"]) > .hub-scope-badge.hub-part-label {
+/* A badge's text centres in its pill on its own ink (cap height to baseline), not on the font's
+   ascent and descent box, which sets it off-centre (0.0.1 test #83): every kind, a count, "@1" or a
+   short label (`data-trim`, set when the text has no descender). A text with a descender keeps
+   the ink room and the font's box. */
+.hub-scope-badge.hub-part-label[data-trim] {
   text-box: trim-both cap alphabetic;
   padding-block: 0;
   margin-block: 0;
+  /* The trimmed box is the cap height: the glyphs' antialiased edges and round figures reach just
+     past it, so a badge never clips its text (a short label, "99+" at most, needs no ellipsis). */
+  overflow: visible;
 }
 
 /* ------------------------------------------------------------------------

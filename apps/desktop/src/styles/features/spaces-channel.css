@@ -622,13 +622,17 @@
 }
 
 /* The channel's start (THEME2): the look's small mark beside two short lines -- the welcome, and
- * the start with the encryption note -- the same compact block in every look. */
+ * the start with the encryption note -- the same compact block in every look. It stands on the
+ * messages' own columns (0.0.1 test #108): the mark on the avatar column, its lines on the text
+ * edge, from the geometry each look gives its messages on the channel (`--space-skeleton-x`,
+ * `-avatar`, `-gap`); the 40 px mark scales to the avatar (`--space-start-mark-scale`). */
 .hub-scope-space-channel.hub-part-start {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
   align-items: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-4);
+  column-gap: var(--space-skeleton-gap, var(--hub-layout-msg-gap));
+  margin-inline: calc(-1 * var(--hub-timeline-pad-inline, 0px));
+  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-4) var(--space-skeleton-x, var(--hub-space-5));
 }
 
 .hub-scope-space-channel.hub-part-start-mark {
@@ -636,6 +640,7 @@
   place-items: center;
   inline-size: 40px;
   block-size: 40px;
+  zoom: var(--space-start-mark-scale, 1);
 }
 
 .hub-scope-space-channel.hub-part-start-copy {
@@ -692,7 +697,8 @@
 .hub-scope-space-composer.hub-part-root {
   position: relative;
   min-width: 0;
-  padding: 0 var(--hub-space-5) var(--hub-space-5);
+  /* The composer starts and ends on the messages' avatar inset (0.0.1 test #108). */
+  padding: 0 var(--space-skeleton-x, var(--hub-space-5)) var(--hub-space-5);
 }
 
 .hub-scope-space-composer.hub-part-enter-hint {

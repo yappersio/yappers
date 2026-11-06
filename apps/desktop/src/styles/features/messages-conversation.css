@@ -224,24 +224,34 @@
 /* ------------------------------------------------------------------------------------------ */
 /* The start of the conversation (the timeline's head)                                         */
 
+/* The start stands on the messages' own columns, as a channel's start does (0.0.1 test #108): the
+ * person's avatar on the avatar column at the messages' avatar size, the name and the line on the
+ * text edge, from the geometry each look gives its messages (`--space-skeleton-*`). */
 .hub-scope-messages-start.hub-part-root {
   display: grid;
-  justify-items: start;
-  gap: var(--hub-space-1-5);
-  padding-block-end: var(--hub-space-2);
+  grid-template-columns: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
+  align-items: center;
+  column-gap: var(--space-skeleton-gap, var(--hub-layout-msg-gap));
+  row-gap: var(--hub-space-0-5);
+  margin-inline: calc(-1 * var(--hub-timeline-pad-inline, 0px));
+  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-4) var(--space-skeleton-x, var(--hub-space-5));
 }
 
 .hub-scope-messages-start.hub-part-root > .hub-scope-avatar {
-  margin-block-end: var(--hub-space-2);
+  grid-row: 1 / span 2;
+  inline-size: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar));
+  block-size: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar));
 }
 
 .hub-scope-messages-start.hub-part-title {
+  grid-column: 2;
   margin: 0;
   color: var(--hub-text-primary);
   overflow-wrap: anywhere;
 }
 
 .hub-scope-messages-start.hub-part-detail {
+  grid-column: 2;
   max-inline-size: 36rem;
   margin: 0;
   color: var(--hub-text-secondary);

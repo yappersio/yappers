@@ -146,14 +146,16 @@ interface SysnavLinkProps extends NavFaceProps {
   label: string;
   tooltip: boolean;
   fallback: boolean;
+  /** Settings is a control of its own kind (its own box in a row), named or not. */
+  settings?: boolean;
 }
 
-function SysnavLink({ to, accountId, label, tooltip, fallback, ...face }: SysnavLinkProps) {
+function SysnavLink({ to, accountId, label, tooltip, fallback, settings = false, ...face }: SysnavLinkProps) {
   return (
     <HubTooltip content={label} disabled={!tooltip}>
       <Link to={to} state={productLocationState(accountId)} aria-label={label}
         aria-current={face.active ? "page" : undefined} data-scope="sysnav" data-part="item"
-        data-kind={face.name === null ? "settings" : "destination"}
+        data-kind={settings ? "settings" : "destination"}
         data-route-focus-fallback={fallback ? "" : undefined}
         className="hub-has-scope hub-scope-sysnav hub-has-part hub-part-item">
         <NavFace {...face} />
@@ -270,9 +272,11 @@ export function SystemNav({ accountId }: { accountId: string }) {
         {entries}
         {(!vertical || !overflow) && (
           <NavEntry id="settings" folded={hidden.has("settings")}>
-            <SysnavLink to={settingsRoute} accountId={accountId} label={text.sysnav.settings}
-              name={null} icon={<Settings size={GLYPH} />} count={0} compact={compact}
-              active={isUnder(pathname, productRoutePaths.settings)} tooltip fallback={false} />
+            {/* A vertical rail names every row, Settings too; a row keeps it a gear (0.0.1 test, Horizon). */}
+            <SysnavLink to={settingsRoute} accountId={accountId} label={text.sysnav.settings} settings
+              name={vertical ? text.sysnav.settings : null} icon={<Settings size={GLYPH} />} count={0}
+              compact={compact} active={isUnder(pathname, productRoutePaths.settings)}
+              tooltip={!vertical || compact} fallback={false} />
           </NavEntry>
         )}
         {(!vertical || overflow) && (

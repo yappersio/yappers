@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { dockWindow, insertWindow, removeWindow } from "../model/tree";
-import { MAX_WORKSPACE_TEMPLATES, sourceKey, type AddWindowOptions, type Workspace, type WorkspaceDocument, type WorkspaceSource } from "../model/types";
+import { MAX_WORKSPACES, MAX_WORKSPACE_TEMPLATES, sourceKey, type AddWindowOptions, type Workspace, type WorkspaceDocument, type WorkspaceSource } from "../model/types";
 import { createWorkspace, createWorkspaceDocument, parseWorkspace, parseWorkspaceDocument, validWorkspaceName, WORKSPACE_MAX_BYTES, workspaceStorageKey } from "./persistence";
 
 export interface WorkspaceState { accountId: string | null; document: WorkspaceDocument; hydrated: boolean; error: "read" | "write" | "invalid" | null }
@@ -54,7 +54,23 @@ export function createWorkspaceStore(getStorage: () => WorkspaceStorage = () => 
     },
     closeWindow(windowId: string, workspaceId = state.document.activeWorkspaceId) { return store.updateWorkspace(workspaceId, current => removeWindow(current, windowId)); },
     renameWorkspace(id: string, name: string) { return validWorkspaceName(name) && store.updateWorkspace(id, current => current.name === name ? current : { ...current, name }); },
-    clearWorkspace(id: string) { return store.updateWorkspace(id, current => createWorkspace(id, current.name)); },
+    /** Adds a canvas at the end of the strip and opens it; null at the cap. */
+    addWorkspace(name: string): string | null {
+      if (!state.hydrated || !validWorkspaceName(name) || state.document.order.length >= MAX_WORKSPACES) return null;
+      const id = uniqueId("workspace");
+      return commit({ ...state.document, activeWorkspaceId: id, order: [...state.document.order, id],
+        workspaces: { ...state.document.workspaces, [id]: createWorkspace(id, name) } }) ? id : null;
+    },
+    /** Deletes a canvas (never the last one); deleting the open one opens its neighbour. */
+    removeWorkspace(id: string): boolean {
+      const { order, workspaces, activeWorkspaceId } = state.document;
+      const index = order.indexOf(id);
+      if (index < 0 || order.length <= 1) return false;
+      const nextOrder = order.filter(key => key !== id);
+      const { [id]: _removed, ...rest } = workspaces;
+      const active = activeWorkspaceId === id ? nextOrder[Math.min(index, nextOrder.length - 1)] : activeWorkspaceId;
+      return commit({ ...state.document, order: nextOrder, workspaces: rest, activeWorkspaceId: active });
+    },
     saveTemplate(name: string, replaceId?: string): string | null {
       if (!validWorkspaceName(name) || !state.hydrated) return null;
       const existing = state.document.templates.find(template => template.id === replaceId);

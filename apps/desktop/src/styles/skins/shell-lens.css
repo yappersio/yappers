@@ -936,7 +936,10 @@
     display: flex;
     align-items: center;
     gap: 14px;
-    width: 256px;
+    /* It fills the hover card and no more: a fixed width ran past the card's end padding. */
+    box-sizing: border-box;
+    inline-size: auto;
+    max-inline-size: 100%;
     padding: 14px;
     border-radius: var(--hub-radius-lg);
     background: var(--hub-surface-overlay);
@@ -1362,6 +1365,6 @@
 /* The channel list's ink insets, which the join-requests notice over it shares (#87). */
 .hub-exp-lens {
   --hub-channel-list-ink-start: 21px;
-  --hub-space-nav-end-offset: 16px;
-  --hub-channel-list-ink-end: 7px;
+  --hub-space-nav-end-offset: 1px;
+  --hub-channel-list-ink-end: 22px;
 }

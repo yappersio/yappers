@@ -55,8 +55,17 @@ header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizo
 header.hub-scope-shell.hub-part-titlebar :is(
   .hub-scope-sysnav[data-fit-axis="horizontal"] [data-destination="overflow"] > .hub-scope-icon-button,
   [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
-):is(:hover:not(:disabled), [data-pressed])::before {
+):hover:not(:disabled)::before {
   background: var(--_hit-hover);
+}
+
+/* A pressed control (the side panel shown) wears the look's selected-page fill, the one the
+   navigation's current item wears, never a colour of its own. */
+header.hub-scope-shell.hub-part-titlebar :is(
+  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+)[data-pressed]::before {
+  background: var(--hub-chrome-selected);
+  box-shadow: var(--hub-chrome-selected-edge);
 }
 
 header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizontal"]

@@ -1,5 +1,6 @@
 import { anatomyClass } from "../anatomy";
 import type { ReactNode } from "react";
+import { DESCENDER } from "./HubKbd";
 
 export type HubBadgeKind = "count" | "attention" | "dot" | "label";
 export type HubBadgeTone = "neutral" | "accent" | "positive" | "warning" | "danger" | "info";
@@ -58,7 +59,9 @@ export function HubBadge({
         </span>
       )}
       {display !== null && (
-        <span data-scope="badge" data-part="label" data-type="badge" data-numeric="" className="hub-has-scope hub-scope-badge hub-has-part hub-part-label">
+        <span data-scope="badge" data-part="label" data-type="badge" data-numeric=""
+          data-trim={DESCENDER.test(display) ? undefined : ""}
+          className="hub-has-scope hub-scope-badge hub-has-part hub-part-label">
           {display}
         </span>
       )}
