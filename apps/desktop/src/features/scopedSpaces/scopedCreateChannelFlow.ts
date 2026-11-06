@@ -14,6 +14,7 @@ import type {
 import type { MessageCatalog } from "../../i18n/types";
 
 import { moveScopedChannelAction } from "./scopedCategoryActions";
+import { syncScopedChannelPermissionsAction } from "./scopedChannelPermissionsActions";
 import { scopedChannelAccessChoice, scopedGranteeKey } from "./scopedChannelAccessModel";
 import { scopedChannelMoveToCategoryNeighbors } from "./scopedChannelOrder";
 import { createScopedChannelAction } from "./scopedSpaceActions";
@@ -172,12 +173,16 @@ function categoryChannelIds(spaceId: string, categoryId: string): string[] {
 
 /**
  * Makes the channel when it does not exist yet, then moves it to the end of
- * the chosen category, when one is chosen.
+ * the chosen category, when one is chosen. A creator who manages roles
+ * (`syncWithCategory`) has the channel follow that category at once, so a
+ * channel made in a category starts synced with it (0.0.1 test #39); a refusal
+ * of that is not shown, the channel simply keeps rules of its own.
  */
 export async function attemptCreateChannel(
   state: CreateChannelState,
   spaceId: string,
   messages: MessageCatalog,
+  syncWithCategory: boolean,
 ): Promise<CreateChannelAttempt> {
   const text = messages.scopedSpaces;
   let channelId = state.createdChannelId;
@@ -203,6 +208,9 @@ export async function attemptCreateChannel(
     state.categoryId,
     scopedChannelMoveToCategoryNeighbors(categoryChannelIds(spaceId, state.categoryId), channelId),
   );
+  if (moved.ok && syncWithCategory) {
+    await syncScopedChannelPermissionsAction(scopedSpaceQueryStore, spaceId, channelId);
+  }
   return {
     kind: "created",
     channelId,

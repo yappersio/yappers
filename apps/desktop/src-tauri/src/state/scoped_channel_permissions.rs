@@ -116,6 +116,17 @@ pub struct ScopedChannelPermissionsResponse {
     synced: bool,
     /// The live category the channel sits in.
     category_id: Option<String>,
+    /// ADR 0061: the category whose overrides apply, wherever the channel
+    /// sits (another one, or a deleted one, until it is synced again).
+    source: Option<ScopedPermissionSourceDto>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScopedPermissionSourceDto {
+    category_id: String,
+    name: String,
+    archived: bool,
 }
 
 /// ADR 0061: a category's overrides, with the local account's Space-wide
@@ -158,6 +169,11 @@ fn scoped_channel_permissions_response(
         category_id: held
             .category_id
             .map(|category_id| encode_id(category_id.as_bytes())),
+        source: held.source.map(|source| ScopedPermissionSourceDto {
+            category_id: encode_id(source.category_id.as_bytes()),
+            name: source.name,
+            archived: source.archived,
+        }),
     }
 }
 
@@ -306,6 +322,23 @@ impl DesktopState {
         let scoped = self.app.scoped_rooms();
         self.scoped_role_write(|device, now| {
             scoped.sync_channel_permissions(device, room_id, channel_id, now)
+        })
+        .await
+        .map(ScopedOperationResponse::new)
+    }
+
+    /// ADR 0061: a channel following a category keeps what applies now as
+    /// its own. Needs `manage_roles`.
+    pub async fn scoped_keep_own_channel_permissions(
+        &self,
+        space_id: String,
+        channel_id: String,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let scoped = self.app.scoped_rooms();
+        self.scoped_role_write(|device, now| {
+            scoped.keep_own_channel_permissions(device, room_id, channel_id, now)
         })
         .await
         .map(ScopedOperationResponse::new)

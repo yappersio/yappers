@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   scopedCategoryPermissions,
   scopedChannelPermissions,
+  scopedKeepOwnChannelPermissions,
   scopedSetCategoryPermissionOverride,
   scopedSetChannelPermissionOverride,
   scopedSyncChannelPermissions,
@@ -18,7 +19,7 @@ const CHANNEL_ID = "2".repeat(64);
 const ROLE_ID = "3".repeat(64);
 const OPERATION_ID = "4".repeat(64);
 const CATEGORY_ID = "5".repeat(64);
-const STATE = { synced: false, categoryId: null };
+const STATE = { synced: false, categoryId: null, source: null };
 
 const EVERYONE_LAYER = { target: { kind: "everyone" }, allow: [], deny: ["stream"] };
 const ROLE_LAYER = {
@@ -45,6 +46,7 @@ describe("scopedChannelPermissions", () => {
       overrides: [EVERYONE_LAYER, ROLE_LAYER],
       synced: true,
       categoryId: CATEGORY_ID,
+      source: { categoryId: CATEGORY_ID, name: "Chat", archived: false },
     };
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedChannelPermissions(SPACE_ID, CHANNEL_ID)).resolves.toEqual(response);
@@ -86,9 +88,13 @@ describe("scopedChannelPermissions", () => {
       },
     ],
     ["an override with an extra key", { permissions: [], everyone: [], overrides: [{ ...ROLE_LAYER, mode: 1 }], ...STATE }],
-    ["a missing synced flag", { permissions: [], everyone: [], overrides: [], categoryId: null }],
-    ["a non-boolean synced flag", { permissions: [], everyone: [], overrides: [], synced: 1, categoryId: null }],
-    ["a bad category id", { permissions: [], everyone: [], overrides: [], synced: false, categoryId: "x" }],
+    ["a missing source", { permissions: [], everyone: [], overrides: [], synced: false, categoryId: null }],
+    ["a source with an extra key", { permissions: [], everyone: [], overrides: [], synced: false, categoryId: null, source: { categoryId: CATEGORY_ID, name: "Chat", archived: false, x: 1 } }],
+    ["a source with a bad id", { permissions: [], everyone: [], overrides: [], synced: false, categoryId: null, source: { categoryId: "x", name: "Chat", archived: false } }],
+    ["a source with a non-boolean archived", { permissions: [], everyone: [], overrides: [], synced: false, categoryId: null, source: { categoryId: CATEGORY_ID, name: "Chat", archived: 1 } }],
+    ["a missing synced flag", { permissions: [], everyone: [], overrides: [], categoryId: null, source: null }],
+    ["a non-boolean synced flag", { permissions: [], everyone: [], overrides: [], synced: 1, categoryId: null, source: null }],
+    ["a bad category id", { permissions: [], everyone: [], overrides: [], synced: false, categoryId: "x", source: null }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedChannelPermissions(SPACE_ID, CHANNEL_ID)).rejects.toThrow();
@@ -219,6 +225,24 @@ describe("scopedSyncChannelPermissions", () => {
 
   it("pre-validates the ids", async () => {
     await expect(scopedSyncChannelPermissions(SPACE_ID, "short")).rejects.toThrow("channelId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+});
+
+describe("scopedKeepOwnChannelPermissions", () => {
+  it("asks the backend to make what applies the channel's own", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    await expect(scopedKeepOwnChannelPermissions(SPACE_ID, CHANNEL_ID)).resolves.toEqual({
+      operationId: OPERATION_ID,
+    });
+    expect(invoke).toHaveBeenCalledWith("scoped_keep_own_channel_permissions", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+    });
+  });
+
+  it("pre-validates the ids", async () => {
+    await expect(scopedKeepOwnChannelPermissions("short", CHANNEL_ID)).rejects.toThrow("spaceId is invalid");
     expect(invoke).not.toHaveBeenCalled();
   });
 });

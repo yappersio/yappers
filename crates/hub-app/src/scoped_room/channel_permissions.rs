@@ -20,10 +20,21 @@ pub struct ScopedChannelPermissions {
     pub everyone: RoomPermissions,
     /// The overrides that apply: the category's while `synced`.
     pub overrides: Vec<ScopedChannelPermissionOverride>,
-    /// Whether the channel follows its live category's overrides.
+    /// Whether the channel follows the live category it sits in.
     pub synced: bool,
     /// The live (not deleted) category the channel sits in.
     pub category_id: Option<RoomCategoryId>,
+    /// The category whose overrides apply, wherever the channel sits: it
+    /// may be another one, or a deleted one, until the channel is synced
+    /// again or keeps its own.
+    pub source: Option<ScopedPermissionSource>,
+}
+/// ADR 0061: the category a channel follows, as its settings show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedPermissionSource {
+    pub category_id: RoomCategoryId,
+    pub name: String,
+    pub archived: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedCategoryPermissions {
@@ -66,8 +77,17 @@ impl ScopedRoomUseCases {
                     .category(*category)
                     .is_some_and(|category| !category.archived)
             });
-        let synced =
-            category_id.is_some() && state.channel_permission_source(channel_id) == category_id;
+        let source_id = state.channel_permission_source(channel_id);
+        let synced = category_id.is_some() && source_id == category_id;
+        let source = source_id.and_then(|category_id| {
+            state
+                .category(category_id)
+                .map(|category| ScopedPermissionSource {
+                    category_id,
+                    name: category.name.as_str().to_owned(),
+                    archived: category.archived,
+                })
+        });
         Ok(ScopedChannelPermissions {
             account_id,
             permissions,
@@ -82,6 +102,7 @@ impl ScopedRoomUseCases {
                 .collect(),
             synced,
             category_id,
+            source,
         })
     }
 

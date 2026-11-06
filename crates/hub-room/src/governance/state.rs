@@ -355,9 +355,9 @@ pub struct GovernanceState {
     >,
     /// ADR 0061: each channel synced with a category, to that category.
     permission_sources: Sharded<RoomChannelId, RoomCategoryId>,
-    /// ADR 0061: each channel whose latest sync record says it keeps its
-    /// own overrides.
-    own_permissions: Sharded<RoomChannelId, ()>,
+    /// ADR 0061: each channel's latest sync record's category, `None` for
+    /// one keeping its own overrides; absent without a sync record.
+    permission_syncs: Sharded<RoomChannelId, Option<RoomCategoryId>>,
     // What each account gives.
     /// Every account with an effective incarnation, to its incarnations.
     incarnations: Sharded<AccountId, BTreeSet<RoomOperationId>>,
@@ -426,7 +426,7 @@ impl GovernanceState {
             own_overrides: Sharded::default(),
             category_overrides: Sharded::default(),
             permission_sources: Sharded::default(),
-            own_permissions: Sharded::default(),
+            permission_syncs: Sharded::default(),
             incarnations: Sharded::default(),
             members: Sharded::default(),
             role_member_counts: Sharded::default(),
@@ -508,7 +508,7 @@ impl GovernanceState {
             own_overrides,
             category_overrides,
             permission_sources,
-            own_permissions,
+            permission_syncs,
             incarnations,
             members,
             role_member_counts,
@@ -789,8 +789,14 @@ impl GovernanceState {
         let mut rows: Vec<Vec<u8>> = Vec::new();
         let mut push = |entry: CheckpointEntry| rows.push(entry.into_bytes());
         let id = channel.as_bytes();
-        if self.own_permissions.contains_key(&channel) {
-            push(CheckpointEntry::new(row::PERMISSION_SYNC).id(id));
+        if let Some(synced) = self.permission_syncs.get(&channel) {
+            let entry = CheckpointEntry::new(row::PERMISSION_SYNC)
+                .id(id)
+                .flag(synced.is_some());
+            push(match synced {
+                Some(category) => entry.id(category.as_bytes()),
+                None => entry,
+            });
         }
         if let Some(overrides) = self.own_overrides.get(&channel) {
             use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
@@ -959,37 +965,11 @@ fn current_among(
         .max_by_key(|node| conflict_key(ctx, *node))
 }
 
-/// ADR 0061: what a channel's latest sync record says -- `Some(true)` synced
-/// with its category, `Some(false)` keeping its own overrides -- or `None`
-/// without one.
-pub(in crate::governance) fn permission_sync(
-    ctx: &Ctx<'_>,
-    channel: RoomChannelId,
-) -> Option<bool> {
-    use hub_core::room_scoped_governance::ChannelField;
-    let sync = SubjectId::ChannelField(channel, ChannelField::PermissionSync.code());
-    let node = current(ctx, sync, |action| {
-        matches!(action, Action::ChannelPermissionSyncSet(_))
-    })?;
-    match &ctx.graph().nodes[node].action {
-        Action::ChannelPermissionSyncSet(set) => Some(set.synced),
-        _ => None,
-    }
-}
-
-/// ADR 0061: the category a channel's current placement names, once that
-/// category was created. An archived category still counts, so deleting a
-/// category changes no channel's permissions.
-fn placed_category(ctx: &Ctx<'_>, channel: RoomChannelId) -> Option<RoomCategoryId> {
-    use hub_core::room_scoped_governance::ChannelField;
-    let placement = SubjectId::ChannelField(channel, ChannelField::Placement.code());
-    let placed = current(ctx, placement, |action| {
-        matches!(action, Action::ChannelPlacementSet(_))
-    })?;
-    let Action::ChannelPlacementSet(set) = &ctx.graph().nodes[placed].action else {
-        return None;
-    };
-    let category = set.category_id?;
+/// ADR 0061: the category `category_id` names, when it was created: a bogus
+/// or never-created one applies nothing. An archived one still applies to
+/// the channels synced with it until they are synced again.
+fn created_category(ctx: &Ctx<'_>, category_id: Option<RoomCategoryId>) -> Option<RoomCategoryId> {
+    let category = category_id?;
     let created = ctx
         .subject(SubjectId::Category(category))
         .iter()
@@ -1000,25 +980,53 @@ fn placed_category(ctx: &Ctx<'_>, channel: RoomChannelId) -> Option<RoomCategory
     created.then_some(category)
 }
 
-/// ADR 0061: the category whose overrides apply in `channel`: the one it is
-/// placed in, unless its latest sync record keeps its own.
+/// ADR 0061: a channel's latest effective sync record, if any.
+pub(in crate::governance) fn permission_sync(
+    ctx: &Ctx<'_>,
+    channel: RoomChannelId,
+) -> Option<NodeId> {
+    use hub_core::room_scoped_governance::ChannelField;
+    let sync = SubjectId::ChannelField(channel, ChannelField::PermissionSync.code());
+    current(ctx, sync, |action| {
+        matches!(action, Action::ChannelPermissionSyncSet(_))
+    })
+}
+
+fn synced_to(ctx: &Ctx<'_>, sync: NodeId) -> Option<RoomCategoryId> {
+    match &ctx.graph().nodes[sync].action {
+        Action::ChannelPermissionSyncSet(set) => created_category(ctx, set.category_id),
+        _ => None,
+    }
+}
+
+/// ADR 0061: the category whose overrides apply in `channel` now: the one
+/// its latest sync record names. Placement plays no part, so a move never
+/// changes a channel's permissions; with no sync record its own apply.
 pub(in crate::governance) fn inherited_category(
     ctx: &Ctx<'_>,
     channel: RoomChannelId,
 ) -> Option<RoomCategoryId> {
-    if permission_sync(ctx, channel) == Some(false) {
-        return None;
-    }
-    placed_category(ctx, channel)
+    synced_to(ctx, permission_sync(ctx, channel)?)
 }
 
-/// ADR 0061: whether a channel's own overrides apply: its latest sync record
-/// keeps them, or it has none and sits in no category.
-pub(in crate::governance) fn keeps_own_permissions(ctx: &Ctx<'_>, channel: RoomChannelId) -> bool {
-    match permission_sync(ctx, channel) {
-        Some(synced) => !synced,
-        None => placed_category(ctx, channel).is_none(),
-    }
+/// ADR 0061: the category whose overrides applied in `channel` as of
+/// `node`: the one named by the latest effective sync record in `node`'s
+/// causal past, so a later sync never rewrites how an earlier record is
+/// judged.
+pub(in crate::governance) fn inherited_category_at(
+    ctx: &Ctx<'_>,
+    node: NodeId,
+    channel: RoomChannelId,
+) -> Option<RoomCategoryId> {
+    use hub_core::room_scoped_governance::ChannelField;
+    let subject = SubjectId::ChannelField(channel, ChannelField::PermissionSync.code());
+    let seen = current_among(ctx, subject, |sync| {
+        matches!(
+            ctx.graph().nodes[sync].action,
+            Action::ChannelPermissionSyncSet(_)
+        ) && ctx.graph().in_past(node, sync)
+    })?;
+    synced_to(ctx, seen)
 }
 
 /// The effective records of `subject`.
@@ -2304,11 +2312,15 @@ impl GovernanceState {
         self.permission_sources.get(&channel_id).copied()
     }
 
-    /// ADR 0061: whether the channel's latest sync record keeps its own
-    /// overrides, explicitly.
+    /// ADR 0061: what the channel's latest sync record names: `Some(None)`
+    /// keeping its own overrides, `Some(Some(category))` following that
+    /// category (applied only once it was created), `None` without one.
     #[must_use]
-    pub fn channel_keeps_own_permissions(&self, channel_id: RoomChannelId) -> bool {
-        self.own_permissions.contains_key(&channel_id)
+    pub fn channel_permission_sync(
+        &self,
+        channel_id: RoomChannelId,
+    ) -> Option<Option<RoomCategoryId>> {
+        self.permission_syncs.get(&channel_id).copied()
     }
 
     /// ADR 0061: a category's current overrides, active targets only.

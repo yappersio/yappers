@@ -20,6 +20,7 @@ import {
 } from "./scopedChannelOrder";
 import { createRowLongPress, swallowNextClick } from "./scopedRowLongPress";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
+import { useScopedMoveSyncQuestion } from "./useScopedMoveSyncQuestion";
 import type { ScopedChannelGroup } from "./scopedSpaceViewModel";
 
 export interface ScopedChannelMoves {
@@ -55,6 +56,7 @@ export function useScopedChannelMoves(
 ): ScopedChannelMoves {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
+  const askSync = useScopedMoveSyncQuestion(spaceId);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
 
@@ -81,6 +83,13 @@ export function useScopedChannelMoves(
       );
       inFlight.current = false;
       setBusy(false);
+      if (result.ok) {
+        // A move changes no permissions: a manager is asked whether the channel follows its new category.
+        void askSync(channel, channel.categoryId, {
+          categoryId,
+          name: categories.find((category) => category.categoryId === categoryId)?.name ?? null,
+        });
+      }
       if (!result.ok) {
         toast.show({
           tone: "danger",
@@ -158,7 +167,7 @@ export function useScopedChannelMoves(
       targets,
       menuEntries,
     };
-  }, [busy, categories, channel, groups, spaceId, text]);
+  }, [askSync, busy, categories, channel, groups, spaceId, text]);
 }
 
 /** Alt+ArrowUp/ArrowDown on a focused channel row moves it, the accessible

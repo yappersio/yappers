@@ -38,6 +38,7 @@ import {
   array,
   assertBoolean,
   assertClosedValue,
+  assertNonEmptyString,
   assertScopedId,
   exactKeys,
   parseScopedOperationResponse,
@@ -81,10 +82,21 @@ export interface ScopedChannelPermissions {
    * synced channel states its category's.
    */
   overrides: ScopedChannelPermissionOverride[];
-  /** Whether the channel inherits its category's permissions (it has no overrides of its own). */
+  /** Whether the channel follows the live category it sits in (`source.categoryId === categoryId`). */
   synced: boolean;
   /** The live category the channel sits in; `null` while it is uncategorised. */
   categoryId: string | null;
+  /**
+   * The category whose overrides apply, wherever the channel sits: it may be another category, or
+   * a deleted one (`archived`). `null` while the channel keeps overrides of its own.
+   */
+  source: ScopedChannelPermissionsSource | null;
+}
+
+export interface ScopedChannelPermissionsSource {
+  categoryId: string;
+  name: string;
+  archived: boolean;
 }
 
 /** A category's permissions: the same layers as a channel's, which its synced channels inherit. */
@@ -127,11 +139,12 @@ function parseScopedChannelPermissions(value: unknown): ScopedChannelPermissions
   const response = record(value, "Scoped channel permissions response");
   exactKeys(
     response,
-    ["permissions", "everyone", "overrides", "synced", "categoryId"],
+    ["permissions", "everyone", "overrides", "synced", "categoryId", "source"],
     "Scoped channel permissions response",
   );
   assertBoolean(response.synced, "Scoped channel permissions synced");
   if (response.categoryId !== null) assertScopedId(response.categoryId, "categoryId");
+  const source = parseScopedChannelPermissionsSource(response.source);
   return {
     permissions: parseScopedPermissionList(
       response.permissions,
@@ -143,7 +156,18 @@ function parseScopedChannelPermissions(value: unknown): ScopedChannelPermissions
     ),
     synced: response.synced,
     categoryId: response.categoryId,
+    source,
   };
+}
+
+function parseScopedChannelPermissionsSource(value: unknown): ScopedChannelPermissionsSource | null {
+  if (value === null) return null;
+  const source = record(value, "Scoped channel permissions source");
+  exactKeys(source, ["categoryId", "name", "archived"], "Scoped channel permissions source");
+  assertScopedId(source.categoryId, "categoryId");
+  assertNonEmptyString(source.name, "Scoped channel permissions source name");
+  assertBoolean(source.archived, "Scoped channel permissions source archived");
+  return { categoryId: source.categoryId, name: source.name, archived: source.archived };
 }
 
 function parseScopedCategoryPermissions(value: unknown): ScopedCategoryPermissions {
@@ -260,8 +284,8 @@ export async function scopedSetCategoryPermissionOverride(
 }
 
 /**
- * "Sync with category": clears the channel's own overrides so it inherits its category's again.
- * Needs `manage_roles`; refused for a channel in no category.
+ * "Sync with category": the channel follows the live category it sits in now, whose rules then
+ * apply to it. Needs `manage_roles`; refused for a channel in no category.
  */
 export async function scopedSyncChannelPermissions(
   spaceId: string,
@@ -270,6 +294,22 @@ export async function scopedSyncChannelPermissions(
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   return invoke<unknown>("scoped_sync_channel_permissions", { spaceId, channelId }).then(
+    parseScopedOperationResponse,
+  );
+}
+
+/**
+ * "Keep as own": a channel that follows a category keeps what applies now as overrides of its own,
+ * so nothing changes for members. Needs `manage_roles`; refused (`scoped_rejected`) for a channel
+ * that follows no category.
+ */
+export async function scopedKeepOwnChannelPermissions(
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  return invoke<unknown>("scoped_keep_own_channel_permissions", { spaceId, channelId }).then(
     parseScopedOperationResponse,
   );
 }

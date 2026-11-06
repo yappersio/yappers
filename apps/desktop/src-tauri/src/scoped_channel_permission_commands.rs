@@ -78,3 +78,15 @@ pub async fn scoped_sync_channel_permissions(
         .await
         .map_err(Into::into)
 }
+
+#[tauri::command]
+pub async fn scoped_keep_own_channel_permissions(
+    space_id: String,
+    channel_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_keep_own_channel_permissions(space_id, channel_id)
+        .await
+        .map_err(Into::into)
+}

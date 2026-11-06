@@ -253,19 +253,21 @@ async fn membership(exec: &Exec, space: &Value) -> Result<Value, String> {
     Ok(incarnation)
 }
 
-/// ADR 0061 (0.0.1 test #39): a category's override reaches a channel
-/// synced with it on another account's device, not one keeping its own; a
-/// sync puts the category's back; a channel placed in a category starts
-/// synced. Each step is read on the member's device, over the network.
+/// ADR 0061 (0.0.1 test #39): a category's override reaches a channel only
+/// while its latest sync names that category; a move alone never changes a
+/// channel's permissions; a sync does; keeping its own changes nothing for
+/// members. Each step is read on the member's device, over the network.
 async fn categories(exec: &Exec, owner: &str, member: &str, space: &Value) -> Result<(), String> {
-    let category = call(
-        exec,
-        owner,
-        "create_category",
-        json!({"spaceId":space,"name":"coverage-category"}),
-    )
-    .await?["categoryId"]
-        .clone();
+    let new_category = |name: &'static str| {
+        let input = json!({"spaceId":space,"name":name});
+        async move {
+            call(exec, owner, "create_category", input)
+                .await
+                .map(|v| v["categoryId"].clone())
+        }
+    };
+    let category = new_category("coverage-category").await?;
+    let other = new_category("coverage-other").await?;
     let mut channels = Vec::new();
     for name in ["cat-synced", "cat-own"] {
         let input = json!({"spaceId":space,"name":name});
@@ -275,32 +277,41 @@ async fn categories(exec: &Exec, owner: &str, member: &str, space: &Value) -> Re
         channels.push(channel);
     }
     let (synced, own) = (&channels[0], &channels[1]);
+    // A channel created in a category starts synced through its creator's sync.
+    call(
+        exec,
+        owner,
+        "sync_channel",
+        json!({"spaceId":space,"channelId":synced}),
+    )
+    .await?;
     let held = |v: &Value, name: &str| {
         v["permissions"]
             .as_array()
             .is_some_and(|p| p.iter().any(|x| x == name))
     };
-    // A channel placed in a category starts synced.
-    let input = json!({"spaceId":space,"channelId":synced});
-    poll(exec, member, "channel_permissions", input, |v| {
-        v["synced"] == true && v["categoryId"] == category
+    let read = |channel: &Value| json!({"spaceId":space,"channelId":channel});
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        v["synced"] == true && v["source"]["categoryId"] == category
     })
     .await?;
-    // Editing a synced channel makes it keep its own.
+    // Without a sync the channel keeps its own, wherever it sits.
+    poll(exec, member, "channel_permissions", read(own), |v| {
+        v["synced"] == false && v["source"].is_null() && v["categoryId"] == category
+    })
+    .await?;
     let input = json!({"spaceId":space,"channelId":own,
         "target":{"kind":"everyone"},"allow":[],"deny":["add_reactions"]});
     call(exec, owner, "set_channel_override", input).await?;
     let input = json!({"spaceId":space,"categoryId":category,
         "target":{"kind":"everyone"},"allow":[],"deny":["attach_files"]});
     call(exec, owner, "set_category_override", input).await?;
-    let input = json!({"spaceId":space,"channelId":synced});
-    poll(exec, member, "channel_permissions", input, |v| {
-        v["synced"] == true && !held(v, "attach_files") && held(v, "add_reactions")
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        !held(v, "attach_files") && held(v, "add_reactions")
     })
     .await?;
-    let input = json!({"spaceId":space,"channelId":own});
-    poll(exec, member, "channel_permissions", input, |v| {
-        v["synced"] == false && held(v, "attach_files") && !held(v, "add_reactions")
+    poll(exec, member, "channel_permissions", read(own), |v| {
+        held(v, "attach_files") && !held(v, "add_reactions")
     })
     .await?;
     // A plain member changes no category.
@@ -312,27 +323,33 @@ async fn categories(exec: &Exec, owner: &str, member: &str, space: &Value) -> Re
     {
         return Err("plain member changed a category's permissions".into());
     }
-    // Sync puts the category's overrides back in place of the channel's own.
-    call(
-        exec,
-        owner,
-        "sync_channel",
-        json!({"spaceId":space,"channelId":own}),
-    )
+    // A move alone changes nothing: the moved channel still follows its
+    // first category.
+    let input = json!({"spaceId":space,"channelId":synced,"categoryId":other});
+    call(exec, owner, "move_channel", input).await?;
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        v["categoryId"] == other
+            && v["synced"] == false
+            && v["source"]["categoryId"] == category
+            && !held(v, "attach_files")
+    })
     .await?;
-    let input = json!({"spaceId":space,"channelId":own});
-    poll(exec, member, "channel_permissions", input, |v| {
+    // A sync to the new category does change it.
+    call(exec, owner, "sync_channel", read(synced)).await?;
+    poll(exec, member, "channel_permissions", read(synced), |v| {
+        v["synced"] == true && v["source"]["categoryId"] == other && held(v, "attach_files")
+    })
+    .await?;
+    // Sync sets the channel's own overrides aside for the category's.
+    call(exec, owner, "sync_channel", read(own)).await?;
+    poll(exec, member, "channel_permissions", read(own), |v| {
         v["synced"] == true && !held(v, "attach_files") && held(v, "add_reactions")
     })
     .await?;
-    // A channel created in the category later follows it at once.
-    let input = json!({"spaceId":space,"name":"cat-new"});
-    let fresh = call(exec, owner, "create_channel", input).await?["channelId"].clone();
-    let input = json!({"spaceId":space,"channelId":fresh,"categoryId":category});
-    call(exec, owner, "move_channel", input).await?;
-    let input = json!({"spaceId":space,"channelId":fresh});
-    poll(exec, member, "channel_permissions", input, |v| {
-        v["synced"] == true && !held(v, "attach_files")
+    // Keeping its own copies what applies: members see no change.
+    call(exec, owner, "keep_own_channel", read(own)).await?;
+    poll(exec, member, "channel_permissions", read(own), |v| {
+        v["source"].is_null() && !held(v, "attach_files") && held(v, "add_reactions")
     })
     .await?;
     Ok(())

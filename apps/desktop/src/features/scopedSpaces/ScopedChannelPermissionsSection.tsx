@@ -25,7 +25,10 @@ import { setScopedChannelPermissionOverrideAction } from "./scopedChannelPermiss
 import {
   addableScopedTargets,
   listedScopedOverrides,
+  scopedChannelMaySyncToCategory,
+  scopedChannelStanding,
   scopedPermissionTargetName,
+  type ScopedChannelStanding,
 } from "./scopedChannelPermissionsModel";
 import type { ScopedActionResult } from "./scopedSpaceActions";
 import {
@@ -34,7 +37,7 @@ import {
   type ScopedQueryStatus,
 } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
-import { useScopedSyncChannelPermissions } from "./useScopedSyncChannelPermissions";
+import { useScopedChannelPermissionChanges } from "./useScopedSyncChannelPermissions";
 
 /**
  * The confirmation a rule's removal needs before it runs, as a request for the
@@ -102,10 +105,13 @@ export interface ScopedPermissionLayers {
 
 /** Where a channel stands against its category's rules (0.0.1 test #39). */
 export interface ScopedChannelSyncInfo {
-  synced: boolean;
-  categoryName: string;
-  /** Replaces the channel's own rules with the category's, after its own confirmation. */
+  standing: ScopedChannelStanding;
+  /** The live category the channel sits in, to sync with; `null` while it sits in none or follows it already. */
+  syncWith: string | null;
+  /** Makes the channel follow `syncWith`, after its own confirmation. */
   onSync(): void;
+  /** Makes what applies the channel's own, after its own confirmation; offered while it follows a category. */
+  onKeepOwn(): void;
 }
 
 /**
@@ -328,7 +334,7 @@ export function ScopedChannelPermissionsSection({
   const text = messages.scopedSpaces;
   const data = entry?.kind === "channelPermissions" ? entry : null;
   const stated = data?.permissions ?? null;
-  const askSync = useScopedSyncChannelPermissions(spaceId);
+  const changes = useScopedChannelPermissionChanges(spaceId);
   const layers = useMemo<ScopedPermissionLayers>(
     () => ({
       entry: data,
@@ -346,14 +352,19 @@ export function ScopedChannelPermissionsSection({
     }),
     [channelId, data, spaceId, stated],
   );
+  // Shown for a channel in a category, and for one that follows a category wherever it sits.
+  const standing = stated === null ? null : scopedChannelStanding(stated);
   const sync =
-    stated !== null && stated.categoryId !== null && categoryName !== null
-      ? {
-          synced: stated.synced,
-          categoryName,
-          onSync: () => askSync(channelId, channelName, categoryName),
-        }
-      : null;
+    stated === null || standing === null || (stated.categoryId === null && standing.kind === "own")
+      ? null
+      : {
+          standing,
+          syncWith: scopedChannelMaySyncToCategory(stated) ? categoryName : null,
+          onSync: () => {
+            if (categoryName !== null) changes.sync(channelId, channelName, categoryName);
+          },
+          onKeepOwn: () => changes.keepOwn(channelId, channelName),
+        };
   return (
     <ScopedPermissionRules
       kind="channel"

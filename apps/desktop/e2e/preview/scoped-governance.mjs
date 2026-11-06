@@ -43,16 +43,30 @@ function categoryOf(space, channel) {
   return space.categories.find((candidate) => candidate.categoryId === channel.categoryId) ?? null;
 }
 
-/** A channel with no overrides of its own inherits its category's (`synced`). */
+/**
+ * A channel follows a category only after a sync names it (`permissionSource`); moving it changes
+ * nothing, and the source may be another category or a deleted one.
+ */
 function channelSynced(space, channel) {
-  return categoryOf(space, channel) !== null && (channel.permissionOverrides ?? []).length === 0;
+  return (
+    channel.permissionSource != null &&
+    categoryOf(space, channel)?.categoryId === channel.permissionSource.categoryId
+  );
 }
 
-/** The layers that decide the channel: its own, or its category's while it is synced. */
+/** The layers that decide the channel: its source category's while it follows one, else its own. */
 function effectiveOverrides(space, channel) {
-  return channelSynced(space, channel)
-    ? layersOf(categoryOf(space, channel))
+  return channel.permissionSource != null
+    ? layersOf({ categoryId: channel.permissionSource.categoryId })
     : (channel.permissionOverrides ?? []);
+}
+
+/** The category whose layers apply, as the read states it: its name, and whether it is gone. */
+function sourceOf(space, channel) {
+  const source = channel.permissionSource;
+  if (source == null) return null;
+  const live = space.categories.find((candidate) => candidate.categoryId === source.categoryId);
+  return { categoryId: source.categoryId, name: live?.name ?? source.name, archived: live === undefined };
 }
 
 /** What the local account holds once `overrides` adjust the Space's permissions. */
@@ -512,6 +526,7 @@ export function governanceHandlers(context) {
         overrides: structuredClone(overrides),
         synced: channelSynced(space, channel),
         categoryId: categoryOf(space, channel)?.categoryId ?? null,
+        source: sourceOf(space, channel),
       };
     },
     scoped_category_permissions(args) {
@@ -530,9 +545,8 @@ export function governanceHandlers(context) {
       const channel = context.channel(space, args.channelId);
       const layer = overrideLayer(space, args);
       // A synced channel first takes a copy of its category's layers (as Discord does).
-      const base = channelSynced(space, channel)
-        ? structuredClone(layersOf(categoryOf(space, channel)))
-        : (channel.permissionOverrides ?? []);
+      const base = structuredClone(effectiveOverrides(space, channel));
+      channel.permissionSource = null;
       channel.permissionOverrides = [
         ...base.filter((override) => !sameTarget(override.target, args.target)),
         layer,
@@ -559,13 +573,28 @@ export function governanceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "manage_roles");
       const channel = context.channel(space, args.channelId);
-      if (categoryOf(space, channel) === null) refuse("scoped_rejected");
+      const category = categoryOf(space, channel);
+      if (category === null) refuse("scoped_rejected");
+      channel.permissionSource = { categoryId: category.categoryId, name: category.name };
       channel.permissionOverrides = [];
       context.invalidate(
         scope.channel(space.spaceId, channel.channelId),
         scope.space(space.spaceId),
       );
       return { operationId: context.nextId("permission-sync") };
+    },
+    scoped_keep_own_channel_permissions(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const channel = context.channel(space, args.channelId);
+      if (channel.permissionSource == null) refuse("scoped_rejected");
+      channel.permissionOverrides = structuredClone(effectiveOverrides(space, channel));
+      channel.permissionSource = null;
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: context.nextId("permission-keep-own") };
     },
     scoped_history_policy(args) {
       return { policy: context.memberSpace(args.spaceId).historyPolicy };

@@ -26,7 +26,13 @@ import {
   type ScopedChannelKind,
 } from "./scopedCreateChannelFlow";
 import { fetchScopedSpaceMembers, fetchScopedSpaceRoles } from "./scopedSpaceQueries";
-import { scopedChannelsKey, scopedMembersKey, scopedRolesKey } from "./scopedSpaceQueryRuntime";
+import { scopedSpaceCapabilities } from "./scopedSpaceCapabilities";
+import {
+  SCOPED_SPACE_LIST_KEY,
+  scopedChannelsKey,
+  scopedMembersKey,
+  scopedRolesKey,
+} from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 
 const NO_CATEGORIES: readonly ScopedCategorySummary[] = [];
@@ -70,6 +76,11 @@ export function ScopedCreateChannelDialog({
   const membersEntry = useScopedSpaceQuery(accountId, scopedMembersKey(spaceId));
   const rolesEntry = useScopedSpaceQuery(accountId, scopedRolesKey(spaceId));
   const channelsEntry = useScopedSpaceQuery(accountId, scopedChannelsKey(spaceId));
+  // A channel made in a category follows it from the start when its creator may set permissions.
+  const listEntry = useScopedSpaceQuery(accountId, SCOPED_SPACE_LIST_KEY);
+  const canManageRoles = scopedSpaceCapabilities(
+    listEntry?.kind === "spaceList" ? (listEntry.spaces.find((space) => space.spaceId === spaceId) ?? null) : null,
+  ).manageRoles;
   const members = membersEntry?.kind === "members" ? membersEntry.members : [];
   const roles = rolesEntry?.kind === "roles" ? rolesEntry.roles : [];
   const categories = channelsEntry?.kind === "channels" ? channelsEntry.categories : NO_CATEGORIES;
@@ -129,6 +140,7 @@ export function ScopedCreateChannelDialog({
           { ...state, categoryId: listedCategoryId(categories, state.categoryId) },
           spaceId,
           messages,
+          canManageRoles,
         );
         switch (attempt.kind) {
           case "nameError":

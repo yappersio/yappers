@@ -1330,18 +1330,18 @@ impl<'a> Ctx<'a> {
     }
 
     /// ADR 0061: the subject whose override records apply to `target` in
-    /// `channel`: its own while it keeps its own, its category's while it is
-    /// synced with one, none while it is synced and in no category.
+    /// `channel` now: its category's while its latest sync names one, else
+    /// its own.
     pub(super) fn effective_override_subject(
         &self,
         channel: RoomChannelId,
         target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
-    ) -> Option<SubjectId> {
-        if super::state::keeps_own_permissions(self, channel) {
-            return Some(SubjectId::Override(channel, target));
-        }
-        super::state::inherited_category(self, channel)
-            .map(|category| SubjectId::CategoryOverride(category, target))
+    ) -> SubjectId {
+        override_subject(
+            channel,
+            target,
+            super::state::inherited_category(self, channel),
+        )
     }
 
     /// A channel's effective genesis.
@@ -2024,21 +2024,22 @@ impl<'a> Ctx<'a> {
         (mask, had, losses)
     }
 
+    /// `source` is the category the channel followed as of the record
+    /// ([`super::state::inherited_category_at`]), `None` for its own.
     fn named_override_layer(
         &self,
         channel: RoomChannelId,
         target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
         named: &Named,
+        source: Option<RoomCategoryId>,
     ) -> crate::PermissionOverrideLayer {
-        let subject = self.effective_override_subject(channel, target);
+        let subject = override_subject(channel, target, source);
         let versions = named
             .overrides
             .iter()
             .copied()
             .filter(|node| {
-                self.verdict(*node).is_effective()
-                    && subject.is_some()
-                    && self.override_subject(*node) == subject
+                self.verdict(*node).is_effective() && self.override_subject(*node) == Some(subject)
             })
             .collect::<Vec<_>>();
         let mut allow = None;
@@ -2055,15 +2056,13 @@ impl<'a> Ctx<'a> {
                 deny = deny.union(version_deny);
             }
         }
-        let losses = subject
-            .map(|subject| self.override_versions_of(subject))
-            .unwrap_or_default()
+        let losses = self
+            .override_versions_of(subject)
             .into_iter()
             .filter(|loss| {
-                !versions.iter().any(|version| {
-                    version == loss
-                        || subject.is_some_and(|subject| self.dominates(*version, subject, *loss))
-                })
+                !versions
+                    .iter()
+                    .any(|version| version == loss || self.dominates(*version, subject, *loss))
             })
             .filter_map(|loss| {
                 let (dropped_allow, added_deny) = self.override_loss(loss);
@@ -2435,7 +2434,9 @@ impl<'a> Ctx<'a> {
             Kept::Missing => crate::scoped_space::judge::RecordVerdict::Missing,
             Kept::Cuts => crate::scoped_space::judge::RecordVerdict::Cuts,
         };
-        let everyone = self.named_override_layer(channel, Target::Everyone, named);
+        // ADR 0061: as of the record, once per standing.
+        let source = super::state::inherited_category_at(self, node, channel);
+        let everyone = self.named_override_layer(channel, Target::Everyone, named, source);
         let (ak, ar, dk, dr) = everyone.at(&verdict);
         if !kept_admin {
             kept = kept.difference(dk).union(ak);
@@ -2452,7 +2453,7 @@ impl<'a> Ctx<'a> {
         );
         for grant in &named.grants {
             let Some(role_id) = grant.role else { continue };
-            let layer = self.named_override_layer(channel, Target::Role { role_id }, named);
+            let layer = self.named_override_layer(channel, Target::Role { role_id }, named, source);
             let (ak, ar, dk, dr) = layer.at(&verdict);
             had = had.union(layer.had_allow);
             let losses = self.grant_losses(grant.node, grant.role, author, incarnation, Vec::new());
@@ -2992,16 +2993,45 @@ impl<'a> Ctx<'a> {
                 }
                 Ok(GovernanceVerdict::Effective)
             }
-            Action::ChannelPermissionSyncSet(_) => {
+            Action::ChannelPermissionSyncSet(sync) => {
                 let Some(channel) = self.record(node).channel() else {
                     return Ok(reject(Reason::InvalidPayload));
                 };
                 self.channel_exists(channel)?;
-                self.require_channel(
+                // ADR 0061: a sync names a category that was created; a
+                // bogus one waits and never applies.
+                if let Some(category) = sync.category_id
+                    && !self
+                        .effective_of(SubjectId::Category(category))
+                        .any(|other| {
+                            matches!(self.record(other).action, Action::CategoryCreated(_))
+                        })
+                {
+                    return Err(unresolved());
+                }
+                let standing = self.standing(node)?;
+                let verdict = self.require_channel(
                     node,
                     RoomPermissions::MANAGE_ROLES,
                     Reason::RolePermissionDenied,
-                )
+                )?;
+                if !verdict.is_effective() {
+                    return Ok(verdict);
+                }
+                // The author holds every bit the layer it switches to
+                // allows, as for an override it would write itself.
+                let layer = match sync.category_id {
+                    Some(category) => self.category_overrides(category),
+                    None => self.channel_overrides(channel),
+                };
+                let allowed = layer
+                    .values()
+                    .filter(|layer| layer.active)
+                    .fold(RoomPermissions::NONE, |bits, layer| bits.union(layer.allow));
+                if !standing.holds(allowed) {
+                    return Ok(no_effect(Reason::RoleGrantExceedsAuthor));
+                }
+                Ok(GovernanceVerdict::Effective)
             }
             Action::RoleDefined(definition) => self.require_grant(node, definition.permissions),
             Action::RoleUpdated(update) => {
@@ -5065,5 +5095,18 @@ pub(super) fn override_pair(
             Some((action.target, action.allow, action.deny))
         }
         _ => None,
+    }
+}
+
+/// ADR 0061: a channel's own override subject for `target`, or its source
+/// category's.
+fn override_subject(
+    channel: RoomChannelId,
+    target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    source: Option<RoomCategoryId>,
+) -> SubjectId {
+    match source {
+        Some(category) => SubjectId::CategoryOverride(category, target),
+        None => SubjectId::Override(channel, target),
     }
 }

@@ -35,7 +35,7 @@ pub const CHANNEL_PERMISSION_OVERRIDE_ACTION_BYTES: usize =
     1 + TARGET_BYTES + 10 + 10 + SMALL_EXTENSION_BYTES;
 pub const CATEGORY_PERMISSION_OVERRIDE_ACTION_BYTES: usize =
     CHANNEL_PERMISSION_OVERRIDE_ACTION_BYTES + 32;
-pub const CHANNEL_PERMISSION_SYNC_ACTION_BYTES: usize = 1 + 1 + SMALL_EXTENSION_BYTES;
+pub const CHANNEL_PERMISSION_SYNC_ACTION_BYTES: usize = 1 + 1 + 32 + SMALL_EXTENSION_BYTES;
 const _: () = assert!(TARGET_BODY_BYTES >= 32 && TARGET_BODY_BYTES < 128);
 const _: () = assert!(32 + TARGET_BYTES <= UNKNOWN_SUBJECT_BODY_BYTES);
 
@@ -124,13 +124,14 @@ pub struct RoomCategoryPermissionOverrideSetAction {
     pub ext: OpaqueExtensions,
 }
 
-/// ADR 0061: `synced` makes the channel inherit its category's overrides and
-/// sets its own aside ("sync with category"); `false` makes it keep its own.
-/// A channel with no such record is synced.
+/// ADR 0061: `Some(category)` makes the channel follow that category's
+/// overrides and sets its own aside ("sync with category"); `None` makes it
+/// keep its own. A channel with no such record keeps its own; a move never
+/// changes which one applies.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomChannelPermissionSyncSetAction {
     pub version: WireVersion,
-    pub synced: bool,
+    pub category_id: Option<RoomCategoryId>,
     pub ext: OpaqueExtensions,
 }
 
@@ -217,5 +218,14 @@ impl CanonicalBody for RoomChannelPermissionSyncSetAction {
     const MAX_EXTENSION_BYTES: usize = SMALL_EXTENSION_BYTES;
     fn extensions(&self) -> Option<&dyn ExtensionRegion> {
         Some(&self.ext)
+    }
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self
+            .category_id
+            .is_some_and(|category| category.as_bytes() == &[0; 32])
+        {
+            return Err(CanonicalShapeError::new("permission sync category is zero"));
+        }
+        Ok(())
     }
 }

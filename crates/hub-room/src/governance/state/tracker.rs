@@ -934,25 +934,25 @@ impl Book {
     fn channel(&mut self, state: &mut GovernanceState, ctx: &Ctx<'_>, channel: RoomChannelId) {
         let graph = ctx.graph();
         // ADR 0061: the overrides that apply are the category's while the
-        // channel is synced with one, read by reference; its own stay for
-        // its checkpoint and for when it keeps its own again.
+        // channel's latest sync record names one, read by reference; its own
+        // otherwise. Placement plays no part.
         let own = ctx.channel_overrides(channel);
+        let sync = super::permission_sync(ctx, channel);
         let source = super::inherited_category(ctx, channel);
-        let keeps_own = super::keeps_own_permissions(ctx, channel);
-        // A synced channel in no category has none: its own records were
-        // set aside by its sync.
         let overrides = match source {
-            _ if keeps_own => own.clone(),
             Some(category) => ctx.category_overrides(category),
-            None => BTreeMap::new(),
+            None => own.clone(),
         };
         state
             .own_overrides
             .set(channel, (!own.is_empty()).then_some(own));
         state.permission_sources.set(channel, source);
-        state.own_permissions.set(
+        state.permission_syncs.set(
             channel,
-            (super::permission_sync(ctx, channel) == Some(false)).then_some(()),
+            sync.map(|node| match &graph.nodes[node].action {
+                Action::ChannelPermissionSyncSet(set) => set.category_id,
+                _ => None,
+            }),
         );
         let overrides = (!overrides.is_empty()).then_some(overrides);
         if state.view.channel_overrides.get(&channel) != overrides.as_ref() {
@@ -971,12 +971,14 @@ impl Book {
                 }
             }
             if let Some(next) = &overrides {
+                // A category's loss belongs to no one channel.
+                let holder = source.is_none().then_some(channel);
                 for (target, layer) in next {
                     for loss in &layer.losses {
                         *self.loss_holders.entry(loss.revocation_id).or_default() += 1;
                         state
                             .permission_losses
-                            .insert(loss.revocation_id, (Some(channel), *target));
+                            .insert(loss.revocation_id, (holder, *target));
                     }
                 }
             }

@@ -7,6 +7,7 @@
 // (`scopedSpaceInvalidation.ts`), and carries an override another device made.
 
 import {
+  scopedKeepOwnChannelPermissions,
   scopedSetCategoryPermissionOverride,
   scopedSetChannelPermissionOverride,
   scopedSyncChannelPermissions,
@@ -48,6 +49,21 @@ export async function syncScopedChannelPermissionsAction(
 ): Promise<ScopedActionResult> {
   try {
     await scopedSyncChannelPermissions(spaceId, channelId);
+    await fetchScopedChannelPermissions(store, spaceId, channelId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** Makes what applies to the channel now its own overrides, so it follows no category any more. */
+export async function keepOwnScopedChannelPermissionsAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedKeepOwnChannelPermissions(spaceId, channelId);
     await fetchScopedChannelPermissions(store, spaceId, channelId);
     return { ok: true };
   } catch (error) {

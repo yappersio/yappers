@@ -247,6 +247,7 @@ pub use connected_peers::{ScopedConnectedPeerIdentities, ScopedConnectedPeerIden
 mod channel_permissions;
 pub use channel_permissions::{
     ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
+    ScopedPermissionSource,
 };
 mod pins;
 mod projection;

@@ -193,8 +193,7 @@ impl ScopedRoomUseCases {
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
         use hub_core::room_permission_controls::{
-            RoomChannelPermissionOverrideSetAction, RoomChannelPermissionSyncSetAction,
-            RoomPermissionOverrideTarget as Target,
+            RoomChannelPermissionOverrideSetAction, RoomPermissionOverrideTarget as Target,
         };
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -225,51 +224,14 @@ impl ScopedRoomUseCases {
             !allow.contains(layer.allow) || !layer.deny.contains(deny)
         });
         let scope = authoring::channel_scope(room_id, channel_id);
-        let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
-        let detach = !state.channel_keeps_own_permissions(channel_id);
-        if detach {
-            let keep = RoomChannelPermissionSyncSetAction {
-                version: WireVersion::new(),
-                synced: false,
-                ext: Default::default(),
-            };
-            let control = RoomScopedControlAction::channel_permission_sync_set(&keep)?;
-            batch.push(governance::sign(
-                &self.app, device, scope, &author, &control, &batch, now_ms,
-            )?);
-            // What applies now becomes the channel's own, target by target.
-            let applying: BTreeMap<Target, (RoomPermissions, RoomPermissions)> = state
-                .permission_overrides(channel_id)
-                .map(|(target, allow, deny)| (target, (allow, deny)))
-                .collect();
-            let mut targets: Vec<Target> = applying.keys().copied().collect();
-            targets.extend(
-                state
-                    .own_permission_overrides(channel_id)
-                    .map(|(target, _, _)| target)
-                    .filter(|target| !applying.contains_key(target)),
-            );
-            for copied in targets {
-                if copied == target {
-                    continue;
-                }
-                let (allow, deny) = applying
-                    .get(&copied)
-                    .copied()
-                    .unwrap_or((RoomPermissions::NONE, RoomPermissions::NONE));
-                let action = RoomChannelPermissionOverrideSetAction {
-                    version: WireVersion::new(),
-                    target: copied,
-                    allow,
-                    deny,
-                    ext: Default::default(),
-                };
-                let control = RoomScopedControlAction::channel_permission_override_set(&action)?;
-                batch.push(governance::sign(
-                    &self.app, device, scope, &author, &control, &batch, now_ms,
-                )?);
-            }
-        }
+        // ADR 0061: a channel following a category first keeps a copy of
+        // what applies as its own; one keeping its own is edited in place.
+        let detach = state.channel_permission_source(channel_id).is_some();
+        let mut batch = if detach {
+            self.detach_batch(device, &author, &state, channel_id, Some(target), now_ms)?
+        } else {
+            Vec::new()
+        };
         let action = RoomChannelPermissionOverrideSetAction {
             version: WireVersion::new(),
             target,
@@ -294,6 +256,107 @@ impl ScopedRoomUseCases {
             authorities.insert((room_id, account_id), author);
             self.commit_operations(room_id, batch, Vec::new(), &authorities, invalidations)?;
         }
+        Ok(operation_id)
+    }
+
+    /// ADR 0061: the batch that makes a channel following a category keep
+    /// its own overrides without changing what applies: a sync record naming
+    /// no category, then a copy of every override that applies, and an empty
+    /// one for each stale own target, `skip` aside.
+    fn detach_batch(
+        &self,
+        device: &DeviceKeyBundle,
+        author: &AcceptedRoomAccountAuthority,
+        state: &GovernanceState,
+        channel_id: RoomChannelId,
+        skip: Option<hub_core::room_permission_controls::RoomPermissionOverrideTarget>,
+        now_ms: u64,
+    ) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+        use hub_core::room_permission_controls::{
+            RoomChannelPermissionOverrideSetAction, RoomChannelPermissionSyncSetAction,
+            RoomPermissionOverrideTarget as Target,
+        };
+        let scope = authoring::channel_scope(state.room_id(), channel_id);
+        let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
+        let keep = RoomChannelPermissionSyncSetAction {
+            version: WireVersion::new(),
+            category_id: None,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::channel_permission_sync_set(&keep)?;
+        batch.push(governance::sign(
+            &self.app, device, scope, author, &control, &batch, now_ms,
+        )?);
+        let applying: BTreeMap<Target, (RoomPermissions, RoomPermissions)> = state
+            .permission_overrides(channel_id)
+            .map(|(target, allow, deny)| (target, (allow, deny)))
+            .collect();
+        let mut targets: Vec<Target> = applying.keys().copied().collect();
+        targets.extend(
+            state
+                .own_permission_overrides(channel_id)
+                .map(|(target, _, _)| target)
+                .filter(|target| !applying.contains_key(target)),
+        );
+        for copied in targets {
+            if Some(copied) == skip {
+                continue;
+            }
+            let (allow, deny) = applying
+                .get(&copied)
+                .copied()
+                .unwrap_or((RoomPermissions::NONE, RoomPermissions::NONE));
+            let action = RoomChannelPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                target: copied,
+                allow,
+                deny,
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::channel_permission_override_set(&action)?;
+            batch.push(governance::sign(
+                &self.app, device, scope, author, &control, &batch, now_ms,
+            )?);
+        }
+        Ok(batch)
+    }
+
+    /// ADR 0061: makes a channel that follows a category (an archived one
+    /// too) keep its own overrides, with what applies now copied, so nothing
+    /// changes for its members. Needs `manage_roles` and every bit copied.
+    pub fn keep_own_channel_permissions(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let (author, state) = self.role_author_state(room_id)?;
+        let account_id = author.account_id();
+        super::channel_settings::require_live_channel(&state, channel_id)?;
+        if state.channel_lane_basis(channel_id, account_id).is_none() {
+            return Err(ScopedRoomError::NoChannelAccess {
+                room_id,
+                channel_id,
+                account_id,
+            });
+        }
+        require_grantable(&state, account_id, RoomPermissions::NONE)?;
+        if state.channel_permission_source(channel_id).is_none() {
+            return Err(ScopedRoomError::Rejected(
+                ScopedRejectReason::UnknownCategory,
+            ));
+        }
+        let batch = self.detach_batch(device, &author, &state, channel_id, None, now_ms)?;
+        let operation_id = batch[0].unsigned.operation_id;
+        let mut invalidations = role_invalidations(room_id);
+        invalidations.push(StateInvalidationScope::SpaceChannel {
+            room_id,
+            channel_id,
+        });
+        self.author_loss_batch(device, author, batch, false, invalidations, now_ms)?;
         Ok(operation_id)
     }
 
@@ -379,22 +442,24 @@ impl ScopedRoomUseCases {
             });
         }
         require_grantable(&state, account_id, RoomPermissions::NONE)?;
-        let placed = state
+        // The live category the channel sits in: a sync names it, and from
+        // then on a move changes nothing until the next sync.
+        let Some(category) = state
             .channel_placement(channel_id)
             .and_then(|placement| placement.category_id)
-            .is_some_and(|category| {
+            .filter(|category| {
                 state
-                    .category(category)
+                    .category(*category)
                     .is_some_and(|category| !category.archived)
-            });
-        if !placed {
+            })
+        else {
             return Err(ScopedRoomError::Rejected(
                 ScopedRejectReason::UnknownCategory,
             ));
-        }
+        };
         let action = RoomChannelPermissionSyncSetAction {
             version: WireVersion::new(),
-            synced: true,
+            category_id: Some(category),
             ext: Default::default(),
         };
         let control = RoomScopedControlAction::channel_permission_sync_set(&action)?;

@@ -28,9 +28,23 @@ pub(super) fn recipient(
 }
 /// Whether `account` held report moderation at `at`, now or through a since-lost grant.
 pub(super) fn moderator_at(state: &GovernanceState, account: AccountId, at: u64) -> bool {
-    if is_report_moderator(state, account) {
-        return true;
-    }
+    is_report_moderator(state, account) || granted_moderation_at(state, account, at)
+}
+/// #49: whether `account` was staff at `at` -- the owner then, or a holder of
+/// report moderation then -- judged at that time only, never by its status
+/// now, so neither a later promotion nor a later demotion moves the answer.
+pub(super) fn staff_at(state: &GovernanceState, account: AccountId, at: u64) -> bool {
+    use hub_room::GovernanceView;
+    let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
+    let owner_then = state.owner().is_some_and(|(owner, _)| owner == account)
+        && state
+            .owner_record()
+            .and_then(|record| state.created_at(record))
+            .is_none_or(|start| start <= at.saturating_add(skew));
+    owner_then || granted_moderation_at(state, account, at)
+}
+/// Whether a grant `account` held at `at` gave report moderation then.
+fn granted_moderation_at(state: &GovernanceState, account: AccountId, at: u64) -> bool {
     let skew = hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
     state.account_incarnations(account).any(|membership| {
         state.incarnation_grants(account, membership).any(|grant| {
@@ -119,7 +133,7 @@ pub(super) fn verified(
         return Err(ReportError::Denied);
     }
     if s.target_account
-        .is_some_and(|target| moderator_at(state, target, s.created_at_ms))
+        .is_some_and(|target| staff_at(state, target, s.created_at_ms))
     {
         return Err(ReportError::TargetIsStaff);
     }

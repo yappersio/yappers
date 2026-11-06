@@ -735,9 +735,7 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         for target in targets {
             // ADR 0061: a channel synced with its category names the
             // category's overrides.
-            let Some(subject) = ctx.effective_override_subject(channel, target) else {
-                continue;
-            };
+            let subject = ctx.effective_override_subject(channel, target);
             let versions = ctx.override_versions_of(subject);
             authority.extend(
                 versions

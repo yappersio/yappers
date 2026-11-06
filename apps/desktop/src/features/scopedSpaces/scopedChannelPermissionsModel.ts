@@ -53,14 +53,44 @@ export function scopedChannelCapabilities(
 }
 
 /**
- * Whether a channel in a category keeps permission rules of its own (0.0.1 test #39), which "Sync
- * with category" would replace. A channel in no category has no category to follow, and one that is
- * synced has nothing of its own; an answer not yet read says nothing.
+ * Whether "Sync with category" would change a channel (0.0.1 test #39): it sits in a live category
+ * and does not follow it already (it keeps rules of its own, or follows another or a deleted
+ * category). A channel in no category has none to follow; an answer not yet read says nothing.
  */
-export function scopedChannelKeepsOwnPermissions(
+export function scopedChannelMaySyncToCategory(
   channel: Pick<ScopedChannelPermissions, "synced" | "categoryId"> | null,
 ): boolean {
   return channel !== null && channel.categoryId !== null && !channel.synced;
+}
+
+/**
+ * Whether a move into `toCategoryId` asks "apply the category's settings, or keep permissions"
+ * (0.0.1 test #39): only a reader who manages roles, only into a different category (not the
+ * uncategorised bucket, which has nothing to follow), and only when the channel does not follow
+ * that category already (`sourceCategoryId`), so the answer would change something.
+ */
+export function scopedChannelAsksSyncAfterMove(
+  manageRoles: boolean,
+  fromCategoryId: string | null,
+  toCategoryId: string | null,
+  sourceCategoryId: string | null,
+): boolean {
+  return manageRoles && toCategoryId !== null && toCategoryId !== fromCategoryId && sourceCategoryId !== toCategoryId;
+}
+
+/** What a channel's permissions follow, as the settings say it. */
+export type ScopedChannelStanding =
+  | { kind: "own" }
+  | { kind: "synced"; name: string }
+  | { kind: "follows"; name: string; archived: boolean };
+
+/** `own` without a source; `synced` while the source is the live category the channel sits in; else `follows` that other or deleted category. */
+export function scopedChannelStanding(
+  channel: Pick<ScopedChannelPermissions, "synced" | "source">,
+): ScopedChannelStanding {
+  if (channel.source === null) return { kind: "own" };
+  if (channel.synced) return { kind: "synced", name: channel.source.name };
+  return { kind: "follows", name: channel.source.name, archived: channel.source.archived };
 }
 
 /** How one permission stands for an override's target. */

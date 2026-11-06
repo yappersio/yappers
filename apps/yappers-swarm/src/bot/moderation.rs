@@ -140,6 +140,16 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: &Value) -> Option<CmdResu
             }
             .await
         }
+        "keep_own_channel" => {
+            async {
+                to_json(
+                    &bot.state
+                        .scoped_keep_own_channel_permissions(get("spaceId")?, get("channelId")?)
+                        .await?,
+                )
+            }
+            .await
+        }
         "sync_channel" => {
             async {
                 to_json(

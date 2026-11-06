@@ -48,7 +48,7 @@ import {
   scopedCategoryMenuEntries,
   scopedChannelMenuEntries,
 } from "./scopedChannelMenu";
-import { scopedChannelKeepsOwnPermissions } from "./scopedChannelPermissionsModel";
+import { scopedChannelMaySyncToCategory } from "./scopedChannelPermissionsModel";
 import { fetchScopedChannelPermissions } from "./scopedChannelPermissionsQuery";
 import type { ScopedChannelDropTarget } from "./scopedChannelOrder";
 import { createRowLongPress, swallowNextClick } from "./scopedRowLongPress";
@@ -70,7 +70,7 @@ import {
   type ScopedCategoryManagement,
 } from "./useScopedCategoryManagement";
 import { useScopedChannelManagement } from "./useScopedChannelManagement";
-import { useScopedSyncChannelPermissions } from "./useScopedSyncChannelPermissions";
+import { useScopedChannelPermissionChanges } from "./useScopedSyncChannelPermissions";
 import { useScopedSidebarVoice } from "./useScopedSidebarVoice";
 import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 
@@ -757,10 +757,10 @@ function useRowMenuEntries(
     accountId,
     scopedChannelPermissionsKey(spaceId, channel.channelId),
   );
-  const own = scopedChannelKeepsOwnPermissions(
+  const own = scopedChannelMaySyncToCategory(
     permissionsEntry?.kind === "channelPermissions" ? permissionsEntry.permissions : null,
   );
-  const askSync = useScopedSyncChannelPermissions(spaceId);
+  const { sync: askSync } = useScopedChannelPermissionChanges(spaceId);
   const prepare = useCallback(() => {
     if (wantsSync) void fetchScopedChannelPermissions(scopedSpaceQueryStore, spaceId, channel.channelId);
   }, [channel.channelId, spaceId, wantsSync]);

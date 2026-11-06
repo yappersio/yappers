@@ -557,6 +557,7 @@ pub use scoped_room::{
 pub use scoped_room::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
 pub use scoped_room::{
     ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
+    ScopedPermissionSource,
 };
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
