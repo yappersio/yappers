@@ -426,11 +426,12 @@
   margin: 0;
   color: var(--hub-text-primary);
   font-family: var(--hub-font-mono);
-  font-size: calc(var(--hub-type-body-size, 15px) * 2.1);
+  /* A one-line `YAPPERS:` code (34 characters) at the control size, on one
+     line in the dialog's code column; it is pasted or scanned, never read out. */
+  font-size: var(--hub-type-control-size);
   font-weight: var(--hub-type-strong-weight);
   font-variant-numeric: tabular-nums;
-  line-height: 1.2;
-  letter-spacing: 0.1em;
+  line-height: 1.4;
   overflow-wrap: anywhere;
   user-select: all;
 }

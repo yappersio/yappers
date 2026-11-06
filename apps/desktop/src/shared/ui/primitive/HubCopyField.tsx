@@ -14,8 +14,12 @@ export interface HubCopyFieldProps {
   copiedLabel: string;
   /** Shown in the reserved message line (and announced) when the clipboard write fails (design-system 6.41). */
   failedLabel?: string;
-  /** "middle" truncates ids visually ("7f3a...9c21"); the full value stays selectable and is what assistive technology reads. */
-  format?: "full" | "middle";
+  /**
+   * "middle" truncates ids visually ("7f3a...9c21"); "code" shows a whole `PREFIX:BODY` code and,
+   * where it does not fit on one line, breaks it after the colon. The full value stays selectable
+   * and is what assistive technology reads.
+   */
+  format?: "full" | "middle" | "code";
   className?: string;
 }
 
@@ -74,8 +78,10 @@ export function HubCopyField({
       data-part="root"
       data-state={status}
     >
-      <span data-scope="copy-field" data-part="value" data-type="body" aria-hidden="true" className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-value">
-        {format === "middle" ? middleTruncate(value) : value}
+      <span data-scope="copy-field" data-part="value" data-type="body" aria-hidden="true"
+        data-format={format === "code" ? "code" : undefined}
+        className="hub-has-scope hub-scope-copy-field hub-has-part hub-part-value">
+        {format === "middle" ? middleTruncate(value) : format === "code" ? codeParts(value) : value}
       </span>
       <HubVisuallyHidden>{value}</HubVisuallyHidden>
       <span id={actionId} hidden>
@@ -98,6 +104,19 @@ export function HubCopyField({
         </span>
       )}
     </span>
+  );
+}
+
+/** A code's prefix and body, with a line break opportunity after the colon (no character copied). */
+function codeParts(value: string) {
+  const colon = value.indexOf(":");
+  if (colon < 0) return value;
+  return (
+    <>
+      {value.slice(0, colon + 1)}
+      <wbr />
+      {value.slice(colon + 1)}
+    </>
   );
 }
 

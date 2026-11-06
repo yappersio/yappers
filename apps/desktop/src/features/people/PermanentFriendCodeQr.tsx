@@ -1,5 +1,5 @@
 import { RefreshCw } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
@@ -8,6 +8,7 @@ import type { ConfirmRequest } from "../../shared/ui/overlay/confirmQueue";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
+import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { HubQrFrame } from "../../shared/ui/primitive/HubQrFrame";
 
 import {
@@ -40,16 +41,25 @@ export function changeFriendLinkRequest(
 }
 
 /**
- * The friend QR (R-FRIEND-1): the permanent friend code, which is never
- * typed, as a QR and a link to copy, with Change link behind its
- * confirmation. It is read when first shown; a failure says why, with Try
- * again. The short code stays on the card that opens this.
+ * The friend QR (R-FRIEND-1): the permanent friend code, one line
+ * (`YAPPERS:` and 26 characters), as a QR and a code to copy, with Change
+ * link behind its confirmation. It is read when first shown; a failure says
+ * why, with Try again. The short code stays on the card that opens this.
+ * Given `fullInvite`, the long friend invite waits behind a collapsed Full
+ * link: the fallback when the code cannot be looked up.
  */
-export function PermanentFriendCodeQr({ accountId }: { accountId: string }) {
+export function PermanentFriendCodeQr({
+  accountId,
+  fullInvite = null,
+}: {
+  accountId: string;
+  fullInvite?: string | null;
+}) {
   const { messages } = useI18n();
   const text = messages.shortCodes;
   const confirm = useConfirm();
   const entry = usePermanentFriendCode(accountId);
+  const [fullOpen, setFullOpen] = useState(false);
   useEffect(() => {
     void loadPermanentFriendCode(accountId);
   }, [accountId]);
@@ -91,13 +101,21 @@ export function PermanentFriendCodeQr({ accountId }: { accountId: string }) {
         copyLabel={messages.ui.copyField.copy}
         copiedLabel={messages.ui.copyField.copied}
         failedLabel={messages.ui.copyField.failed}
-        format="middle"
+        format="code"
       />
       <p data-scope="short-code" data-part="caption" data-type="caption"
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"
       >
         {text.friendCodeQrDetail}
       </p>
+      {fullInvite !== null && (
+        <FullLinkDisclosure
+          open={fullOpen}
+          onOpenChange={setFullOpen}
+          value={fullInvite}
+          label={messages.people.friendInvite}
+        />
+      )}
       <HubButton
         type="button"
         variant="quiet"
@@ -114,5 +132,45 @@ export function PermanentFriendCodeQr({ accountId }: { accountId: string }) {
         {text.changeLink}
       </HubButton>
     </div>
+  );
+}
+
+/**
+ * The long invite or link behind a collapsed "Full link" (one wording for the friend QR and the
+ * Space and group codes): a copy field and why it is there, said once.
+ */
+export function FullLinkDisclosure({
+  open,
+  onOpenChange,
+  value,
+  label,
+}: {
+  open: boolean;
+  onOpenChange(open: boolean): void;
+  value: string;
+  label: string;
+}) {
+  const { messages } = useI18n();
+  const text = messages.shortCodes;
+  return (
+    <HubDisclosure open={open} onOpenChange={onOpenChange} trigger={open ? text.fullInviteHide : text.fullInviteShow}>
+      <div data-scope="short-code" data-part="full-link"
+        className="hub-has-scope hub-scope-short-code hub-has-part hub-part-full-link"
+      >
+        <HubCopyField
+          value={value}
+          label={label}
+          copyLabel={messages.ui.copyField.copy}
+          copiedLabel={messages.ui.copyField.copied}
+          failedLabel={messages.ui.copyField.failed}
+          format="middle"
+        />
+        <p data-scope="short-code" data-part="caption" data-type="caption"
+          className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"
+        >
+          {text.fullInviteDetail}
+        </p>
+      </div>
+    </HubDisclosure>
   );
 }

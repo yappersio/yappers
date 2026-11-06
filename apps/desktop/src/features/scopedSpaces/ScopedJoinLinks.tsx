@@ -6,12 +6,12 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { useCopyAction } from "../shortCodes/ShortCodeCard";
 
 import type { Remaining } from "./inviteShare";
+import { JoinLinkCodeField, joinLinkShareText } from "./JoinLinkCodeField";
 import {
   createScopedJoinLinkAction,
   loadScopedJoinGuardAction,
@@ -80,7 +80,7 @@ export function ScopedJoinLinks({
   const [requiresApproval, setRequiresApproval] = useState(false);
   const [creating, setCreating] = useState(false);
   const [createErrorCode, setCreateErrorCode] = useState<string | null>(null);
-  const [created, setCreated] = useState<string | null>(null);
+  const [created, setCreated] = useState<{ linkText: string; linkOperationId: string } | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const generationRef = useRef(0);
 
@@ -133,7 +133,7 @@ export function ScopedJoinLinks({
       setCreateErrorCode(result.errorCode);
       return;
     }
-    setCreated(result.linkText);
+    setCreated({ linkText: result.linkText, linkOperationId: result.linkOperationId });
     load();
   }
 
@@ -220,8 +220,11 @@ export function ScopedJoinLinks({
         {creating ? text.joinLinkCreating : text.joinLinkCreate}
       </HubButton>
       {created !== null && (
-        <HubCopyField
-          value={created}
+        <JoinLinkCodeField
+          key={created.linkOperationId}
+          spaceId={spaceId}
+          linkOperationId={created.linkOperationId}
+          linkText={created.linkText}
           label={admin.joinLinkLabel}
           copyLabel={text.copyLink}
           copiedLabel={text.copied}
@@ -321,10 +324,12 @@ function JoinLinkRow({
             doneLabel={text.copied}
             aria-label={text.joinLinkCopyLabel(index)}
             onClick={() =>
-              copy.copy(async () => {
-                const result = await scopedJoinLinkTextAction(spaceId, link.linkOperationId);
-                return result.ok ? result.linkText : null;
-              })
+              copy.copy(() =>
+                joinLinkShareText(spaceId, link.linkOperationId, async () => {
+                  const result = await scopedJoinLinkTextAction(spaceId, link.linkOperationId);
+                  return result.ok ? result.linkText : null;
+                }),
+              )
             }
           >
             {text.copyLink}

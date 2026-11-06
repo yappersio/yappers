@@ -6,11 +6,11 @@
 
 import type { ResolvedShortCode } from "../../bridge/shortCodesBridge";
 import { parseOpenIntent } from "../../app/open-intents/parseOpenIntent";
-import { PERMANENT_CODE_PREFIX, type InviteInput } from "../shortCodes/shortCode";
+import type { InviteInput } from "../shortCodes/shortCode";
 
 /** Who a looked-up friend code stands for, as the preview shows them. */
 export interface FriendCodePreview {
-  /** The code as looked up: the short code in its displayed form, or the permanent code. */
+  /** The code as looked up: the daily code or the lookup code, in its displayed form. */
   code: string;
   accountId: string;
   displayName: string | null;
@@ -22,9 +22,7 @@ export type FriendCodeLookup =
 
 /** The code Add person looks up before it sends anything; null for a long invite. */
 export function friendCodeToLookUp(input: InviteInput): string | null {
-  if (input.kind === "code") return input.code;
-  if (input.kind === "long" && input.text.startsWith(PERMANENT_CODE_PREFIX)) return input.text;
-  return null;
+  return input.kind === "code" ? input.code : null;
 }
 
 /** A pasted app invite link uses the same validated payload as a native open intent. */

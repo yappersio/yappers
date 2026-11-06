@@ -9,12 +9,22 @@ describe("QR destination isolation", () => {
     expect(classifyScannedQr("7K2P-9QXM", "space")).toBeNull();
     expect(classifyScannedQr("7K2P-9QXM", "friend")).toBeNull();
     expect(classifyScannedQr("hubfriend1:Abc_123", "friend")).toBe("hubfriend1:Abc_123");
-    const permanent = `yapcode1:${"Yp".repeat(35)}`;
-    expect(classifyScannedQr(permanent, "friend")).toBe(permanent);
-    expect(classifyScannedQr(permanent, "space")).toBeNull();
+    // A lookup code, a friend's or a Space's, in any spelling, goes to either form canonical.
+    const lookup = "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4";
+    for (const kind of ["friend", "space"] as const) {
+      expect(classifyScannedQr(lookup, kind)).toBe(lookup);
+      expect(classifyScannedQr(` ${lookup.toLowerCase()} `, kind)).toBe(lookup);
+      expect(classifyScannedQr("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4", kind)).toBe(lookup);
+      expect(classifyScannedQr(lookup.slice(0, -1), kind)).toBeNull();
+      expect(classifyScannedQr(lookup, "pair")).toBeNull();
+    }
     expect(classifyScannedQr("yapjoin1:Abc_123", "space")).toBe("yapjoin1:Abc_123");
     expect(classifyScannedQr("yappers://spaces/join?link=yapjoin1%3AAbc_123", "space")).toBe("yapjoin1:Abc_123");
     expect(classifyScannedQr("hubpair:ybndrfg8", "pair")).toBe("hubpair:ybndrfg8");
+    // The phone takes as long a pairing code as the backend does.
+    const longest = `hubpair:${"y".repeat(2_048)}`;
+    expect(classifyScannedQr(longest, "pair")).toBe(longest);
+    expect(classifyScannedQr(`${longest}y`, "pair")).toBeNull();
     for (const kind of ["friend", "space", "pair"] as const) {
       expect(classifyScannedQr("https://example.org", kind)).toBeNull();
       expect(classifyScannedQr("yappers://devices", kind)).toBeNull();

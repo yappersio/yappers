@@ -2,6 +2,9 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use hub_store::mailbox::test_support::{Entropy, Fixture, owner_image, owner_service};
+fn friend_code(publisher: &ShortCodePublisher, secret: ShortCodeSecret) -> FriendCode {
+    FriendCode::new(*PermanentCode::bind(&publisher.public_key(), &secret).fingerprint())
+}
 fn discovery(f: &Fixture) -> FriendDiscovery {
     let prepared = f
         .store
@@ -27,25 +30,48 @@ fn current_direct_and_permanent_codes_roundtrip_exact_signed_discovery() {
     .unwrap();
     assert_eq!(verified.exact().as_bytes(), invite.discovery_bytes());
     let publisher = ShortCodePublisher::from_seed([18; 32].into());
-    let code = FriendCode::new(publisher.public_key().into_bytes(), [19; 16]);
-    let chunks = seal_permanent(&code, &publisher, &discovery, &mut Entropy(20)).unwrap();
+    let code = friend_code(&publisher, [19; 16]);
+    let chunks = seal_permanent(
+        &code,
+        &[19; 16],
+        &publisher,
+        &discovery,
+        1000,
+        &mut Entropy(20),
+    )
+    .unwrap();
     let opened = open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| {
         Some(owner_service().public_key())
     })
     .unwrap();
     assert_eq!(opened.exact().as_bytes(), verified.exact().as_bytes());
-    let mut retired = publisher.public_key().into_bytes().to_vec();
-    retired.extend_from_slice(&[19; 16]);
-    let checksum = blake3::derive_key("hub.permanent-code.v1.checksum", &retired);
-    retired.extend(checksum.iter().take(4));
-    let retired = format!(
-        "yapcode1:{}",
-        data_encoding::BASE64URL_NOPAD.encode(&retired)
-    );
+    // The link spelling and a lowercase paste open the same records.
+    for spelled in [code.link(), code.encode().to_ascii_lowercase()] {
+        assert!(
+            open_permanent(f.peer.account(), &spelled, &chunks, 1000, |_| Some(
+                owner_service().public_key()
+            ))
+            .is_ok()
+        );
+    }
+    // Another code's fingerprint names other records; and a code its secret
+    // does not make cannot be sealed.
+    let other = friend_code(&publisher, [20; 16]);
     assert!(
-        open_permanent(f.peer.account(), &retired, &chunks, 1000, |_| Some(
+        open_permanent(f.peer.account(), &other.encode(), &chunks, 1000, |_| Some(
             owner_service().public_key()
         ))
+        .is_err()
+    );
+    assert!(
+        seal_permanent(
+            &code,
+            &[20; 16],
+            &publisher,
+            &discovery,
+            1000,
+            &mut Entropy(21)
+        )
         .is_err()
     );
     assert!(open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| None).is_ok());
@@ -57,17 +83,19 @@ fn retained_lookup_work_metadata_does_not_replace_canonical_discovery_or_root_ch
     let value = discovery(&f);
     let exact = CanonicalBytes::<FriendDiscovery, 2302>::from_value(&value).unwrap();
     let publisher = ShortCodePublisher::from_seed([45; 32].into());
-    let code = FriendCode::new(publisher.public_key().into_bytes(), [46; 16]);
+    let code = friend_code(&publisher, [46; 16]);
     let chunks = hub_crypto::seal_permanent_ticket(
         &lookup(&code),
+        &[46; 16],
         &publisher,
         &ShortTicket {
             kind: ShortTicketKind::FriendInvite,
             ticket: exact.as_bytes(),
             label: Some("unchanged lookup name"),
-            expires_at_ms: None,
+            expires_at_ms: Some(1000 + hub_crypto::LOOKUP_TICKET_LIFETIME_MS),
             friend_request_work_bits: 9,
         },
+        1000,
         &mut Entropy(47),
     )
     .unwrap();

@@ -1,8 +1,16 @@
 //! A code's independently replicated records form one authenticated sealed ticket.
+//!
+//! Anyone holding a code can write its records (`hub_crypto::short_code`, "Replay,
+//! retirement and who may write a code's records"), so the records a relay hands back are
+//! ranked by what they prove, not by their packet time, which any holder and any wrong clock
+//! sets: a retirement ([`ShortTicketKind::Retired`]) that opens beats any other ticket and
+//! reads as no record; else a ticket that opens beats any that does not, and among those
+//! that open the one signed last (the latest signed expiry) wins. The packet time only
+//! breaks a tie, so a packet dated in the future wins nothing unless it opens.
 use super::*;
 use hub_crypto::{
     OpenedShortTicket, PermanentCode, SHORT_CODE_MAX_CHUNKS, ShortCode, ShortCodeError,
-    open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
+    ShortTicketKind, open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
 };
 use zeroize::Zeroizing;
 
@@ -60,7 +68,19 @@ pub(super) async fn single<R: ShortCodeRegistry + ?Sized>(
                 .ok_or(ShortCodeLookupError::NotFound)?,
         );
     }
-    code.open(&chunks, now)
+    settle(code.open(&chunks, now))
+}
+
+/// A lookup's answer: a retirement that won reads as no record.
+fn settle(
+    ticket: Result<OpenedShortTicket, ShortCodeLookupError>,
+) -> Result<OpenedShortTicket, ShortCodeLookupError> {
+    match ticket {
+        Ok(opened) if opened.kind == ShortTicketKind::Retired => {
+            Err(ShortCodeLookupError::NotFound)
+        }
+        other => other,
+    }
 }
 
 struct Candidate {
@@ -101,11 +121,28 @@ fn consider(
         Err(ShortCodeLookupError::Ticket(ShortCodeError::Unreadable))
     ) {
         *failure = ShortCodeError::Unreadable.into();
-    } else if best
-        .as_ref()
-        .is_none_or(|old| next.head.more_recent_than(&old.head))
-    {
+    } else if best.as_ref().is_none_or(|old| beats(&next, old)) {
         *best = Some(next);
+    }
+}
+
+/// Whether `next` outranks `old` (see the module doc): an opened retirement
+/// beats any other opened ticket; an opened ticket beats one that did not
+/// open; between two opened ones of the same rank the later signed expiry
+/// wins, the newer packet on a tie; between two that did not open, the newer
+/// packet.
+fn beats(next: &Candidate, old: &Candidate) -> bool {
+    let retired = |ticket: &OpenedShortTicket| ticket.kind == ShortTicketKind::Retired;
+    match (&next.ticket, &old.ticket) {
+        (Ok(_), Err(_)) => true,
+        (Err(_), Ok(_)) => false,
+        (Ok(new), Ok(kept)) if retired(new) != retired(kept) => retired(new),
+        (Ok(new), Ok(kept)) => match new.expires_at_ms.cmp(&kept.expires_at_ms) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => next.head.more_recent_than(&old.head),
+        },
+        (Err(_), Err(_)) => next.head.more_recent_than(&old.head),
     }
 }
 
@@ -206,5 +243,5 @@ pub(super) async fn replicas(
             grace.get_or_insert_with(|| Instant::now() + RESOLVE_GRACE);
         }
     }
-    best.map_or(Err(failure), |best| best.ticket)
+    settle(best.map_or(Err(failure), |best| best.ticket))
 }

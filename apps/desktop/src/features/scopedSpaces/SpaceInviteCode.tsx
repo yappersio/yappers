@@ -25,9 +25,15 @@ import { useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { inviteDialogJoinLinkAction } from "./scopedSpaceSettingsActions";
 import { useLocalAccountId } from "./useInviteFlow";
 import { clockTimeFormat } from "../../i18n/format";
+import type { MessageCatalog } from "../../i18n/types";
 
 /** The QR's size beside the code in the invite dialog. */
 const INVITE_QR_SIZE = 104;
+
+/** When a code stops, for comparing: a code without an expiry never does. */
+function endsAt(code: SpaceShortCode): number {
+  return code.expiresAtMs ?? Number.POSITIVE_INFINITY;
+}
 
 /**
  * The join-link code this device already shares for a Space (pure): a live
@@ -39,8 +45,8 @@ export function pickJoinCode(
 ): SpaceShortCode | null {
   let best: SpaceShortCode | null = null;
   for (const code of codes) {
-    if (code.inviteOperationId !== null || code.expiresAtMs <= nowMs) continue;
-    if (best === null || code.expiresAtMs > best.expiresAtMs) best = code;
+    if (code.inviteOperationId !== null || endsAt(code) <= nowMs) continue;
+    if (best === null || endsAt(code) > endsAt(best)) best = code;
   }
   return best;
 }
@@ -54,7 +60,7 @@ type CodeState =
   | { phase: "revoked" }
   | { phase: "expired" };
 
-/** The long join link behind "Show full link": not made until it is asked for. */
+/** The long join link behind "Full link": not made until it is asked for. */
 export type LinkState =
   | { phase: "idle" }
   | { phase: "loading" }
@@ -91,7 +97,7 @@ export interface InviteCodeViewProps {
  * The code as the dialog shows it (test round 1 T41): large and readable in the look's mono face, its
  * QR beside it, when it stops working and what it does under the Space's join policy in plain
  * words (T69: an open Space lets the holder in, an approval Space lets them ask), Copy invite text and
- * Revoke code, and the long link collapsed behind "Show full link".
+ * Revoke code, and the long link collapsed behind "Full link".
  */
 export function InviteCodeView({
   code,
@@ -211,9 +217,25 @@ export function InviteCodeView({
   );
 }
 
+/** When a code stops working, in words: its time left, or until it is revoked. */
+export function codeWorks(
+  text: MessageCatalog["inviteFlow"]["share"],
+  expiresAtMs: number | null,
+  localeTag: string,
+): string {
+  if (expiresAtMs === null) return text.worksUntilRevoked;
+  const remaining = remainingTime(expiresAtMs, Date.now());
+  const until = (
+    remaining.unit === "days" || remaining.unit === "expired"
+      ? new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric" })
+      : clockTimeFormat(localeTag)
+  ).format(expiresAtMs);
+  return text.works(remaining, until);
+}
+
 /**
  * The Space's invite code to share yourself (plan slice FF1, test round 1 T41): the join link as a
- * code people can read out or type (`XXXX-XXXX`, `InviteCodeView`). Copy writes a short friendly
+ * one-line code to paste or scan (`YAPPERS:...`, `InviteCodeView`). Copy writes a short friendly
  * text -- the code, how to join with it, and the long link as the last line -- and "Show full link"
  * opens the long join link, made only when asked for and kept after. Revoke code (confirmed) stops
  * sharing the code, with New code after; a code that ran out while the dialog stayed open says so
@@ -294,7 +316,8 @@ export function SpaceInviteCode({
   // The code runs out while the dialog is open: say so and offer a new one.
   const shownCode = state.phase === "ready" ? state.code : null;
   useEffect(() => {
-    if (shownCode === null) return undefined;
+    if (shownCode === null || shownCode.expiresAtMs === null) return undefined;
+    const expiresAtMs = shownCode.expiresAtMs;
     const timer = setTimeout(
       () =>
         setState((current) =>
@@ -302,7 +325,7 @@ export function SpaceInviteCode({
             ? { phase: "expired" }
             : current,
         ),
-      expiryTimerDelay(shownCode.expiresAtMs, Date.now()),
+      expiryTimerDelay(expiresAtMs, Date.now()),
     );
     return () => clearTimeout(timer);
   }, [shownCode]);
@@ -378,16 +401,10 @@ export function SpaceInviteCode({
 
   const code = state.code;
   const generation = generationRef.current;
-  const remaining = remainingTime(code.expiresAtMs, Date.now());
-  const until = (
-    remaining.unit === "days" || remaining.unit === "expired"
-      ? new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric" })
-      : clockTimeFormat(localeTag)
-  ).format(code.expiresAtMs);
   return (
     <InviteCodeView
       code={code.code}
-      works={text.works(remaining, until)}
+      works={codeWorks(text, code.expiresAtMs, localeTag)}
       uses={text.uses(policy)}
       copyState={copy.state}
       problem={copy.state === "failed" ? text.copyFailed : note}

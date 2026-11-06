@@ -287,48 +287,70 @@ fn oversize_tickets_and_bad_labels_are_refused() {
     );
 }
 
-/// The permanent code round trip: its text parses back to itself, it never
-/// expires unless its ticket does, and it opens only a ticket its own
-/// publisher signed under its own secret.
+/// The lookup code round trip: its text parses back to itself in any case
+/// and in its link spelling, its ticket expires, and it opens only a ticket
+/// whose embedded key and secret make the code.
 #[test]
-fn a_permanent_code_round_trips_and_opens_only_its_publishers_ticket() {
+fn a_lookup_code_round_trips_and_opens_only_its_publishers_ticket() {
     let publisher = ShortCodePublisher::generate(&mut Fixed(23)).unwrap();
     let secret = generate_code_secret(&mut Fixed(24)).unwrap();
-    let code = PermanentCode::new(publisher.public_key(), secret);
+    let code = PermanentCode::bind(&publisher.public_key(), &secret);
     let text = code.encode();
     assert!(text.starts_with(PERMANENT_CODE_PREFIX));
     assert_eq!(text.len(), hub_core::friend_code::PERMANENT_CODE_TEXT_BYTES);
     assert_eq!(PermanentCode::parse(&text).unwrap(), code);
+    assert_eq!(PermanentCode::parse(&format!("  {text}\n")).unwrap(), code);
     assert_eq!(
-        PermanentCode::parse(&format!("  {text}\n")),
-        Err(ShortCodeError::Malformed)
+        PermanentCode::parse(&text.to_ascii_lowercase()).unwrap(),
+        code
     );
-    assert_eq!(code.publisher(), publisher.public_key());
-    assert!(!format!("{code:?}").contains(&text[PERMANENT_CODE_PREFIX.len()..]));
+    let body = &text[PERMANENT_CODE_PREFIX.len()..];
+    assert_eq!(
+        PermanentCode::parse(&format!("{PERMANENT_CODE_LINK_PREFIX}{body}")).unwrap(),
+        code
+    );
+    assert!(!format!("{code:?}").contains(body));
 
+    let expiry = NOW_MS + LOOKUP_TICKET_LIFETIME_MS;
     let sealed = ShortTicket {
         label: Some("Ayla"),
-        ..ticket(ShortTicketKind::FriendInvite, b"friend-invite", None)
+        ..ticket(
+            ShortTicketKind::FriendInvite,
+            b"friend-invite",
+            Some(expiry),
+        )
     };
-    let chunks = seal_permanent_ticket(&code, &publisher, &sealed, &mut Fixed(2)).unwrap();
-    let opened = open_permanent_ticket(&code, &chunks, u64::MAX).unwrap();
+    let chunks =
+        seal_permanent_ticket(&code, &secret, &publisher, &sealed, NOW_MS, &mut Fixed(2)).unwrap();
+    let opened = open_permanent_ticket(&code, &chunks, NOW_MS).unwrap();
     assert_eq!(opened.ticket, b"friend-invite");
     assert_eq!(opened.label.as_deref(), Some("Ayla"));
-    assert_eq!(opened.expires_at_ms, None);
+    assert_eq!(opened.expires_at_ms, Some(expiry));
 
-    // Another key cannot seal under the code; and a code naming the
-    // attacker's key with the victim's secret opens nothing of the victim's.
+    // Another key, or another secret, cannot seal under the code.
     let attacker = ShortCodePublisher::generate(&mut Fixed(0x51)).unwrap();
     assert_eq!(
-        seal_permanent_ticket(&code, &attacker, &sealed, &mut Fixed(2)),
+        seal_permanent_ticket(&code, &secret, &attacker, &sealed, NOW_MS, &mut Fixed(2)),
         Err(ShortCodeError::Unbound)
     );
-    let swapped = PermanentCode::new(attacker.public_key(), secret);
     assert_eq!(
-        open_permanent_ticket(&swapped, &chunks, 0),
+        seal_permanent_ticket(
+            &code,
+            &[0x52; 16],
+            &publisher,
+            &sealed,
+            NOW_MS,
+            &mut Fixed(2)
+        ),
+        Err(ShortCodeError::Unbound)
+    );
+    // A record sealed under another code's fingerprint does not open.
+    let other = PermanentCode::bind(&attacker.public_key(), &secret);
+    assert_eq!(
+        open_permanent_ticket(&other, &chunks, NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
-    // A short code's sealed ticket never opens as a permanent one.
+    // A short code's sealed ticket never opens as a lookup one.
     let short = ShortCode::parse("4XH2K-9MQ7R").unwrap();
     let short_chunks = seal_short_ticket(
         &short,
@@ -339,40 +361,165 @@ fn a_permanent_code_round_trips_and_opens_only_its_publishers_ticket() {
     )
     .unwrap();
     assert_eq!(
-        open_permanent_ticket(&code, &short_chunks, 0),
+        open_permanent_ticket(&code, &short_chunks, NOW_MS),
         Err(ShortCodeError::Unreadable)
     );
-
-    let expiring = seal_permanent_ticket(
-        &code,
-        &publisher,
-        &ticket(ShortTicketKind::FriendInvite, b"invite", Some(5_000)),
-        &mut Fixed(2),
-    )
-    .unwrap();
     assert_eq!(
-        open_permanent_ticket(&code, &expiring, 5_000),
+        open_permanent_ticket(&code, &chunks, expiry),
         Err(ShortCodeError::Expired)
     );
 }
 
+/// M2: the replay bound is the verifier's. A lookup ticket must carry an
+/// expiry no later than the lifetime and the allowed clock skew past the
+/// resolver's clock; a publisher may seal no further ahead than the lifetime.
+/// A publisher clock behind or ahead within the skew still opens.
 #[test]
-fn a_permanent_code_with_a_bad_prefix_length_or_checksum_is_refused() {
+fn a_lookup_ticket_must_expire_within_the_lifetime_and_skew() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(71)).unwrap();
+    let secret = [0x72; 16];
+    let code = PermanentCode::bind(&publisher.public_key(), &secret);
+    let invite = |expiry| ticket(ShortTicketKind::FriendInvite, b"invite", expiry);
+    // The publisher refuses no expiry, an expiry in its past and a far one.
+    for expiry in [
+        None,
+        Some(NOW_MS),
+        Some(NOW_MS + LOOKUP_TICKET_LIFETIME_MS + 1),
+    ] {
+        assert_eq!(
+            seal_permanent_ticket(
+                &code,
+                &secret,
+                &publisher,
+                &invite(expiry),
+                NOW_MS,
+                &mut Fixed(2)
+            ),
+            Err(ShortCodeError::Malformed)
+        );
+    }
+    // A ticket sealed without the check (no expiry, a far-future one) does
+    // not open.
+    for expiry in [None, Some(NOW_MS + 365 * DAY_MS)] {
+        let chunks = seal(
+            CodeForm::Permanent,
+            &code.seal_key(),
+            &secret,
+            &publisher,
+            &invite(expiry),
+            &mut Fixed(2),
+        )
+        .unwrap();
+        assert_eq!(
+            open_permanent_ticket(&code, &chunks, NOW_MS),
+            Err(ShortCodeError::Unbound),
+            "{expiry:?}"
+        );
+    }
+    // A publisher whose clock runs behind, or ahead by hours, within the
+    // tolerance (security review N1).
+    let tolerance = LOOKUP_TICKET_CLOCK_TOLERANCE_MS;
+    for publisher_now in [NOW_MS - HOUR_MS, NOW_MS + 2 * HOUR_MS, NOW_MS + tolerance] {
+        let expiry = publisher_now + LOOKUP_TICKET_LIFETIME_MS;
+        let chunks = seal_permanent_ticket(
+            &code,
+            &secret,
+            &publisher,
+            &invite(Some(expiry)),
+            publisher_now,
+            &mut Fixed(2),
+        )
+        .unwrap();
+        assert!(open_permanent_ticket(&code, &chunks, NOW_MS).is_ok());
+    }
+    // Past the tolerance it does not.
+    let ahead = NOW_MS + tolerance + 1;
+    let chunks = seal_permanent_ticket(
+        &code,
+        &secret,
+        &publisher,
+        &invite(Some(ahead + LOOKUP_TICKET_LIFETIME_MS)),
+        ahead,
+        &mut Fixed(2),
+    )
+    .unwrap();
+    assert_eq!(
+        open_permanent_ticket(&code, &chunks, NOW_MS),
+        Err(ShortCodeError::Unbound)
+    );
+}
+
+/// M4: a retirement is a ticket its publisher signs; it opens as
+/// `Retired`, and nobody else can make one.
+#[test]
+fn a_retirement_is_signed_by_the_codes_publisher() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(81)).unwrap();
+    let secret = [0x82; 16];
+    let code = PermanentCode::bind(&publisher.public_key(), &secret);
+    let retired = seal_retirement(&code, &secret, &publisher, NOW_MS, &mut Fixed(2)).unwrap();
+    let opened = open_permanent_ticket(&code, &retired, NOW_MS).unwrap();
+    assert_eq!(opened.kind, ShortTicketKind::Retired);
+    assert_eq!(
+        opened.expires_at_ms,
+        Some(NOW_MS + LOOKUP_TICKET_LIFETIME_MS)
+    );
+    let holder = ShortCodePublisher::generate(&mut Fixed(83)).unwrap();
+    assert_eq!(
+        seal_retirement(&code, &secret, &holder, NOW_MS, &mut Fixed(2)),
+        Err(ShortCodeError::Unbound)
+    );
+}
+
+/// F01: whoever knows a code can derive its seal key and record keys and
+/// overwrite its records, but a ticket validly signed by a substituted key,
+/// or under a substituted secret, does not make the code's fingerprint and
+/// is refused.
+#[test]
+fn a_ticket_with_a_substituted_key_or_secret_is_unbound() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(61)).unwrap();
+    let secret = generate_code_secret(&mut Fixed(62)).unwrap();
+    let code = PermanentCode::bind(&publisher.public_key(), &secret);
+    let attacker = ShortCodePublisher::generate(&mut Fixed(63)).unwrap();
+    let forged = ticket(
+        ShortTicketKind::FriendInvite,
+        b"attacker-invite",
+        Some(NOW_MS + DAY_MS),
+    );
+    for (signer, embedded_secret) in [
+        (&attacker, secret),
+        (&attacker, [0x64; 16]),
+        (&publisher, [0x64; 16]),
+    ] {
+        let chunks = seal(
+            CodeForm::Permanent,
+            &code.seal_key(),
+            &embedded_secret,
+            signer,
+            &forged,
+            &mut Fixed(2),
+        )
+        .unwrap();
+        assert_eq!(
+            open_permanent_ticket(&code, &chunks, NOW_MS),
+            Err(ShortCodeError::Unbound)
+        );
+    }
+}
+
+#[test]
+fn a_lookup_code_with_a_bad_prefix_or_length_is_refused() {
     let publisher = ShortCodePublisher::generate(&mut Fixed(29)).unwrap();
-    let code = PermanentCode::new(publisher.public_key(), [0x30; 16]);
+    let code = PermanentCode::bind(&publisher.public_key(), &[0x30; 16]);
     let text = code.encode();
     let body = &text[PERMANENT_CODE_PREFIX.len()..];
-    let mut flipped = body.as_bytes().to_vec();
-    flipped[10] = if flipped[10] == b'A' { b'B' } else { b'A' };
-    let flipped = String::from_utf8(flipped).unwrap();
     for bad in [
         String::new(),
         body.to_owned(),
-        format!("hubcode1:{body}"),
-        format!("yapcode2:{body}"),
+        format!("yapcode1:{body}"),
+        format!("YAPPERS2:{body}"),
         format!("{PERMANENT_CODE_PREFIX}{}", &body[1..]),
         format!("{PERMANENT_CODE_PREFIX}{body}A"),
-        format!("{PERMANENT_CODE_PREFIX}{flipped}"),
+        format!("https://yappers.io/c/{body}"),
     ] {
         assert_eq!(
             PermanentCode::parse(&bad),
@@ -380,6 +527,34 @@ fn a_permanent_code_with_a_bad_prefix_length_or_checksum_is_refused() {
             "{bad}"
         );
     }
+}
+
+/// Rotating a lookup code is a new secret: a new fingerprint, so new record
+/// addresses and a new seal key; the old code's records do not open under it.
+#[test]
+fn a_rotated_lookup_code_is_a_new_fingerprint() {
+    let publisher = ShortCodePublisher::generate(&mut Fixed(41)).unwrap();
+    let old = PermanentCode::bind(&publisher.public_key(), &[0x42; 16]);
+    let new = PermanentCode::bind(&publisher.public_key(), &[0x43; 16]);
+    assert_ne!(old, new);
+    assert_ne!(*old.record_seed(0), *new.record_seed(0));
+    let chunks = seal_permanent_ticket(
+        &old,
+        &[0x42; 16],
+        &publisher,
+        &ticket(
+            ShortTicketKind::FriendInvite,
+            b"invite",
+            Some(NOW_MS + DAY_MS),
+        ),
+        NOW_MS,
+        &mut Fixed(2),
+    )
+    .unwrap();
+    assert_eq!(
+        open_permanent_ticket(&new, &chunks, NOW_MS),
+        Err(ShortCodeError::Unreadable)
+    );
 }
 
 #[test]

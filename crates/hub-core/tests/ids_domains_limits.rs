@@ -696,8 +696,8 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::INLINE_PLAINTEXT_PAYLOAD_BYTES, 262_144);
     assert_eq!(limits::PAYLOAD_CIPHERTEXT_BYTES, 262_160);
     assert_eq!(limits::SYNC_SESSION_TRANSFERRED_BYTES, 16_777_216);
-    assert_eq!(hub_core::friend_code::PERMANENT_CODE_BINARY_BYTES, 53);
-    assert_eq!(hub_core::friend_code::PERMANENT_CODE_TEXT_BYTES, 80);
+    assert_eq!(hub_core::friend_code::PERMANENT_CODE_BINARY_BYTES, 16);
+    assert_eq!(hub_core::friend_code::PERMANENT_CODE_TEXT_BYTES, 34);
     assert_eq!(limits::RELATIONSHIP_EVENT_BODY_BYTES, 512);
     assert_eq!(
         limits::SIGNED_RELATIONSHIP_EVENT_BYTES,

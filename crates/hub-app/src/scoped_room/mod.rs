@@ -409,6 +409,7 @@ pub use join::{
     establish_and_join_scoped_session,
 };
 pub use join_guard::{JoinWorkError, ScopedJoinGuardStatus};
+pub(crate) use join_link::join_link_closed;
 pub use join_link::{ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkSummary};
 pub use join_preview::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,

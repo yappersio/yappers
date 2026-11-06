@@ -84,7 +84,7 @@ describe("setScopedJoinPolicyAction", () => {
 });
 
 describe("createScopedJoinLinkAction", () => {
-  it("calls the bridge with the Space id and options and returns the link text", async () => {
+  it("calls the bridge with the Space id and options and returns the link text and its operation", async () => {
     vi.mocked(scopedCreateJoinLink).mockResolvedValue({
       linkText: "yapjoin1:Abc",
       linkOperationId: LINK_OPERATION_ID,
@@ -93,7 +93,7 @@ describe("createScopedJoinLinkAction", () => {
     const result = await createScopedJoinLinkAction(SPACE_ID, LINK_OPTIONS);
 
     expect(scopedCreateJoinLink).toHaveBeenCalledWith(SPACE_ID, LINK_OPTIONS);
-    expect(result).toEqual({ ok: true, linkText: "yapjoin1:Abc" });
+    expect(result).toEqual({ ok: true, linkText: "yapjoin1:Abc", linkOperationId: LINK_OPERATION_ID });
   });
 });
 

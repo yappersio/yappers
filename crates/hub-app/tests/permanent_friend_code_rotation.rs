@@ -1,6 +1,8 @@
-//! S7: once the owner replaces the permanent friend code, a former holder cannot keep the old
-//! code resolvable by republishing the chunks it captured. All registry operations are in
-//! memory; no sockets or external services are used.
+//! S7: once the owner replaces the permanent friend code, the old code stops resolving at once
+//! (its record 0 is overwritten with the retired-code record), and a former holder cannot keep
+//! it resolvable by republishing the chunks it captured: their signed expiry runs out within
+//! `LOOKUP_TICKET_LIFETIME_MS`. All registry operations are in memory; no sockets or external
+//! services are used.
 
 use hub_app::{HubApp, ShortCodeUseError};
 use hub_core::{
@@ -11,7 +13,6 @@ use hub_net::short_code_registry::{MemoryShortCodeRegistry, ShortCodeRegistry};
 use hub_store::mailbox::test_support::{Fixture, owner_image};
 
 #[tokio::test]
-#[ignore = "open bug: a permanent code's published ticket never expires, so its chunks replay"]
 async fn rotated_permanent_code_cannot_be_kept_resolvable_by_its_former_holder() {
     const NOW: u64 = 1_800_000_000_000;
     let f = Fixture::new();
@@ -61,6 +62,15 @@ async fn rotated_permanent_code_cannot_be_kept_resolvable_by_its_former_holder()
         .await
         .unwrap();
     assert_ne!(old, replacement);
+    assert!(
+        matches!(
+            app.short_codes()
+                .resolve(&registry, &old.encode(), NOW + 1)
+                .await,
+            Err(ShortCodeUseError::NotFound)
+        ),
+        "the retired code reads as no record right after the rotation"
+    );
 
     // Model relay expiry: only the owner's replacement is republished.
     registry.clear();
@@ -91,10 +101,14 @@ async fn rotated_permanent_code_cannot_be_kept_resolvable_by_its_former_holder()
     }
     let resolved = app
         .short_codes()
-        .resolve(&registry, &old.encode(), NOW + 30 * 86_400_000)
+        .resolve(
+            &registry,
+            &old.encode(),
+            NOW + hub_crypto::LOOKUP_TICKET_LIFETIME_MS + 1,
+        )
         .await;
     assert!(
-        resolved.is_err(),
-        "the replaced code still resolves thirty days on after a former holder republished it"
+        matches!(resolved, Err(ShortCodeUseError::Expired)),
+        "a replayed ticket of the replaced code expires within the lookup window: {resolved:?}"
     );
 }

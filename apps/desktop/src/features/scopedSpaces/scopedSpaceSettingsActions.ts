@@ -48,10 +48,10 @@ type ScopedLinkTextResult = { ok: true; linkText: string } | { ok: false; errorC
 export async function createScopedJoinLinkAction(
   spaceId: string,
   options: ScopedJoinLinkOptions,
-): Promise<ScopedLinkTextResult> {
+): Promise<{ ok: true; linkText: string; linkOperationId: string } | { ok: false; errorCode: string }> {
   try {
     const response = await scopedCreateJoinLink(spaceId, options);
-    return { ok: true, linkText: response.linkText };
+    return { ok: true, linkText: response.linkText, linkOperationId: response.linkOperationId };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }

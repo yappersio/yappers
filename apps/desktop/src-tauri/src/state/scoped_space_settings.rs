@@ -551,7 +551,9 @@ pub(super) fn check_join_text(
 /// the same bucket `scoped_spaces.rs` gives the invite link's own
 /// unresolvable address and every other scoped network failure. An unknown
 /// link, or one this device holds no key of (6e E1), is `NotFound`.
-fn map_scoped_join_link_create_error(error: ScopedJoinLinkCreateError) -> DesktopStateError {
+pub(super) fn map_scoped_join_link_create_error(
+    error: ScopedJoinLinkCreateError,
+) -> DesktopStateError {
     use ScopedJoinLinkCreateError as E;
     let kind = match &error {
         E::Room(inner) => scoped_room_error_kind(inner),
@@ -1439,6 +1441,15 @@ impl DesktopState {
             now,
         );
         let operation_id = result.map_err(map_scoped_join_link_create_error)?;
+        // The link's code, if this device shares one, stops with it.
+        if let Err(error) = self
+            .app
+            .short_codes()
+            .forget_invite(room_id, link_operation_id)
+        {
+            tracing::warn!(?error, "the revoked join link's code was not forgotten");
+        }
+        self.retire_forgotten_codes().await;
         Ok(ScopedOperationResponse::new(operation_id))
     }
 

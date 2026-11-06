@@ -166,12 +166,13 @@ pub use room_scoped_session::{
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use short_code::{
-    OpenedShortTicket, PERMANENT_CODE_PREFIX, PermanentCode, SHORT_CODE_CHARS,
+    LOOKUP_TICKET_CLOCK_TOLERANCE_MS, LOOKUP_TICKET_LIFETIME_MS, OpenedShortTicket,
+    PERMANENT_CODE_LINK_PREFIX, PERMANENT_CODE_PREFIX, PermanentCode, SHORT_CODE_CHARS,
     SHORT_CODE_CHUNK_BYTES, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS,
     SHORT_CODE_MAX_LIFETIME_MS, SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode,
     ShortCodeError, ShortCodePublisher, ShortCodeSecret, ShortTicket, ShortTicketKind,
     generate_code_secret, open_permanent_ticket, open_short_ticket, seal_permanent_ticket,
-    seal_short_ticket, short_ticket_chunk_count,
+    seal_retirement, seal_short_ticket, short_ticket_chunk_count,
 };
 pub use signing::{
     MediaAdmissionSigningKey, VerifiedReceipt, verify_account_governance_page_signature,

@@ -7,7 +7,7 @@ import {
 } from "../../bridge/backend";
 import { classifyFeedback } from "../../features/feedback/feedbackModel";
 import {
-  FriendInviteQrDialog,
+  FriendCodeQrDialog,
   FriendRequestModal,
 } from "../../features/people/PeopleDialogs";
 import { BlockContactModal } from "../../features/people/BlockContactModal";
@@ -84,16 +84,13 @@ export function ModalAccountHost({
   }
 
   if (modal.descriptor.kind === "friend-code-qr") {
-    const friendInvite =
-      account.accountId === modal.descriptor.target.accountId
-        ? account.friendInvite
-        : null;
-    return friendInvite === null ? (
+    return account.accountId !== modal.descriptor.target.accountId ? (
       <CloseInvalidModal sessionId={modal.sessionId} />
     ) : (
-      <FriendInviteQrDialog
+      <FriendCodeQrDialog
         key={modal.sessionId}
-        friendInvite={friendInvite}
+        accountId={account.accountId}
+        friendInvite={account.friendInvite}
         origin={modal.descriptor.origin}
         onClose={() => void closeModal(modal.sessionId, "user")}
       />

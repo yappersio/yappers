@@ -257,17 +257,27 @@ impl AccountShortCodeClient {
     }
 
     /// A Space code standing for `link_text`, an invite or join link, until
-    /// `expires_at_ms`.
+    /// `expires_at_ms` (`None`: until revoked).
     pub async fn create_space_code(
         &self,
         link_text: &str,
-        expires_at_ms: u64,
+        expires_at_ms: Option<u64>,
         now_ms: u64,
     ) -> Result<SpaceShortCode, AccountShortCodeError> {
         Ok(self
             .app
             .short_codes()
             .create_space_code(self.registry.as_ref(), link_text, expires_at_ms, now_ms)
+            .await?)
+    }
+
+    /// Writes the retirement of the codes that left this device's book and
+    /// wait for one (see `crate::short_codes`); returns how many were written.
+    pub async fn retire_pending(&self, now_ms: u64) -> Result<usize, AccountShortCodeError> {
+        Ok(self
+            .app
+            .short_codes()
+            .retire_pending(self.registry.as_ref(), now_ms)
             .await?)
     }
 
