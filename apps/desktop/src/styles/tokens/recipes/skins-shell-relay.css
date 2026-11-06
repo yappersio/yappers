@@ -6,10 +6,6 @@
     --hub-shadow-skins-shell-relay-3: 0 0 0 var(--hub-voice-speaking-width) var(--hub-voice-speaking), 0 0 10px var(--hub-voice-speaking-glow);
 }
 
-.hub-exp-relay .hub-scope-avatar.hub-part-ring[data-stage] {
-    --hub-shadow-skins-shell-relay-4: 0 0 0 var(--hub-voice-speaking-width-stage) var(--hub-voice-speaking), 0 0 28px var(--hub-voice-speaking-glow);
-}
-
 .hub-exp-relay .hub-scope-avatar.hub-part-ring-outer {
     --hub-shadow-skins-shell-relay-5: 0 0 0 1px var(--hub-voice-speaking);
 }

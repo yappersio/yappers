@@ -10,7 +10,7 @@ export const experienceRelayMessages = {
     /** The vertical tag along the column's foot; the word in brackets is lime. */
     tag: "People connect [directly]",
     /** The visible words of the two buttons under the doors (their full labels come from the host). */
-    create: "New Space",
+    create: "New",
     join: "Join",
     /** The column's foot, under the seeded barcode: "Build 0.0.1" (the app's own version). */
     build: (version: string) => `Build ${version}`,

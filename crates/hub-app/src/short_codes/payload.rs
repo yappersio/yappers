@@ -12,6 +12,8 @@ const fn ticket_prefix(kind: ShortTicketKind) -> &'static str {
         ShortTicketKind::FriendInvite => FRIEND_INVITE_PREFIX,
         ShortTicketKind::SpaceInvite => SCOPED_INVITE_LINK_PREFIX,
         ShortTicketKind::SpaceJoin => SCOPED_JOIN_LINK_PREFIX,
+        // A retirement stands for no link.
+        ShortTicketKind::Retired => "",
     }
 }
 

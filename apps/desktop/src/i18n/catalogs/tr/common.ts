@@ -57,7 +57,7 @@ export const commonMessages: MessageCatalog["common"] = {
     },
     contribution: {
       label: "Kopya nedir?",
-      text: "Cihazın açtığın Space dosyalarının şifreli kopyalarını tutar ve diğer üyelere iletir; böylece gönderen çevrimdışıyken de dosyalar açılır.",
+      text: "Cihazın açtığın Space dosyalarının şifreli kopyalarını tutar ve diğer üyelere iletir; böylece gönderen çevrimdışıyken de dosyalar açılır. Özel mesaj dosyaları hiç aktarılmaz.",
     },
     privateMode: {
       label: "Gizli mod nedir?",

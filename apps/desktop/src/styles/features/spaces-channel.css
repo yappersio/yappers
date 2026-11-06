@@ -649,6 +649,11 @@
   min-width: 0;
 }
 
+/* A group's start has no mark: its lines still stand on the text edge, never in the avatar column. */
+.hub-scope-space-channel.hub-part-start-copy:first-child {
+  grid-column: 2;
+}
+
 .hub-scope-space-channel.hub-part-start-title {
   margin: 0;
   overflow: hidden;

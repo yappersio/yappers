@@ -10,14 +10,46 @@ use hub_store::{
     RelationshipStoreError, StoreError,
 };
 
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, PoisonError},
+};
+
 use crate::{AccountDeviceList, DeviceManagementError, HubApp, ShortCodeUseError};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Per account, the last source with a view a projection read from ([`HubApp::project_account`]):
+/// it serves while the account view can be neither rebuilt nor folded.
+pub(crate) type LastProjectionSources = BTreeMap<AccountId, Arc<CurrentAccountProjectionSource>>;
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: a stale view on this thread can be neither rebuilt nor folded.
+    pub(crate) static FAIL_PROJECTION_VIEWS: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Its `Debug` hides the friend code: a code is a bearer secret.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountProjection {
     pub manifest_id: Option<ManifestId>,
     pub profile: Option<AccountProfile>,
     pub friend_code: Option<String>,
     pub contacts: Vec<AccountContact>,
+}
+
+impl std::fmt::Debug for AccountProjection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AccountProjection")
+            .field("manifest_id", &self.manifest_id)
+            .field("profile", &self.profile)
+            .field(
+                "friend_code",
+                &self.friend_code.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("contacts", &self.contacts)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,8 +119,8 @@ impl HubApp {
         if identity.account_id() != account_id {
             return Err(AccountProjectionError::AccountMismatch);
         }
-        let checkpoint = self.current_projection_source(account_id)?.checkpoint;
-        self.project_account_from_checkpoint(account_id, now_ms, checkpoint)
+        let source = self.current_projection_source(account_id)?;
+        self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint.as_ref())
     }
 
     pub fn project_ready_account(
@@ -113,7 +145,7 @@ impl HubApp {
             )
             .map_err(|error| AccountProjectionError::Device(Box::new(error)))?;
         let account =
-            self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint)?;
+            self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint.as_ref())?;
         if account
             .manifest_id
             .is_some_and(|manifest_id| manifest_id != devices.manifest_id)
@@ -123,14 +155,6 @@ impl HubApp {
         Ok(ReadyAccountProjection { account, devices })
     }
 
-    /// Plan slice S47: the projection source with the account view as it
-    /// stands now. A stored view goes stale whenever a peer's governance is
-    /// stored -- every Space session's handshake stores one -- and a stale
-    /// view projects as no profile and no contacts, so the view is brought
-    /// current (`HubApp::current_account_view`, one shared rebuild however
-    /// many readers ask) and the source read again. A view that cannot be
-    /// rebuilt, as before the account's first one, leaves the source as it
-    /// was.
     /// C25: the banner of the profile the view selected (`HubApp::profile_banner`). It projects
     /// as the default while it cannot be read, as a view that cannot be rebuilt projects as it was.
     fn projected_banner(&self, account_id: AccountId, profile: &ProfileView) -> Option<String> {
@@ -146,28 +170,113 @@ impl HubApp {
         }
     }
 
+    /// Plan slice S47: the projection source with the account view as it stands now. Every write
+    /// of the account's evidence drops the stored view, so a read after one brings the view
+    /// current (`HubApp::current_account_view`, one shared rebuild however many readers ask)
+    /// and reads the source again. A ready account is never projected without its view (0.0.1
+    /// test #117: a snapshot without the profile and the contacts sent the app back to
+    /// onboarding):
+    ///
+    /// - a rebuild fails on a race, not on the evidence: a relationship publication in flight
+    ///   refuses every ordinary rebuild until its own view is published (`PublicationInFlight`,
+    ///   SW-23), and evidence written while a rebuild publishes beats it on every attempt
+    ///   (`CandidateChanged`). The view is then folded from the complete current evidence for
+    ///   reading, as the Space directory reads it, publishing nothing;
+    /// - a view that rebuilt, but that a later write dropped before this read, still serves while
+    ///   the governance it was built at is the current one;
+    /// - when neither works, the last source this app projected from serves. With none, no view
+    ///   was ever had here -- a new account before its first one, a restored account before its
+    ///   evidence arrives -- and the source projects as it is, without one, as before.
     fn current_projection_source(
         &self,
         account_id: AccountId,
-    ) -> Result<CurrentAccountProjectionSource, AccountProjectionError> {
+    ) -> Result<Arc<CurrentAccountProjectionSource>, AccountProjectionError> {
         let source = self
             .store()
             .account_views()
             .load_current_projection_source(account_id)?;
-        if source.checkpoint.is_some() {
-            return Ok(source);
+        let rebuilt = if source.checkpoint.is_some() {
+            Some(source)
+        } else {
+            self.rebuilt_projection_source(account_id)?
+        };
+        let mut last = self
+            .last_projection_sources
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match rebuilt {
+            Some(source) => {
+                let source = Arc::new(source);
+                last.insert(account_id, Arc::clone(&source));
+                Ok(source)
+            }
+            None => {
+                let served = last.get(&account_id).cloned();
+                tracing::warn!(
+                    served_last = served.is_some(),
+                    "account projection: the account view is unavailable"
+                );
+                match served {
+                    Some(served) => Ok(served),
+                    None => Ok(Arc::new(
+                        self.store()
+                            .account_views()
+                            .load_current_projection_source(account_id)?,
+                    )),
+                }
+            }
+        }
+    }
+
+    /// [`Self::current_projection_source`] once the stored view went stale: the rebuilt view, the
+    /// view folded for reading, or `None` when neither could be had.
+    fn rebuilt_projection_source(
+        &self,
+        account_id: AccountId,
+    ) -> Result<Option<CurrentAccountProjectionSource>, AccountProjectionError> {
+        #[cfg(test)]
+        if FAIL_PROJECTION_VIEWS.get() {
+            return Ok(None);
         }
         match self.current_account_view(account_id) {
-            Ok(_) => Ok(self
-                .store()
-                .account_views()
-                .load_current_projection_source(account_id)?),
+            Ok(checkpoint) => {
+                let source = self
+                    .store()
+                    .account_views()
+                    .load_current_projection_source(account_id)?;
+                if source.checkpoint.is_some() {
+                    return Ok(Some(source));
+                }
+                if checkpoint.frontier.governance_heads.as_slice() == source.governance_frontier {
+                    return Ok(Some(CurrentAccountProjectionSource {
+                        checkpoint: Some(checkpoint),
+                        ..source
+                    }));
+                }
+            }
+            Err(error) => tracing::debug!(
+                ?error,
+                publication_in_flight = error.publication_in_flight(),
+                "account projection: the account view did not rebuild; folding it for reading"
+            ),
+        }
+        let authority = self.cached_current_authority(account_id).ok().flatten();
+        match crate::account_view_publication::prepare_account_view_for_reading(
+            self.store(),
+            account_id,
+            authority.as_deref(),
+        ) {
+            Ok(read) => Ok(Some(CurrentAccountProjectionSource {
+                checkpoint: Some(read.checkpoint.checkpoint().clone()),
+                governance_frontier: read.evidence.governance_frontier().to_vec(),
+                governance_operations: read.evidence.governance().to_vec(),
+            })),
             Err(error) => {
-                tracing::debug!(
+                tracing::warn!(
                     ?error,
-                    "account projection: the account view did not rebuild"
+                    "account projection: the account view did not fold for reading"
                 );
-                Ok(source)
+                Ok(None)
             }
         }
     }
@@ -176,7 +285,7 @@ impl HubApp {
         &self,
         account_id: AccountId,
         _now_ms: u64,
-        checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
+        checkpoint: Option<&hub_core::account_view::AccountViewCheckpoint>,
     ) -> Result<AccountProjection, AccountProjectionError> {
         let Some(checkpoint) = checkpoint else {
             return Ok(AccountProjection {

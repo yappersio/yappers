@@ -58,7 +58,7 @@ describe("Settings > Privacy > App password, without a password", () => {
   it("tells what the last set or removal did above the group", () => {
     const html = render({ status: WITHOUT_PASSWORD, notice: "Password removed." });
     expect(html).toContain("Password removed.");
-    expect(html).toContain('data-tone="success"');
+    expect(html).toContain('data-settings-result="success"');
   });
 });
 
@@ -69,7 +69,7 @@ describe("Settings > Privacy > App password, with a password", () => {
     expect(html).toContain("Lock automatically");
     // The idle timeout is kept per device.
     expect(html).toContain("After 15 minutes");
-    expect(html).toContain("After this long without mouse or keyboard use.");
+    expect(html).toContain("After this long without mouse or keyboard use, never during a call or stream.");
     expect(html).toContain("Keeps people at your computer out");
     expect(html).toContain("not someone who takes over your login");
     expect(html).toContain("Protects this device only.");
@@ -119,7 +119,7 @@ describe("in Turkish", () => {
 });
 
 describe("the Privacy section", () => {
-  it("places the app password after the presence choices and before its statements", () => {
+  it("places the app password after the presence choices", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <SettingsPrivacySection accountId={"a".repeat(64)} />
@@ -127,10 +127,7 @@ describe("the Privacy section", () => {
     );
     const presence = html.indexOf("Presence &amp; typing");
     const password = html.indexOf("App password");
-    const statements = html.indexOf("Your IP address");
     expect(presence).toBeGreaterThan(-1);
     expect(password).toBeGreaterThan(presence);
-    expect(statements).toBeGreaterThan(password);
-    expect(hasPart(html, "settings-page", "callout-list")).toBe(true);
   });
 });

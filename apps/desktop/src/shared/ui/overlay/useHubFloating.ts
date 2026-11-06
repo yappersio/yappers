@@ -352,17 +352,23 @@ export function useOverlayPresence(
     return () => cancelAnimationFrame(frame);
   }, [open, ready, status]);
 
+  // The exit's animations are asked for in the next frame, where the style they start from is
+  // computed for that frame anyway: asking in this commit would force a style pass in the middle
+  // of it (a press that closes a tooltip and navigates paid that pass per overlay).
   useLayoutEffect(() => {
-    if (open || !mounted) return;
+    if (open || !mounted) return undefined;
     generation.current += 1;
     const current = generation.current;
-    const node = element.current;
-    const animations = overlayExitAnimations(node, ownedAnimations);
-    if (animations.length === 0) {
-      setMounted(false);
-      return;
-    }
-    void finishOverlayExit(animations, () => generation.current, current, () => setMounted(false));
+    const frame = requestAnimationFrame(() => {
+      if (generation.current !== current) return;
+      const animations = overlayExitAnimations(element.current, ownedAnimations);
+      if (animations.length === 0) {
+        setMounted(false);
+        return;
+      }
+      void finishOverlayExit(animations, () => generation.current, current, () => setMounted(false));
+    });
+    return () => cancelAnimationFrame(frame);
   }, [element, mounted, open, ownedAnimations]);
 
   useEffect(

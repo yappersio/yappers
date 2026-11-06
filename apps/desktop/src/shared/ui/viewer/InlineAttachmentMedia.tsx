@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties,
+  type ReactNode } from "react";
 import { Pause, Play } from "lucide-react";
 import { canAutomaticallyDownloadPhoto, subscribeAutoDownloadPolicy } from "../../files/autoDownloadPolicy";
 
@@ -34,6 +35,47 @@ export interface AttachmentSlots {
   below?: ReactNode;
 }
 
+/** A picture's frame (test 0.0.1 #118): at most this wide and tall, at least wide enough for its band. */
+const IMAGE_MAX_PX = 360;
+const IMAGE_MIN_WIDTH_PX = 176;
+/** A picture shorter than this, or narrower than its band, keeps the band under it, not over it. */
+const BAND_OVER_MIN_PX = 96;
+/** The native thumbnail's longer edge (hub-app `attachment_thumbnail`): one this long was scaled down. */
+const THUMBNAIL_EDGE_PX = 256;
+
+/** Pixel size of a picture's decoded preview. */
+export interface ImageSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * The sizes pictures were drawn at, by attachment identity: a picture scrolled away and back (or
+ * a message re-rendered) takes its frame at once, without a jump while it decodes again.
+ */
+const imageSizes = new Map<string, ImageSize>();
+
+/**
+ * How a preview `size` big (the native thumbnail) is drawn: `image`, the picture fitted inside
+ * `IMAGE_MAX_PX` square with its ratio kept and never past its source's size (a thumbnail shorter
+ * than `THUMBNAIL_EDGE_PX` is the source itself, so it stays at its natural size); `frame`, the
+ * box around it, never narrower than its band; and `bandBelow`, a picture too short or too narrow
+ * to carry its band, which then sits under it.
+ */
+export function imageFrame(size: ImageSize): { image: ImageSize; frame: ImageSize; bandBelow: boolean } {
+  const fit = Math.min(IMAGE_MAX_PX / size.width, IMAGE_MAX_PX / size.height);
+  const scale = Math.max(size.width, size.height) >= THUMBNAIL_EDGE_PX ? fit : Math.min(1, fit);
+  const image = { width: Math.round(size.width * scale), height: Math.round(size.height * scale) };
+  return { image, frame: { width: Math.max(IMAGE_MIN_WIDTH_PX, image.width), height: image.height },
+    bandBelow: image.height < BAND_OVER_MIN_PX || image.width < IMAGE_MIN_WIDTH_PX };
+}
+
+function frameStyle(size: ImageSize): CSSProperties {
+  const { image, frame } = imageFrame(size);
+  return { "--hub-attachment-w": `${frame.width}px`, "--hub-attachment-ratio": `${frame.width} / ${frame.height}`,
+    "--hub-attachment-image-w": `${image.width}px` } as CSSProperties;
+}
+
 export interface InlineAttachmentBodyProps {
   source: ViewerSource;
   kind: "image" | "video";
@@ -45,6 +87,8 @@ export interface InlineAttachmentBodyProps {
   onPlay(): void;
   onFailed(): void;
   onOpen(): void;
+  /** A picture decoded: its natural size, which sizes its frame. */
+  onMeasured?(size: ImageSize): void;
   /** The file's card as a band, laid along the picture's lower edge or the video's upper one. */
   band: ReactNode;
 }
@@ -55,7 +99,7 @@ export interface InlineAttachmentBodyProps {
  * video shows a Play button until it plays in place with the app's own controls.
  */
 export function InlineAttachmentBody({ source, kind, preview, requested, playable, onPlay, onFailed, onOpen,
-  band }: InlineAttachmentBodyProps) {
+  onMeasured, band }: InlineAttachmentBodyProps) {
   const { messages } = useI18n();
   const ready = preview !== null;
   return (
@@ -67,7 +111,11 @@ export function InlineAttachmentBody({ source, kind, preview, requested, playabl
           aria-label={messages.viewer.open(displayFileName(source.fileName))} onClick={onOpen}
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-image-open"
         >
-          <img src={preview.url} alt={displayFileName(source.fileName)} decoding="async" onError={onFailed} />
+          <img src={preview.url} alt={displayFileName(source.fileName)} decoding="async" onError={onFailed}
+            onLoad={(event) => {
+              const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+              if (width > 0 && height > 0) onMeasured?.({ width, height });
+            }} />
         </button>
       ) : (
         <div data-scope="inline-attachment" data-part="placeholder" aria-hidden="true"
@@ -174,6 +222,16 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
     setFailed(false);
     setRequested(false);
   }
+  const [imageSize, setImageSize] = useState(() => imageSizes.get(identity) ?? null);
+  const [sizedIdentity, setSizedIdentity] = useState(identity);
+  if (sizedIdentity !== identity) {
+    setSizedIdentity(identity);
+    setImageSize(imageSizes.get(identity) ?? null);
+  }
+  function measured(size: ImageSize) {
+    imageSizes.set(identity, size);
+    setImageSize((known) => known?.width === size.width && known.height === size.height ? known : size);
+  }
   const [seenMotion, setSeenMotion] = useState(imageReducedMotion);
   if (seenMotion !== imageReducedMotion) { setSeenMotion(imageReducedMotion); setPreview(null); }
 
@@ -247,6 +305,7 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   }
 
   const playable = available || downloadable;
+  const sized = presentation === "image" && imageSize !== null;
   if (presentation === "file" || (failed && presentation !== "text")) return <>{children({ variant: "row" })}</>;
   if (presentation === "text") {
     return (
@@ -299,10 +358,14 @@ export function InlineAttachmentMedia({ identity: sourceIdentity, automaticDownl
   }
   return (
     <div ref={root} data-scope="inline-attachment" data-part="root" data-kind={presentation}
+      data-sized={sized ? "" : undefined}
+      data-band={sized && imageFrame(imageSize).bandBelow ? "below" : undefined}
+      style={sized ? frameStyle(imageSize) : undefined}
       className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-root"
     >
       <InlineAttachmentBody source={source} kind={presentation} preview={shown} requested={requested}
-        playable={playable} onPlay={play} onFailed={fail} onOpen={onOpen} band={children({ variant: "band" })} />
+        playable={playable} onPlay={play} onFailed={fail} onOpen={onOpen} onMeasured={measured}
+        band={children({ variant: "band" })} />
     </div>
   );
 }

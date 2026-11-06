@@ -181,6 +181,18 @@ impl ScopedRoomUseCases {
     }
 }
 
+/// How many other members a group's list row names and stacks before its page loads them.
+pub const GROUP_PREVIEW_MEMBERS: usize = 3;
+
+/// One of the members a group's list row shows before its page loads the member list: the first
+/// others in account order, so the row stays the same until membership changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedGroupPreviewMember {
+    pub account_id: AccountId,
+    /// The name of the profile card this device holds of it; `None` when it holds none.
+    pub display_name: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ScopedGroupInfo {
     pub room_id: RoomId,
@@ -196,6 +208,8 @@ pub struct ScopedGroupInfo {
     pub ongoing_call: bool,
     pub revision: u64,
     pub member_count: usize,
+    /// At most [`GROUP_PREVIEW_MEMBERS`] other members, never the reader.
+    pub preview_members: Vec<ScopedGroupPreviewMember>,
     pub is_owner: bool,
     pub is_admin: bool,
     pub can_invite: bool,
@@ -270,7 +284,28 @@ impl ScopedRoomUseCases {
             .refresh(&self.app, room)
             .is_some_and(|call| !call.participants.is_empty());
         let management_ready = !state.is_archived() && !state.update_required();
+        let preview: Vec<AccountId> = state
+            .members_after(None)
+            .map(|(account, _)| account)
+            .filter(|account| *account != local)
+            .take(GROUP_PREVIEW_MEMBERS)
+            .collect();
+        let mut names = member_profiles::member_display_names(
+            &self.app,
+            room,
+            &state,
+            local,
+            preview.iter().copied(),
+        );
+        let preview_members = preview
+            .into_iter()
+            .map(|account_id| ScopedGroupPreviewMember {
+                account_id,
+                display_name: names.remove(&account_id).filter(|name| !name.is_empty()),
+            })
+            .collect();
         Ok(ScopedGroupInfo {
+            preview_members,
             archived: state.is_archived(),
             update_required: state.update_required(),
             avatar_operation_id: state.space_avatar().map(|avatar| avatar.operation_id),

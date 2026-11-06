@@ -7,7 +7,7 @@ import { Lock } from "lucide-react";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { usePasswordSet } from "./appLockStore";
-import { lockNow } from "./lockRuntime";
+import { lockByHand } from "./lockRuntime";
 
 export function LockButtonView({ visible, onLock }: { visible: boolean; onLock(): void }) {
   const { messages } = useI18n();
@@ -25,5 +25,5 @@ export function LockButtonView({ visible, onLock }: { visible: boolean; onLock()
 
 export function LockButton() {
   const passwordSet = usePasswordSet();
-  return <LockButtonView visible={passwordSet} onLock={() => void lockNow()} />;
+  return <LockButtonView visible={passwordSet} onLock={() => void lockByHand()} />;
 }

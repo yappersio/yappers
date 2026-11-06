@@ -32,7 +32,10 @@ impl SessionRetirements {
             // Bulk revocation must still cut every writer immediately. Already accepted
             // sessions beyond the close budget are aborted rather than detached.
             handle.abort();
-            tracing::debug!("scoped session close budget exhausted; session aborted");
+            tracing::info!(
+                reason = "close_budget",
+                "scoped session runtime: close budget exhausted; session aborted"
+            );
             return false;
         }
         let completion = handle.opening_completion_guard();

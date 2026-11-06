@@ -518,6 +518,9 @@ const SHORT_BUSY_AT_HINT: u32 = 3;
 const CATCH_UP_BUSY_JITTER_DIVISOR: u32 = 10;
 /// The floor of a run's first [`LONG_BUSY`] end, doubled for each further one.
 const LONG_BUSY_FLOOR_BASE: Duration = Duration::from_secs(5);
+/// 0.0.1 test #63: how many accepted friends one pass dials for a Space that needs sync and
+/// whose directory records hint at nobody ([`bootstrap_hint_dials`]).
+const MAX_FRIEND_BOOTSTRAP_DIALS: usize = 3;
 /// SYNC-ROBUST: the most outbound attempts this device runs at once,
 /// caller-driven ones included (see the module doc's "Reconnect
 /// discipline"): enough that one unreachable peer never stalls the rest,
@@ -3596,6 +3599,7 @@ async fn run(
                     )
                     .await;
                     retries.note_connected(key);
+                    super::attachment_retries::holder_linked(&app, room_id, peer_account_id);
                     bootstrap_failures.remove(&room_id);
                     // SW-18: in a full room this session took an extra
                     // device's place, whose session ends now -- unless it
@@ -3765,6 +3769,9 @@ async fn run(
                                         priorities.note_visit_end(key, false, Instant::now());
                                     }
                                     retries.note_connected(key);
+                                    if let Some(peer) = key.1.member() {
+                                        super::attachment_retries::holder_linked(&app, room_id, peer);
+                                    }
                                     bootstrap_failures.remove(&room_id);
                                 }
                             }
@@ -5376,6 +5383,15 @@ async fn reap_finished_sessions(
                 },
             );
             if survivor {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?key.0,
+                    peer = ?key.1,
+                    outbound = entry.outbound,
+                    lasted = ?entry.established.elapsed(),
+                    reason = ?end,
+                    "scoped session runtime: session ended; another device of the peer stays linked"
+                );
                 continue;
             }
             let mut floor = end.floor(key.1.is_sibling());
@@ -5595,6 +5611,7 @@ fn reconcile_targets_with_budget(
                         &idle,
                     ));
                     bootstrap_hint_dials(
+                        app,
                         room_id,
                         directory,
                         local_account_id,
@@ -5635,6 +5652,7 @@ fn reconcile_targets_with_budget(
         }
         if needs_sync {
             bootstrap_hint_dials(
+                app,
                 room_id,
                 directory,
                 local_account_id,
@@ -5903,9 +5921,15 @@ fn joining_dials(
 /// hint at, at the endpoints they name, once no sibling is left to try --
 /// each waits out a retry, or the account has none -- and no session of the
 /// Space is live or being dialed. A hinted member of `blocked` is never
-/// dialed (plan slice S40).
+/// dialed (plan slice S40). 0.0.1 test #63: a Space whose records hint at
+/// nobody -- one the account created before any member joined, say -- dials
+/// up to [`MAX_FRIEND_BOOTSTRAP_DIALS`] of the account's accepted friends
+/// instead, each pass the next idle ones, so a restored device whose own
+/// devices are gone still finds a member: a member answers it as one, anyone
+/// else as for a Space it does not know.
 #[allow(clippy::too_many_arguments)]
 fn bootstrap_hint_dials(
+    app: &Arc<HubApp>,
     room_id: RoomId,
     directory: Option<&SpaceDirectoryReduction>,
     local_account_id: AccountId,
@@ -5930,18 +5954,37 @@ fn bootstrap_hint_dials(
     if busy {
         return;
     }
+    let dialable = |account_id: AccountId, targets: &[SessionKey]| {
+        let key = (room_id, SessionPeer::Member(account_id));
+        (account_id != local_account_id
+            && !blocked.contains(&account_id)
+            && idle(&key)
+            && !targets.contains(&key))
+        .then_some(key)
+    };
+    let mut hinted = false;
     for entry in room_directory_entries(directory, room_id) {
         for (account_id, endpoint_id) in entry.bootstrap.as_slice() {
-            let key = (room_id, SessionPeer::Member(*account_id));
-            if *account_id == local_account_id
-                || blocked.contains(account_id)
-                || !idle(&key)
-                || plan.targets.contains(&key)
-            {
-                continue;
+            hinted |= *account_id != local_account_id;
+            if let Some(key) = dialable(*account_id, &plan.targets) {
+                plan.hints.insert(key, *endpoint_id);
+                plan.targets.push(key);
             }
-            plan.hints.insert(key, *endpoint_id);
+        }
+    }
+    if hinted {
+        return;
+    }
+    let friends = crate::account_restore::friends::accepted_contacts(app, local_account_id)
+        .unwrap_or_default();
+    let mut dialed = 0;
+    for friend in friends {
+        if dialed == MAX_FRIEND_BOOTSTRAP_DIALS {
+            break;
+        }
+        if let Some(key) = dialable(friend, &plan.targets) {
             plan.targets.push(key);
+            dialed += 1;
         }
     }
 }
@@ -6611,7 +6654,7 @@ async fn run_outbound_attempt_toward(
     match outcome {
         Some(Ok((link, session))) => Ok(spawn_scoped_sync(app, link, session, device)),
         Some(Err(failure)) => {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?room_id,
                 ?peer,
@@ -6621,7 +6664,7 @@ async fn run_outbound_attempt_toward(
             Err(failure)
         }
         None => {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?room_id,
                 ?peer,
@@ -7196,7 +7239,7 @@ async fn run_inbound_accept_inner(
     {
         Ok(session) => session,
         Err(error) => {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 ?error,
                 "scoped session runtime: an inbound handshake was refused"

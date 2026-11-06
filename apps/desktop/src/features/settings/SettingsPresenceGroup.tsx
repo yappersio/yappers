@@ -4,6 +4,7 @@ import type { PresenceSettings } from "../../bridge/scopedPresenceBridge";
 import { useI18n } from "../../i18n/I18nProvider";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import {
@@ -102,6 +103,8 @@ export function PresenceSettingsView({
               description={text.typingIndicatorsDescription}
               onCheckedChange={(typingIndicators) => onChange({ typingIndicators })}
             />
+            {/* Said once, where the switch above is decided (#134). */}
+            <HubCallout tone="info">{text.hiddenNote}</HubCallout>
           </>
         )}
       </SettingsGroup>
@@ -117,13 +120,6 @@ export function PresenceSettingsView({
               ? text.saveFailedUnchanged
               : text.saveFailedUnknown}
         </SettingsResult>
-      )}
-      {shown !== null && (
-        <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-        >
-          {text.hiddenNote}
-        </p>
       )}
     </>
   );

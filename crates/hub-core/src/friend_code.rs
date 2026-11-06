@@ -1,7 +1,23 @@
-//! Permanent account lookup references with the exact published 53-byte layout.
+//! The shareable lookup code: `YAPPERS:` and 26 uppercase base32 characters.
+//!
+//! One format stands for a permanent friend code, a Space join code and a
+//! Space invite code. Its 16 bytes are the code's fingerprint: the first 16
+//! bytes of BLAKE3 `derive_key("yappers.code.v1.fingerprint", publisher ||
+//! secret)`, computed by `hub_crypto::PermanentCode::bind`. The fingerprint is
+//! the lookup secret (record addresses and the seal key derive from it) and
+//! the commitment to the publisher key and secret the sealed ticket carries.
+//!
+//! The text is the prefix [`PERMANENT_CODE_PREFIX`] followed by RFC 4648
+//! base32 (`A-Z`, `2-7`), uppercase, unpadded, exactly 26 characters, 34 in
+//! all: one line in any messenger, and QR alphanumeric mode. The link
+//! spelling `https://yappers.io/#<26>` carries the same fingerprint in the URL
+//! fragment only, so no server ever receives it. Parsing is forgiving about
+//! case and whitespace and strict about everything else: no checksum (a
+//! corrupted code names no record), the fixed length catches a cut or padded
+//! paste, and the unused trailing bits must be zero.
 //!
 //! This codec has no network side effects and grants no account authority.
-//! The lookup secret is never formatted through Debug; root-signed discovery
+//! The fingerprint is never formatted through Debug; root-signed discovery
 //! records must still be verified after resolving the reference (I27).
 
 #![deny(missing_docs)]
@@ -12,7 +28,7 @@
     clippy::indexing_slicing
 )]
 
-use data_encoding::BASE64URL_NOPAD;
+use data_encoding::BASE32_NOPAD;
 
 impl std::fmt::Display for FriendCode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -27,19 +43,24 @@ impl std::str::FromStr for FriendCode {
     }
 }
 
-/// Standard permanent lookup text prefix.
-pub const PERMANENT_CODE_PREFIX: &str = "yapcode1:";
-/// Family byte, publisher, lookup secret and four-byte checksum.
-pub const PERMANENT_CODE_BINARY_BYTES: usize = 53;
-/// Exact complete ASCII representation, including the nine-character prefix.
-pub const PERMANENT_CODE_TEXT_BYTES: usize = PERMANENT_CODE_PREFIX.len() + 71;
-const CHECKSUM_CONTEXT: &str = "hub.permanent-code.v1.checksum";
+/// What the code text starts with; the prefix is the format's version.
+pub const PERMANENT_CODE_PREFIX: &str = "YAPPERS:";
+/// The link spelling's prefix: the fingerprint follows in the URL fragment.
+pub const PERMANENT_CODE_LINK_PREFIX: &str = "https://yappers.io/#";
+/// The fingerprint's length.
+pub const PERMANENT_CODE_BINARY_BYTES: usize = 16;
+/// The base32 body's length.
+pub const PERMANENT_CODE_BODY_CHARS: usize = 26;
+/// The complete code text, prefix included.
+pub const PERMANENT_CODE_TEXT_BYTES: usize =
+    PERMANENT_CODE_PREFIX.len() + PERMANENT_CODE_BODY_CHARS;
+/// The longest input [`FriendCode::parse`] looks at, whitespace included.
+pub const PERMANENT_CODE_MAX_INPUT_CHARS: usize = 128;
 
-/// Permanent discovery lookup reference, retained until explicit user rotation.
-#[derive(Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
+/// A lookup code's fingerprint, kept until its publisher rotates it.
+#[derive(Clone, PartialEq, Eq, Hash, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
 pub struct FriendCode {
-    publisher: [u8; 32],
-    secret: [u8; 16],
+    fingerprint: [u8; PERMANENT_CODE_BINARY_BYTES],
 }
 
 impl std::fmt::Debug for FriendCode {
@@ -49,165 +70,123 @@ impl std::fmt::Debug for FriendCode {
 }
 
 impl FriendCode {
-    /// Wraps a lookup publisher and random lookup secret without asserting authority.
-    pub const fn new(publisher: [u8; 32], secret: [u8; 16]) -> Self {
-        Self { publisher, secret }
+    /// Wraps a fingerprint without asserting any authority.
+    pub const fn new(fingerprint: [u8; PERMANENT_CODE_BINARY_BYTES]) -> Self {
+        Self { fingerprint }
     }
 
-    /// Public lookup publisher; this is not an account root verification key.
-    pub const fn publisher(&self) -> &[u8; 32] {
-        &self.publisher
+    /// The fingerprint: a bearer read-secret, never log it.
+    pub const fn fingerprint(&self) -> &[u8; PERMANENT_CODE_BINARY_BYTES] {
+        &self.fingerprint
     }
 
-    /// Secret needed by the existing lookup sealing protocol; never log it.
-    pub const fn secret(&self) -> &[u8; 16] {
-        &self.secret
-    }
-
-    /// Encodes exactly 53 bytes with the standard four-byte domain-separated checksum.
-    pub fn binary(&self) -> [u8; PERMANENT_CODE_BINARY_BYTES] {
-        let mut binary = [0; PERMANENT_CODE_BINARY_BYTES];
-        for (target, value) in binary
-            .iter_mut()
-            .zip(std::iter::once(1).chain(self.publisher).chain(self.secret))
-        {
-            *target = value;
-        }
-        let checksum = checksum(binary.iter().copied().take(49));
-        for (target, value) in binary.iter_mut().skip(49).zip(checksum) {
-            *target = value;
-        }
-        binary
-    }
-
-    /// Reads only the standard fixed binary form; invalid family/checksum is rejected.
-    pub fn from_binary(bytes: &[u8]) -> Result<Self, FriendCodeError> {
-        if bytes.len() != PERMANENT_CODE_BINARY_BYTES {
-            return Err(FriendCodeError::InvalidLength);
-        }
-        let (family, rest) = bytes.split_first().ok_or(FriendCodeError::InvalidLength)?;
-        if *family != 1 {
-            return Err(FriendCodeError::UnsupportedFamily);
-        }
-        let (publisher, rest) = rest
-            .split_at_checked(32)
-            .ok_or(FriendCodeError::InvalidLength)?;
-        let (secret, actual_checksum) = rest
-            .split_at_checked(16)
-            .ok_or(FriendCodeError::InvalidLength)?;
-        let expected = checksum(bytes.iter().copied().take(49));
-        if actual_checksum != expected {
-            return Err(FriendCodeError::ChecksumMismatch);
-        }
-        Ok(Self::new(
-            publisher
-                .try_into()
-                .map_err(|_| FriendCodeError::InvalidLength)?,
-            secret
-                .try_into()
-                .map_err(|_| FriendCodeError::InvalidLength)?,
-        ))
-    }
-
-    /// Produces the prefix followed by exactly 71 unpadded Base64URL characters.
+    /// The code text: the prefix and 26 uppercase base32 characters.
     pub fn encode(&self) -> String {
         format!(
             "{PERMANENT_CODE_PREFIX}{}",
-            BASE64URL_NOPAD.encode(&self.binary())
+            BASE32_NOPAD.encode(&self.fingerprint)
         )
     }
 
-    /// Reads exact ASCII standard text with no retired format or normalization fallback.
+    /// The link spelling, `https://yappers.io/#` and the same 26 characters.
+    pub fn link(&self) -> String {
+        format!(
+            "{PERMANENT_CODE_LINK_PREFIX}{}",
+            BASE32_NOPAD.encode(&self.fingerprint)
+        )
+    }
+
+    /// Whether `input` is spelled as a code or a code link, valid or not:
+    /// the text a resolver reads as this format rather than a short code.
+    pub fn is_code_text(input: &str) -> bool {
+        body_of(input).is_some()
+    }
+
+    /// Reads the code text or its link spelling, in any letter case, with
+    /// whitespace anywhere ignored; anything else is refused.
     pub fn parse(input: &str) -> Result<Self, FriendCodeError> {
+        if input.len() > PERMANENT_CODE_MAX_INPUT_CHARS {
+            return Err(FriendCodeError::InvalidLength);
+        }
         if !input.is_ascii() {
             return Err(FriendCodeError::InvalidEncoding);
         }
-        if input.len() != PERMANENT_CODE_TEXT_BYTES {
+        let body = body_of(input).ok_or(FriendCodeError::InvalidPrefix)?;
+        if body.len() != PERMANENT_CODE_BODY_CHARS {
             return Err(FriendCodeError::InvalidLength);
         }
-        let body = input
-            .strip_prefix(PERMANENT_CODE_PREFIX)
-            .ok_or(FriendCodeError::InvalidPrefix)?;
-        let binary = BASE64URL_NOPAD
-            .decode(body.as_bytes())
+        let mut fingerprint = [0_u8; PERMANENT_CODE_BINARY_BYTES];
+        let written = BASE32_NOPAD
+            .decode_mut(body.as_bytes(), &mut fingerprint)
             .map_err(|_| FriendCodeError::InvalidEncoding)?;
-        if BASE64URL_NOPAD.encode(&binary) != body {
+        if written != PERMANENT_CODE_BINARY_BYTES || BASE32_NOPAD.encode(&fingerprint) != body {
             return Err(FriendCodeError::InvalidEncoding);
         }
-        Self::from_binary(&binary)
+        Ok(Self::new(fingerprint))
     }
 }
 
-fn checksum(input: impl Iterator<Item = u8>) -> [u8; 4] {
-    let input = zeroize::Zeroizing::new(input.collect::<Vec<_>>());
-    let hash = blake3::derive_key(CHECKSUM_CONTEXT, &input);
-    let mut checksum = [0; 4];
-    for (target, value) in checksum.iter_mut().zip(hash) {
-        *target = value;
+/// The uppercased body after the code or link prefix, whitespace dropped;
+/// `None` when neither prefix leads, or for the app's own `yappers://`
+/// open-intent scheme.
+fn body_of(input: &str) -> Option<String> {
+    let compact: String = input
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .map(|character| character.to_ascii_uppercase())
+        .collect();
+    if compact.starts_with("YAPPERS://") {
+        return None;
     }
-    checksum
+    [
+        PERMANENT_CODE_PREFIX,
+        PERMANENT_CODE_LINK_PREFIX,
+        "HTTP://YAPPERS.IO/#",
+        "YAPPERS.IO/#",
+    ]
+    .iter()
+    .find_map(|prefix| {
+        compact
+            .strip_prefix(prefix.to_ascii_uppercase().as_str())
+            .map(str::to_owned)
+    })
 }
 
-/// Typed permanent-code parse failures; none imply a valid account identity.
+/// Typed code parse failures; none imply a valid account identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FriendCodeError {
-    /// The fixed binary or visible text length is incorrect.
-    #[error("permanent lookup code has invalid length")]
+    /// The body is not 26 characters, or the input is too long to be a code.
+    #[error("the code has an invalid length")]
     InvalidLength,
-    /// The standard text prefix is absent.
-    #[error("permanent lookup code prefix is invalid")]
+    /// Neither the code prefix nor the link prefix leads the text.
+    #[error("the code prefix is invalid")]
     InvalidPrefix,
-    /// ASCII/Base64URL encoding is malformed or noncanonical.
-    #[error("permanent lookup code encoding is invalid")]
+    /// A character outside base32, or nonzero unused trailing bits.
+    #[error("the code encoding is invalid")]
     InvalidEncoding,
-    /// The fixed binary family discriminator is not supported.
-    #[error("permanent lookup code family is unsupported")]
-    UnsupportedFamily,
-    /// The published checksum does not match the publisher/secret binding.
-    #[error("permanent lookup code checksum does not match")]
-    ChecksumMismatch,
 }
 
 #[cfg(test)]
 mod tests {
-    //! Fixed-length and tamper-rejection vectors; no network resolution occurs.
+    //! Fixed-length and spelling vectors; no network resolution occurs.
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
 
     #[test]
-    fn debug_never_exposes_lookup_identity_or_secret() {
-        let code = FriendCode::new([3; 32], [7; 16]);
+    fn debug_never_exposes_the_fingerprint() {
+        let code = FriendCode::new([7; 16]);
         assert_eq!(format!("{code:?}"), "FriendCode([REDACTED])");
-        assert!(!format!("{code:?}").contains(&code.encode()));
     }
 
     #[test]
-    fn exact_standard_layout_and_roundtrip() {
-        let code = FriendCode::new([3; 32], [7; 16]);
-        let binary = code.binary();
-        assert_eq!(binary.len(), 53);
-        assert_eq!(binary[0], 1);
-        assert_eq!(&binary[1..33], &[3; 32]);
-        assert_eq!(&binary[33..49], &[7; 16]);
+    fn exact_layout_round_trip_and_link() {
+        let code = FriendCode::new([0xab; 16]);
         let text = code.encode();
-        assert_eq!(text.len(), 80);
-        assert!(FriendCode::parse(&text).unwrap() == code);
-        assert_eq!(
-            &binary[49..],
-            &blake3::derive_key(CHECKSUM_CONTEXT, &binary[..49])[..4]
-        );
-    }
-
-    #[test]
-    fn tamper_and_nonstandard_encoding_are_rejected() {
-        let code = FriendCode::new([1; 32], [2; 16]);
-        let mut binary = code.binary();
-        binary[40] ^= 1;
-        assert!(matches!(
-            FriendCode::from_binary(&binary),
-            Err(FriendCodeError::ChecksumMismatch)
-        ));
-        assert!(FriendCode::parse(&(code.encode() + "=")).is_err());
-        assert!(FriendCode::parse(&code.encode().replace("yapcode1:", "yapcode2:")).is_err());
+        assert_eq!(text.len(), 34);
+        assert!(text.starts_with("YAPPERS:"));
+        assert_eq!(FriendCode::parse(&text).unwrap(), code);
+        assert_eq!(FriendCode::parse(&code.link()).unwrap(), code);
+        assert!(FriendCode::is_code_text(&code.link()));
+        assert!(!FriendCode::is_code_text("4XH2K-9MQ7R"));
     }
 }

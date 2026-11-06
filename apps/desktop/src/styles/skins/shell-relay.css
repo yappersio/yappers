@@ -740,20 +740,20 @@
 }
 
 /* Trailing terminal actions share a Space cell (dock-actions.css), with separate
- * glyphs and words. Their shared cut-corner painter handles neutral and focus
- * edges; pressing fills the cell in lime. */
+ * glyphs and words. The glyph is the cell's one flow child, on its centre (the rail's guide
+ * line runs through it, 0.0.1 test #121); the word hangs under it, out of the flow, so the
+ * glyph never moves when the folded pair hides the word. Their shared cut-corner painter
+ * handles neutral and focus edges; pressing fills the cell in lime. */
 .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-entry[data-kind="join"] {
   margin-block-start: 6px;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-switcher.hub-part-item[data-door="action"] {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 4px;
+  display: grid;
+  place-items: center;
   width: 100%;
   height: 100%;
-  padding: 0 4px 0 7px;
+  padding: 0;
   border: var(--hub-line-width) solid transparent;
   border-radius: 0;
   color: var(--hub-text-secondary);
@@ -772,7 +772,11 @@
 }
 
 .hub-exp-relay .hub-scope-relay-door.hub-part-action-label {
+  position: absolute;
+  inset-block-start: calc(50% + var(--hub-space-3));
+  inset-inline: var(--hub-space-1);
   min-width: 0;
+  text-align: center;
   /* The clip reaches past the 1.0 line, so descenders and Turkish marks are never cut. */
   padding-block: var(--hub-ink-room);
   margin-block: calc(-1 * var(--hub-ink-room));
@@ -1519,14 +1523,16 @@
   box-shadow: var(--hub-shadow-skins-shell-relay-3);
 }
 
+/* The stage ring keeps Relay's own weight (0.0.1 test #132 follow-up): the list ring's 2 px square
+   and glow, one small gap out, and the outer square close behind it, inside the card. */
 .hub-exp-relay .hub-scope-avatar.hub-part-ring[data-stage] {
-  inset: -9px;
-  box-shadow: var(--hub-shadow-skins-shell-relay-4);
+  inset: -5px;
+  box-shadow: var(--hub-shadow-skins-shell-relay-3);
 }
 
 .hub-exp-relay .hub-scope-avatar.hub-part-ring-outer {
   position: absolute;
-  inset: -18px;
+  inset: -10px;
   z-index: var(--hub-layer-local-raised);
   box-shadow: var(--hub-shadow-skins-shell-relay-5);
   opacity: 0;
@@ -1801,20 +1807,6 @@
   .hub-exp-relay .hub-scope-space-peek.hub-part-art {
     display: none;
   }
-}
-
-/* Relay's empty actions are terminal rows within the existing rail. */
-.hub-exp-relay [data-layout="relay"]
-  .hub-scope-switcher[data-presentation="empty"] .hub-part-actions > .hub-part-entry {
-  min-block-size: 0;
-  block-size: var(--hub-control-md);
-  margin-block-start: 0;
-}
-
-.hub-exp-relay .hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
-  inline-size: 100%;
-  gap: var(--hub-space-1);
-  padding-inline: var(--hub-space-1);
 }
 
 /* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */

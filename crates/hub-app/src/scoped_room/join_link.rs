@@ -46,6 +46,23 @@ use super::{
     channel_settings, governance,
 };
 
+/// Whether `room_id`'s state here knows the join link `link_operation_id`
+/// and shows it no longer admits -- revoked, expired, used up or its creator
+/// without `invite` -- as of `now_ms`: what ends a Space code standing for it
+/// (`crate::short_codes`). A link the state does not know (yet), or a Space
+/// whose state cannot be read, is not closed.
+pub(crate) fn join_link_closed(
+    app: &crate::HubApp,
+    room_id: RoomId,
+    link_operation_id: RoomOperationId,
+    now_ms: u64,
+) -> bool {
+    governance::state(app, room_id).is_ok_and(|state| {
+        state.join_link(link_operation_id).is_some()
+            && !state.join_link_admits(link_operation_id, now_ms)
+    })
+}
+
 /// The use cases' own typed refusal.
 #[derive(Debug, thiserror::Error)]
 pub enum ScopedJoinLinkCreateError {

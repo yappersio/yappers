@@ -158,6 +158,13 @@ impl ScopedRoomUseCases {
         name: &str,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        // Only a group goes unnamed; a Space keeps a name.
+        if name.is_empty() {
+            return Err(
+                hub_core::room_scoped_control::RoomScopedControlShapeError::InvalidDisplayName
+                    .into(),
+            );
+        }
         let action = RoomSpaceUpdatedAction {
             version: WireVersion::new(),
             name: Some(RoomName::new(name.to_owned())?),

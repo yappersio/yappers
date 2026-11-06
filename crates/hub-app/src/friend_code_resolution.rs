@@ -43,9 +43,8 @@ pub(crate) async fn resolve_friend_code_on_endpoint(
             PkarrShortCodeRegistry::new(endpoint).map_err(|_| ShortCodeUseError::Unreachable)?,
         ),
     };
-    let now = app
-        .message_clock()
-        .now_ms(hub_core::time::unix_now_ms_saturating());
+    // `resolve` corrects the local time by the message clock itself.
+    let now = hub_core::time::unix_now_ms_saturating();
     let resolved = app
         .short_codes()
         .resolve(registry.as_ref(), &code.encode(), now)

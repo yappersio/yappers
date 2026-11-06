@@ -42,6 +42,10 @@ pub struct BackupMergeFriend {
 pub(super) struct Returning {
     pub(super) friends: BTreeSet<AccountId>,
     pub(super) spaces: BTreeSet<RoomId>,
+    /// Peers whose relationship records the copy brings nothing to: blocked here, or removed
+    /// since the copy (this device holds the pair, and they neither are a friend here nor come
+    /// back).
+    pub(super) pairs_left_alone: BTreeSet<AccountId>,
 }
 
 impl Returning {
@@ -84,6 +88,18 @@ impl Returning {
                     None => matches!(app.holds_relationship(owner, *peer), Ok(false)),
                 }
             })
+            .collect::<BTreeSet<_>>();
+        let pairs_left_alone = snapshot
+            .relationships
+            .as_slice()
+            .iter()
+            .map(|relationship| relationship.descriptor.peer_account)
+            .filter(|peer| {
+                blocked.contains_key(peer)
+                    || (!friends_here.contains(peer)
+                        && !friends.contains(peer)
+                        && !matches!(app.holds_relationship(owner, *peer), Ok(false)))
+            })
             .collect();
         let directory = crate::scoped_room::local_space_directory(app).ok();
         let spaces = snapshot
@@ -102,7 +118,11 @@ impl Returning {
             .map(|space| space.room_id)
             .filter(|room| !crate::scoped_room::departed_here(app, *room))
             .collect();
-        Ok(Self { friends, spaces })
+        Ok(Self {
+            friends,
+            spaces,
+            pairs_left_alone,
+        })
     }
 }
 

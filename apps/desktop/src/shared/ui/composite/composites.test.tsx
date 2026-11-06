@@ -221,26 +221,38 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     expect(part(html, "message-row", "row").attrs["data-mentioned"]).toBeUndefined();
   });
 
-  it("keeps the attachment-only edited marker and inline delivery tick with the cards", () => {
+  it("keeps the attachment-only edited marker and delivery tick with the cards", () => {
     const html = render(
-      <HubMessageRow messageKey="m1" own metaPlacement="inline" edited={copy.edited}
+      <HubMessageRow messageKey="m1" own edited={copy.edited}
         content={{ kind: "available", text: null, attachments: <i data-scope="probe" data-part="file" /> }}
         tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
     );
     const attachments = part(html, "message-row", "attachments");
-    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["attachment-cards", "edited", "meta"]);
-    expect(part(html, "message-row", "meta").parent?.attrs["data-part"]).toBe("attachments");
+    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["file", "attachment-meta"]);
+    const meta = part(html, "message-row", "attachment-meta");
+    expect(meta.children.map((child) => child.attrs["data-part"])).toEqual(["edited", "meta"]);
     expect(hasPart(html, "message-row", "body")).toBe(false);
   });
 
-  it("keeps a text message's inline delivery tick on the text even with attachments", () => {
+  // 0.0.1 test #120: the tick sits on the content's last line, by the last file when there are files.
+  it("keeps a text message's delivery tick on its text", () => {
     const html = render(
-      <HubMessageRow messageKey="m1" own metaPlacement="inline"
-        content={{ kind: "available", text: "hello", attachments: <i data-scope="probe" data-part="file" /> }}
+      <HubMessageRow messageKey="m1" own content={{ kind: "available", text: "hello" }}
         tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
     );
     expect(part(html, "message-row", "meta").parent?.attrs["data-part"]).toBe("paragraph");
-    expect(part(html, "message-row", "attachments").attrs["data-inline-meta"]).toBeUndefined();
+  });
+
+  it("puts the delivery tick by the last file of a message with text and files, the edited marker on the text", () => {
+    const html = render(
+      <HubMessageRow messageKey="m1" own edited={copy.edited}
+        content={{ kind: "available", text: "hello", attachments: <i data-scope="probe" data-part="file" /> }}
+        tick={<HubDeliveryTick state="delivered" label={copy.delivered} />} />,
+    );
+    const attachments = part(html, "message-row", "attachments");
+    expect(attachments.attrs["data-inline-meta"]).toBe("");
+    expect(attachments.children.map((child) => child.attrs["data-part"])).toEqual(["file", "attachment-meta"]);
+    expect(part(html, "message-row", "edited").parent?.attrs["data-part"]).toBe("paragraph");
   });
 
   it("marks own, editing and highlighted rows and shows the edited marker", () => {
@@ -267,10 +279,10 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     expect(byRole(html, "img", copy.sent)).not.toBeNull();
   });
 
-  it("reserves the gutter and meta columns even when empty", () => {
+  it("reserves the gutter even when empty", () => {
     const html = render(<HubMessageRow messageKey="m1" content={{ kind: "deleted", label: copy.deleted }} own={false} />);
     expect(hasPart(html, "message-row", "gutter")).toBe(true);
-    expect(hasPart(html, "message-row", "meta")).toBe(true);
+    expect(hasPart(html, "message-row", "meta")).toBe(false);
     expect(hasPart(html, "message-row", "toolbar")).toBe(false);
   });
 });
@@ -367,8 +379,8 @@ describe("HubMessageGroup", () => {
     visit(root);
     // The first row borrows the group's time; a continuation row uses its own.
     expect(rows.map((row) => accessibleNameOf(row, root))).toEqual(["Ada 14:05", "Ada 14:07", "Ada 14:08"]);
-    // The description is the content and the meta column, including the tick's name, as the
-    // browser computes it.
+    // The description is the content, the tick's name on its last line included, as the browser
+    // computes it.
     expect(rows.map((row) => accessibleDescriptionOf(row, root))).toEqual([
       "First",
       "Second edited Delivered",

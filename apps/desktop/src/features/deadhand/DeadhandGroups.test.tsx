@@ -49,8 +49,8 @@ function render(overrides: Partial<DeadhandViewProps> = {}, locale: Locale = "en
 }
 
 const SWITCHES = {
-  panic: "Wipe with a shortcut",
-  duress: "Wipe with a second password",
+  panic: "Panic shortcut",
+  duress: "Duress password",
   inactivity: "Wipe after time away",
 } as const;
 
@@ -59,7 +59,7 @@ describe("Settings > Privacy > Panic and deadhand, with an app password", () => 
     const html = render();
     expect(html).toContain("Panic and deadhand");
     expect(html).toContain("A wipe cannot be undone");
-    expect(html).toContain("Erases all Yappers data here.");
+    expect(html).toContain("Deletes all Yappers data on this device.");
     // Other people keep their copies; the other devices are not told; only the words or a device bring it back.
     expect(html).toContain("Others keep their copies");
     expect(html).toContain("your other devices aren&#x27;t told");
@@ -90,18 +90,18 @@ describe("Settings > Privacy > Panic and deadhand, with an app password", () => 
     expect(html).toContain("Alt");
     expect(byRole(html, "button", "Change shortcut")).not.toBeNull();
     expect(html).toContain("Works in every app.");
-    expect(html).toContain("Set. Yappers does not show it again.");
+    expect(html).toContain("Yappers does not show it again.");
     expect(byRole(html, "button", "Change password")).not.toBeNull();
     // The period, the day it wipes, and the plain word that the clock can defeat it.
     expect(html).toContain("30 days");
-    expect(html).toContain("unless you unlock Yappers before then");
+    expect(html).toContain("unless you unlock before then");
     expect(html).toContain("Setting the clock back can defeat it.");
     expect(byRole(html, "button", "Change period")).not.toBeNull();
   });
 
   it("says what the deadhand does not promise about the duress password: nothing tells them apart", () => {
     const html = render({ status: ALL_ON });
-    expect(html).toContain("it silently wipes this device");
+    expect(html).toContain("it silently deletes Yappers data on this device");
   });
 
   it("warns when the system would not give the shortcut, with a retry, and never says it works", () => {
@@ -119,7 +119,7 @@ describe("Settings > Privacy > Panic and deadhand, with an app password", () => 
   it("tells what the last change did above the groups", () => {
     const html = render({ notice: "The panic shortcut is on." });
     expect(html).toContain("The panic shortcut is on.");
-    expect(html).toContain('data-tone="success"');
+    expect(html).toContain('data-settings-result="success"');
   });
 });
 
@@ -170,7 +170,7 @@ describe("in Turkish", () => {
 });
 
 describe("the Privacy section", () => {
-  it("places the panic and deadhand group after the app password and before its statements", () => {
+  it("places the panic and deadhand group after the app password", () => {
     const html = renderToStaticMarkup(
       <I18nProvider initialPreference="en" systemLanguages={["en"]}>
         <SettingsPrivacySection accountId={"a".repeat(64)} />
@@ -178,10 +178,9 @@ describe("the Privacy section", () => {
     );
     const password = html.indexOf("App password");
     const deadhand = html.indexOf("Panic and deadhand");
-    const statements = html.indexOf("Your IP address");
     expect(password).toBeGreaterThan(-1);
     expect(deadhand).toBeGreaterThan(password);
-    expect(statements).toBeGreaterThan(deadhand);
-    expect(hasPart(html, "settings-page", "callout-list")).toBe(true);
+    // No control-less explainer cards (#135).
+    expect(hasPart(html, "settings-page", "callout-list")).toBe(false);
   });
 });

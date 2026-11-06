@@ -393,9 +393,9 @@ impl DesktopState {
         }
     }
 
-    /// The person's yes to the reviewed copy: it merges, the native settings never set here
-    /// apply, and the import ends at once, so nothing waits to resume. The webview then fills
-    /// the documents it has not set.
+    /// The person's yes to the reviewed copy: it merges (keeping no journal row, so nothing waits
+    /// to resume) and the native settings never set here apply. The webview then fills the
+    /// documents it has not set.
     pub async fn merge_friend_backup(&self) -> Result<BackupMergeResponse, DesktopStateError> {
         self.require_app_unlocked()?;
         let review = self
@@ -425,12 +425,6 @@ impl DesktopState {
             }
             None => (frontend_preferences(&review.preview.preferences), 0),
         };
-        if let Err(error) = hub_app::run_store_work(|| {
-            self.app
-                .finish_account_backup_adoption(adoption.ciphertext_hash)
-        }) {
-            tracing::warn!(?error, "backup: the merged copy's import did not end");
-        }
         Ok(BackupMergeResponse {
             contacts: adoption.contacts,
             contacts_waiting: adoption.contacts_waiting,

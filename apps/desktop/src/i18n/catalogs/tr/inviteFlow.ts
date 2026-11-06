@@ -127,6 +127,7 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
           return `${remaining.count} gün daha geçerli (bitiş: ${until}).`;
       }
     },
+    worksUntilRevoked: "İptal edene kadar geçerli.",
     thisSpace: "bu Space",
     uses: (policy: "open" | "approval"): string =>
       policy === "open"
@@ -139,11 +140,11 @@ export const inviteFlowMessages: MessageCatalog["inviteFlow"] = {
     invitation: (spaceName: string, code: string, joinLabel: string, link: string | null): string =>
       [
         `Yappers'ta ${spaceName} Space'ine katıl!`,
-        `Yappers'ı aç, “${joinLabel}” seçeneğini seç ve şu kodu yaz: ${code}`,
+        `Yappers'ı aç, “${joinLabel}” seçeneğini seç ve şu kodu yapıştır: ${code}`,
         ...(link === null ? [] : ["Ya da aynı yere bu bağlantıyı yapıştır:", link]),
       ].join("\n"),
-    showLink: "Bağlantıyı göster",
-    hideLink: "Bağlantıyı gizle",
+    showLink: "Tam bağlantı",
+    hideLink: "Tam bağlantıyı gizle",
     linkLabel: "Tam bağlantı",
     linkPreparing: "Bağlantı hazırlanıyor…",
     qr: (code: string) => `${code} için QR`,

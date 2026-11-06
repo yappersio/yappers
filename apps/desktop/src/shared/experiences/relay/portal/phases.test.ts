@@ -24,6 +24,7 @@ function fakeLayers(): JumpLayers {
     src: fakeWindow("src", "left"),
     depart: fake("depart"),
     departClip: pair("departClip"),
+    srcColour: fake("srcColour") as HTMLCanvasElement,
     srcDuo: fake("srcDuo"),
     srcSprite: fake("srcSprite") as HTMLCanvasElement,
     fromHud: fake("fromHud"),

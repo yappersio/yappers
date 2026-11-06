@@ -35,7 +35,8 @@ async fn permanent_lookup_and_full_invite_share_verified_current_authority_witho
         .await
         .unwrap();
     let code = hub_core::friend_code::FriendCode::parse(&permanent.encode()).unwrap();
-    assert!(code.encode().starts_with("yapcode1"));
+    assert!(code.encode().starts_with("YAPPERS:"));
+    assert_eq!(code.encode().len(), 34);
     let resolved = hub_app::resolve_friend_code(&alice, &a_node, code)
         .await
         .unwrap();

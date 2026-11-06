@@ -2,19 +2,16 @@
 // `.world`, `.atmo` and `.horizon`): the place on the globe behind the smoked
 // glass. Bottom to top:
 //
-//   1. the two world slots a portal swaps, each holding, bottom to top, the
-//      place (a window and a roll a portal slides and turns, with two empty
-//      ghost canvases it fills), the readability atmosphere (static
-//      gradients), the globe's limb (a static SVG: the earth shade, the haze,
-//      the air, the glow and the sun-coloured horizon line), and a glass pane
-//      under each glass surface of the shell (the ornament, the nav, the
-//      stage, the context column and the title strip's pills): the place's
-//      baked frost (world.ts) cut to the surface, the smoked tint, the
-//      specular rim and the panel's shadow. The glass is baked (T2) and lives
-//      under the regions, which carry only their content, so a portal can
-//      sink and clear each pane on its own while the content fades above it,
-//      and the destination slot, above the other, covers both worlds with its
-//      own atmosphere, limb and panes;
+//   1. the two world slots a travel swaps, each holding, bottom to top, the
+//      place, the readability atmosphere (static gradients), the globe's limb
+//      (a static SVG: the earth shade, the haze, the air, the glow and the
+//      sun-coloured horizon line), and a glass pane under each glass surface
+//      of the shell (the ornament, the nav, the stage, the context column and
+//      the title strip's pills): the place's baked frost (world.ts) cut to the
+//      surface, the smoked tint, the specular rim and the panel's shadow. The
+//      glass is baked (T2) and lives under the regions, which carry only their
+//      content; the back slot stands above the front one, unseen, so a travel
+//      or a place change fades the new world in as one layer;
 //   2. the glint, one small sprite turning about the pivot (ambient `decor`),
 //      so the light runs along the limb on the compositor.
 //
@@ -26,11 +23,11 @@
 // page switch never shows them bare, owner 2026-10-24). Panes follow their surfaces through a
 // ResizeObserver and the title strip's pills through a mutation observer,
 // measured in their callbacks, never in a commit. A measure taken while an
-// animation moves a surface (a Space arrival scales and slides the stage)
-// reads the moving box, which no resize follows: the panes measure again
-// when that animation ends and when a portal settles, so the glass never
-// stays where the surface only passed through (owner, 2026-10-03). Nothing
-// animates where nothing shows (forced colours hide the world).
+// animation moves a surface reads the moving box, which no resize follows:
+// the panes measure again when that animation ends and when a portal settles,
+// so the glass never stays where the surface only passed through (owner,
+// 2026-10-03). Nothing animates where nothing shows (forced colours hide the
+// world).
 
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from "react";
 import { useStore } from "zustand";
@@ -142,17 +139,17 @@ function paintPanes(
 ): void {
   const view = slotView(slot);
   for (const name of GLASS_PANES) {
-    const { group, own } = view.panes[name];
+    const { group, frost } = view.panes[name];
     const layout = panes?.[name] ?? null;
     if (layout === null || layout.box === null) {
       group.hidden = true;
-      frostShown.delete(own);
+      frostShown.delete(frost);
       continue;
     }
     const { x, y, w, h, radius } = layout.box;
     const shown = `${x},${y},${w},${h},${radius}|${layout.clip ?? ""}|${glassKey ?? ""}|${target.width}x${target.height}@${target.dpr}`;
     // A repaint with the same box, clip, glass and window would draw the same blurred frost.
-    if (!group.hidden && !own.hidden && frostShown.get(own) === shown) continue;
+    if (!group.hidden && !frost.hidden && frostShown.get(frost) === shown) continue;
     Object.assign(group.style, {
       left: `${Math.round(x * 100) / 100}px`,
       top: `${Math.round(y * 100) / 100}px`,
@@ -162,9 +159,9 @@ function paintPanes(
       clipPath: layout.clip ?? "",
     });
     group.hidden = false;
-    own.hidden = glassKey === null || !paintFrost(own, glassKey, textures, layout.box, target);
-    if (own.hidden) frostShown.delete(own);
-    else frostShown.set(own, shown);
+    frost.hidden = glassKey === null || !paintFrost(frost, glassKey, textures, layout.box, target);
+    if (frost.hidden) frostShown.delete(frost);
+    else frostShown.set(frost, shown);
   }
 }
 
@@ -173,31 +170,9 @@ function Slot({ slot, width }: { slot: RefObject<HTMLDivElement | null>; width: 
     <div ref={slot} data-scope="world" data-part="slot"
       className="hub-has-scope hub-scope-world hub-has-part hub-part-slot"
     >
-      <div data-scope="horizon-world" data-part="window"
-        className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-window"
-      >
-        <div data-scope="horizon-world" data-part="roll"
-          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-roll"
-        >
-          <canvas data-scope="horizon-world" data-part="place"
-            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-place"
-          />
-        </div>
-        <div data-scope="horizon-world" data-part="roll" data-ghost="1"
-          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-roll"
-        >
-          <canvas data-scope="horizon-world" data-part="place"
-            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-place"
-          />
-        </div>
-        <div data-scope="horizon-world" data-part="roll" data-ghost="2"
-          className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-roll"
-        >
-          <canvas data-scope="horizon-world" data-part="place"
-            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-place"
-          />
-        </div>
-      </div>
+      <canvas data-scope="horizon-world" data-part="place"
+        className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-place"
+      />
       <div data-scope="horizon-world" data-part="atmo"
         className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-atmo"
       />
@@ -206,10 +181,7 @@ function Slot({ slot, width }: { slot: RefObject<HTMLDivElement | null>; width: 
         <div key={pane} data-scope="horizon-world" data-part="glass" data-pane={pane} hidden
           className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-glass"
         >
-          <canvas data-scope="horizon-world" data-part="frost" data-frost="own" hidden
-            className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-frost"
-          />
-          <canvas data-scope="horizon-world" data-part="frost" data-frost="other" hidden
+          <canvas data-scope="horizon-world" data-part="frost" hidden
             className="hub-has-scope hub-scope-horizon-world hub-has-part hub-part-frost"
           />
           <div data-scope="horizon-world" data-part="pane" data-pane={pane}
@@ -390,8 +362,8 @@ export function WorldBackdrop({ place, route, handleRef }: WorldBackdropProps) {
         void animation.finished.then(soon, soon);
       }
     };
-    // A portal animates these same surfaces and the panes below them. Reading a posed box
-    // would bake that displacement into the pane before the portal applies it a second time.
+    // A travel animates the content on these surfaces. Reading a posed box would place the
+    // pane where the surface only passes through.
     const schedule = createPaneMeasureSchedule({
       blocked: () => portalPoseHeld(portalStore.getState().phase),
       frame: (callback) => requestAnimationFrame(callback),

@@ -350,6 +350,8 @@ function casesForScenario(scenarioId, options) {
               const query = new URLSearchParams({ scenario: scenarioId });
               if (catalogueEntry?.steps?.length) query.set("run", "none");
               if (route !== null) query.set("route", route);
+              // A catalogue entry may set more URL parameters (`?lock=`, `?deadhand=`, ...).
+              for (const [key, value] of Object.entries(catalogueEntry?.params ?? {})) query.set(key, value);
               if (look !== null) query.set("look", look);
               // Always explicit, never the machine's own system locale
               // (previewBackend.ts only calls writeLocalePreference when the
@@ -964,7 +966,7 @@ async function capture(browser, group, options, defects, notes) {
           const root = document.querySelector('[data-region="switcher"]');
           if (!root) return null;
           const boxes = [];
-          for (const node of root.querySelectorAll('[data-switcher-item],[data-part="label"],[data-dock-action-name]')) {
+          for (const node of root.querySelectorAll('[data-switcher-item],[data-part="label"]')) {
             if (node.closest('[data-far]') || !node.checkVisibility({ opacityProperty:true })) continue;
             const r = node.getBoundingClientRect();
             let left=r.left, right=r.right, top=r.top, bottom=r.bottom;

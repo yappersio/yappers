@@ -733,6 +733,10 @@ impl DesktopState {
             .cloned()
             .ok_or_else(|| DesktopStateError::Scoped(ScopedErrorKind::StorageUnavailable))?;
         let staging_directory = self.scoped_content_staging_directory()?;
+        let started = std::time::Instant::now();
+        let files = lease.files.len();
+        let bytes: u64 = lease.files.iter().map(|file| file.size_bytes).sum();
+        tracing::info!(files, bytes, "scoped attachment send: preparing");
         // Held until the files are staged: photos go from their clean copies.
         let sources = super::outgoing_photos::outgoing_sources(
             &lease.files,
@@ -780,9 +784,11 @@ impl DesktopState {
             Ok(staged) => staged,
             Err(error) => {
                 device.lock();
+                tracing::info!(files, bytes, elapsed = ?started.elapsed(), ?error, "scoped attachment send: preparing failed");
                 return Err(map_scoped_room_error(error));
             }
         };
+        let prepared = started.elapsed();
         let _operation = self.operations.lock().await;
         if !self.device_binding_is_current(&binding, &device) {
             device.lock();
@@ -817,7 +823,16 @@ impl DesktopState {
             gate.enter().await;
         }
         let completed = scoped.finish_staged_attachments(&blobs, staged).await;
-        let sent = result?;
+        let sent = result.inspect_err(|error| {
+            tracing::info!(files, bytes, elapsed = ?started.elapsed(), ?error, "scoped attachment send: commit failed");
+        })?;
+        tracing::info!(
+            files,
+            bytes,
+            ?prepared,
+            elapsed = ?started.elapsed(),
+            "scoped attachment send: committed"
+        );
         // BE-03: the message is committed, so the send succeeded. A pin not
         // named here is named by the next content maintenance pass (asked
         // for by the failure) or by the next GET that serves it.

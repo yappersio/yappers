@@ -231,9 +231,10 @@ impl RoomSpaceUpdatedAction {
         if self.name.is_none() && self.description.is_none() {
             return Err(RoomScopedControlShapeError::InvalidDisplayName);
         }
+        // An empty name unnames a group; a Space rename refuses one before it signs.
         if let Some(name) = &self.name {
             let name = name.as_str();
-            if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+            if name.trim() != name || name.chars().any(char::is_control) {
                 return Err(RoomScopedControlShapeError::InvalidDisplayName);
             }
         }

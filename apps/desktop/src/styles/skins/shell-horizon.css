@@ -209,7 +209,7 @@
     transparent 80%
   );
   --horizon-arrival-tint: rgba(143, 209, 255, 0.06);
-  /* .seam: the meridian of light (beam, core, flare, streak, rays, sparks) */
+  /* The switch accent's meridian of light (beam and core) */
   --horizon-seam-beam: linear-gradient(
     90deg,
     transparent 0,
@@ -239,47 +239,6 @@
   --horizon-seam-core-glow:
     0 0 12px 2px rgba(255, 244, 222, 0.8),
     0 0 40px 8px rgba(143, 209, 255, 0.45);
-  --horizon-seam-flare: radial-gradient(
-    circle,
-    #ffffff 0 4px,
-    rgba(255, 246, 226, 0.95) 8px,
-    rgba(255, 226, 170, 0.55) 26px,
-    rgba(143, 209, 255, 0.25) 60px,
-    transparent 70%
-  );
-  --horizon-seam-streak: radial-gradient(
-    closest-side,
-    rgba(255, 255, 255, 0.95),
-    rgba(170, 220, 255, 0.6) 35%,
-    rgba(143, 209, 255, 0.15) 70%,
-    transparent
-  );
-  --horizon-seam-rays: repeating-conic-gradient(
-    from 0deg at 50% 50%,
-    rgba(255, 244, 222, 0) 0deg 7deg,
-    rgba(255, 244, 222, 0.22) 8deg 9deg,
-    rgba(255, 244, 222, 0) 10deg 17deg
-  );
-  --horizon-seam-rays-mask: radial-gradient(circle, #000 0, rgba(0, 0, 0, 0.6) 25%, transparent 62%);
-  --horizon-seam-sparks: radial-gradient(1.6px 1.6px at 30% 8%, #ffffff 98%, transparent),
-    radial-gradient(1.2px 1.2px at 70% 16%, #ffffff 98%, transparent),
-    radial-gradient(1.8px 1.8px at 44% 27%, #ffffff 98%, transparent),
-    radial-gradient(1.2px 1.2px at 62% 38%, #ffffff 98%, transparent),
-    radial-gradient(1.5px 1.5px at 35% 49%, #ffffff 98%, transparent),
-    radial-gradient(1.1px 1.1px at 58% 61%, #ffffff 98%, transparent),
-    radial-gradient(1.4px 1.4px at 41% 74%, #ffffff 98%, transparent),
-    radial-gradient(1.1px 1.1px at 66% 86%, #ffffff 98%, transparent);
-  --horizon-seam-sparks-mask: linear-gradient(180deg, #000, transparent);
-  /* .pcard: the title card's veil, the name's glow, the kicker's shadow */
-  --horizon-title-veil: radial-gradient(
-    closest-side,
-    rgba(4, 12, 30, 0.5),
-    rgba(4, 12, 30, 0.22) 55%,
-    transparent
-  );
-  --horizon-title-glow: 0 2px 30px rgba(2, 10, 30, 0.55), 0 0 60px rgba(143, 209, 255, 0.35);
-  --horizon-title-shadow: 0 1px 10px rgba(2, 10, 30, 0.9);
-  --horizon-title-name: #ffffff;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -351,30 +310,14 @@
     overflow: hidden;
   }
 
-  /* The destination slot waits unseen; a crossfade outside a portal fades it in. */
+  /* The destination slot waits unseen above the one on screen; a travel or a place change fades
+     it in as one layer. */
   .hub-scope-world.hub-part-slot[data-world-slot="back"] {
+    z-index: var(--hub-layer-local-raised);
     opacity: 0;
   }
 
-  .hub-scope-horizon-world:is(.hub-part-window, .hub-part-roll) {
-    position: absolute;
-    inset: 0;
-  }
-
-  .hub-scope-horizon-world.hub-part-window {
-    overflow: hidden;
-  }
-
-  /* Every roll turns about the globe's pivot (W / 2, 3250). */
-  .hub-scope-horizon-world.hub-part-roll {
-    transform-origin: 50% 3250px;
-  }
-
-  .hub-scope-horizon-world.hub-part-roll[data-ghost] {
-    opacity: 0;
-  }
-
-  /* The place: the window's width, with the world's bleed above (96) and below (64). */
+  /* The place: the slot's width, with the world's bleed above (96) and below (64). */
   .hub-scope-horizon-world.hub-part-place {
     position: absolute;
     left: 0;
@@ -447,6 +390,7 @@
   /* The glint: a sprite at the apex, turned about the pivot (at rest where its loop starts). */
   .hub-scope-horizon-world.hub-part-glint {
     position: absolute;
+    z-index: var(--hub-layer-local-overlay);
     left: calc(50% - 10px);
     top: 40px;
     width: 170px;
@@ -478,11 +422,10 @@
 
   /* ---------------------------------------------------------------------------------------- */
   /* Glass (.glass): under each surface a group holding its frost and the pane (the smoked     */
-  /* tint, the panel's shadow, the specular rim and the sheen). A portal sinks the group.      */
+  /* tint, the panel's shadow, the specular rim and the sheen).                               */
 
   .hub-scope-horizon-world.hub-part-glass {
     position: absolute;
-    transform-origin: 50% 100%;
   }
 
   .hub-scope-horizon-world.hub-part-glass[hidden],
@@ -496,10 +439,6 @@
     width: 100%;
     height: 100%;
     border-radius: inherit;
-  }
-
-  .hub-scope-horizon-world.hub-part-frost[data-frost="other"] {
-    opacity: 0;
   }
 
   .hub-scope-horizon-world.hub-part-pane {
@@ -692,11 +631,6 @@
     inset: 0;
     display: block;
     padding: 0;
-  }
-
-  /* While a portal runs, its still copy of the arc stands in for the beacons. */
-  .hub-scope-switcher.hub-part-list[data-portal-hidden] > [data-arc] {
-    visibility: hidden;
   }
 
   .hub-scope-switcher.hub-part-entry[data-arc] {
@@ -2037,54 +1971,7 @@
   }
 
   /* ---------------------------------------------------------------------------------------- */
-  /* Through a portal: the destination's window slides with the seam, its edge soft over 92 px;  */
-  /* the live arc and ornament wait unseen while their still copies move.                      */
-
-  .hub-scope-horizon-world.hub-part-window {
-    transform-origin: 0 0;
-  }
-
-  .hub-scope-horizon-world.hub-part-window[data-edge="start"] {
-    mask-image: var(--hub-paint-skins-shell-horizon-40);
-  }
-
-  .hub-scope-horizon-world.hub-part-window[data-edge="end"] {
-    mask-image: var(--hub-paint-skins-shell-horizon-41);
-  }
-
-  .hub-scope-sysnav.hub-part-root[data-portal-hidden] {
-    visibility: hidden;
-  }
-
-  .hub-scope-horizon-portal:is(.hub-part-copies, .hub-part-ring) {
-    width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    pointer-events: none;
-  }
-
-  .hub-scope-shell.hub-part-portal-copy {
-    position: absolute;
-    inset: 0;
-  }
-
-  /* A beacon's copy: the lens, badge and voice disc in one body, its origin the arc's own */
-  .hub-scope-switcher.hub-part-entry[data-arc] > .hub-part-ring-body {
-    width: 0;
-    height: 0;
-    transform-origin: 0 0;
-
-    > * {
-      position: absolute;
-      left: 0;
-      top: 0;
-    }
-  }
-
-  /* The nav's still copy carries its header and channels; the footer stays live. */
-  [data-portal-copy="nav"] :is(.hub-part-nav-footer, .hub-part-nav-surface) {
-    visibility: hidden;
-  }
+  /* The peer accent and the switch accent (portal/peerAccent.ts, portal/switchAccent.ts).     */
 
   .hub-scope-horizon-portal:is(.hub-part-peer-halo, .hub-part-peer-ring) {
     border-radius: 50%;
@@ -2133,154 +2020,6 @@
       height: 100%;
       background: var(--horizon-seam-core);
       box-shadow: var(--horizon-seam-core-glow);
-    }
-  }
-
-  /* ---------------------------------------------------------------------------------------- */
-  /* The portal's layers (portal/spacePortal.ts): the seam of light (the one screen layer) and  */
-  /* the title card; the arc's and the content's still copies take the live parts' styles.     */
-
-  .hub-scope-horizon-portal.hub-part-seam {
-    width: 100vw;
-    height: 100vh;
-    height: 100dvh;
-    overflow: hidden;
-    mix-blend-mode: screen;
-    pointer-events: none;
-
-    .hub-has-part {
-      position: absolute;
-      left: 0;
-      top: 0;
-    }
-
-    .hub-part-beam {
-      left: -170px;
-      top: -40px;
-      width: 340px;
-      height: 1000px;
-      transform-origin: 170px 96px;
-      background: var(--horizon-seam-beam);
-      mask-image: var(--horizon-seam-beam-mask);
-    }
-
-    .hub-part-core {
-      left: -1px;
-      width: 2px;
-      height: 100vh;
-      height: 100dvh;
-      transform-origin: 0 0;
-      background: var(--horizon-seam-core);
-      box-shadow: var(--horizon-seam-core-glow);
-    }
-
-    .hub-part-flare {
-      left: -130px;
-      top: -130px;
-      width: 260px;
-      height: 260px;
-      border-radius: 50%;
-      background: var(--horizon-seam-flare);
-    }
-
-    .hub-part-streak {
-      left: -520px;
-      top: -6px;
-      width: 1040px;
-      height: 12px;
-      border-radius: 50%;
-      background: var(--horizon-seam-streak);
-    }
-
-    .hub-part-rays {
-      left: -300px;
-      top: -300px;
-      width: 600px;
-      height: 600px;
-      opacity: 0.5;
-      background: var(--horizon-seam-rays);
-      mask-image: var(--horizon-seam-rays-mask);
-    }
-
-    .hub-part-sparks {
-      left: -60px;
-      top: 80px;
-      width: 120px;
-      height: 700px;
-      opacity: 0.9;
-      background: var(--horizon-seam-sparks);
-      mask-image: var(--horizon-seam-sparks-mask);
-    }
-  }
-
-  .hub-scope-horizon-portal.hub-part-title {
-    width: 776px;
-    color: var(--hub-text-primary);
-    font: var(--hub-type-body);
-    font-stretch: var(--hub-type-body-stretch);
-    letter-spacing: var(--hub-type-body-tracking);
-    text-align: center;
-    pointer-events: none;
-
-    .hub-part-veil {
-      position: absolute;
-      left: 50%;
-      top: 50%;
-      z-index: var(--hub-layer-local-behind);
-      width: 900px;
-      height: 360px;
-      margin: -180px 0 0 -450px;
-      background: var(--horizon-title-veil);
-    }
-
-    .hub-part-kicker {
-      display: inline-flex;
-      align-items: center;
-      gap: 12px;
-      color: var(--hub-text-secondary);
-      font: var(--hub-type-kicker);
-      font-stretch: var(--hub-type-kicker-stretch);
-      letter-spacing: var(--hub-type-kicker-tracking);
-      text-transform: var(--hub-type-kicker-case);
-      text-shadow: var(--horizon-title-shadow);
-    }
-
-    .hub-part-arrow {
-      color: var(--horizon-sun);
-    }
-
-    .hub-part-name {
-      margin-top: 16px;
-      padding-inline-start: 0.3em;
-      color: var(--horizon-title-name);
-      font: var(--hub-type-display);
-      font-stretch: var(--hub-type-display-stretch);
-      letter-spacing: var(--hub-type-display-tracking);
-      text-transform: var(--hub-type-display-case);
-      text-shadow: var(--horizon-title-glow);
-      white-space: nowrap;
-    }
-
-    .hub-part-name > span {
-      display: inline-block;
-    }
-
-    .hub-part-name[data-length="long"] {
-      font-size: 48px;
-    }
-
-    .hub-part-name[data-length="longer"] {
-      font-size: 34px;
-    }
-
-    .hub-part-facts {
-      margin-top: 16px;
-      color: var(--hub-text-primary);
-      font: var(--hub-type-meta);
-      font-stretch: var(--hub-type-meta-stretch);
-      letter-spacing: var(--hub-type-meta-tracking);
-      font-variant-numeric: tabular-nums;
-      text-shadow: var(--horizon-title-shadow);
     }
   }
 }
@@ -2400,10 +2139,6 @@
   position: static;
   inline-size: auto;
   block-size: auto;
-}
-.hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] [data-action] {
-  border-radius: var(--hub-radius-pill);
-  border: var(--hub-line-width) dashed var(--hub-line-default);
 }
 
 /* Below 900 px the empty dock's row has no room beside the controls: its actions take the

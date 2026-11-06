@@ -567,6 +567,14 @@ impl ScopedRoomUseCases {
             }));
         }
         let mut joins = Vec::new();
+        // 0.0.1 test #63: a live record that hints at nobody -- a Space the account created, or
+        // joined before its first record could name a member -- is restated once with the
+        // members known now, so a device restored after every other one is gone still has a
+        // member to fetch the Space from. Never filtered by `authored`, whose key the first
+        // record shares; it stops as soon as the restated record is read back.
+        let mut restated = Vec::new();
+        // After the record it restates, which the directory then selects as the latest.
+        let mut restated_at = now_ms;
         for room_id in rooms {
             let Some(state) = self.space_state(room_id) else {
                 continue;
@@ -574,12 +582,34 @@ impl ScopedRoomUseCases {
             let Some(incarnation) = state.membership(local_account_id) else {
                 continue;
             };
+            let live = entries_for(room_id)
+                .iter()
+                .find(|entry| entry.membership_operation_id == incarnation);
+            if let Some(entry) = live
+                && !owns_deleted_space(&state, local_account_id)
+                && entry
+                    .bootstrap
+                    .as_slice()
+                    .iter()
+                    .all(|(account_id, _)| *account_id == local_account_id)
+            {
+                let bootstrap =
+                    self.bootstrap_hints(&state, incarnation, &recent_peers(room_id))?;
+                if !bootstrap.as_slice().is_empty() {
+                    restated_at = restated_at.max(entry.joined_at_ms.saturating_add(1));
+                    restated.push(DirectoryRecord::Joined(SpaceDirectoryJoined {
+                        version: WireVersion::new(),
+                        room_id,
+                        membership_operation_id: incarnation,
+                        bootstrap,
+                        ext: Default::default(),
+                    }));
+                }
+            }
             // A record names it already -- live, dropped past the
             // directory's bound, or ended -- or it is the owner's deleted
             // Space.
-            if entries_for(room_id)
-                .iter()
-                .any(|entry| entry.membership_operation_id == incarnation)
+            if live.is_some()
                 || directory.is_dropped(room_id, incarnation)
                 || directory.has_left(room_id, incarnation)
                 || owns_deleted_space(&state, local_account_id)
@@ -603,7 +633,8 @@ impl ScopedRoomUseCases {
         let keys: Vec<DirectoryRecordKey> = records.iter().map(DirectoryRecord::key).collect();
         let count = self.author_directory_records(device, &records, now_ms)?;
         authored.extend(keys);
-        Ok(count)
+        let restated = self.author_directory_records(device, &restated, restated_at)?;
+        Ok(count + restated)
     }
 
     /// ADR 0055 plan slice S37c: the local account's own leave of `room_id`,

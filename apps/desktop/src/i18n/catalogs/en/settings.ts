@@ -189,18 +189,8 @@ export const settingsMessages = {
   appearanceSaveError: "Appearance couldn't be saved on this device.",
   privacyTitle: "Identity & privacy",
 
-  privacyRootTitle: "Recovery words",
-  privacyRoot: "Your recovery words control your account.",
-  privacyRestoreTitle: "Restoring from words",
-  privacyRestore: "Your recovery words bring back your account, not necessarily its history.",
-  privacyRelationshipTitle: "Contacts",
-  privacyRelationship:
-    "Only people you accept see your About and status. Others see just your name.",
-  privacyAddressTitle: "Your IP address",
-  privacyAddress: "Standard: faster, your contacts can see your IP. Private: always via relay.",
   contributionTitle: "File sharing",
   contributionDescription: "How much of others' files this device keeps and shares.",
-  contributionBoundary: "Keeps Space files available. DM files are never reshared. 0: never.",
   contributionSaved: "Sharing settings saved.",
   contributionRefreshPending: "Settings may have been saved. Showing the latest values.",
   voiceTitle: "Voice & audio",

@@ -27,7 +27,7 @@ describe("About copy", () => {
     expect(exportRow).toBeDefined();
     expect(parts(exportRow!, "settings-page", "row-control")).toHaveLength(1);
     expect(byRole(html, "button", locale === "en" ? "Save ZIP" : "ZIP kaydet")).not.toBeNull();
-    expect(parts(parseMarkup(html), "settings-page", "result")).toHaveLength(0);
+    expect(html).not.toContain("data-settings-result");
     expect(html).toContain(locale === "en" ? "Data format version" : "Veri biçimi sürümü");
     expect(html).toContain("Monda");
     expect(html).toContain("Fira Code");

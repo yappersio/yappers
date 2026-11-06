@@ -112,12 +112,12 @@ describe("the preview's Space codes", () => {
     expect(commandErrorCode(error)).toBe("space_codes_full");
   });
 
-  it("makes each code its own, in Crockford base32", async () => {
+  it("makes each code its own lookup code", async () => {
     installScoped();
     const codes = new Set<string>();
     for (let index = 0; index < 5; index += 1) codes.add((await createSpaceShortCode(HUB_DEV, AIKO)).code);
     expect(codes.size).toBe(5);
-    for (const code of codes) expect(code).toMatch(/^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/u);
+    for (const code of codes) expect(code).toMatch(/^YAPPERS:[A-Z2-7]{25}[AEIMQUY4]$/u);
   });
 });
 

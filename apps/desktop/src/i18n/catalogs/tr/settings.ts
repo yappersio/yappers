@@ -187,20 +187,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
   privacyTitle: "Kimlik ve gizlilik",
 
-  privacyRootTitle: "Kurtarma kelimeleri",
-  privacyRoot: "Hesabını kurtarma kelimelerin yönetir.",
-  privacyRestoreTitle: "Kelimelerle geri yükleme",
-  privacyRestore: "Kurtarma kelimelerin hesabını geri getirir, geçmişini getirmeyebilir.",
-  privacyRelationshipTitle: "Kişiler",
-  privacyRelationship:
-    "Hakkında ve durumunu yalnızca arkadaşların görür. Diğerleri yalnızca adını görür.",
-  privacyAddressTitle: "IP adresin",
-  privacyAddress:
-    "Standart: daha hızlı, kişilerin IP adresini görebilir. Gizli: hep aktarma sunucusundan.",
   contributionTitle: "Dosya paylaşımı",
   contributionDescription: "Bu cihaz başkalarının dosyalarından ne kadar tutsun ve paylaşsın.",
-  contributionBoundary:
-    "Space dosyalarını erişilebilir tutar. Özel mesaj dosyaları paylaşılmaz. 0: hiç.",
   contributionSaved: "Dosya paylaşımı ayarları kaydedildi.",
   contributionRefreshPending: "Ayarlar kaydedilmiş olabilir. Güncel değerler gösteriliyor.",
   voiceTitle: "Ses",

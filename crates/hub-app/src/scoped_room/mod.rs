@@ -30,7 +30,9 @@ mod group_calls;
 mod swarm_coverage;
 pub use group_calls::ScopedGroupCall;
 mod groups;
-pub use groups::{ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo};
+pub use groups::{
+    ScopedGroupApprovalRequest, ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember,
+};
 mod admission;
 pub use admission::{
     ScopedAdmissionPending, ScopedAdmissionPendingReason, ScopedAdmissionRejectReason,
@@ -410,6 +412,7 @@ pub use join::{
     establish_and_join_scoped_session,
 };
 pub use join_guard::{JoinWorkError, ScopedJoinGuardStatus};
+pub(crate) use join_link::join_link_closed;
 pub use join_link::{ScopedJoinLinkCreateError, ScopedJoinLinkOptions, ScopedJoinLinkSummary};
 pub use join_preview::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,

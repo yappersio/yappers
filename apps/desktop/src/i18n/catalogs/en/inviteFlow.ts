@@ -135,6 +135,7 @@ export const inviteFlowMessages = {
           return `Works for ${remaining.count} more ${remaining.count === 1 ? "day" : "days"} (until ${until}).`;
       }
     },
+    worksUntilRevoked: "Works until you revoke it.",
     thisSpace: "this Space",
     uses: (policy: "open" | "approval"): string =>
       policy === "open"
@@ -147,10 +148,10 @@ export const inviteFlowMessages = {
     invitation: (spaceName: string, code: string, joinLabel: string, link: string | null): string =>
       [
         `Join ${spaceName} on Yappers!`,
-        `Open Yappers, choose “${joinLabel}” and type this code: ${code}`,
+        `Open Yappers, choose “${joinLabel}” and paste this code: ${code}`,
         ...(link === null ? [] : ["Prefer a link? Paste this in the same place:", link]),
       ].join("\n"),
-    showLink: "Show full link",
+    showLink: "Full link",
     hideLink: "Hide full link",
     linkLabel: "Full link",
     linkPreparing: "Making the link…",

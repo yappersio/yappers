@@ -103,3 +103,33 @@ export function runAnswerAfterUnlock(
   accept(asked, video);
   return true;
 }
+
+/** What this device sends now (issue #133): the screen (a share, Go Live) or the camera. */
+export type LiveStream = "screen" | "camera" | null;
+
+/** Whether this device is live: in a call, or sending its screen or camera. */
+export interface LiveOnDevice {
+  inCall: boolean;
+  stream: LiveStream;
+}
+
+/**
+ * This device's live state, from the call stores and the share: the held call `lockedCalls` names,
+ * and the share the controller runs (any phase but idle) or the backend still reports as live.
+ */
+export function liveOnDevice(
+  voice: ScopedVoiceState | null,
+  dm: DmCallState,
+  share: { phase: string; surface: string | null },
+  backendLive: boolean,
+): LiveOnDevice {
+  const stream: LiveStream =
+    share.phase !== "idle" ? (share.surface === "camera" ? "camera" : "screen")
+      : backendLive ? "screen" : null;
+  return { inCall: lockedCalls(voice, dm).held !== null, stream };
+}
+
+/** The idle lock waits while this is true. */
+export function isLive(live: LiveOnDevice): boolean {
+  return live.inCall || live.stream !== null;
+}

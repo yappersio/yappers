@@ -188,6 +188,7 @@ impl AccountAttachmentFetcher {
             wake_projection(&self.app, displaced.room_id, displaced.channel_id);
         }
         let waits = admission.waits();
+        tracing::info!(waits, ?error, "scoped attachment fetch: a holder is wanted");
         if waits {
             wake_projection(&self.app, room_id, channel_id);
         }

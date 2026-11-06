@@ -152,4 +152,59 @@ describe("the idle lock", () => {
     timer.check();
     expect(onIdle).not.toHaveBeenCalled();
   });
+
+  it("never locks while held (a call, a stream), and starts over from zero when the hold ends", () => {
+    const { timer, onIdle, advance, pendingCount } = harness();
+    timer.arm(5);
+    advance(4 * MINUTE);
+    timer.hold(true);
+    expect(pendingCount()).toBe(0);
+    advance(120 * MINUTE);
+    timer.activity();
+    timer.check();
+    expect(onIdle).not.toHaveBeenCalled();
+    timer.hold(false);
+    advance(5 * MINUTE - 1);
+    expect(onIdle).not.toHaveBeenCalled();
+    advance(1);
+    expect(onIdle).toHaveBeenCalledOnce();
+  });
+
+  it("ignores a repeated hold or release", () => {
+    const { timer, onIdle, advance } = harness();
+    timer.arm(5);
+    timer.hold(true);
+    timer.hold(true);
+    advance(10 * MINUTE);
+    timer.hold(false);
+    advance(3 * MINUTE);
+    // A second release does not start the period over again.
+    timer.hold(false);
+    advance(2 * MINUTE);
+    expect(onIdle).toHaveBeenCalledOnce();
+  });
+
+  it("stays held across a new setting, and an arm while held waits for the release", () => {
+    const { timer, onIdle, advance } = harness();
+    timer.arm(5);
+    timer.hold(true);
+    timer.arm(1);
+    advance(30 * MINUTE);
+    expect(onIdle).not.toHaveBeenCalled();
+    timer.hold(false);
+    advance(MINUTE);
+    expect(onIdle).toHaveBeenCalledOnce();
+  });
+
+  it("still locks when the deadline had passed unnoticed before the hold began", () => {
+    const { timer, onIdle, jump, advance } = harness();
+    timer.arm(5);
+    jump(10 * MINUTE);
+    timer.hold(true);
+    expect(onIdle).toHaveBeenCalledOnce();
+    timer.hold(false);
+    advance(60 * MINUTE);
+    // Fired once; quiet until armed again, as after any lock.
+    expect(onIdle).toHaveBeenCalledOnce();
+  });
 });

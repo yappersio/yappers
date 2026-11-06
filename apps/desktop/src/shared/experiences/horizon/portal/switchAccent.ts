@@ -1,7 +1,6 @@
 // Horizon's experience-switch accent (design-system 2.10, 4.4 "Other
-// transitions"): a meridian of light sweeping across the picker card, the
-// portal's seam in miniature (its beam and core), fading in and out
-// within the 560 ms budget. The animations run on the accent element's
+// transitions"): a meridian of light sweeping across the picker card (its
+// beam and core), fading in and out within the 560 ms budget. The animations run on the accent element's
 // children and are returned paused for the caller's one start time. Raw
 // durations are allowed in this module (plan 6.6).
 

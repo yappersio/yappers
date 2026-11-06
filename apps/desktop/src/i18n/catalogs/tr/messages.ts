@@ -9,8 +9,6 @@ export const messagesMessages: MessageCatalog["messages"] = {
   navLabel: "Mesajlar",
   directMessages: "Özel mesajlar",
   searchPeople: "Kişi ara",
-  noMatchingPeople: "Bu adla kimse yok.",
-  noAcceptedPeopleNav: "Kabul ettiğin arkadaşlar burada görünür.",
   goToPeople: "Kişiler'e git",
   // Appearance inspector (design-system 10.9).
   appearanceTitle: "Görünüm",

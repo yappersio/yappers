@@ -70,6 +70,7 @@ import { cycleRegion, trackRegionFocus } from "./regionFocus";
 import { RelayStatusToast } from "./RelayStatusToast";
 import {
   ContextColumnContext,
+  ContextSlot,
   DEFAULT_OPT_INS,
   isCompactNav,
   readShellOptIns,
@@ -82,6 +83,7 @@ import {
   STAGE_MIN_WITH_CONTEXT,
   useContextColumnSuspended,
   useNavCollapsedMark,
+  useRouteContextPresent,
   useSlotLabel,
   useSlotUserText,
   type ContextColumnControl,
@@ -103,7 +105,8 @@ import type { SwitcherSpaceItem } from "./switcherModel";
 import { adjacentSpace, switcherSpaceOrder } from "./switcherModel";
 import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
-import { Brand, HeaderContextToggle, HeaderSearch } from "./TitleStrip";
+import { NetworkPanel } from "../../features/home/HomeContext";
+import { Brand, HeaderActivityToggle, HeaderSearch } from "./TitleStrip";
 import { HeaderDownloads } from "../../features/downloads/DownloadsMenu";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
@@ -648,6 +651,8 @@ export const ShellFrame = memo(function ShellFrame({
   // -- context column -------------------------------------------------------------
   const contextTitle = useSlotLabel("context");
   const contextTitleName = useSlotUserText("context");
+  const routeContext = useRouteContextPresent();
+  const [networkOpen, setNetworkOpen] = useState(false);
   const [dockedHidden, setDockedHidden] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const contextMode: ContextMode = contextTitle === null ? "none" : measured.dockContext ? "docked" : "overlay";
@@ -813,12 +818,24 @@ export const ShellFrame = memo(function ShellFrame({
   const sysnavNode = useMemo(() => <SystemNav accountId={accountId} />, [accountId]);
   const switcherNode = useMemo(() => <SwitcherHost accountId={accountId} data={switcher} />,
     [accountId, switcher]);
-  const toggleContext = useCallback(() => contextMode === "docked"
-    ? setDockedHidden((hidden) => !hidden) : setOverlayOpen((open) => !open), [contextMode]);
+  // The activity toggle (#138): the route's own column where it has one, else the shell's network
+  // panel, which stays open from page to page until the toggle closes it.
+  const toggleContext = useCallback(() => {
+    if (contextShown) {
+      if (!routeContext) setNetworkOpen(false);
+      else if (contextMode === "docked") setDockedHidden(true);
+      else setOverlayOpen(false);
+      return;
+    }
+    if (!routeContext) setNetworkOpen(true);
+    setDockedHidden(false);
+    setOverlayOpen(true);
+  }, [contextMode, contextShown, routeContext]);
   const searchNode = useMemo(() => <>
     <HeaderSearch />
     <HeaderDownloads accountId={accountId} />
-    <HeaderContextToggle mode={contextMode} shown={contextShown} onToggle={toggleContext} />
+    <HeaderActivityToggle shown={contextShown} docked={contextMode === "docked"}
+      onToggle={toggleContext} />
   </>, [accountId, contextMode, contextShown, toggleContext]);
   const network = backend.network.state;
   const storageDegraded = backend.contentStorageDegraded;
@@ -897,6 +914,9 @@ export const ShellFrame = memo(function ShellFrame({
             {Shader && <Shader shell={root} routeKey={routeKey} />}
             </DockMotionContext.Provider>
             {shellHosts}
+            {networkOpen && !routeContext && (
+              <ContextSlot fallback title={messages.home.contextTitle}><NetworkPanel /></ContextSlot>
+            )}
             </ScenePlacementContext.Provider>
           </RegionHostsContext.Provider>
         </ShellDrawerContext.Provider>

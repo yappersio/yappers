@@ -377,7 +377,7 @@ fn group_app_creation_failure_leaves_no_admissions_and_genesis_alone_is_syncing(
         owner
             .app
             .scoped_rooms()
-            .create_group(owner.device(), "", 1_000)
+            .create_group(owner.device(), " Friends", 1_000)
             .is_err()
     );
     assert!(
@@ -896,4 +896,105 @@ async fn p8_group_call_errors_preserve_causes_and_conflicts_preserve_the_current
         None
     );
     rooms.leave_voice().unwrap();
+}
+
+#[test]
+fn group_app_unnamed_group_previews_three_other_members_in_a_stable_order() {
+    let owner = TestAccount::create("group-preview-owner");
+    let members: Vec<_> = (0..4)
+        .map(|n| TestAccount::create(&format!("group-preview-member-{n}")))
+        .collect();
+    let group = owner
+        .app
+        .scoped_rooms()
+        .create_group(owner.device(), "", 1_000)
+        .unwrap();
+    let room = group.room_id;
+    let everyone: Vec<&TestAccount> = std::iter::once(&owner).chain(&members).collect();
+    for from in &everyone {
+        let authority = from
+            .app
+            .scoped_rooms()
+            .local_account_authority(room)
+            .unwrap();
+        for to in &everyone {
+            to.app
+                .scoped_rooms()
+                .register_account_authority(Arc::clone(&authority));
+        }
+    }
+    for (n, member) in members.iter().enumerate() {
+        let now = 1_010 + 10 * n as u64;
+        let ticket = owner
+            .app
+            .scoped_rooms()
+            .invite(owner.device(), room, member.account_id(), now)
+            .unwrap();
+        member
+            .app
+            .scoped_rooms()
+            .import_operations(room, space_ops(&owner.app, room), Vec::new())
+            .unwrap();
+        let request = member
+            .app
+            .scoped_rooms()
+            .request_join(member.device(), &ticket, now + 1)
+            .unwrap();
+        let accepted = member
+            .app
+            .scoped_rooms()
+            .accept_join(member.device(), &ticket, request, now + 2)
+            .unwrap();
+        owner
+            .app
+            .scoped_rooms()
+            .import_operations(room, vec![accepted], Vec::new())
+            .unwrap();
+    }
+    let info = owner.app.scoped_rooms().group_info(room).unwrap();
+    assert_eq!(info.name, "");
+    assert_eq!(info.member_count, 5);
+    let mut others: Vec<_> = members.iter().map(TestAccount::account_id).collect();
+    others.sort();
+    let preview: Vec<_> = info
+        .preview_members
+        .iter()
+        .map(|member| member.account_id)
+        .collect();
+    assert_eq!(
+        preview,
+        others[..crate::scoped_room::groups::GROUP_PREVIEW_MEMBERS]
+    );
+    let again = owner.app.scoped_rooms().group_info(room).unwrap();
+    assert_eq!(again.preview_members, info.preview_members);
+    // A member never previews itself.
+    let reader = &members[0];
+    reader
+        .app
+        .scoped_rooms()
+        .import_operations(room, space_ops(&owner.app, room), Vec::new())
+        .unwrap();
+    let theirs = reader.app.scoped_rooms().group_info(room).unwrap();
+    assert_eq!(
+        theirs.preview_members.len(),
+        crate::scoped_room::groups::GROUP_PREVIEW_MEMBERS
+    );
+    assert!(
+        theirs
+            .preview_members
+            .iter()
+            .all(|member| member.account_id != reader.account_id())
+    );
+    // Renaming to a name and back to none is allowed; the stored name is the one given.
+    for (name, now) in [("Tokyo", 1_100), ("", 1_110)] {
+        owner
+            .app
+            .scoped_rooms()
+            .update_group_info(owner.device(), room, Some(name), None, now)
+            .unwrap();
+        assert_eq!(
+            owner.app.scoped_rooms().group_info(room).unwrap().name,
+            name
+        );
+    }
 }

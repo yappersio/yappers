@@ -1,7 +1,8 @@
 // The lock screen's calls on the real app (test round 1, T30): the DM call store and the voice store
 // read into `lockedCalls`, and the four things a locked app lets a person do to a call without a
 // password -- decline a ring, mute, hang up -- plus answering one once the password unlocked the
-// app. The only module of the lock that knows the call stores.
+// app; and whether this device is live (issue #133), for the idle lock and the lock by hand. The
+// only module of the lock that knows the call and share stores.
 
 import { useMemo } from "react";
 
@@ -11,7 +12,15 @@ import { dmCallStore, useDmCallStore } from "../messages/calls/dmCallStore";
 import { leaveScopedVoiceChannel } from "../scopedSpaces/scopedVoiceActions";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
 import { scopedVoiceStore, useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
-import { createAnswerAfterUnlock, lockedCalls, type LockedCalls } from "./lockedCalls";
+import { screenShareStore } from "../screenShare/screenShareStore";
+import { shareController } from "../screenShare/shareController";
+import {
+  createAnswerAfterUnlock,
+  liveOnDevice,
+  lockedCalls,
+  type LiveOnDevice,
+  type LockedCalls,
+} from "./lockedCalls";
 
 /** The ring the person pressed Accept on while locked; the owner answers it once unlocked. */
 export const answerAfterUnlock = createAnswerAfterUnlock();
@@ -44,4 +53,30 @@ export function hangUpHeldCall(): void {
 /** Answers the ring once the app is unlocked; a ring that ended meanwhile is told, not answered. */
 export function answerRingNow(callId: string, video: boolean): void {
   void acceptDmCall(dmCallStore, callId, video);
+}
+
+/** Whether this device is in a call or sends its screen or camera now. */
+export function liveNow(): LiveOnDevice {
+  return liveOnDevice(
+    scopedVoiceStore.getState().voice,
+    dmCallStore.getState().state,
+    shareController.getState(),
+    screenShareStore.getState().state.live !== null,
+  );
+}
+
+/** Calls `listener` whenever anything `liveNow` reads may have changed; returns the stop. */
+export function subscribeLive(listener: () => void): () => void {
+  const stops = [
+    scopedVoiceStore.subscribe(listener),
+    dmCallStore.subscribe(listener),
+    shareController.subscribe(listener),
+    screenShareStore.subscribe(listener),
+  ];
+  return () => stops.forEach((stop) => stop());
+}
+
+/** Ends this device's share (screen, Go Live or camera) the way its Stop button does. */
+export function endOwnStream(): Promise<void> {
+  return shareController.stop();
 }

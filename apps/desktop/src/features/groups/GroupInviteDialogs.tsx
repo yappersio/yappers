@@ -16,15 +16,16 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
-import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubNumberField } from "../../shared/ui/primitive/HubNumberField";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { inviteCandidates, personNameOf, searchCandidates } from "../scopedSpaces/inviteCandidates";
+import { JoinLinkCodeField, joinLinkShareText } from "../scopedSpaces/JoinLinkCodeField";
 import { sendGroupInvite, sendGroupInviteText, type GroupInviteOutcome } from "./groupInvites";
 import { useGroupsCopy } from "./groupsCopy";
+import { useGroupLabel } from "./groupMembers";
 
 /** From this many friends on, a search sits above the picker. */
 const SEARCH_FROM = 8;
@@ -123,10 +124,10 @@ export function GroupLinkDialog({ info, admin, isCurrent, onClose }: {
   isCurrent(): boolean;
   onClose(): void;
 }) {
-  const copy = useGroupsCopy(), { localeTag, messages } = useI18n(), confirm = useConfirm();
+  const copy = useGroupsCopy(), { localeTag, messages } = useI18n(), confirm = useConfirm(), label = useGroupLabel();
   const [expiry, setExpiry] = useState("7"), [limit, setLimit] = useState(0);
   const [approval, setApproval] = useState(false), [busy, setBusy] = useState(false);
-  const [made, setMade] = useState<{ text: string | null } | null>(null);
+  const [made, setMade] = useState<{ text: string | null; linkOperationId: string } | null>(null);
   const [links, setLinks] = useState<readonly ScopedJoinLinkSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const readLinks = async () => {
@@ -139,20 +140,24 @@ export function GroupLinkDialog({ info, admin, isCurrent, onClose }: {
     try {
       const link = await createGroupLink(info.groupId,
         expiry === "none" ? null : Number(expiry) * DAY_MS, limit === 0 ? null : limit, approval);
-      if (isCurrent()) setMade({ text: link.pendingApproval ? null : link.linkText });
+      if (isCurrent()) {
+        setMade({ text: link.pendingApproval ? null : link.linkText, linkOperationId: link.linkOperationId });
+      }
     } catch (failure) {
       if (isCurrent()) setError(commandErrorCode(failure) === "scoped_space_full" ? copy.full : copy.failed);
     } finally { if (isCurrent()) setBusy(false); }
   }
   async function copyLink(link: ScopedJoinLinkSummary) {
     try {
-      const result = await groupLinkText(info.groupId, link.linkOperationId);
-      await navigator.clipboard.writeText(result.linkText);
+      const text = await joinLinkShareText(info.groupId, link.linkOperationId,
+        async () => (await groupLinkText(info.groupId, link.linkOperationId)).linkText);
+      if (text === null) throw new Error("no link");
+      await navigator.clipboard.writeText(text);
       toast.show({ tone: "positive", title: copy.copied });
     } catch { if (isCurrent()) setError(copy.failed); }
   }
   async function revoke(link: ScopedJoinLinkSummary) {
-    const result = await confirm({ title: copy.revokeAsk, description: info.name, confirmLabel: copy.revoke,
+    const result = await confirm({ title: copy.revokeAsk, description: label(info), confirmLabel: copy.revoke,
       cancelLabel: copy.cancel, tone: "danger",
       target: { key: `${info.groupId}:${link.linkOperationId}`, isCurrent },
       action: async () => {
@@ -169,8 +174,8 @@ export function GroupLinkDialog({ info, admin, isCurrent, onClose }: {
       : <HubButton variant="primary" disabled={busy} state={busy ? "busy" : "idle"}
         onClick={() => void create()}>{copy.createLink}</HubButton>}>
     {made ? made.text === null ? <p className="group-section-empty">{copy.pending}</p>
-      : <HubCopyField value={made.text} label={copy.linkCreated} copyLabel={copy.copyInvite}
-        copiedLabel={copy.copied} failedLabel={copy.failed} />
+      : <JoinLinkCodeField spaceId={info.groupId} linkOperationId={made.linkOperationId} linkText={made.text}
+        label={copy.linkCreated} copyLabel={copy.copyInvite} copiedLabel={copy.copied} failedLabel={copy.failed} />
       : <div className="group-form">
         <HubSelect label={copy.expiry} value={expiry} onValueChange={setExpiry} placeholder={copy.expiry}
           options={[{ value: "1", label: copy.oneDay }, { value: "7", label: copy.sevenDays },

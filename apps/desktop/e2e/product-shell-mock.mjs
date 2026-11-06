@@ -804,8 +804,11 @@ export function installTauriMock(initial) {
             },
           };
           return structuredClone(snapshot);
-        case "request_friend": {
+        case "request_friend":
+        // A code's request answers as the invite's does, after the moment a real one takes.
+        case "request_friend_by_code": {
           friendRequestCalls += 1;
+          if (command === "request_friend_by_code") await new Promise((resolve) => setTimeout(resolve, 1_500));
           const outcome = nextFriendOutcome ?? {
             deliveryPath: "direct_receipt",
             receiptVerified: true,

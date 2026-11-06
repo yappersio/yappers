@@ -265,7 +265,7 @@ async fn a_hidden_space_previews_as_one_never_held() {
     let short_codes = owner.app.short_codes();
     for text in [&link_text, &kept_text] {
         short_codes
-            .create_space_code(&registry, text, expires_at_ms, now + 30)
+            .create_space_code(&registry, text, Some(expires_at_ms), now + 30)
             .await
             .expect("share a Space code");
     }
@@ -440,10 +440,10 @@ async fn a_space_code_previews_as_its_link() {
     let expires_at_ms = now + ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
     let short_codes = owner.app.short_codes();
     let shared = short_codes
-        .create_space_code(&registry, &link_text, expires_at_ms, now)
+        .create_space_code(&registry, &link_text, Some(expires_at_ms), now)
         .await
         .expect("share a Space code");
-    let code = shared.code.display();
+    let code = shared.code.encode();
 
     let network = MemoryNetwork::new();
     serve(&owner, &network);
@@ -483,4 +483,60 @@ async fn previews_are_limited_per_asking_endpoint() {
     assert!(limiter.allow(other, Instant::now()));
     tokio::time::advance(PREVIEW_PEER_WINDOW + Duration::from_millis(1)).await;
     assert!(limiter.allow(asker, Instant::now()));
+}
+
+/// A join link's Space code lives as long as the link: with no expiry it is
+/// republished pass after pass, and once the link is revoked the next pass
+/// forgets it, so nobody republishes it any more.
+#[tokio::test(start_paused = true)]
+async fn a_join_link_code_ends_when_its_link_is_revoked() {
+    let now = test_now_ms();
+    let owner = TestAccount::create("code-link-owner");
+    let room_id = book_club(&owner, now);
+    let use_cases = owner.app.scoped_rooms();
+    use_cases
+        .set_join_policy(owner.device(), room_id, RoomScopedJoinPolicy::OPEN, now + 5)
+        .expect("open the Space to requests");
+    let link = use_cases
+        .create_join_link(
+            owner.device(),
+            room_id,
+            crate::scoped_room::ScopedJoinLinkOptions {
+                expires_in_ms: None,
+                max_uses: None,
+                requires_approval: false,
+            },
+            answering_hint(),
+            now + 10,
+        )
+        .expect("create a join link");
+    let link_operation_id = link.link_operation_id();
+    let link_text = link.into_text().expect("a join link");
+    let registry = MemoryShortCodeRegistry::default();
+    let short_codes = owner.app.short_codes();
+    let shared = short_codes
+        .create_space_code(&registry, &link_text, None, now + 20)
+        .await
+        .expect("share the link's code");
+    assert_eq!(shared.expires_at_ms, None);
+    let kept = short_codes
+        .republish(&registry, now + 30)
+        .await
+        .expect("republish");
+    assert_eq!((kept.published, kept.expired), (1, 0));
+
+    use_cases
+        .revoke_join_link(owner.device(), room_id, link_operation_id, now + 40)
+        .expect("revoke the link");
+    let after = short_codes
+        .republish(&registry, now + 50)
+        .await
+        .expect("republish");
+    assert_eq!((after.published, after.expired), (0, 1));
+    assert!(
+        short_codes
+            .space_codes(room_id, now + 50)
+            .expect("read the codes")
+            .is_empty()
+    );
 }

@@ -34,7 +34,8 @@ export function GroupSettingsDialog({ accountId, info, admin, isCurrent, onClose
   const descriptionChanged = info.canEditInfo && description.trim() !== (info.description ?? "");
   const flagsChanged = admin && (Object.keys(saved) as (keyof typeof saved)[])
     .some(key => flags[key] !== saved[key]);
-  const valid = name.trim() !== "" && bytes(name.trim()) <= 128 && bytes(description.trim()) <= 1024;
+  // An empty name unnames the group: it goes by its members' names.
+  const valid = bytes(name.trim()) <= 128 && bytes(description.trim()) <= 1024;
   async function save() {
     setBusy(true); setError(null);
     try {
@@ -65,7 +66,7 @@ export function GroupSettingsDialog({ accountId, info, admin, isCurrent, onClose
           <GroupPhotoEditor accountId={accountId} info={info} />
         </div>
         <HubField label={copy.name}>
-          <HubTextField value={name} maxLength={128} onChange={event => setName(event.target.value)} />
+          <HubTextField value={name} maxLength={128} placeholder={copy.namePlaceholder} onChange={event => setName(event.target.value)} />
         </HubField>
         <HubField label={copy.description}>
           <HubTextArea value={description} maxLength={1024} rowsMin={2}

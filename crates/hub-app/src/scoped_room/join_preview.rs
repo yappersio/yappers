@@ -74,7 +74,7 @@ use hub_core::{
     },
     wire::WireVersion,
 };
-use hub_crypto::ShortCode;
+use hub_crypto::{PermanentCode, ShortCode};
 use hub_net::{
     GenericFrameIoError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError,
     ScopedListener, ScopedRecvStream, ScopedSendStream, short_code_registry::ShortCodeRegistry,
@@ -329,7 +329,7 @@ async fn preview_join(
     } else {
         let resolved = match &network {
             Some(network) => resolve_code(app, network, input, now_ms).await,
-            None if ShortCode::parse(input).is_ok() => Err(ScopedJoinPreviewStatus::Unreachable),
+            None if is_space_code(input) => Err(ScopedJoinPreviewStatus::Unreachable),
             None => Err(ScopedJoinPreviewStatus::Invalid),
         };
         match resolved {
@@ -362,7 +362,7 @@ async fn resolve_code(
     input: &str,
     now_ms: u64,
 ) -> Result<String, ScopedJoinPreviewStatus> {
-    if ShortCode::parse(input).is_err() {
+    if !is_space_code(input) {
         return Err(ScopedJoinPreviewStatus::Invalid);
     }
     if let Some(kept) = network.cache.code(input) {
@@ -384,16 +384,20 @@ async fn resolve_code(
     resolved
 }
 
+/// Whether `input` reads as a code: a typed short code or a lookup code.
+fn is_space_code(input: &str) -> bool {
+    ShortCode::parse(input).is_ok() || PermanentCode::parse(input).is_ok()
+}
+
 fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
     match error {
-        ShortCodeUseError::UnsupportedCodeFamily | ShortCodeUseError::UnsupportedDiscovery => {
-            ScopedJoinPreviewStatus::NeedsUpdate
-        }
+        ShortCodeUseError::UnsupportedDiscovery => ScopedJoinPreviewStatus::NeedsUpdate,
         ShortCodeUseError::Malformed
         | ShortCodeUseError::NotFound
         | ShortCodeUseError::Unreadable
         | ShortCodeUseError::Unbound
         | ShortCodeUseError::TicketMalformed
+        | ShortCodeUseError::Revoked
         | ShortCodeUseError::TooLarge => ScopedJoinPreviewStatus::Invalid,
         ShortCodeUseError::Expired => ScopedJoinPreviewStatus::Expired,
         ShortCodeUseError::Unreachable
@@ -588,7 +592,8 @@ impl ScopedRoomUseCases {
         inviter: Option<AccountId>,
         invite_expires_at_ms: Option<u64>,
     ) -> Option<RoomJoinPreview> {
-        let space_name = state.name().filter(|name| !name.is_empty())?.clone();
+        // An unnamed group answers with its empty name; the reader shows a fallback.
+        let space_name = state.name()?.clone();
         let member_count = u32::try_from(state.member_count()).unwrap_or(u32::MAX);
         if member_count == 0 {
             return None;

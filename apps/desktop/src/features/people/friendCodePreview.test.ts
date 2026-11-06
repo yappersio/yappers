@@ -11,12 +11,12 @@ import {
 
 const OWN = "1".repeat(64);
 const AYLA = "ab12cd34".padEnd(64, "0");
-const PERMANENT = `yapcode1:${"Yp".repeat(35)}`;
+const PERMANENT = "YAPPERS:AAAQEAYEAUDAOCAJBIFQYDIOB4";
 
 describe("pasted friend invite links", () => {
   it("unwraps only a validated add-friend destination", () => {
     expect(friendRequestInviteText("yappers://people/add?invite=hubfriend1%3AAbc_123")).toBe("hubfriend1:Abc_123");
-    for (const text of ["hubfriend1:Abc_123", PERMANENT, "yappers://spaces/join?link=yapjoin1:Abc", "yappers://user@people/add?invite=hubfriend1:Abc", "yappers://people/add?invite=hubfriend1:Abc&extra=1"]) {
+    for (const text of ["hubfriend1:Abc_123", "yappers://spaces/join?link=yapjoin1:Abc", "yappers://user@people/add?invite=hubfriend1:Abc", "yappers://people/add?invite=hubfriend1:Abc&extra=1"]) {
       expect(friendRequestInviteText(text)).toBe(text);
     }
   });
@@ -26,6 +26,9 @@ describe("what Add person looks up first (R-FRIEND-1)", () => {
   it("looks up a short code and a permanent code, and sends a long invite as before", () => {
     expect(friendCodeToLookUp(parseInviteInput(" 4xh2k 9mq7r "))).toBe("4XH2K-9MQ7R");
     expect(friendCodeToLookUp(parseInviteInput(` ${PERMANENT} `))).toBe(PERMANENT);
+    expect(friendCodeToLookUp(parseInviteInput(PERMANENT.toLowerCase()))).toBe(PERMANENT);
+    expect(friendCodeToLookUp(parseInviteInput("https://yappers.io/#AAAQEAYEAUDAOCAJBIFQYDIOB4"))).toBe(PERMANENT);
+    expect(friendCodeToLookUp(parseInviteInput(PERMANENT.slice(0, -2)))).toBeNull();
     expect(friendCodeToLookUp(parseInviteInput("hubfriend1:abc"))).toBeNull();
     expect(friendCodeToLookUp(parseInviteInput(""))).toBeNull();
     expect(friendCodeToLookUp(parseInviteInput("4XH2K-9MQ7"))).toBeNull();

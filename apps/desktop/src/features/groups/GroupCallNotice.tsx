@@ -21,11 +21,12 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useChatPreferences } from "./chatPreferences";
 import { useGroups, refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
+import { useGroupLabel } from "./groupMembers";
 
 /** The existing sound loop follows each native ring episode. */
 export function GroupCallNotice({ accountId }: { accountId: string }) {
   const session = useSyncExternalStore(currentSessions.subscribe, currentSessions.getSnapshot);
-  const data = useGroups(accountId), copy = useGroupsCopy(), prefs = useChatPreferences(accountId);
+  const data = useGroups(accountId), copy = useGroupsCopy(), label = useGroupLabel(), prefs = useChatPreferences(accountId);
   const navigate = useNavigate();
   const notices = useSyncExternalStore(notificationPreferencesStore.subscribe,
     () => notificationPreferencesStore.getState().preferences);
@@ -55,7 +56,7 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
     if (!group || !incomingCallToast(notices, windowAttention.attended())) return;
     const key = `${accountId}:${group.groupId}:${deadline}`;
     if (!takeRingNotification(notified.current, key, video && notices.showContent)) return;
-    notifier.show({ title: notices.showContent ? group.name : copy.incoming,
+    notifier.show({ title: notices.showContent ? label(group) : copy.incoming,
       body: notices.showContent && video ? copy.incomingVideo : copy.incoming,
       target: { kind: "channel", spaceId: group.groupId, channelId: group.textChannelId } });
   }, [group?.groupId, deadline, video, notices, notifier, copy.incoming, copy.incomingVideo]);
@@ -89,7 +90,7 @@ export function GroupCallNotice({ accountId }: { accountId: string }) {
   const incoming = video ? copy.incomingVideo : copy.incoming;
   return <aside className="group-incoming-call" role="alert" aria-label={incoming}>
     <Phone aria-hidden="true" />
-    <div><strong dir="auto">{group.name}</strong><span>{incoming}</span></div>
+    <div><strong dir="auto">{label(group)}</strong><span>{incoming}</span></div>
     <CallJoinActions video={video} canStream={group.canStream} voiceLabel={copy.join}
       disabled={busy} onJoin={() => void act(true)} onCamera={() => void act(true, true)}>
       <HubButton disabled={busy} icon={<PhoneOff size={16} />} onClick={() => void act(false)}>

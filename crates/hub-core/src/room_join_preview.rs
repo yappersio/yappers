@@ -103,9 +103,6 @@ pub struct RoomJoinPreview {
 
 impl RoomJoinPreview {
     pub fn validate_shape(&self) -> Result<(), RoomJoinPreviewShapeError> {
-        if self.space_name.is_empty() {
-            return Err(RoomJoinPreviewShapeError::EmptySpaceName);
-        }
         if self.member_count == 0 {
             return Err(RoomJoinPreviewShapeError::NoMembers);
         }
@@ -222,8 +219,6 @@ pub enum RoomJoinPreviewShapeError {
     ZeroInviteId,
     #[error("room join preview status code is unknown")]
     UnknownStatus,
-    #[error("room join preview Space name must not be empty")]
-    EmptySpaceName,
     #[error("room join preview must count at least one member")]
     NoMembers,
     #[error("room join preview join policy is unknown")]
@@ -342,14 +337,12 @@ mod tests {
             empty.validate_shape(),
             Err(RoomJoinPreviewShapeError::NoMembers)
         );
+        // An unnamed group answers with an empty name; the reader shows a fallback.
         let unnamed = RoomJoinPreview {
             space_name: RoomName::new(String::new()).unwrap(),
             ..preview()
         };
-        assert_eq!(
-            unnamed.validate_shape(),
-            Err(RoomJoinPreviewShapeError::EmptySpaceName)
-        );
+        assert_eq!(unnamed.validate_shape(), Ok(()));
     }
 
     #[test]

@@ -642,6 +642,36 @@
   border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
 }
 .hub-scope-inline-attachment.hub-part-root[data-kind="video"] { aspect-ratio: 16 / 9; }
+/* A decoded picture's frame hugs it (test 0.0.1 #118): its natural size, never past its source's,
+ * fitted in 360 px with its ratio kept, and never narrower than its band (InlineAttachmentMedia's
+ * `imageFrame`). A narrower column shrinks it by the same ratio. */
+.hub-scope-inline-attachment.hub-part-root[data-kind="image"][data-sized] {
+  inline-size: min(100%, var(--hub-attachment-w));
+  max-inline-size: none;
+  aspect-ratio: var(--hub-attachment-ratio);
+}
+/* The band's room beside a picture narrower than it is no box: the picture sits at its start. */
+.hub-scope-inline-attachment.hub-part-root[data-sized] .hub-part-image-open {
+  background: none;
+}
+/* A picture too small to carry its band (an icon, a thin strip, a narrow poster) keeps it
+ * underneath. */
+.hub-scope-inline-attachment.hub-part-root[data-sized][data-band="below"] {
+  aspect-ratio: auto;
+}
+.hub-scope-inline-attachment.hub-part-root[data-band="below"] .hub-part-body {
+  gap: var(--hub-space-1);
+  block-size: auto;
+}
+.hub-scope-inline-attachment.hub-part-root[data-band="below"] .hub-part-band {
+  position: static;
+}
+.hub-scope-inline-attachment.hub-part-root[data-sized] .hub-part-image-open img {
+  place-self: end start;
+  inline-size: min(100%, var(--hub-attachment-image-w));
+  block-size: auto;
+  max-block-size: 100%;
+}
 .hub-scope-inline-attachment.hub-part-root[data-kind="audio"] {
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -706,7 +736,7 @@
 /* A pointer sees a picture at rest whole: its band shows on hover and focus. Touch keeps it, and
  * so does any file that is not simply on this device or has a note. */
 @media (hover: hover) {
-  .hub-scope-inline-attachment.hub-part-root:not(:hover, :focus-within)
+  .hub-scope-inline-attachment.hub-part-root:not(:hover, :focus-within, [data-band="below"])
     > .hub-part-body[data-ready][data-kind="image"]
     > .hub-part-band:not(:has(.hub-scope-attachment-card.hub-part-root:not([data-state="available"]),
       .hub-scope-attachment-card.hub-part-message:not(:empty))) {

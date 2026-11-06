@@ -1,7 +1,7 @@
 // The stage (design-system 9.2, 9.6, 7.6): the route's content in place (the
 // router's Outlet), with the stage header the routes fill through
 // `StageHeaderSlot` (the context column's toggle lives in the title bar,
-// `HeaderContextToggle`), then the notice slot `StageNoticeSlot` fills (reserved while the route declares
+// `HeaderActivityToggle`), then the notice slot `StageNoticeSlot` fills (reserved while the route declares
 // notices with `useStageNotices`). The stage
 // is the query container `hub-stage`. It publishes its rectangle -- to the
 // toast viewport (its bottom-end corner, raised above a composer) and to
@@ -12,7 +12,6 @@ import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type Ref
 
 import { setSheetAnchor } from "../../shared/ui/overlay/HubSheet";
 import { setToastAnchor } from "../../shared/ui/overlay/toast";
-import type { ContextMode } from "./ContextColumn";
 import { mountHost } from "./NavColumn";
 import { useStageHeaderPresent } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
@@ -52,7 +51,6 @@ function createDeclaration() {
 
 const composerDeclaration = createDeclaration();
 const noticeDeclaration = createDeclaration();
-const contextControlsDeclaration = createDeclaration();
 
 /** Call from a route whose stage shows a composer while `present` holds. */
 export function useStageComposer(present: boolean): void {
@@ -64,22 +62,18 @@ export function useStageNotices(present: boolean): void {
   noticeDeclaration.useDeclare(present);
 }
 
-/** A route with its own Members/shared-content controls needs no generic side-panel toggle. */
-export function useStageContextControls(present: boolean): void {
-  contextControlsDeclaration.useDeclare(present);
-}
-
-/** Whether the route on the stage toggles the context column with controls of its own. */
-export function useStageContextControlsPresent(): boolean {
-  return contextControlsDeclaration.usePresent();
-}
-
-/** Whether the title bar shows the generic side-panel toggle (0.0.1 test #35). */
-export function contextToggleVisible(mode: ContextMode, routeOwnsControls: boolean): boolean {
-  return !routeOwnsControls && mode !== "none";
-}
-
 // ---------------------------------------------------------------------------
+
+/** Where toasts and an overlay sheet anchor: beside the stage, a sheet's header on its row. */
+function publishStageAnchors(rect: DOMRect, composer: boolean): void {
+  setToastAnchor({
+    right: Math.max(0, window.innerWidth - rect.right),
+    bottom: Math.max(0, window.innerHeight - rect.bottom),
+    width: rect.width,
+    composer,
+  });
+  setSheetAnchor({ top: rect.top });
+}
 
 export interface StageFrameProps {
   pathname: string;
@@ -105,31 +99,30 @@ export function StageFrame({
   composerRef.current = composer;
   useShellArrivalFallback(pathname);
 
+  // The stage's box, read only where layout is already done (a resize observation): a commit
+  // never measures it. A composer coming or going republishes the box last read.
+  const stageBox = useRef<DOMRect | null>(null);
   useLayoutEffect(() => {
     const stage = stageRef.current;
     if (stage === null) return undefined;
-    const publish = () => {
-      const rect = stage.getBoundingClientRect();
-      setToastAnchor({
-        right: Math.max(0, window.innerWidth - rect.right),
-        bottom: Math.max(0, window.innerHeight - rect.bottom),
-        width: rect.width,
-        composer: composerRef.current,
-      });
-      // An overlay sheet starts where the stage does, so its header shares the stage header's row.
-      setSheetAnchor({ top: rect.top });
+    const read = () => {
+      stageBox.current = stage.getBoundingClientRect();
+      publishStageAnchors(stageBox.current, composerRef.current);
     };
-    publish();
-    const observer = new ResizeObserver(publish);
+    const observer = new ResizeObserver(read);
     observer.observe(stage);
-    window.addEventListener("resize", publish);
+    window.addEventListener("resize", read);
     return () => {
       observer.disconnect();
-      window.removeEventListener("resize", publish);
+      window.removeEventListener("resize", read);
+      stageBox.current = null;
       setToastAnchor(null);
       setSheetAnchor(null);
     };
-  }, [stageRef, composer]);
+  }, [stageRef]);
+  useLayoutEffect(() => {
+    if (stageBox.current !== null) publishStageAnchors(stageBox.current, composer);
+  }, [composer]);
 
   return (
     <main

@@ -29,6 +29,298 @@ pub(crate) fn place_in_background(window: &mut WindowConfig) {
     window.y = Some(OFFSCREEN);
 }
 
+/// Drops `paths` on the window at `x`,`y` (physical pixels of the window) as Explorer would. A
+/// harness cannot move the owner's mouse to drag a real file, so on Windows the shell's own data
+/// object for the files is handed to the drop target registered on the webview's window, on the
+/// window's thread (a sync command runs there): the same OLE calls, the same native handler and
+/// the same Tauri events and drop grant a real drag makes. Elsewhere the events are emitted.
+#[tauri::command]
+pub(crate) fn runtime_e2e_drop_files(
+    window: tauri::Window,
+    paths: Vec<std::path::PathBuf>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let origin = window.inner_position().map_err(|error| error.to_string())?;
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+        return ole_drop::drop_files(
+            hwnd.0 as isize,
+            &paths,
+            origin.x + x as i32,
+            origin.y + y as i32,
+        );
+    }
+    #[cfg(not(windows))]
+    emit_drop(window, paths, x, y)
+}
+
+#[cfg(not(windows))]
+fn emit_drop(
+    window: tauri::Window,
+    paths: Vec<std::path::PathBuf>,
+    x: f64,
+    y: f64,
+) -> Result<(), String> {
+    use tauri::{Emitter, EventTarget, Manager};
+    let position = serde_json::json!({ "x": x, "y": y });
+    let target = EventTarget::window(window.label());
+    let emit = |event: &str, payload: serde_json::Value| {
+        window
+            .emit_to(target.clone(), event, payload)
+            .map_err(|error| error.to_string())
+    };
+    emit(
+        "tauri://drag-enter",
+        serde_json::json!({ "paths": paths, "position": position }),
+    )?;
+    emit(
+        "tauri://drag-over",
+        serde_json::json!({ "position": position }),
+    )?;
+    if let Some(state) = window.try_state::<crate::state::DesktopState>() {
+        state.grant_dropped_paths(&paths);
+    }
+    emit(
+        "tauri://drag-drop",
+        serde_json::json!({ "paths": paths, "position": position }),
+    )
+}
+
+/// With `HUB_E2E_SYNTHETIC_VOICE` naming a stats file, voice runs on the swarm's synthetic audio
+/// (a speaker's burst signal, no device): a harness client joins a call without the owner's
+/// microphone or speakers.
+#[cfg(feature = "swarm-hooks")]
+pub(crate) fn install_synthetic_voice(state: &crate::state::DesktopState) {
+    static VOICE: OnceLock<crate::swarm_hooks::SyntheticVoice> = OnceLock::new();
+    if let Some(path) = std::env::var_os("HUB_E2E_SYNTHETIC_VOICE") {
+        let voice = crate::swarm_hooks::SyntheticVoice::install(state, path.into());
+        voice.set_speaker(true);
+        let _ = VOICE.set(voice);
+    }
+}
+
+/// A file drop through OLE, in this process, without the mouse (see [`runtime_e2e_drop_files`]).
+#[cfg(windows)]
+mod ole_drop {
+    use std::{ffi::c_void, os::windows::ffi::OsStrExt, path::PathBuf, ptr};
+
+    type Hresult = i32;
+    #[repr(C)]
+    struct Guid(u32, u16, u16, [u8; 8]);
+    const IID_IDATA_OBJECT: Guid = Guid(0x0000_010e, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+    /// `IDropTarget`'s vtable, after `IUnknown`'s three.
+    #[repr(C)]
+    struct DropTargetVtbl {
+        _query_interface: usize,
+        add_ref: unsafe extern "system" fn(*mut c_void) -> u32,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+        drag_enter:
+            unsafe extern "system" fn(*mut c_void, *mut c_void, u32, Point, *mut u32) -> Hresult,
+        drag_over: unsafe extern "system" fn(*mut c_void, u32, Point, *mut u32) -> Hresult,
+        _drag_leave: usize,
+        drop: unsafe extern "system" fn(*mut c_void, *mut c_void, u32, Point, *mut u32) -> Hresult,
+    }
+    #[repr(C)]
+    struct UnknownVtbl {
+        _query_interface: usize,
+        _add_ref: usize,
+        release: unsafe extern "system" fn(*mut c_void) -> u32,
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn EnumChildWindows(
+            parent: isize,
+            callback: unsafe extern "system" fn(isize, isize) -> i32,
+            param: isize,
+        ) -> i32;
+        fn GetPropW(hwnd: isize, name: *const u16) -> *mut c_void;
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHParseDisplayName(
+            name: *const u16,
+            bind: *mut c_void,
+            pidl: *mut *mut c_void,
+            want: u32,
+            got: *mut u32,
+        ) -> Hresult;
+        fn SHCreateDataObject(
+            folder: *mut c_void,
+            count: u32,
+            items: *const *const c_void,
+            inner: *mut c_void,
+            riid: *const Guid,
+            out: *mut *mut c_void,
+        ) -> Hresult;
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ILClone(pidl: *const c_void) -> *mut c_void;
+        fn ILRemoveLastID(pidl: *mut c_void) -> i32;
+        fn ILFindLastID(pidl: *const c_void) -> *mut c_void;
+        fn ILFree(pidl: *mut c_void);
+    }
+
+    fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+        text.encode_wide().chain(Some(0)).collect()
+    }
+
+    #[repr(C)]
+    struct MemoryInfo {
+        base: usize,
+        allocation_base: usize,
+        allocation_protect: u32,
+        region_size: usize,
+        state: u32,
+        protect: u32,
+        kind: u32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualQuery(address: *const c_void, info: *mut MemoryInfo, length: usize) -> usize;
+        fn GetModuleHandleW(name: *const u16) -> isize;
+        fn GetModuleHandleExW(flags: u32, address: *const c_void, module: *mut isize) -> i32;
+    }
+
+    /// Whether `target`, a window's drop target pointer, is an object of this program: readable
+    /// here, with its vtable in this executable. wry registers its target, from this process, on
+    /// the webview's windows, also on those WebView2's browser process owns.
+    unsafe fn ours(target: *mut c_void) -> bool {
+        const COMMITTED: u32 = 0x1000;
+        const READABLE: u32 = 0x02 | 0x04 | 0x20 | 0x40;
+        const FROM_ADDRESS_UNCHANGED: u32 = 0x4 | 0x2;
+        // SAFETY: the pointer is only read after the query says its page is committed and
+        // readable here; the module lookups only compare addresses.
+        unsafe {
+            let mut info = std::mem::zeroed::<MemoryInfo>();
+            if VirtualQuery(target, &mut info, std::mem::size_of::<MemoryInfo>()) == 0
+                || info.state != COMMITTED
+                || info.protect & READABLE == 0
+            {
+                return false;
+            }
+            let vtable = *(target as *const *const c_void);
+            let mut module = 0;
+            GetModuleHandleExW(FROM_ADDRESS_UNCHANGED, vtable, &mut module) != 0
+                && module == GetModuleHandleW(ptr::null())
+        }
+    }
+
+    unsafe extern "system" fn find_target(hwnd: isize, found: isize) -> i32 {
+        let name = wide("OleDropTargetInterface".as_ref());
+        // SAFETY: `found` is the `*mut Vec<isize>` `drop_files` passes; the property read is a
+        // plain window query.
+        unsafe {
+            let target = GetPropW(hwnd, name.as_ptr());
+            if !target.is_null() && ours(target) {
+                (*(found as *mut Vec<isize>)).push(hwnd);
+            }
+        }
+        1
+    }
+
+    pub(super) fn drop_files(
+        window: isize,
+        paths: &[PathBuf],
+        x: i32,
+        y: i32,
+    ) -> Result<(), String> {
+        let mut children: Vec<isize> = Vec::new();
+        // SAFETY: every pointer handed to Win32 below lives for the call; the drop target and data
+        // object are COM objects used on the thread that registered the target, each released once.
+        unsafe {
+            EnumChildWindows(
+                window,
+                find_target,
+                &mut children as *mut Vec<isize> as isize,
+            );
+            // The deepest webview window, the one a real drag over the page meets.
+            let target_window = *children.last().ok_or("no registered drop target")?;
+            let name = wide("OleDropTargetInterface".as_ref());
+            let target = GetPropW(target_window, name.as_ptr());
+            let vtbl = &**(target as *mut *const DropTargetVtbl);
+            (vtbl.add_ref)(target);
+            // The shell's data object for files of one folder, as Explorer hands it over: the
+            // folder's item list and each file's item under it.
+            let mut full = Vec::with_capacity(paths.len());
+            for path in paths {
+                let mut pidl = ptr::null_mut();
+                let name = wide(path.as_os_str());
+                if SHParseDisplayName(
+                    name.as_ptr(),
+                    ptr::null_mut(),
+                    &mut pidl,
+                    0,
+                    ptr::null_mut(),
+                ) < 0
+                {
+                    full.iter().for_each(|pidl| ILFree(*pidl));
+                    (vtbl.release)(target);
+                    return Err(format!("unparsable path {}", path.display()));
+                }
+                full.push(pidl);
+            }
+            let folder = ILClone(full[0]);
+            ILRemoveLastID(folder);
+            let items: Vec<*const c_void> = full
+                .iter()
+                .map(|pidl| ILFindLastID(*pidl) as *const c_void)
+                .collect();
+            let mut data = ptr::null_mut();
+            let created = SHCreateDataObject(
+                folder,
+                items.len() as u32,
+                items.as_ptr(),
+                ptr::null_mut(),
+                &IID_IDATA_OBJECT,
+                &mut data,
+            );
+            full.iter().for_each(|pidl| ILFree(*pidl));
+            ILFree(folder);
+            if created < 0 || data.is_null() {
+                (vtbl.release)(target);
+                return Err(format!("no data object: {created:#x}"));
+            }
+            let point = Point { x, y };
+            const LEFT_BUTTON: u32 = 1;
+            let mut effect = 7_u32;
+            let mut result = (vtbl.drag_enter)(target, data, LEFT_BUTTON, point, &mut effect);
+            if result >= 0 && effect == 0 {
+                ((**(data as *mut *const UnknownVtbl)).release)(data);
+                (vtbl.release)(target);
+                return Err("the drop target took no files from the data object".into());
+            }
+            for _ in 0..3 {
+                if result < 0 {
+                    break;
+                }
+                effect = 7;
+                result = (vtbl.drag_over)(target, LEFT_BUTTON, point, &mut effect);
+            }
+            if result >= 0 {
+                effect = 7;
+                result = (vtbl.drop)(target, data, 0, point, &mut effect);
+            }
+            ((**(data as *mut *const UnknownVtbl)).release)(data);
+            (vtbl.release)(target);
+            if result < 0 {
+                return Err(format!("drop refused: {result:#x}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn capture_notice(
     path: &Path,
     title: &str,

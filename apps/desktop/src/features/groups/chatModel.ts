@@ -1,6 +1,7 @@
 import type { ScopedSpaceDashboard } from "../../bridge/scopedSpacesDashboardBridge";
 import type { NotificationPreferences } from "../../app/notifications/notificationPreferences";
 import { channelMuteKey } from "../../app/notifications/notificationPreferences";
+import { matchRange } from "../../shared/ui/primitive/HubCombobox";
 
 export type ChatMode = "spaces" | "lite";
 export type ChatKey = `dm:${string}` | `group:${string}`;
@@ -24,11 +25,12 @@ export function parseChatPreferences(value: unknown): ChatPreferences | null {
   return v as unknown as ChatPreferences;
 }
 export interface ChatRow { key: ChatKey; name: string; preview: string | null; updatedAt: number | null; unread: number | null; partial: boolean; }
-export function orderedChats<T extends ChatRow>(rows: readonly T[], prefs: ChatPreferences, query: string, locale: string, archived: boolean): T[] {
-  const q = query.trim().toLocaleLowerCase(locale);
+/** One view's chats (archived or not): pinned first, then the newest; a query matches a name or a preview, case and accents aside. */
+export function orderedChats<T extends ChatRow>(rows: readonly T[], prefs: ChatPreferences, query: string, archived: boolean): T[] {
+  const searching = query.trim() !== "";
   const ranks = new Map(prefs.pinned.map((key, rank) => [key, rank]));
   return rows.filter(row => prefs.archived.includes(row.key) === archived)
-    .filter(row => q === "" || `${row.name}\n${row.preview ?? ""}`.toLocaleLowerCase(locale).includes(q))
+    .filter(row => !searching || matchRange(row.name, query) !== null || (row.preview !== null && matchRange(row.preview, query) !== null))
     .sort((a,b) => (ranks.get(a.key) ?? Infinity) - (ranks.get(b.key) ?? Infinity)
       || (b.updatedAt ?? -1) - (a.updatedAt ?? -1) || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }

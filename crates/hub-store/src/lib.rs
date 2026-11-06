@@ -453,7 +453,10 @@ pub use account_view::{
     PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use account_view::{install_account_checkpoint_for_test, reserve_relationship_peers_for_test};
+pub use account_view::{
+    install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
+    touch_account_evidence_for_test,
+};
 
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,

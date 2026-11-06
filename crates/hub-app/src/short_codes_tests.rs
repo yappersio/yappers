@@ -43,6 +43,8 @@ use super::{ResolvedShortCode, ShortCodeUseError, ticket_binary};
 use crate::{
     AccountContactState, CurrentManifestAuthority, HubApp, ScopedEndpointHint, ScopedJoinLink,
 };
+#[path = "short_codes_tests/lifecycle.rs"]
+mod lifecycle;
 #[path = "short_codes_tests/replicas.rs"]
 mod replicas;
 
@@ -172,7 +174,7 @@ async fn retry_fixture(
     Arc<HubApp>,
     Arc<DeviceKeyBundle>,
     Arc<RetryRegistry>,
-    ShortCode,
+    PermanentCode,
     String,
 ) {
     let dir = tempfile::tempdir().unwrap();
@@ -183,7 +185,7 @@ async fn retry_fixture(
     let now = super::republish_now_ms().unwrap();
     let code = app
         .short_codes()
-        .create_space_code(&registry.inner, &link, now + DAY_MS, now)
+        .create_space_code(&registry.inner, &link, Some(now + DAY_MS), now)
         .await
         .unwrap()
         .code;
@@ -213,7 +215,7 @@ async fn a_failed_initial_republish_retries_soon_despite_device_notifications() 
         app.short_codes()
             .resolve(
                 registry.as_ref(),
-                &code.display(),
+                &code.encode(),
                 super::republish_now_ms().unwrap()
             )
             .await
@@ -250,6 +252,9 @@ async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refre
     registry.failures_left.store(0, Ordering::Release);
     tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
     registry.wait_for_attempts(10).await;
+    // The relay loses the record: the periodic pass reads it back and
+    // publishes it again (a fresh ticket that reads back is left alone).
+    registry.inner.clear();
     let periodic_due = registry.attempts.lock().unwrap()[0] + super::SHORT_CODE_REPUBLISH_EVERY;
     tokio::time::advance(
         periodic_due - tokio::time::Instant::now() - std::time::Duration::from_secs(1),
@@ -295,7 +300,12 @@ async fn a_failed_republish_retries_only_the_failed_code() {
     let now = super::republish_now_ms().unwrap();
     let healthy = app
         .short_codes()
-        .create_space_code(&registry.inner, &join_link_text(0x34), now + DAY_MS, now)
+        .create_space_code(
+            &registry.inner,
+            &join_link_text(0x34),
+            Some(now + DAY_MS),
+            now,
+        )
         .await
         .unwrap()
         .code;
@@ -333,12 +343,19 @@ async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
     let space = alice
         .app
         .short_codes()
-        .create_space_code(&registry.inner, &join_link_text(0x35), now + DAY_MS, now)
+        .create_space_code(
+            &registry.inner,
+            &join_link_text(0x35),
+            Some(now + DAY_MS),
+            now,
+        )
         .await
         .unwrap()
         .code;
     let friend_seed = *friend.record_seed(0);
     let space_seed = *space.record_seed(0);
+    // The relay lost the Space code's record: the first pass publishes it.
+    registry.inner.clear();
     registry.unreachable_seeds.lock().unwrap().push(space_seed);
     let (sender, receiver) = tokio::sync::watch::channel(Arc::clone(&alice.device));
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -412,7 +429,7 @@ async fn partial_relay_acceptance_keeps_a_code_resolvable_without_early_retries(
         app.short_codes()
             .resolve(
                 registry.as_ref(),
-                &code.display(),
+                &code.encode(),
                 super::republish_now_ms().unwrap()
             )
             .await
@@ -720,7 +737,7 @@ async fn the_permanent_friend_code_round_trips_and_rotates() {
     } = bob
         .app
         .short_codes()
-        .resolve(&registry, &format!(" {text} "), u64::MAX)
+        .resolve(&registry, &format!(" {text} "), NOW_MS)
         .await
         .unwrap()
     else {
@@ -745,7 +762,6 @@ async fn the_permanent_friend_code_round_trips_and_rotates() {
         .await
         .unwrap();
     assert_ne!(rotated, permanent);
-    assert_eq!(rotated.publisher(), permanent.publisher());
     registry.clear();
     codes.republish(&registry, NOW_MS).await.unwrap();
     assert_eq!(
@@ -764,10 +780,10 @@ async fn the_permanent_friend_code_round_trips_and_rotates() {
     );
 }
 
-/// Plan slice FF1: a Space code stands for its join link until it expires:
-/// another app resolves it to the very link text, and after the expiry to
-/// `Expired`. Revoking it stops its republishing, so once the relay lets the
-/// records lapse, it is gone. A Space code lives a week at most.
+/// Plan slice FF1: a Space code stands for its join link until it is revoked
+/// or expires: another app resolves it to the very link text; revoking it, or
+/// the pass after its expiry, retires it, so it reads as no record. A link
+/// without an expiry keeps one code.
 #[tokio::test]
 async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
     let alice = local_account(ALICE_WORDS, "ff1-space-alice", 13).await;
@@ -778,12 +794,12 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
     let shared = alice
         .app
         .short_codes()
-        .create_space_code(&registry, &link, NOW_MS + DAY_MS, NOW_MS)
+        .create_space_code(&registry, &link, Some(NOW_MS + DAY_MS), NOW_MS)
         .await
         .unwrap();
     assert_eq!(shared.room_id, RoomId::from_bytes([0x11; 32]));
     assert_eq!(shared.invite_operation_id, None);
-    assert_eq!(shared.expires_at_ms, NOW_MS + DAY_MS);
+    assert_eq!(shared.expires_at_ms, Some(NOW_MS + DAY_MS));
     assert_eq!(
         alice
             .app
@@ -793,7 +809,7 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
         vec![shared]
     );
 
-    let display = shared.code.display();
+    let display = shared.code.encode();
     assert_eq!(
         bob.app
             .short_codes()
@@ -801,14 +817,6 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
             .await,
         Ok(ResolvedShortCode::SpaceJoin { link_text: link })
     );
-    assert_eq!(
-        bob.app
-            .short_codes()
-            .resolve(&registry, &display, NOW_MS + DAY_MS)
-            .await,
-        Err(ShortCodeUseError::Expired)
-    );
-
     assert!(
         alice
             .app
@@ -832,18 +840,66 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
         Err(ShortCodeUseError::NotFound)
     );
 
-    let longest = alice
+    // A code that expires is forgotten by the pass after and retired.
+    let brief = alice
         .app
         .short_codes()
         .create_space_code(
             &registry,
-            &join_link_text(0x15),
-            NOW_MS + 30 * DAY_MS,
+            &join_link_text(0x16),
+            Some(NOW_MS + DAY_MS),
             NOW_MS,
         )
         .await
         .unwrap();
-    assert_eq!(longest.expires_at_ms, NOW_MS + 7 * DAY_MS);
+    let report = alice
+        .app
+        .short_codes()
+        .republish(&registry, NOW_MS + DAY_MS)
+        .await
+        .unwrap();
+    assert_eq!(report.expired, 1);
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &brief.code.encode(), NOW_MS + DAY_MS)
+            .await,
+        Err(ShortCodeUseError::NotFound)
+    );
+
+    // A link without an expiry has a code that lives until revoked, and
+    // asking again for the same link hands out the same code.
+    let kept = alice
+        .app
+        .short_codes()
+        .create_space_code(&registry, &join_link_text(0x15), None, NOW_MS)
+        .await
+        .unwrap();
+    assert_eq!(kept.expires_at_ms, None);
+    let again = alice
+        .app
+        .short_codes()
+        .create_space_code(&registry, &join_link_text(0x15), None, NOW_MS + 30 * DAY_MS)
+        .await
+        .unwrap();
+    assert_eq!(again.code, kept.code);
+    assert_eq!(
+        alice
+            .app
+            .short_codes()
+            .space_codes(kept.room_id, NOW_MS + 30 * DAY_MS)
+            .unwrap(),
+        vec![kept]
+    );
+    assert_eq!(
+        bob.app
+            .short_codes()
+            .resolve(&registry, &kept.code.encode(), NOW_MS + 30 * DAY_MS)
+            .await,
+        Ok(ResolvedShortCode::SpaceJoin {
+            link_text: join_link_text(0x15)
+        })
+    );
 }
 
 /// Plan slice FF1: the kept codes outlive the app, and republishing brings
@@ -865,7 +921,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
         .create_space_code(
             &registry,
             &join_link_text(0x12),
-            NOW_MS + 7 * DAY_MS,
+            Some(NOW_MS + 7 * DAY_MS),
             NOW_MS,
         )
         .await
@@ -873,7 +929,12 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     let brief = alice
         .app
         .short_codes()
-        .create_space_code(&registry, &join_link_text(0x13), NOW_MS + DAY_MS, NOW_MS)
+        .create_space_code(
+            &registry,
+            &join_link_text(0x13),
+            Some(NOW_MS + DAY_MS),
+            NOW_MS,
+        )
         .await
         .unwrap();
 
@@ -908,7 +969,7 @@ async fn kept_codes_survive_a_restart_and_come_back_when_republished() {
     ));
     assert!(matches!(
         codes
-            .resolve(&registry, &lasting.code.display(), later)
+            .resolve(&registry, &lasting.code.encode(), later)
             .await,
         Ok(ResolvedShortCode::SpaceJoin { .. })
     ));
@@ -1110,7 +1171,8 @@ async fn codes_fail_as_they_should() {
         "4XH2K-9MQ7",
         "4XH2K-9MQ7U",
         "yapjoin1:AAAA",
-        "yapcode1:AAAA",
+        "YAPPERS:AAAA",
+        "yapcode1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     ] {
         assert_eq!(
             codes.resolve(&registry, malformed, NOW_MS).await,
@@ -1158,7 +1220,12 @@ async fn codes_fail_as_they_should() {
     );
     assert_eq!(
         codes
-            .create_space_code(&registry, &join_link_text(0x14), NOW_MS + DAY_MS, NOW_MS)
+            .create_space_code(
+                &registry,
+                &join_link_text(0x14),
+                Some(NOW_MS + DAY_MS),
+                NOW_MS
+            )
             .await,
         Err(ShortCodeUseError::Unreachable)
     );
@@ -1169,13 +1236,13 @@ async fn codes_fail_as_they_should() {
     registry.set_unreachable(false);
     assert_eq!(
         codes
-            .create_space_code(&registry, "yapinvite1:AAAA", NOW_MS + DAY_MS, NOW_MS)
+            .create_space_code(&registry, "yapinvite1:AAAA", Some(NOW_MS + DAY_MS), NOW_MS)
             .await,
         Err(ShortCodeUseError::TicketMalformed)
     );
     assert_eq!(
         codes
-            .create_space_code(&registry, &join_link_text(0x14), NOW_MS, NOW_MS)
+            .create_space_code(&registry, &join_link_text(0x14), Some(NOW_MS), NOW_MS)
             .await,
         Err(ShortCodeUseError::Expired)
     );

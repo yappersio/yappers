@@ -216,7 +216,8 @@ export function jumpPhaseA(layers: JumpLayers, geometry: JumpGeometry): LayerAni
     ),
     // The card's bottom edge (only when the card hides part of the place).
     ...(card.clip > 0.5 ? clipTo(layers.departClip, card.clip, 0, EASE.depart, departEnd, A) : []),
-    // The orange duotone hard-cuts over the colour at 6.1 %, its slices stepping.
+    // The orange duotone hard-cuts over the colour at 6.1 %, its slices stepping. The duotone is
+    // opaque, so the colour under it goes in the same frame: nothing composites a hidden picture.
     animate(
       layers.srcDuo,
       [
@@ -224,6 +225,16 @@ export function jumpPhaseA(layers: JumpLayers, geometry: JumpGeometry): LayerAni
         { ms: 0.06 * JUMP_MS, opacity: 0, easing: "steps(1, end)" },
         { ms: 0.061 * JUMP_MS, opacity: 1 },
         { ms: A, opacity: 1 },
+      ],
+      A,
+    ),
+    animate(
+      layers.srcColour,
+      [
+        { ms: 0, opacity: 1 },
+        { ms: 0.06 * JUMP_MS, opacity: 1, easing: "steps(1, end)" },
+        { ms: 0.061 * JUMP_MS, opacity: 0 },
+        { ms: A, opacity: 0 },
       ],
       A,
     ),

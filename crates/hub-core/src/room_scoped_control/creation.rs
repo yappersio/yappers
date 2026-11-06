@@ -174,8 +174,10 @@ impl RoomSpaceCreatedAction {
         {
             return Err(RoomScopedControlShapeError::InvalidGenesis);
         }
+        // A group may go unnamed: readers show its members' names instead.
         let name = self.name.as_str();
-        if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+        let unnamed = name.is_empty() && self.genesis.space_kind != SpaceKind::GROUP;
+        if unnamed || name.trim() != name || name.chars().any(char::is_control) {
             return Err(RoomScopedControlShapeError::InvalidDisplayName);
         }
         Ok(())

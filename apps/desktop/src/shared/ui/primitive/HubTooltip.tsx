@@ -13,7 +13,7 @@ import { anatomyProps } from "../anatomy";
 // `revealOnPress` is for an anchor that is no control: a touch or pen press
 // opens it too, and it stays open as the finger lifts, until the next press.
 
-import { FloatingPortal, useMergeRefs } from "@floating-ui/react";
+import { FloatingPortal, useMergeRefs, type Placement } from "@floating-ui/react";
 import {
   cloneElement,
   useEffect,
@@ -80,6 +80,8 @@ export interface HubTooltipProps {
   disabled?: boolean;
   /** An anchor that is no control: a touch or pen press opens it too (it has no hover). */
   revealOnPress?: boolean;
+  /** Overrides the side, where the default one would cover a neighbour's text. */
+  placement?: Placement;
 }
 
 function isClipped(anchor: HTMLElement): boolean {
@@ -99,6 +101,7 @@ export function HubTooltip({
   defaultOpen = false,
   disabled = false,
   revealOnPress = false,
+  placement,
 }: HubTooltipProps) {
   const staticSpecimen = !portal;
   const [openState, setOpenState] = useState(staticSpecimen && defaultOpen);
@@ -228,6 +231,7 @@ export function HubTooltip({
               body={body}
               shortcut={shortcut}
               onOpenChange={setOpen}
+              placement={placement}
               onRest={clearTimer}
               onLeave={closeLater}
               onExited={() => setSurfaceMounted(false)}
@@ -275,6 +279,7 @@ function FloatingTooltip({
   anchor,
   open,
   onOpenChange,
+  placement,
   onRest,
   onLeave,
   onExited,
@@ -283,6 +288,7 @@ function FloatingTooltip({
   anchor: RefObject<HTMLElement | null>;
   open: boolean;
   onOpenChange(next: boolean): void;
+  placement: Placement | undefined;
   /** The pointer reached the surface: the close it was waiting for is cancelled. */
   onRest(): void;
   onLeave(): void;
@@ -290,7 +296,7 @@ function FloatingTooltip({
   onExited(): void;
 }) {
   const root = useLayerRoot("tooltip");
-  const floating = useHubFloating("tooltip", { open, onOpenChange });
+  const floating = useHubFloating("tooltip", { open, onOpenChange, placement });
   const setReference = floating.refs.setReference;
   useLayoutEffect(() => {
     setReference(anchor.current);

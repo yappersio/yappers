@@ -21,7 +21,7 @@ mod packet;
 pub enum FriendCommand {
     /// Resolve and durably import one signed peer HubCard.
     Resolve {
-        /// Permanent yapcode1 code or full hubfriend1 invite.
+        /// Permanent YAPPERS: code (or its yappers.io link) or full hubfriend1 invite.
         code: String,
         /// Pinned signed mailbox catalog JSON. Defaults to HUB_MAILBOX_CATALOG.
         #[arg(long)]
@@ -32,7 +32,7 @@ pub enum FriendCommand {
     },
     /// Resolve a code, author a durable request, then try direct and mailbox delivery.
     Request {
-        /// Permanent yapcode1 code or full hubfriend1 invite.
+        /// Permanent YAPPERS: code (or its yappers.io link) or full hubfriend1 invite.
         code: String,
         /// Display name exposed with the pre-acceptance request.
         #[arg(long)]

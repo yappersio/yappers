@@ -65,9 +65,10 @@
   .hub-scope-switcher.hub-part-voice { inset-block-end: 0; }
   .hub-scope-switcher.hub-part-item[data-join-requests]::before {
     inset-block-start: var(--hub-space-1); inset-inline-start: var(--hub-space-1); }
-  .hub-scope-switcher.hub-part-actions .hub-part-item,
-  .hub-scope-switcher[data-presentation="empty"] .hub-part-item {
-    block-size: var(--hub-header-control-h); flex-direction: row; }
+  /* "+" and its join are square header controls, not Space-wide tiles (0.0.1 test #116). */
+  .hub-scope-switcher.hub-part-actions .hub-part-item[data-switcher-item] {
+    inline-size: var(--hub-header-control-h); block-size: var(--hub-header-control-h);
+    justify-content: center; padding: 0; }
   .hub-scope-switcher .hub-part-item:hover {
     background-image: var(--terminal-checker);
     background-size: var(--hub-space-1) var(--hub-space-1); }
@@ -175,17 +176,10 @@
     pointer-events: none; }
   .hub-scope-space-members.hub-part-header { background: var(--terminal-stipple-fill); }
   .hub-scope-space-members.hub-part-row { padding-inline: var(--hub-space-4); }
-  .hub-scope-space-members.hub-part-text {
-    display: grid; align-items: baseline;
-    grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: var(--hub-space-1); }
-  .hub-scope-space-members.hub-part-name { grid-column: 1; }
-  .hub-scope-space-members.hub-part-role-chips { grid-column: 2; min-inline-size: 0; }
   .hub-scope-space-members.hub-part-role-chip {
     padding: 0; background: none;
     font: var(--hub-type-micro); color: var(--hub-text-secondary); }
-  .hub-scope-space-members.hub-part-sub { grid-column: 1 / -1; font: var(--hub-type-micro); }
-  .hub-scope-space-members:is(.hub-part-link, .hub-part-sub-path, .hub-part-sub-rtt) {
-    display: none; }
+  .hub-scope-space-members.hub-part-sub { font: var(--hub-type-micro); }
   .hub-scope-identity-strip.hub-part-root {
     min-block-size: var(--hub-space-12); padding: var(--hub-space-1) var(--hub-space-4);
     box-shadow: none; }
@@ -208,6 +202,11 @@
     background: var(--hub-terminal-ink);
     border: var(--hub-line-width) solid var(--hub-terminal-muted); }
   .hub-scope-voice-stage.hub-part-root { background: var(--hub-bg-window); }
+  /* A speaker in the call strip wears the stage's frame (0.0.1 test #132 follow-up): an ink
+     gap, then a 2 px paper square, the inverted edge every Threshold speaker wears. */
+  .call-strip-people > span[data-speaking] {
+    border-color: var(--hub-bg-window);
+    box-shadow: 0 0 0 var(--hub-voice-speaking-width-stage) var(--hub-voice-speaking); }
   .hub-scope-voice-stage.hub-part-top { display: none; }
   .hub-scope-voice-stage[data-crowd="few"] .hub-part-tiles {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));

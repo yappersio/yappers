@@ -2,11 +2,11 @@
 // the brand node (the nav drawer's toggle below 900 px, then the `Wordmark`
 // slot, which is the Home link in the layouts that ask for it), the search
 // icon button, which opens the command palette (its shortcut lives in the tooltip), and the
-// side-panel toggle, one place for every page that has a side panel (0.0.1 test #35). The
+// activity toggle, in one place on every page (0.0.1 test #35, #138). The
 // system navigation, switcher, status and window controls are their own
 // modules.
 
-import { Menu, PanelRightClose, PanelRightOpen, Search } from "lucide-react";
+import { Activity, Menu, Search } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef } from "react";
 import { Link, useLocation } from "react-router";
@@ -17,9 +17,7 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { toggleCommandPalette } from "../command/CommandSurface";
 import { productLocationState, productRoutePaths } from "../router/routeDescriptors";
-import type { ContextMode } from "./ContextColumn";
 import { SHORTCUT_TABLE, shortcutKeyNames } from "./shortcuts";
-import { contextToggleVisible, useStageContextControlsPresent } from "./StageFrame";
 import { useShellDrawer, useShellMetrics } from "./RegionSlots";
 
 /**
@@ -96,15 +94,15 @@ export function HeaderSearch() {
 }
 
 /**
- * The side-panel toggle, right of the search and Downloads. A route with its own panel controls
- * (a Space channel's Members and shared content) keeps them, and this one steps aside.
+ * The activity toggle, right of the search and Downloads, on every page (0.0.1 test #138): it
+ * shows and hides the context column, the route's own panel where it has one, else the shell's
+ * network panel (the connection, the devices, the recent activity). It never comes and goes, so
+ * the title bar keeps one layout on every route.
  */
-export function HeaderContextToggle({ mode, shown, onToggle }: {
-  mode: ContextMode; shown: boolean; onToggle(): void;
+export function HeaderActivityToggle({ shown, docked, onToggle }: {
+  shown: boolean; docked: boolean; onToggle(): void;
 }) {
   const { messages } = useI18n();
-  const routeOwnsControls = useStageContextControlsPresent();
-  if (!contextToggleVisible(mode, routeOwnsControls)) return null;
   const text = messages.shell.context;
   return (
     <HubIconButton
@@ -112,8 +110,8 @@ export function HeaderContextToggle({ mode, shown, onToggle }: {
       data-chrome="plain"
       label={shown ? text.hide : text.show}
       pressed={shown}
-      aria-controls={mode === "docked" ? "hub-shell-context" : undefined}
-      icon={shown ? <PanelRightClose size={16} aria-hidden="true" /> : <PanelRightOpen size={16} aria-hidden="true" />}
+      aria-controls={shown && docked ? "hub-shell-context" : undefined}
+      icon={<Activity size={16} aria-hidden="true" />}
       onClick={onToggle}
     />
   );

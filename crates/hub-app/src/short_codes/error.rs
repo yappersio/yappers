@@ -9,11 +9,8 @@ pub enum ShortCodeUseError {
     /// A discovery family or critical field needs a later interpreter.
     #[error("the friend discovery requires a newer application")]
     UnsupportedDiscovery,
-    /// Future code semantics remain unsupported without erasing stored references.
-    #[error("the permanent code requires a newer application")]
-    UnsupportedCodeFamily,
     /// Text does not identify a supported lookup reference.
-    #[error("the code is neither a short code nor a permanent code")]
+    #[error("the code is neither a short code nor a lookup code")]
     Malformed,
     /// No published record exists at the derived lookup identity.
     #[error("no record stands under this code")]
@@ -33,6 +30,10 @@ pub enum ShortCodeUseError {
     /// The existing chunk or payload bound was exceeded.
     #[error("the ticket is too large for a short code")]
     TooLarge,
+    /// The invite's or the link's codes were revoked while this one was
+    /// published; it is retired, not kept.
+    #[error("the code was revoked while it was made")]
+    Revoked,
     /// The local bound on shared Space codes was reached.
     #[error("this device already shares as many Space codes as it may")]
     TooManyCodes,
@@ -53,7 +54,6 @@ pub enum ShortCodeUseError {
 impl From<ShortCodeError> for ShortCodeUseError {
     fn from(error: ShortCodeError) -> Self {
         match error {
-            ShortCodeError::UnsupportedCodeFamily => Self::UnsupportedCodeFamily,
             ShortCodeError::Malformed => Self::Malformed,
             ShortCodeError::TooLarge => Self::TooLarge,
             ShortCodeError::Unreadable => Self::Unreadable,

@@ -74,6 +74,10 @@ pub(crate) struct ProfileCardAsks {
     answers: Mutex<Answers>,
     /// Wakes the publication runtime, and nothing else, for an owed card.
     pub(crate) wake: tokio::sync::Notify,
+    /// Test-only: route-cost benchmarks whose fixture friends hold no cards measure a quiet
+    /// network; the asks those friends would draw are background sends, not point work.
+    #[cfg(test)]
+    pub(crate) paused: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Default)]
@@ -288,6 +292,14 @@ fn ask(
     peer: AccountId,
     reason: AskReason,
 ) {
+    #[cfg(test)]
+    if app
+        .profile_card_asks
+        .paused
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return;
+    }
     let queued = crate::run_store_work(|| -> Result<(), AskError> {
         let content_type = ContentType::new(PROFILE_CARD_REQUEST_CONTENT_TYPE.to_owned())
             .map_err(|_| "the profile card request content type is invalid")?;

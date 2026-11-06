@@ -1362,6 +1362,18 @@ describe("preview scenarios", () => {
   });
 
   it("lists Spaces still being fetched only in the syncing-space scenario, and retries and removes them", async () => {
+    // A frozen clock: the retry stamps `Date.now()`, and a full run can cross a millisecond
+    // between the retry and the check.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-11-06T12:00:00Z"));
+    try {
+      await syncingSpacesScenario();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  async function syncingSpacesScenario() {
     const plain = installScenario("default");
     expect(((await plain.backend.invoke("scoped_list_spaces")) as { syncing: unknown[] }).syncing).toEqual([]);
 
@@ -1378,7 +1390,7 @@ describe("preview scenarios", () => {
     await backend.invoke("scoped_remove_syncing_space", { spaceId: syncing[1].spaceId });
     expect((await list()).map((row) => row.name)).toEqual([null, "Film Archive"]);
     expect(buildPreviewWorld("syncing-space").defaultRoute).toBe("/spaces");
-  });
+  }
 
   it("resolves a catalogue id to its world and route, and a bare world name to itself", () => {
     const entry = resolveCatalogueScenario("spaces-text");

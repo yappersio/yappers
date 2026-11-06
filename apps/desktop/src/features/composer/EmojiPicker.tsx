@@ -128,7 +128,6 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
   }, [catalog, category, query, ready, recents, searching, tone, variantOf]);
   const byKey = useMemo(() => new Map(entries.map((entry) => [entry.char, entry])), [entries]);
   const preview = (inspected === null ? undefined : byKey.get(inspected)) ?? entries[0] ?? null;
-  const variants = catalog !== null && preview !== null ? getEmojiVariants(preview, catalog) : [];
   const heading = variantOf !== null ? text.emojiVariantsTitle(emojiName(variantOf, locale)) :
     searching ? text.emojiResults(entries.length) : category === "recent" ? text.emojiRecent :
       typeof category === "number" ? text.emojiCategoryLabel(catalog?.categories.find((group) => group.id === category)?.key ?? "") : text.emojiAll;
@@ -234,8 +233,6 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
         <span data-type="caption" dir="auto">{preview === null ? "" : emojiName(preview, locale)}</span>
         <span data-type="meta" dir="ltr" translate="no">{preview === null ? "" : `:${preview.shortcode}:`}</span>
       </span>
-      <HubButton type="button" variant="quiet" size="xs" disabled={preview === null || variants.length < 2 || variantOf !== null}
-        onClick={() => { if (preview !== null) inspectVariants(preview); }}>{text.emojiVariants}</HubButton>
     </div>}
   </div>;
 }

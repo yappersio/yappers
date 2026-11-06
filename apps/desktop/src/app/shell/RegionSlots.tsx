@@ -198,6 +198,8 @@ interface SlotRegistration {
   label: string;
   /** The user-written name inside `label`, if any (a channel's, a person's). */
   userText?: string;
+  /** The shell's own panel, shown only where the route has none (the network panel, #138). */
+  fallback?: boolean;
 }
 
 interface SlotState {
@@ -360,12 +362,23 @@ export function useSlotLabel(kind: keyof SlotState): string | null {
   return entries.at(-1)?.label ?? null;
 }
 
-function useRegistration(kind: keyof SlotState, label: string, active: boolean, userText?: string) {
+/** Whether the route on the stage renders a context column of its own (not the shell's fallback). */
+export function useRouteContextPresent(): boolean {
+  return useSyncExternalStore(
+    subscribe,
+    () => state.context.some((entry) => entry.fallback !== true),
+    () => false,
+  );
+}
+
+function useRegistration(
+  kind: keyof SlotState, label: string, active: boolean, userText?: string, fallback?: boolean,
+) {
   const id = useId();
   useLayoutEffect(() => {
     if (!active) return undefined;
-    return register(kind, { id, label, userText });
-  }, [active, id, kind, label, userText]);
+    return register(kind, { id, label, userText, fallback });
+  }, [active, id, kind, label, userText, fallback]);
 }
 
 /**
@@ -444,11 +457,13 @@ export function StageNoticeSlot({ children }: { children?: ReactNode }) {
  * as `titleName` (drawn as typed where a look capitalises the title). The column's width comes
  * from the experience and the responsive rules only, never from this content.
  */
-export function ContextSlot({ title, titleName, children, present = true }: {
+export function ContextSlot({ title, titleName, children, present = true, fallback }: {
   title: string; titleName?: string; children?: ReactNode; present?: boolean;
+  /** The shell's own panel, for a route with none (`useRouteContextPresent`). */
+  fallback?: boolean;
 }) {
   const hosts = useContext(RegionHostsContext);
-  useRegistration("context", title, hosts !== null && present, titleName);
+  useRegistration("context", title, hosts !== null && present, titleName, fallback);
   // A retained physical presentation must never declare a logical column.
   if (hosts === null) return present ? <>{children}</> : null;
   return createPortal(children, hosts.context);

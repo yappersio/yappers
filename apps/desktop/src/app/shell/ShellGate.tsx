@@ -24,6 +24,7 @@ import {
 import {
   deriveOnboardingStage,
   isUninitializedOnboardingStage,
+  startsOnboardingJourney,
 } from "../../features/onboarding/model/deriveStage";
 import { useI18n } from "../../i18n/I18nProvider";
 import { ConfirmHost } from "../../shared/ui/overlay/ConfirmHost";
@@ -60,23 +61,23 @@ export function ShellGate({
   onSnapshot,
 }: ShellGateProps) {
   const coordinator = useSnapshotCoordinator();
+  // True from the first onboarding stage until its finalization card is confirmed (or skipped).
+  // The product gate remounts whenever the account's stage leaves "product" and comes back; it plays
+  // the finalization and the handoff only for a journey still open, and an account that reached the
+  // product (`settledAccounts`) opens none again (0.0.1 test #117).
   const onboardingJourneyActive = useRef(false);
+  const settledAccounts = useRef(new Set<string>());
   const stage = deriveOnboardingStage(state, {
     entrySubstep: "entry",
     backupSessionAccountId: null,
   });
-  const settleOnboardingJourney = useCallback(() => {
+  const settleOnboardingJourney = useCallback((accountId: string) => {
     onboardingJourneyActive.current = false;
+    settledAccounts.current.add(accountId);
   }, []);
 
   useEffect(() => {
-    if (
-      state.kind === "ready" &&
-      (isUninitializedOnboardingStage(stage) ||
-        stage.kind === "backup_resume" ||
-        stage.kind === "backup_reveal" ||
-        stage.kind === "profile_required")
-    ) {
+    if (state.kind === "ready" && startsOnboardingJourney(stage, settledAccounts.current)) {
       onboardingJourneyActive.current = true;
     }
   }, [stage, state.kind]);
@@ -139,7 +140,7 @@ function ProductRouterGate({
   accountId: string;
   snapshot: AppSnapshot;
   playHandoff: boolean;
-  onJourneySettled(): void;
+  onJourneySettled(accountId: string): void;
 }) {
   const { messages } = useI18n();
   const chatPreferences = useChatPreferences(accountId);
@@ -164,9 +165,19 @@ function ProductRouterGate({
     };
   }, [accountId, chatPreferences.mode === null]);
 
+  // Without a journey to end (a start of an existing account) or with the handoff skipped (which
+  // skips the finalization card too), the account has reached the product with this mount.
+  useEffect(() => {
+    if (!playHandoff || skipHandoff) onJourneySettled(accountId);
+  }, []);
+
+  const confirmFinalization = useCallback(() => {
+    setFinalizationConfirmed(true);
+    onJourneySettled(accountId);
+  }, [accountId, onJourneySettled]);
+
   const completeHandoff = useCallback(() => {
     setHandoffComplete(true);
-    onJourneySettled();
     window.setTimeout(() => {
       document
         .querySelector<HTMLElement>("[data-route-focus-fallback]")
@@ -183,7 +194,7 @@ function ProductRouterGate({
       <GateFrame refreshDisabled identityRole="finalization">
         <FinalizationStatus
           snapshot={snapshot}
-          onContinue={() => setFinalizationConfirmed(true)}
+          onContinue={confirmFinalization}
           continueDisabled={activeAccountId !== accountId}
         />
       </GateFrame>

@@ -49,6 +49,14 @@ export const lockMessages = {
   // The lock button and its key.
   lockNow: "Lock Yappers",
   lockFailed: "Yappers could not be locked. Try again.",
+  // Locking by hand while this device streams (issue #133): the lock ends the stream; a call goes on.
+  liveConfirm: {
+    title: "Lock Yappers?",
+    description: (stream: "screen" | "camera", inCall: boolean): string =>
+      `${stream === "camera" ? "Locking turns off your camera." : "Locking ends your stream."}${
+        inCall ? " Your call keeps going behind the lock." : ""}`,
+    action: "Lock",
+  },
 
   // What a locked app still shows of a call: never who is calling, or where.
   incomingCall: "Incoming call",
@@ -98,7 +106,7 @@ export const lockMessages = {
     protectsMobile: "Keeps others on this device out. Can't protect a hacked device.",
     removeDescriptionMobile: "Yappers stops asking for a password.",
     removeConfirmDescriptionMobile: "Anyone using this device can open Yappers.",
-    idleDescriptionMobile: "Locks after this long unused.",
+    idleDescriptionMobile: "Locks after this long unused, never during a call or stream.",
     groupDescriptionOff:
       "Ask for a password at start. Lock any time with Ctrl+L.",
     groupDescriptionOn:
@@ -126,7 +134,7 @@ export const lockMessages = {
     lockNowAction: "Lock now",
     idleLabel: "Lock automatically",
     idleDescription:
-      "After this long without mouse or keyboard use.",
+      "After this long without mouse or keyboard use, never during a call or stream.",
     idleOption: (minutes: number): string => {
       if (minutes === 0) return "Never";
       if (minutes === 60) return "After 1 hour";

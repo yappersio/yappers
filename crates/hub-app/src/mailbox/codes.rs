@@ -147,11 +147,8 @@ pub fn own_discovery(
         },
     })
 }
-fn lookup(code: &FriendCode) -> PermanentCode {
-    PermanentCode::new(
-        Ed25519PublicKey::from_bytes(*code.publisher()),
-        *code.secret(),
-    )
+const fn lookup(code: &FriendCode) -> PermanentCode {
+    PermanentCode::from_fingerprint(*code.fingerprint())
 }
 fn ticket<'a>(
     value: &'a CanonicalBytes<FriendDiscovery, 2302>,
@@ -165,18 +162,24 @@ fn ticket<'a>(
         friend_request_work_bits: 0,
     }
 }
-/// Seals exact discovery using existing permanent lookup keys; the visible code remains the frozen 53-byte format.
+/// Seals exact discovery under the lookup code `code`, which `publisher` and `secret` make,
+/// as of `now`: the ticket expires `hub_crypto::LOOKUP_TICKET_LIFETIME_MS` on.
 pub fn seal_permanent(
     code: &FriendCode,
+    secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     discovery: &FriendDiscovery,
+    now: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, CodeError> {
     let exact = CanonicalBytes::from_value(discovery)?;
+    let expiry = now.saturating_add(hub_crypto::LOOKUP_TICKET_LIFETIME_MS);
     Ok(hub_crypto::seal_permanent_ticket(
         &lookup(code),
+        secret,
         publisher,
-        &ticket(&exact, None),
+        &ticket(&exact, Some(expiry)),
+        now,
         entropy,
     )?)
 }
@@ -246,7 +249,7 @@ fn opened_discovery(
     verified.work_bits = opened.friend_request_work_bits;
     Ok(verified)
 }
-/// Derives an existing registry record key from the standard current code, without parsing any retired text.
+/// Derives a registry record key from the lookup code.
 pub fn permanent_record_seed(code: &FriendCode, index: u8) -> zeroize::Zeroizing<[u8; 32]> {
     lookup(code).record_seed(index)
 }
