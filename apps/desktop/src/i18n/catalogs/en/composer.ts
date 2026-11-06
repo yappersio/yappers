@@ -107,7 +107,6 @@ export const composerMessages = {
   emojiTone: "Skin tone",
   emojiToneLabels: ["Default tone", "Light skin tone", "Medium-light skin tone", "Medium skin tone",
     "Medium-dark skin tone", "Dark skin tone"] as const,
-  emojiVariants: "Variants",
   emojiVariantsTitle: (name: string) => `Variants of ${name}`,
   emojiBack: "Back to emoji",
   pickEmoji: (name: string) => `Add ${name}`,

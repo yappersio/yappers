@@ -101,7 +101,6 @@ export const composerMessages: MessageCatalog["composer"] = {
   emojiTone: "Ten rengi",
   emojiToneLabels: ["Varsay\u0131lan ten rengi", "A\u00e7\u0131k ten rengi", "Orta a\u00e7\u0131k ten rengi",
     "Orta ten rengi", "Orta koyu ten rengi", "Koyu ten rengi"],
-  emojiVariants: "Seçenekler",
   emojiVariantsTitle: (name) => `${name} seçenekleri`,
   emojiBack: "Emojilere d\u00f6n",
   pickEmoji: (name: string) => `${name} ekle`,
