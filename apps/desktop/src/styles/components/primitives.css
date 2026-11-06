@@ -1837,3 +1837,11 @@
   padding-block: var(--hub-ink-room);
   margin-block: calc(-1 * var(--hub-ink-room));
 }
+/* A count's figures centre in their pill on the digits themselves (cap height to baseline), not
+   on the font's ascent and descent box, which sets them off-centre (0.0.1 test). Figures and "+"
+   have no descender and no accent, so the trimmed box needs no ink room; a text label keeps it. */
+.hub-scope-badge.hub-part-root:is([data-kind="count"], [data-kind="attention"]) > .hub-scope-badge.hub-part-label {
+  text-box: trim-both cap alphabetic;
+  padding-block: 0;
+  margin-block: 0;
+}

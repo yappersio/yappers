@@ -20,7 +20,7 @@ export function createWorkspace(workspaceId: string, name: string): Workspace {
 export function createWorkspaceDocument(locale: "en" | "tr" = "en"): WorkspaceDocument {
   const order = Array.from({ length: MAX_WORKSPACES }, (_, n) => `workspace-${n + 1}`);
   return { version: 1, activeWorkspaceId: order[0], order, workspaces: Object.fromEntries(order.map((key, n) =>
-    [key, createWorkspace(key, `${locale === "tr" ? "Çalışma alanı" : "Workspace"} ${n + 1}`)])), templates: [] };
+    [key, createWorkspace(key, `${locale === "tr" ? "Kanvas" : "Canvas"} ${n + 1}`)])), templates: [] };
 }
 export function parseSource(input: unknown): WorkspaceSource | null {
   if (!record(input)) return null;

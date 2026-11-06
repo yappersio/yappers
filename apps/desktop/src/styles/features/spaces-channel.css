@@ -27,7 +27,9 @@
   display: contents;
 }
 
-/* Each frame inherits its own region and keeps only clean, observed regional bounds, out of grid flow. */
+/* Each frame inherits its own region and keeps only clean, observed regional bounds, out of grid flow.
+ * `content-visibility` skips its paint where the engine has it; WebKit before 17.4 has none, so the
+ * frame is also invisible, else a parked scene shows through the one on screen (0.0.1 test #67). */
 .hub-scope-space-scene.hub-part-parked-frame {
   position: absolute;
   inline-size: 0;
@@ -38,6 +40,8 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   content-visibility: hidden;
+  visibility: hidden;
+  opacity: 0;
   pointer-events: none;
   overflow: clip;
 }

@@ -29,7 +29,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--hub-space-2);
-    padding: var(--hub-space-2) var(--hub-space-3);
+    padding: var(--hub-space-2) var(--hub-dialog-inset-end) var(--hub-space-2) var(--hub-dialog-inset);
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
   }
   .inbox-filter {

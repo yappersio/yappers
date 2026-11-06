@@ -1,0 +1,5 @@
+/*
+ * Title bar import manifest (design-system 2.5): one hover and press box for every title-bar
+ * control (0.0.1 test #71), after the look skins so a look only sets its tokens.
+ */
+@import url("../skins/titlebar-hit.css") layer(hub.skins);

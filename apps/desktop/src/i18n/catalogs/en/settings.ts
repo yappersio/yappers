@@ -111,7 +111,7 @@ export const settingsMessages = {
   sectionDevices: "Devices",
   sectionDiagnostics: "Diagnostics",
   sectionAbout: "About",
-  sectionWorkspaces: "Workspaces",
+  sectionWorkspaces: "Canvas",
   sectionVoice: "Voice & audio",
   languageSectionTitle: "Language",
   languagePickerLabel: "App language",

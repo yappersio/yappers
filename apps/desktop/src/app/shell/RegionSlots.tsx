@@ -55,20 +55,12 @@ export interface ShellOptIns {
    * Relay's status line does); else the network state only.
    */
   statusDetail: boolean;
-  /**
-   * When the stage header shows the context column's toggle: always, or only
-   * while the column overlays the stage (`--hub-context-toggle: overlay`),
-   * where the concept's own button (a route's, through `useContextColumn`)
-   * toggles the docked column.
-   */
-  contextToggle: "always" | "overlay";
 }
 
 export const DEFAULT_OPT_INS: ShellOptIns = {
   labelsFrom: null,
   switcherOrientation: "horizontal",
   statusDetail: false,
-  contextToggle: "always",
 };
 
 /** A vertical system navigation shows its labels from this width (px), unless the experience
@@ -87,7 +79,6 @@ export function readShellOptIns(read: (property: string) => string): ShellOptIns
     labelsFrom: Number.isFinite(from) && from > 0 ? from : null,
     switcherOrientation: read("--hub-switcher-orientation") === "vertical" ? "vertical" : "horizontal",
     statusDetail: read("--hub-status-detail") === "full",
-    contextToggle: read("--hub-context-toggle") === "overlay" ? "overlay" : "always",
   };
 }
 
@@ -96,8 +87,7 @@ export function sameOptIns(a: ShellOptIns, b: ShellOptIns): boolean {
   return (
     a.labelsFrom === b.labelsFrom &&
     a.switcherOrientation === b.switcherOrientation &&
-    a.statusDetail === b.statusDetail &&
-    a.contextToggle === b.contextToggle
+    a.statusDetail === b.statusDetail
   );
 }
 

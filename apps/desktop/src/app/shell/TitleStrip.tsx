@@ -1,11 +1,12 @@
 // Title strip parts (design-system 9.4) that are not regions of their own:
 // the brand node (the nav drawer's toggle below 900 px, then the `Wordmark`
-// slot, which is the Home link in the layouts that ask for it) and the search
-// icon button, which opens the command palette. Its shortcut lives in the tooltip. The
+// slot, which is the Home link in the layouts that ask for it), the search
+// icon button, which opens the command palette (its shortcut lives in the tooltip), and the
+// side-panel toggle, one place for every page that has a side panel (0.0.1 test #35). The
 // system navigation, switcher, status and window controls are their own
 // modules.
 
-import { Menu, Search } from "lucide-react";
+import { Menu, PanelRightClose, PanelRightOpen, Search } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef } from "react";
 import { Link, useLocation } from "react-router";
@@ -16,7 +17,9 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { toggleCommandPalette } from "../command/CommandSurface";
 import { productLocationState, productRoutePaths } from "../router/routeDescriptors";
+import type { ContextMode } from "./ContextColumn";
 import { SHORTCUT_TABLE, shortcutKeyNames } from "./shortcuts";
+import { contextToggleVisible, useStageContextControlsPresent } from "./StageFrame";
 import { useShellDrawer, useShellMetrics } from "./RegionSlots";
 
 /**
@@ -88,6 +91,30 @@ export function HeaderSearch() {
       aria-controls={open ? "command-palette" : undefined}
       data-focus-origin="command-shortcut"
       onClick={() => toggleCommandPalette(trigger.current)}
+    />
+  );
+}
+
+/**
+ * The side-panel toggle, right of the search and Downloads. A route with its own panel controls
+ * (a Space channel's Members and shared content) keeps them, and this one steps aside.
+ */
+export function HeaderContextToggle({ mode, shown, onToggle }: {
+  mode: ContextMode; shown: boolean; onToggle(): void;
+}) {
+  const { messages } = useI18n();
+  const routeOwnsControls = useStageContextControlsPresent();
+  if (!contextToggleVisible(mode, routeOwnsControls)) return null;
+  const text = messages.shell.context;
+  return (
+    <HubIconButton
+      data-shell-part="context-toggle"
+      data-chrome="plain"
+      label={shown ? text.hide : text.show}
+      pressed={shown}
+      aria-controls={mode === "docked" ? "hub-shell-context" : undefined}
+      icon={shown ? <PanelRightClose size={16} aria-hidden="true" /> : <PanelRightOpen size={16} aria-hidden="true" />}
+      onClick={onToggle}
     />
   );
 }

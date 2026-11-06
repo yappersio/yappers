@@ -1606,3 +1606,9 @@
   inline-size: max-content;
   padding-inline: var(--hub-space-2);
 }
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+.hub-exp-night {
+  --hub-titlebar-hit-radius: var(--night-radius-nav);
+  --hub-titlebar-hit-hover: var(--hub-action-ghost-bg-hover);
+}

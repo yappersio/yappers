@@ -282,13 +282,15 @@
   image-rendering: pixelated;
 }
 
-/* The home dome: the wordmark as the Home link, its sign on the ground. */
+/* The home dome: the wordmark as the Home link, its sign on the ground, inset from the window's
+ * edge so the sign never meets it (0.0.1 test #36). */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand {
   z-index: var(--hub-layer-local-raised);
   display: flex;
   gap: 0;
   width: 64px;
   height: var(--hub-layout-chrome-h);
+  margin-inline-start: var(--hub-space-3);
   padding: 0;
   position: relative;
 }
@@ -316,12 +318,12 @@
   display: none;
 }
 
-/* The dome stands with its foot 18 px above the bar's bottom (the mockup's `84 - horizonY(44) - 2`). */
+/* The bird flies on the bar's centre line, the line the dock and the Space signs share (#36). */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark {
   position: absolute;
   left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
+  top: 50%;
+  transform: translate(-50%, -50%);
   transition: transform var(--hub-motion-micro) steps(2, jump-end);
 }
 
@@ -330,7 +332,7 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark:hover .hub-part-mark {
-  transform: translate(-50%, calc(-1 * var(--hub-px)));
+  transform: translate(-50%, calc(-50% - var(--hub-px)));
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-sign {
@@ -1761,7 +1763,6 @@
   block-size: var(--hub-control-md);
   margin-block-start: var(--hub-space-4);
 }
-.hub-exp-pixel [data-shell-part="search"] { color: var(--pixel-cream); }
 .hub-exp-pixel [data-layout="pixel"]
   .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) {
   inline-size: calc(var(--hub-space-8) + var(--hub-space-10));
@@ -1830,4 +1831,11 @@
   .hub-scope-voice-tile.hub-part-state[data-state="listening"] {
   display: flex;
   visibility: hidden;
+}
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+.hub-exp-pixel {
+  --hub-titlebar-hit-radius: 0;
+  --hub-titlebar-hit-hover: var(--pixel-dock-hover);
+  --hub-titlebar-hit-ink: var(--pixel-cream);
 }

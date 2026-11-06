@@ -50,8 +50,6 @@
   --hub-switcher-orientation: vertical;
   /* The status line states the node id, the jump and the call's paths. */
   --hub-status-detail: full;
-  /* The Peers button (the channel tools) toggles the docked column; the shell's toggle is for the overlay. */
-  --hub-context-toggle: overlay;
   --hub-chrome-bg: var(--hub-surface-chrome-solid);
   --hub-chrome-hover: var(--hub-surface-raised);
   --hub-chrome-pressed: var(--hub-surface-pressed);
@@ -199,7 +197,6 @@
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="destination"]:hover {
   color: var(--hub-text-primary);
-  background: none;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[aria-current="page"] {
@@ -230,24 +227,13 @@
   box-shadow: none;
 }
 
-/* The settings gear: 38 wide (the mockup's .tb-ico). */
-.hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-entry[data-destination="settings"] {
-  width: 38px;
-}
-
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] {
   justify-content: center;
-  width: 38px;
-  height: auto;
-  padding: 0;
-  border-radius: 0;
   color: var(--hub-text-secondary);
-  background: none;
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"]:hover {
   color: var(--hub-text-primary);
-  background: var(--hub-surface-raised);
 }
 
 .hub-exp-relay [data-layout="relay"] .hub-scope-sysnav.hub-part-item[data-kind="settings"] .hub-part-icon svg {
@@ -327,19 +313,6 @@
 .hub-exp-relay [data-layout="relay"] .hub-scope-window-controls.hub-part-close:hover {
   color: var(--hub-window-close-hover-fg);
   background: var(--hub-window-close-hover);
-}
-
-/* The search hovers as the window controls beside it do: a square tint, a brighter glyph. */
-.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]::before {
-  border-radius: 0;
-}
-
-.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled) {
-  color: var(--hub-text-primary);
-}
-
-.hub-exp-relay [data-layout="relay"] [data-shell-part="search"]:hover:not(:disabled)::before {
-  background: var(--hub-surface-hover);
 }
 
 @container hub-shell (width < 1180px) {
@@ -1890,4 +1863,10 @@
   inline-size: 100%;
   gap: var(--hub-space-1);
   padding-inline: var(--hub-space-1);
+}
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+.hub-exp-relay {
+  --hub-titlebar-hit-radius: 0;
+  --hub-titlebar-hit-hover: var(--hub-surface-hover);
 }

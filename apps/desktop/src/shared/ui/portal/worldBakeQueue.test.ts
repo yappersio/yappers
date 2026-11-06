@@ -7,7 +7,7 @@ const deps = vi.hoisted(() => ({
 
 vi.mock("../../theme/applyAppearance", () => ({ appliedAppearanceStore: { getState: () => ({ effective: deps.effective }) } }));
 vi.mock("../art/catalogImages", () => ({ catalogBitmap: deps.raster }));
-vi.mock("./effectsClient", () => ({ effects: { bake: deps.glass, encode: deps.encode } }));
+vi.mock("./effectsClient", () => ({ effects: { supported: async () => true, bake: deps.glass, encode: deps.encode } }));
 vi.mock("./artCacheDb", () => ({ artCacheDb: { get: async () => null, put: async () => undefined } }));
 vi.mock("./appQuiet", () => ({ requestQuietIdle: deps.quiet }));
 
@@ -105,7 +105,11 @@ describe("world-only pixel target", () => {
     deps.glass.mockImplementation(async (_recipe, inputs: ImageBitmap[]) => { inputs.forEach((input) => input.close()); return bitmap(19, 15); });
     queueWorldBakes([place, place], { look: "sky-light", width: 100, height: 80, dpr: 2 });
     expect(deps.quiet).toHaveBeenCalledTimes(1);
-    deps.quiet.mock.calls[0][0]();
+    // A slice with too little time left waits for the next one; the next bakes.
+    deps.quiet.mock.calls[0][0]({ didTimeout: false, timeRemaining: () => 1 });
+    expect(deps.raster).not.toHaveBeenCalled();
+    expect(deps.quiet).toHaveBeenCalledTimes(2);
+    deps.quiet.mock.calls[1][0]({ didTimeout: false, timeRemaining: () => 10 });
     await drain();
     expect(deps.raster).toHaveBeenCalledTimes(1);
     expect(deps.raster).toHaveBeenCalledWith("pixel-rome", 150, 120, 3);

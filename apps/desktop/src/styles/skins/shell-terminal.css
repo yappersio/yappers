@@ -39,15 +39,19 @@
     flex-direction: column; justify-content: center;
     gap: var(--hub-space-0-5); block-size: calc(var(--hub-layout-chrome-h) - var(--hub-space-2));
     padding: var(--hub-space-1); background: none; }
+  /* Every Space tile is one box (0.0.1 test #29): a fixed width whatever its name's length, the
+   * name cut with an ellipsis; the hover dither and the selected frame both fill that box. */
+  .hub-scope-switcher.hub-part-item[data-switcher-item] {
+    inline-size: var(--hub-space-20); flex: none; overflow: hidden; }
+  .hub-scope-switcher.hub-part-item[data-switcher-item] .hub-part-label {
+    max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hub-scope-switcher.hub-part-item[aria-current="page"] {
     padding-inline: var(--hub-space-1); background: none;
-    box-shadow: none; }
+    box-shadow: inset 0 0 0 var(--hub-line-width) currentColor; }
   .hub-scope-switcher.hub-part-thumb {
     inline-size: var(--hub-space-8); block-size: var(--hub-space-8);
     color: var(--hub-text-on-chrome); background: none;
     box-shadow: none; overflow: visible; }
-  .hub-scope-switcher.hub-part-item[aria-current] .hub-part-thumb {
-    outline: var(--hub-line-width) solid currentColor; outline-offset: var(--hub-space-1); }
   .hub-scope-switcher.hub-part-root[data-density="names"] .hub-scope-switcher.hub-part-label {
     display: block; font: var(--hub-type-nav-item); font-stretch: var(--hub-type-nav-item-stretch); letter-spacing: var(--hub-type-nav-item-tracking); }
   /* The shared short tier is icon-only in Threshold. */
@@ -286,4 +290,9 @@
 }
 @keyframes terminal-art-shimmer {
   to { transform: translate(var(--hub-space-1), var(--hub-space-1)); }
+}
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+.hub-exp-terminal {
+  --hub-titlebar-hit-radius: 0;
 }

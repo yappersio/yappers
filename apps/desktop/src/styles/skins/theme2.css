@@ -24,8 +24,8 @@
   grid-column: 1;
 }
 
-/* A route without a stage header (Home, an empty Spaces screen): no empty bar across the top,
- * only the context toggle, floating in the stage's top corner. */
+/* A route without a stage header (Home, an empty Spaces screen): no empty bar across the top
+ * (the side-panel toggle sits in the title bar, 0.0.1 test #35). */
 html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[data-empty] {
   position: absolute;
   inset-block-start: 0;
@@ -43,11 +43,6 @@ html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[da
 html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[data-empty]::before,
 html .hub-scope-shell.hub-part-stage > .hub-scope-shell.hub-part-stage-header[data-empty]::after {
   content: none;
-}
-
-html .hub-scope-shell.hub-part-stage-header[data-empty] > .hub-scope-shell.hub-part-stage-header-end {
-  padding: 0 max(var(--hub-space-5), var(--hub-radius-panel), var(--hub-cut-tr, 0px));
-  pointer-events: auto;
 }
 
 /* ------------------------------------------------------------------------------------------ */

@@ -9,6 +9,7 @@ const renders = vi.hoisted(() => ({ count: 0 }));
 vi.mock("./artCacheDb", () => ({ artCacheDb: { get: async () => null, put: async () => undefined } }));
 vi.mock("./effectsClient", () => ({
   effects: {
+    supported: async () => true,
     encode: async () => new Blob([]),
     bake: async () => ({ width: 1, height: 1, close: () => undefined }),
   },

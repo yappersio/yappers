@@ -151,5 +151,7 @@ export const MESSAGES_SCENARIOS = [
     { kind: "hover-target", selector: '[data-switcher-item="create"]' },
   ] },
   { id: "workspaces-six-channels", world: "default", route: "/workspaces" },
+  // The voice room joined and empty, and two tool windows (0.0.1 test #30, #50).
+  { id: "workspaces-voice", world: "voice-connected", route: "/workspaces" },
   { id: "settings-workspaces", world: "default", route: "/settings/workspaces" },
 ];

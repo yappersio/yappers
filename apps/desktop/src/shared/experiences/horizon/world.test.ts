@@ -8,7 +8,7 @@ vi.mock("../../ui/portal/worldBakeQueue", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../ui/portal/worldBakeQueue")>();
   return { ...actual, currentWorldTarget: () => actual.normalizeWorldTarget(deps.target) };
 });
-vi.mock("../../ui/portal/effectsClient", () => ({ bake: deps.glass, effects: { bake: deps.glass } }));
+vi.mock("../../ui/portal/effectsClient", () => ({ bake: deps.glass, effects: { bake: deps.glass, supported: async () => false } }));
 vi.mock("../../ui/art/artworkDecoder", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../ui/art/artworkDecoder")>();
   return { ...actual, artworkSources: actual.createArtworkDecoder((url: string) => deps.source(url)) };

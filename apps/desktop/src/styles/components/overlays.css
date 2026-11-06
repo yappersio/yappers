@@ -668,6 +668,11 @@
 }
 
 .hub-scope-dialog.hub-part-content {
+  /* The two edges every row of a dialog shares (0.0.1 test #76): its title, body and first
+   * controls start at the inset; its trailing controls (the close button, a toolbar's
+   * actions) end at the end inset. */
+  --hub-dialog-inset: var(--hub-space-6);
+  --hub-dialog-inset-end: var(--hub-space-4);
   --_travel: 8px;
   --_scale: 0.98;
   --_width: 520px;
@@ -707,7 +712,7 @@
   align-items: flex-start;
   justify-content: space-between;
   gap: var(--hub-space-3);
-  padding: var(--hub-space-5) var(--hub-space-4) var(--hub-space-3) var(--hub-space-6);
+  padding: var(--hub-space-5) var(--hub-dialog-inset-end) var(--hub-space-3) var(--hub-dialog-inset);
 }
 
 /* Controls between the title and the close button (the attachment viewer's Save). */
@@ -765,7 +770,7 @@
 
 .hub-scope-dialog.hub-part-body {
   min-height: 0;
-  padding: 0 var(--hub-space-6) var(--hub-space-2);
+  padding: 0 var(--hub-dialog-inset) var(--hub-space-2);
   overflow-y: auto;
   overscroll-behavior: contain;
 }

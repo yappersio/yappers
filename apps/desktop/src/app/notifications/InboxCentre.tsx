@@ -280,7 +280,7 @@ function InboxContents({ accountId, onNavigate }: { accountId: string; onNavigat
           <HubIconButton
             size="sm"
             label={text.markAll}
-            icon={<CheckCheck size={18} />}
+            icon={<CheckCheck size={16} />}
             disabled={
               !items.some((item) => inboxUnread(item) && inboxKindEnabled(item.kind, preferences))
             }

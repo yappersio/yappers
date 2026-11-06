@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { memo, useEffect, useLayoutEffect, useState, type CSSProperties } from "react";
 import { useStore } from "zustand";
 import { Mic, MicOff, Headphones, HeadphoneOff, PhoneOff } from "lucide-react";
 import { ShareScreenIconButton } from "../../calls/ScreenSharePanelSection";
@@ -9,14 +9,16 @@ import { sourceAvailability } from "./sourceModel";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../../state/canonical/canonicalStore";
 import { sharerName } from "./sharerName";
+import { HubAvatar } from "../../../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
-import { ConnectedVoiceListRow, ConnectedVoiceTile, useVoiceChannelView } from "../../scopedSpaces/ScopedVoiceStage";
+import { HubTooltip } from "../../../shared/ui/primitive/HubTooltip";
+import { ConnectedVoiceListRow, ConnectedVoiceTile, useVoiceChannelView, useVoiceSpeaking } from "../../scopedSpaces/ScopedVoiceStage";
 import { scopedVoiceStore, useScopedVoiceStore } from "../../scopedSpaces/scopedVoiceStore";
 import { joinScopedVoiceChannel, leaveScopedVoiceChannel, toggleScopedVoiceFlag } from "../../scopedSpaces/scopedVoiceActions";
 import { scopedSpaceQueryStore } from "../../scopedSpaces/scopedSpaceQueryStore";
 import { fetchScopedVoiceParticipants } from "../../scopedSpaces/scopedVoiceParticipantsQuery";
 import { scopedVoiceParticipantsKey } from "../../scopedSpaces/scopedSpaceQueryRuntime";
-import { VOICE_STAGE_ROW, voiceStageCrowd } from "../../scopedSpaces/voiceStageModel";
+import { VOICE_STAGE_ROW, voiceStageCrowd, type VoiceTileModel } from "../../scopedSpaces/voiceStageModel";
 import { streamers, streamersKey, peerKey } from "../../screenShare/streamersStore";
 import { watchStageShown } from "../../screenShare/watchController";
 import type { StreamPeer } from "../../../bridge/screenShareBridge";
@@ -33,24 +35,62 @@ export function WorkspaceVoiceContent(props: WorkspaceSourceContentProps) {
   return <VoiceBody accountId={props.accountId} spaceId={data.spaceId} channelId={data.channelId} canStream={data.capabilities.stream} />;
 }
 
+/** Below this window size (px) the room is one row of faces, never crushed cards (0.0.1 test #30). */
+const COMPACT_VOICE = { width: 360, height: 300 };
+
+/** Whether `node`'s box is under the compact size, measured as it resizes. */
+function useCompactBox(node: HTMLElement | null): boolean {
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    if (node === null) return undefined;
+    const observer = new ResizeObserver(([entry]) => {
+      const { inlineSize, blockSize } = entry.contentBoxSize[0];
+      setCompact(inlineSize < COMPACT_VOICE.width || blockSize < COMPACT_VOICE.height);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [node]);
+  return compact;
+}
+
+/** One face in the compact row: the avatar with its speaking ring, the name on hover. */
+const CompactVoiceFace = memo(function CompactVoiceFace({ tile, spaceId, channelId }: {
+  tile: VoiceTileModel; spaceId: string; channelId: string;
+}) {
+  const speaking = useVoiceSpeaking(spaceId, channelId, tile.key);
+  return <li className="workspace-voice-face" data-state={tile.deafened ? "deafened" : tile.muted ? "muted" : undefined}>
+    <HubTooltip content={tile.name} revealOnPress>
+      <span tabIndex={0} aria-label={tile.name}>
+        <HubAvatar seed={tile.accountId} name={tile.name} size="lg" speaking={speaking} standalone={false} />
+      </span>
+    </HubTooltip>
+  </li>;
+});
+
 /**
  * The voice room in a window: the voice stage's own participant cards (every look's tile, empty chip
  * and "here before joining" line), in the stage's crowd steps (cards, then the compact list), at the
- * Workspace's compact pitch (`workspaces.css`), with the call controls at the foot.
+ * Canvas's compact pitch (`workspaces.css`), with the call controls at the foot. A small window
+ * shows one row of faces instead, and an empty room centres its line and Join.
  */
 function VoiceBody({ accountId, spaceId, channelId, canStream }: { accountId: string; spaceId: string; channelId: string; canStream: boolean }) {
   const { messages } = useI18n();
   const text = messages.voice;
   const view = useVoiceChannelView(accountId, spaceId, channelId);
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const compact = useCompactBox(root);
   useEffect(() => scopedSpaceQueryStore.getState().retainWorkspace(accountId, scopedVoiceParticipantsKey(spaceId, channelId)), [accountId, spaceId, channelId]);
   if (view.status === "loading") return <SourceUnavailable loading />;
   if (view.status === "error") return <SourceUnavailable onRetry={() => void fetchScopedVoiceParticipants(scopedSpaceQueryStore, spaceId, channelId)} />;
-  const crowd = voiceStageCrowd(view.tiles.length);
+  const stageCrowd = voiceStageCrowd(view.tiles.length);
+  const crowd = compact && stageCrowd !== "empty" ? "compact" : stageCrowd;
   const label = text.participantsLabel(view.channel?.name ?? "");
   const style = { "--voice-row": Math.max(1, Math.min(view.tiles.length, VOICE_STAGE_ROW)) } as CSSProperties;
-  return <div className="workspace-voice" data-crowd={crowd} style={style}>
+  return <div ref={setRoot} className="workspace-voice" data-crowd={crowd} style={style}>
     <p className="workspace-voice-meta" data-truncate="">{crowd === "empty" ? text.emptyTitle : view.joined ? text.stageMeta(view.counts.connected) : text.stageMetaHere(view.counts.connected)}</p>
-    {crowd === "list" ? <ul data-scope="voice-stage" data-part="list" aria-label={label} className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-list">
+    {crowd === "compact" ? <ul className="workspace-voice-faces" aria-label={label}>
+      {view.tiles.map(tile => <CompactVoiceFace key={tile.key} tile={tile} spaceId={spaceId} channelId={channelId} />)}
+    </ul> : crowd === "list" ? <ul data-scope="voice-stage" data-part="list" aria-label={label} className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-list">
       {view.tiles.map(tile => <ConnectedVoiceListRow key={tile.key} tile={tile} spaceId={spaceId} channelId={channelId} />)}
     </ul> : crowd !== "empty" && <ul data-scope="voice-stage" data-part="tiles" aria-label={label} className="hub-has-scope hub-scope-voice-stage hub-has-part hub-part-tiles">
       {view.tiles.map(tile => <ConnectedVoiceTile key={tile.key} tile={tile} spaceId={spaceId} channelId={channelId} />)}

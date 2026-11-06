@@ -37,6 +37,7 @@ export function catalogCoverCrop(width:number,height:number,focus:CatalogFocus={
  * border shows; a set that never softens (Pixel) ignores it.
  */
 export async function catalogBitmap(id:CatalogImageId,width:number,height:number,soften=0):Promise<ImageBitmap> {
+  if(await effects.supported())return catalogBitmapInWorker(id,width,height,soften);
   const image=catalogImage(id);const crop=catalogCoverCrop(width,height,image.focus);
   const w=Math.max(1,Math.round(width)),h=Math.max(1,Math.round(height));
   const bitmap=await withCatalogImage(id,(master)=>createImageBitmap(master,crop.sx*master.naturalWidth/CATALOG_SIZE.w,crop.sy*master.naturalHeight/CATALOG_SIZE.h,crop.sw*master.naturalWidth/CATALOG_SIZE.w,crop.sh*master.naturalHeight/CATALOG_SIZE.h,{
@@ -44,4 +45,17 @@ export async function catalogBitmap(id:CatalogImageId,width:number,height:number
   }),width<=320&&height<=180);
   if(soften<=0||!SET_SOFTENED[image.set])return bitmap;
   return effects.bake({kind:"blur",width:w,height:h,downscale:1,radius:soften,output:"full"},[bitmap]);
+}
+
+/**
+ * The same picture, decoded, cropped, resized and softened in the effects worker (0.0.1 test #54):
+ * the main thread never decodes a full master nor holds one in the source pool.
+ */
+async function catalogBitmapInWorker(id:CatalogImageId,width:number,height:number,soften:number):Promise<ImageBitmap> {
+  const image=catalogImage(id);const crop=catalogCoverCrop(width,height,image.focus);
+  const small=width<=320&&height<=180;
+  const url=new URL(small?catalogThumbnail(id):await catalogSource(id),document.baseURI).href;
+  return effects.decode({source:url,width:Math.max(1,Math.round(width)),height:Math.max(1,Math.round(height)),
+    crop:{x:crop.sx/CATALOG_SIZE.w,y:crop.sy/CATALOG_SIZE.h,w:crop.sw/CATALOG_SIZE.w,h:crop.sh/CATALOG_SIZE.h},
+    soften:SET_SOFTENED[image.set]?Math.max(0,soften):0});
 }

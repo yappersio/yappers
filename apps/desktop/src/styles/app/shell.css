@@ -1117,12 +1117,6 @@
   display: none;
 }
 
-.hub-scope-shell.hub-part-stage-header-end {
-  display: flex;
-  margin-inline-start: auto;
-  padding: var(--hub-space-2);
-}
-
 /* The notice slot (8.1): no box until the route declares notices, then at
  * least one reserved line's height before a notice appears, so a short
  * one-line notice (the common case: a title and an inline action) never

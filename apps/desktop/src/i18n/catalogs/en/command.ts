@@ -35,7 +35,7 @@ export const commandMessages = {
     settings: ["Settings", "Open account and device settings", "preferences"] as const,
   },
   settings: {
-    workspaces: ["Workspace shortcuts", "Arrange chats with your own keys", "workspace", "shortcuts"] as const,
+    workspaces: ["Canvas shortcuts", "Arrange chats with your own keys", "canvas", "workspace", "shortcuts"] as const,
     profile: ["Profile", "Your name, about and status", "display name"] as const,
     privacy: ["Privacy", "Identity and privacy", "identity"] as const,
     appearance: ["Appearance", "Experience, scheme and motion", "theme", "experience", "motion"] as const,

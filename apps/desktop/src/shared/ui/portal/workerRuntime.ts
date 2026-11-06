@@ -1,6 +1,7 @@
 // The effects worker's runtime (design-system 5.3.5), kept apart from the
-// worker entry so it can be tested without a worker: bakes, WebP encoding
-// and animated portal canvases. A canvas's clock comes from the director as
+// worker entry so it can be tested without a worker: picture decodes (a
+// catalog master cropped and resized, softened once; a stored world), bakes,
+// WebP encoding and animated portal canvases. A canvas's clock comes from the director as
 // shared-clock times (`performance.timeOrigin + performance.now()`): phase A
 // from Commit, a hold at the covered state, phase B from the reveal message.
 // The runtime draws with its own `requestAnimationFrame` only while a canvas
@@ -18,8 +19,22 @@ export interface WorkerProgramRef {
   params?: Readonly<Record<string, number | string | boolean>>;
 }
 
+/**
+ * A picture to decode off the main thread: a URL (a catalog master) or a stored blob, the
+ * part of it to keep (fractions of its size; all of it when absent), the output size in device
+ * pixels, and a blur radius in output pixels baked in once (0 for none).
+ */
+export interface DecodeRequest {
+  source: string | Blob;
+  crop?: { x: number; y: number; w: number; h: number };
+  width: number;
+  height: number;
+  soften: number;
+}
+
 export type EffectsRequest =
   | { type: "probe"; id: number }
+  | ({ type: "decode"; id: number } & DecodeRequest)
   | { type: "bake"; id: number; recipe: BakeRecipe; inputs: ImageBitmap[] }
   | { type: "encode"; id: number; bitmap: ImageBitmap; quality: number }
   | {
@@ -51,6 +66,8 @@ export interface EffectsWorkerScope {
   setTimeout(callback: () => void, ms: number): number;
   performance: Pick<Performance, "now" | "timeOrigin">;
   OffscreenCanvas?: typeof OffscreenCanvas;
+  fetch?: typeof fetch;
+  createImageBitmap?: typeof createImageBitmap;
 }
 
 interface Animated {
@@ -180,6 +197,40 @@ export function createWorkerRuntime(
         case "probe":
           scope.postMessage({ type: "probe", id: message.id, supported: supported() });
           return;
+        case "decode": {
+          const scratch = createBakeSurfaceScope(surface);
+          let decoded: ImageBitmap | null = null;
+          let unposted: ImageBitmap | null = null;
+          try {
+            if (scope.createImageBitmap === undefined || scope.fetch === undefined) throw new Error("no decoder");
+            const blob = typeof message.source === "string"
+              ? await (await scope.fetch(message.source)).blob() : message.source;
+            decoded = await scope.createImageBitmap(blob);
+            const crop = message.crop ?? { x: 0, y: 0, w: 1, h: 1 };
+            const out = scratch.surface(message.width, message.height);
+            out.ctx.imageSmoothingEnabled = true;
+            out.ctx.imageSmoothingQuality = "high";
+            out.ctx.drawImage(decoded, crop.x * decoded.width, crop.y * decoded.height,
+              crop.w * decoded.width, crop.h * decoded.height, 0, 0, message.width, message.height);
+            decoded.close();
+            decoded = null;
+            const final = message.soften > 0
+              ? runBake({ kind: "blur", width: message.width, height: message.height, downscale: 1,
+                radius: message.soften, output: "full" }, [out.canvas], scratch.surface)
+              : out;
+            const bitmap = (final.canvas as OffscreenCanvas).transferToImageBitmap();
+            unposted = bitmap;
+            scope.postMessage({ type: "bitmap", id: message.id, bitmap }, [bitmap]);
+            unposted = null;
+          } catch (error) {
+            unposted?.close();
+            fail(message.id, error);
+          } finally {
+            decoded?.close();
+            scratch.close();
+          }
+          return;
+        }
         case "bake": {
           const scratch = createBakeSurfaceScope(surface);
           let unposted: ImageBitmap | null = null;

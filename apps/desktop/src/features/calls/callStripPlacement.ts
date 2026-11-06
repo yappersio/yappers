@@ -6,15 +6,19 @@ import type { CallScope } from "./callPeopleModel";
  * call's own place -- the Space (or group chat) that holds the voice channel, or the direct
  * conversation of a DM call. Every other page reaches the call through the voice bar in the
  * nav footer, so the strip is not repeated there -- unless a route folded that column away
- * (`navHidden`), when the strip is the call's only way back. An expanded strip always stays, so
- * the stage it opened can still be collapsed.
+ * (`navHidden`), when the strip is the call's only way back. A canvas window that shows the
+ * call's own room (`ownWindowVisible`) is its home there, so the strip steps aside (#30). An
+ * expanded strip always stays, so the stage it opened can still be collapsed.
  */
 export function callStripShown(
   pathname: string,
   call: { target: string; scope: CallScope; expanded: boolean },
   navHidden: boolean,
+  ownWindowVisible = false,
 ): boolean {
-  if (call.expanded || navHidden || pathname === productRoutePaths.home) return true;
+  if (call.expanded) return true;
+  if (ownWindowVisible) return false;
+  if (navHidden || pathname === productRoutePaths.home) return true;
   if (pathname === call.target) return true;
   if (call.scope.kind !== "scoped") return false;
   const space = buildSpaceRoute(call.scope.spaceId);

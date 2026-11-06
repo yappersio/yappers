@@ -28,20 +28,8 @@
   }
   .downloads-row[data-download-state="failed"] .downloads-status { color: var(--hub-danger-ink); }
   .downloads-progress { margin-block-start: var(--hub-space-1); }
-  [data-shell-part="downloads"] { color: var(--hub-text-secondary); }
-  header.hub-scope-shell.hub-part-titlebar [data-shell-part="downloads"] {
-    block-size: var(--hub-header-control-h);
-    align-self: center;
-  }
+  /* The button's box and hover are every title-bar control's (skins/titlebar-hit.css). */
   [data-shell-part="downloads"][data-running] { color: var(--hub-accent); }
-  .hub-exp-pixel [data-shell-part="downloads"]:not([data-running]) { color: var(--pixel-cream); }
-  .hub-exp-relay [data-layout="relay"] [data-shell-part="downloads"]::before { border-radius: 0; }
-  .hub-exp-relay [data-layout="relay"] [data-shell-part="downloads"]:hover:not(:disabled) {
-    color: var(--hub-text-primary);
-  }
-  .hub-exp-relay [data-layout="relay"] [data-shell-part="downloads"]:hover:not(:disabled)::before {
-    background: var(--hub-surface-hover);
-  }
   /* The per-look window surfaces, as the Notifications window's. */
   .hub-exp-night [data-downloads-centre] > .hub-part-header {
     background: linear-gradient(

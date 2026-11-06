@@ -102,7 +102,7 @@ import type { SwitcherSpaceItem } from "./switcherModel";
 import { adjacentSpace, switcherSpaceOrder } from "./switcherModel";
 import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
-import { Brand, HeaderSearch } from "./TitleStrip";
+import { Brand, HeaderContextToggle, HeaderSearch } from "./TitleStrip";
 import { HeaderDownloads } from "../../features/downloads/DownloadsMenu";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
@@ -594,11 +594,9 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       labelsFrom: measured.labelsFrom,
       switcherOrientation: measured.switcherOrientation,
       statusDetail: measured.statusDetail,
-      contextToggle: measured.contextToggle,
     }),
     [
       measured.compactNav,
-      measured.contextToggle,
       measured.drawer,
       measured.labelsFrom,
       measured.short,
@@ -763,12 +761,6 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       noticeHost={hosts?.stageNotice ?? null}
       stageRef={stage}
       contentRef={stageContent}
-      context={{
-        mode: contextMode,
-        shown: contextShown,
-        toggle: () =>
-          contextMode === "docked" ? setDockedHidden((hidden) => !hidden) : setOverlayOpen((open) => !open),
-      }}
     >
       <Outlet />
     </StageFrame>
@@ -822,7 +814,12 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
                 home={<Brand homeFor={accountId} />}
                 sysnav={<SystemNav accountId={accountId} />}
                 switcher={<SwitcherHost accountId={accountId} data={switcher} />}
-                search={<><HeaderSearch /><HeaderDownloads accountId={accountId} /></>}
+                search={<>
+                  <HeaderSearch />
+                  <HeaderDownloads accountId={accountId} />
+                  <HeaderContextToggle mode={contextMode} shown={contextShown} onToggle={() =>
+                    contextMode === "docked" ? setDockedHidden((hidden) => !hidden) : setOverlayOpen((open) => !open)} />
+                </>}
                 status={
                   <div {...anatomyProps("div", {
         "data-scope": "shell",
