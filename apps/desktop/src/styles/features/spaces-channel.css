@@ -756,7 +756,6 @@
 
 .hub-scope-space-attachment.hub-part-root {
   display: block;
-  margin-block: var(--hub-space-1-5) var(--hub-space-0-5);
 }
 
 .hub-scope-space-attachment.hub-part-state {

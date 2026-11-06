@@ -395,7 +395,7 @@ describe("HubAttachmentCard", () => {
       : "Dosya şu an bağlı Space üyelerinden indirilemiyor.";
     const label = locale === "en" ? "Save" : "Kaydet";
     for (const fullName of [false, true]) {
-      const html = render(<HubAttachmentCard name="very-long-report-final.pdf" fullName={fullName} mediaType="application/pdf" size="4.2 MB"
+      const html = render(<HubAttachmentCard name="very-long-report-final.pdf" fullName={fullName} mediaType="application/pdf" meta="4.2 MB"
         state="unavailable" action={<button>{label}</button>} message={{tone:"danger",text:note}}
         messageContent={<span aria-label="File safety warning">File safety warning</span>}/>);
       const status = part(html,"attachment-card","message");
@@ -411,7 +411,7 @@ describe("HubAttachmentCard", () => {
   it("keeps a shortened received filename's complete disclosed name and extension accessible", () => {
     const name="long-report\u202efinal.pdf";
     const disclosed="long-report[U+202E]final.pdf";
-    const html=render(<HubAttachmentCard name={name} fullName mediaType="application/pdf" size="4.2 MB" state="available" action={<button>Save</button>}/>);
+    const html=render(<HubAttachmentCard name={name} fullName mediaType="application/pdf" meta="4.2 MB" state="available" action={<button>Save</button>}/>);
     const heading=part(html,"attachment-card","name");
     expect(heading.attrs.title).toBeUndefined();
     expect(text(heading)).toBe(disclosed);
@@ -426,7 +426,7 @@ describe("HubAttachmentCard", () => {
         <HubAttachmentCard
           name="report-final.pdf"
           mediaType="application/pdf"
-          size="4.2 MB"
+          meta="4.2 MB"
           state={state}
           action={<button type="button">Save</button>}
         />,
@@ -443,7 +443,7 @@ describe("HubAttachmentCard", () => {
       <HubAttachmentCard
         name={"invoice\u202efdp.exe"}
         mediaType="application/octet-stream"
-        size="1 KB"
+        meta="1 KB"
         state="transferring"
         action={null}
         progress={0.4}
@@ -498,7 +498,7 @@ describe("HubAttachmentCard", () => {
         <HubAttachmentCard
           name={name}
           mediaType={mediaType}
-          size="1 KB"
+          meta="1 KB"
           state="available"
           action={null}
         />,

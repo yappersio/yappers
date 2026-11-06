@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { INLINE_ATTACHMENT_MAX_BYTES, inlineAttachmentKind, loadInlineAttachment } from "./inlineAttachmentPreview";
+import { attachmentPresentation, INLINE_ATTACHMENT_MAX_BYTES, INLINE_TEXT_MAX_BYTES, inlineAttachmentKind,
+  loadInlineAttachment } from "./inlineAttachmentPreview";
 import type { AttachmentFetchPurpose, ExpectedAttachmentMetadata } from "../../files/attachmentSafety";
 
 describe("inline attachment budget", () => {
@@ -19,6 +20,7 @@ describe("inline attachment budget", () => {
     expect(inlineAttachmentKind({ ...source(), sizeBytes: INLINE_ATTACHMENT_MAX_BYTES })).toBe("audio");
     expect(inlineAttachmentKind({ ...source(), fileName: "photo.png", mediaType: "image/png" })).toBe("image");
     expect(inlineAttachmentKind({ ...source(), fileName: "song.ogg", mediaType: "audio/ogg" })).toBe("audio");
+    expect(inlineAttachmentKind({ ...source(), fileName: "clip.webm", mediaType: "video/webm" })).toBe("video");
     expect(inlineAttachmentKind({ ...source(), fileName: "notes.txt", mediaType: "text/plain" })).toBeNull();
   });
   it.each([
@@ -123,5 +125,24 @@ describe("inline attachment budget", () => {
     })).toBeNull();
     expect(release).toHaveBeenCalledWith("blob:late");
     release.mockRestore();
+  });
+});
+
+describe("attachment presentation (test 0.0.1 #105)", () => {
+  const file = (fileName: string, mediaType: string, sizeBytes = 2_048) => ({ fileName, mediaType, sizeBytes });
+  it("draws a decodable picture as itself and every video and audio file as its tile and pill", () => {
+    expect(attachmentPresentation(file("photo.jfif", "image/pjpeg"))).toBe("image");
+    expect(attachmentPresentation(file("clip.mp4", "video/mp4"))).toBe("video");
+    expect(attachmentPresentation(file("clip.mp4", "video/mp4", INLINE_ATTACHMENT_MAX_BYTES * 6))).toBe("video");
+    expect(attachmentPresentation(file("song.mp3", "audio/mpeg", INLINE_ATTACHMENT_MAX_BYTES * 4))).toBe("audio");
+  });
+  it("gives small text and code files the preview row, and the rest one plain row", () => {
+    expect(attachmentPresentation(file("notes.txt", "text/plain"))).toBe("text");
+    expect(attachmentPresentation(file("config.json", "application/json"))).toBe("text");
+    expect(attachmentPresentation(file("notes.txt", "text/plain", INLINE_TEXT_MAX_BYTES + 1))).toBe("file");
+    expect(attachmentPresentation(file("photo.png", "image/png", INLINE_ATTACHMENT_MAX_BYTES + 1))).toBe("file");
+    expect(attachmentPresentation(file("scan.tiff", "image/tiff"))).toBe("file");
+    expect(attachmentPresentation(file("bundle.zip", "application/zip"))).toBe("file");
+    expect(attachmentPresentation(file("empty.txt", "text/plain", 0))).toBe("file");
   });
 });

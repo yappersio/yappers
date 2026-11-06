@@ -23,7 +23,6 @@ import { AttachmentSafetyNotice } from "../../shared/ui/viewer/AttachmentSafetyN
 import { AttachmentViewer, type ViewerSaveResult } from "../../shared/ui/viewer/AttachmentViewer";
 import type { ViewerSource } from "../../shared/ui/viewer/previewContent";
 import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMedia";
-import { scopedFileKind } from "../scopedSpaces/ScopedMessageAttachmentView";
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
 import { downloadRunningLine } from "../downloads/downloadText";
 import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
@@ -52,14 +51,13 @@ export function dmAttachmentViewerSource(
 }
 
 /**
- * The line under a file's card for a state the session knows: a running download, or how the last
- * one failed. Null when there is nothing to say.
+ * The line under a file's card: how the last download failed. Null when there is nothing to say;
+ * a running download says so on the card's meta line.
  */
 export function dmAttachmentNote(
   attachment: DmAttachmentSnapshot,
-  text: { downloading: string; errorMessage(code: string): string },
-): { tone: "neutral" | "danger"; text: string } | null {
-  if (attachment.state === "downloading") return { tone: "neutral", text: text.downloading };
+  text: { errorMessage(code: string): string },
+): { tone: "danger"; text: string } | null {
   if (attachment.state === "failed" && attachment.failure !== null) {
     return { tone: "danger", text: text.errorMessage(attachment.failure) };
   }
@@ -67,13 +65,14 @@ export function dmAttachmentNote(
 }
 
 /**
- * One file of a direct message as P1E's width-bounded card (design-system 6.49), the DM twin of a
- * channel message's (`ScopedMessageAttachmentView`, whose card and bounded inline-media anatomy it shares, so every look
- * draws both alike). The action is an icon button: `available` saves to a folder the user picks,
- * `not_downloaded` downloads from the sender's device, `downloading` shows a spinner in the same
- * box, and `failed` offers another try with the known reason in the card's line.
- * A downloaded file also opens the attachment viewer when the card is
- * pressed.
+ * One file of a direct message as its compact card (test 0.0.1 #105), the DM twin of a channel
+ * message's (`ScopedMessageAttachmentView`, whose card and inline-media anatomy it shares, so every
+ * look draws both alike): a picture or a video with the card as a band over it, audio as a player
+ * pill, a small text file with its preview toggle, anything else one row. The action is an icon
+ * button: `available` saves to a folder the user picks, `not_downloaded` downloads from the
+ * sender's device, `downloading` cancels in the same box, and `failed` offers another try with the
+ * known reason under the card. A downloaded file also opens the attachment viewer when the card
+ * is pressed; a saved one says so in a toast.
  *
  * The state is the page's, unless this session knows better (`effectiveDmAttachment`): a download
  * runs in the transfer store, so it survives the card and the conversation, and every card of the
@@ -116,7 +115,7 @@ export function DmAttachmentView({
   const entry = useDownloadEntry(accountId, file);
   const running = shown.state === "downloading" && entry?.state === "running" ? entry : undefined;
   const [saving, setSaving] = useState(false);
-  const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
+  const [note, setNote] = useState<{ tone: "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
@@ -147,8 +146,7 @@ export function DmAttachmentView({
     if (!outcome.ok) setNote({ tone: "danger", text: outcome.message });
     else if (outcome.destination !== null) {
       const savedLabel = mobileAttachmentRuntime() ? messages.viewer.mobileSaved : text.saved(outcome.destination);
-      setNote({ tone: "positive", text: savedLabel });
-      if (received) toast.show({ tone: "positive", title: savedLabel, description: messages.viewer.safety.trust });
+      toast.show({ tone: "positive", title: savedLabel, ...(received ? { description: messages.viewer.safety.trust } : {}) });
     }
   }
 
@@ -240,14 +238,13 @@ export function DmAttachmentView({
       break;
   }
 
-  const kind = scopedFileKind(attachment.fileName, attachment.mediaType);
-  // While it downloads, the share done and the speed take the type's place on the one line; Relay
-  // names the type once, on its corner tag.
+  // The size, then the status: on this device, or the share done and the speed while it downloads
+  // ("Downloading" until the Downloads menu reports them).
   const meta = [
-    running === undefined && effective.experience !== "relay" ? kind : "",
     formatBytes(attachment.plaintextBytes, localeTag, messages.common.units),
     shown.state === "available" ? text.savedOffline : "",
-    running === undefined ? "" : downloadRunningLine(running, localeTag, messages.common.units, messages.downloads),
+    running !== undefined ? downloadRunningLine(running, localeTag, messages.common.units, messages.downloads)
+      : shown.state === "downloading" ? text.downloading : "",
   ]
     .filter((part) => part.length > 0)
     .join(" \u{b7} ");
@@ -259,12 +256,13 @@ export function DmAttachmentView({
       download={fetchFile} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "directMessage", peerAccountId,
         deliveryId, contentId: attachment.contentId }, live, reducedMotion, 1024)}>
+    {(slots) => (
     <div
       ref={root}
       data-scope="space-attachment"
       data-part="root"
       data-attachment-state={shown.state}
-      data-kind={kind.toLowerCase()}
+      data-variant={slots.variant}
       className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-root"
     >
       {shown.state === "available" && (
@@ -279,27 +277,19 @@ export function DmAttachmentView({
         />
       )}
       <HubAttachmentCard
+        {...slots}
+        tools={slots.tools ?? (effective.experience === "relay" && slots.variant === "row" && slots.lead === undefined
+          ? <Texture kind="barcode" seed={attachment.contentId} width={44} height={24} /> : undefined)}
         fullName
         name={attachment.fileName}
         mediaType={attachment.mediaType}
-        size={meta}
+        meta={meta}
         state={dmAttachmentCardState(shown.state, retryable)}
         action={action}
         progress={running === undefined ? null : downloadFraction(running)}
         message={note ?? dmAttachmentNote(shown, text)}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
-      {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}
-      {effective.experience === "relay" && kind.length > 0 && (
-        <span data-scope="space-attachment" data-part="kind-tag" aria-hidden="true"
-          className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-kind-tag"
-        >
-          {kind}
-        </span>
-      )}
-      {effective.experience === "relay" && (
-        <Texture kind="barcode" seed={attachment.contentId} width={44} height={24} />
-      )}
       {viewer !== "never" && (
         <AttachmentViewer
           open={viewer === "open"}
@@ -313,6 +303,7 @@ export function DmAttachmentView({
         />
       )}
     </div>
+    )}
     </InlineAttachmentMedia>
   );
 }

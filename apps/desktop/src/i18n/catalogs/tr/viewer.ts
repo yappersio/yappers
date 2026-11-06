@@ -66,6 +66,11 @@ export const viewerMessages = {
     stillGif: "Bu GIF hareketli gösterilemeyecek kadar büyük",
     zoomLevel: (percent: string) => `Yakınlaştırma ${percent}`,
   },
+  inline: {
+    preview: "Önizle",
+    closePreview: "Kapat",
+    previewLabel: (fileName: string) => `${fileName} dosyasının başı`,
+  },
   player: {
     audioLabel: (fileName: string) => `${fileName} için ses oynatıcı`,
     videoLabel: (fileName: string) => `${fileName} için video oynatıcı`,

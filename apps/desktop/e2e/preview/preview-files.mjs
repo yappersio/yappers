@@ -325,5 +325,5 @@ export function previewSafety(fileName) {
       : ["wav", "mp3", "ogg", "opus"].includes(extension) ? "audio"
         : ["webm", "mp4", "mov"].includes(extension) ? "video"
           : ["txt", "md", "ts", "rs", "json"].includes(extension) ? "text" : "unknown";
-  return { detectedType, dangerous: false, mismatch: false, previewAllowed: detectedType !== "unknown" };
+  return { detectedType, dangerous: false, mismatch: false, previewAllowed: detectedType !== "unknown", archiveRisky: false };
 }

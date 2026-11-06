@@ -175,103 +175,30 @@
     inline-size: 48px;
     block-size: 48px;
   }
-  /* Attachment slots use the message column, never a skin's desktop card width. */
-  :root[data-mobile-runtime] .hub-scope-message-row:is(.hub-part-attachments, .hub-part-attachment-cards) {
-    display: grid;
+  /* Attachments use the message column, never a skin's desktop card width: one tile or row per
+     line, each as wide as the column (test 0.0.1 #105). */
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-attachments:not([data-inline-meta]),
+  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-attachment-cards {
     grid-template-columns: minmax(0, 1fr);
-    inline-size: 100%;
-    max-inline-size: 100%;
-    min-inline-size: 0;
-    align-items: stretch;
   }
-  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-attachments > *,
-  :root[data-mobile-runtime] .hub-scope-message-row.hub-part-attachment-cards > *,
+  :root[data-mobile-runtime] .hub-scope-message-row:is(.hub-part-attachments, .hub-part-attachment-cards) > *,
   :root[data-mobile-runtime] .mobile-chat-row
-    :is(
-    .hub-scope-space-attachment.hub-part-root,
-    .hub-scope-attachment-card.hub-part-root,
-    .hub-scope-inline-attachment.hub-part-root,
-    .hub-scope-inline-attachment.hub-part-body,
-    .hub-scope-inline-attachment.hub-part-file) {
+    :is(.hub-scope-space-attachment.hub-part-root, .hub-scope-attachment-card.hub-part-root,
+    .hub-scope-inline-attachment.hub-part-root) {
+    justify-self: stretch;
     box-sizing: border-box;
     inline-size: 100%;
     max-inline-size: 100%;
     min-inline-size: 0;
   }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-inline-attachment.hub-part-root,
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-inline-attachment.hub-part-body {
-    block-size: auto;
-    overflow: visible;
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-inline-attachment:is(.hub-part-image-open, .hub-part-placeholder) {
-    flex: none;
-    inline-size: 100%;
-    max-inline-size: 100%;
-    min-inline-size: 0;
-    block-size: calc(var(--hub-space-20) * 2);
-    overflow: hidden;
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-inline-attachment.hub-part-image-open img {
-    display: block;
-    max-inline-size: 100%;
-    object-fit: contain;
-  }
   :root[data-mobile-runtime] .hub-scope-inline-attachment.hub-part-root .hub-scope-viewer-player:is(.hub-part-root, .hub-part-stage, .hub-part-video, .hub-part-bar) {
     min-inline-size: 0;
     max-inline-size: 100%;
   }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card.hub-part-layout {
-    grid-template-columns:
-      calc(var(--hub-space-8) + var(--hub-space-1)) minmax(0, 1fr) var(--hub-space-12);
-    grid-template-rows: auto auto;
-    grid-template-areas: "icon text action" "message message message";
-    column-gap: var(--hub-space-2);
-    row-gap: 0;
-    min-inline-size: 0;
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card.hub-part-layout:has(
-    > .hub-part-message:not(:empty)) { row-gap: var(--hub-space-2); }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card.hub-part-icon {
-    inline-size: calc(var(--hub-space-8) + var(--hub-space-1));
-    max-inline-size: calc(var(--hub-space-8) + var(--hub-space-1));
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card:is(.hub-part-text, .hub-part-name, .hub-part-size) {
-    min-inline-size: 0;
-    max-inline-size: 100%;
-    overflow: hidden;
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card:is(.hub-part-name-start, .hub-part-size) {
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card.hub-part-action {
-    min-inline-size: 0;
-    justify-items: end;
-    align-self: center;
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card.hub-part-action button {
-    inline-size: var(--hub-space-12);
-    block-size: var(--hub-space-12);
+  /* A phone's finger target for the card's action. */
+  :root[data-mobile-runtime] .mobile-chat-row .hub-scope-attachment-card.hub-part-action button {
     min-inline-size: var(--hub-space-12);
     min-block-size: var(--hub-space-12);
-  }
-  :root[data-mobile-runtime] .mobile-chat-row
-    .hub-scope-attachment-card.hub-part-action .hub-scope-space-attachment.hub-part-state {
-    max-inline-size: var(--hub-space-12);
-    padding-inline: 0;
-    white-space: normal;
-    overflow-wrap: anywhere;
   }
   :root[data-mobile-runtime] :is(.hub-scope-composer.hub-part-footer, .hub-scope-composer.hub-part-counter) {
     min-block-size: 0;

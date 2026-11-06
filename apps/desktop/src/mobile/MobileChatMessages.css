@@ -28,7 +28,7 @@
   .mobile-inline-message-time { margin-inline-end: 4px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-tertiary); }
   .mobile-chat-row .hub-scope-message-row:is(.hub-part-attachments, .hub-part-attachment-cards, .hub-part-embeds) { inline-size: 100%; min-inline-size: 0; max-inline-size: 100%; }
   .mobile-chat-row .hub-scope-message-row.hub-part-attachments > * { min-inline-size: 0; max-inline-size: 100%; }
-  .mobile-chat-row .hub-scope-message-row.hub-part-attachments[data-inline-meta] { display: flex; flex-wrap: wrap; align-items: end; }
+  .mobile-chat-row .hub-scope-message-row.hub-part-attachments[data-inline-meta] { flex-wrap: wrap; }
   .mobile-chat-row .hub-scope-message-row.hub-part-attachments[data-inline-meta] > .hub-part-attachment-cards { flex: 1 1 100%; }
   .mobile-chat-group :is(.hub-scope-role-badge, .hub-scope-role-badge [data-part="label"]) { text-transform: none; letter-spacing: normal; }
 }
