@@ -67,6 +67,8 @@ export function quickPhaseA(layers: JumpLayers, geometry: JumpGeometry): LayerAn
   return [
     fade(layers.scrim, 0, 1, QUICK_COVER_AT),
     fade(layers.srcDuo, 0, 1, QUICK_COVER_AT, true),
+    // The opaque duotone covers the colour from then on: it goes in the same frame.
+    fade(layers.srcColour, 1, 0, QUICK_COVER_AT, true),
     ...bandTravel(layers, geometry, QUICK_BAND.from, QUICK_BAND.hold, QUICK_BAND.start, QUICK_REVEAL_AT - QUICK_BAND.start, EASE.quick),
   ];
 }
