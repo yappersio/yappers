@@ -492,7 +492,7 @@ describe("system navigation", () => {
     expect(byRole(html, "navigation", "Yappers")).not.toBeNull();
     expect(byRole(html, "link", "People")?.attrs["aria-current"]).toBe("page");
     expect(byRole(html, "link", "Home")?.attrs["aria-current"]).toBeUndefined();
-    expect(byRole(html, "link", "Settings")?.attrs.href).toBe("/settings/appearance");
+    expect(byRole(html, "link", "Settings")?.attrs.href).toBe("/settings/profile");
     expect(html).toContain('data-destination="spaces"');
   });
 

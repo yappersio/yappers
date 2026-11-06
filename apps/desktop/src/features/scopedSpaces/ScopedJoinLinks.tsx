@@ -19,6 +19,7 @@ import {
   revokeScopedJoinLinkAction,
   scopedJoinLinkTextAction,
 } from "./scopedSpaceSettingsActions";
+import { clockTimeFormat } from "../../i18n/format";
 
 const HOUR_MS = 60 * 60 * 1000;
 /** A new link's lifetimes; `null` never expires. A week is the default. */
@@ -165,7 +166,7 @@ export function ScopedJoinLinks({
         >
           {text.joinSurge(
             guard.recentJoins,
-            new Intl.DateTimeFormat(localeTag, { hour: "numeric", minute: "2-digit" }).format(
+            clockTimeFormat(localeTag).format(
               guard.surgeUntilMs,
             ),
           )}

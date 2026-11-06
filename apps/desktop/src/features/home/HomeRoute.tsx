@@ -2,7 +2,8 @@ import { ArrowLeftRight, ArrowRight, PenLine, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ContextSlot } from "../../app/shell/RegionSlots";
-import { useHomePlace } from "../../state/appearance/spaceArtStore";
+import { useHomePlace, type PlaceRef } from "../../state/appearance/spaceArtStore";
+import { isCatalogImageId } from "../../shared/ui/art/catalogModel";
 import {
   commandErrorCode,
   getRecentActivity,
@@ -31,6 +32,7 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileLanding.css";
 import { MobileHome } from "../../mobile/MobileHome";
 import { HomePanel } from "./HomePanel";
+import { HomeRecent } from "./HomeRecent";
 import { deriveHomeAttention, formatActivityTime, groupRecentActivity } from "./homeModel";
 
 /** Lines in Home's recent activity, each one person's alike deliveries. */
@@ -75,7 +77,9 @@ export function HomeRoute({
   const text = messages.home;
   const mobile = isMobileRuntime();
   const HomeHero = useDecor("HomeHero");
-  const place = useHomePlace();
+  const homePlace = useHomePlace();
+  // The greeting card shows the user's own banner (test 0.0.1 #34), else the look's Home place.
+  const place: PlaceRef = isCatalogImageId(profile?.banner) ? { kind: "catalog", id: profile.banner } : homePlace;
   const openModal = useUtilityStore((state) => state.openModal);
   const [period] = useState(() => greetingPeriod(new Date().getHours()));
 
@@ -184,7 +188,8 @@ export function HomeRoute({
         <div data-scope="home" data-part="panels"
           className="hub-has-scope hub-scope-home hub-has-part hub-part-panels"
         >
-          {(!mobile || attention.length > 0) && <HomeAttention accountId={accountId} items={attention} />}
+          <HomeAttention accountId={accountId} items={attention} />
+          <HomeRecent accountId={accountId} />
           <HomePanel
             id="home-code-title"
             panel="code"

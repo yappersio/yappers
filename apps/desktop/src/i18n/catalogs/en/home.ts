@@ -87,7 +87,8 @@ export const homeMessages = {
     }
   },
   attention: "Needs attention",
-  attentionEmpty: "Nothing needs you.",
+  recentTitle: "Recent",
+  recentNew: "New",
   reviewAction: "Review",
   settingsAction: "Settings",
   viewActivityAction: "View activity",

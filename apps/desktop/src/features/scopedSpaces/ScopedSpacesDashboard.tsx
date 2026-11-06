@@ -25,7 +25,7 @@ import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import type { CatalogImageId } from "../../shared/ui/art/catalogModel";
+import { catalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useCatalogBackground } from "../../shared/ui/art/useCatalogBackground";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -237,6 +237,8 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
   const recent = recentScopedDashboardChannels(space.channels).slice(0, SHOWN_RECENT_CHANNELS);
   const remainingText = (space.channels?.filter(channel => channel.channelType === "text").length ?? 0) - recent.length;
   const place=useSpaceArt(space.spaceId);
+  // A plain black backdrop (Threshold's own) is no art: the tile keeps a slim header (test 0.0.1 #55).
+  const plain = catalogImage(place.id).name === "black";
   const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
   const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
   const validActivity = at !== null && Number.isFinite(at.getTime());
@@ -250,13 +252,14 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
 ...(prepare),
 "data-scope": "spaces-dashboard",
 "data-part": "space-link",
+"data-art": plain ? "none" : undefined,
 "onClick": (event) => {
           if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
           event.preventDefault(); travel({ spaceId: space.spaceId,
             origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
         }
 })}>
-        <DashboardBanner id={place.id} />
+        {!plain && <DashboardBanner id={place.id} />}
         <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
         <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
         <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" data-user-text="">

@@ -54,6 +54,7 @@ import {
 } from "./relaySettingsModel";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow, SettingsSaveBar } from "./SettingsPage";
 import { SettingsServerLinkGroup } from "./SettingsServerLinkGroup";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 /** The draft before the settings arrive; replaced by them, its field ids never reused. */
 const INITIAL_DRAFT: RelayDraft = {
@@ -501,6 +502,7 @@ export function NetworkSettingsView({
       titleId="settings-network-title"
       title={text.title}
       description={text.description}
+      info={<HubTermTip term="relay" />}
     >
       {loading && settings === null && loadError === null && (
         <p role="status" data-scope="settings-page" data-part="loading"

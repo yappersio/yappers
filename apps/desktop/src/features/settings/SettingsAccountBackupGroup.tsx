@@ -19,6 +19,7 @@ import {
   setBackupFriendsEnabled,
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
@@ -189,7 +190,8 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {failure !== null && <SettingsResult tone="error">{failure}</SettingsResult>}
       {password.prompt}
     </SettingsGroup>
-    <SettingsGroup title={text.accountBackupBuddiesTitle} description={text.accountBackupBuddiesDescription}>
+    <SettingsGroup title={text.accountBackupBuddiesTitle} info={<HubTermTip term="trustedFriend" />}
+      description={text.accountBackupBuddiesDescription}>
       {/* The no-guarantee warning leads the backup group above; the switch does not repeat it. */}
       <HubSwitch checked={friendBackups} disabled={status === null || busy !== null} label={text.accountBackupFriendsToggle}
         onCheckedChange={toggleFriendBackups} />

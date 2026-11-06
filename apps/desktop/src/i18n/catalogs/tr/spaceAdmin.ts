@@ -95,6 +95,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   offline: "Çevrimdışı",
   lastSeen: (ago: string) => `Son görülme ${ago}`,
   lastSeenNow: "Az önce görüldü",
+  lastSeenNowShort: "şimdi",
   pathDirect: "doğrudan",
   pathRelayed: "sunucu üzerinden",
   linkDirect: "Doğrudan",

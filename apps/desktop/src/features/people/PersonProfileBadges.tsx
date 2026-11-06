@@ -1,11 +1,12 @@
 import { useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
+import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 import { anatomyClass } from "../../shared/ui/anatomy";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useAccountHints } from "./useAccountHints";
 
-export function PersonProfileBadges({ accountId }: { accountId: string }) {
+export function PersonProfileBadges({ accountId, name }: { accountId: string; name: string }) {
   const { messages } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const hints = useAccountHints(accountId);
@@ -21,6 +22,7 @@ export function PersonProfileBadges({ accountId }: { accountId: string }) {
           {messages.people.contactState("accepted")}
         </li>
       )}
+      <TrustedFriendTag peer={accountId} name={name} />
       {(expanded ? spaces : spaces.slice(0, 4)).map((space) => (
         <li key={space.spaceId} className={anatomyClass("account-identity", "hint")}>
           <span className={anatomyClass("account-identity", "hint-text")}

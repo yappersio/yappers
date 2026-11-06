@@ -139,6 +139,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
   pairNewDevice: "Cihaz eşleştir",
 
   pairingCode: "Eşleştirme kodu",
+  pairingConnecting: "Bağlanıyor…",
+  pairingCodeInvalid: "Bu bir eşleştirme kodu değil. Yeni cihazdaki kodun tamamını kopyala.",
   pair: "Eşleştir",
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {

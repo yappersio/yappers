@@ -102,7 +102,7 @@ export const inboxTitles = {
   deviceAdded: "A new device was added to your account",
   deviceRemoved: "A device was removed from your account",
   accountRestored: "Your account was restored on a new device",
-  buddyPicked: (a: string) => `${a} picked you as a backup buddy`,
+  buddyPicked: (a: string) => `${a} made you a trusted friend`,
   backupStale: "Re-check your backup",
   backupFound: "Your account backup was found",
   downloadComplete: "Download finished",
@@ -111,29 +111,30 @@ export const inboxTitles = {
   deliveryDegraded: "Delivery to offline friends may be delayed",
 };
 export const backupBuddyMessages = {
-  title: "Backup buddy",
-  action: "Keep my backup",
+  title: "Trusted friend",
+  action: "Make trusted friend",
+  manage: "Trusted friend settings",
   add: "Add",
   stop: "Remove",
   later: "Not now",
   benefit:
     "Recover your account more easily if you lose your devices. Your friend keeps an encrypted backup and cannot read it.",
   enable: "Friend backups will also be enabled.",
-  confirmTitle: "Add backup buddy",
-  stopTitle: "Remove backup buddy",
+  confirmTitle: "Make trusted friend",
+  stopTitle: "Remove trusted friend",
   confirmDescription: (name: string) => `Let ${name} keep an encrypted backup they cannot read.`,
   stopDescription: "This friend will no longer protect a copy of your account.",
-  done: "Backup buddy added",
-  stopped: "Backup buddy removed",
+  done: "Trusted friend added",
+  stopped: "Trusted friend removed",
   states: {
     none: "Not added yet",
-    trusted: "Waiting for them",
+    trusted: "Waiting for approval",
     mutual: "You protect each other",
     verified: "Your backup is verified",
   },
-  note: "Added you as a backup buddy — ",
-  addBack: "add them too",
-  badge: "Backup buddy",
+  note: "Made you a trusted friend — ",
+  addBack: "make them one too",
+  tag: "Trusted",
   protected: (n: number) =>
     n
       ? `Your account is protected by ${n} ${n === 1 ? "friend" : "friends"}`
@@ -142,5 +143,5 @@ export const backupBuddyMessages = {
   nudgeAction: "Set up",
   choose: "Choose a friend",
   notFriend: "Become friends first",
-  failed: "Could not update your backup buddy. Try again.",
+  failed: "Could not update your trusted friend. Try again.",
 };

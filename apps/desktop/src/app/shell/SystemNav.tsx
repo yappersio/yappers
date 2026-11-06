@@ -226,7 +226,7 @@ export function SystemNav({ accountId }: { accountId: string }) {
   const name = (id: Destination) => id === "activity" ? bell.title : text.routes[id];
   const folded = available.filter(({ id }) => hidden.has(id));
   const foldedCount = folded.reduce((total, { id }) => total + (counts[id] ?? 0), 0);
-  const settingsRoute = buildSettingsRoute("appearance");
+  const settingsRoute = buildSettingsRoute("profile");
   const go = (to: string) => navigate(to, { state: productLocationState(accountId) });
   const menuItems: HubMenuEntry[] = folded.map(({ id, icon: Icon }) => ({
     id, icon: <Icon size={GLYPH} />,

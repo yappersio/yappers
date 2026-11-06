@@ -227,8 +227,8 @@ export function collectLayoutCandidates() {
     ["nav", "[data-scope='nav-item'], nav a"],
     [
       "row-label",
-      "[data-scope='settings-page'][data-part='row-label'] > :is(label, span), " +
-        "[data-setting-row-label], .mobile-settings-row-label > :is(label, span)",
+      "[data-scope='settings-page'][data-part='row-heading'] > :is(label, span), " +
+        "[data-setting-row-label], .mobile-settings-row-heading > :is(label, span)",
     ],
     ["name", "[data-part='name'], [data-part$='-name']"],
     ["label", "[data-part='label'], [data-part$='-label']"],

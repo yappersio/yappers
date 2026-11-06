@@ -2,18 +2,14 @@ import { Plus, UsersRound, Clock3, EyeOff, Ban } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
-import { StageHeaderSlot, StageNoticeSlot } from "../../app/shell/RegionSlots";
+import { StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { registerShortcut } from "../../app/shell/shortcuts";
-import { useStageNotices } from "../../app/shell/StageFrame";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import type { PeopleLibraryGroups } from "./peopleModel";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
-import type { FriendRequestSession } from "./friendRequestSession";
 import { ContactSection } from "./ContactSection";
-import { FriendRequestOutcomePanel } from "./FriendRequestOutcomePanel";
-import { peopleSessionStore } from "./peopleSessionStore";
 
 import type { PeopleCollection } from "./peopleModel";
 export type { PeopleCollection } from "./peopleModel";
@@ -30,7 +26,6 @@ export function PeopleList({
   library,
   query,
   onQueryChange,
-  requestSession,
   relationship,
   highlightedContactId,
   onHighlightChange,
@@ -51,7 +46,6 @@ export function PeopleList({
   library: PeopleLibraryGroups;
   query: string;
   onQueryChange(query: string): void;
-  requestSession: FriendRequestSession;
   relationship: RelationshipMutationSession;
   highlightedContactId: string | null;
   onHighlightChange(accountId: string | null): void;
@@ -71,9 +65,6 @@ export function PeopleList({
   const text = messages.people;
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  // The notice line is reserved only while a request's outcome can show there: a quiet list sits
-  // right under its header, with no empty band above it.
-  useStageNotices(requestSession.phase !== "idle");
 
   useEffect(
     () =>
@@ -137,12 +128,6 @@ export function PeopleList({
           </div>
         </div>
       </StageHeaderSlot>
-      <StageNoticeSlot>
-        <FriendRequestOutcomePanel
-          session={requestSession}
-          onDismiss={() => peopleSessionStore.getState().dismiss(accountId)}
-        />
-      </StageNoticeSlot>
       <div
         ref={bodyRef}
         id={isMobileRuntime() && collection !== "blocked" ? "mobile-people-collection" : undefined}

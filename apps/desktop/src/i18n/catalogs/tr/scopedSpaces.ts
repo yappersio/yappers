@@ -17,11 +17,11 @@ import type { MessageCatalog } from "../../types";
 
 export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   relays: {
-    title: "Space sunucuları",
+    title: "Space aktarma sunucuları",
     priority: "Kendi bağlantı ayarların önceliklidir.",
     change: "Değiştir", view: "Görüntüle",
     server: (position: number) => `${position}. sunucu`,
-    saved: "Space sunucuları güncellendi.",
+    saved: "Space aktarma sunucuları güncellendi.",
     none: "Bu Space için sunucu seçilmedi.",
     invalid: "Yol içermeyen, birbirinden farklı en fazla üç HTTPS sunucu adresi gir.",
     clearTitle: "Sunucular temizlensin mi?",

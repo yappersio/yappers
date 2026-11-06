@@ -444,7 +444,7 @@ function useShellShortcuts({
         keys: [{ key: ",", ctrl: true }],
         editable: true,
         run: () => {
-          void latest.current.navigate(buildSettingsRoute("appearance"), {
+          void latest.current.navigate(buildSettingsRoute("profile"), {
             state: productLocationState(latest.current.accountId),
           });
         },

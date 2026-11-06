@@ -20,6 +20,7 @@ import { useDeviceRevocation } from "./deviceRevocationState";
 import { deviceRevocationProjection } from "./deviceRevocationProjection";
 import { DevicesNav } from "./DevicesNav";
 import { deviceStateCounts, deviceTargetKey, type DevicesProjection, type DeviceTarget } from "./deviceModel";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 /** The page's title, after the way back to Settings when Settings' navigator opened it (F20). */
 function DevicesTitle() {
@@ -175,6 +176,7 @@ export function DevicesRoute({
               className="hub-has-scope hub-scope-devices-header hub-has-part hub-part-actions"
             >
               {primaryAction}
+              {!revoked && projection.isAdmin && <HubTermTip term="devicePairing" />}
             </div>
           )}
         </div>

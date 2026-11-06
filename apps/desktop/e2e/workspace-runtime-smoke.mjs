@@ -90,7 +90,7 @@ try {
   await page.locator('[data-workspace-window="window-2"] textarea').first().focus(); await page.keyboard.press("Alt+Enter");
   check("Shortcut does not open a picker while typing", await page.getByRole("dialog", { name: "Add window", exact: true }).count() === 0);
 
-  await page.goto(url("settings-workspaces")); await page.getByRole("heading", { name: "Workspaces", exact: true }).waitFor();
+  await page.goto(url("settings-workspaces")); await page.getByRole("heading", { name: "Canvas", exact: true }).waitFor();
   check("Shortcut settings show all six configurable actions", await page.getByText("Open chat · best fit", { exact: true }).isVisible() && await page.getByText("Float / tile chat", { exact: true }).isVisible());
   const recorder = page.locator('[data-scope="shortcut-recorder"][data-part="root"]').first();
   await recorder.getByRole("button").first().click(); await page.keyboard.press("Alt+Shift+n");

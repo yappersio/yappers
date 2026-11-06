@@ -92,3 +92,6 @@
     --hub-shadow-components-primitives-16: inset 0 0 0 1px CanvasText;
   }
 }
+.hub-scope-backdrop-picker.hub-part-check {
+  --hub-shadow-components-primitives-18: 0 0 0 2px var(--hub-surface-raised);
+}

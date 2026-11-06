@@ -263,7 +263,14 @@
   min-width: 0;
 }
 
-.hub-scope-settings-page.hub-part-row-label > :is(label, span) {
+/* The label and its (?) on one line; the label clips first. */
+.hub-scope-settings-page.hub-part-row-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.hub-scope-settings-page.hub-part-row-heading > :is(label, span) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;

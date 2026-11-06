@@ -75,6 +75,24 @@ export function failFriendRequest(
   return { generation, phase: "failed", errorCode };
 }
 
+/**
+ * What a settled request says on screen (test 0.0.1 #52): nothing when it reached the friend or
+ * their mailbox (its home is the Pending list), else one short toast -- "queued" while it waits on
+ * this device for a route, "retry_later" when the friend cannot take requests now.
+ */
+export function friendRequestNotice(outcome: FriendRequestOutcome): "queued" | "retry_later" | null {
+  switch (outcome.deliveryPath) {
+    case "direct_receipt":
+    case "mailbox_submitted":
+      return null;
+    case "deferred":
+    case "direct_only":
+      return "queued";
+    case "retry_later":
+      return "retry_later";
+  }
+}
+
 export function deriveFriendRequestOutcome(
   response: FriendControlResponse,
 ): FriendRequestOutcome {

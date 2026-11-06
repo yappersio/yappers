@@ -112,14 +112,15 @@ export const inboxTitles = {
 };
 export const backupBuddyMessages = {
   title: "Güvenilir arkadaş",
-  action: "Yedeğimi sakla",
+  action: "Güvenilir arkadaş yap",
+  manage: "Güvenilir arkadaş ayarları",
   add: "Ekle",
   stop: "Kaldır",
   later: "Şimdi değil",
   benefit:
     "Cihazlarını kaybedersen hesabını geri almanı kolaylaştırır. Arkadaşın şifreli yedeğini saklar; içeriğini okuyamaz.",
   enable: "Arkadaş yedekleri de açılacak.",
-  confirmTitle: "Güvenilir arkadaş ekle",
+  confirmTitle: "Güvenilir arkadaş yap",
   stopTitle: "Güvenilir arkadaşını kaldır",
   confirmDescription: (name: string) =>
     `${name}, şifreli yedeğini saklayabilsin. İçeriğini okuyamaz.`,
@@ -128,13 +129,13 @@ export const backupBuddyMessages = {
   stopped: "Güvenilir arkadaş kaldırıldı",
   states: {
     none: "Henüz eklenmedi",
-    trusted: "Onayını bekliyor",
+    trusted: "Onay bekleniyor",
     mutual: "Birbirinizi koruyorsunuz",
     verified: "Yedeğin doğrulandı",
   },
   note: "Seni güvenilir arkadaş olarak ekledi — ",
   addBack: "sen de ekle",
-  badge: "Güvenilir arkadaş",
+  tag: "Güvenilir",
   protected: (n: number) =>
     n ? `Hesabını ${n} arkadaş koruyor` : "Hesabını bir arkadaşın da korusun",
   nudge: "Yedeğin güvende olsun",
