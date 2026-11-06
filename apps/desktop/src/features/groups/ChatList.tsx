@@ -1,4 +1,4 @@
-import { Archive, ArchiveRestore, BellOff, MoreHorizontal, Pin, Plus, Users } from "lucide-react";
+import { Archive, ArchiveRestore, BellOff, MessageCirclePlus, MoreHorizontal, Pin, Plus, UserPlus, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Link, useNavigate } from "react-router";
@@ -8,6 +8,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubMenu, HubContextMenu, type HubContextMenuTargetProps } from "../../shared/ui/primitive/HubMenu";
@@ -22,6 +23,7 @@ import { GroupPhoto } from "./GroupPhoto";
 import { CreateGroupSheet } from "./CreateGroupSheet";
 import { useAddPerson } from "../people/useAddPerson";
 import { MobileTabHeader, useMobileTab } from "../../mobile/MobileTabHeader";
+import { MobileFriendCodeDialog } from "../../mobile/MobileFriendCode";
 import "./groups.css";
 
 export function ChatList({ accountId, contacts }: { accountId:string; contacts:readonly ContactSnapshot[] }) {
@@ -32,7 +34,7 @@ export function ChatList({ accountId, contacts }: { accountId:string; contacts:r
   // The phone's Chats tab puts the title, search and "+" in the shared tab bar; in a drawer the list keeps its own.
   const tabBar=useMobileTab()==="messages";
   const prefs=useChatPreferences(accountId), data=useGroups(accountId), rows=useChatRows(accountId,contacts);
-  const [query,setQuery]=useState(""), [archived,setArchived]=useState(false), [create,setCreate]=useState(false);
+  const [query,setQuery]=useState(""), [archived,setArchived]=useState(false), [create,setCreate]=useState(false), [codeOpen,setCodeOpen]=useState(false);
   const hits=useGroupSearch(accountId,data.groups,query);
   const archivedRows=archivedChats(rows,prefs);
   // Unarchiving or deleting the last archived chat leaves the archive for the main list.
@@ -46,8 +48,12 @@ export function ChatList({ accountId, contacts }: { accountId:string; contacts:r
     .filter(row => row.key.startsWith("dm:")).map(row => row.key.slice(3)));
   useEffect(()=>{if(!virtual || !body.current)return;const owner=root.current?.closest<HTMLElement>(".mobile-main-list,.mobile-nav-body,[data-region=nav]");if(!owner)return;scroll.current=owner;rebind(n=>n+1);const measure=()=>setOrigin(body.current!.getBoundingClientRect().top-owner.getBoundingClientRect().top+owner.scrollTop);measure();const observer=new ResizeObserver(measure);observer.observe(owner);return()=>{observer.disconnect();scroll.current=null;};},[virtual]);
   const archivedBadge=badgeLabel({count:archivedRows.reduce((n,r)=>n+(r.unread ?? 0),0),partial:archivedRows.some(r=>r.partial||r.unread===null)},localeTag);
-  const newItems=[{id:"direct",label:copy.newChat,onSelect:()=>void navigate("/people",{state:productLocationState(accountId)})},{id:"group",label:copy.create,onSelect:()=>setCreate(true)},
-    {id:"person",label:messages.people.addFriend,onSelect:addPerson}];
+  const startChat=()=>void navigate("/people",{state:productLocationState(accountId)});
+  const newItems=[{id:"direct",label:copy.newChat,onSelect:startChat},{id:"group",label:copy.create,onSelect:()=>setCreate(true)},
+    {id:"person",label:messages.people.addFriend,onSelect:()=>addPerson()},
+    ...(mobile ? [{id:"code",label:messages.shortCodes.friendCodeTitle,onSelect:()=>setCodeOpen(true)}] : [])];
+  // A tab with no chat at all is the start of one (0.0.1 mobile m8), never a faint caption.
+  const firstChat=tabBar && !archived && !data.loading && query==="" && shown.length===0;
   return <section ref={root} className="group-chat-list" aria-label={copy.chats}>
     {tabBar && <MobileTabHeader tab="messages" search={{label:copy.search,clearLabel:copy.close,value:query,onValueChange:setQuery}}
       action={<HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={24}/>}} items={newItems}/>}/>}
@@ -56,7 +62,10 @@ export function ChatList({ accountId, contacts }: { accountId:string; contacts:r
     {archivedRows.length>0 && <HubButton icon={archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>} onClick={()=>setArchived(!archived)}>{archived ? copy.back : copy.archived}{!archived && archivedBadge!==null ? ` · ${archivedBadge}` : ""}</HubButton>}
     {data.errorCode && <p role="alert">{copy.failed}</p>}
     {data.loading && <p aria-live="polite">{copy.syncing}</p>}
-    {!data.loading && shown.length===0 && <p className="group-list-empty" data-type="caption">{query ? copy.noMatch : copy.emptyHint}</p>}
+    {firstChat ? <HubEmptyState className="group-chat-empty" kind="no-messages-dm" size="page" title={copy.emptyTitle} description={copy.emptyLine}
+      actions={<><HubButton variant="primary" icon={<MessageCirclePlus aria-hidden="true" size={16}/>} onClick={startChat}>{copy.startChat}</HubButton>
+        <HubButton variant="secondary" icon={<UserPlus aria-hidden="true" size={16}/>} onClick={()=>addPerson()}>{messages.people.addFriend}</HubButton></>}/>
+      : !data.loading && shown.length===0 && <p className="group-list-empty" data-type="caption">{query ? copy.noMatch : copy.emptyHint}</p>}
     {shown.length>0 && <ul ref={body} className="group-chat-rows" style={virtual ? {position:"relative",height:list.getTotalSize()} : undefined}>{(virtual ? list.getVirtualItems().map(item=>({row:shown[item.index],item})) : shown.map(row=>({row,item:null}))).map(({row,item})=> {
       const group=row.key.startsWith("group:"), id=row.key.slice(group ? 6 : 3), pinned=prefs.pinned.includes(row.key), mute=prefs.muted.includes(row.key);
       const info=group ? data.groups.find(g=>g.groupId===id) : null;
@@ -74,5 +83,6 @@ export function ChatList({ accountId, contacts }: { accountId:string; contacts:r
         {mobile ? <HubContextMenu label={row.name} items={entries} renderTarget={rowLink} /> : <>{rowLink()}<HubMenu label={copy.info} items={entries} trigger={{kind:"icon",icon:<MoreHorizontal size={18}/>}} /></>}
       </li>;
     })}</ul>}{create && <CreateGroupSheet accountId={accountId} contacts={contacts} onClose={()=>setCreate(false)}/>}
+    {mobile && <MobileFriendCodeDialog accountId={accountId} open={codeOpen} onClose={()=>setCodeOpen(false)}/>}
   </section>;
 }

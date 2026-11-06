@@ -22,8 +22,9 @@
   .mobile-home-code { padding: 16px; border: 1px solid var(--hub-line-default); border-radius: var(--hub-radius-panel); background: var(--m-card-surface); }
   .mobile-home-code-value { font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); font-family: var(--hub-font-mono); }
   /* The code's actions share one row in equal widths; a label never wraps (UI polish pass). */
-  .mobile-home-code-actions { display: flex; gap: 8px; }
-  .mobile-home-code-actions button { flex: 1 1 0; min-inline-size: 0; min-block-size: 48px; }
+  /* The three actions wrap rather than cut their labels (TR at 375 px). */
+  .mobile-home-code-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .mobile-home-code-actions button { flex: 1 1 auto; min-block-size: 48px; }
   .mobile-home-code-placeholder { min-block-size: 128px; display: flex; align-items: center; gap: 8px; margin: 0; color: var(--hub-text-secondary); }
   .mobile-home-qr { display: grid; justify-items: center; gap: 16px; min-inline-size: 0; text-align: center; }
   .mobile-home-row:active, .mobile-home-request:active { background: var(--hub-surface-pressed); }

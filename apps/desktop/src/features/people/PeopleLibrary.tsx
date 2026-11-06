@@ -243,7 +243,7 @@ export function PeopleLibrary({
         onPrepareInvite={() => void prepareInvite()}
         preparingInvite={preparingInvite || (friendInvite === null && !inviteAttempted)}
       />
-      {isMobileRuntime() && initialCollection !== "blocked" && <MobileFriendsToolbar key={accountId} active={collection} count={countIncomingFriendRequests(contacts)}
+      {isMobileRuntime() && initialCollection !== "blocked" && <MobileFriendsToolbar key={accountId} accountId={accountId} active={collection} count={countIncomingFriendRequests(contacts)}
         query={query} onQueryChange={setQuery} onSelect={setCollection} onAdd={openAddFriend} />}
       <PeopleList
         accountId={accountId}

@@ -17,6 +17,20 @@
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body { flex: 1 0 auto; min-block-size: 0; width: 100%; box-sizing: border-box; }
   .mobile-shell[data-platform="mobile"] .mobile-stage-content:has(> .mobile-friends-toolbar) > .hub-scope-people-stage.hub-part-body:has(> .hub-scope-person-section.hub-part-root > .hub-scope-person-section.hub-part-empty) { flex: 1 1 0; min-block-size: 0; }
   .mobile-shell[data-platform="mobile"] .hub-scope-people-stage.hub-part-body > .hub-scope-person-section.hub-part-root:has(> .hub-scope-person-section.hub-part-empty) { min-block-size: 0; }
+  /* The empty friends list (m10): your code and its QR, "or", then a friend's code. */
+  .mobile-friends-empty.hub-scope-empty-state.hub-part-root { gap: var(--hub-space-3); justify-self: stretch; margin-inline: var(--hub-space-4); }
+  .mobile-friends-empty .hub-scope-empty-state.hub-part-description { margin: 0; }
+  .mobile-friends-empty-code { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--hub-space-1); min-inline-size: 0; }
+  .mobile-friends-empty-value {
+    font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking);
+    font-family: var(--hub-font-mono); color: var(--hub-text-primary);
+  }
+  .mobile-friends-empty-note { display: flex; align-items: center; gap: var(--hub-space-1); margin: 0; color: var(--hub-text-secondary); }
+  .mobile-friends-empty-or { display: flex; align-items: center; gap: var(--hub-space-2); inline-size: 100%; margin: 0; color: var(--hub-text-secondary); }
+  .mobile-friends-empty-or::before, .mobile-friends-empty-or::after { content: ""; flex: 1 1 0; border-block-start: 1px solid var(--hub-line-default); }
+  .mobile-friends-empty-add { display: flex; align-items: center; gap: var(--hub-space-1); inline-size: 100%; margin: 0; }
+  .mobile-friends-empty-add > :first-child { flex: 1 1 auto; min-inline-size: 0; }
+  .mobile-friends-empty-add > button { flex: none; }
 }
 
 @layer hub.a11y {

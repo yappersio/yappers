@@ -60,6 +60,8 @@ export const peopleMessages = {
   /** The collections' designed empty states (THEME2): a short title, one true line. */
   emptyAcceptedTitle: "No friends yet",
   emptyAcceptedDetail: "Share your friend code, or add someone with theirs.",
+  /** Between your own code and the field for a friend's, on the empty friends list. */
+  emptyAcceptedOr: "OR",
   emptyPendingTitle: "No requests",
   emptyPendingDetail: "Friend requests you send or get wait here.",
   emptyIgnoredTitle: "Nobody ignored",

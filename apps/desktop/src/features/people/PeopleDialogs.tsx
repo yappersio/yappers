@@ -198,7 +198,8 @@ export function FriendInviteQrDialog({
  * the registry unreachable, a Space code, one's own code, a code that now
  * leads elsewhere) sit in the field's message line, every other failure in
  * the dialog's feedback; Find shows busy, and Send request says "Sending" while the request
- * goes out, which may first solve the work its code asks (backlog item 7h). The text stays
+ * goes out, which may first solve the work its code asks (backlog item 7h). A code the dialog
+ * opens with is looked up at once. The text stays
  * after a failure, so a typo can be fixed. While the network starts, the
  * feedback is the look's `NetworkLoader` and the action waits for it (C27);
  * a refusal that only said so is not shown as an error.
@@ -276,6 +277,10 @@ export function AddFriendDialog({
   const input = parseInviteInput(code);
   const lookupCode = friendCodeToLookUp(input);
   const shown = previewStillShown(preview, input) ? preview : null;
+  // A code handed in with the dialog (a link, the empty friends list's field) is looked up at once.
+  useEffect(() => {
+    if (initialCode !== "" && lookupCode !== null && !connecting) void lookUp(lookupCode);
+  }, []);
 
   async function submit(): Promise<FormSubmitResult> {
     if (input.kind === "empty") {

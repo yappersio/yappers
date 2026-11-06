@@ -1,6 +1,7 @@
 import { Plus, UsersRound, Clock3, EyeOff, Ban } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileFriendsEmpty } from "../../mobile/MobileFriendsEmpty";
 
 import { StageHeaderSlot, StageNoticeSlot } from "../../app/shell/RegionSlots";
 import { registerShortcut } from "../../app/shell/shortcuts";
@@ -327,6 +328,7 @@ function CollectionSection({
           duplicateNameAccountIds={library.duplicateNameAccountIds}
           empty={text.emptyAcceptedDetail}
           emptyArt={{ kind: "no-friends", title: text.emptyAcceptedTitle }}
+          emptyContent={isMobileRuntime() ? <MobileFriendsEmpty accountId={accountId} /> : undefined}
           relationship={relationship}
           highlightedContactId={highlightedContactId}
           onHighlightChange={onHighlightChange}

@@ -21,30 +21,31 @@ import { HubButton } from "../shared/ui/primitive/HubButton";
 import { HubCopyField } from "../shared/ui/primitive/HubCopyField";
 import { HubQrFrame } from "../shared/ui/primitive/HubQrFrame";
 import { writeClipboardText } from "../shared/browser/writeClipboardText";
-import { announceMessage } from "../shared/ui/primitive/liveAnnouncer";
+import { toast } from "../shared/ui/overlay/toast";
 import { canonicalStore } from "../state/canonical/canonicalStore";
+import "./MobileHome.css";
 
-/** Mobile presentation of the existing account-owned friend-code store and confirmation queue. */
-export function MobileFriendCode({ accountId }: { accountId: string }) {
+/**
+ * The account's day code on the phone: read once the network runs, refreshed as its day runs out,
+ * copied fresh (copied or not, a toast says so), changed behind its confirmation. Shared by the
+ * Home section, its dialog in the "+" menus and the empty friends list.
+ */
+export function useMobileFriendCode(accountId: string) {
   const { messages } = useI18n();
   const text = messages.shortCodes;
   const confirm = useConfirm();
   const entry = useFriendCode(accountId);
   const network = useNetworkPhase();
   const masked = useFriendCodeMasked();
-  const [qrOpen, setQrOpen] = useState(false);
-  const [copy, setCopy] = useState<"idle" | "done" | "failed">("idle");
   const alive = useRef(true);
   const copyGeneration = useRef(0);
   useEffect(() => { copyGeneration.current++; return () => { copyGeneration.current++; }; }, [accountId]);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; if (timer.current) clearTimeout(timer.current); }; }, []);
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => { if (network !== "connecting") void loadFriendCode(accountId); }, [accountId, network]);
   useEffect(() => {
     const refresh = setInterval(() => void refreshFriendCode(accountId), FRIEND_CODE_REFRESH_MS);
     return () => clearInterval(refresh);
   }, [accountId]);
-  useEffect(() => { if (masked) setQrOpen(false); }, [masked]);
   function current() {
     const load = canonicalStore.getState().loadState;
     return load.kind === "ready" && load.snapshot.account.state === "ready" && load.snapshot.account.accountId === accountId;
@@ -52,16 +53,16 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
   async function copyCode() {
     if (masked || !current()) return;
     const generation = copyGeneration.current;
+    let written = false;
     try {
       await refreshFriendCode(accountId);
       const fresh = friendCodeStore.getState().entry;
       if (generation !== copyGeneration.current || !alive.current || !current() || friendCodeMasked() || fresh?.accountId !== accountId || fresh.phase !== "ready") return;
-      const written = await writeClipboardText(fresh.code);
-      if (!alive.current || !current()) return;
-      setCopy(written ? "done" : "failed");
-      if (written) announceMessage(text.copied);
-    } catch { if (alive.current && current()) setCopy("failed"); }
-    if (alive.current) { if (timer.current) clearTimeout(timer.current); timer.current = setTimeout(() => setCopy("idle"), 1200); }
+      written = await writeClipboardText(fresh.code);
+    } catch { written = false; }
+    if (!alive.current || !current()) return;
+    toast.show(written ? { tone: "positive", title: text.copied, dedupeKey: "friend-code-copied" }
+      : { tone: "danger", title: text.copyFailed, dedupeKey: "friend-code-copied" });
   }
   function changeCode() {
     if (masked || !current()) return;
@@ -73,8 +74,18 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
       } });
   }
   const waiting = entry === null || entry.phase === "loading" || (entry.phase === "failed" && showsNetworkLoader(network, entry));
-  return <section className="mobile-home-code" aria-labelledby="mobile-friend-code-title">
-    <h2 id="mobile-friend-code-title">{text.friendCodeTitle}</h2>
+  return { entry, network, masked, waiting, current, copyCode, changeCode };
+}
+
+/** Mobile presentation of the existing account-owned friend-code store; `titled` false leaves the title to a dialog. */
+export function MobileFriendCode({ accountId, titled = true }: { accountId: string; titled?: boolean }) {
+  const { messages } = useI18n();
+  const text = messages.shortCodes;
+  const { entry, network, masked, waiting, current, copyCode, changeCode } = useMobileFriendCode(accountId);
+  const [qrOpen, setQrOpen] = useState(false);
+  useEffect(() => { if (masked) setQrOpen(false); }, [masked]);
+  return <section className="mobile-home-code" aria-labelledby={titled ? "mobile-friend-code-title" : undefined}>
+    {titled && <h2 id="mobile-friend-code-title">{text.friendCodeTitle}</h2>}
     {masked ? <p className="mobile-home-code-placeholder mobile-home-caption"><EyeOff aria-hidden="true" size={18} />{messages.shell.identity.friendCodeHidden}</p>
       : waiting ? <p className="mobile-home-code-placeholder" role="status">{network === "connecting" ? text.connecting : text.friendCodePreparing}</p>
       : entry?.phase === "failed" ? <><p role="alert">{messages.people.error(entry.errorCode)}</p><HubButton variant="secondary" onClick={() => void loadFriendCode(accountId, true)}>{text.friendCodeRetry}</HubButton></>
@@ -82,16 +93,24 @@ export function MobileFriendCode({ accountId }: { accountId: string }) {
         <p className="mobile-home-code-value" translate="no">{entry.code}</p>
         <p className="mobile-home-caption">{text.friendCodeDetail}</p>
         <div className="mobile-home-code-actions">
-          <HubButton type="button" variant="secondary" icon={<Copy size={18} />} state={copy === "done" ? "done" : copy === "failed" ? "failed" : "idle"} doneLabel={text.copied} onClick={() => void copyCode()}>{text.copyCode}</HubButton>
+          <HubButton type="button" variant="secondary" icon={<Copy size={18} />} onClick={() => void copyCode()}>{text.copyCode}</HubButton>
           <HubButton type="button" variant="secondary" icon={<QrCode size={18} />} onClick={() => setQrOpen(true)}>{text.showQr}</HubButton>
           <HubButton type="button" variant="quiet" icon={<RefreshCw size={18} />} onClick={changeCode}>{text.changeCode}</HubButton>
         </div>
-        {copy === "failed" && <p role="alert">{text.copyFailed}</p>}
         <HubDialog open={qrOpen && !masked} onClose={() => setQrOpen(false)} size="sm" title={text.friendCodeQrTitle} closeLabel={messages.common.close}>
           <div className="mobile-home-qr"><MobilePermanentFriendCode accountId={accountId} current={current} /></div>
         </HubDialog>
       </> : null}
   </section>;
+}
+
+/** "Your friend code" from a phone "+" menu (0.0.1 mobile m10): the Home section in a dialog. */
+export function MobileFriendCodeDialog({ accountId, open, onClose }: { accountId: string; open: boolean; onClose(): void }) {
+  const { messages } = useI18n();
+  return <HubDialog open={open} onClose={onClose} size="sm" mobilePresentation="page" title={messages.shortCodes.friendCodeTitle}
+    closeLabel={messages.common.close}>
+    <MobileFriendCode accountId={accountId} titled={false} />
+  </HubDialog>;
 }
 
 /**

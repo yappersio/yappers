@@ -151,6 +151,7 @@ export function ContactSection({
   duplicateNameAccountIds,
   empty,
   emptyArt,
+  emptyContent,
   showProfileDetails = true,
   relationship,
   highlightedContactId,
@@ -175,6 +176,8 @@ export function ContactSection({
   empty?: string;
   /** A collection's designed empty state (THEME2): the pack's art and a short title over `empty`. */
   emptyArt?: { kind: EmptyArtKind; title: string };
+  /** A collection's own empty state in place of the designed one (the phone's empty friends list). */
+  emptyContent?: ReactNode;
   showProfileDetails?: boolean;
   relationship: RelationshipMutationSession;
   highlightedContactId: string | null;
@@ -568,7 +571,14 @@ export function ContactSection({
         </span>
       </h2>
       {contacts.length === 0 ? (
-        emptyArt !== undefined ? (
+        emptyContent !== undefined ? (
+          <div {...anatomyProps("div", {
+        "data-scope": "person-section",
+        "data-part": "empty",
+      })} >
+            {emptyContent}
+          </div>
+        ) : emptyArt !== undefined ? (
           <div {...anatomyProps("div", {
         "data-scope": "person-section",
         "data-part": "empty",

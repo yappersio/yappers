@@ -59,6 +59,7 @@ export const peopleMessages: MessageCatalog["people"] = {
     commandErrorMessage("tr", code, "people.relationshipError"),
   emptyAcceptedTitle: "Henüz arkadaşın yok",
   emptyAcceptedDetail: "Arkadaş kodunu paylaş ya da birini koduyla ekle.",
+  emptyAcceptedOr: "VEYA",
   emptyPendingTitle: "Bekleyen istek yok",
   emptyPendingDetail: "Gönderdiğin ve aldığın arkadaşlık istekleri burada bekler.",
   emptyIgnoredTitle: "Yok saydığın kimse yok",

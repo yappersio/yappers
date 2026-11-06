@@ -3,7 +3,9 @@
   :root.hub-exp-night[data-mobile-runtime] {
       --m-dock-surface:var(--hub-surface-chrome-solid);
     --mobile-navigation-surface:var(--hub-surface-chrome-solid);
-    .mobile-header { border-block-end:1px solid var(--hub-line-strong); }
+    /* The track line is the bar's one foot (m7): no border under it, no desktop header fade beside it. */
+    .mobile-header { border-block-end:0; }
+    .mobile-header-title.hub-part-stage-header::after { content:none; }
     .mobile-night-header-line { position:absolute; inset-inline:16px; inset-block-end:3px; block-size:2px; background:var(--hub-accent); opacity:.7; }
     .mobile-night-header-line i { position:absolute; inset-block-start:-2px; inline-size:6px; block-size:6px; border:1px solid var(--hub-accent); border-radius:50%; background:var(--hub-surface-chrome-solid); }
     .mobile-night-header-line i:nth-child(1) { inset-inline-start:20%; } .mobile-night-header-line i:nth-child(2) { inset-inline-start:50%; } .mobile-night-header-line i:nth-child(3) { inset-inline-start:80%; }
