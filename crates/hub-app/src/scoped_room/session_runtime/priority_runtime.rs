@@ -282,6 +282,14 @@ impl PriorityRuntime {
             if let Some(slot) = victims.first().copied()
                 && let Some(entry) = sessions.remove(&slot).or_else(|| selected.remove(&slot))
             {
+                tracing::info!(
+                    room = ?slot.0,
+                    peer = ?slot.1,
+                    outbound = entry.outbound,
+                    lasted = ?entry.established.elapsed(),
+                    reason = "mention_preempt",
+                    "scoped session runtime: ending an off-screen visit for a room with a mention"
+                );
                 // This is an interrupted attempt, never completed evidence.
                 self.note_visit_end(slot_key(&slot), false, Instant::now());
                 entry.handle.retire(false, None);
@@ -578,6 +586,15 @@ impl PriorityRuntime {
         victims.dedup();
         for slot in victims {
             if let Some(entry) = sessions.remove(&slot) {
+                tracing::info!(
+                    room = ?slot.0,
+                    peer = ?slot.1,
+                    outbound = entry.outbound,
+                    lasted = ?entry.established.elapsed(),
+                    reason = if entry.visit { "visit_done" } else { "over_budget" },
+                    on_screen = ?on_screen,
+                    "scoped session runtime: ending an off-screen session the budget does not keep"
+                );
                 let visit = entry.visit.then_some(slot_key(&slot));
                 if !entry.handle.retire(false, visit) && entry.visit {
                     self.note_visit_end(slot_key(&slot), false, Instant::now());

@@ -735,9 +735,10 @@ pub fn run() {
             dm_attachment_commands::dm_preview_attachment,
             dm_attachment_commands::dm_shared_content,
             dm_attachment_commands::scoped_shared_content,
-            composer_attachment_commands::stage_pasted_space_attachment,
-            composer_attachment_commands::stage_pasted_dm_attachment,
+            composer_attachment_commands::stage_pasted_attachment,
             composer_attachment_commands::add_dropped_space_attachments,
+            #[cfg(feature = "runtime-e2e")]
+            runtime_e2e::runtime_e2e_drop_files,
             composer_attachment_commands::add_dropped_dm_attachments,
             mailbox_commands::mailbox_settings,
             mailbox_commands::check_mailbox_change,
@@ -818,6 +819,8 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
         ));
         if let Ok(state) = opened {
+            #[cfg(all(feature = "runtime-e2e", feature = "swarm-hooks"))]
+            runtime_e2e::install_synthetic_voice(&state);
             app.manage(state);
             start_services(&app);
         }

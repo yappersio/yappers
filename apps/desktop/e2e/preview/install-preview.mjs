@@ -8,6 +8,7 @@
 
 import { installTauriMock } from "../product-shell-mock.mjs";
 import { createAppLockBackend, readLockParams } from "./app-lock-backend.mjs";
+import { stagePastedPiece } from "./composer-attachments.mjs";
 import { createDeadhandBackend, readDeadhandParams } from "./deadhand-backend.mjs";
 import { applyRestoreParams, createRestoreBackend, readRestoreParams } from "./restore-backend.mjs";
 import { createDirectMessageBackend } from "./dm-backend.mjs";
@@ -127,7 +128,12 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     world,
     revoke: (deviceId, deviceGeneration) => mockInvoke("revoke_device", { deviceId, deviceGeneration }),
   });
-  internals.invoke = async (command, args = {}) => {
+  internals.invoke = async (command, args = {}, options = {}) => {
+    if (command === "stage_pasted_attachment") {
+      return stagePastedPiece(args, options, (pasted) => pasted.kind === "dm"
+        ? directMessages.invoke("stage_pasted_dm_attachment", pasted)
+        : scoped.invoke("stage_pasted_space_attachment", pasted));
+    }
     if (command === "get_startup_phase") return scenario === "startup-optimizing" ? "optimizing_storage" : null;
     if (command === "remove_download") {
       const hex = (bytes) => bytes.map((byte) => byte.toString(16).padStart(2, "0")).join("");

@@ -570,7 +570,12 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
             ciphertext_blob_hash: reference.ciphertext_blob_hash,
             ciphertext_bytes: reference.ciphertext_bytes,
         });
-    let (custody, provider_account_id) = fetch_and_keep(
+    let started = std::time::Instant::now();
+    tracing::info!(
+        bytes = reference.ciphertext_bytes,
+        "scoped attachment fetch: started"
+    );
+    let fetched = fetch_and_keep(
         &app,
         endpoint,
         blobs,
@@ -590,7 +595,24 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
             .flatten()
         },
     )
-    .await?;
+    .await;
+    let (custody, provider_account_id) = match fetched {
+        Ok(fetched) => fetched,
+        Err(error) => {
+            tracing::info!(
+                bytes = reference.ciphertext_bytes,
+                elapsed = ?started.elapsed(),
+                ?error,
+                "scoped attachment fetch: failed"
+            );
+            return Err(error.into());
+        }
+    };
+    tracing::info!(
+        bytes = reference.ciphertext_bytes,
+        elapsed = ?started.elapsed(),
+        "scoped attachment fetch: finished"
+    );
     let own = matches!(
         custody,
         PhysicalBlobOwnerKind::ScopedAttachment(_)
@@ -989,6 +1011,11 @@ async fn fetch_with_targeted_retry(
         )
         .await
         else {
+            tracing::info!(
+                room = ?room_id,
+                holder = ?holder_account_id,
+                "scoped attachment fetch: no session could be asked for to reach the holder"
+            );
             return first_attempt;
         };
         Some(service)
