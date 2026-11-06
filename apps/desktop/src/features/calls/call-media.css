@@ -10,7 +10,9 @@
     align-items:center;
     gap:var(--hub-space-2);
     min-inline-size:0;
+    /* The notice slot's own block padding below the bar would double the room's one gap. */
     margin-inline:calc(-1 * var(--hub-space-3));
+    margin-block-end:calc(-1 * var(--hub-space-2));
     padding-block:var(--hub-space-1);
     padding-inline:var(--voice-room-inset,var(--hub-space-2))
       var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));

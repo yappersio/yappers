@@ -9,6 +9,7 @@ import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { ParticipantLiveBadge } from "../screenShare/ParticipantLiveBadge";
 
@@ -324,7 +325,14 @@ export const ScopedVoiceTile = memo(function ScopedVoiceTile({
       <span data-scope="voice-tile" data-part="state" data-state={state} className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-state">
         {stateIcon(state)}
         {shownSpeaking && <Meter bars={5} />}
-        {label}
+        {state === "muted" ? (
+          <HubTooltip kind="description" content={label}>
+            <span>
+              <span aria-hidden="true">{text.mutedShort}</span>
+              <HubVisuallyHidden>{label}</HubVisuallyHidden>
+            </span>
+          </HubTooltip>
+        ) : label}
       </span>
       <span data-scope="voice-tile" data-part="level" aria-hidden="true" className="hub-has-scope hub-scope-voice-tile hub-has-part hub-part-level">
         <i />

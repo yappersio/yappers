@@ -1,5 +1,5 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
-import { MonitorUp, SlidersHorizontal, Square } from "lucide-react";
+import { MonitorUp, SlidersHorizontal, Square, Volume2 } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import {
@@ -243,7 +243,10 @@ export function ShareLiveView({
           <HubSwitch
             checked={share.sound}
             disabled={held}
-            label={text.includeSound}
+            label={<>
+              <Volume2 size={16} aria-hidden="true" />
+              <span data-type="button">{text.includeSound}</span>
+            </>}
             onCheckedChange={onSound}
           />
         </div>

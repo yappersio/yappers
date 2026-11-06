@@ -30,6 +30,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   youTag: "Sen",
   speaking: "Konuşuyor",
   muted: "Mikrofon kapalı",
+  mutedShort: "Mik. sessiz",
   deafened: "Ses kapalı",
   listening: "Dinliyor",
   linkConnecting: "Bağlanıyor…",
