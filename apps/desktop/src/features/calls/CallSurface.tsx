@@ -20,7 +20,7 @@ import "./call-media.css";
 
 /**
  * How long a collapsing stage stays mounted: no time without motion (the app's setting or the
- * system's), else just past the 180 ms collapse, for a collapse whose `transitionend` never
+ * system's), else just past the 180 ms slide out, for a collapse whose `transitionend` never
  * comes (one before the opening frame ran). `transitionend` unmounts it sooner.
  */
 export function stageUnmountDelay(appMotion: string | undefined, systemReduced: boolean) {
@@ -41,9 +41,9 @@ export function CallSurface() {
   useCallMediaStage(model?.key ?? null, expanded);
   return model && <div className="call-expansion" data-call-expansion="" data-expanded={open}
     inert={!expanded || undefined} aria-hidden={!expanded || undefined}
-    onTransitionEnd={event => { if (!expanded && event.target === event.currentTarget) {
-      setMounted(false);
-    } }}>
+    onTransitionEnd={event => {
+      if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
+    }}>
     <div className="call-expansion-inner">{mounted && <CallStage model={model} />}</div>
   </div>;
 }

@@ -32,11 +32,28 @@ import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
 /** The shape of a picture before it is known: what a screen mostly is. */
 export const DEFAULT_RATIO = 16 / 9;
 
+/** Each watch's one canvas, kept while that watch (`session`) lasts. */
+const sessionCanvases = new WeakMap<WatchController, { session: number; canvas: HTMLCanvasElement }>();
+
+/** The canvas of `session`, made and handed to the decode worker once. */
+function sessionCanvas(controller: WatchController, session: number): HTMLCanvasElement {
+  const kept = sessionCanvases.get(controller);
+  if (kept?.session === session) return kept.canvas;
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("data-scope", "stream-stage");
+  canvas.setAttribute("data-part", "canvas");
+  syncAnatomy(canvas);
+  controller.attachCanvas(canvas, session);
+  sessionCanvases.set(controller, { session, canvas });
+  return canvas;
+}
+
 /**
  * The canvas the decode worker draws to. A canvas element can be handed to a worker once, so each
- * watch (`session`) brings a new element and attaches it; the worker keeps the last picture on it.
- * Decoded frames never reach the page, so a re-render, a look switch or a move to full screen
- * neither stalls the video nor is stalled by it.
+ * watch (`session`) has one element, made the first time it shows and kept for the watch: a host
+ * that mounts anew (the picture enlarged, gone full screen and back) takes that same element, and
+ * the picture never stalls for it. Decoded frames never reach the page, so a re-render, a look
+ * switch or a move to full screen neither stalls the video nor is stalled by it.
  */
 export function StreamCanvas({ session, label, controller = watchController }: {
   session: number; label: string; controller?: WatchController;
@@ -45,13 +62,11 @@ export function StreamCanvas({ session, label, controller = watchController }: {
   useEffect(() => {
     const host = hostRef.current;
     if (host === null) return undefined;
-    const canvas = document.createElement("canvas");
-    canvas.setAttribute("data-scope", "stream-stage");
-    canvas.setAttribute("data-part", "canvas");
-    syncAnatomy(canvas);
+    const canvas = sessionCanvas(controller, session);
     host.append(canvas);
-    controller.attachCanvas(canvas, session);
-    return () => canvas.remove();
+    return () => {
+      if (canvas.parentElement === host) canvas.remove();
+    };
   }, [session, controller]);
   return (
     <div ref={hostRef} {...anatomyProps("div", {

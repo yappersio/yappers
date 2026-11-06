@@ -97,20 +97,28 @@
     min-inline-size:48px;
     min-block-size:48px;
   }
+  /*
+   * The stage opens and closes on the compositor alone: it takes its room at once (one layout),
+   * and slides and fades in over it; closing slides and fades it out before it gives the room
+   * back. Nothing of the timeline or the grid is laid out again per frame.
+   */
   .call-expansion {
-    display:grid;
-    grid-template-rows:0fr;
     flex:none;
     min-block-size:0;
-    transition:grid-template-rows var(--hub-motion-fixed-180) ease;
-  }
-  .call-expansion[data-expanded="true"] {
-    grid-template-rows:1fr;
   }
   .call-expansion-inner {
     overflow:hidden;
     min-block-size:0;
     container:call-stage / inline-size;
+    opacity:0;
+    transform:translateY(calc(-1 * var(--hub-space-3)));
+    transition:
+      opacity var(--hub-motion-fixed-180) ease,
+      transform var(--hub-motion-fixed-180) ease;
+  }
+  .call-expansion[data-expanded="true"] > .call-expansion-inner {
+    opacity:1;
+    transform:none;
   }
   .call-surface {
     --voice-pitch:160px;
@@ -292,11 +300,11 @@
     gap:var(--hub-space-2);
   }
   @media (prefers-reduced-motion:reduce) {
-    .call-expansion {
+    .call-expansion-inner {
       transition:none;
     }
   }
-  :root[data-hub-motion="reduced"] .call-expansion {
+  :root[data-hub-motion="reduced"] .call-expansion-inner {
     transition:none;
   }
 }
