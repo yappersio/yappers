@@ -55,6 +55,8 @@ import {
 import { useScopedChannelManagement } from "./useScopedChannelManagement";
 import { useScopedSidebarVoice } from "./useScopedSidebarVoice";
 import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
+import { channelMuteEntries } from "../../app/notifications/muteMenu";
+import { useNotificationPreferences } from "../../app/notifications/notificationPreferences";
 
 /** What the channel list shows of Space voice (plan slice V9), gathered by `useScopedSidebarVoice`. */
 export interface ScopedSidebarVoice {
@@ -564,8 +566,15 @@ function useRowMenuEntries(
   const navigate = useNavigate();
   const text = messages.scopedSpaces;
   const copy = messages.spaceManage;
+  const preferences = useNotificationPreferences((state) => state.preferences);
   return useMemo(
     () => {
+      // A text channel can be muted for a while; the entry follows the mute through `preferences`.
+      const mute = channel.channelType === "voice" ? [] : channelMuteEntries(spaceId, channel.channelId, {
+        ...messages.notifications.mute,
+        mute: messages.notifications.mute.muteChannel,
+        unmute: messages.notifications.mute.unmuteChannel,
+      }, preferences);
       const management = manage === null ? [] : scopedChannelMenuEntries({
             labels: { edit: copy.editChannel, settings: text.channelSettings, remove: copy.deleteChannel },
             edit: () => manage.edit(channel),
@@ -573,12 +582,13 @@ function useRowMenuEntries(
             remove: () => manage.remove(channel),
             moves: moves.menuEntries,
           });
-      if (isMobileRuntime()) return management;
+      const rows = mute.length ? [{ kind: "separator" as const, id: "mute-separator" }, ...mute] : [];
+      if (isMobileRuntime()) return [...mute, ...(mute.length && management.length ? [{ kind: "separator" as const, id: "mute-management-separator" }] : []), ...management];
       const workspace: HubMenuEntry = { id: "open-workspace", label: openWorkspaceLabel(locale), icon: <LayoutGrid size={16} aria-hidden="true" />,
         onSelect: () => { openWorkspaceSource({ accountId, source: { kind: channel.channelType === "voice" ? "voice" : "channel", spaceId, channelId: channel.channelId }, title: channel.name, locale, navigate }); } };
-      return [workspace, ...(management.length ? [{ kind: "separator" as const, id: "workspace-management-separator" }, ...management] : [])];
+      return [workspace, ...rows, ...(management.length ? [{ kind: "separator" as const, id: "workspace-management-separator" }, ...management] : [])];
     },
-    [accountId, channel, copy, locale, manage, moves.menuEntries, navigate, spaceId, text],
+    [accountId, channel, copy, locale, manage, messages.notifications.mute, moves.menuEntries, navigate, preferences, spaceId, text],
   );
 }
 

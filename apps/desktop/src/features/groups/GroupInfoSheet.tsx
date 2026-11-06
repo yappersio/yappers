@@ -29,8 +29,9 @@ import { personNameOf } from "../scopedSpaces/inviteCandidates";
 import { useGroupsCopy } from "./groupsCopy";
 import { refreshGroups } from "./groupData";
 import { GroupPhoto } from "./GroupPhoto";
-import { readChatPreferences, toggleChatFlag, useChatPreferences } from "./chatPreferences";
-import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { useChatPreferences } from "./chatPreferences";
+import { chatMuted, muteChatFor, unmuteChat } from "../../app/notifications/muteMenu";
+import { useNotificationPreferences } from "../../app/notifications/notificationPreferences";
 import { readOpenGroupInvites } from "./groupInvites";
 import { GroupFriendPicker, GroupLinkDialog, GroupRequestsDialog } from "./GroupInviteDialogs";
 import { GroupSettingsDialog } from "./GroupSettingsDialog";
@@ -96,7 +97,8 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
   const nameOf = (member: ScopedSpaceMember) => member.isLocal ? localName ?? copy.member
     : contacts.find(c => c.accountId === member.accountId)?.profile?.displayName
       ?? member.displayName ?? copy.member;
-  const key = `group:${info.groupId}` as const, muted = prefs.muted.includes(key);
+  const key = `group:${info.groupId}` as const;
+  const muted = chatMuted(useNotificationPreferences(state => state.preferences), prefs.muted, key);
   const mobile = isMobileRuntime();
   const number = new Intl.NumberFormat(localeTag);
   const exit = () => destructive(info.isOwner ? copy.deleteAsk : copy.leaveAsk,
@@ -185,9 +187,8 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
       <div className="group-card-row">
         <span className="group-card-icon" aria-hidden="true"><Bell size={18} /></span>
         <HubSwitch checked={!muted} label={copy.notifications} onCheckedChange={() => {
-          toggleChatFlag(accountId, "muted", key);
-          notificationPreferencesStore.getState().setSpaceMuted(info.groupId,
-            readChatPreferences(accountId).muted.includes(key));
+          if (muted) unmuteChat(accountId, key);
+          else muteChatFor(accountId, key, "forever");
         }} />
       </div>
       {(info.canEditInfo || admin) && mutable && <CardRow id="settings" icon={<Settings size={18} />}

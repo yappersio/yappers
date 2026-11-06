@@ -142,7 +142,7 @@ describe("beside the notification preferences", () => {
     expect([...memory.items.keys()]).toEqual([UI_SOUND_PREFERENCES_STORAGE_KEY]);
   });
 
-  it("still reads a notification document stored before the interface sounds existed", () => {
+  it("reads a notification document beside the interface sounds, untouched", () => {
     const before = {
       version: 1,
       desktop: false,
@@ -152,6 +152,7 @@ describe("beside the notification preferences", () => {
       doNotDisturb: true,
       mutedSpaces: ["space-1"],
       mutedChannels: ["space-1/general"],
+      mutedUntil: {},
     };
     expect(parseNotificationPreferences(before)).toEqual(before);
     const memory = memoryStorage({ [NOTIFICATION_PREFERENCES_STORAGE_KEY]: JSON.stringify(before) });

@@ -95,10 +95,11 @@ describe("ScopedChannelSidebar: what an account that manages channels sees (T29b
     expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(4);
   });
 
-  it("gives a reader on a phone no menu on any row, since phones have no Workspace", () => {
+  it("gives a reader on a phone a menu on the text rows only (mute), since phones have no Workspace", () => {
     vi.stubGlobal("navigator", { userAgent: "Mozilla/5.0 (Linux; Android 14)" });
     const html = render(null);
-    expect(html).not.toContain('aria-haspopup="menu"');
+    // general, random and planning; the voice Lounge has nothing to mute.
+    expect(html.match(/aria-haspopup="menu"/g)).toHaveLength(3);
   });
 
   it("gives a manager's rows an actions menu, text and voice alike", () => {

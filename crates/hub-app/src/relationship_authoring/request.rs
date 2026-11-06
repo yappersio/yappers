@@ -36,12 +36,18 @@ impl FriendRequestAuthoring<'_> {
             peer_hub_card,
             display_name,
             None,
+            false,
             created_at_ms,
             entropy,
         )
     }
 
     /// Carries replaceable live work while preserving every immutable signed R byte.
+    ///
+    /// `renew` is the person sending the request again (test 0.0.1 #62): a pending request of
+    /// this device is then withdrawn and a new one made, so a friend who ignored the old one
+    /// gets the new one as a fresh request. Without a route to the friend's devices for the
+    /// withdrawal, the pending request is sent again as it is.
     #[allow(
         clippy::too_many_arguments,
         reason = "existing friend action binds both account authorities"
@@ -54,6 +60,7 @@ impl FriendRequestAuthoring<'_> {
         peer_hub_card: &HubCard,
         display_name: FriendDisplayName,
         work: Option<RequestWork>,
+        renew: bool,
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendRequest, AcceptFriendRequestError> {
@@ -111,11 +118,18 @@ impl FriendRequestAuthoring<'_> {
                 .created_at
                 .checked_add(hub_crypto::mailbox::REQUEST_LIFETIME_MS)
                 .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;
-            if created_at_ms >= not_after {
-                let peer_manifest = crate::delivery_retry::recipient_devices::current_manifest(
-                    self.app, account, peer,
-                )
-                .map_err(|_| AcceptFriendRequestError::PeerRouteUnavailable)?;
+            let current_manifest = || {
+                crate::delivery_retry::recipient_devices::current_manifest(self.app, account, peer)
+                    .map_err(|_| AcceptFriendRequestError::PeerRouteUnavailable)
+            };
+            let withdraw_with = if created_at_ms >= not_after {
+                Some(current_manifest()?)
+            } else if renew {
+                current_manifest().ok()
+            } else {
+                None
+            };
+            if let Some(peer_manifest) = withdraw_with {
                 self.enqueue_decision(
                     device,
                     &local,

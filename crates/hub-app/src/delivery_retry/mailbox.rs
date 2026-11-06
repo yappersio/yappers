@@ -149,7 +149,48 @@ impl DeliveryRetry<'_> {
             != envelope.sender_manifest_id)
     }
 
+    /// [`Self::maintain_mailbox_copy_once`], with a DM copy's outcome logged at INFO under its
+    /// short delivery id (test 0.0.1 #52), so a log shows whether an offline friend's messages
+    /// reached the mailbox.
     pub(super) async fn maintain_mailbox_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: &DeliveryMailboxTarget,
+        envelope: &hub_core::packet::PacketEnvelope,
+        now_ms: u64,
+    ) -> Result<MailboxMaintenance, DeliveryRetryError> {
+        let direct_message = crate::message_history::is_direct_message_packet(envelope);
+        let delivery = crate::latency_trace::Short(envelope.delivery_id.as_bytes());
+        if direct_message {
+            tracing::info!(%delivery, revision = envelope.delivery_revision,
+                "dm mailbox copy: submitted");
+        }
+        let result = self
+            .maintain_mailbox_copy_once(endpoint, target, envelope, now_ms)
+            .await;
+        if direct_message {
+            match &result {
+                Ok(MailboxMaintenance::Acknowledged) => {
+                    tracing::info!(%delivery, "dm mailbox copy: acknowledged");
+                }
+                Ok(MailboxMaintenance::NotDue) => {
+                    tracing::info!(%delivery, "dm mailbox copy: already held");
+                }
+                Ok(MailboxMaintenance::Failed) => {
+                    tracing::info!(%delivery, "dm mailbox copy: failed, retried later");
+                }
+                Ok(MailboxMaintenance::Refused) => {
+                    tracing::info!(%delivery, "dm mailbox copy: refused by the mailbox");
+                }
+                Err(error) => {
+                    tracing::info!(%delivery, %error, "dm mailbox copy: failed, still pending");
+                }
+            }
+        }
+        result
+    }
+
+    async fn maintain_mailbox_copy_once(
         &self,
         endpoint: &IrohEndpoint,
         target: &DeliveryMailboxTarget,

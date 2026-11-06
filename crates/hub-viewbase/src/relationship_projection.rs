@@ -160,6 +160,18 @@ impl RequestEvent {
             Self::Closed { .. } => 4,
         }
     }
+
+    /// How the contact ranks the requests of a pair (test 0.0.1 #62): an acceptance first, then
+    /// a request still waiting, and an ignored request last, so a new request that arrives after
+    /// an ignore shows as pending instead of hiding behind the old ignored one. Within one
+    /// request [`Self::precedence`] still lets its ignore close it.
+    fn contact_rank(self) -> u8 {
+        match self {
+            Self::Accepted { .. } => 3,
+            Self::Pending { .. } => 2,
+            Self::Ignored { .. } | Self::Closed { .. } => 1,
+        }
+    }
 }
 
 pub fn project_relationship_contact(
@@ -636,15 +648,15 @@ fn project_request_contact(
             continue;
         };
         let tuple = (
-            precedence.min(3),
+            selected.contact_rank(),
             selected.node().bytes(),
             selected.requested(),
             key,
         );
         candidates.push((tuple, selected.node(), view));
     }
-    let precedence = candidates.iter().map(|(tuple, _, _)| tuple.0).max();
-    candidates.retain(|(tuple, _, _)| Some(tuple.0) == precedence);
+    let rank = candidates.iter().map(|(tuple, _, _)| tuple.0).max();
+    candidates.retain(|(tuple, _, _)| Some(tuple.0) == rank);
     let frontier = frontier_nodes(
         candidates.iter().map(|(_, node, _)| *node),
         parents,

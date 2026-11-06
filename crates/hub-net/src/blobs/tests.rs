@@ -738,6 +738,66 @@ async fn misleading_descriptor_does_not_remove_a_shared_complete_blob() {
     store.shutdown().await.unwrap();
 }
 
+/// A cancelled Space fetch's partial is removed at once, its resume lease
+/// ended; a complete blob, and a partial a pin names, stay.
+#[tokio::test]
+async fn a_cancelled_download_discards_its_partial_and_never_a_complete_blob() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("payload");
+    std::fs::write(&path, vec![19; 128 * 1024]).unwrap();
+    let source = FilesystemBlobStore::load(directory.path().join("source"))
+        .await
+        .unwrap();
+    let stored = source
+        .import_pinned_ciphertext(&path, ContentId::from_bytes([234; 32]))
+        .await
+        .unwrap();
+    assert!(
+        !source
+            .discard_partial_space_blob(stored.hash)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        source.ciphertext_status(stored.hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { .. }
+    ));
+
+    let store = FilesystemBlobStore::load(directory.path().join("partial"))
+        .await
+        .unwrap();
+    store
+        .import_partial_for_test(&source, stored.hash, stored.ciphertext_size)
+        .await
+        .unwrap();
+    assert!(store.discard_partial_space_blob(stored.hash).await.unwrap());
+    assert_eq!(
+        store.ciphertext_status(stored.hash).await.unwrap(),
+        CiphertextBlobStatus::Missing
+    );
+    assert!(
+        !matches!(store.download_lease(stored.hash).await.unwrap(), Some((_, until)) if until > 0),
+        "the resume lease ended"
+    );
+    assert!(!store.discard_partial_space_blob(stored.hash).await.unwrap());
+
+    store
+        .import_partial_for_test(&source, stored.hash, stored.ciphertext_size)
+        .await
+        .unwrap();
+    store
+        .restore_content_pin(ContentId::from_bytes([235; 32]), stored.hash)
+        .await
+        .unwrap();
+    assert!(!store.discard_partial_space_blob(stored.hash).await.unwrap());
+    assert!(matches!(
+        store.ciphertext_status(stored.hash).await.unwrap(),
+        CiphertextBlobStatus::Partial { .. }
+    ));
+    store.shutdown().await.unwrap();
+    source.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn download_intent_is_durable_and_protects_live_resumes() {
     let directory = tempfile::tempdir().unwrap();

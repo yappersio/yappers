@@ -1,9 +1,15 @@
 //! Explicit local custody removal; immutable messages and remote copies are retained.
 use crate::{AttachmentFetchIntent, HubApp};
-use hub_core::ids::{AccountId, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId};
+use hub_core::ids::{
+    AccountId, CiphertextBlobHash, ContentId, DeliveryId, RoomChannelId, RoomId, RoomOperationId,
+};
 use hub_crypto::{DeviceKeyBundle, LocalMessageDirection};
 use hub_net::{ContentPin, FilesystemBlobStore, ScopedAttachmentPin};
-use hub_store::{ContentPinReason, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind};
+use hub_store::{
+    ContentPinReason, PhysicalBlobCustody, PhysicalBlobKey, PhysicalBlobOwner,
+    PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval, PhysicalBlobRecord,
+};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, serde::Deserialize)]
@@ -165,4 +171,215 @@ pub async fn remove_download(
             .map_err(unavailable)?,
     };
     Ok(())
+}
+
+/// The held blobs one store read of the content cache covers.
+const CACHE_PAGE: usize = 256;
+
+/// What clearing the content cache would remove now: see [`clear_content_cache`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentCacheUsage {
+    pub removable_count: u64,
+    pub removable_bytes: u64,
+}
+
+/// What [`clear_content_cache`] did. `kept_count` counts the cached files it
+/// had to keep: another owner holds them, a mirrored Space keeps them, or
+/// their removal failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ContentCacheCleared {
+    pub removed_count: u64,
+    pub removed_bytes: u64,
+    pub kept_count: u64,
+}
+
+/// How the content cache holds one blob.
+enum CacheHolding {
+    /// Copies of other people's Space files nothing else keeps: the content
+    /// ids of their copy owners.
+    Removable(Vec<ContentId>),
+    /// A copy something else keeps too.
+    Kept,
+}
+
+/// The cache is the copies of other people's Space files
+/// (`PhysicalBlobOwnerKind::ScopedAttachmentCopy`). A blob another owner holds
+/// as well -- an own upload, a mirror, a DM file sharing the hash -- or a file a
+/// mirrored Space is interested in stays; `None` for a blob holding no copy.
+fn cache_holding(
+    app: &HubApp,
+    mirrored: &BTreeSet<RoomId>,
+    custody: &PhysicalBlobCustody,
+) -> Result<Option<CacheHolding>, &'static str> {
+    let mut copies = Vec::new();
+    let mut kept = false;
+    for owner in &custody.owners {
+        match owner {
+            PhysicalBlobOwnerKind::ScopedAttachmentCopy(content_id) => copies.push(*content_id),
+            _ => kept = true,
+        }
+    }
+    if copies.is_empty() {
+        return Ok(None);
+    }
+    for room in mirrored {
+        for content_id in &copies {
+            if app
+                .store()
+                .mirror_interest_observation(*room, *content_id)
+                .map_err(unavailable)?
+                .is_some()
+            {
+                kept = true;
+            }
+        }
+    }
+    Ok(Some(if kept {
+        CacheHolding::Kept
+    } else {
+        CacheHolding::Removable(copies)
+    }))
+}
+
+/// Counts what [`clear_content_cache`] would remove, one page of held blobs at
+/// a time.
+pub fn content_cache_usage(app: &Arc<HubApp>) -> Result<ContentCacheUsage, &'static str> {
+    let mirrored = app.scoped_rooms().mirrored_spaces();
+    crate::run_store_work(|| {
+        let mut usage = ContentCacheUsage::default();
+        let mut after = None;
+        loop {
+            let page = app
+                .store()
+                .physical_blobs()
+                .custody_page(after, CACHE_PAGE)
+                .map_err(unavailable)?;
+            let Some(last) = page.last() else {
+                return Ok(usage);
+            };
+            after = Some(last.record.key);
+            for custody in &page {
+                if let Some(CacheHolding::Removable(_)) = cache_holding(app, &mirrored, custody)? {
+                    usage.removable_count += 1;
+                    usage.removable_bytes = usage
+                        .removable_bytes
+                        .saturating_add(custody.record.exact_bytes);
+                }
+            }
+        }
+    })
+}
+
+/// Removes this device's copies of other people's Space files, never a DM
+/// file, an own upload, a mirrored Space's file or a blob another owner
+/// holds. Each page releases its copy owners under the content barrier, as
+/// [`remove_download`] does, then drops their scoped pins; the collection
+/// reclaims the bytes after its grace. The channels that showed a released
+/// file as available are refreshed.
+pub async fn clear_content_cache(
+    app: &Arc<HubApp>,
+    blobs: &FilesystemBlobStore,
+    current: impl Fn() -> bool + Sync,
+) -> Result<ContentCacheCleared, &'static str> {
+    let _operation = app.acquire_physical_blob_operation().await;
+    let mirrored = app.scoped_rooms().mirrored_spaces();
+    let mut cleared = ContentCacheCleared::default();
+    let mut released = BTreeSet::new();
+    let mut after = None;
+    loop {
+        let page = crate::run_store_work(|| {
+            app.content_lifecycle
+                .when_idle(|| clear_page(app, &mirrored, after, &current))
+                .ok_or(HELD)?
+        });
+        // Copies released by earlier pages stay released: refresh their cards either way.
+        let page = match page {
+            Ok(page) => page,
+            Err(error) => {
+                crate::content_resource_policy::refresh_released_cards(app, &released);
+                return Err(error);
+            }
+        };
+        let Some(next) = page.next else {
+            break;
+        };
+        after = Some(next);
+        cleared.kept_count += page.kept;
+        for (record, copies) in page.removed {
+            cleared.removed_count += 1;
+            cleared.removed_bytes = cleared.removed_bytes.saturating_add(record.exact_bytes);
+            released.insert(record.key);
+            let hash = CiphertextBlobHash::from_bytes(*record.key.as_bytes());
+            for content_id in copies {
+                let pin = ScopedAttachmentPin { content_id, hash };
+                if let Err(error) = blobs.remove_scoped_attachment_pin_if_hash(pin).await {
+                    // The collection removes a pin its blob's claim names.
+                    tracing::warn!(?error, "cleared cache copy kept its pin");
+                }
+            }
+        }
+    }
+    crate::content_resource_policy::refresh_released_cards(app, &released);
+    Ok(cleared)
+}
+
+/// One page of [`clear_content_cache`]: `next` is `None` once no held blob is
+/// left after `after`.
+struct ClearedPage {
+    next: Option<PhysicalBlobKey>,
+    removed: Vec<(PhysicalBlobRecord, Vec<ContentId>)>,
+    kept: u64,
+}
+
+fn clear_page(
+    app: &Arc<HubApp>,
+    mirrored: &BTreeSet<RoomId>,
+    after: Option<PhysicalBlobKey>,
+    current: &(impl Fn() -> bool + Sync),
+) -> Result<ClearedPage, &'static str> {
+    if !current() {
+        return Err(CHANGED);
+    }
+    let page = app
+        .store()
+        .physical_blobs()
+        .custody_page(after, CACHE_PAGE)
+        .map_err(unavailable)?;
+    let next = page.last().map(|custody| custody.record.key);
+    let now = hub_core::time::unix_now_ms().map_err(unavailable)?;
+    let mut planned = Vec::new();
+    let mut kept = 0;
+    for custody in page {
+        match cache_holding(app, mirrored, &custody)? {
+            None => {}
+            Some(CacheHolding::Kept) => kept += 1,
+            Some(CacheHolding::Removable(copies)) => planned.push((custody.record, copies)),
+        }
+    }
+    let removals = planned
+        .iter()
+        .map(|(record, copies)| PhysicalBlobOwnerRemoval {
+            key: record.key,
+            exact_bytes: record.exact_bytes,
+            owners: copies
+                .iter()
+                .map(|content_id| PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::ScopedAttachmentCopy(*content_id),
+                })
+                .collect(),
+            now_ms: now,
+        })
+        .collect::<Vec<_>>();
+    let mut failed = BTreeSet::new();
+    let released = crate::content_resource_policy::release_copies(app, &removals, &mut failed);
+    kept += failed.len() as u64;
+    let removed = planned
+        .into_iter()
+        .filter(|(record, _)| released.contains(&record.key))
+        .collect();
+    Ok(ClearedPage {
+        next,
+        removed,
+        kept,
+    })
 }

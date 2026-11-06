@@ -10,6 +10,19 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
+import {
+  MAX_TIMED_MUTES,
+  channelMuteUntilKey,
+  chatMuteKey,
+  listMuteActive,
+  nextMuteEnd,
+  parseMutedUntil,
+  spaceMuteKey,
+  sweepEnded,
+  timedMuteActive,
+  type MutedUntil,
+} from "./muteUntil";
+
 const NOTIFICATION_PREFERENCES_VERSION = 1;
 export const NOTIFICATION_PREFERENCES_STORAGE_KEY = "hub.notifications.v1";
 const NOTIFICATION_PREFERENCES_MAX_BYTES = 65_536;
@@ -35,6 +48,8 @@ export interface NotificationPreferences {
   mutedSpaces: readonly string[];
   /** The muted channels, each as `channelMuteKey`. */
   mutedChannels: readonly string[];
+  /** When the timed mutes end (`muteUntil.ts`); a mute without an entry lasts until turned off. */
+  mutedUntil: MutedUntil;
 }
 
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
@@ -46,6 +61,7 @@ export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   doNotDisturb: false,
   mutedSpaces: [],
   mutedChannels: [],
+  mutedUntil: {},
 };
 
 const DOCUMENT_KEYS = [
@@ -57,6 +73,7 @@ const DOCUMENT_KEYS = [
   "doNotDisturb",
   "mutedSpaces",
   "mutedChannels",
+  "mutedUntil",
 ] as const;
 
 /** The key a muted channel is stored under: channel ids are only unique within their Space. */
@@ -64,16 +81,82 @@ export function channelMuteKey(spaceId: string, channelId: string): string {
   return `${spaceId}/${channelId}`;
 }
 
-export function isSpaceMuted(preferences: NotificationPreferences, spaceId: string): boolean {
-  return preferences.mutedSpaces.includes(spaceId);
+export function isSpaceMuted(
+  preferences: NotificationPreferences,
+  spaceId: string,
+  now: number = Date.now(),
+): boolean {
+  return listMuteActive(
+    preferences.mutedSpaces,
+    preferences.mutedUntil,
+    spaceId,
+    spaceMuteKey(spaceId),
+    now,
+  );
 }
 
 export function isChannelMuted(
   preferences: NotificationPreferences,
   spaceId: string,
   channelId: string,
+  now: number = Date.now(),
 ): boolean {
-  return preferences.mutedChannels.includes(channelMuteKey(spaceId, channelId));
+  const key = channelMuteKey(spaceId, channelId);
+  return listMuteActive(
+    preferences.mutedChannels,
+    preferences.mutedUntil,
+    key,
+    channelMuteUntilKey(key),
+    now,
+  );
+}
+
+/** Whether a direct chat or group chat (`dm:<peer>`, `group:<id>`) is muted for a while. */
+export function isChatMutedTimed(
+  preferences: NotificationPreferences,
+  chatKey: string,
+  now: number = Date.now(),
+): boolean {
+  return timedMuteActive(preferences.mutedUntil, chatMuteKey(chatKey), now);
+}
+
+/** The Spaces whose mute is in force at `now`. */
+export function activeMutedSpaces(preferences: NotificationPreferences, now: number): string[] {
+  return preferences.mutedSpaces.filter((id) => isSpaceMuted(preferences, id, now));
+}
+
+/** The channels (as `channelMuteKey`) whose mute is in force at `now`. */
+export function activeMutedChannels(preferences: NotificationPreferences, now: number): string[] {
+  return preferences.mutedChannels.filter((key) => {
+    const [spaceId = "", channelId = ""] = key.split("/");
+    return isChannelMuted(preferences, spaceId, channelId, now);
+  });
+}
+
+/** The direct chats whose timed mute is in force at `now`, as `dm:<peer>` and `group:<id>`. */
+export function activeTimedChatMutes(preferences: NotificationPreferences, now: number): string[] {
+  return Object.keys(preferences.mutedUntil)
+    .filter((key) => key.startsWith("chat:") && preferences.mutedUntil[key]! > now)
+    .map((key) => key.slice("chat:".length));
+}
+
+/** The preferences without the timed mutes that ended by `now`; the same object if none did. */
+export function sweepEndedMutes(
+  preferences: NotificationPreferences,
+  now: number,
+): NotificationPreferences {
+  const { until, ended } = sweepEnded(preferences.mutedUntil, now);
+  if (ended.length === 0) return preferences;
+  const spaces = new Set(ended.filter((key) => key.startsWith("space:")).map((key) => key.slice(6)));
+  const channels = new Set(
+    ended.filter((key) => key.startsWith("channel:")).map((key) => key.slice(8)),
+  );
+  return {
+    ...preferences,
+    mutedSpaces: preferences.mutedSpaces.filter((id) => !spaces.has(id)),
+    mutedChannels: preferences.mutedChannels.filter((key) => !channels.has(key)),
+    mutedUntil: until,
+  };
 }
 
 /** Whether the sounds can be heard at all: switched on and not turned down to nothing. */
@@ -89,6 +172,7 @@ export function parseNotificationPreferences(input: unknown): NotificationPrefer
   if (!isRecord(input) || !hasExactKeys(input, DOCUMENT_KEYS)) return null;
   const mutedSpaces = parseMuteList(input.mutedSpaces, MAX_MUTED_SPACES);
   const mutedChannels = parseMuteList(input.mutedChannels, MAX_MUTED_CHANNELS);
+  const mutedUntil = parseMutedUntil(input.mutedUntil);
   if (
     input.version !== NOTIFICATION_PREFERENCES_VERSION ||
     typeof input.desktop !== "boolean" ||
@@ -100,7 +184,8 @@ export function parseNotificationPreferences(input: unknown): NotificationPrefer
     typeof input.showContent !== "boolean" ||
     typeof input.doNotDisturb !== "boolean" ||
     mutedSpaces === null ||
-    mutedChannels === null
+    mutedChannels === null ||
+    mutedUntil === null
   ) {
     return null;
   }
@@ -113,6 +198,7 @@ export function parseNotificationPreferences(input: unknown): NotificationPrefer
     doNotDisturb: input.doNotDisturb,
     mutedSpaces,
     mutedChannels,
+    mutedUntil,
   };
 }
 
@@ -174,8 +260,11 @@ export interface NotificationPreferencesState {
    */
   saveFailed: boolean;
   update(patch: NotificationSettingsPatch): void;
-  setSpaceMuted(spaceId: string, muted: boolean): void;
-  setChannelMuted(spaceId: string, channelId: string, muted: boolean): void;
+  /** `endsAt` (epoch ms) makes the mute end by itself; without it a mute lasts until turned off. */
+  setSpaceMuted(spaceId: string, muted: boolean, endsAt?: number): void;
+  setChannelMuted(spaceId: string, channelId: string, muted: boolean, endsAt?: number): void;
+  /** Mutes a direct or group chat until `endsAt`, or clears its timed mute with `null`. */
+  setChatMutedUntil(chatKey: string, endsAt: number | null): void;
 }
 
 export type NotificationPreferencesStore = StoreApi<NotificationPreferencesState>;
@@ -187,24 +276,57 @@ function withMute(
   max: number,
 ): readonly string[] | null {
   const present = list.includes(key);
-  if (muted === present) return null;
+  if (muted === present) return list;
   if (!muted) return list.filter((entry) => entry !== key);
   return list.length >= max || key.length === 0 || key.length > MAX_MUTE_KEY_LENGTH
     ? null
     : [...list, key];
 }
 
+/** `until` with `key` set to `endsAt`, or removed when there is none; null past the timed cap. */
+function withEnd(until: MutedUntil, key: string, endsAt: number | null): MutedUntil | null {
+  const rest = Object.fromEntries(Object.entries(until).filter(([entry]) => entry !== key));
+  if (endsAt === null) return rest;
+  return Object.keys(rest).length >= MAX_TIMED_MUTES ? null : { ...rest, [key]: endsAt };
+}
+
+/** The longest a timer may wait (a browser caps it near 24.8 days; a timed mute is at most 24 h). */
+const MAX_TIMER_MS = 2_147_483_647;
+
 export function createNotificationPreferencesStore(
   getStorage: () => Storage | null,
 ): NotificationPreferencesStore {
   return createStore<NotificationPreferencesState>()((set, get) => {
+    // One timer, set for the earliest end among the timed mutes; when it fires the ended mutes
+    // leave the lists and the store changes, which re-renders what shows them and re-pushes the
+    // background policy.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const arm = (preferences: NotificationPreferences) => {
+      clearTimeout(timer);
+      timer = undefined;
+      const next = nextMuteEnd(preferences.mutedUntil);
+      if (next === null) return;
+      timer = setTimeout(
+        () => {
+          timer = undefined;
+          const current = get().preferences;
+          const swept = sweepEndedMutes(current, Date.now());
+          if (swept === current) arm(current);
+          else commit(swept);
+        },
+        Math.min(MAX_TIMER_MS, Math.max(0, next - Date.now())),
+      );
+    };
     const commit = (preferences: NotificationPreferences) => {
       const storage = getStorage();
       const saved = writeNotificationPreferences(preferences, storage);
       set({ preferences, saveFailed: storage !== null && !saved });
+      arm(preferences);
     };
+    const initial = sweepEndedMutes(readNotificationPreferences(getStorage()), Date.now());
+    queueMicrotask(() => arm(get().preferences));
     return {
-      preferences: readNotificationPreferences(getStorage()),
+      preferences: initial,
       saveFailed: false,
       update(patch) {
         const current = get().preferences;
@@ -223,23 +345,46 @@ export function createNotificationPreferencesStore(
         if (DOCUMENT_KEYS.every((key) => next[key] === current[key])) return;
         commit(next);
       },
-      setSpaceMuted(spaceId, muted) {
+      setSpaceMuted(spaceId, muted, endsAt) {
         const current = get().preferences;
         const mutedSpaces = withMute(current.mutedSpaces, spaceId, muted, MAX_MUTED_SPACES);
-        if (mutedSpaces !== null) commit({ ...current, mutedSpaces });
-      },
-      setChannelMuted(spaceId, channelId, muted) {
-        const current = get().preferences;
-        const mutedChannels = withMute(
-          current.mutedChannels,
-          channelMuteKey(spaceId, channelId),
-          muted,
-          MAX_MUTED_CHANNELS,
+        const mutedUntil = withEnd(
+          current.mutedUntil,
+          spaceMuteKey(spaceId),
+          muted ? (endsAt ?? null) : null,
         );
-        if (mutedChannels !== null) commit({ ...current, mutedChannels });
+        if (mutedSpaces === null || mutedUntil === null) return;
+        if (mutedSpaces === current.mutedSpaces && sameEnds(mutedUntil, current.mutedUntil)) return;
+        commit({ ...current, mutedSpaces, mutedUntil });
+      },
+      setChannelMuted(spaceId, channelId, muted, endsAt) {
+        const current = get().preferences;
+        const key = channelMuteKey(spaceId, channelId);
+        const mutedChannels = withMute(current.mutedChannels, key, muted, MAX_MUTED_CHANNELS);
+        const mutedUntil = withEnd(
+          current.mutedUntil,
+          channelMuteUntilKey(key),
+          muted ? (endsAt ?? null) : null,
+        );
+        if (mutedChannels === null || mutedUntil === null) return;
+        if (mutedChannels === current.mutedChannels && sameEnds(mutedUntil, current.mutedUntil)) {
+          return;
+        }
+        commit({ ...current, mutedChannels, mutedUntil });
+      },
+      setChatMutedUntil(chatKey, endsAt) {
+        const current = get().preferences;
+        const mutedUntil = withEnd(current.mutedUntil, chatMuteKey(chatKey), endsAt);
+        if (mutedUntil === null || sameEnds(mutedUntil, current.mutedUntil)) return;
+        commit({ ...current, mutedUntil });
       },
     };
   });
+}
+
+function sameEnds(left: MutedUntil, right: MutedUntil): boolean {
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every((key) => left[key] === right[key]);
 }
 
 export const notificationPreferencesStore = createNotificationPreferencesStore(() => {

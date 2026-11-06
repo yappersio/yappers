@@ -99,6 +99,35 @@ export async function removeDownload(binding: NativeSessionBinding, row: Downloa
     expected: { fileName: row.fileName, mediaType: row.mediaType, plaintextBytes: row.plaintextBytes } });
 }
 
+/** The session's native binding, the one every download command names. */
+export async function downloadBinding(session: CurrentSession): Promise<NativeSessionBinding> {
+  const { revoked, reason, ...binding } = await currentDeviceRevocation(session);
+  if (revoked || reason !== null || !matchesSessionIdentity(binding, session)) throw { code: "download_changed" };
+  return binding;
+}
+
+export interface ContentCacheUsage { removableCount: number; removableBytes: number }
+export interface ContentCacheCleared { removedCount: number; removedBytes: number; keptCount: number }
+
+/** What the cache holds that clearing it would remove: other people's Space files on this device. */
+export async function contentCacheUsage(binding: NativeSessionBinding): Promise<ContentCacheUsage> {
+  const value = record(await invoke<unknown>("content_cache_usage", { binding }), "Content cache usage");
+  exactKeys(value, ["removableCount", "removableBytes"], "Content cache usage");
+  assertSafeCount(value.removableCount, "Content cache removable count");
+  assertSafeCount(value.removableBytes, "Content cache removable bytes");
+  return { removableCount: value.removableCount, removableBytes: value.removableBytes };
+}
+
+/** Removes other people's Space files from this device; DM files and own uploads stay. */
+export async function clearContentCache(binding: NativeSessionBinding): Promise<ContentCacheCleared> {
+  const value = record(await invoke<unknown>("clear_content_cache", { binding }), "Content cache clear");
+  exactKeys(value, ["removedCount", "removedBytes", "keptCount"], "Content cache clear");
+  assertSafeCount(value.removedCount, "Content cache removed count");
+  assertSafeCount(value.removedBytes, "Content cache removed bytes");
+  assertSafeCount(value.keptCount, "Content cache kept count");
+  return { removedCount: value.removedCount, removedBytes: value.removedBytes, keptCount: value.keptCount };
+}
+
 /**
  * The file downloads running now (test 0.0.1 #10): a DM file by its content id, a Space file by
  * its origin operation id, with the ciphertext bytes held so far.

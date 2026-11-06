@@ -29,6 +29,7 @@ import {
   scopedMemberNames,
 } from "../../features/scopedSpaces/scopedTimelineAdapter";
 import { rememberBounded } from "./boundedMemory";
+import { logSuppressed } from "./notificationGateLog";
 import { detectNewChannelMessages, type ChannelSeen } from "./channelMessages";
 import { mentionsAny } from "./mentions";
 import { channelIsSilent, decideChannelMessage } from "./notificationDecision";
@@ -100,7 +101,10 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
             (g) => g.groupId === spaceId && g.textChannelId === channelId,
           )
         : null;
-    if (groupNotificationsSilent(group, readChatPreferences(context.accountId).muted)) return;
+    if (groupNotificationsSilent(group, readChatPreferences(context.accountId).muted)) {
+      logSuppressed("channelMessage", "group_silent");
+      return;
+    }
     if (channel === null || channel.channelType !== "text") return;
     if (space !== null && (!space.isMember || space.archived)) return;
 
@@ -117,6 +121,7 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     rememberBounded(seen, key, result.seen, MAX_WATCHED_CHANNELS);
     // Late-synced history leaves the channel to the mention catch-up rather than counting as live.
     if (!result.late) observed();
+    else logSuppressed("channelMessage", "late_history");
     if (result.fresh.length === 0) return;
 
     const names = ownNames(spaceId, account.displayName);
@@ -146,7 +151,10 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       notificationLevelsStore.getState(),
       spaceId,
     );
-    if (level === "nothing" || (level === "mentions" && !mention)) return;
+    if (level === "nothing" || (level === "mentions" && !mention)) {
+      logSuppressed(mention ? "mention" : "channelMessage", `level_${level}`);
+      return;
+    }
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
     for (const message of deps.emit ? [...result.fresh].reverse() : [subject]) {
       const messageMention = mentions(message);

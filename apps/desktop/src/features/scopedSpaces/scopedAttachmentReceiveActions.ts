@@ -13,6 +13,8 @@ import { currentSessions } from "../../state/session/currentSession";
 // own doc gives for the composer's pick/remove/discard/send.
 
 import {
+  SCOPED_FETCH_CANCELLED_CODE,
+  scopedCancelAttachmentFetch,
   scopedCancelAttachmentWait,
   scopedExportAttachment,
   scopedFetchAttachment,
@@ -26,7 +28,10 @@ import { attachmentMetadataSnapshot, type AttachmentFetchPurpose, type ExpectedA
  * `waiting`: no holder could serve the file, which now waits for one (the backend fetches it on
  * its own and the card reads `waiting`); not a failure.
  */
-export type ScopedAttachmentDownloadResult = { ok: true; waiting: boolean } | { ok: false; errorCode: string };
+export type ScopedAttachmentDownloadResult =
+  | { ok: true; waiting: boolean }
+  // `cancelled`: the reader stopped the fetch; no failure to show.
+  | { ok: false; errorCode: string; cancelled?: true };
 
 export async function downloadScopedAttachment(
   spaceId: string,
@@ -47,11 +52,13 @@ export async function downloadScopedAttachment(
     });
     return { ok: true, waiting: response.waiting };
   } catch (error) {
+    const errorCode = commandErrorCode(error);
+    if (errorCode === SCOPED_FETCH_CANCELLED_CODE) return { ok: false, errorCode, cancelled: true };
     if (session?.current() && metadata.plaintextBytes >= 10 * 1024 * 1024) publishInboxEvent(session.accountId, {
       id: `download:${originOperationId}:failed`, kind: "downloadFailed", at: Date.now(), actor: "", context: metadata.fileName,
       source: { type: "status", key: `download:${originOperationId}`, route: `/spaces/${spaceId}/channels/${channelId}` }, ext: {},
     });
-    return { ok: false, errorCode: commandErrorCode(error) };
+    return { ok: false, errorCode };
   }
 }
 
@@ -65,6 +72,20 @@ export async function cancelScopedAttachmentWait(
 ): Promise<ScopedAttachmentCancelWaitResult> {
   try {
     await scopedCancelAttachmentWait(spaceId, channelId, originOperationId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** Stops a Space file's running fetch; the fetch itself then settles as cancelled. */
+export async function cancelScopedAttachmentFetch(
+  spaceId: string,
+  channelId: string,
+  originOperationId: string,
+): Promise<ScopedAttachmentCancelWaitResult> {
+  try {
+    await scopedCancelAttachmentFetch(spaceId, channelId, originOperationId);
     return { ok: true };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };

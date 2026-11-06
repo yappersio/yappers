@@ -8,6 +8,7 @@ import { isChannelOpen, isDirectOpen } from "./openConversation";
 import { inboxCopy, inboxTitle } from "./inboxCopy";
 import { deliveredNotice } from "./notificationDeliveryPolicy";
 import type { InboxDeliverySink } from "./inboxPublisher";
+import { logShown, logSuppressed } from "./notificationGateLog";
 function viewingDestination(event: InboxItem, environment: NotificationEnvironment): boolean {
   if (!environment.windowFocused() || environment.appLocked()) return false;
   const source = event.source,
@@ -39,22 +40,21 @@ export function createInboxDeliverySink(options: {
 }): InboxDeliverySink {
   let recent: number[] = [];
   return (event, delivery, original) => {
-    if (!options.current()) return;
+    if (!options.current()) return logSuppressed(event.kind, "not_current");
     const preferences = options.preferences();
-    if (preferences.doNotDisturb) return;
+    if (preferences.doNotDisturb) return logSuppressed(event.kind, "do_not_disturb");
     options.visualNotice();
     if (delivery?.sound) options.sounds.play(delivery.sound);
-    if (
-      !preferences.desktop ||
-      delivery === null ||
-      delivery?.toast === false ||
-      viewingDestination(event, options.environment)
-    )
-      return;
+    if (!preferences.desktop) return logSuppressed(event.kind, "notifications_off");
+    if (delivery === null || delivery?.toast === false)
+      return logSuppressed(event.kind, "no_toast");
+    if (viewingDestination(event, options.environment))
+      return logSuppressed(event.kind, "viewing");
     const now = options.environment.now();
     recent = recent.filter((at) => now - at < 5000);
-    if (recent.length >= 5) return;
+    if (recent.length >= 5) return logSuppressed(event.kind, "rate_limited");
     recent.push(now);
+    logShown(event.kind);
     const locale = options.locale();
     const source = event.source;
     const target =

@@ -39,6 +39,7 @@ import { respondToRequest } from "./respondToRequest";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "./removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "./unblockContact";
+import { removeIgnoredRequestConfirm } from "./removeIgnoredRequest";
 
 /**
  * People (design-system 9.6, 10.11): `PeopleNav` (collections, invite block)
@@ -147,6 +148,19 @@ export function PeopleLibrary({
     );
   }
 
+  function requestRemoveIgnored(contact: ContactSnapshot) {
+    if (contact.state !== "ignored" || contact.requestId === null) return;
+    void confirm(
+      removeIgnoredRequestConfirm(
+        contact.accountId,
+        contact.requestId,
+        contactDisplayName(contact, memberNames),
+        messages.people,
+        onSnapshot,
+      ),
+    );
+  }
+
   function requestRemoveFriend(contact: ContactSnapshot) {
     if (contact.state !== "accepted") return;
     const peerAccountId = contact.accountId;
@@ -217,6 +231,7 @@ export function PeopleLibrary({
         onBlock={openBlockContact}
         onUnblock={requestUnblock}
         onRemoveFriend={requestRemoveFriend}
+        onRemoveIgnored={requestRemoveIgnored}
         onMessage={(contact) => executeMessagesContactIntent(accountId, contact.accountId, navigate)}
         friendInviteActionAvailable={friendInviteActionAvailable}
         onAddUsingInvite={addUsingInvite}

@@ -83,6 +83,7 @@ export function failFriendRequest(
 export function friendRequestNotice(outcome: FriendRequestOutcome): "queued" | "retry_later" | null {
   switch (outcome.deliveryPath) {
     case "direct_receipt":
+    case "direct_delivered":
     case "mailbox_submitted":
       return null;
     case "deferred":
@@ -115,7 +116,7 @@ export function deriveFriendRequestOutcome(
   const kind =
     issues.length > 0
       ? "degraded"
-      : response.deliveryPath === "direct_receipt"
+      : response.deliveryPath === "direct_receipt" || response.deliveryPath === "direct_delivered"
         ? "direct_verified"
         : response.deliveryPath;
   return {

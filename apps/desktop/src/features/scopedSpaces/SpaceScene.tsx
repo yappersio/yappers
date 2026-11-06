@@ -50,6 +50,10 @@ import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scop
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { leaveSpaceMenuEntry } from "./leaveSpaceMenuEntry";
+import { spaceNotificationsMenuEntry } from "../../app/notifications/spaceNotificationsMenu";
+import { useStore } from "zustand";
+import { notificationLevelsStore } from "../../app/notifications/notificationLevels";
+import { useNotificationPreferences } from "../../app/notifications/notificationPreferences";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
@@ -613,6 +617,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   // -- region content --------------------------------------------------------------
   const joinRequests = useScopedJoinRequestCount(spaceId);
   const menuEntries: HubMenuEntry[] = [];
+  // The notifications entry shows the mute and the level, so it renders again when either changes.
+  useNotificationPreferences((state) => state.preferences);
+  useStore(notificationLevelsStore, (state) => state.levels);
   if (canInvite) {
     menuEntries.push({
       id: "invite",
@@ -651,6 +658,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       onSelect: createCategory,
     });
   }
+  menuEntries.push(spaceNotificationsMenuEntry(spaceId, messages.notifications));
   menuEntries.push({
     id: "backdrop",
     label: text.changeBackdrop,

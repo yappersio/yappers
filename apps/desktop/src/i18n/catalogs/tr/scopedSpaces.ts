@@ -119,7 +119,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   attachmentSaving: "Kaydediliyor…",
   attachmentSaved: (destination: string) => `${destination} konumuna kaydedildi`,
   attachmentDownload: "İndir",
-  attachmentDownloading: "İndiriliyor…",
   attachmentPending: "Bekleniyor…",
   attachmentUnavailable: "Kullanılamıyor",
   attachmentWaitingHolder: "Bu dosyayı tutan biri çevrimiçi olunca inecek",

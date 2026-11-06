@@ -605,7 +605,10 @@ async fn reconcile_inner(
         // retire at all: each attempt rebuilds the whole view.
         if !ordinary
             && !removal_only
-            && contact.is_none_or(|contact| contact.state != ContactState::BLOCKED)
+            // Test 0.0.1 #62: an ignored request stays listed until the reader removes it.
+            && contact.is_none_or(|contact| {
+                contact.state != ContactState::BLOCKED && contact.state != ContactState::IGNORED
+            })
             && runtime.route_reconcile.known.contains(&peer)
             && !projection.retirements().contains_key(&peer)
             && !runtime.route_reconcile.retirement_settled.contains(&peer)

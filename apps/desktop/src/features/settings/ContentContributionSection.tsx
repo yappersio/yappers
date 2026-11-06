@@ -1,4 +1,5 @@
 import { Save } from "lucide-react";
+import { ClearCacheGroup } from "./ClearCacheGroup";
 import { DownloadsPanel } from "./DownloadsPanel";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { AutoDownloadSettings } from "./AutoDownloadSettings";
@@ -58,6 +59,9 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
   const [checking, setChecking] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [noticeCode, setNoticeCode] = useState<string | null>(null);
+  /** Bumped when files go: the cache size and the downloads list are read again. */
+  const [cacheVersion, setCacheVersion] = useState(0);
+  const [listVersion, setListVersion] = useState(0);
   const loadGeneration = useRef(0);
   const pendingRead = useRef<number | null>(null);
   const actionGeneration = useRef(0);
@@ -359,7 +363,9 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
         </form>
       )}
       <AutoDownloadSettings />
-      <DownloadsPanel session={session} />
+      <ClearCacheGroup session={session} version={cacheVersion}
+        onCleared={() => { setCacheVersion((n) => n + 1); setListVersion((n) => n + 1); }} />
+      <DownloadsPanel session={session} reloadKey={listVersion} onRemoved={() => setCacheVersion((n) => n + 1)} />
     </SettingsPage>
   );
 }

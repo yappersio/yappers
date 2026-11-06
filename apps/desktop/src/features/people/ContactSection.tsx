@@ -8,6 +8,7 @@ import {
   EyeOff,
   MessageCircle,
   MoreHorizontal,
+  Trash2,
   Undo2,
   UserMinus,
 } from "lucide-react";
@@ -77,22 +78,24 @@ interface WindowMetrics {
 const FIRST_METRICS: WindowMetrics = { origin: 0, row: 44, gap: 2 };
 
 /** A People row's More and context menu entries (THEME2 adds Remove friend). */
-export type ContactMenuItemId = "ignore" | "remove-friend" | "block" | "unblock";
+export type ContactMenuItemId = "ignore" | "remove-friend" | "block" | "unblock" | "remove-ignored";
 
 /**
  * The ids of a row's menu entries, in menu order (pure): Ignore for a request
  * that can be ignored, Remove friend for an accepted friend, Block, and
- * Unblock in the Blocked collection -- each only where the list can run it.
+ * Unblock in the Blocked collection, Remove in the Ignored one -- each only where the list can
+ * run it.
  */
 export function contactMenuItemIds(
   contact: ContactSnapshot,
-  can: { removeFriend: boolean; unblock: boolean },
+  can: { removeFriend: boolean; unblock: boolean; removeIgnored: boolean },
 ): ContactMenuItemId[] {
   const ids: ContactMenuItemId[] = [];
   if (contact.canIgnore && contact.requestId !== null) ids.push("ignore");
   if (contact.state === "accepted" && can.removeFriend) ids.push("remove-friend");
   if (contact.canBlock) ids.push("block");
   if (contact.state === "blocked" && can.unblock) ids.push("unblock");
+  if (contact.state === "ignored" && contact.requestId !== null && can.removeIgnored) ids.push("remove-ignored");
   return ids;
 }
 
@@ -163,6 +166,7 @@ export function ContactSection({
   onBlock,
   onUnblock,
   onRemoveFriend,
+  onRemoveIgnored,
   onMessage,
   searchResult = false,
 }: {
@@ -191,6 +195,8 @@ export function ContactSection({
   onUnblock?(contact: ContactSnapshot): void;
   /** An accepted friend's Remove friend (a confirmation first). */
   onRemoveFriend?(contact: ContactSnapshot): void;
+  /** The Ignored collection's Remove (a confirmation first). */
+  onRemoveIgnored?(contact: ContactSnapshot): void;
   onMessage?(contact: ContactSnapshot): void;
   searchResult?: boolean;
 }) {
@@ -327,6 +333,7 @@ export function ContactSection({
     const secondaryItems: HubMenuItem[] = contactMenuItemIds(contact, {
       removeFriend: onRemoveFriend !== undefined,
       unblock: onUnblock !== undefined,
+      removeIgnored: onRemoveIgnored !== undefined,
     }).map((id): HubMenuItem => {
       switch (id) {
         case "ignore":
@@ -352,6 +359,14 @@ export function ContactSection({
             icon: <Ban aria-hidden="true" size={16} />,
             disabled: busy,
             onSelect: () => onBlock(contact),
+          };
+        case "remove-ignored":
+          return {
+            id,
+            label: messages.people.removeIgnored,
+            icon: <Trash2 aria-hidden="true" size={16} />,
+            disabled: busy,
+            onSelect: () => onRemoveIgnored?.(contact),
           };
         case "unblock":
           return {
@@ -437,6 +452,19 @@ export function ContactSection({
               ) : (
                 <Check aria-hidden="true" size={16} />
               )}
+            </button>
+          )}
+          {contact.state === "ignored" && contact.requestId !== null && onRemoveIgnored !== undefined && (
+            <button {...anatomyProps("button", {
+        "data-scope": "person-row",
+        "data-part": "action",
+        "data-action": "remove-ignored",
+        "type": "button",
+        "onClick": () => onRemoveIgnored(contact),
+        "aria-label": messages.people.removeIgnoredPerson(displayName),
+        "disabled": busy,
+      })} >
+              <Trash2 aria-hidden="true" size={16} />
             </button>
           )}
           {contact.state === "blocked" && onUnblock !== undefined && (

@@ -29,8 +29,8 @@ use crate::dm_attachments::{
 use crate::scoped_attachment_fetch::{
     ScopedAttachmentFetchError, ScopedAttachmentFetchGuards, ScopedAttachmentFetchOutcome,
     ScopedSpaceAvatarFetchError, ScopedSpaceAvatarFetchOutcome, current_reference,
-    fetch_scoped_attachment_ciphertext, fetch_scoped_member_photo_ciphertext,
-    fetch_scoped_space_avatar_ciphertext, wake_projection,
+    discard_partial_ciphertext, fetch_scoped_attachment_ciphertext,
+    fetch_scoped_member_photo_ciphertext, fetch_scoped_space_avatar_ciphertext, wake_projection,
 };
 use crate::scoped_room::{
     MirrorFetchFailure, MirrorFetchFuture, MirrorFetched, MirrorFileRequest, MirrorFileSource,
@@ -111,6 +111,35 @@ impl AccountAttachmentFetcher {
             intent,
         )
         .await
+    }
+
+    /// After the person cancelled a [`Self::fetch_scoped_attachment`] of this
+    /// attachment, its future dropped: removes the partial ciphertext the
+    /// transfer left (`crate::scoped_attachment_fetch::discard_partial_ciphertext`).
+    /// Best effort: what stays waits for the ordinary content collection.
+    pub async fn discard_cancelled_scoped_attachment(
+        &self,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        create_operation_id: RoomOperationId,
+        origin_operation_id: RoomOperationId,
+    ) {
+        let Some(blobs) = self.blobs.as_ref() else {
+            return;
+        };
+        let Ok(reference) = crate::run_store_work(|| {
+            current_reference(
+                &self.app,
+                &self.device,
+                room_id,
+                channel_id,
+                create_operation_id,
+                origin_operation_id,
+            )
+        }) else {
+            return;
+        };
+        discard_partial_ciphertext(&self.app, blobs, reference.ciphertext_blob_hash).await;
     }
 
     /// After `error` ended a [`Self::fetch_scoped_attachment`] of this attachment under

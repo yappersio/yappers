@@ -722,7 +722,7 @@ fn packet_delivery_response_from(
         packet_id: encode_id(delivery.packet_id.as_bytes()),
         delivery_path: delivery.path.into(),
         receipt_verified: matches!(delivery.path, hub_app::FriendDeliveryPath::DirectReceipt),
-        outbox_pending: !matches!(delivery.path, hub_app::FriendDeliveryPath::DirectReceipt),
+        outbox_pending: super::friendship::outbox_pending(delivery.path),
         delivery_state_degraded: delivery.delivery_state_degraded,
         snapshot_refresh_failed,
     }

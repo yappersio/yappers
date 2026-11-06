@@ -9,7 +9,7 @@ use super::{
         encode_lease, encode_owner, encode_record, lease_key, owner_key, record_key,
     },
     model::{
-        MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
+        MAX_PHYSICAL_BLOB_CUSTODY_PAGE, MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
         MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, PHYSICAL_BLOB_GC_GRACE_MS,
         PhysicalBlobApply, PhysicalBlobCustody, PhysicalBlobKey, PhysicalBlobLease,
         PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
@@ -86,6 +86,50 @@ pub(crate) fn custody_in_read(
             Ok(PhysicalBlobCustody { record, owners })
         })
         .collect()
+}
+
+/// One page of [`custody_in_read`]: at most `limit` held records after
+/// `after`, in key order. Reads the owner rows of the page alone, plus the one
+/// row that ends it.
+pub(crate) fn custody_page_in_read(
+    read: &redb::ReadTransaction,
+    after: Option<PhysicalBlobKey>,
+    limit: usize,
+) -> Result<Vec<PhysicalBlobCustody>, PhysicalBlobStoreError> {
+    if limit == 0 || limit > MAX_PHYSICAL_BLOB_CUSTODY_PAGE {
+        return Err(PhysicalBlobStoreError::InvalidLimit);
+    }
+    let start = after.map(owner_prefix_end);
+    let lower = match &start {
+        None => std::ops::Bound::Unbounded,
+        // `after` was the last possible key: nothing follows it.
+        Some(None) => return Ok(Vec::new()),
+        Some(Some(start)) => std::ops::Bound::Included(start.as_slice()),
+    };
+    let owners = read.open_table(OWNERS)?;
+    let records = read.open_table(RECORDS)?;
+    let mut page: Vec<PhysicalBlobCustody> = Vec::new();
+    for row in owners.range::<&[u8]>((lower, std::ops::Bound::Unbounded))? {
+        let (stored_key, value) = row?;
+        let (key, _) = decode_owner_key(stored_key.value())?;
+        let owner = decode_owner(key, value.value())?;
+        if owner_key(key, &owner)? != stored_key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        if let Some(last) = page.last_mut().filter(|last| last.record.key == key) {
+            last.owners.push(owner.kind);
+            continue;
+        }
+        if page.len() == limit {
+            break;
+        }
+        let record = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+        page.push(PhysicalBlobCustody {
+            record,
+            owners: vec![owner.kind],
+        });
+    }
+    Ok(page)
 }
 
 /// Marks a held record used at `now_ms` (test round 1, T38): the recency its

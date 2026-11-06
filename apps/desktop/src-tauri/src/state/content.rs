@@ -70,6 +70,21 @@ impl ContentResourceSettingsResponse {
     }
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentCacheUsageResponse {
+    removable_count: u64,
+    removable_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentCacheClearedResponse {
+    removed_count: u64,
+    removed_bytes: u64,
+    kept_count: u64,
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum ContentConditionSnapshot {
@@ -171,6 +186,58 @@ impl DesktopState {
         // A failed exact unpin may follow a durable release; refresh availability either way.
         self.revision.fetch_add(1, Ordering::AcqRel);
         result
+    }
+
+    /// What clearing the content cache would remove now: this device's copies
+    /// of other people's Space files (`hub_app::downloads::content_cache_usage`).
+    pub async fn content_cache_usage(
+        &self,
+        binding: LocalDeviceBinding,
+    ) -> Result<ContentCacheUsageResponse, &'static str> {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::StateUnavailable)
+            .await
+            .map_err(|_| "download_changed")?;
+        self.require_content_binding(context, &binding)
+            .map_err(|_| "download_changed")?;
+        let usage = hub_app::downloads::content_cache_usage(&self.app)?;
+        Ok(ContentCacheUsageResponse {
+            removable_count: usage.removable_count,
+            removable_bytes: usage.removable_bytes,
+        })
+    }
+
+    /// Removes this device's copies of other people's Space files, bound like
+    /// [`Self::remove_download`]: DM files, own uploads and files another owner
+    /// or a mirrored Space keeps stay (`hub_app::downloads::clear_content_cache`).
+    pub async fn clear_content_cache(
+        &self,
+        binding: LocalDeviceBinding,
+    ) -> Result<ContentCacheClearedResponse, &'static str> {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::StateUnavailable)
+            .await
+            .map_err(|_| "download_changed")?;
+        let blobs = self
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .cloned()
+            .ok_or("download_unavailable")?;
+        let current = || self.require_content_binding(context, &binding).is_ok();
+        if !current() {
+            return Err("download_changed");
+        }
+        let result = hub_app::downloads::clear_content_cache(&self.app, &blobs, current).await;
+        // A failed page may follow released ones; refresh availability either way.
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        let cleared = result?;
+        Ok(ContentCacheClearedResponse {
+            removed_count: cleared.removed_count,
+            removed_bytes: cleared.removed_bytes,
+            kept_count: cleared.kept_count,
+        })
     }
 
     pub async fn content_resource_settings(

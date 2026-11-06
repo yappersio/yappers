@@ -270,6 +270,54 @@ fn ignore_projects_ignored_but_concurrent_public_accept_wins() {
     );
 }
 
+/// Test 0.0.1 #62: a new request after an ignore shows as pending, not hidden behind the old
+/// ignored request; expiring the ignored request alone leaves no contact.
+#[test]
+fn a_new_request_after_an_ignore_shows_pending() {
+    let local = account(1);
+    let peer = account(2);
+    let first = requested(peer, local, 1);
+    let ignore = ignore(local, peer, &first, 2);
+    let second = requested(peer, local, 3);
+    let pair = pair(local, peer, vec![], vec![first.clone(), second.clone()]);
+
+    let result = project(&pair, policies(local, peer, &[&ignore], &pair));
+    let contact = result.contact().unwrap();
+    assert_eq!(contact.state, ContactState::PENDING);
+    assert_eq!(contact.request_id, Some(request_id(&second)));
+
+    let only_first = pair_of_one(local, peer, &first);
+    let removed = policy(
+        local,
+        4,
+        PrivateRelationshipPolicyCode::EXPIRE,
+        encode_canonical_body(&RequestExpired {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            request_id: request_id(&first),
+            peer_account: peer,
+            requested_event_id: event_id(&first),
+            ignored_operation_id: Some(operation_id(&ignore)),
+        })
+        .unwrap(),
+        vec![operation_id(&ignore)],
+        vec![event_id(&first)],
+    );
+    let result = project(
+        &only_first,
+        policies(local, peer, &[&removed, &ignore], &only_first),
+    );
+    assert!(result.contact().is_none());
+}
+
+fn pair_of_one(
+    local: AccountId,
+    peer: AccountId,
+    request: &crate::relationship_test_support::TestEvent,
+) -> RelationshipPairReduction {
+    pair(local, peer, vec![], vec![request.clone()])
+}
+
 #[test]
 fn expire_closes_pending_request() {
     let local = account(1);

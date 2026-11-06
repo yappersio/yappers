@@ -340,6 +340,7 @@
   gap: var(--hub-space-3);
 }
 .downloads-heading h3, .downloads-meta { margin: 0; }
+.downloads-heading-actions { display: flex; align-items: center; gap: var(--hub-space-2); }
 .downloads-empty { margin: 0; color: var(--hub-text-muted); }
 .downloads-scroller { max-block-size: min(60dvh, 30rem); overflow-y: auto; overscroll-behavior: contain; }
 .downloads-files { position: relative; list-style: none; margin: 0; padding: 0; }

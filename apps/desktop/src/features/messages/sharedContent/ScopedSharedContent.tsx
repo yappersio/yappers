@@ -66,11 +66,11 @@ type Local = { kind: "downloading" } | { kind: "available" } | { kind: "failed";
 export function completeScopedSharedDownload(
   held: ReadonlyMap<string, Local>,
   key: string,
-  result: { ok: true } | { ok: false; errorCode: string },
+  result: { ok: true } | { ok: false; errorCode: string; cancelled?: true },
   current: boolean,
 ): ReadonlyMap<string, Local> {
   const next = new Map(held);
-  if (!current) next.delete(key);
+  if (!current || (!result.ok && result.cancelled === true)) next.delete(key);
   else next.set(key, result.ok ? { kind: "available" } : { kind: "failed", code: result.errorCode });
   return next;
 }

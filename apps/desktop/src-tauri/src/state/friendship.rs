@@ -113,6 +113,7 @@ impl FriendControlResponse {
 #[serde(rename_all = "snake_case")]
 pub(super) enum FriendDeliveryPathSnapshot {
     DirectReceipt,
+    DirectDelivered,
     MailboxSubmitted,
     Deferred,
     DirectOnly,
@@ -513,7 +514,16 @@ impl DesktopState {
     }
 
     fn map_friend_network_error(&self, error: DesktopFriendNetworkError) -> DesktopStateError {
-        tracing::debug!(%error, "friend operation failed");
+        // Test 0.0.1 #84: the cause must show in the owner's log archive. Display text only:
+        // error kinds and short ids, never keys.
+        let mut cause = error.to_string();
+        let mut source = std::error::Error::source(&error);
+        while let Some(next) = source {
+            cause.push_str(": ");
+            cause.push_str(&next.to_string());
+            source = next.source();
+        }
+        tracing::warn!(%cause, "friend operation failed");
         if let DesktopFriendNetworkError::Friend(ref error) = error
             && friend_card_not_synced(error)
         {
@@ -547,7 +557,9 @@ impl DesktopState {
             packet_id: delivery.packet_id.map(|id| encode_id(id.as_bytes())),
             delivery_path: delivery.path.into(),
             receipt_verified: delivery.path == FriendDeliveryPath::DirectReceipt,
-            outbox_pending: delivery.path != FriendDeliveryPath::DirectReceipt,
+            // Test 0.0.1 #52: pending only while the request has reached neither the friend
+            // nor a mailbox.
+            outbox_pending: outbox_pending(delivery.path),
             local_friend_invite_prepared,
             delivery_state_degraded: delivery.delivery_state_degraded,
             network_refresh_failed,
@@ -648,12 +660,24 @@ impl From<FriendDeliveryPath> for FriendDeliveryPathSnapshot {
     fn from(path: FriendDeliveryPath) -> Self {
         match path {
             FriendDeliveryPath::DirectReceipt => Self::DirectReceipt,
+            FriendDeliveryPath::DirectDelivered => Self::DirectDelivered,
             FriendDeliveryPath::MailboxSubmitted => Self::MailboxSubmitted,
             FriendDeliveryPath::Deferred => Self::Deferred,
             FriendDeliveryPath::DirectOnly => Self::DirectOnly,
             FriendDeliveryPath::RetryLater => Self::RetryLater,
         }
     }
+}
+
+/// Whether a friend control still waits on this device: it reached neither the friend nor a
+/// mailbox (test 0.0.1 #52).
+pub(super) const fn outbox_pending(path: FriendDeliveryPath) -> bool {
+    matches!(
+        path,
+        FriendDeliveryPath::Deferred
+            | FriendDeliveryPath::DirectOnly
+            | FriendDeliveryPath::RetryLater
+    )
 }
 
 #[cfg(test)]

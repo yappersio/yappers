@@ -49,6 +49,11 @@ export const peopleMessages: MessageCatalog["people"] = {
   unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
   unblockDetail: "Arkadaşlık geri gelmez; istersen yeni istek gönderebilirsin.",
   unblockNotBlocked: "Bu kişi artık engelli değil.",
+  removeIgnored: "Kaldır",
+  removeIgnoredPerson: (name: string) => `${name} kişisinin isteğini kaldır`,
+  removeIgnoredTitle: "Bu istek kaldırılsın mı?",
+  removeIgnoredDetail: (name: string) => `${name} daha sonra yeni bir istek gönderebilir.`,
+  removeIgnoredGone: "Bu istek artık yok sayılmıyor.",
   removeFriend: "Arkadaşlıktan çıkar",
   removeFriendTitle: (name: string) => `${name} arkadaşlıktan çıkarılsın mı?`,
   removeFriendDetail:

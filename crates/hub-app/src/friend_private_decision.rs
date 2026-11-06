@@ -7,7 +7,7 @@ use hub_core::{
     relationship_policy::{
         ContactBlocked, ContactUnblocked, PrivateOperationParents, PrivateRelationshipParents,
         PrivateRelationshipPolicyBody, PrivateRelationshipPolicyPayload, RelationshipRetired,
-        RequestIgnored,
+        RequestExpired, RequestIgnored,
     },
     wire::{ContactState, DeviceOperationKind, PrivateRelationshipPolicyCode, WireVersion},
 };
@@ -34,6 +34,9 @@ pub struct FriendPrivateDecisionAuthoring<'app> {
 pub enum FriendPrivateDecisionKind {
     Ignored,
     Blocked,
+    /// An ignored request taken off the Ignored list (test 0.0.1 #62): an EXPIRE of it, so no
+    /// contact remains and the person may send a new request later.
+    Removed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +139,29 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             peer_account,
             Some(request_id),
             FriendPrivateDecisionKind::Ignored,
+            created_at_ms,
+            SettleWait::Wait,
+        )?;
+        // Test 0.0.1 #62: an ignored request stays on the Ignored list, where it can still be
+        // accepted or removed; only Remove (or a full request window) retires the pair.
+        Ok(outcome)
+    }
+
+    /// Removes the ignored request `request_id` of `peer_account` from the Ignored list (test
+    /// 0.0.1 #62): a signed EXPIRE that names the ignore, after which no contact stands and the
+    /// person may send a new request.
+    pub fn remove_ignored(
+        &self,
+        device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        request_id: FriendRequestId,
+        created_at_ms: u64,
+    ) -> Result<FriendPrivateDecisionOutcome, FriendPrivateDecisionError> {
+        let outcome = self.apply(
+            device,
+            peer_account,
+            Some(request_id),
+            FriendPrivateDecisionKind::Removed,
             created_at_ms,
             SettleWait::Wait,
         )?;
@@ -787,7 +813,7 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
             // Plan slice S40b: a block names every request of the pair, so it
             // closes each one and its unblock restores no friendship.
             let relationship_parents = match kind {
-                FriendPrivateDecisionKind::Ignored => {
+                FriendPrivateDecisionKind::Ignored | FriendPrivateDecisionKind::Removed => {
                     let (_, requested) = context
                         .request
                         .ok_or(FriendPrivateDecisionError::RelationshipUnavailable)?;
@@ -842,6 +868,18 @@ impl<'app> FriendPrivateDecisionAuthoring<'app> {
                             view.blocks().get(&peer_account)
                                 == Some(&operation.unsigned.operation_id)
                         }
+                        FriendPrivateDecisionKind::Removed => !view
+                            .checkpoint()
+                            .snapshot
+                            .id_body
+                            .contacts
+                            .as_slice()
+                            .iter()
+                            .any(|contact| {
+                                contact.peer_account == peer_account
+                                    && contact.state == ContactState::IGNORED
+                                    && contact.request_id == request_id
+                            }),
                     };
                     if !applied {
                         return Err(FriendPrivateDecisionError::OperationRejected);
@@ -939,7 +977,10 @@ fn decision_context(
     let request = contact
         .and_then(|contact| contact.request_id)
         .zip(requested.map(|requested| requested.event_id));
-    if kind == FriendPrivateDecisionKind::Ignored {
+    if matches!(
+        kind,
+        FriendPrivateDecisionKind::Ignored | FriendPrivateDecisionKind::Removed
+    ) {
         let (Some((request_id, _)), Some(requested)) = (request, requested) else {
             return Err(FriendPrivateDecisionError::RelationshipUnavailable);
         };
@@ -981,6 +1022,8 @@ fn state_matches(state: ContactState, kind: FriendPrivateDecisionKind) -> bool {
     match kind {
         FriendPrivateDecisionKind::Ignored => state == ContactState::IGNORED,
         FriendPrivateDecisionKind::Blocked => state == ContactState::BLOCKED,
+        // A removed request leaves no contact to match; one still shown is not removed.
+        FriendPrivateDecisionKind::Removed => false,
     }
 }
 
@@ -992,6 +1035,7 @@ fn require_transition(
         FriendPrivateDecisionKind::Ignored => state == Some(ContactState::PENDING),
         // Plan slice S40c: anyone may be blocked, a contact or not.
         FriendPrivateDecisionKind::Blocked => state != Some(ContactState::BLOCKED),
+        FriendPrivateDecisionKind::Removed => state == Some(ContactState::IGNORED),
     };
     allowed
         .then_some(())
@@ -1048,12 +1092,33 @@ fn build_operation(
                 request_id: context.request.map(|(request_id, _)| request_id),
             })?,
         ),
+        FriendPrivateDecisionKind::Removed => {
+            let (request_id, requested_event_id) = context
+                .request
+                .ok_or(FriendPrivateDecisionError::RelationshipUnavailable)?;
+            (
+                PrivateRelationshipPolicyCode::EXPIRE,
+                encode_canonical_body(&RequestExpired {
+                    ext: Default::default(),
+                    version: WireVersion::new(),
+                    request_id,
+                    peer_account: context.peer_account,
+                    requested_event_id,
+                    ignored_operation_id: context.existing_policy,
+                })?,
+            )
+        }
+    };
+    // An expiry of an ignored request names the ignore it ends.
+    let operation_parents = match kind {
+        FriendPrivateDecisionKind::Removed => context.existing_policy.into_iter().collect(),
+        _ => Vec::new(),
     };
     let payload = PrivateRelationshipPolicyPayload {
         ext: Default::default(),
         version: WireVersion::new(),
         policy_kind,
-        operation_parents: PrivateOperationParents::new(Vec::new())?,
+        operation_parents: PrivateOperationParents::new(operation_parents)?,
         relationship_parents: PrivateRelationshipParents::new(relationship_parents)?,
         body: PrivateRelationshipPolicyBody::new(body)?,
     };
