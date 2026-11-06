@@ -5,6 +5,9 @@ import { currentSessions, useCurrentSession, type CurrentSession } from "../../s
 import { connectedBindingKey } from "./connectedPeersModel";
 import { createConnectedPeersQuery, type ConnectedPeersQueryState } from "./connectedPeersQuery";
 
+/** The live reading's pace in a focused window, and while the window is visible but unfocused. */
+const POLL_MS = 5_000;
+const UNFOCUSED_POLL_MS = 60_000;
 const empty: ConnectedPeersQueryState = { status: "idle", snapshot: null, refreshing: false, errorCode: null };
 const entries = new Map<string, ReturnType<typeof makeEntry>>();
 function networkReady() {
@@ -23,19 +26,30 @@ function makeEntry(session: CurrentSession) {
     visible: () => document.visibilityState !== "hidden",
   });
   let users = 0, timer: ReturnType<typeof setInterval> | null = null;
-  const visible = () => {
+  /** Polls while visible: every POLL_MS when focused, UNFOCUSED_POLL_MS when not; reads at once unless only focus left. */
+  const poll = (read: boolean) => {
     if (timer !== null) clearInterval(timer);
     timer = null;
-    if (document.visibilityState !== "hidden") {
-      void query.refresh(); timer = setInterval(() => void query.refresh(), 5_000);
-    }
+    if (document.visibilityState === "hidden") return;
+    if (read) void query.refresh();
+    timer = setInterval(() => void query.refresh(), document.hasFocus() ? POLL_MS : UNFOCUSED_POLL_MS);
   };
+  const shown = () => poll(true);
+  const blurred = () => poll(false);
   return { query, hold() {
-    if (++users === 1) { query.start(); visible(); document.addEventListener("visibilitychange", visible); }
+    if (++users === 1) {
+      query.start(); shown();
+      document.addEventListener("visibilitychange", shown);
+      window.addEventListener("focus", shown);
+      window.addEventListener("blur", blurred);
+    }
     return () => {
       if (--users === 0) {
         if (timer !== null) clearInterval(timer); timer = null;
-        document.removeEventListener("visibilitychange", visible); query.stop();
+        document.removeEventListener("visibilitychange", shown);
+        window.removeEventListener("focus", shown);
+        window.removeEventListener("blur", blurred);
+        query.stop();
       }
     };
   }, unused: () => users === 0 };

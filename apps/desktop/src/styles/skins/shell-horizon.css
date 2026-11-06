@@ -2286,9 +2286,10 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Materials: tinted glass has no frost (the tint thickens); solid glass is opaque.             */
+/* Materials: tinted glass has no frost (the tint thickens); solid glass is opaque; the phone    */
+/* keeps its surfaces unfiltered (styles/materials/surfaces.css).                                */
 
-:root:is([data-hub-material="tinted"], [data-hub-material="solid"]).hub-exp-horizon {
+:root:is([data-hub-material="tinted"], [data-hub-material="solid"], [data-mobile-runtime]).hub-exp-horizon {
   --horizon-ornament-frost: none;
 }
 

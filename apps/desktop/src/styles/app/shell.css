@@ -60,6 +60,13 @@
   display: contents;
 }
 
+/* The nav column's width is read only by the layout's own grid: not inherited, so a change (the
+   Canvas folding its column) restyles the layout alone, never everything inside it. */
+@property --_nav-w {
+  syntax: "*";
+  inherits: false;
+}
+
 .hub-scope-shell.hub-part-layout {
   --_nav-w: var(--hub-layout-nav-w);
   --_chrome-h: var(--hub-layout-chrome-h);

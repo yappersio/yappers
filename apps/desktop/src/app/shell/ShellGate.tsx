@@ -3,6 +3,8 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { adoptOnboardingMode, readChatPreferences, useChatPreferences, setChatMode } from "../../features/groups/chatPreferences";
 import { RefreshCw } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -13,8 +15,8 @@ import { RouterProvider } from "react-router/dom";
 
 import { retryStartupOpen, type AppSnapshot } from "../../bridge/backend";
 import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
-import { OnboardingRoute } from "../../features/onboarding/OnboardingRoute";
-import { shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
+import { PreProductFrame } from "../../features/onboarding/PreProductFrame";
+import { HandoffHost, shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
 import {
   IdentityGlass,
   OnboardingStage,
@@ -31,8 +33,22 @@ import type { LoadState } from "../../state/canonical/canonicalStore";
 import { AppContent } from "../AppStates";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import { activateProductAccount, productRouter } from "../router/router";
-import { HandoffSlot } from "./HandoffSlot";
-import { PreProductChrome, WindowChromeStrip } from "./WindowChromeStrip";
+import { HandoffSlot, registerHandoff } from "./HandoffSlot";
+import { PreProductChrome, WindowChromeStrip, registerPreProductChrome } from "./WindowChromeStrip";
+
+// P10's pre-product strip and handoff fill P2A's slots before the gate renders anything (every
+// pre-product frame shows the strip; the onboarding flows themselves load on demand).
+registerPreProductChrome(PreProductFrame);
+registerHandoff(HandoffHost);
+
+/**
+ * The onboarding flows, a chunk only a new or restoring device loads. While it loads (a few ms from
+ * the app's own files) the look's stage and its empty identity glass show, as the startup state
+ * shows nothing for its first 300 ms.
+ */
+const OnboardingRoute = lazy(() => import("../../features/onboarding/OnboardingRoute").then((module) => ({
+  default: module.OnboardingRoute,
+})));
 
 interface ShellGateProps {
   state: LoadState;
@@ -75,7 +91,9 @@ export function ShellGate({
       stage.kind === "profile_required" ? "profile" : stage.kind;
     return (
       <GateFrame refreshDisabled identityRole={identityRole}>
-        <OnboardingRoute state={state} onSnapshot={onSnapshot} />
+        <Suspense fallback={null}>
+          <OnboardingRoute state={state} onSnapshot={onSnapshot} />
+        </Suspense>
       </GateFrame>
     );
   }

@@ -128,6 +128,8 @@ function useGlassClip(root: RefObject<HTMLDivElement | null>, route: string, idl
       soft: GLASS_PANELS.soft.flatMap((selector) => [...shell.querySelectorAll<HTMLElement>(selector)]),
       deep: GLASS_PANELS.deep.flatMap((selector) => [...shell.querySelectorAll<HTMLElement>(selector)]),
     };
+    // An unchanged clip is not written again (a write re-rasters the full-window glass layer).
+    const written = { soft: "", deep: "" };
     const measure = () => {
       const box = element.getBoundingClientRect();
       const scale = box.width === 0 ? 1 : element.offsetWidth / box.width;
@@ -146,7 +148,10 @@ function useGlassClip(root: RefObject<HTMLDivElement | null>, route: string, idl
             );
           })
           .join("");
-        element.style.setProperty(`--night-glass-clip-${depth}`, path === "" ? "inset(100%)" : `path("${path}")`);
+        const clip = path === "" ? "inset(100%)" : `path("${path}")`;
+        if (clip === written[depth]) continue;
+        written[depth] = clip;
+        element.style.setProperty(`--night-glass-clip-${depth}`, clip);
       }
     };
     measure();

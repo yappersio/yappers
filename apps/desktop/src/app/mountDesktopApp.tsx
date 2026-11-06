@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { profilePreview } from "../dev/PreviewProfiler";
 
+import { loadCatalog, loadedCatalog } from "../i18n/catalogs/loadCatalog";
 import { I18nProvider } from "../i18n/I18nProvider";
 import { readLocalePreference, resolveLocalePreference } from "../i18n/localePreference";
 import { HubMotionProvider } from "../shared/ui/motion/HubMotionProvider";
@@ -27,7 +28,8 @@ export function mountDesktopApp(container: HTMLElement): void {
   const roots = createLayerRoots(document);
   const preference = readLocalePreference();
   const systemLanguages = navigator.languages ?? [navigator.language];
-  document.documentElement.lang = resolveLocalePreference(preference, systemLanguages);
+  const locale = resolveLocalePreference(preference, systemLanguages);
+  document.documentElement.lang = locale;
   // The native context menu is suppressed app-wide; Hub's own menus replace it.
   const suppressNativeMenu = (event: MouseEvent) => {
     event.preventDefault();
@@ -37,22 +39,30 @@ export function mountDesktopApp(container: HTMLElement): void {
     document.removeEventListener("contextmenu", suppressNativeMenu, { capture: true });
     removeGuard();
   };
-  desktopRoot = createRoot(container);
-  desktopRoot.render(profilePreview("desktop",
-    <StrictMode>
-      <I18nProvider initialPreference={preference} systemLanguages={systemLanguages}>
-        <HubMotionProvider>
-          <LayerProvider roots={roots}>
-            <SnapshotOwner>
-              <App />
-            </SnapshotOwner>
-            <DesktopContextMenuOwner root={document} />
-            <TruncationTooltipHost />
-          </LayerProvider>
-        </HubMotionProvider>
-      </I18nProvider>
-    </StrictMode>,
-  ));
+  const root = createRoot(container);
+  desktopRoot = root;
+  const render = () => {
+    if (desktopRoot !== root) return;
+    root.render(profilePreview("desktop",
+      <StrictMode>
+        <I18nProvider initialPreference={preference} systemLanguages={systemLanguages}>
+          <HubMotionProvider>
+            <LayerProvider roots={roots}>
+              <SnapshotOwner>
+                <App />
+              </SnapshotOwner>
+              <DesktopContextMenuOwner root={document} />
+              <TruncationTooltipHost />
+            </LayerProvider>
+          </HubMotionProvider>
+        </I18nProvider>
+      </StrictMode>,
+    ));
+  };
+  // A Turkish device fetches its catalog first (a few ms from the app's own files); English is
+  // always at hand. A failed fetch still renders, in English.
+  if (loadedCatalog(locale) !== null) render();
+  else void loadCatalog(locale).then(render, render);
 }
 
 export function unmountDesktopApp(): void {

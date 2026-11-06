@@ -57,6 +57,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("catalog loading", () => {
+  it("holds English from the start and loads Turkish once, on demand", async () => {
+    vi.resetModules();
+    const fresh = await import("./catalogs/loadCatalog");
+    expect(fresh.loadedCatalog("en")?.settings.languageNames.en).toBe("English");
+    expect(fresh.loadedCatalog("tr")).toBeNull();
+    const first = fresh.loadCatalog("tr");
+    expect(fresh.loadCatalog("tr")).toBe(first);
+    expect((await first).settings.languageNames.tr).toBe("Türkçe");
+    expect(fresh.loadedCatalog("tr")).toBe(await first);
+  });
+});
+
 describe("I18nProvider locale resolution", () => {
   it("uses an explicit English preference regardless of system languages", () => {
     const value = renderWith("en", ["tr-TR"]);

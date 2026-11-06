@@ -9,7 +9,7 @@
 
 import type { TextureCache } from "../../../theme/themePack";
 import { PORTAL_LAYER_ATTRIBUTE } from "../../../ui/portal/types";
-import { paintFrost, paintWorld, type FrostBox } from "../world";
+import { frostShown, paintFrost, paintWorld, type FrostBox } from "../world";
 import { syncAnatomy } from "../../../ui/anatomy";
 
 /**
@@ -144,6 +144,7 @@ export async function paintDestination(
     const into = destination.panes[name];
     into.other.hidden = !copyCanvas(source.panes[name].own, into.other);
     const box = groupBox(into.group);
+    frostShown.delete(into.own);
     into.own.hidden =
       keys === null || box === null || !paintFrost(into.own, keys.glass, textures, box, target);
   }

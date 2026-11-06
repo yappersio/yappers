@@ -1,7 +1,8 @@
 // The phone's ambient budget (mobile overhaul, F8): a mobile kit's ambient loops go through the
 // shared policy (appearance setting, reduced motion, hidden window, idle, portals), and at most
 // MOBILE_AMBIENT_LIMIT of them run at once; a loop past the limit shows its static frame. The
-// shell also pauses every loop while the software keyboard is open and while a list scrolls.
+// shell also pauses every loop while the software keyboard is open (and the policy, as on the
+// desktop, while a list scrolls).
 
 import { useEffect, type RefObject } from "react";
 import { useStore } from "zustand";
@@ -64,30 +65,19 @@ export function useMobileAmbientLoop(
   }, [mode, ref]);
 }
 
-/** Pauses ambient loops while the keyboard is open and for 200 ms after any scroll. */
+/** Pauses ambient loops while the software keyboard is open (the policy itself pauses them during scrolls). */
 export function installMobileAmbientHolds(root: HTMLElement): () => void {
   let keyboard: (() => void) | null = null;
-  let scroll: (() => void) | null = null;
-  let timer = 0;
   const syncKeyboard = () => {
     const open = root.dataset.mobileKeyboard === "open";
     if (open && keyboard === null) keyboard = holdAmbient();
     if (!open && keyboard !== null) { keyboard(); keyboard = null; }
   };
-  const onScroll = () => {
-    scroll ??= holdAmbient();
-    window.clearTimeout(timer);
-    timer = window.setTimeout(() => { scroll?.(); scroll = null; }, 200);
-  };
   const observer = new MutationObserver(syncKeyboard);
   observer.observe(root, { attributes: true, attributeFilter: ["data-mobile-keyboard"] });
-  document.addEventListener("scroll", onScroll, { capture: true, passive: true });
   syncKeyboard();
   return () => {
     observer.disconnect();
-    document.removeEventListener("scroll", onScroll, true);
-    window.clearTimeout(timer);
     keyboard?.();
-    scroll?.();
   };
 }

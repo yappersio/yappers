@@ -223,10 +223,11 @@
     transform-origin: 50% 46%;
   }
 
+  /* The drift's own animation composites this layer while it runs; at rest (ambient low or off,
+     reduced motion) it stays part of the world's picture, one full-screen layer fewer. */
   .hub-scope-world.hub-part-world-layer {
     position: absolute;
     inset: 0;
-    will-change: transform;
   }
 
   .hub-scope-world:is(.hub-part-place, .hub-part-soft) {

@@ -167,10 +167,17 @@ export function worldCanvasGeneration(canvas: HTMLCanvasElement): number {
   return paintGeneration.get(canvas) ?? 0;
 }
 
+/**
+ * What each glass pane's own frost canvas last showed (WorldBackdrop's `paintPanes` skips a repaint
+ * of the same); clearing a canvas, or a portal painting one itself, forgets it.
+ */
+export const frostShown = new WeakMap<HTMLCanvasElement, string>();
+
 /** Invalidate pending clones before releasing this canvas's own backing, never a cache original. */
 export function clearWorldCanvas(canvas: HTMLCanvasElement): void {
   paintGeneration.set(canvas, (paintGeneration.get(canvas) ?? 0) + 1);
   painted.delete(canvas);
+  frostShown.delete(canvas);
   canvas.width = 0;
   canvas.height = 0;
 }
