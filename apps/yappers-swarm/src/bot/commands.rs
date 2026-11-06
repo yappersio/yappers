@@ -404,6 +404,15 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .unwrap_or_default();
             Ok(to_json(&bot.state.remove_devices(targets).await?)?)
         }
+        "backdated" => swarm_hooks::backdated_record(
+            &bot.state,
+            a.str("kind")?,
+            a.str("spaceId")?,
+            a.str("target")?,
+            a.u64_or("createdAtMs", 0),
+        )
+        .await
+        .map_err(|e| CmdError::new("backdated", e)),
         "enable_admin" => {
             bot.state.enable_device_admin(a.str("words")?).await?;
             Ok(json!({}))

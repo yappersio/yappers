@@ -349,6 +349,59 @@ pub async fn restore_finish(
         .map_err(|e| e.code.to_owned())
 }
 
+/// ADR 0062 attack drill: signs, as this device, a record dated `created_at_ms` -- a channel
+/// post (`kind` "post", `target` the channel), a kick (`kind` "kick", `target` the subject
+/// account) or an ownership transfer (`kind` "transfer", `target` the new owner) -- as a thief
+/// holding a removed device would, with whatever date it chooses.
+pub async fn backdated_record(
+    state: &DesktopState,
+    kind: String,
+    space: String,
+    target: String,
+    created_at_ms: u64,
+) -> Result<serde_json::Value, String> {
+    let room =
+        super::scoped_spaces::parse_scoped_room_id(&space).map_err(|_| "invalid Space ID")?;
+    let device = state
+        .bind_device_for_write(
+            super::DesktopStateError::DeviceUnlock,
+            super::scoped_spaces::scoped_stale_binding,
+        )
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    let rooms = state.app.scoped_rooms();
+    let operation = match kind.as_str() {
+        "post" => {
+            let channel = super::scoped_spaces::parse_scoped_channel_id(&target)
+                .map_err(|_| "invalid channel ID")?;
+            rooms
+                .send_text(
+                    device.signing_device(),
+                    room,
+                    channel,
+                    "backdated [n:dead00000001]",
+                    created_at_ms,
+                )
+                .map_err(|e| format!("{e:?}"))?
+                .operation_id
+        }
+        "kick" => {
+            let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
+            rooms
+                .kick_member(device.signing_device(), room, subject, created_at_ms)
+                .map_err(|e| format!("{e:?}"))?
+        }
+        "transfer" => {
+            let subject = super::parse_account_id(&target).map_err(|_| "invalid account ID")?;
+            rooms
+                .transfer_ownership(device.signing_device(), room, subject, created_at_ms)
+                .map_err(|e| format!("{e:?}"))?
+        }
+        _ => return Err("unknown backdated kind".to_owned()),
+    };
+    Ok(serde_json::json!({ "operationId": super::encode_id(operation.as_bytes()) }))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -13,6 +13,10 @@ use super::{
 /// The windows the removal dialog offers: one hour, one day and one week.
 const CLEANUP_WINDOWS_MS: [u64; 3] = [3_600_000, 86_400_000, 604_800_000];
 
+/// How many deletes go out before the cleanup pauses, and for how long.
+const CLEANUP_BATCH: usize = 25;
+const CLEANUP_PAUSE: std::time::Duration = std::time::Duration::from_millis(250);
+
 type DeviceMessages = (Vec<ScopedDeviceMessage>, Vec<(AccountId, DeliveryId)>);
 
 impl DesktopState {
@@ -44,19 +48,26 @@ impl DesktopState {
             .await?;
         let mut deleted = 0_usize;
         if !spaces.is_empty() {
-            let now = now_ms()?;
             let device = self
                 .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
                 .await?;
-            deleted += hub_app::run_store_work(|| {
-                self.app.scoped_rooms().delete_device_messages(
-                    device.signing_device(),
-                    &spaces,
-                    now,
-                )
-            });
+            // F4: paced batches, so a week of messages never floods the device or the network.
+            for batch in spaces.chunks(CLEANUP_BATCH) {
+                let now = now_ms()?;
+                deleted += hub_app::run_store_work(|| {
+                    self.app.scoped_rooms().delete_device_messages(
+                        device.signing_device(),
+                        batch,
+                        now,
+                    )
+                });
+                tokio::time::sleep(CLEANUP_PAUSE).await;
+            }
         }
-        for (peer, delivery) in dms {
+        for (index, (peer, delivery)) in dms.into_iter().enumerate() {
+            if index > 0 && index % CLEANUP_BATCH == 0 {
+                tokio::time::sleep(CLEANUP_PAUSE).await;
+            }
             match self
                 .delete_direct_message(encode_id(peer.as_bytes()), encode_id(delivery.as_bytes()))
                 .await

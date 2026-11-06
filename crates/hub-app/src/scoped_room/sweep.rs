@@ -876,6 +876,7 @@ async fn watch_room(
                 source_retry = true;
                 match changed {
                     Ok(account_id) if Some(account_id) == own => {
+                        fix_device_pasts(&app, &device, room_id);
                         let accounts = Some(BTreeSet::from([account_id]));
                         let target = SweepTarget::devices_of(accounts, true);
                         due = Some(join_due(due.take(), target, 0, account_id.into_bytes()));
@@ -1051,6 +1052,22 @@ fn attest_checkpoints(
         {
             tracing::warn!(room = ?room_id, ?error, "scoped checkpoint: attesting it failed");
         }
+    }
+}
+
+/// ADR 0062 R3: fixes, as `device`, the pasts of its account's removed
+/// devices in `room_id` once caught up there
+/// ([`ScopedRoomUseCases::complete_device_past_fixes`]); else the next equal
+/// digest from a peer of another account does. A failure is logged.
+pub(super) fn fix_device_pasts(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId) {
+    let Some(now_ms) = current_time_ms() else {
+        return;
+    };
+    if let Err(error) = app
+        .scoped_rooms()
+        .complete_device_past_fixes(device, room_id, now_ms)
+    {
+        tracing::warn!(room = ?room_id, ?error, "scoped sweep: fixing a removed device's past failed");
     }
 }
 

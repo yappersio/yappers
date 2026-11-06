@@ -7,7 +7,9 @@
 use hub_core::ids::{DeviceId, RoomChannelId, RoomId, RoomOperationId};
 use hub_crypto::DeviceKeyBundle;
 
-use super::{ScopedRoomError, ScopedRoomUseCases, governance, index, projection};
+use hub_core::room_scope::{RoomScopeKind, derive_room_scope_id};
+
+use super::{ScopedRoomError, ScopedRoomUseCases, governance, index};
 
 /// One message a removed device wrote that the cleanup deletes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,20 +30,30 @@ impl ScopedRoomUseCases {
         since_ms: u64,
     ) -> Result<Vec<ScopedDeviceMessage>, ScopedRoomError> {
         let account_id = self.local_account_id()?;
+        let store = self.app.store();
         let mut messages = Vec::new();
-        for room_id in self.app.store().room_scoped_known_rooms()? {
+        for room_id in store.room_scoped_known_rooms()? {
             let Ok(state) = governance::state(&self.app, room_id) else {
                 continue;
             };
             if !state.is_member(account_id) {
                 continue;
             }
-            for channel_id in projection::known_channel_ids(&self.app, room_id)? {
+            // F4: only the account's own writer lanes, each walked down the removed device's
+            // chain from its tip.
+            for scope in store.room_scoped_known_scopes(room_id)? {
+                let Some(channel_id) = scope.channel_id else {
+                    continue;
+                };
+                if scope.kind != RoomScopeKind::WRITER_LANE
+                    || scope.subject_account_id != Some(account_id)
+                {
+                    continue;
+                }
                 let creates = index::device_creates_since(
                     &self.app,
                     room_id,
-                    channel_id,
-                    account_id,
+                    derive_room_scope_id(&scope)?,
                     (device_id, device_generation),
                     since_ms,
                 )?;

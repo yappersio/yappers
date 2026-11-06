@@ -867,6 +867,10 @@ struct RepairState {
     operations: u64,
     /// The topics pulled, each by one session.
     pulls: BTreeMap<RoomScopeId, PullHold>,
+    /// ADR 0062 R6: operations this device refused for good (a removed
+    /// device's), the newest [`MAX_REMEMBERED_REFUSALS`], never wanted again.
+    refused: VecDeque<RoomOperationId>,
+    refused_ids: BTreeSet<RoomOperationId>,
     /// A claim of `pulls` was given back since the state was last changed:
     /// the room's sessions must hear of it.
     returned: bool,
@@ -1393,6 +1397,9 @@ impl RepairState {
         advertisers: &[SessionKey],
         not_before: Instant,
     ) {
+        if self.refused_ids.contains(&operation_id) {
+            return;
+        }
         if let Some(key) = self.named.get(&operation_id).copied()
             && let Some(repair) = self.repairs.get_mut(&key)
         {
@@ -2281,6 +2288,9 @@ struct WantFrame {
 /// One room's [`RepairState`], the notification its driver waits on, and how
 /// many topic pull claims were given back, which the room's sessions follow
 /// ([`RepairSession::claims_returned`]).
+/// ADR 0062 R6: the refused operations one room remembers.
+const MAX_REMEMBERED_REFUSALS: usize = 4_096;
+
 struct RoomRepairs {
     state: Mutex<RepairState>,
     wake: Notify,
@@ -2449,6 +2459,40 @@ impl Repairs {
             })
             .collect();
         room.change(|state, now| state.admitted(now, &positions, origin));
+    }
+
+    /// ADR 0062 R6: `operations` of `room_id` were refused for good, so they
+    /// are never wanted again and the repairs asking for them end, as if
+    /// they had arrived: a refused record is not fetched on every sync.
+    pub(super) fn refused(&self, room_id: RoomId, operations: &[SignedRoomScopedOperation]) {
+        if operations.is_empty() {
+            return;
+        }
+        let room = self.room(room_id);
+        let positions: Vec<(Option<[u8; LANE_CHAIN_KEY_BYTES]>, u64, RoomOperationId)> = operations
+            .iter()
+            .map(|operation| {
+                let chain = LaneChain::of(operation).ok().flatten();
+                (
+                    chain.map(|chain| chain.key()),
+                    operation.unsigned.id_body.author_seq,
+                    operation.unsigned.operation_id,
+                )
+            })
+            .collect();
+        room.change(|state, now| {
+            for (_, _, operation_id) in &positions {
+                if state.refused_ids.insert(*operation_id) {
+                    state.refused.push_back(*operation_id);
+                }
+                if state.refused.len() > MAX_REMEMBERED_REFUSALS
+                    && let Some(oldest) = state.refused.pop_front()
+                {
+                    state.refused_ids.remove(&oldest);
+                }
+            }
+            state.admitted(now, &positions, None);
+        });
     }
 
     /// SR-A1: of `waiting`, operations an admission of `room_id` leaves

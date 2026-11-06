@@ -121,6 +121,7 @@ mod denial_tests;
 // what it decrypts and kept beside the content index.
 mod derived;
 mod device_cleanup;
+mod device_past;
 pub use device_cleanup::ScopedDeviceMessage;
 // OR-3: shows content dated ahead of this device's clock once it is due,
 // beside each scoped session runtime.
@@ -4452,11 +4453,14 @@ impl ScopedRoomUseCases {
     ) -> Result<Arc<AcceptedRoomAccountAuthority>, ScopedRoomError> {
         let local_account_id = self.local_account_id()?;
         if account_id == local_account_id {
-            return self.local_account_authority(room_id);
+            let authority = self.local_account_authority(room_id)?;
+            self.app.scoped_room_runtime.note_removal_head(&authority);
+            return Ok(authority);
         }
         if let Some(authority) =
             self.durable_peer_account_authority(room_id, local_account_id, account_id)?
         {
+            self.app.scoped_room_runtime.note_removal_head(&authority);
             return Ok(authority);
         }
         self.app

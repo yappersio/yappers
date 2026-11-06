@@ -511,6 +511,12 @@ pub(crate) struct ScopedRoomRuntime {
     #[cfg(test)]
     local_member_cap: std::sync::atomic::AtomicUsize,
     authorities: Mutex<BTreeMap<(RoomId, AccountId), Arc<AcceptedRoomAccountAuthority>>>,
+    /// ADR 0062 R6: per room, each account this device holds a device removal of, to its current
+    /// manifest -- what `AuthorityHeads` tells session peers.
+    removal_heads: Mutex<BTreeMap<RoomId, BTreeMap<AccountId, hub_core::ids::ManifestId>>>,
+    /// ADR 0062 R3: the (room, removed device) pairs this device fixed, or found fixed, while
+    /// caught up: never checked again in this run.
+    pub(super) device_pasts_fixed: Mutex<BTreeSet<(RoomId, DeviceId, u32)>>,
     /// R-SYNC-6: the authorities of `Requester` and `Invitee` peers, which the store keeps only
     /// once their account is admitted; see [`Self::hold_unadmitted`].
     unadmitted: Mutex<VecDeque<Arc<AcceptedRoomAccountAuthority>>>,
@@ -1008,7 +1014,51 @@ impl ScopedRoomRuntime {
             })
     }
 
+    /// ADR 0062 R6: remembers `authority`'s current manifest for its room when its account
+    /// removed a device, the newest [`hub_core::room_scoped_session::ROOM_SCOPED_AUTHORITY_HEADS`]
+    /// accounts by id kept.
+    pub(super) fn note_removal_head(&self, authority: &AcceptedRoomAccountAuthority) {
+        if authority.removed_devices().next().is_none() {
+            return;
+        }
+        let mut heads = self
+            .removal_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let room = heads.entry(authority.room_id()).or_default();
+        room.insert(
+            authority.account_id(),
+            authority.current_manifest().manifest_id,
+        );
+        while room.len() > hub_core::room_scoped_session::ROOM_SCOPED_AUTHORITY_HEADS {
+            room.pop_first();
+        }
+    }
+
+    /// ADR 0062 R6: the removal heads of `room_id` ([`Self::note_removal_head`]).
+    pub(super) fn removal_heads(
+        &self,
+        room_id: RoomId,
+    ) -> Vec<hub_core::room_scoped_session::RoomScopedAuthorityHead> {
+        let heads = self
+            .removal_heads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        heads
+            .get(&room_id)
+            .into_iter()
+            .flatten()
+            .map(|(account_id, manifest_id)| {
+                hub_core::room_scoped_session::RoomScopedAuthorityHead {
+                    account_id: *account_id,
+                    manifest_id: *manifest_id,
+                }
+            })
+            .collect()
+    }
+
     pub(super) fn register(&self, authority: Arc<AcceptedRoomAccountAuthority>) {
+        self.note_removal_head(&authority);
         let key = (authority.room_id(), authority.account_id());
         let mut authorities = self
             .authorities

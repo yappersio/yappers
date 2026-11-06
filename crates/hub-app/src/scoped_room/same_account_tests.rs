@@ -26,8 +26,7 @@ use hub_core::{
     channel_object::derive_channel_object_commitment_digest,
     channel_publication::decode_scoped_channel_publication,
     ids::{
-        AccountId, DeviceId, IrohEndpointId, ManifestId, RoomChannelId, RoomId, RoomOperationId,
-        RoomScopeId,
+        AccountId, DeviceId, IrohEndpointId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
     },
     limits::ROOM_SCOPED_KEYS_SEALED_V2_GROUPS,
     room_operation::RoomOperationKind,
@@ -36,7 +35,7 @@ use hub_core::{
         DecodedRoomScopedControlAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         decode_room_scoped_control_action,
     },
-    room_scoped_operation::{SignedRoomScopedOperation, derive_room_scoped_operation_id},
+    room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_session::{ROOM_SCOPED_SESSION_ALPN, RoomScopedTopicPullPart},
 };
 use hub_crypto::{
@@ -3234,14 +3233,28 @@ async fn a_cold_pull_admits_what_others_built_on_a_revoked_devices_operation() {
     );
 }
 
-/// ADR 0062: what a removed device signed after its removal stays where a
-/// member had built on it -- a sibling that had not learned of the removal
-/// yet renames the Space on top -- and only through a builder whose own
-/// signature verified: a copy of that rename naming a manifest nobody holds,
-/// so its signature is never checked, leaves the removed device's rename
-/// refused; offered again with the genuine rename, both are admitted.
+/// Marks `device` caught up on `room_id`'s Space and every channel it knows, as equal digests
+/// with a peer of another account do.
+fn mark_caught_up(device: &Device, room_id: RoomId) {
+    let mut scopes = vec![authoring::space_scope(room_id)];
+    for (channel_id, _) in space_state(device, room_id).channels() {
+        scopes.push(authoring::channel_scope(room_id, channel_id));
+    }
+    for scope in scopes {
+        let topic = derive_room_scope_id(&scope).expect("derive the topic");
+        device
+            .app
+            .scoped_room_runtime
+            .note_digest_exchange(room_id, topic, true);
+    }
+}
+
+/// ADR 0062 R2/R3: the builder exception is gone. A removed device's rename signed after the
+/// removal, which an unaware sibling built on, is refused where no fix exists yet (its builder
+/// waits, nothing is released); once the remover fixed the removed device's past, both are
+/// stored -- nothing is stranded -- and the removed device's rename has no effect.
 #[tokio::test(start_paused = true)]
-async fn a_removed_devices_operation_stays_only_under_a_verified_builder() {
+async fn a_record_built_on_a_removed_devices_record_strands_nothing_and_releases_nothing() {
     let seed = fresh_seed();
     let first = Device::import("devloss-built-first", &seed).await;
     let second = Device::import("devloss-built-second", &seed).await;
@@ -3280,25 +3293,14 @@ async fn a_removed_devices_operation_stays_only_under_a_verified_builder() {
             .expect("the operation is held")
     };
     let (revoked, genuine) = (find(revoked_rename), find(rename));
-    assert!(
-        genuine
-            .unsigned
-            .id_body
-            .causal_parents
-            .as_slice()
-            .contains(&revoked_rename)
-    );
-    let mut forged = genuine.clone();
-    forged.unsigned.id_body.author_manifest_id = ManifestId::from_bytes([7; 32]);
-    forged.unsigned.operation_id =
-        derive_room_scoped_operation_id(&forged.unsigned.id_body).expect("derive the id");
 
     register(&member, &first, room_id);
     let rooms = member.app.scoped_rooms();
     let report = rooms
-        .admit_batch(room_id, vec![revoked.clone(), forged], Vec::new())
-        .expect("admit the rename and the forgery");
-    assert!(report.admitted.is_empty(), "{report:?}");
+        .admit_batch(room_id, vec![revoked.clone(), genuine.clone()], Vec::new())
+        .expect("admit the rename and its builder");
+    assert!(!report.admitted.contains(&revoked_rename), "{report:?}");
+    assert!(!report.admitted.contains(&rename), "{report:?}");
     assert!(report.rejected.iter().any(|rejection| {
         rejection.operation_id == revoked_rename
             && rejection.reason
@@ -3309,11 +3311,68 @@ async fn a_removed_devices_operation_stays_only_under_a_verified_builder() {
                 }
     }));
 
+    mark_caught_up(&first, room_id);
+    let fixes = first
+        .app
+        .scoped_rooms()
+        .complete_device_past_fixes(&first.device, room_id, test_now_ms())
+        .expect("fix the removed device's past");
+    assert_eq!(fixes, 1);
+    import_scope(&first, &member, room_id, space);
     let report = rooms
         .admit_batch(room_id, vec![revoked, genuine], Vec::new())
-        .expect("admit the genuine rename");
+        .expect("admit them again");
     assert!(report.admitted.contains(&revoked_rename), "{report:?}");
     assert!(report.admitted.contains(&rename), "{report:?}");
+    let state = space_state(&member, room_id);
+    assert!(!state.is_effective(revoked_rename));
+    assert!(state.is_effective(rename));
+}
+
+/// ADR 0062 R3: once the remover fixed the removed device's past, a message the device signs
+/// in its writer lane past the fixed top is refused everywhere, whatever date it claims; the
+/// message the fix keeps stays.
+#[tokio::test(start_paused = true)]
+async fn a_removed_devices_backdated_message_past_the_fix_is_refused() {
+    let seed = fresh_seed();
+    let owner = Device::create("devloss-backdated-owner").await;
+    let a = Device::import("devloss-backdated-a", &seed).await;
+    let d = Device::import("devloss-backdated-d", &seed).await;
+    let base = test_now_ms() - 60_000;
+    let (room_id, channel_id, _) = member_account_with_a_writing_sibling(&owner, &a, &d, base);
+    revoke(&a, &d);
+    mark_caught_up(&a, room_id);
+    assert_eq!(
+        a.app
+            .scoped_rooms()
+            .complete_device_past_fixes(&a.device, room_id, test_now_ms())
+            .expect("fix the removed device's past"),
+        1
+    );
+    // Backdated well before the removal, so the wall clock alone would admit it.
+    send(&d, room_id, channel_id, "backdated", base + 2_500);
+    let refusals = import_room_refusals(&d, &a, room_id, channel_id);
+    assert!(
+        refusals.contains(&admission::ScopedAdmissionRejectReason::RefusedAboveCut),
+        "{refusals:?}"
+    );
+    assert!(!shows_text(&a, room_id, channel_id, "backdated"));
+    assert!(shows_text(&a, room_id, channel_id, "before the revocation"));
+
+    register(&owner, &a, room_id);
+    import_room(&a, &owner, room_id, channel_id);
+    let refusals = import_room_refusals(&d, &owner, room_id, channel_id);
+    assert!(
+        refusals.contains(&admission::ScopedAdmissionRejectReason::RefusedAboveCut),
+        "{refusals:?}"
+    );
+    assert!(!shows_text(&owner, room_id, channel_id, "backdated"));
+    assert!(shows_text(
+        &owner,
+        room_id,
+        channel_id,
+        "before the revocation"
+    ));
 }
 
 /// ADR 0062: the revoked device of the Space owner's account invites a new
@@ -3395,6 +3454,7 @@ fn pull_topic_whole(device: &Device, peer: &Device, room_id: RoomId, topic: Room
             &device.app,
             room_id,
             peer.account_id(),
+            &device.device,
             topic,
             sent,
             complete,

@@ -2860,6 +2860,26 @@ async fn handle_inbound_frame(
         }
         // ADR 0055 plan slice S27a: see the module doc's "Account
         // authority relay" for the full request/serve/validate picture.
+        // ADR 0062 R6: a peer's removal heads; an authority this device holds
+        // older than one of them is fetched from the peer.
+        RoomScopedFrameKind::AuthorityHeads { heads } => {
+            let local = app.scoped_rooms().local_account_id().ok();
+            for head in heads.into_inner() {
+                if Some(head.account_id) == local || head.account_id == peer_account_id {
+                    continue;
+                }
+                let Ok(held) = app.scoped_rooms().resolve_authority(room_id, head.account_id)
+                else {
+                    continue;
+                };
+                let newer = held.current_manifest().manifest_id != head.manifest_id
+                    && held.manifests().manifest(head.manifest_id).is_none();
+                if newer {
+                    request_authority_if_needed(queue, head.account_id, authority_relay)?;
+                }
+            }
+            Ok(LoopControl::Continue)
+        }
         RoomScopedFrameKind::AuthorityRequest { account_id, nonce } => {
             serve_authority_request(app, room_id, peer_account_id, queue, account_id, nonce)
                 .await?;
@@ -2966,6 +2986,7 @@ async fn handle_inbound_frame(
                 app,
                 room_id,
                 peer_account_id,
+                device,
                 queue,
                 gossip,
                 answered_digests,
@@ -3181,6 +3202,7 @@ async fn handle_inbound_frame(
                 app,
                 room_id,
                 peer_account_id,
+                device,
                 queue,
                 repair,
                 peer,
@@ -3611,6 +3633,17 @@ pub(super) fn retry_stale_authority_requests(
     // resolve below alone would forget them -- after one more authority
     // round, which drops every such operation past its bound.
     let stale = app.scoped_rooms().stale_authority_round(room_id)?;
+    // ADR 0062 R6: tell the peer which accounts removed a device, by their
+    // current manifest, so a peer holding an older authority fetches it.
+    let heads = app.scoped_room_runtime.removal_heads(room_id);
+    if !heads.is_empty() {
+        queue.enqueue_control(RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::AuthorityHeads {
+                heads: hub_core::bounded::BoundedVec::new(heads)?,
+            },
+        })?;
+    }
     // Every account this session ever asked about is in `attempts`, the
     // outstanding ones included, and every stale author joins them. Each
     // tick gives every one still unresolved locally, or still waited on as
@@ -4239,6 +4272,7 @@ async fn handle_heads_digest(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
     queue: &WriterQueue,
     gossip: &gossip::SessionGossip,
     answered_digests: &mut BTreeSet<RoomScopeId>,
@@ -4256,9 +4290,13 @@ async fn handle_heads_digest(
     // in-memory record stays other-account-only; the M8 catch-up marker
     // (`note_topic_exchange`) fires for an equal digest with any peer, a sibling device of the
     // same account included.
-    if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id) {
+    let other_account = app.scoped_rooms().local_account_id().ok() != Some(peer_account_id);
+    if other_account {
         app.scoped_room_runtime
             .note_digest_exchange(room_id, topic, own == digest);
+    }
+    if other_account && own == digest {
+        super::sweep::fix_device_pasts(app, device, room_id);
     }
     note_topic_exchange(app, room_id, topic, own == digest);
     if own == digest {
@@ -5163,6 +5201,7 @@ fn handle_topic_pull_end(
     app: &Arc<HubApp>,
     room_id: RoomId,
     peer_account_id: AccountId,
+    device: &DeviceKeyBundle,
     queue: &WriterQueue,
     repair: &RepairSession,
     peer: &mut PeerKnowledge,
@@ -5227,6 +5266,7 @@ fn handle_topic_pull_end(
         if app.scoped_rooms().local_account_id().ok() != Some(peer_account_id) {
             app.scoped_room_runtime
                 .note_digest_exchange(room_id, topic, true);
+            super::sweep::fix_device_pasts(app, device, room_id);
         }
     }
 }
@@ -6993,6 +7033,7 @@ impl PullProbe {
         app: &Arc<HubApp>,
         room_id: RoomId,
         peer_account_id: AccountId,
+        device: &DeviceKeyBundle,
         topic: RoomScopeId,
         sent: u16,
         complete: bool,
@@ -7001,6 +7042,7 @@ impl PullProbe {
             app,
             room_id,
             peer_account_id,
+            device,
             &self
                 .queue
                 .upgrade()

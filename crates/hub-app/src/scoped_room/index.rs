@@ -1738,6 +1738,9 @@ pub(super) fn content_neutral(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::JoinLinkCreated(_)
             | DecodedRoomScopedControlAction::JoinLinkRevoked(_)
             | DecodedRoomScopedControlAction::GovernanceCheckpoint(_)
+            // ADR 0062 R3: a device's past fix changes no stored content's
+            // standing; it refuses new positions at admission.
+            | DecodedRoomScopedControlAction::DevicePastFixed(_)
             | DecodedRoomScopedControlAction::Unknown(_))
     )
 }
@@ -2917,6 +2920,15 @@ impl<'a> IndexBatch<'a> {
             if !predecessor {
                 return Ok(Err(ContentJudgment::Reject(
                     ScopedRejectReason::InvalidWriterLanePredecessor,
+                )));
+            }
+            // ADR 0062 R4: never dated before a parent it names, beyond the
+            // future-dated slack.
+            if parent_body.created_at_ms
+                > body.created_at_ms.saturating_add(hub_room::FUTURE_DATED_MS)
+            {
+                return Ok(Err(ContentJudgment::Reject(
+                    ScopedRejectReason::ClockBeforeParent,
                 )));
             }
         }
@@ -7631,43 +7643,61 @@ impl ScopedRoomUseCases {
     }
 }
 
-/// ADR 0062: the creates `device` (a device id and generation) of `account_id` signed in
-/// `channel_id` at or after `since_ms` that this device shows and no tombstone deletes, oldest
-/// first: what removing that device may clean up. One range read of the channel's timeline from
-/// `since_ms`, then a point read of each create in it.
+/// ADR 0062 F4: the creates `device` (a device id and generation) signed in the writer lane
+/// `lane_scope` at or after `since_ms` that this device shows and no tombstone deletes, newest
+/// first: what removing that device may clean up. Walks the device's own chain down from its
+/// tip, a window of positions at a time, and stops at the first window older than `since_ms`;
+/// it never reads the channel's other lanes.
 pub(super) fn device_creates_since(
     app: &HubApp,
     room_id: RoomId,
-    channel_id: RoomChannelId,
-    account_id: AccountId,
+    lane_scope: RoomScopeId,
     device: (DeviceId, u32),
     since_ms: u64,
 ) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
-    let topic = channel_topic(room_id, channel_id)?;
-    let floor = timeline_key(topic, since_ms, RoomOperationId::from_bytes(ZERO_ID));
-    let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
-    let rows =
-        app.store()
-            .room_scoped_index_range(Table::Timeline, &floor, &ceiling, usize::MAX)?;
+    const WINDOW: u64 = 64;
+    let store = app.store();
+    let Some(tip) = lane_chain_tips(store, lane_scope)?
+        .into_iter()
+        .find(|tip| (tip.device_id, tip.device_generation) == device)
+    else {
+        return Ok(Vec::new());
+    };
     let mut batch = IndexBatch::new(app, room_id);
     let mut creates = Vec::new();
-    for (key, _) in rows {
-        let (_, create_operation_id) = timeline_position(&key)?;
-        let Some(create) = batch.content(create_operation_id)? else {
-            continue;
-        };
-        let lane = &create.chain.lane;
-        if create.kind != ContentKind::Create
-            || lane.channel_id != channel_id
-            || lane.account_id != account_id
-            || (lane.device_id, lane.device_generation) != device
-        {
-            continue;
+    let mut to_seq = tip.seq;
+    while to_seq > 0 {
+        let from_seq = to_seq.saturating_sub(WINDOW - 1).max(1);
+        let positions = chain_positions(
+            store,
+            lane_scope,
+            device.0,
+            device.1,
+            from_seq,
+            to_seq,
+            usize::MAX,
+        )?;
+        let mut older = true;
+        for (_, operation_id) in positions.into_iter().rev() {
+            let Some(row) = batch.content(operation_id)? else {
+                continue;
+            };
+            if row.created_at_ms < since_ms {
+                continue;
+            }
+            older = false;
+            if row.kind != ContentKind::Create {
+                continue;
+            }
+            let listed = batch.listing(operation_id, &row)?;
+            if listed.shown && !listed.deleted {
+                creates.push(operation_id);
+            }
         }
-        let listed = batch.listing(create_operation_id, &create)?;
-        if listed.shown && !listed.deleted {
-            creates.push(create_operation_id);
+        if older {
+            break;
         }
+        to_seq = from_seq - 1;
     }
     Ok(creates)
 }

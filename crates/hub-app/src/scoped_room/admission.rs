@@ -135,7 +135,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_room::{
-    AcceptedRoomAccountAuthority, GovernanceRejectReason, ScopedRejectReason,
+    AcceptedRoomAccountAuthority, GovernanceRejectReason, GovernanceState, ScopedRejectReason,
     ScopedSupportSignatureError, VerifiedRoomScopedOperation,
 };
 use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject, RoomScopedIndexDelta};
@@ -865,19 +865,43 @@ fn signed_before_removal(
     hub_room::verify_signed_before_device_removal(operation, authority).is_ok()
 }
 
-/// What `operation` rests on (ADR 0062): its previous
-/// operation, its causal parents and, for an acceptance, the invite it
-/// accepts.
-fn rests_on(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+/// Why an operation of a device its author's account removed is refused here (ADR 0062), if
+/// it is. A writer-lane operation is refused above the top every sibling fix of the device's
+/// past in this room names for its lane (R3), and, like any other, when signed at or after the
+/// removal (R1). A governance operation is refused under R1 only while no fix exists here:
+/// once one does, the evaluator judges it against the fixes, with no effect outside them, so a
+/// record another member built on is stored and nothing is stranded (R2).
+fn removed_device_refusal(
+    state: &GovernanceState,
+    authority: &AcceptedRoomAccountAuthority,
+    operation: &SignedRoomScopedOperation,
+) -> Result<Option<ScopedAdmissionRejectReason>, ScopedRoomError> {
     let body = &operation.unsigned.id_body;
-    let mut dependencies = body.causal_parents.as_slice().to_vec();
-    dependencies.extend(body.previous_operation_id);
-    if let Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(acceptance)) =
-        decode_room_scoped_control_action(operation)
+    if authority
+        .device_removed_at(body.author_device_id, body.author_device_generation)
+        .is_none()
     {
-        dependencies.push(acceptance.invite_operation_id);
+        return Ok(None);
     }
-    dependencies
+    let (account, device, generation) = signer_of(operation);
+    if body.scope.kind == RoomScopeKind::WRITER_LANE {
+        let scope_id = derive_room_scope_id(&body.scope)?;
+        if state
+            .device_fixed_top(account, device, generation, scope_id)
+            .is_some_and(|top| body.author_seq > top)
+        {
+            return Ok(Some(ScopedAdmissionRejectReason::RefusedAboveCut));
+        }
+    } else if state.device_fixed(account, device, generation) {
+        return Ok(None);
+    }
+    Ok((!signed_before_removal(authority, operation)).then_some(
+        ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
+            account_id: account,
+            device_id: device,
+            device_generation: generation,
+        },
+    ))
 }
 
 impl ScopedRoomUseCases {
@@ -1304,9 +1328,10 @@ impl ScopedRoomUseCases {
         // ADR 0055 plan slice S37d: what this call drops because its
         // author's manifest never arrived, remembered for the room.
         let mut stale_expired = Vec::new();
-        // ADR 0062: candidates signed by a removed device at or after its
-        // removal, refused unless a member's active device builds on them.
-        let mut removed_signers = Vec::new();
+        // ADR 0062: the room's governance before this call, which tells
+        // whether a sibling fixed a removed device's past here.
+        let removal_state = governance::state(&self.app, room_id)?;
+        let mut refused_removed = Vec::new();
         let local_account_id = self.local_account_id().ok();
 
         // Steps 1-2: integrity and historical signature, independent of
@@ -1397,7 +1422,10 @@ impl ScopedRoomUseCases {
                     super::metrics::Timer::start(super::metrics::Phase::VerifySignature);
                 let verified =
                     hub_room::verify_scoped_support_signature(&record, &operation, authority)
-                        .map(|verified| verified.into_owned_token());
+                        .and_then(|verified| {
+                            hub_room::verify_device_past_fix_provenance(&operation, authority)?;
+                            Ok(verified.into_owned_token())
+                        });
                 match verified {
                     Ok(token) => {
                         entry.insert(token);
@@ -1455,81 +1483,33 @@ impl ScopedRoomUseCases {
                 }
             }
 
-            if !signed_before_removal(authority, &operation) {
-                removed_signers.push(operation);
-                continue;
-            }
-            signature_passed.insert(operation_id, operation);
-        }
-
-        // ADR 0062: an operation a removed device signed at or after its
-        // removal goes on only once a builder rests on it, through any
-        // candidate of the call, held or not -- what another member admitted
-        // before it learned of the removal and built on, so nothing it
-        // admitted is stranded. A builder is a candidate whose signature
-        // verified, by a device of an account the Space holds as a member,
-        // signed before any removal of that device -- never one whose
-        // signature went unchecked, which anyone could fabricate; what it
-        // rests on is named by content, so no fabricated operation stands in
-        // the walk. Every other such operation is refused.
-        if !removed_signers.is_empty() {
-            let space_state = governance::state(&self.app, room_id)?;
-            let builds = |operation: &&SignedRoomScopedOperation| {
-                let author = operation.unsigned.id_body.author_account_id;
-                space_state.is_member(author)
-                    && resolved_authorities
-                        .get(&author)
-                        .is_some_and(|authority| signed_before_removal(authority, operation))
-            };
-            let mut reached = BTreeSet::new();
-            let mut walk: Vec<RoomOperationId> = signature_passed
-                .values()
-                .filter(builds)
-                .flat_map(rests_on)
-                .collect();
-            let candidates: BTreeMap<RoomOperationId, &SignedRoomScopedOperation> =
-                signature_passed
-                    .values()
-                    .chain(&removed_signers)
-                    .chain(&pending_operations)
-                    .map(|operation| (operation.unsigned.operation_id, operation))
-                    .collect();
-            while let Some(operation_id) = walk.pop() {
-                if reached.insert(operation_id)
-                    && let Some(operation) = candidates.get(&operation_id)
-                {
-                    walk.extend(rests_on(operation));
-                }
-            }
-            for operation in removed_signers {
-                let operation_id = operation.unsigned.operation_id;
-                if reached.contains(&operation_id) {
-                    signature_passed.insert(operation_id, operation);
-                    continue;
-                }
+            if let Some(reason) = removed_device_refusal(&removal_state, authority, &operation)? {
                 let signer = signer_of(&operation);
                 tracing::debug!(
                     room = ?room_id,
                     operation = ?operation_id,
                     author = ?signer.0,
                     device = ?signer.1,
-                    "scoped admission: refusing an operation a removed device signed after its \
-                     removal"
+                    ?reason,
+                    "scoped admission: refusing an operation of a removed device"
                 );
+                refused_removed.push(operation.clone());
                 report.rejected.push(ScopedAdmissionRejection {
                     operation_id,
-                    reason: ScopedAdmissionRejectReason::SignedAfterDeviceRemoval {
-                        account_id: signer.0,
-                        device_id: signer.1,
-                        device_generation: signer.2,
-                    },
+                    reason,
                 });
                 dropped.insert(operation_id);
+                continue;
             }
+            signature_passed.insert(operation_id, operation);
         }
         self.app
             .scoped_room_runtime
             .note_stale_expired(room_id, stale_expired);
+        self.app
+            .scoped_room_runtime
+            .repairs()
+            .refused(room_id, &refused_removed);
 
         // Step 3 (ADR 0055 plan slice S46m): the surviving governance goes
         // through the room's evaluator in one insert, in any order (see the
@@ -2563,7 +2543,8 @@ impl ScopedRoomUseCases {
                     Err(_) => continue,
                 },
             };
-            if !signed_before_removal(&authority, &entry.operation) {
+            let state = governance::state(&self.app, room_id)?;
+            if removed_device_refusal(&state, &authority, &entry.operation)?.is_some() {
                 continue;
             }
             let registry::PendingScopedOperation {

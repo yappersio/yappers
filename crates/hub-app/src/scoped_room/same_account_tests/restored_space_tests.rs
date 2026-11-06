@@ -262,7 +262,23 @@ async fn a_restored_device_that_removed_the_creator_device_still_takes_its_space
     let restored_runtime = spawn_runtime(&restored, &network);
     let member_runtime = spawn_runtime(&member, &network);
     wait_for(|| shows_text(&restored, room_id, channel_id, "from the creator")).await;
-    assert!(shows_text(&member, room_id, channel_id, "from the creator"));
+    // ADR 0062 R3: caught up, the restored device fixes the old device's past, which reaches
+    // the member, and the old device's message keeps showing on both.
+    let (account, device, generation) = (
+        restored.account_id(),
+        old.device_id(),
+        old.device.generation(),
+    );
+    wait_for(|| {
+        [&restored, &member].iter().all(|holder| {
+            governance::state(&holder.app, room_id)
+                .is_ok_and(|state| state.device_fixed(account, device, generation))
+        })
+    })
+    .await;
+    for holder in [&restored, &member] {
+        assert!(shows_text(holder, room_id, channel_id, "from the creator"));
+    }
     let _ = member_runtime.shutdown().await;
     let _ = restored_runtime.shutdown().await;
 }

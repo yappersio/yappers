@@ -426,7 +426,7 @@ async fn join_over_session(
     owner: &TestAccount,
     room_id: RoomId,
     ticket: &ScopedInviteTicket,
-    _seeds: (u8, u8),
+    at_ms: u64,
 ) -> (sync::ScopedSyncHandle, sync::ScopedSyncHandle) {
     let (newcomer_link, owner_link) =
         dial_between(network, newcomer.endpoint_id(), owner.endpoint_id()).await;
@@ -436,9 +436,9 @@ async fn join_over_session(
             newcomer_link.clone(),
             room_id,
             &newcomer.device,
-            2_000
+            at_ms
         ),
-        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, 2_000),
+        scoped_session_accept(&owner.app, owner_link.clone(), &owner.device, at_ms),
     );
     let (joined, admitted) = tokio::join!(
         join::establish_and_join_scoped_session(
@@ -447,7 +447,7 @@ async fn join_over_session(
             initiated.expect("the newcomer initiates"),
             Arc::clone(&newcomer.device),
             Some(ticket),
-            2_100,
+            at_ms + 100,
         ),
         join::establish_and_join_scoped_session(
             Arc::clone(&owner.app),
@@ -455,7 +455,7 @@ async fn join_over_session(
             accepted.expect("the owner accepts"),
             Arc::clone(&owner.device),
             None,
-            2_100,
+            at_ms + 100,
         ),
     );
     (
@@ -761,7 +761,7 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
     assert_eq!(running.get(&space), Some(&2), "two windows in flight");
     assert_eq!(pulls_written(&mut frames), 2);
 
-    probe.end(&owner.app, room_id, peer, space, 256, false);
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 256, false);
     probe
         .advance(&owner.app, room_id, &queue)
         .expect("advance the pulls");
@@ -771,7 +771,7 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
         "a window replaces it"
     );
     assert_eq!(pulls_written(&mut frames), 1);
-    probe.end(&owner.app, room_id, peer, space, 12, true);
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 12, true);
     probe
         .advance(&owner.app, room_id, &queue)
         .expect("advance the pulls");
@@ -781,7 +781,7 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
         "no window follows the last"
     );
     assert_eq!(pulls_written(&mut frames), 0);
-    probe.end(&owner.app, room_id, peer, space, 0, true);
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 0, true);
     assert!(
         probe
             .parks(owner.app.store(), &channel_scope)
@@ -798,8 +798,8 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
     assert_eq!(pulls_written(&mut frames), 8);
 
     for topic in running.keys() {
-        probe.end(&owner.app, room_id, peer, *topic, 1, true);
-        probe.end(&owner.app, room_id, peer, *topic, 0, true);
+        probe.end(&owner.app, room_id, peer, &owner.device, *topic, 1, true);
+        probe.end(&owner.app, room_id, peer, &owner.device, *topic, 0, true);
     }
     probe
         .advance(&owner.app, room_id, &queue)
@@ -895,7 +895,7 @@ async fn a_newcomer_pulls_its_channel_in_windows_over_the_join_session() {
     let network = MemoryNetwork::new();
     let _ = sync::take_written_frames();
     let (newcomer_session, owner_session) =
-        join_over_session(&network, &newcomer, &owner, room_id, &ticket, (30, 31)).await;
+        join_over_session(&network, &newcomer, &owner, room_id, &ticket, 2_000).await;
     let last = format!("message {}", MESSAGES - 1);
     let sessions = [&newcomer_session, &owner_session];
     assert!(
@@ -1161,8 +1161,15 @@ async fn the_other_sessions_finish_what_a_cut_join_session_pulled() {
     // A slow reader, so the join session's pulls run for seconds.
     let network = MemoryNetwork::new().with_link_delay(Duration::from_millis(40));
     network.throttle_reads(newcomer.endpoint_id(), 200_000);
-    let (join_session, owner_join_session) =
-        join_over_session(&network, &newcomer, &owner, room_id, &ticket, (50, 51)).await;
+    let (join_session, owner_join_session) = join_over_session(
+        &network,
+        &newcomer,
+        &owner,
+        room_id,
+        &ticket,
+        3_000 + MESSAGES * 10_000,
+    )
+    .await;
     // The members learn of the join, and of the epoch keys the owner sealed
     // the newcomer with it, as gossip would bring them.
     for member in members {
@@ -1327,7 +1334,7 @@ async fn governance_transfer_of(members: usize, label: &str) {
     let network = MemoryNetwork::new();
     let started = std::time::Instant::now();
     let (newcomer_session, owner_session) =
-        join_over_session(&network, &newcomer, &owner, room_id, &ticket, (50, 51)).await;
+        join_over_session(&network, &newcomer, &owner, room_id, &ticket, 2_000).await;
     let sessions = [&newcomer_session, &owner_session];
     let everyone: BTreeSet<AccountId> = accounts
         .iter()
@@ -2015,7 +2022,7 @@ async fn an_empty_end_that_is_not_complete_gives_the_pull_up() {
     assert_eq!(probe.running().get(&space), Some(&2));
     assert!(probe.parks(owner.app.store(), &space_scope).expect("park"));
 
-    probe.end(&owner.app, room_id, peer, space, 0, false);
+    probe.end(&owner.app, room_id, peer, &owner.device, space, 0, false);
     assert!(probe.running().is_empty(), "the pull was given up");
     assert!(!probe.parks(owner.app.store(), &space_scope).expect("park"));
     assert!(!owner.app.scoped_room_runtime.caught_up(room_id, space));
