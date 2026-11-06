@@ -269,22 +269,19 @@ async fn categories(exec: &Exec, owner: &str, member: &str, space: &Value) -> Re
     let category = new_category("coverage-category").await?;
     let other = new_category("coverage-other").await?;
     let mut channels = Vec::new();
-    for name in ["cat-synced", "cat-own"] {
+    // A channel created in a category starts synced: its creator's move
+    // carries the sync in the same batch. The second is only moved.
+    for (name, command) in [
+        ("cat-synced", "move_channel_and_sync"),
+        ("cat-own", "move_channel"),
+    ] {
         let input = json!({"spaceId":space,"name":name});
         let channel = call(exec, owner, "create_channel", input).await?["channelId"].clone();
         let input = json!({"spaceId":space,"channelId":channel,"categoryId":category});
-        call(exec, owner, "move_channel", input).await?;
+        call(exec, owner, command, input).await?;
         channels.push(channel);
     }
     let (synced, own) = (&channels[0], &channels[1]);
-    // A channel created in a category starts synced through its creator's sync.
-    call(
-        exec,
-        owner,
-        "sync_channel",
-        json!({"spaceId":space,"channelId":synced}),
-    )
-    .await?;
     let held = |v: &Value, name: &str| {
         v["permissions"]
             .as_array()

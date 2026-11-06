@@ -46,6 +46,7 @@ export const createFormsMessages: MessageCatalog["createForms"] = {
 
   categoryLabel: "Kategori",
   categoryNone: "Kategorisiz",
+  categoryNotSyncedNote: "Bu kanal, kategorinin izinlerini bir yönetici uygulayana kadar almaz.",
   categorySaveFailed: (reason: string) =>
     `Kanal oluşturuldu ama kategoriye taşınamadı. ${reason} Listeden taşıyabilirsin.`,
   privateDescription:

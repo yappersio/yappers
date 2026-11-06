@@ -5,8 +5,7 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 
-import { syncScopedChannelPermissionsAction } from "./scopedChannelPermissionsActions";
-import { moveScopedChannelAction } from "./scopedCategoryActions";
+import { moveAndSyncScopedChannelAction, moveScopedChannelAction } from "./scopedCategoryActions";
 import {
   attemptCreateChannel,
   channelNameError,
@@ -24,8 +23,10 @@ import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 vi.mock("./scopedSpaceActions", () => ({ createScopedChannelAction: vi.fn() }));
-vi.mock("./scopedCategoryActions", () => ({ moveScopedChannelAction: vi.fn() }));
-vi.mock("./scopedChannelPermissionsActions", () => ({ syncScopedChannelPermissionsAction: vi.fn() }));
+vi.mock("./scopedCategoryActions", () => ({
+  moveScopedChannelAction: vi.fn(),
+  moveAndSyncScopedChannelAction: vi.fn(),
+}));
 
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
@@ -35,7 +36,7 @@ const TEXT = enCatalog.scopedSpaces;
 const FORM = enCatalog.createForms;
 const create = vi.mocked(createScopedChannelAction);
 const move = vi.mocked(moveScopedChannelAction);
-const sync = vi.mocked(syncScopedChannelPermissionsAction);
+const sync = vi.mocked(moveAndSyncScopedChannelAction);
 
 const ROLE: ScopedChannelGrantee = { kind: "role", roleId: "5".repeat(64) };
 const MEMBER: ScopedChannelGrantee = {
@@ -430,24 +431,31 @@ describe("attemptCreateChannel", () => {
     expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
   });
 
-  it("syncs a channel made in a category with it when the creator manages roles", async () => {
+  it("moves and syncs in one call when the creator manages roles, never as two", async () => {
     await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true);
-    expect(sync).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, CHANNEL_ID);
-    expect(move.mock.invocationCallOrder[0]).toBeLessThan(sync.mock.invocationCallOrder[0]);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, CHANNEL_ID, TRIPS, {
+      afterChannelId: null,
+      beforeChannelId: null,
+    });
+    expect(move).not.toHaveBeenCalled();
   });
 
-  it("syncs nothing without manage_roles, outside a category, or after a failed move", async () => {
+  it("makes the plain move without manage_roles, and no move outside a category", async () => {
     await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, false);
+    expect(move).toHaveBeenCalledTimes(1);
     await attemptCreateChannel(filled({ categoryId: null }), SPACE_ID, enCatalog, true);
-    move.mockResolvedValue({ ok: false, errorCode: "scoped_internal" });
-    await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true);
     expect(sync).not.toHaveBeenCalled();
   });
 
-  it("shows no error when the sync is refused", async () => {
-    sync.mockResolvedValue({ ok: false, errorCode: "scoped_rejected" });
+  it("says so when the combined call fails", async () => {
+    sync.mockResolvedValue({ ok: false, errorCode: "scoped_internal" });
     await expect(
       attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true),
-    ).resolves.toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
+    ).resolves.toEqual({
+      kind: "created",
+      channelId: CHANNEL_ID,
+      categoryError: FORM.categorySaveFailed(TEXT.errorMessage("scoped_internal")),
+    });
   });
 });

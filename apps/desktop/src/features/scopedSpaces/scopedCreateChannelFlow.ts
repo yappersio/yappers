@@ -13,8 +13,7 @@ import type {
 } from "../../bridge/scopedSpacesBridge";
 import type { MessageCatalog } from "../../i18n/types";
 
-import { moveScopedChannelAction } from "./scopedCategoryActions";
-import { syncScopedChannelPermissionsAction } from "./scopedChannelPermissionsActions";
+import { moveAndSyncScopedChannelAction, moveScopedChannelAction } from "./scopedCategoryActions";
 import { scopedChannelAccessChoice, scopedGranteeKey } from "./scopedChannelAccessModel";
 import { scopedChannelMoveToCategoryNeighbors } from "./scopedChannelOrder";
 import { createScopedChannelAction } from "./scopedSpaceActions";
@@ -175,8 +174,8 @@ function categoryChannelIds(spaceId: string, categoryId: string): string[] {
  * Makes the channel when it does not exist yet, then moves it to the end of
  * the chosen category, when one is chosen. A creator who manages roles
  * (`syncWithCategory`) has the channel follow that category at once, so a
- * channel made in a category starts synced with it (0.0.1 test #39); a refusal
- * of that is not shown, the channel simply keeps rules of its own.
+ * channel made in a category starts synced with it (0.0.1 test #39), moved and
+ * synced in one batch so it never exists in the category without its rules.
  */
 export async function attemptCreateChannel(
   state: CreateChannelState,
@@ -201,16 +200,14 @@ export async function attemptCreateChannel(
     channelId = made.channelId;
   }
   if (state.categoryId === null) return { kind: "created", channelId, categoryError: null };
-  const moved = await moveScopedChannelAction(
+  const move = syncWithCategory ? moveAndSyncScopedChannelAction : moveScopedChannelAction;
+  const moved = await move(
     scopedSpaceQueryStore,
     spaceId,
     channelId,
     state.categoryId,
     scopedChannelMoveToCategoryNeighbors(categoryChannelIds(spaceId, state.categoryId), channelId),
   );
-  if (moved.ok && syncWithCategory) {
-    await syncScopedChannelPermissionsAction(scopedSpaceQueryStore, spaceId, channelId);
-  }
   return {
     kind: "created",
     channelId,

@@ -10,6 +10,7 @@ import {
   scopedArchiveCategory,
   scopedCreateCategory,
   scopedMoveChannel,
+  scopedMoveChannelAndSync,
   scopedRenameCategory,
 } from "../../bridge/scopedCategoriesBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
@@ -75,6 +76,29 @@ export async function moveScopedChannelAction(
 ): Promise<ScopedActionResult> {
   try {
     await scopedMoveChannel(
+      spaceId,
+      channelId,
+      categoryId,
+      neighbors.afterChannelId,
+      neighbors.beforeChannelId,
+    );
+    await fetchScopedSpaceChannels(store, spaceId);
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, errorCode: commandErrorCode(error) };
+  }
+}
+
+/** `moveScopedChannelAction` into a category, with the channel following that category's permissions in the same batch (needs `manage_roles`). */
+export async function moveAndSyncScopedChannelAction(
+  store: ScopedSpaceQueryStore,
+  spaceId: string,
+  channelId: string,
+  categoryId: string,
+  neighbors: ScopedChannelMoveNeighbors,
+): Promise<ScopedActionResult> {
+  try {
+    await scopedMoveChannelAndSync(
       spaceId,
       channelId,
       categoryId,

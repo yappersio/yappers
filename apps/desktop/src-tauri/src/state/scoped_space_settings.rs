@@ -808,6 +808,47 @@ impl DesktopState {
         })
     }
 
+    /// ADR 0061: [`Self::scoped_move_channel`] into `category_id` with a
+    /// sync of the channel's permissions to it in the same batch when the
+    /// local account holds `manage_roles` -- what creating a channel in a
+    /// category does, so it starts synced with no gap.
+    pub async fn scoped_move_channel_and_sync(
+        &self,
+        space_id: String,
+        channel_id: String,
+        category_id: String,
+        after_channel_id: Option<String>,
+        before_channel_id: Option<String>,
+    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let category_id = parse_scoped_category_id(&category_id)?;
+        let after = after_channel_id
+            .as_deref()
+            .map(parse_scoped_channel_id)
+            .transpose()?;
+        let before = before_channel_id
+            .as_deref()
+            .map(parse_scoped_channel_id)
+            .transpose()?;
+        let now = now_ms()?;
+        let device = self
+            .bind_device_for_write(DesktopStateError::DeviceUnlock, scoped_stale_binding)
+            .await?;
+        let result = self.app.scoped_rooms().move_channel_and_sync(
+            device.signing_device(),
+            room_id,
+            channel_id,
+            category_id,
+            ScopedChannelNeighbors { after, before },
+            now,
+        );
+        let operation_id = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedOperationResponse {
+            operation_id: encode_id(operation_id.as_bytes()),
+        })
+    }
+
     /// Renames the channel and/or sets its topic and/or its icon (ADR 0055
     /// plan slice S41d; the icon since test round 1, T10): each left as it is
     /// when `None`. The name and topic are trimmed of surrounding whitespace

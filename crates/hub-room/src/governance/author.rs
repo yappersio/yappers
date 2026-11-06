@@ -724,18 +724,49 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
         authority.extend(grants.into_iter().map(|(_, grant)| grant));
     }
     if let Some(channel) = draft.scope.channel_id {
-        let targets = std::iter::once(
-            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Everyone,
-        )
-        .chain(roles.iter().map(|(role_id, _)| {
-            hub_core::room_permission_controls::RoomPermissionOverrideTarget::Role {
-                role_id: *role_id,
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+        // ADR 0061: the override versions that apply to the author's
+        // targets -- the category's while the channel follows one.
+        let mut subjects: Vec<SubjectId> = std::iter::once(Target::Everyone)
+            .chain(
+                roles
+                    .iter()
+                    .map(|(role_id, _)| Target::Role { role_id: *role_id }),
+            )
+            .map(|target| ctx.effective_override_subject(channel, target))
+            .collect();
+        match draft.action {
+            // An override names what applies to its own target, so a copy
+            // of it adds nothing the author must hold.
+            Action::ChannelPermissionOverrideSet(action) => {
+                subjects.push(ctx.effective_override_subject(channel, action.target));
             }
-        }));
-        for target in targets {
-            // ADR 0061: a channel synced with its category names the
-            // category's overrides.
-            let subject = ctx.effective_override_subject(channel, target);
+            // A sync names both layers, so what it newly allows is read off
+            // the records it saw.
+            Action::ChannelPermissionSyncSet(sync) => {
+                let current = super::state::inherited_category(ctx, channel);
+                for source in [current, sync.category_id] {
+                    let bucket = match source {
+                        Some(category) => Watch::CategoryOverridesOf(category),
+                        None => Watch::OverridesOf(channel),
+                    };
+                    let targets: std::collections::BTreeSet<Target> = ctx
+                        .bucket(bucket)
+                        .iter()
+                        .filter_map(|node| {
+                            super::rules::override_pair(&graph.nodes[*node].action)
+                                .map(|(target, _, _)| target)
+                        })
+                        .collect();
+                    subjects.extend(targets.into_iter().map(|target| match source {
+                        Some(category) => SubjectId::CategoryOverride(category, target),
+                        None => SubjectId::Override(channel, target),
+                    }));
+                }
+            }
+            _ => {}
+        }
+        for subject in subjects {
             let versions = ctx.override_versions_of(subject);
             authority.extend(
                 versions

@@ -406,6 +406,12 @@ pub fn validate_role_reference_context(
                 target: RoomPermissionOverrideTarget::Role { role_id },
                 ..
             },
+        )
+        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(
+            RoomCategoryPermissionOverrideSetAction {
+                target: RoomPermissionOverrideTarget::Role { role_id },
+                ..
+            },
         ) => role_id,
         _ => return Err(RoomScopedRoleContextError::WrongAction),
     };

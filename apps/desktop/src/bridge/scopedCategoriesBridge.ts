@@ -109,6 +109,32 @@ export async function scopedMoveChannel(
   }).then(parseScopedOperationResponse);
 }
 
+/**
+ * `scopedMoveChannel` into `categoryId`, and in the same batch the channel follows that category's
+ * permissions when the local account holds `manage_roles` (0.0.1 test #39); without it, the move
+ * alone. `categoryId` is a category here, never `null`.
+ */
+export async function scopedMoveChannelAndSync(
+  spaceId: string,
+  channelId: string,
+  categoryId: string,
+  afterChannelId: string | null,
+  beforeChannelId: string | null,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(categoryId, "categoryId");
+  assertOptionalScopedId(afterChannelId, "afterChannelId");
+  assertOptionalScopedId(beforeChannelId, "beforeChannelId");
+  return invoke<unknown>("scoped_move_channel_and_sync", {
+    spaceId,
+    channelId,
+    categoryId,
+    afterChannelId,
+    beforeChannelId,
+  }).then(parseScopedOperationResponse);
+}
+
 export async function scopedSearchMessages(
   spaceId: string,
   channelId: string,

@@ -130,6 +130,7 @@ export function ScopedCreateChannelDialog({
       onChannelTypeChange={(value) => dispatch({ kind: "type", value })}
       onIconChange={(value) => dispatch({ kind: "icon", value })}
       onCategoryChange={(value) => dispatch({ kind: "category", value })}
+      categoryNote={!canManageRoles}
       onPrivateChange={(value) => dispatch({ kind: "private", value })}
       onToggle={(grantee, checked) => dispatch({ kind: "grantee", grantee, checked })}
       onClose={() =>
@@ -181,6 +182,7 @@ export function ScopedCreateChannelDialogView({
   onChannelTypeChange,
   onIconChange,
   onCategoryChange,
+  categoryNote = false,
   onPrivateChange,
   onToggle,
   onSubmit,
@@ -200,6 +202,8 @@ export function ScopedCreateChannelDialogView({
   onChannelTypeChange(kind: ScopedChannelKind): void;
   onIconChange(icon: string | null): void;
   onCategoryChange(categoryId: string | null): void;
+  /** The creator may not set permissions: a chosen category's permissions will not reach the new channel yet. */
+  categoryNote?: boolean;
   onPrivateChange(isPrivate: boolean): void;
   onToggle(grantee: ScopedChannelGrantee, checked: boolean): void;
   onSubmit(): Promise<FormSubmitResult>;
@@ -237,6 +241,7 @@ export function ScopedCreateChannelDialogView({
         onChannelTypeChange={onChannelTypeChange}
         onIconChange={onIconChange}
         onCategoryChange={onCategoryChange}
+        categoryNote={categoryNote}
         onPrivateChange={onPrivateChange}
         onToggle={onToggle}
       />
@@ -263,6 +268,7 @@ export function ScopedCreateChannelFields({
   onChannelTypeChange,
   onIconChange,
   onCategoryChange,
+  categoryNote = false,
   onPrivateChange,
   onToggle,
 }: {
@@ -277,6 +283,8 @@ export function ScopedCreateChannelFields({
   onChannelTypeChange(kind: ScopedChannelKind): void;
   onIconChange(icon: string | null): void;
   onCategoryChange(categoryId: string | null): void;
+  /** The creator may not set permissions: a chosen category's permissions will not reach the new channel yet. */
+  categoryNote?: boolean;
   onPrivateChange(isPrivate: boolean): void;
   onToggle(grantee: ScopedChannelGrantee, checked: boolean): void;
 }) {
@@ -336,7 +344,11 @@ export function ScopedCreateChannelFields({
         />
       </HubField>
       {categories.length > 0 && (
-        <HubField label={messages.createForms.categoryLabel} messageLines={1}>
+        <HubField
+          label={messages.createForms.categoryLabel}
+          description={categoryNote && state.categoryId !== null ? messages.createForms.categoryNotSyncedNote : undefined}
+          messageLines={categoryNote && state.categoryId !== null ? 2 : 1}
+        >
           <ScopedCategorySelect
             categories={categories}
             categoryId={state.categoryId}

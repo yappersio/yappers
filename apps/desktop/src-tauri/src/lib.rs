@@ -566,6 +566,7 @@ pub fn run() {
             scoped_settings_commands::scoped_rename_category,
             scoped_settings_commands::scoped_archive_category,
             scoped_settings_commands::scoped_move_channel,
+            scoped_settings_commands::scoped_move_channel_and_sync,
             scoped_settings_commands::scoped_update_channel,
             scoped_settings_commands::scoped_delete_channel,
             scoped_settings_commands::scoped_rename_space,

@@ -1344,6 +1344,61 @@ impl<'a> Ctx<'a> {
         )
     }
 
+    /// ADR 0061: the allow and deny of `subject` as the effective override
+    /// versions `node` names state them (concurrent ones intersect their
+    /// allows and join their denies), both empty when it names none.
+    fn named_bits(&self, node: NodeId, subject: SubjectId) -> (RoomPermissions, RoomPermissions) {
+        let mut allow = None;
+        let mut deny = RoomPermissions::NONE;
+        for named in self.record(node).header.authority.as_slice() {
+            let Some(version) = self.lookup(*named) else {
+                continue;
+            };
+            if !self.verdict(version).is_effective()
+                || self.override_subject(version) != Some(subject)
+            {
+                continue;
+            }
+            if let Some((_, version_allow, version_deny)) =
+                override_pair(&self.record(version).action)
+            {
+                allow = Some(allow.map_or(version_allow, |mask: RoomPermissions| {
+                    mask.intersection(version_allow)
+                }));
+                deny = deny.union(version_deny);
+            }
+        }
+        (allow.unwrap_or(RoomPermissions::NONE), deny)
+    }
+
+    /// ADR 0061: every target `node` names an override version of, for
+    /// `channel`'s own layer or one of `sources`' categories.
+    fn named_targets(
+        &self,
+        node: NodeId,
+        channel: RoomChannelId,
+        sources: &[Option<RoomCategoryId>],
+    ) -> BTreeSet<hub_core::room_permission_controls::RoomPermissionOverrideTarget> {
+        self.record(node)
+            .header
+            .authority
+            .as_slice()
+            .iter()
+            .filter_map(|named| self.lookup(*named))
+            .filter_map(|version| match self.override_subject(version)? {
+                SubjectId::Override(of, target) if of == channel && sources.contains(&None) => {
+                    Some(target)
+                }
+                SubjectId::CategoryOverride(category, target)
+                    if sources.contains(&Some(category)) =>
+                {
+                    Some(target)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A channel's effective genesis.
     pub(super) fn channel_genesis(&self, channel: RoomChannelId) -> Option<NodeId> {
         self.effective_of(SubjectId::Channel(channel)).next()
@@ -2962,7 +3017,21 @@ impl<'a> Ctx<'a> {
                 if !verdict.is_effective() {
                     return Ok(verdict);
                 }
-                if !standing.holds(action.allow.union(action.deny)) {
+                // ADR 0061: the author holds every bit it adds to what
+                // applies for the target as of the record (as the versions
+                // it names state it); a bit already allowed or denied there
+                // needs nothing, so copying a layer is authority-neutral.
+                let channel = self.record(node).channel();
+                let applying =
+                    channel.map_or((RoomPermissions::NONE, RoomPermissions::NONE), |channel| {
+                        let source = super::state::inherited_category_at(self, node, channel);
+                        self.named_bits(node, override_subject(channel, action.target, source))
+                    });
+                let added = action
+                    .allow
+                    .difference(applying.0)
+                    .union(action.deny.difference(applying.1));
+                if !standing.holds(added) {
                     return Ok(no_effect(Reason::RoleGrantExceedsAuthor));
                 }
                 Ok(GovernanceVerdict::Effective)
@@ -3018,17 +3087,23 @@ impl<'a> Ctx<'a> {
                 if !verdict.is_effective() {
                     return Ok(verdict);
                 }
-                // The author holds every bit the layer it switches to
-                // allows, as for an override it would write itself.
-                let layer = match sync.category_id {
-                    Some(category) => self.category_overrides(category),
-                    None => self.channel_overrides(channel),
-                };
-                let allowed = layer
-                    .values()
-                    .filter(|layer| layer.active)
-                    .fold(RoomPermissions::NONE, |bits, layer| bits.union(layer.allow));
-                if !standing.holds(allowed) {
+                // The author holds every bit the switch newly allows: the
+                // layer it switches to against the one that applied as of
+                // the sync, both as the override versions the sync names
+                // state them -- never a later record, so no verdict here
+                // rests on a record that rests on this one.
+                let current = super::state::inherited_category_at(self, node, channel);
+                let added = self
+                    .named_targets(node, channel, &[sync.category_id, current])
+                    .into_iter()
+                    .fold(RoomPermissions::NONE, |bits, target| {
+                        let after = self
+                            .named_bits(node, override_subject(channel, target, sync.category_id));
+                        let before =
+                            self.named_bits(node, override_subject(channel, target, current));
+                        bits.union(after.0.difference(before.0))
+                    });
+                if !standing.holds(added) {
                     return Ok(no_effect(Reason::RoleGrantExceedsAuthor));
                 }
                 Ok(GovernanceVerdict::Effective)

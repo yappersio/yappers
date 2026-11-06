@@ -2520,6 +2520,53 @@ impl ScopedRoomUseCases {
         neighbors: ScopedChannelNeighbors,
         now_ms: u64,
     ) -> Result<RoomOperationId, ScopedRoomError> {
+        self.move_channel_with(
+            device,
+            room_id,
+            channel_id,
+            category_id,
+            neighbors,
+            false,
+            now_ms,
+        )
+    }
+
+    /// [`Self::move_channel`] into `category_id`, with a sync of the
+    /// channel's permissions to it in the same batch (ADR 0061: a channel
+    /// created in a category starts synced) when the local account holds
+    /// `manage_roles`; without it the move alone is made and the channel
+    /// keeps its own permissions.
+    pub fn move_channel_and_sync(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        category_id: RoomCategoryId,
+        neighbors: ScopedChannelNeighbors,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
+        self.move_channel_with(
+            device,
+            room_id,
+            channel_id,
+            Some(category_id),
+            neighbors,
+            true,
+            now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn move_channel_with(
+        &self,
+        device: &DeviceKeyBundle,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        category_id: Option<RoomCategoryId>,
+        neighbors: ScopedChannelNeighbors,
+        sync: bool,
+        now_ms: u64,
+    ) -> Result<RoomOperationId, ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -2565,6 +2612,28 @@ impl ScopedRoomUseCases {
             });
         }
         let operation_id = operation_id.expect("placements include the moved channel");
+        let manages_roles = state
+            .permission_of(account_id)
+            .is_some_and(|held| held.contains(RoomPermissions::MANAGE_ROLES));
+        if sync && let Some(category) = category_id.filter(|_| manages_roles) {
+            let action = hub_core::room_permission_controls::RoomChannelPermissionSyncSetAction {
+                version: WireVersion::new(),
+                category_id: Some(category),
+                ext: Default::default(),
+            };
+            let control = RoomScopedControlAction::channel_permission_sync_set(&action)?;
+            let signed = governance::sign(
+                &self.app,
+                device,
+                authoring::channel_scope(room_id, channel_id),
+                &local_authority,
+                &control,
+                &batch,
+                now_ms,
+            )?;
+            batch.push(signed);
+            scopes.push(StateInvalidationScope::SpaceList);
+        }
 
         let mut authorities = BTreeMap::new();
         authorities.insert((room_id, account_id), local_authority);

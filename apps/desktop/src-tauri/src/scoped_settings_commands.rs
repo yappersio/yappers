@@ -92,6 +92,28 @@ pub async fn scoped_archive_category(
         .map_err(Into::into)
 }
 
+/// ADR 0061: a move into a category with a sync to it in one batch.
+#[tauri::command]
+pub async fn scoped_move_channel_and_sync(
+    space_id: String,
+    channel_id: String,
+    category_id: String,
+    after_channel_id: Option<String>,
+    before_channel_id: Option<String>,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedOperationResponse, CommandError> {
+    state
+        .scoped_move_channel_and_sync(
+            space_id,
+            channel_id,
+            category_id,
+            after_channel_id,
+            before_channel_id,
+        )
+        .await
+        .map_err(Into::into)
+}
+
 #[tauri::command]
 pub async fn scoped_move_channel(
     space_id: String,

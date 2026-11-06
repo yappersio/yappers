@@ -8179,3 +8179,286 @@ fn pins_are_judged_against_the_sync_as_of_the_pin() {
     );
     history.rebuild_matches();
 }
+
+impl SignedPermissionStory<'_> {
+    fn role_for(
+        &mut self,
+        permissions: RoomPermissions,
+        holders: &[(AccountId, RoomOperationId)],
+    ) -> RoomOperationId {
+        let role = self.control(
+            0,
+            None,
+            RoomScopedControlAction::role_defined(&RoomRoleDefinedAction {
+                version: WireVersion::new(),
+                name: RoomChannelName::new("moderators".into()).unwrap(),
+                permissions,
+                color: None,
+                badge: None,
+                hoist: false,
+                ext: Default::default(),
+            })
+            .unwrap(),
+        );
+        for (account, membership) in holders {
+            self.control(
+                0,
+                None,
+                RoomScopedControlAction::role_assigned(&RoomRoleAssignedAction {
+                    version: WireVersion::new(),
+                    role_id: role,
+                    subject_account_id: *account,
+                    subject_membership_operation_id: *membership,
+                    ext: Default::default(),
+                })
+                .unwrap(),
+            );
+        }
+        role
+    }
+    fn inputs(&self) -> Vec<GovernanceInput> {
+        self.story
+            .history()
+            .iter()
+            .cloned()
+            .map(|operation| GovernanceInput::from_operation(Arc::new(operation)).unwrap())
+            .collect()
+    }
+}
+
+/// ADR 0061 review N1: a sync's verdict reads only records it names, so a
+/// sync and a later override resting on it settle to one answer whatever
+/// order a device receives them in; and a later category edit adding a bit
+/// its author lacks does not void the sync.
+#[test]
+fn a_sync_and_a_later_override_settle_in_every_arrival_order() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mask = plain_member_bits()
+        .union(RoomPermissions::STREAM)
+        .union(RoomPermissions::ATTACH_FILES);
+    let mut history = SignedPermissionStory::new(&cast, 764, mask);
+    let member = history.join(2);
+    let third = history.join(4);
+    history.role_for(
+        RoomPermissions::MANAGE_ROLES,
+        &[(MEMBER, member), (THIRD, third)],
+    );
+    let channel = history.channel();
+    history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::STREAM,
+    );
+    let category = history.category();
+    history.sync(0, channel, Some(category));
+    // M keeps the channel's own; N then edits that own layer.
+    let kept = history.sync(2, channel, None);
+    let allowed = history.override_(
+        4,
+        channel,
+        Target::Everyone,
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::STREAM,
+    );
+    // A later category edit M could not make voids nothing of M's.
+    let other = history.channel();
+    let synced = history.sync(2, other, Some(category));
+    history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::PIN_MESSAGES,
+        RoomPermissions::NONE,
+    );
+    let expected: Vec<_> = [kept, allowed, synced]
+        .iter()
+        .map(|id| history.evaluator.verdict(*id).cloned())
+        .collect();
+    assert!(
+        expected
+            .iter()
+            .all(|verdict| verdict == &Some(GovernanceVerdict::Effective)),
+        "{expected:?}"
+    );
+    let inputs = history.inputs();
+    let mut random = SplitMix64(764);
+    for round in 0..8 {
+        let mut evaluator = if round == 0 {
+            let mut reversed = inputs.clone();
+            reversed.reverse();
+            let mut evaluator = GovernanceEvaluator::new(history.story.room(), NOW_MS);
+            for input in reversed {
+                evaluator.insert(vec![input]);
+            }
+            evaluator
+        } else {
+            evaluate_shuffled(&inputs, &mut random)
+        };
+        let got: Vec<_> = [kept, allowed, synced]
+            .iter()
+            .map(|id| evaluator.verdict(*id).cloned())
+            .collect();
+        assert_eq!(got, expected, "arrival order {round}");
+        assert_eq!(
+            evaluator
+                .current_state()
+                .channel_permissions(THIRD, channel),
+            history
+                .evaluator
+                .current_state()
+                .channel_permissions(THIRD, channel)
+        );
+    }
+}
+
+/// ADR 0061 review N2: a moderator who lacks a bit a category gives a role
+/// can still keep the channel's own: each copy equals what applies, so it
+/// adds nothing, and the sync after them switches to an identical layer.
+#[test]
+fn a_moderator_without_a_copied_bit_can_keep_a_channel_as_its_own() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 765, plain_member_bits());
+    let member = history.join(2);
+    let third = history.join(4);
+    history.role_for(RoomPermissions::MANAGE_ROLES, &[(MEMBER, member)]);
+    let streamers = history.role_for(RoomPermissions::NONE, &[(THIRD, third)]);
+    let category = history.category();
+    let granted = history.category_override(
+        0,
+        category,
+        Target::Role { role_id: streamers },
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    assert_eq!(
+        history.evaluator.verdict(granted),
+        Some(&GovernanceVerdict::Effective)
+    );
+    let channel = history.channel();
+    history.sync(0, channel, Some(category));
+    let before = history
+        .evaluator
+        .current_state()
+        .channel_permissions(THIRD, channel);
+    assert!(
+        before.unwrap().contains(RoomPermissions::STREAM),
+        "{before:?} {:?} {:?}",
+        history.source(channel),
+        history
+            .evaluator
+            .current_state()
+            .category_permission_overrides(category)
+            .collect::<Vec<_>>()
+    );
+    // The detach batch as the app signs it: copies first, then the sync.
+    let copy = history.override_(
+        2,
+        channel,
+        Target::Role { role_id: streamers },
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    let keep = history.sync(2, channel, None);
+    for id in [copy, keep] {
+        assert_eq!(
+            history.evaluator.verdict(id),
+            Some(&GovernanceVerdict::Effective)
+        );
+    }
+    assert_eq!(history.source(channel), None);
+    assert_eq!(
+        history
+            .evaluator
+            .current_state()
+            .channel_permissions(THIRD, channel),
+        before
+    );
+    // A bit it adds is still its to hold.
+    let refused = history.override_(
+        2,
+        channel,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    assert!(!history.evaluator.verdict(refused).unwrap().is_effective());
+}
+
+/// ADR 0061 review N3/N4: judging records as of their sync walks no causal
+/// past per record, and pruning superseded records below a checkpoint does
+/// not change the answer.
+#[test]
+fn as_of_judging_is_walk_free_and_survives_pruning() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 766, plain_member_bits());
+    history.join(2);
+    let category = history.category();
+    history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::PIN_MESSAGES,
+        RoomPermissions::NONE,
+    );
+    let channel = history.channel();
+    history.sync(0, channel, Some(category));
+    let first = history.place(channel, None);
+    let second = history.place(channel, Some(category));
+    let visits = history.evaluator.ancestry_walk_visits();
+    let pins: Vec<_> = (1..=12)
+        .map(|nonce| history.pin(2, channel, nonce))
+        .collect();
+    assert_eq!(
+        history.evaluator.ancestry_walk_visits(),
+        visits,
+        "as-of judging walks no causal past"
+    );
+    let last = history.place(channel, None);
+    for pin in &pins {
+        assert_eq!(
+            history.evaluator.verdict(*pin),
+            Some(&GovernanceVerdict::Effective)
+        );
+    }
+    let scope = history
+        .story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == last)
+        .unwrap()
+        .unsigned
+        .id_body
+        .scope;
+    let digest = history
+        .evaluator
+        .checkpoint_digest_at(scope, &[last])
+        .expect("a digest of the channel");
+    assert!(digest.stub_count >= 2, "{}", digest.stub_count);
+    let mut pruned = GovernanceEvaluator::new(history.story.room(), NOW_MS);
+    pruned.seed_stubs(BTreeMap::from([
+        (first, history.evaluator.stub(first).unwrap()),
+        (second, history.evaluator.stub(second).unwrap()),
+    ]));
+    pruned.insert(
+        history
+            .inputs()
+            .into_iter()
+            .filter(|input| ![first, second].contains(&input.operation.unsigned.operation_id))
+            .collect(),
+    );
+    for pin in &pins {
+        assert_eq!(pruned.verdict(*pin), history.evaluator.verdict(*pin));
+    }
+    assert_eq!(
+        pruned.current_state().channel_permissions(MEMBER, channel),
+        history
+            .evaluator
+            .current_state()
+            .channel_permissions(MEMBER, channel)
+    );
+}

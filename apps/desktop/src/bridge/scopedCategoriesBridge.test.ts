@@ -5,6 +5,7 @@ import {
   scopedArchiveCategory,
   scopedCreateCategory,
   scopedMoveChannel,
+  scopedMoveChannelAndSync,
   scopedRenameCategory,
   scopedSearchMessages,
 } from "./scopedCategoriesBridge";
@@ -99,6 +100,21 @@ describe("scopedMoveChannel", () => {
       afterChannelId: OTHER_CHANNEL_ID,
       beforeChannelId: null,
     });
+  });
+
+  it("scopedMoveChannelAndSync moves and syncs in one command", async () => {
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
+    await scopedMoveChannelAndSync(SPACE_ID, CHANNEL_ID, CATEGORY_ID, OTHER_CHANNEL_ID, null);
+    expect(invoke).toHaveBeenCalledWith("scoped_move_channel_and_sync", {
+      spaceId: SPACE_ID,
+      channelId: CHANNEL_ID,
+      categoryId: CATEGORY_ID,
+      afterChannelId: OTHER_CHANNEL_ID,
+      beforeChannelId: null,
+    });
+    await expect(scopedMoveChannelAndSync(SPACE_ID, CHANNEL_ID, null as never, null, null)).rejects.toThrow(
+      "categoryId is invalid",
+    );
   });
 
   it("pre-validates a malformed categoryId before invoking", async () => {

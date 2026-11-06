@@ -260,9 +260,9 @@ impl ScopedRoomUseCases {
     }
 
     /// ADR 0061: the batch that makes a channel following a category keep
-    /// its own overrides without changing what applies: a sync record naming
-    /// no category, then a copy of every override that applies, and an empty
-    /// one for each stale own target, `skip` aside.
+    /// its own overrides without changing what applies: a copy of every
+    /// override that applies, and an empty one for each stale own target,
+    /// `skip` aside, then a sync record naming no category.
     fn detach_batch(
         &self,
         device: &DeviceKeyBundle,
@@ -278,15 +278,6 @@ impl ScopedRoomUseCases {
         };
         let scope = authoring::channel_scope(state.room_id(), channel_id);
         let mut batch: Vec<SignedRoomScopedOperation> = Vec::new();
-        let keep = RoomChannelPermissionSyncSetAction {
-            version: WireVersion::new(),
-            category_id: None,
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::channel_permission_sync_set(&keep)?;
-        batch.push(governance::sign(
-            &self.app, device, scope, author, &control, &batch, now_ms,
-        )?);
         let applying: BTreeMap<Target, (RoomPermissions, RoomPermissions)> = state
             .permission_overrides(channel_id)
             .map(|(target, allow, deny)| (target, (allow, deny)))
@@ -318,6 +309,18 @@ impl ScopedRoomUseCases {
                 &self.app, device, scope, author, &control, &batch, now_ms,
             )?);
         }
+        // The copies come first, while the channel still follows its
+        // category: each equals what applies, so it adds nothing its author
+        // must hold. The sync after them switches to an identical layer.
+        let keep = RoomChannelPermissionSyncSetAction {
+            version: WireVersion::new(),
+            category_id: None,
+            ext: Default::default(),
+        };
+        let control = RoomScopedControlAction::channel_permission_sync_set(&keep)?;
+        batch.push(governance::sign(
+            &self.app, device, scope, author, &control, &batch, now_ms,
+        )?);
         Ok(batch)
     }
 
@@ -350,7 +353,10 @@ impl ScopedRoomUseCases {
             ));
         }
         let batch = self.detach_batch(device, &author, &state, channel_id, None, now_ms)?;
-        let operation_id = batch[0].unsigned.operation_id;
+        let operation_id = batch
+            .last()
+            .map(|sync| sync.unsigned.operation_id)
+            .expect("a detach batch ends with its sync");
         let mut invalidations = role_invalidations(room_id);
         invalidations.push(StateInvalidationScope::SpaceChannel {
             room_id,

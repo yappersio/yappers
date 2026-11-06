@@ -790,6 +790,15 @@ impl Graph {
         self.nodes[node].newest_losses = self.derive_newest_losses(node);
     }
 
+    /// ADR 0061: a sync record's causal past in its scope, derived once and
+    /// kept like a checkpoint's (a sync is never a checkpoint, so the two
+    /// never share a node). Whether a record lies in it is then a sequence
+    /// check per chain, and stays the same once records below a final
+    /// checkpoint are pruned to stubs.
+    pub(super) fn past_frontier(&self, node: NodeId) -> &Derived {
+        self.checkpoint_frontier(node)
+    }
+
     /// Lazily derives a checkpoint's covered frontier. Loading an old stored digest must not
     /// invoke this; the fresh digest computation or the member-count consumer asks on first need.
     pub(super) fn checkpoint_frontier(&self, node: NodeId) -> &Derived {
