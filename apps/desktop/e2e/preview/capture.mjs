@@ -350,6 +350,8 @@ function casesForScenario(scenarioId, options) {
               const query = new URLSearchParams({ scenario: scenarioId });
               if (catalogueEntry?.steps?.length) query.set("run", "none");
               if (route !== null) query.set("route", route);
+              // A catalogue entry may start with an app password (`?lock=`, app-lock-backend.mjs).
+              if (catalogueEntry?.lock) query.set("lock", catalogueEntry.lock);
               if (look !== null) query.set("look", look);
               // Always explicit, never the machine's own system locale
               // (previewBackend.ts only calls writeLocalePreference when the

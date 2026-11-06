@@ -4,6 +4,8 @@
 // did. The lock itself reaches the screen through the status the backend answers and announces.
 
 import { appLockRefusal, type AppLockStatus } from "../../bridge/appLockBridge";
+import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/confirmQueue";
+import type { LiveOnDevice } from "./lockedCalls";
 import { lockRefusalKind } from "./lockModel";
 
 export type LockOutcome =
@@ -14,7 +16,9 @@ export type LockOutcome =
   /** No password is set (or the lock is not known yet): nothing to lock. */
   | "unavailable"
   /** The backend refused; a notice says so. */
-  | "failed";
+  | "failed"
+  /** The person kept the stream: asked first (issue #133), they chose Cancel. */
+  | "kept";
 
 export interface LockActionDeps {
   status(): AppLockStatus | null;
@@ -53,6 +57,51 @@ export function createLockAction(deps: LockActionDeps): () => Promise<LockOutcom
       running = null;
     });
     running = pending;
+    return pending;
+  };
+}
+
+export interface LockByHandDeps {
+  /** The lock itself (`createLockAction`). */
+  lock(): Promise<LockOutcome>;
+  status(): AppLockStatus | null;
+  /** Whether this device is in a call or sends its screen or camera now. */
+  live(): LiveOnDevice;
+  confirm(request: ConfirmRequest<null>): Promise<ConfirmResult<null>>;
+  /** The confirm's words for this live state. */
+  question(live: LiveOnDevice & { stream: "screen" | "camera" }): ConfirmRequest<null>;
+  /** Ends this device's stream the way its Stop button does, so viewers see a normal end. */
+  endStream(): Promise<void>;
+}
+
+/**
+ * The lock by hand (the lock button, Ctrl+L, Settings' Lock now; issue #133). A lock ends this
+ * device's stream (screen, Go Live or camera), so while one runs the person is asked first; only
+ * on Lock is the stream ended, cleanly, and then the app locked. A call keeps running behind the
+ * lock screen (its chip has Mute and Hang up), so a call alone asks nothing. A press while the
+ * question is open is the same question.
+ */
+export function createLockByHand(deps: LockByHandDeps): () => Promise<LockOutcome> {
+  let asking: Promise<LockOutcome> | null = null;
+
+  async function ask(stream: "screen" | "camera", inCall: boolean): Promise<LockOutcome> {
+    const answer = await deps.confirm(deps.question({ inCall, stream }));
+    if (answer.status !== "confirmed") return "kept";
+    await deps.endStream().catch(() => undefined);
+    return deps.lock();
+  }
+
+  return () => {
+    if (asking !== null) return asking;
+    const status = deps.status();
+    const live = deps.live();
+    if (status === null || !status.passwordSet || status.locked || live.stream === null) {
+      return deps.lock();
+    }
+    const pending = ask(live.stream, live.inCall).finally(() => {
+      asking = null;
+    });
+    asking = pending;
     return pending;
   };
 }

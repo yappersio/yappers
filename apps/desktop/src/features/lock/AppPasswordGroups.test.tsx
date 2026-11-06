@@ -69,7 +69,7 @@ describe("Settings > Privacy > App password, with a password", () => {
     expect(html).toContain("Lock automatically");
     // The idle timeout is kept per device.
     expect(html).toContain("After 15 minutes");
-    expect(html).toContain("After this long without mouse or keyboard use.");
+    expect(html).toContain("After this long without mouse or keyboard use, never during a call or stream.");
     expect(html).toContain("Keeps people at your computer out");
     expect(html).toContain("not someone who takes over your login");
     expect(html).toContain("Protects this device only.");

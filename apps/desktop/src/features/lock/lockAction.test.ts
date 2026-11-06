@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { AppLockStatus } from "../../bridge/appLockBridge";
-import { createLockAction, type LockActionDeps } from "./lockAction";
+import { createLockAction, createLockByHand, type LockActionDeps, type LockByHandDeps } from "./lockAction";
+import type { LiveOnDevice } from "./lockedCalls";
 
 function status(overrides: Partial<AppLockStatus> = {}): AppLockStatus {
   return { passwordSet: true, locked: false, keysSealed: false, retryAtMs: null, seq: 1, ...overrides };
@@ -86,5 +87,61 @@ describe("locking the app", () => {
     expect(deps.notifyFailure).toHaveBeenCalledOnce();
     fail = false;
     expect(await lockNow()).toBe("locked");
+  });
+});
+
+describe("locking by hand while this device streams (issue #133)", () => {
+  function byHand(live: LiveOnDevice, answer: "confirmed" | "cancelled", initial = status()) {
+    const order: string[] = [];
+    const deps: LockByHandDeps = {
+      lock: vi.fn(async () => { order.push("lock"); return "locked" as const; }),
+      status: () => initial,
+      live: () => live,
+      confirm: vi.fn(async () => { order.push("ask"); return { status: answer }; }),
+      question: vi.fn(({ stream, inCall }) => ({
+        title: "Lock?", description: `${stream}:${inCall}`, confirmLabel: "Lock",
+      })),
+      endStream: vi.fn(async () => void order.push("end")),
+    };
+    return { lock: createLockByHand(deps), deps, order };
+  }
+
+  it("locks at once with no stream, a call included: the call keeps running behind the lock", async () => {
+    const { lock, deps } = byHand({ inCall: true, stream: null }, "confirmed");
+    expect(await lock()).toBe("locked");
+    expect(deps.confirm).not.toHaveBeenCalled();
+    expect(deps.endStream).not.toHaveBeenCalled();
+  });
+
+  it("asks first while streaming; Lock ends the stream cleanly, then locks", async () => {
+    const { lock, deps, order } = byHand({ inCall: true, stream: "screen" }, "confirmed");
+    expect(await lock()).toBe("locked");
+    expect(deps.question).toHaveBeenCalledWith({ inCall: true, stream: "screen" });
+    expect(order).toEqual(["ask", "end", "lock"]);
+  });
+
+  it("Cancel keeps the stream and the app open", async () => {
+    const { lock, deps } = byHand({ inCall: false, stream: "camera" }, "cancelled");
+    expect(await lock()).toBe("kept");
+    expect(deps.endStream).not.toHaveBeenCalled();
+    expect(deps.lock).not.toHaveBeenCalled();
+  });
+
+  it("asks nothing without a password, or when already locked", async () => {
+    for (const current of [status({ passwordSet: false }), status({ locked: true }), null]) {
+      const { lock, deps } = byHand({ inCall: false, stream: "screen" }, "confirmed", current as AppLockStatus);
+      await lock();
+      expect(deps.confirm).not.toHaveBeenCalled();
+      expect(deps.lock).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("a second press while the question is open is the same question", async () => {
+    const { lock, deps } = byHand({ inCall: false, stream: "screen" }, "confirmed");
+    const first = lock();
+    const second = lock();
+    expect(second).toBe(first);
+    await first;
+    expect(deps.confirm).toHaveBeenCalledOnce();
   });
 });

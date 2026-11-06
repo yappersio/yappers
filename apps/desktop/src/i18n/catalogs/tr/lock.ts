@@ -42,6 +42,13 @@ export const lockMessages: MessageCatalog["lock"] = {
 
   lockNow: "Yappers'ı kilitle",
   lockFailed: "Yappers kilitlenemedi. Tekrar dene.",
+  liveConfirm: {
+    title: "Yappers kilitlensin mi?",
+    description: (stream: "screen" | "camera", inCall: boolean): string =>
+      `${stream === "camera" ? "Kilitlemek kameranı kapatır." : "Kilitlemek yayınını bitirir."}${
+        inCall ? " Görüşmen kilidin arkasında sürer." : ""}`,
+    action: "Kilitle",
+  },
 
   incomingCall: "Gelen arama",
   answerNeedsPassword: "Yanıtlamak için parolanı gir.",
@@ -88,7 +95,7 @@ export const lockMessages: MessageCatalog["lock"] = {
     protectsMobile: "Cihazını kullanan başkalarını dışarıda tutar. Ele geçirilmiş cihazı korumaz.",
     removeDescriptionMobile: "Yappers artık parola sormaz.",
     removeConfirmDescriptionMobile: "Cihazını kullanan herkes Yappers'ı açabilir.",
-    idleDescriptionMobile: "Bu süre kullanılmazsa kilitlenir.",
+    idleDescriptionMobile: "Bu süre kullanılmazsa kilitlenir; görüşme ya da yayın sırasında kilitlenmez.",
     groupDescriptionOff:
       "Açılışta parola sorsun. İstediğinde Ctrl+L ile kilitle.",
     groupDescriptionOn:
@@ -116,7 +123,7 @@ export const lockMessages: MessageCatalog["lock"] = {
     lockNowAction: "Şimdi kilitle",
     idleLabel: "Otomatik kilitle",
     idleDescription:
-      "Bu süre fare ya da klavye kullanılmazsa.",
+      "Bu süre fare ya da klavye kullanılmazsa. Görüşme ya da yayın sırasında kilitlenmez.",
     idleOption: (minutes: number): string => {
       if (minutes === 0) return "Asla";
       if (minutes === 60) return "1 saat sonra";

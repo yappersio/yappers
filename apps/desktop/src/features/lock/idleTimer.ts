@@ -6,6 +6,11 @@
 // timers are throttled. So the deadline is judged against the clock, never against the timer:
 // input that arrives after the deadline passed does not extend it (the app locks first), and a
 // wake-up or a window coming back (`check`) locks at once when the deadline is behind.
+//
+// While this device is live (in a call, sharing its screen or camera, issue #133) the period is
+// held: nothing locks, as in comparable apps, since a lock would end the stream. Being live counts
+// as being there, so the period starts over from zero when the hold ends. A deadline that had
+// already passed unnoticed when the hold began still locks (the clock is judged, as above).
 
 export interface IdleTimerDeps {
   now(): number;
@@ -23,6 +28,11 @@ export interface IdleTimer {
   activity(): void;
   /** The clock may have jumped (a wake-up, the window returning): locks now if the deadline passed. */
   check(): void;
+  /**
+   * This device is live (`true`) or no longer is (`false`): while held nothing locks, and the
+   * release starts the idle period over from zero. Repeating the same value does nothing.
+   */
+  hold(held: boolean): void;
   /** Stops the timer for good. */
   dispose(): void;
 }
@@ -32,6 +42,7 @@ export function createIdleTimer(deps: IdleTimerDeps, onIdle: () => void): IdleTi
   let lastActivity = 0;
   let handle: unknown = null;
   let armed = false;
+  let held = false;
 
   function stop() {
     if (handle !== null) deps.clearTimer(handle);
@@ -45,12 +56,12 @@ export function createIdleTimer(deps: IdleTimerDeps, onIdle: () => void): IdleTi
   }
 
   function due(): boolean {
-    return armed && deps.now() - lastActivity >= limitMs;
+    return armed && !held && deps.now() - lastActivity >= limitMs;
   }
 
   function schedule() {
     stop();
-    if (!armed) return;
+    if (!armed || held) return;
     const remaining = Math.max(0, limitMs - (deps.now() - lastActivity));
     handle = deps.setTimer(() => {
       handle = null;
@@ -68,7 +79,7 @@ export function createIdleTimer(deps: IdleTimerDeps, onIdle: () => void): IdleTi
       schedule();
     },
     activity() {
-      if (!armed) return;
+      if (!armed || held) return;
       if (due()) {
         fire();
         return;
@@ -78,6 +89,18 @@ export function createIdleTimer(deps: IdleTimerDeps, onIdle: () => void): IdleTi
     },
     check() {
       if (due()) fire();
+    },
+    hold(next) {
+      if (next === held) return;
+      if (next && due()) {
+        fire();
+        held = true;
+        return;
+      }
+      held = next;
+      // Live time counts as presence: the period runs from the moment the hold ends.
+      lastActivity = deps.now();
+      schedule();
     },
     dispose() {
       armed = false;

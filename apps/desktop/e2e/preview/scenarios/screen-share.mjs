@@ -57,4 +57,12 @@ export const SCREEN_SHARE_SCENARIOS = [
   { id: "screen-share-unsupported", world: "screen-share-unsupported", route: TOKYO_LOUNGE_ROUTE },
   { id: "screen-share-dm", world: "screen-share-dm", route: AIKO_ROUTE },
   { id: "screen-share-dm-watching", world: "screen-share-dm", route: AIKO_ROUTE, steps: WATCH },
+  // Locking by hand while live asks first (issue #133): the lock ends the stream, the call goes on.
+  {
+    id: "lock-live-confirm",
+    world: "screen-share-voice",
+    route: TOKYO_LOUNGE_ROUTE,
+    lock: "set",
+    steps: [...GO_LIVE, click("lock.lockNow"), { kind: "wait", ms: 600 }],
+  },
 ];

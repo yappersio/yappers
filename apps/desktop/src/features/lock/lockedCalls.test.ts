@@ -4,7 +4,9 @@ import type { DmCall, DmCallState } from "../../bridge/dmCallsBridge";
 import type { ScopedVoiceState } from "../../bridge/scopedVoiceBridge";
 import {
   createAnswerAfterUnlock,
+  isLive,
   keepAnswerRequest,
+  liveOnDevice,
   lockedCalls,
   runAnswerAfterUnlock,
 } from "./lockedCalls";
@@ -159,5 +161,27 @@ describe("answering a ring from the lock screen", () => {
     answer.request("voice", false);
     runAnswerAfterUnlock(answer, accept);
     expect(accept).toHaveBeenLastCalledWith("voice", false);
+  });
+});
+
+describe("whether this device is live (issue #133)", () => {
+  const idle = { phase: "idle", surface: null };
+
+  it("is not live with no call and no share; an unanswered ring is not a call", () => {
+    expect(liveOnDevice(null, dm(), idle, false)).toEqual({ inCall: false, stream: null });
+    expect(isLive(liveOnDevice(null, dm({ call: call() }), idle, false))).toBe(false);
+  });
+
+  it("is live in a voice channel or a DM call", () => {
+    expect(liveOnDevice(voice(), dm(), idle, false)).toEqual({ inCall: true, stream: null });
+    const talking = call({ direction: "outgoing", phase: "in_call" });
+    expect(isLive(liveOnDevice(null, dm({ call: talking }), idle, false))).toBe(true);
+  });
+
+  it("names the stream: a screen or Go Live, the camera, or a share only the backend still reports", () => {
+    expect(liveOnDevice(voice(), dm(), { phase: "live", surface: "screen" }, true).stream).toBe("screen");
+    expect(liveOnDevice(voice(), dm(), { phase: "starting", surface: "camera" }, false).stream).toBe("camera");
+    expect(liveOnDevice(null, dm(), idle, true)).toEqual({ inCall: false, stream: "screen" });
+    expect(isLive({ inCall: false, stream: "camera" })).toBe(true);
   });
 });
