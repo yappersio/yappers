@@ -23,7 +23,7 @@ import { ChangePasswordForm } from "./appPasswordForms";
 import { LockGroup } from "./LockGroup";
 import { IDLE_LOCK_MINUTES, isIdleLockMinutes, type IdleLockMinutes } from "./lockModel";
 import { lockPreferencesStore, useLockPreferences } from "./lockPreferences";
-import { lockNow } from "./lockRuntime";
+import { lockByHand } from "./lockRuntime";
 import { platformLockCopy } from "./lockCopy";
 
 export interface AppPasswordViewProps {
@@ -144,7 +144,7 @@ export function AppPasswordGroups() {
       idleSaveFailed={idleSaveFailed}
       notice={notice}
       onNotice={setNotice}
-      onLock={() => void lockNow()}
+      onLock={() => void lockByHand()}
       onIdleChange={(minutes) => lockPreferencesStore.getState().setIdleMinutes(minutes)}
     />
   );

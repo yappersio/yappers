@@ -17,7 +17,8 @@ import { deadhandStore } from "../deadhand/deadhandStore";
 import { createAppPasswordFlow } from "./appPasswordFlow";
 import { startAppLockFollower, type AppLockFollower } from "./appLockFollower";
 import { appLockCovers, appLockStore } from "./appLockStore";
-import { createLockAction } from "./lockAction";
+import { createLockAction, createLockByHand } from "./lockAction";
+import { endOwnStream, liveNow } from "./lockCallRuntime";
 import { lockCopy } from "./lockCopy";
 import { createUnlockController } from "./unlockController";
 
@@ -52,6 +53,24 @@ export const lockNow = createLockAction({
   applyStatus: (status) => appLockStore.getState().apply(status),
   refreshStatus: refreshAppLockStatus,
   notifyFailure: () => void toast.show({ tone: "warning", title: lockCopy().lockFailed }),
+});
+
+/** The lock button, Ctrl+L and Settings' Lock now: asks first while this device streams. */
+export const lockByHand = createLockByHand({
+  lock: lockNow,
+  status: () => appLockStore.getState().status,
+  live: liveNow,
+  confirm: requestConfirm,
+  question: ({ stream, inCall }) => {
+    const text = lockCopy().liveConfirm;
+    return {
+      title: text.title,
+      description: text.description(stream, inCall),
+      confirmLabel: text.action,
+      tone: "danger",
+    };
+  },
+  endStream: endOwnStream,
 });
 
 /** The password prompt's state, shared by the lock screen and the startup prompt. */
