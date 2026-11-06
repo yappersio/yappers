@@ -1022,19 +1022,37 @@ pub(in crate::governance) fn inherited_category_at(
 ) -> Option<RoomCategoryId> {
     use hub_core::room_scoped_governance::ChannelField;
     let subject = SubjectId::ChannelField(channel, ChannelField::PermissionSync.code());
-    let seen = current_among(ctx, subject, |sync| {
-        matches!(
-            ctx.graph().nodes[sync].action,
-            Action::ChannelPermissionSyncSet(_)
-        ) && {
-            // An honest record names the sync (or follows it): one step.
-            let record = &ctx.graph().nodes[node];
-            let id = ctx.graph().nodes[sync].id();
+    let graph = ctx.graph();
+    // Newest first (review I1): once a sync is found in the past, every sync
+    // it dominates is there too, by transitivity, with no walk; only one
+    // concurrent with every found sync is looked for.
+    let mut candidates: Vec<NodeId> = ctx
+        .subject(subject)
+        .iter()
+        .copied()
+        .filter(|sync| {
+            let record = &graph.nodes[*sync];
+            record.verdict.is_effective()
+                && matches!(record.action, Action::ChannelPermissionSyncSet(_))
+        })
+        .collect();
+    candidates.sort_unstable_by_key(|sync| std::cmp::Reverse(graph.nodes[*sync].depth));
+    let record = &graph.nodes[node];
+    let mut found: BTreeSet<NodeId> = BTreeSet::new();
+    for sync in candidates {
+        let in_past = found.iter().any(|seen| ctx.dominates(*seen, subject, sync)) || {
+            // An honest record names the latest sync (or follows it).
+            let id = graph.nodes[sync].id();
             record.header.authority.as_slice().contains(&id)
-                || record.parents().contains(&id)
-                || ctx.graph().reaches(node, sync)
+                    || record.parents().contains(&id)
+                    // A record never rests on one as deep as itself or deeper.
+                    || (graph.nodes[sync].depth < record.depth && graph.reaches(node, sync))
+        };
+        if in_past {
+            found.insert(sync);
         }
-    })?;
+    }
+    let seen = current_among(ctx, subject, |sync| found.contains(&sync))?;
     synced_to(ctx, seen)
 }
 

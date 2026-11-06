@@ -8288,8 +8288,12 @@ impl SignedPermissionStory<'_> {
             .map(|operation| operation.unsigned.operation_id)
             .filter(|id| !followed.contains(id))
             .collect();
+        // The newest heads, as the client keeps them, then in id order.
+        let older = heads
+            .len()
+            .saturating_sub(hub_core::limits::ROOM_SCOPED_ANCHOR_HEADS);
+        heads.drain(..older);
         heads.sort_unstable();
-        heads.truncate(hub_core::limits::ROOM_SCOPED_ANCHOR_HEADS);
         space_anchor(heads)
     }
     fn inputs(&self) -> Vec<GovernanceInput> {
@@ -8976,45 +8980,61 @@ fn a_stale_anchor_keeps_its_credit_until_a_cutoff_cuts_it() {
     );
 }
 
-/// ADR 0061 review H2 (cost): rebuilding a Space with many categorised
-/// channels, each synced and holding pins, walks no causal past for the
-/// as-of source; prints the rebuild time and walk count.
+/// ADR 0061 review H2/I1 (cost): rebuilding a Space with many categorised
+/// channels, each synced once, twice or three times with pins after each
+/// sync, finds every pin's source without a walk: the latest sync is named,
+/// and every older one it dominates is in the past by transitivity. Prints
+/// the rebuild time and walk count for each.
 #[test]
 fn rebuilding_many_synced_channels_walks_nothing_for_their_source() {
     use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
-    let cast = cast();
-    let mut history = SignedPermissionStory::new(&cast, 773, plain_member_bits());
-    history.join(2);
-    let category = history.category();
-    history.category_override(
-        0,
-        category,
-        Target::Everyone,
-        RoomPermissions::PIN_MESSAGES,
-        RoomPermissions::NONE,
-    );
-    let channels = 24_u8;
-    let pins = 8_u8;
-    for _ in 0..channels {
-        let channel = history.channel();
-        history.sync(0, channel, Some(category));
-        for nonce in 0..pins {
-            history.pin(2, channel, nonce + 1);
+    let rebuild = |syncs: u8| -> u64 {
+        let cast = cast();
+        let mut history = SignedPermissionStory::new(&cast, 773, plain_member_bits());
+        history.join(2);
+        let category = history.category();
+        history.category_override(
+            0,
+            category,
+            Target::Everyone,
+            RoomPermissions::PIN_MESSAGES,
+            RoomPermissions::NONE,
+        );
+        let channels = 24_u8;
+        let pins = 8_u8;
+        let mut nonce = 0_u8;
+        for _ in 0..channels {
+            let channel = history.channel();
+            for _ in 0..syncs {
+                history.sync(0, channel, Some(category));
+                for _ in 0..pins / syncs {
+                    nonce = nonce.wrapping_add(1);
+                    history.pin(2, channel, nonce);
+                }
+            }
         }
-    }
-    let inputs = history.inputs();
-    let started = std::time::Instant::now();
-    let mut rebuilt = evaluate(&inputs);
-    let elapsed = started.elapsed();
-    let walked = rebuilt.ancestry_walk_visits();
-    eprintln!(
-        "ADR 0061 rebuild: {} records, {channels} synced channels x {pins} pins: {elapsed:?}, {walked} walk visits",
-        inputs.len()
-    );
-    assert_eq!(
-        rebuilt
-            .current_state()
-            .first_difference(&history.evaluator.state()),
-        None
+        let inputs = history.inputs();
+        let started = std::time::Instant::now();
+        let mut rebuilt = evaluate(&inputs);
+        let elapsed = started.elapsed();
+        let walked = rebuilt.ancestry_walk_visits();
+        eprintln!(
+            "ADR 0061 rebuild: {} records, {channels} channels x {syncs} sync(s), {pins} pins each: {elapsed:?}, {walked} walk visits",
+            inputs.len()
+        );
+        assert_eq!(
+            rebuilt
+                .current_state()
+                .first_difference(&history.evaluator.state()),
+            None
+        );
+        walked
+    };
+    let once = rebuild(1);
+    let twice = rebuild(2);
+    let thrice = rebuild(3);
+    assert!(
+        twice == once && thrice == once,
+        "walks grew with syncs: {once}, {twice}, {thrice}"
     );
 }
