@@ -17,8 +17,8 @@ use std::{
 
 use crate::{AccountDeviceList, DeviceManagementError, HubApp, ShortCodeUseError};
 
-/// Per account, the last source a projection read from ([`HubApp::project_account`]): it serves
-/// while the account view can be neither rebuilt nor folded.
+/// Per account, the last source with a view a projection read from ([`HubApp::project_account`]):
+/// it serves while the account view can be neither rebuilt nor folded.
 pub(crate) type LastProjectionSources = BTreeMap<AccountId, Arc<CurrentAccountProjectionSource>>;
 
 #[cfg(test)]
@@ -168,8 +168,9 @@ impl HubApp {
     ///   reading, as the Space directory reads it, publishing nothing;
     /// - a view that rebuilt, but that a later write dropped before this read, still serves while
     ///   the governance it was built at is the current one;
-    /// - when neither works, the last source this app projected from serves; with none, the
-    ///   account cannot be shown (`ViewUnavailable`).
+    /// - when neither works, the last source this app projected from serves. With none, no view
+    ///   was ever had here -- a new account before its first one, a restored account before its
+    ///   evidence arrives -- and the source projects as it is, without one, as before.
     fn current_projection_source(
         &self,
         account_id: AccountId,
@@ -178,7 +179,7 @@ impl HubApp {
             .store()
             .account_views()
             .load_current_projection_source(account_id)?;
-        let source = if source.checkpoint.is_some() {
+        let rebuilt = if source.checkpoint.is_some() {
             Some(source)
         } else {
             self.rebuilt_projection_source(account_id)?
@@ -187,19 +188,26 @@ impl HubApp {
             .last_projection_sources
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        match source {
+        match rebuilt {
             Some(source) => {
                 let source = Arc::new(source);
                 last.insert(account_id, Arc::clone(&source));
                 Ok(source)
             }
             None => {
-                let last = last.get(&account_id).cloned();
+                let served = last.get(&account_id).cloned();
                 tracing::warn!(
-                    served_last = last.is_some(),
+                    served_last = served.is_some(),
                     "account projection: the account view is unavailable"
                 );
-                last.ok_or(AccountProjectionError::ViewUnavailable)
+                match served {
+                    Some(served) => Ok(served),
+                    None => Ok(Arc::new(
+                        self.store()
+                            .account_views()
+                            .load_current_projection_source(account_id)?,
+                    )),
+                }
             }
         }
     }
@@ -506,9 +514,6 @@ pub enum AccountProjectionError {
     Device(Box<DeviceManagementError>),
     #[error("account and device projection source does not match")]
     ProjectionSourceMismatch,
-    /// Neither the account view nor any earlier projection of it could be had.
-    #[error("account view is unavailable")]
-    ViewUnavailable,
     #[error("contact state is invalid")]
     InvalidContactState,
     #[error("signed request preview is unavailable")]

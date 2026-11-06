@@ -906,7 +906,7 @@ impl DesktopStateError {
             }
             AccountProjectionError::AccountMismatch => AccountProjectionDiagnostic::AccountMismatch,
             AccountProjectionError::Store(_) => AccountProjectionDiagnostic::StoreUnavailable,
-            AccountProjectionError::AccountView(_) | AccountProjectionError::ViewUnavailable => {
+            AccountProjectionError::AccountView(_) => {
                 AccountProjectionDiagnostic::AccountViewUnavailable
             }
             AccountProjectionError::ProfileCache(_) => {

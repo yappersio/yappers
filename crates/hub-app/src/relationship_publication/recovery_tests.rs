@@ -1870,9 +1870,15 @@ fn a_relationship_publication_in_flight_never_projects_the_account_without_its_p
         "the publication's write dropped the stored view"
     );
 
-    // A fresh app holds no earlier projection: the name comes from the view folded for reading.
+    // A fresh app holds no earlier projection. Where no view can be had at all, as for an account
+    // before its first one, it still projects (without a profile), never fails.
     drop(app);
     let reopened = HubApp::open(Some(directory.path())).unwrap();
+    crate::account_projection::FAIL_PROJECTION_VIEWS.set(true);
+    let viewless = reopened.project_ready_account(pair.local.account_id(), 2_000);
+    crate::account_projection::FAIL_PROJECTION_VIEWS.set(false);
+    assert!(viewless.unwrap().account.profile.is_none());
+    // The name comes from the view folded for reading.
     assert_eq!(projected_name(&reopened).as_deref(), Some("Ada"));
     assert!(
         matches!(
