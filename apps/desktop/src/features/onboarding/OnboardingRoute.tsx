@@ -14,13 +14,10 @@ import { clearOnboardingProgress, readOnboardingProgress, saveOnboardingProgress
 // Entry (the picker, the connection, a phone's chat mode and permissions)
 // are local UI state, kept across a restart shortly after their last answer
 // (`onboardingProgress`); everything else follows the backend's onboarding
-// stage. This module also registers P10's pre-product strip and handoff
-// host into P2A's slots (the gate imports it before it renders anything).
+// stage.
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { registerHandoff } from "../../app/shell/HandoffSlot";
-import { registerPreProductChrome } from "../../app/shell/WindowChromeStrip";
 import {
   commandErrorCode,
   confirmAccountBackup,
@@ -48,11 +45,6 @@ import { ExperienceStep } from "./ExperienceStep";
 import { deriveOnboardingStage, isUninitializedOnboardingStage } from "./model/deriveStage";
 import { Onboarding } from "./Onboarding";
 import { OnboardingCard } from "./OnboardingCard";
-import { PreProductFrame } from "./PreProductFrame";
-import { HandoffHost } from "./visual/HandoffHost";
-
-registerPreProductChrome(PreProductFrame);
-registerHandoff(HandoffHost);
 
 type ReadyLoadState = Extract<LoadState, { kind: "ready" }>;
 

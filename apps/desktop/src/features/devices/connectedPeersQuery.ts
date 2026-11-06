@@ -38,8 +38,11 @@ export function createConnectedPeersQuery(binding: ConnectedPeerBinding, deps: C
       return;
     }
     const ticket = { epoch, request: ++request }; pending = ticket;
-    publish({ ...state, status: state.snapshot === null ? "loading" : "ready", refreshing: manual,
-      errorCode: manual ? null : state.errorCode });
+    const status = state.snapshot === null ? "loading" : "ready", errorCode = manual ? null : state.errorCode;
+    // A background poll over a shown reading changes nothing on screen until it answers.
+    if (status !== state.status || manual !== state.refreshing || errorCode !== state.errorCode) {
+      publish({ ...state, status, refreshing: manual, errorCode });
+    }
     try {
       const snapshot = await deps.read(binding);
       if (!current(ticket)) return;

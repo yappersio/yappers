@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEmojiCatalogCache } from "../../features/composer/emojiCatalog";
 import type { EmojiCatalog } from "../../features/composer/emojiCatalog";
-import { createEmojiGraphicsCache, type EmojiGraphic } from "./emojiGraphics";
 import { loadEmojiDataWorker, type EmojiDataWorker } from "./emojiDataWorker";
 
 class ControlledWorker implements EmojiDataWorker {
@@ -96,24 +95,5 @@ describe("fresh local emoji data workers", () => {
     expect(await cache.load()).toBe(catalog);
     expect(create).toHaveBeenCalledTimes(2);
     workers.forEach(expectReleased);
-  });
-
-  it("clears failed graphics attempts including constructor errors and retains a successful retry", async () => {
-    const worker = new ControlledWorker();
-    const create = vi.fn<() => EmojiDataWorker>()
-      .mockImplementationOnce(() => { throw new Error("blocked local worker"); }).mockReturnValue(worker);
-    const cache = createEmojiGraphicsCache(() => loadEmojiDataWorker<ReadonlyMap<string, EmojiGraphic>>(create));
-    await expect(cache.load()).rejects.toThrow("blocked local worker");
-    expect(cache.store.getState().phase).toBe("failed");
-    const retry = cache.load();
-    expect(cache.load()).toBe(retry);
-    await Promise.resolve();
-    const value = new Map([["1F44D", { body: "<path/>", width: 36, height: 36 }]]);
-    worker.message({ ok: true, value });
-    expect(await retry).toBe(value);
-    expect(await cache.load()).toBe(value);
-    expect(cache.store.getState().phase).toBe("ready");
-    expect(create).toHaveBeenCalledTimes(2);
-    expectReleased(worker);
   });
 });

@@ -66,4 +66,16 @@ describe("current connection query lifetime", () => {
     expect(f.query.getSnapshot()).toMatchObject({ refreshing: false });
     f.query.stop();
   });
+  it("publishes a background poll over a shown reading once, when it answers", async () => {
+    const f = fixture(); f.query.start();
+    f.requests[0].resolve(result(1)); await settle();
+    let published = 0;
+    const stop = f.query.subscribe(() => { published += 1; });
+    const poll = f.query.refresh();
+    expect(published).toBe(0);
+    f.requests[1].resolve(result(2)); await poll;
+    expect(published).toBe(1);
+    expect(f.query.getSnapshot()).toMatchObject({ status: "ready", snapshot: { capturedAtMs: 2 } });
+    stop(); f.query.stop();
+  });
 });

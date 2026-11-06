@@ -1,7 +1,7 @@
 // The handoff slot (design-system 5.3.7): the end of onboarding into Home.
-// `ShellGate` mounts the slot; P10's `OnboardingRoute` registers its
-// `HandoffHost` here at module scope, and the gate imports that route, so
-// the registration is always in place before the slot first renders. The
+// `ShellGate` mounts the slot and registers P10's `HandoffHost` here at
+// module scope, so the registration is always in place before the slot
+// first renders. The
 // test hooks (the skip switch, the `hub:onboarding-handoff` and
 // `hub:visual-lifecycle` events) belong to the handoff component.
 

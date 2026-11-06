@@ -5,9 +5,9 @@
 // bare drag backplate behind everything, the wordmark, the screen's own
 // actions, then the window controls (which register the Alt+Space menu).
 //
-// The pre-product frames render it through `PreProductChrome`, a slot P10's
-// `PreProductFrame` fills with `registerPreProductChrome` without editing
-// `ShellGate`; until then the slot renders this strip.
+// The pre-product frames render it through `PreProductChrome`, a slot
+// `ShellGate` fills with P10's `PreProductFrame` (`registerPreProductChrome`);
+// without a registration the slot renders this strip.
 
 import { useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 

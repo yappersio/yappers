@@ -6,7 +6,16 @@
   /* A window is one of the look's panels: its radius, its panel shadow and ring, its rim. Its frame
      clips header, body and composer to that radius. */
   .workspace-material,.workspace-window { position:absolute; top:0; left:0; transform-origin:0 0; box-sizing:border-box; border-radius:var(--hub-radius-panel); }
-  .workspace-material { z-index:1; pointer-events:none; border:0; background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel); backdrop-filter:blur(var(--hub-glass-blur-stage,0px)) saturate(var(--hub-glass-saturate-stage,1)); }
+  .workspace-material { z-index:1; pointer-events:none; border:0; background:var(--hub-surface-reading); box-shadow:var(--hub-shadow-panel); }
+  /* The live glass under the Canvas windows: only with the glass material, on a desktop, in the looks
+     whose stage glass blurs. Pixel City, Relay and Threshold blur nothing, so they keep no backdrop
+     root (a blur(0px) is one); reduced transparency drops the blur everywhere. */
+  :root[data-hub-material="glass"]:not([data-mobile-runtime]):not(.hub-exp-pixel,.hub-exp-relay,.hub-exp-terminal) .workspace-material {
+    backdrop-filter:blur(var(--hub-glass-blur-stage)) saturate(var(--hub-glass-saturate-stage)); }
+  @media (prefers-reduced-transparency:reduce) {
+    :root[data-hub-material="glass"]:not([data-mobile-runtime]):not(.hub-exp-pixel,.hub-exp-relay,.hub-exp-terminal) .workspace-material {
+      backdrop-filter:none; }
+  }
   .workspace-material::before,.workspace-material::after { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; }
   .workspace-material::after { box-shadow:var(--hub-rim); }
   /* The focused window: a quiet accent ring at rest and while typing, the full focus ring while the
@@ -133,7 +142,15 @@
      Canvas has one outer gap on both sides (#110). */
   .hub-scope-shell.hub-part-root[data-nav-collapsed] > .hub-scope-shell.hub-part-layout { --_nav-w:0px; }
   .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-stage { margin-inline-start:calc(-1 * var(--hub-layout-gap)); }
-  .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-nav:not([data-drawer]) { display:none; }
+  /* Folded, the column leaves the grid but keeps its rendering state: its contents skip rendering
+     (content-visibility) instead of losing their styles (display:none), and it hides through a
+     clip, never an inherited property, so unfolding restyles the column's own box, not its whole
+     subtree. A WebKit without content-visibility drops the column as before. */
+  .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-nav:not([data-drawer]) {
+    position:absolute; inset-block-start:0; inset-inline-start:0; content-visibility:hidden; clip-path:inset(50%); }
+  @supports not (content-visibility:hidden) {
+    .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-nav:not([data-drawer]) { display:none; }
+  }
   /* Folded, the column leaves no rail: an invisible strip on the Canvas's left edge opens it when
      the pointer rests there (#110). */
   .workspace-column-edge { position:fixed; z-index:90; }

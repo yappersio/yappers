@@ -122,7 +122,10 @@ export function startInboxSources(
     schedule();
   };
   requestSourceRefresh = schedule;
-  const timer = window.setInterval(refresh, 60_000);
+  // The minute tick reads only while the window shows; focusing it again reads at once.
+  const timer = window.setInterval(() => {
+    if (document.visibilityState !== "hidden") refresh();
+  }, 60_000);
   window.addEventListener("focus", refresh);
   refresh();
   return () => {

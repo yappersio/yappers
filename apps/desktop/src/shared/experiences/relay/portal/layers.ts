@@ -18,7 +18,7 @@
 // (the tape, the HUD), each user-typed name in its own language.
 
 import { enCatalog } from "../../../../i18n/catalogs/en";
-import { trCatalog } from "../../../../i18n/catalogs/tr";
+import { loadedCatalog } from "../../../../i18n/catalogs/loadCatalog";
 import type { MessageCatalog } from "../../../../i18n/types";
 import type { PortalContext } from "../../../theme/themePack";
 import { effects } from "../../../ui/portal/effectsClient";
@@ -73,7 +73,8 @@ const LEADERS = " ..................";
 
 /** The words of the pack in the document's language (the portal runs outside React). */
 function relayText(doc: Document): MessageCatalog["experienceRelay"] {
-  return doc.documentElement.lang.toLowerCase().startsWith("tr") ? trCatalog.experienceRelay : enCatalog.experienceRelay;
+  const turkish = doc.documentElement.lang.toLowerCase().startsWith("tr") ? loadedCatalog("tr") : null;
+  return (turkish ?? enCatalog).experienceRelay;
 }
 
 // ---------------------------------------------------------------------------

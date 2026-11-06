@@ -48,6 +48,7 @@ import {
   canvasPainted,
   canvasShows,
   clearWorldCanvas,
+  frostShown,
   horizonKey,
   paintFrost,
   paintWorld,
@@ -145,9 +146,13 @@ function paintPanes(
     const layout = panes?.[name] ?? null;
     if (layout === null || layout.box === null) {
       group.hidden = true;
+      frostShown.delete(own);
       continue;
     }
     const { x, y, w, h, radius } = layout.box;
+    const shown = `${x},${y},${w},${h},${radius}|${layout.clip ?? ""}|${glassKey ?? ""}|${target.width}x${target.height}@${target.dpr}`;
+    // A repaint with the same box, clip, glass and window would draw the same blurred frost.
+    if (!group.hidden && !own.hidden && frostShown.get(own) === shown) continue;
     Object.assign(group.style, {
       left: `${Math.round(x * 100) / 100}px`,
       top: `${Math.round(y * 100) / 100}px`,
@@ -158,6 +163,8 @@ function paintPanes(
     });
     group.hidden = false;
     own.hidden = glassKey === null || !paintFrost(own, glassKey, textures, layout.box, target);
+    if (own.hidden) frostShown.delete(own);
+    else frostShown.set(own, shown);
   }
 }
 
