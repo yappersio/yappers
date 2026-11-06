@@ -48,6 +48,12 @@ export const composerMessages: MessageCatalog["composer"] = {
     description: (names: string) => `${names} hâlâ nerede ve ne zaman çekildiğini gösterebilir.`,
     confirmLabel: "Yine de gönder",
   },
+  // The hidden "/send-diags" (test 0.0.1 #68): the diagnostics and the log as one file in the tray.
+  sendDiagnostics: {
+    title: "Tanılama bu sohbete eklensin mi?",
+    description: "Uygulamanın raporu ve son günlüğü mesaja tek dosya olarak eklenir. Anahtarlar ve mesaj metinleri içinde yoktur.",
+    confirmLabel: "Dosyayı ekle",
+  },
   filesNotWhileEditing: "Mesaj düzenlenirken dosya eklenemez.",
   dropTitle: (count: number) =>
     count === 1 ? "Dosyayı mesajına eklemek için bırak" : `${count} dosyayı mesajına eklemek için bırak`,

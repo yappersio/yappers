@@ -56,6 +56,7 @@ import {
   type ScopedSharedFileRow,
   type ScopedSharedRow,
 } from "./sharedRows";
+import type { SharedContentKind } from "./sharedContentModel";
 import { useShowInChat, type ShowResult } from "./useShowInChat";
 
 /** What a fetch the panel started stands at. */
@@ -93,6 +94,7 @@ export function ScopedSharedContent({
   channelId,
   channelName,
   group = false,
+  kind,
   naming,
   signal,
   onShow,
@@ -102,6 +104,8 @@ export function ScopedSharedContent({
   channelId: string;
   channelName: string;
   group?: boolean;
+  /** One kind only, inside the group info dialog's tabs (`SharedContentPanel`'s `kind`). */
+  kind?: SharedContentKind;
   naming: ScopedAuthorNaming;
   /** Changes when one of the channel's newest messages shares a file or a link (`scopedSharedSignal`). */
   signal: string | null;
@@ -240,6 +244,7 @@ export function ScopedSharedContent({
         titleName={channelName}
         content={content}
         hidden={hidden}
+        kind={kind}
         onBack={onBack}
         renderRow={(row, layout) =>
           row.kind === "file" ? (

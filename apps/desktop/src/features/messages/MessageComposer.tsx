@@ -32,6 +32,7 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
+import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
@@ -85,7 +86,7 @@ export function MessageComposer({
   peerAccountId: string;
   peerName: string;
 }) {
-  const { localeTag, messages } = useI18n();
+  const { locale, localeTag, messages } = useI18n();
   const text = messages.messages;
   const files = messages.dmFiles;
   const composerText = messages.composer;
@@ -200,6 +201,15 @@ export function MessageComposer({
 
   function submit() {
     const generation = dmDrafts.get(key)?.generation;
+    if (isSendDiagnostics(draft)) {
+      if (asking.current) return;
+      asking.current = true;
+      void attachDiagnostics(confirm, composerText.sendDiagnostics, messages.diagnostics.saveLogsFailed,
+        locale, addFiles)
+        .then((outcome) => { if (outcome !== "cancelled" && outcome.kind === "added") clearSubmitted(generation); })
+        .finally(() => { asking.current = false; });
+      return;
+    }
     // The answer this message carries; the strip closes with the send.
     const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {

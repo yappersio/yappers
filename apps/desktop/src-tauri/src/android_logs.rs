@@ -43,7 +43,7 @@ pub async fn export_logs(
         let path = folder.join(format!("yappers-logs-{seconds}.zip"));
         let logs = log_capture::export_snapshot().map_err(|_| refused("save_file_write_failed"))?;
         crate::save_file_commands::write_private_file_with(&path, |file| {
-            crate::log_archive::write_archive(&mut *file, &input, &logs)?;
+            crate::log_archive::write_archive(&mut *file, &input, &logs, None)?;
             file.sync_all()
         })
         .map_err(|_| refused("save_file_write_failed"))?;

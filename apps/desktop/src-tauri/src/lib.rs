@@ -484,6 +484,7 @@ pub fn run() {
             android_logs::export_logs,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             android_logs::save_logs,
+            log_archive::diagnostics_archive,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

@@ -664,6 +664,8 @@ export const scopedSpacesMessages = {
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh channel",
   channelStartLine: "This is the start of the channel.",
+  groupStartWelcome: (groupName: string) => `Welcome to ${groupName}`,
+  groupStartLine: "This is the start of the group.",
   authorYou: "You",
   today: "Today",
   yesterday: "Yesterday",

@@ -8,30 +8,36 @@ const NAME_SLOT = "\u0001";
 /**
  * A channel's start (THEME2, compacted at the owner's request): the look's small mark (the
  * pack's `ChannelStart`, decorative), then two short lines in every look -- the welcome, and
- * the start. No poster heading, no line repeating another.
+ * the start. No poster heading, no line repeating another. A group chat greets as a group (test
+ * 0.0.1 #78): its own words, and no channel mark.
  */
 export function ScopedChannelStart({
   channel,
   space,
   place,
+  group = false,
 }: {
   channel: { id: string; name: string };
   space: { id: string; name: string };
   place: PlaceRef;
+  group?: boolean;
 }) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const ChannelStart = useDecor("ChannelStart");
-  const [before, after] = text.emptyChannelWelcome(NAME_SLOT).split(NAME_SLOT);
+  const welcome = group ? text.groupStartWelcome : text.emptyChannelWelcome;
+  const [before, after] = welcome(NAME_SLOT).split(NAME_SLOT);
   return (
     <div data-scope="space-channel" data-part="start"
       className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start"
     >
-      <span data-scope="space-channel" data-part="start-mark"
-        className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-mark"
-      >
-        <ChannelStart channel={channel} space={space} place={place} />
-      </span>
+      {!group && (
+        <span data-scope="space-channel" data-part="start-mark"
+          className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-mark"
+        >
+          <ChannelStart channel={channel} space={space} place={place} />
+        </span>
+      )}
       <div data-scope="space-channel" data-part="start-copy"
         className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-copy"
       >
@@ -45,7 +51,7 @@ export function ScopedChannelStart({
         <p data-scope="space-channel" data-part="start-line" data-type="caption"
           className="hub-has-scope hub-scope-space-channel hub-has-part hub-part-start-line"
         >
-          {text.channelStartLine}
+          {group ? text.groupStartLine : text.channelStartLine}
         </p>
       </div>
     </div>
