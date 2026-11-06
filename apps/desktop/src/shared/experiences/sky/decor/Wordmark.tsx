@@ -1,6 +1,6 @@
 // Open Sky's wordmark (design-system 4.1 "Wordmark"; the mockup's `.home-btn`):
 // the round home window, now holding the shared bird, which doubles as the Home
-// link where the layout makes it one (the sky bar's glass circle is the skin's).
+// link where the layout makes it one (the skin draws its glass on hover and focus).
 // The product name stays in the accessibility tree where the wordmark is not
 // a link (the pre-product strip); a Home link names itself.
 

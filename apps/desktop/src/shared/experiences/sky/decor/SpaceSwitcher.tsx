@@ -213,7 +213,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
                 {item.kind === "create" ? <Plus size={18} /> : <Link2 size={18} />}
               </span>
             </span>
-            {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
           </button>
         </HubTooltip>
       );

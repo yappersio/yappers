@@ -156,7 +156,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
               {item.kind === "create" ? <Plus size={15} /> : <Link2 size={15} />}
             </span>
-            {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
           </button>
         </HubTooltip>
       );

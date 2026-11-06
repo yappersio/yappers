@@ -7,6 +7,8 @@ import { NavSlot, ContextSlot, useCollapseNavColumn, useContextColumn } from "..
 import { usePublishWorkspaceConversation } from "../../app/notifications/workspaceConversation";
 import { usePublishVisibleVoiceWindows } from "./state/visibleVoiceWindows";
 import { useColumnDrawer } from "./view/useColumnDrawer";
+import { useCanvasStrip } from "./view/useCanvasStrip";
+import { useAppearance } from "../../shared/theme/useAppearance";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -373,6 +375,9 @@ export function WorkspaceRoute(props: Props) {
   const navList = useMemo(() => <div className="workspace-source-list">{spaceRows()}{catalogue.loading ? <p data-type="caption">{text.sourceLoading}</p> : sourceRows(navMatches)}{!catalogue.loading && navMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div>,
     [spaceRows, sourceRows, navMatches, catalogue.loading, text.sourceLoading, text.sourceEmpty]);
   const pickerMatches = picker === null ? [] : filter(pickerQuery);
+  const strip = useRef<HTMLDivElement | null>(null);
+  const { reduced } = useAppearance();
+  useCanvasStrip(strip, workspace.id, ready ? state.document.order.length : 0, reduced.motion);
 
   if (isMobileRuntime()) return <p className="workspace-desktop-only">{text.desktopOnly}</p>;
   if (!ready) return null;
@@ -384,9 +389,11 @@ export function WorkspaceRoute(props: Props) {
   return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
     <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} /></span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
-        {/* The canvases as one scrolling strip right under the heading (#111): each its number, the
-            open one its name too; "+" at the end adds one; a canvas's own menu renames or deletes it. */}
-        <div className="workspace-strip" role="list" aria-label={text.workspaces}>
+        {/* The canvases as one scrolling strip right under the heading (#111, #122): each its number,
+            the open one its name too; "+" pinned after it adds one; a canvas's own menu renames or
+            deletes it. */}
+        <div className="workspace-strip-row">
+        <div ref={strip} className="workspace-strip" role="list" aria-label={text.workspaces}>
           {state.document.order.map((id, index) => {
             const item = state.document.workspaces[id], current = id === workspace.id;
             return <HubTooltip key={id} content={<span data-user-text="">{item.name}</span>} disabled={current}>
@@ -402,6 +409,7 @@ export function WorkspaceRoute(props: Props) {
               </button>
             </HubTooltip>;
           })}
+        </div>
           {state.document.order.length < MAX_WORKSPACES && <HubIconButton size="compact" label={text.newCanvas} icon={<Plus size={14} />} onClick={addCanvas} />}
         </div>
         <HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} />

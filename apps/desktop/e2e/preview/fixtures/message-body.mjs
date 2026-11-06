@@ -54,6 +54,22 @@ function lab() {
   add("mert", 290, "Images: https://images.example.com/wide-panorama.png https://images.example.com/tall-poster.png https://images.example.com/broken-photo.png");
   add("sofia", 286, "**Bold link:** _https://example.com/notes_ and <https://images.example.com/no-preview.png> (no preview)");
   add("deniz", 282, "My own message with `code` and a link https://timetable.example.com/shonan", { delivery: "sent" });
+  // Pictures of every shape (a `<w>x<h>` name is the source's size, preview-files.mjs) and own
+  // files of every kind, each with its delivery tick (0.0.1 test #118, #120).
+  const file = (name, type, bytes) => ({ file: name, type, bytes, state: "available" });
+  add("deniz", 280, "A plain line: the tick sits on it");
+  add("deniz", 279, null, { attachments: [file("ferry-icon-48x48.png", "image/png", 2_118)] });
+  add("deniz", 278, null, { attachments: [file("chat-strip-1800x90.png", "image/png", 14_812)] });
+  add("deniz", 277, "The poster for the night market", {
+    attachments: [file("night-market-poster-600x1800.jpg", "image/jpeg", 402_118)] });
+  add("deniz", 276, "And Uskudar in the evening", { attachments: [file("uskudar-evening.jpg", "image/jpeg", 1_812_007)] });
+  add("deniz", 275, null, { attachments: [
+    file("balat-stairs.jpg", "image/jpeg", 1_204_552),
+    file("balat-doors.jpg", "image/jpeg", 1_304_552),
+    file("balat-walk-route.pdf", "application/pdf", 802_118),
+  ] });
+  add("deniz", 274, null, { attachments: [file("ferry-horn.mp3", "audio/mpeg", 204_331)], delivery: "sent" });
+  add("deniz", 273, null, { attachments: [file("ferry-timetable-2026.pdf", "application/pdf", 1_402_118)] });
   return messages;
 }
 

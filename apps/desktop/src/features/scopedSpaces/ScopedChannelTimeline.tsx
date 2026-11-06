@@ -199,8 +199,6 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const { backgrounds } = useRoleSurfaces();
   const people = packPalette(effective.look).people;
   const personColor = useCallback((accountId: string) => people[fnv1a32(accountId) % people.length]?.ink, [people]);
-  // Delivery state stays in the row's trailing column, clear of wrapping message text.
-  const metaPlacement = "end" as const;
   const editingGroup = scopedGroupKeyOf(groups, editingId);
   const keepMounted = useMemo(() => (editingGroup === null ? [] : [editingGroup]), [editingGroup]);
   // The edited message, read by each row: an edit starting or ending re-renders two rows.
@@ -260,7 +258,6 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
                 canReact={canReact}
                 naming={naming}
                 onEdit={onEdit}
-                metaPlacement={metaPlacement}
               />
             ))}
           </HubMessageGroup>
@@ -280,7 +277,6 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       localAccountId,
       memberIndex,
       memberLooks,
-      metaPlacement,
       naming,
       openAuthor,
       setAuthorMenu,

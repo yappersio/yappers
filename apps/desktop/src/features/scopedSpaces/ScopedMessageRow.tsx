@@ -69,8 +69,6 @@ export interface ScopedMessageRowProps {
   naming: ScopedAuthorNaming;
   /** Opens the composer's edit strip for this message; null where editing is not offered (search results). */
   onEdit: ((message: ScopedMessage) => void) | null;
-  /** The delivery tick's place: its own column (default) or after the text. */
-  metaPlacement?: "end" | "inline";
   /**
    * The local id of a message the send queue still holds (a pending row,
    * `scopedSendQueue.ts`), or null for a message the backend confirmed.
@@ -119,7 +117,6 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
   canReact,
   naming,
   onEdit,
-  metaPlacement = "end",
   pendingId = null,
 }: ScopedMessageRowProps) {
   const { messages, localeTag } = useI18n();
@@ -430,7 +427,7 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
       reply,
       discard: () => void askDiscardSend(confirm, scopedSendQueue, pendingId, composerText),
     };
-    return <>{pendingMessageRow(pendingId, message, pending, time, metaPlacement, text, extras)}</>;
+    return <>{pendingMessageRow(pendingId, message, pending, time, text, extras)}</>;
   }
 
   const tick = scopedDeliveryTick(message);
@@ -506,7 +503,6 @@ export const ScopedMessageRow = memo(function ScopedMessageRow({
             </>
           )
         }
-        metaPlacement={metaPlacement}
         toolbar={
           toolbarItems.length === 0 ? undefined : <HubToolbar items={toolbarItems} label={text.messageActions} />
         }
@@ -583,7 +579,6 @@ export function pendingMessageRow(
   message: ScopedMessage,
   status: SendStatus,
   time: { label: string; dateTime: string },
-  metaPlacement: "end" | "inline",
   text: SpacesText,
   extras: { composer: ReturnType<typeof useI18n>["messages"]["composer"]; body: MessageBodyParts; reply: ReactNode; discard: () => void },
 ) {
@@ -597,7 +592,6 @@ export function pendingMessageRow(
       reply={extras.reply}
       own
       time={time}
-      metaPlacement={metaPlacement}
       data-pending={status.state}
       tick={
         <>

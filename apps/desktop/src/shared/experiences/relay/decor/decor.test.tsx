@@ -169,8 +169,8 @@ describe("Relay door column", () => {
     const html = (locale: Locale) => render(<SpaceSwitcher {...switcherProps(items, "space:tokyo")} />, locale);
     const buttons = (locale: Locale) => findAll(parseMarkup(html(locale)), { "data-door": "action" });
     for (const [locale, words] of [
-      ["en", ["New Space", "Join"]],
-      ["tr", ["Yeni Space", "Kat\u0131l"]],
+      ["en", ["New", "Join"]],
+      ["tr", ["Yeni", "Kat\u0131l"]],
     ] as const) {
       const [create, join] = buttons(locale);
       expect([create.attrs["data-action"], join.attrs["data-action"]]).toEqual(["create", "join"]);

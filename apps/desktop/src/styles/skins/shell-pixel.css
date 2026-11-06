@@ -1733,7 +1733,17 @@
   padding-inline: 0;
 }
 
-.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] [data-dock-plus] { display: none; }
+/* Folded, the empty lot is its "+" alone, over the crane's place, on an accent plate; the
+ * signs' plates come with the split (0.0.1 test #116). */
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] [data-dock-plus] {
+  inset-block: 0;
+  inset-inline-start: calc(var(--hub-space-4) - 12px);
+  box-sizing: content-box;
+  margin-block: auto;
+  padding: 2px;
+  color: var(--hub-text-on-accent);
+  background: var(--hub-accent);
+}
 
 .hub-exp-pixel .hub-part-header-nav {
   align-self: flex-start;

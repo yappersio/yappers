@@ -6,7 +6,7 @@ export const experienceRelayMessages: MessageCatalog["experienceRelay"] = {
   doors: {
     head: "Space'ler",
     tag: "Herkes [doğrudan] bağlanır",
-    create: "Yeni Space",
+    create: "Yeni",
     join: "Katıl",
     build: (version: string) => `Sürüm ${version}`,
   },

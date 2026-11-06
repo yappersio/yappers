@@ -445,9 +445,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-message-row.hub-part-row {
   position: relative;
   display: grid;
-  grid-template-columns:
-    var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr)
-    var(--hub-icon-md);
+  grid-template-columns: var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
   column-gap: var(--hub-message-gap, var(--hub-layout-msg-gap));
   align-items: start;
   padding: var(--hub-space-0-5) var(--hub-message-pad-inline, var(--hub-space-4));
@@ -589,8 +587,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 
 /* A message's files (test 0.0.1 #105): pictures and videos flow side by side as tiles, and every
  * file row and player takes a line of its own at its own width. */
-.hub-scope-message-row.hub-part-attachments:not([data-inline-meta]),
-.hub-scope-message-row.hub-part-attachment-cards {
+.hub-scope-message-row.hub-part-attachments {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: var(--hub-space-2);
@@ -598,44 +595,35 @@ button.hub-scope-message-group.hub-part-author:hover {
   padding-block: var(--hub-space-1) var(--hub-space-0-5);
 }
 
-.hub-scope-message-row:is(.hub-part-attachments, .hub-part-attachment-cards)
-  > :not(.hub-scope-inline-attachment:is([data-kind="image"], [data-kind="video"]), .hub-part-attachment-cards, .hub-part-meta, .hub-part-edited) {
+.hub-scope-message-row.hub-part-attachments
+  > :not(.hub-scope-inline-attachment:is([data-kind="image"], [data-kind="video"]), .hub-part-attachment-meta) {
   grid-column: 1 / -1;
   justify-self: start;
   min-inline-size: 0;
   max-inline-size: 100%;
 }
 
-/* Without text the delivery mark shares the files' last line. */
-.hub-scope-message-row.hub-part-attachments[data-inline-meta] {
+/* The delivery mark (and an edited marker) follows the last file (0.0.1 test #120): in the cell
+ * after a tile, at its foot, or on the line under a file row, which keeps its whole line. */
+/* One file: the mark rides right beside it, whatever the file's own width. */
+.hub-scope-message-row.hub-part-attachments[data-inline-meta]:not(:has(> :nth-child(3))) {
   display: flex;
   align-items: flex-end;
-  gap: var(--hub-space-2);
 }
-.hub-scope-message-row.hub-part-attachments[data-inline-meta] > .hub-part-attachment-cards {
-  flex: 1 1 auto;
-}
-.hub-scope-message-row.hub-part-attachments[data-inline-meta] > :is(.hub-part-meta, .hub-part-edited) {
-  flex: none;
-}
-
-.hub-scope-message-row.hub-part-meta {
+.hub-scope-message-row.hub-part-attachment-meta {
   display: flex;
+  flex: none;
+  align-items: center;
   align-self: end;
-  justify-content: center;
-  justify-self: end;
-  padding-block-start: 0;
+  justify-self: start;
+  gap: var(--hub-space-1);
+  min-block-size: var(--hub-control-sm);
 }
 
-/* The inline tick (`metaPlacement="inline"`): no end column; the tick follows the text. */
-.hub-scope-message-row.hub-part-row[data-meta="inline"] {
-  grid-template-columns: var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
-}
-
-.hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+/* The tick follows the content's last line: the text's, or the files'. */
+.hub-scope-message-row.hub-part-meta {
   display: inline-flex;
   vertical-align: middle;
-  padding-block-start: 0;
 }
 
 /* The toolbar: an overlay at the row's top-end corner, revealed on hover and focus. */

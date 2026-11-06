@@ -190,7 +190,7 @@ function collectHeaderLayout() {
     // in the bar's row and the panels keep the gutter from the bar itself.
     const barBottom = header.getBoundingClientRect().bottom;
     const labels = [...switcher.querySelectorAll(
-      '[data-scope="horizon-beacon"][data-part="label"],[data-dock-action-name]')]
+      '[data-scope="horizon-beacon"][data-part="label"],[data-arc-action]')]
       .map(e => e.closest("[data-switcher-item]") ?? e)
       .filter(e => e.checkVisibility({ opacityProperty: true }) &&
         parseFloat(getComputedStyle(e).opacity) > .05 &&
