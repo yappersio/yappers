@@ -1,6 +1,7 @@
 // Long animation frames (design-system 5.5, 5.6) for the development frame
-// logger: `long-animation-frame` entries where the engine has them, else
-// `longtask` entries. Observed only while a transition is logged.
+// logger and the hidden "/perf-diags" report: `long-animation-frame` entries
+// where the engine has them, else `longtask` entries. Observed only while a
+// transition is logged or a step is measured.
 
 import { FEATURES } from "../../theme/featureSupport";
 
@@ -16,11 +17,17 @@ interface LoafEntry extends PerformanceEntry {
   blockingDuration?: number;
 }
 
+/** The entry type long frames are observed with here; `null` where the engine has neither (WebKit). */
+export function longFrameSource(): LongFrame["source"] | null {
+  if (typeof PerformanceObserver === "undefined") return null;
+  const source = FEATURES.longAnimationFrame ? "long-animation-frame" : "longtask";
+  return PerformanceObserver.supportedEntryTypes.includes(source) ? source : null;
+}
+
 /** Calls `onFrame` for every long frame until the returned function runs; a no-op without support. */
 export function observeLongFrames(onFrame: (frame: LongFrame) => void): () => void {
-  if (typeof PerformanceObserver === "undefined") return () => undefined;
-  const source = FEATURES.longAnimationFrame ? "long-animation-frame" : "longtask";
-  if (!PerformanceObserver.supportedEntryTypes.includes(source)) return () => undefined;
+  const source = longFrameSource();
+  if (source === null) return () => undefined;
   const observer = new PerformanceObserver((list) => {
     for (const entry of list.getEntries() as LoafEntry[]) {
       onFrame({

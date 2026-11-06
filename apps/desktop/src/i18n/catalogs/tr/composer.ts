@@ -54,6 +54,17 @@ export const composerMessages: MessageCatalog["composer"] = {
     description: "Uygulamanın raporu ve son günlüğü mesaja tek dosya olarak eklenir. Anahtarlar ve mesaj metinleri içinde yoktur.",
     confirmLabel: "Dosyayı ekle",
   },
+  // The hidden "/perf-diags" (test 0.0.1, m6): a timed tour of every look, its report in the tray.
+  perfDiagnostics: {
+    title: "Uygulamanın akıcılığı ölçülsün mü?",
+    description: "Uygulama yaklaşık iki dakika boyunca her görünümü ve ana sayfaları kendi dolaşır, sonra bu sohbete bir rapor ekler. Raporda isim ya da mesaj yoktur.",
+    confirmLabel: "Başlat",
+    progressTitle: "Ölçüm sürüyor",
+    cancel: "Durdur",
+    cancelled: "Ölçüm durduruldu",
+    saved: "Rapor kaydedildi",
+    failed: "Ölçüm tamamlanamadı",
+  },
   filesNotWhileEditing: "Mesaj düzenlenirken dosya eklenemez.",
   dropTitle: (count: number) =>
     count === 1 ? "Dosyayı mesajına eklemek için bırak" : `${count} dosyayı mesajına eklemek için bırak`,

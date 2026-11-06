@@ -43,6 +43,7 @@ import { useMobileKit, useMobileSlot } from "../shared/theme/mobileKit";
 import { UnusedDevicesStrip } from "../app/shell/UnusedDevicesStrip";
 import { withUserText } from "../shared/ui/primitive/withUserText";
 import { trackMorphPresses } from "../shared/ui/motion/morphOrigin";
+import { PerfTourHost } from "../features/perfDiagnostics/PerfTourHost";
 
 function createHosts(): RegionHosts {
   return Object.fromEntries(["navHeader", "nav", "stageHeader", "stageNotice", "context", "mobileActions", "mobileSearch", "mobilePrimary", "mobileTools"].map((key) => {
@@ -296,6 +297,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
         </div>
       </div>
       {Shader && <Shader shell={root} routeKey={path} />}
+      <PerfTourHost accountId={accountId} />
     </MobileTabContext.Provider>
     </BarBuildingsContext.Provider>
     </ScenePlacementContext.Provider>
