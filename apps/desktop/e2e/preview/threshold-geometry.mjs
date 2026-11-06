@@ -25,7 +25,7 @@ export function thresholdGeometry() {
   for (const row of query('.hub-scope-space-members.hub-part-row')) {
     if (!visible(row)) continue;
     const bounds = box(row);
-    if (row.hasAttribute('data-has-role-chips') && bounds.height > 61)
+    if (bounds.height > 61)
       issues.push('member empty band');
     const name = row.querySelector('.hub-part-name'), chips = row.querySelector('.hub-part-role-chips');
     const tools = row.querySelector('.hub-part-tools');
@@ -89,7 +89,7 @@ export function thresholdGeometry() {
 export async function injectGeometryFaults(page, geometry) {
   const cases = [
     ['.hub-scope-channel-row.hub-part-name', 'transform', 'translateX(500px)', 'escaped channel part'],
-    ['.hub-scope-space-members.hub-part-row[data-has-role-chips]', 'height', '80px', 'member empty band'],
+    ['.hub-scope-space-members.hub-part-row', 'height', '80px', 'member empty band'],
     ['.hub-scope-space-members.hub-part-role-chips', 'transform', 'translateY(-10px)', 'role baseline'],
     ['.hub-scope-space-members.hub-part-tools', 'transform', 'translateX(-50px)', 'tools cover roles'],
     ['.call-surface,.hub-scope-voice-stage.hub-part-tiles',

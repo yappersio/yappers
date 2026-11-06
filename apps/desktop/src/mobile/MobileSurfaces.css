@@ -18,9 +18,7 @@
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-text { position: static; transform: none; min-inline-size: 0; flex: 1; }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-name { min-inline-size: 0; margin: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-sub { margin: 0; font: var(--hub-type-caption); }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-link { display: none; }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-you-tag { display: inline; margin-inline-start: var(--hub-space-2); font: var(--hub-type-caption); }
-  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-tools { position: static; inset: auto; flex: none; opacity: 1; pointer-events: auto; }
+  :root[data-mobile-runtime] .hub-scope-space-members.hub-part-tools { display: flex; }
   :root[data-mobile-runtime] .hub-scope-space-members.hub-part-alone { margin-block: var(--hub-space-3); padding-inline: var(--hub-space-3); }
   :root[data-mobile-runtime] { overscroll-behavior-x: none; }
   :root[data-mobile-runtime] body { overscroll-behavior-x: none; }
@@ -318,6 +316,17 @@
     :is(button, .hub-scope-nav-item, [role="radio"], [role="checkbox"]):not(.mobile-chat-author) {
     min-block-size: 48px;
     min-inline-size: 48px;
+  }
+  /* The LIVE badge keeps its pill beside a name, and a member's name its line; their touch
+     targets grow past them, unseen. */
+  :root[data-mobile-runtime] button:is(.hub-scope-live-badge.hub-part-root, .mobile-member-primary) {
+    min-block-size: 0;
+    min-inline-size: 0;
+  }
+  :root[data-mobile-runtime] button.hub-scope-live-badge.hub-part-root::after {
+    content: "";
+    position: absolute;
+    inset: calc((100% - var(--hub-hit-min)) / 2) 0;
   }
   /* A dialog footer button is never narrower than its label (above the 48 px floor), so a footer
      whose labels do not fit side by side stacks (MobileOverlays.css) instead of cutting one. */

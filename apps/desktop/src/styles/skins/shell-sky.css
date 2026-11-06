@@ -391,7 +391,7 @@
 
   /* The destinations share the glass material with the fixed edge controls. */
   .hub-scope-sysnav.hub-part-root {
-    padding: 3px;
+    padding: var(--sky-dock-inset);
     border-radius: var(--hub-radius-pill);
   }
 
@@ -407,28 +407,32 @@
     display: none;
   }
 
-  .hub-scope-sysnav.hub-part-item {
-    border-radius: var(--hub-radius-avatar);
+  /* The dock's states (0.0.1 test #128): hover, press and the current page are one pill, the
+     item's own box inside the glass at the glass's inner radius. Hover and press tint it with the
+     ink; the current page wears the stronger tint and the glass's hairline. Nothing lifts, and no
+     shadow falls out of the dock. */
+  header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizontal"]
+    .hub-scope-sysnav.hub-part-item {
+    /* Its own stacking context: the current page's pill sits over the glass, not under it. */
+    isolation: isolate;
+    block-size: 100%;
+    border-radius: var(--sky-dock-item-radius);
     color: var(--hub-text-primary);
-    transition: transform var(--hub-motion-control) var(--hub-ease-standard);
   }
 
-  .hub-scope-sysnav.hub-part-item:hover {
-    color: var(--hub-text-secondary);
-    background: var(--sky-glass-strong);
-    transform: translateY(-1px);
+  header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizontal"]
+    .hub-scope-sysnav.hub-part-item:hover {
+    background: var(--sky-glass-hover);
   }
 
   .hub-scope-sysnav.hub-part-item:active {
-    transform: translateY(0) scale(var(--hub-press-scale));
-  }
-
-  .hub-scope-sysnav.hub-part-item[aria-current="page"] {
-    color: var(--hub-text-primary);
+    background: var(--sky-dock-button-hover);
   }
 
   .hub-scope-sysnav.hub-part-indicator {
-    border-radius: var(--hub-radius-avatar);
+    border-radius: var(--sky-dock-item-radius);
+    background: var(--sky-dock-button-hover);
+    box-shadow: inset 0 0 0 var(--hub-line-width) var(--sky-line-glass);
   }
 
   /* A count (`.countbadge`) wears the sky's white ring. */
@@ -547,8 +551,7 @@
   &[data-hub-motion="reduced"]
     :is(
       .hub-scope-switcher.hub-part-item,
-      .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark,
-      .hub-scope-sysnav.hub-part-item
+      .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark
     ):hover {
     transform: none;
   }
@@ -1534,10 +1537,13 @@
   block-size: var(--hub-space-5);
 }
 
-/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71), and the dock's items inside
+ * its glass (#128). */
 .hub-exp-sky {
   --hub-titlebar-hit-radius: var(--hub-radius-pill);
   --hub-titlebar-hit-hover: var(--sky-glass-strong);
+  --sky-dock-inset: 3px;
+  --sky-dock-item-radius: calc(var(--hub-radius-pill) - var(--sky-dock-inset) - var(--hub-line-width));
 }
 
 /* The channel list's ink insets, which the join-requests notice over it shares (#87). */

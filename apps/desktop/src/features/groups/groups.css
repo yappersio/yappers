@@ -176,14 +176,20 @@
   .group-info-tabs > .hub-scope-tabs.hub-part-content:not([hidden]) { min-block-size: 0; overflow-y: auto;
     overscroll-behavior: contain; padding-block-end: var(--hub-space-3); }
   .group-info-drawer .group-info-tabs > .hub-scope-tabs.hub-part-content:not([hidden]) { min-block-size: 50dvh; }
-  .group-member-list { display: grid; gap: var(--hub-space-0-5); }
+  /* A member's row as a Space's member list draws it (test 0.0.1 #131): the avatar as tall as the
+     name's line and the status line together, the role inline after the name. */
+  .group-member-list { --member-avatar: 38px; display: grid; gap: var(--hub-space-0-5); }
   .group-member-list > li { display: flex; align-items: center; gap: var(--hub-space-3); min-block-size: var(--hub-layout-person-h);
     padding-inline: var(--hub-space-1); border-radius: var(--hub-radius-row); }
+  .group-member-list > li > .hub-scope-avatar { inline-size: var(--member-avatar); block-size: var(--member-avatar); }
   .group-member-list > li:hover { background: var(--hub-surface-nav-hover); }
   .group-member-list > li[data-invited] { opacity: .72; }
-  .group-member-copy { display: grid; flex: 1; min-inline-size: 0; gap: 2px; color: var(--hub-text-primary);
+  .group-member-copy { display: flex; flex: 1; flex-direction: column; justify-content: space-between;
+    block-size: var(--member-avatar); min-inline-size: 0; color: var(--hub-text-primary);
     font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
-  .group-member-copy > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .group-member-name { display: flex; align-items: center; gap: var(--hub-space-1-5); min-inline-size: 0; }
+  .group-member-name > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .group-member-name > .hub-scope-badge { flex: none; }
   .group-member-copy > small, .group-person-name > small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     color: var(--hub-text-secondary); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch);
     letter-spacing: var(--hub-type-caption-tracking); }

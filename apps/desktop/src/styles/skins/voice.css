@@ -3038,9 +3038,10 @@
 }
 
 /* ------------------------------------------------------------------ */
-/* A sharer's card (test 0.0.1 #92), in every look: the compact LIVE   */
-/* badge stands in the card's flow between the avatar and the name,    */
-/* one gap above it and the same below, over neither.                  */
+/* A sharer's large card (test 0.0.1 #92), in every look: the compact  */
+/* LIVE badge stands in the card's flow between the avatar and the     */
+/* name, one gap above it and the same below, over neither. The room's */
+/* compact cards hold it in their badge row (#127, below).             */
 
 .hub-scope-voice-tile.hub-part-root[data-live]:is([class*="hub-exp-"] *) > .hub-part-avatar {
   margin-block-end: var(--hub-space-3);
@@ -3181,4 +3182,105 @@
 .hub-exp-relay :is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root {
   --hub-cut-tr: 0px;
   --hub-cut-bl: 0px;
+}
+
+/* ------------------------------------------------------------------ */
+/* One card shape in a room (test 0.0.1 #127), in every look: a compact */
+/* card holds the same rows whatever its state. Its avatar, then the    */
+/* badge row (the LIVE badge and the relayed-link chip side by side),   */
+/* the name, the state; the badge row is held in every card of a room   */
+/* where any card wears a badge, so a sharer's name and state stand on  */
+/* the same lines as their neighbours'. A badge sits one gap from the   */
+/* avatar and the same from the name.                                   */
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto minmax(0, 1fr);
+  grid-template-areas:
+    "avatar avatar avatar avatar"
+    "name name name name"
+    "state state state state";
+  align-content: start;
+  justify-items: center;
+  row-gap: var(--hub-space-1);
+  column-gap: 0;
+}
+
+:is(.call-grid, .call-strip-list):has(
+  > .hub-scope-voice-tile:is([data-live], [data-path="relayed"]):not([data-video]))
+  > .hub-scope-voice-tile.hub-part-root:not([data-video]) {
+  grid-template-rows: auto var(--hub-control-xs) auto auto;
+  grid-template-areas:
+    "avatar avatar avatar avatar"
+    ". live relay ."
+    "name name name name"
+    "state state state state";
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-avatar {
+  grid-area: avatar;
+}
+
+:is(.call-grid, .call-strip-list):has(
+  > .hub-scope-voice-tile:is([data-live], [data-path="relayed"]):not([data-video]))
+  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-avatar {
+  margin-block-end: var(--hub-space-3);
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > :is(.hub-part-live, .hub-part-relay-chip) {
+  align-self: center;
+  margin: 0;
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-live {
+  grid-area: live;
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-relay-chip {
+  grid-area: relay;
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-live + .hub-part-relay-chip {
+  margin-inline-start: var(--hub-space-1);
+}
+
+/* The name row spans the card; its parts centre in it, the name the one that gives way. */
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-name {
+  grid-area: name;
+  justify-self: center;
+  inline-size: 100%;
+  justify-content: center;
+  column-gap: var(--hub-space-1);
+  margin: 0;
+}
+
+/* This device's card says "(you)" in every look, the large card's corner tag being left out. */
+:is(.hub-exp-night, .hub-exp-relay) :is(.call-grid, .call-strip-list)
+  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-name > .hub-part-you {
+  display: inline;
+}
+
+:is(.call-grid, .call-strip-list):has(
+  > .hub-scope-voice-tile:is([data-live], [data-path="relayed"]):not([data-video]))
+  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-name {
+  margin-block-start: var(--hub-space-3);
+}
+
+:is(.call-grid, .call-strip-list) > .hub-scope-voice-tile.hub-part-root:not([data-video])
+  > .hub-part-state {
+  grid-area: state;
+  justify-self: stretch;
+}
+
+/* The state chip keeps each look's width: the card's breadth, or its words' in the looks whose
+ * chips are tags. */
+:is(.hub-exp-night, .hub-exp-pixel, .hub-exp-relay) :is(.call-grid, .call-strip-list)
+  > .hub-scope-voice-tile.hub-part-root:not([data-video]) > .hub-part-state {
+  justify-self: center;
 }

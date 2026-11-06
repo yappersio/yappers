@@ -61,7 +61,8 @@
     place-items:center;
     position:relative;
     border:2px solid transparent;
-    border-radius:50%;
+    /* The speaking ring takes the avatar's own shape (test 0.0.1 #132). */
+    border-radius:var(--hub-radius-avatar);
   }
   .call-strip-people > span[data-speaking] {
     border-color:var(--hub-voice-speaking);

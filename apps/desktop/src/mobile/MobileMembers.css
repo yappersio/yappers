@@ -10,14 +10,19 @@
     font-stretch: var(--hub-type-section-label-stretch); letter-spacing: var(--hub-type-section-label-tracking); text-transform: var(--hub-type-section-label-case);
     color: var(--hub-text-secondary); white-space: nowrap; }
   .mobile-members-heading > span { font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-tertiary); }
-  .mobile-member-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; gap: 8px; min-block-size: 80px; block-size: auto; min-inline-size: 0; padding: 8px 0; }
+  /* A member's row (test 0.0.1 #131): the avatar as tall as the name's line and the status line. */
+  .mobile-member-row { --member-avatar: 42px; display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; align-items: center; gap: 8px; min-block-size: 56px; block-size: auto; min-inline-size: 0; padding: 4px 0; }
   .mobile-member-avatar { display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; }
-  .mobile-member-primary { position: relative; display: block; min-block-size: 24px; inline-size: 100%; padding: 0; border: 0; background: transparent; color: inherit; text-align: start; }
+  .mobile-member-avatar > .hub-scope-avatar { inline-size: var(--member-avatar); block-size: var(--member-avatar); }
+  .mobile-member-primary { position: relative; display: flex; flex: 0 1 auto; align-items: center; min-inline-size: 0; padding: 0; border: 0; background: transparent; color: inherit; text-align: start; }
   .mobile-member-primary::after { content: ""; position: absolute; inset: -12px 0; }
   .mobile-member-row:is(:active, [data-actions-open]), .mobile-member-row:has([data-mobile-pressed]) { background: var(--hub-surface-pressed); }
-  .mobile-member-copy { display: grid; gap: 4px; min-inline-size: 0; }
+  .mobile-member-copy { display: flex; flex-direction: column; justify-content: space-between; block-size: var(--member-avatar); min-inline-size: 0; }
   .mobile-member-name { display: block; min-inline-size: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-transform: none; }
-  .mobile-member-role-line { display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
+  .mobile-member-line { display: flex; align-items: center; gap: 6px; min-inline-size: 0; }
+  .mobile-member-line > .mobile-member-role { display: block; flex: none; max-inline-size: 40%; }
+  .mobile-member-status { display: flex; gap: 4px; min-inline-size: 0; overflow: hidden; color: var(--hub-text-tertiary); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); white-space: nowrap; }
+  .mobile-member-status > span:first-child { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; }
   .mobile-member-role { display: inline-flex; align-items: center; padding: 2px 6px; border-radius: var(--hub-radius-badge); background: var(--hub-surface-sunken); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); min-inline-size: 0; max-inline-size: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .mobile-member-more-slot { position: relative; display: inline-block; inline-size: 28px; block-size: 20px; }
   .mobile-member-role-more { position: absolute; inset-inline-start: -10px; inset-block-start: -14px; display: grid; place-items: center; inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; }

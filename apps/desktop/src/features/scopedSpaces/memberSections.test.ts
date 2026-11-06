@@ -496,7 +496,7 @@ describe("the list geometry", () => {
   it("places headings and rows at the concept's fixed heights, with the gap above later headings", () => {
     const items = memberListItems(sections);
     expect(items.map((item) => item.kind)).toEqual(["head", "row", "row", "row", "row", "head", "row"]);
-    expect(memberItemOffsets(items, sky)).toEqual([0, 24, 88, 152, 216, 260, 298]);
+    expect(memberItemOffsets(items, sky)).toEqual([0, 24, 70, 116, 162, 208, 246]);
   });
 
   it("drops the headings when asked", () => {
@@ -509,10 +509,10 @@ describe("the list geometry", () => {
     const presence: ScopedSpacePresence = { ...PRESENCE, members: PRESENCE.members.map((entry) => ({ ...entry, online: true })) };
     const after = memberListItems(memberSections(memberViews(MEMBERS, presence, NAMING, ROLES), "presence", "en", ROLES));
     const shifts = memberRowShifts(beforeOffsets, after, memberItemOffsets(after, sky));
-    // The stranger came online: from the offline group (238) into the online one by name (156);
+    // The stranger came online: from the offline group (246) into the online one by name (162);
     // the reader, sorted after it, moves down a row.
-    expect(shifts.get(`row:${STRANGER}`)).toBe(82);
-    expect(shifts.get(`row:${LOCAL}`)).toBe(-44);
+    expect(shifts.get(`row:${STRANGER}`)).toBe(84);
+    expect(shifts.get(`row:${LOCAL}`)).toBe(-sky.row);
     expect(shifts.has(`row:${OWNER}`)).toBe(false);
   });
 
@@ -596,8 +596,8 @@ describe("the list geometry", () => {
     const places = new Map(before.items.map((item, index) => [item.key, before.offsets[index] ?? 0]));
     const shifts = memberRowShifts(places, after.items, after.offsets);
     // One row more above: the Offline heading and the row under it both glide down that row's height.
-    expect(shifts.get("head:offline")).toBe(-(sky.row + 20));
-    expect(shifts.get(`row:${STRANGER}`)).toBe(-(sky.row + 20));
+    expect(shifts.get("head:offline")).toBe(-sky.row);
+    expect(shifts.get(`row:${STRANGER}`)).toBe(-sky.row);
     expect(shifts.has("head:online")).toBe(false);
     expect(shifts.has(`row:${OWNER}`)).toBe(false);
     // Strictly increasing after the change, so nothing the glide starts from overlaps.
