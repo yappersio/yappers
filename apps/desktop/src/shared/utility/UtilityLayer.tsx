@@ -71,12 +71,6 @@ function focusTarget(
     ].find((candidate) => candidate.dataset.focusTarget === exactTarget);
     if (exact?.isConnected) return exact;
   }
-  if (origin === "messages-appearance-trigger") {
-    const appearanceTrigger = document.querySelector<HTMLElement>(
-      '[data-appearance-focus-return="true"]',
-    );
-    if (appearanceTrigger?.isConnected) return appearanceTrigger;
-  }
   if (origin === "people-row-actions-trigger") {
     const peopleLandmark = document.querySelector<HTMLElement>(
       "[data-people-focus-fallback]",

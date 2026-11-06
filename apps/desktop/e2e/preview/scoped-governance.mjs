@@ -6,6 +6,7 @@
 // real commands do. A purge or prune (P-MODERATION-SCALE) counts and deletes
 // nothing in the preview: the preview holds no signed history to delete.
 
+import { hexId } from "./ids.mjs";
 import { assertName, refuse, scope, VOICE_CHANGED_EVENT } from "./scoped-context.mjs";
 import { ALL_PERMISSIONS, findMember, permissionsOf } from "./scoped-state.mjs";
 
@@ -28,6 +29,66 @@ function sameTarget(left, right) {
 /** `list` as the protocol sends it: known names only, in ascending order. */
 function named(list) {
   return ALL_PERMISSIONS.filter((permission) => list.includes(permission));
+}
+
+/** A category's permission layers by category id; the category summary itself carries none. */
+const categoryLayers = new Map();
+
+function layersOf(category) {
+  return categoryLayers.get(category.categoryId) ?? [];
+}
+
+/** The category a channel sits in, or `null`. */
+function categoryOf(space, channel) {
+  return space.categories.find((candidate) => candidate.categoryId === channel.categoryId) ?? null;
+}
+
+/**
+ * A channel follows a category only after a sync names it (`permissionSource`); moving it changes
+ * nothing, and the source may be another category or a deleted one.
+ */
+function channelSynced(space, channel) {
+  return (
+    channel.permissionSource != null &&
+    categoryOf(space, channel)?.categoryId === channel.permissionSource.categoryId
+  );
+}
+
+/** The layers that decide the channel: its source category's while it follows one, else its own. */
+function effectiveOverrides(space, channel) {
+  return channel.permissionSource != null
+    ? layersOf({ categoryId: channel.permissionSource.categoryId })
+    : (channel.permissionOverrides ?? []);
+}
+
+/** The category whose layers apply, as the read states it: its name, and whether it is gone. */
+function sourceOf(space, channel) {
+  const source = channel.permissionSource;
+  if (source == null) return null;
+  const live = space.categories.find((candidate) => candidate.categoryId === source.categoryId);
+  return { categoryId: source.categoryId, name: live?.name ?? source.name, archived: live === undefined };
+}
+
+/** What the local account holds once `overrides` adjust the Space's permissions. */
+function heldWith(space, local, overrides) {
+  const member = findMember(space, local);
+  let held = permissionsOf(space, local);
+  // The owner and the Admins hold every permission whatever an override says.
+  if (member !== null && space.ownerAccountId !== local && member.isAdmin !== true) {
+    const layer = (target) => overrides.find((override) => sameTarget(override.target, target));
+    const everyone = layer({ kind: "everyone" });
+    if (everyone !== undefined) {
+      held = held.filter((permission) => !everyone.deny.includes(permission));
+      held = [...held, ...everyone.allow];
+    }
+    const layers = member.roleIds
+      .map((roleId) => layer({ kind: "role", roleId }))
+      .filter((found) => found !== undefined);
+    const denied = layers.flatMap((found) => found.deny);
+    held = held.filter((permission) => !denied.includes(permission));
+    held = [...held, ...layers.flatMap((found) => found.allow)];
+  }
+  return named(held);
 }
 
 function sameGrantee(left, right) {
@@ -55,6 +116,32 @@ export function governanceHandlers(context) {
     const member = findMember(space, accountId);
     if (member === null) refuse("scoped_not_member");
     return member;
+  }
+
+  function categoryRecord(space, categoryId) {
+    const found = space.categories.find((candidate) => candidate.categoryId === categoryId);
+    if (found === undefined) refuse("scoped_not_found");
+    return found;
+  }
+
+  /** The validated override layer `args` states, refusing as the real command does. */
+  function overrideLayer(space, args) {
+    const listed = [...(args.allow ?? []), ...(args.deny ?? [])];
+    if (
+      !Array.isArray(args.allow) ||
+      !Array.isArray(args.deny) ||
+      new Set(listed).size !== listed.length ||
+      listed.some((permission) => !OVERRIDABLE_PERMISSIONS.includes(permission)) ||
+      args.allow.join() !== named(args.allow).join() ||
+      args.deny.join() !== named(args.deny).join()
+    ) {
+      refuse("scoped_invalid_input");
+    }
+    if (args.target?.kind === "role") role(space, args.target.roleId);
+    else if (args.target?.kind !== "everyone") refuse("scoped_invalid_input");
+    const held = permissionsOf(space, context.localAccountId());
+    if (listed.some((permission) => !held.includes(permission))) refuse("scoped_rejected");
+    return { target: structuredClone(args.target), allow: [...args.allow], deny: [...args.deny] };
   }
 
   function assertRoleSubjectEditable(space, member) {
@@ -236,13 +323,41 @@ export function governanceHandlers(context) {
         canPrune: canPurge && held.includes("manage_channels"),
         canSetNewMemberWait: held.includes("manage_space"),
         newMemberWaitMinutes: space.newMemberWaitMinutes ?? 0,
-        bans: canUnban
-          ? space.bans.map((ban) => ({
-              accountId: ban.accountId,
-              banOperationIds: [...ban.banOperationIds],
-            }))
-          : [],
       };
+    },
+    // 0.0.1 test #93: the banned accounts, apart from the member list; ban or unban permission.
+    scoped_space_bans(args) {
+      const space = context.memberSpace(args.spaceId);
+      const held = permissionsOf(space, context.localAccountId());
+      if (!held.includes("ban") && !held.includes("unban")) refuse("scoped_rejected");
+      return {
+        bans: [...space.bans]
+          .sort((left, right) => left.accountId.localeCompare(right.accountId))
+          .map((ban) => ({
+            accountId: ban.accountId,
+            banOperationIds: [...ban.banOperationIds],
+            bannedAtMs: ban.bannedAtMs ?? null,
+            bannedByAccountId: ban.bannedByAccountId ?? null,
+          })),
+      };
+    },
+    // Preview only: `count` more banned accounts (the first ones are `accountIds`, which may be
+    // known people), banned by the owner at spread-out times.
+    preview_seed_bans(args) {
+      const space = context.memberSpace(args.spaceId);
+      const ids = [...(args.accountIds ?? [])];
+      for (let index = ids.length; index < args.count; index += 1) ids.push(hexId(`ban-seed:${space.spaceId}:${index}`));
+      ids.forEach((accountId, index) => {
+        if (space.bans.some((ban) => ban.accountId === accountId)) return;
+        space.bans.push({
+          accountId,
+          banOperationIds: [hexId(`ban-op:${accountId}`)],
+          bannedAtMs: Date.now() - (index + 1) * 3_600_000 * 7,
+          bannedByAccountId: index % 5 === 4 ? null : space.ownerAccountId,
+        });
+      });
+      context.invalidate(scope.space(space.spaceId));
+      return null;
     },
     // Labelled in-memory preview: no signed governance history is invented.
     scoped_moderation_log(args) {
@@ -267,7 +382,12 @@ export function governanceHandlers(context) {
       subject(space, args.accountId);
       if (space.bans.some((ban) => ban.accountId === args.accountId)) refuse("scoped_rejected");
       const response = spaceOperation(space, "ban");
-      space.bans.push({ accountId: args.accountId, banOperationIds: [response.operationId] });
+      space.bans.push({
+        accountId: args.accountId,
+        banOperationIds: [response.operationId],
+        bannedAtMs: Date.now(),
+        bannedByAccountId: context.localAccountId(),
+      });
       removeMember(space, args.accountId);
       return response;
     },
@@ -399,27 +519,22 @@ export function governanceHandlers(context) {
     scoped_channel_permissions(args) {
       const space = context.memberSpace(args.spaceId);
       const channel = context.channel(space, args.channelId);
-      const local = context.localAccountId();
-      const member = findMember(space, local);
-      const overrides = channel.permissionOverrides ?? [];
-      let held = permissionsOf(space, local);
-      // The owner and the Admins hold every permission whatever an override says.
-      if (member !== null && space.ownerAccountId !== local && member.isAdmin !== true) {
-        const layer = (target) => overrides.find((override) => sameTarget(override.target, target));
-        const everyone = layer({ kind: "everyone" });
-        if (everyone !== undefined) {
-          held = held.filter((permission) => !everyone.deny.includes(permission));
-          held = [...held, ...everyone.allow];
-        }
-        const layers = member.roleIds
-          .map((roleId) => layer({ kind: "role", roleId }))
-          .filter((found) => found !== undefined);
-        const denied = layers.flatMap((found) => found.deny);
-        held = held.filter((permission) => !denied.includes(permission));
-        held = [...held, ...layers.flatMap((found) => found.allow)];
-      }
+      const overrides = effectiveOverrides(space, channel);
       return {
-        permissions: named(held),
+        permissions: heldWith(space, context.localAccountId(), overrides),
+        everyone: named(space.defaultPermissions),
+        overrides: structuredClone(overrides),
+        synced: channelSynced(space, channel),
+        categoryId: categoryOf(space, channel)?.categoryId ?? null,
+        source: sourceOf(space, channel),
+      };
+    },
+    scoped_category_permissions(args) {
+      const space = context.memberSpace(args.spaceId);
+      const category = categoryRecord(space, args.categoryId);
+      const overrides = layersOf(category);
+      return {
+        permissions: heldWith(space, context.localAccountId(), overrides),
         everyone: named(space.defaultPermissions),
         overrides: structuredClone(overrides),
       };
@@ -428,30 +543,12 @@ export function governanceHandlers(context) {
       const space = context.memberSpace(args.spaceId);
       context.requirePermission(space, "manage_roles");
       const channel = context.channel(space, args.channelId);
-      const listed = [...(args.allow ?? []), ...(args.deny ?? [])];
-      if (
-        !Array.isArray(args.allow) ||
-        !Array.isArray(args.deny) ||
-        new Set(listed).size !== listed.length ||
-        listed.some((permission) => !OVERRIDABLE_PERMISSIONS.includes(permission)) ||
-        args.allow.join() !== named(args.allow).join() ||
-        args.deny.join() !== named(args.deny).join()
-      ) {
-        refuse("scoped_invalid_input");
-      }
-      if (args.target?.kind === "role") role(space, args.target.roleId);
-      else if (args.target?.kind !== "everyone") refuse("scoped_invalid_input");
-      const held = permissionsOf(space, context.localAccountId());
-      if (listed.some((permission) => !held.includes(permission))) refuse("scoped_rejected");
-      const layer = {
-        target: structuredClone(args.target),
-        allow: [...args.allow],
-        deny: [...args.deny],
-      };
+      const layer = overrideLayer(space, args);
+      // A synced channel first takes a copy of its category's layers (as Discord does).
+      const base = structuredClone(effectiveOverrides(space, channel));
+      channel.permissionSource = null;
       channel.permissionOverrides = [
-        ...(channel.permissionOverrides ?? []).filter(
-          (override) => !sameTarget(override.target, args.target),
-        ),
+        ...base.filter((override) => !sameTarget(override.target, args.target)),
         layer,
       ];
       context.invalidate(
@@ -459,6 +556,45 @@ export function governanceHandlers(context) {
         scope.space(space.spaceId),
       );
       return { operationId: context.nextId("permission-override") };
+    },
+    scoped_set_category_permission_override(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const category = categoryRecord(space, args.categoryId);
+      const layer = overrideLayer(space, args);
+      categoryLayers.set(category.categoryId, [
+        ...layersOf(category).filter((override) => !sameTarget(override.target, args.target)),
+        layer,
+      ]);
+      context.invalidate(scope.space(space.spaceId));
+      return { operationId: context.nextId("category-permission-override") };
+    },
+    scoped_sync_channel_permissions(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const channel = context.channel(space, args.channelId);
+      const category = categoryOf(space, channel);
+      if (category === null) refuse("scoped_rejected");
+      channel.permissionSource = { categoryId: category.categoryId, name: category.name };
+      channel.permissionOverrides = [];
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: context.nextId("permission-sync") };
+    },
+    scoped_keep_own_channel_permissions(args) {
+      const space = context.memberSpace(args.spaceId);
+      context.requirePermission(space, "manage_roles");
+      const channel = context.channel(space, args.channelId);
+      if (channel.permissionSource == null) refuse("scoped_rejected");
+      channel.permissionOverrides = structuredClone(effectiveOverrides(space, channel));
+      channel.permissionSource = null;
+      context.invalidate(
+        scope.channel(space.spaceId, channel.channelId),
+        scope.space(space.spaceId),
+      );
+      return { operationId: context.nextId("permission-keep-own") };
     },
     scoped_history_policy(args) {
       return { policy: context.memberSpace(args.spaceId).historyPolicy };

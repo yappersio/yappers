@@ -12,48 +12,25 @@ import {
   sameMessagesAppearanceTarget,
   type AppearanceBackground,
   type AppearanceConfig,
-  type AppearanceOverrides,
   type MessagesAppearanceTarget,
 } from "../../../state/layout/appearanceSchema";
 import { resolveAppearance } from "./appearanceResolver";
 
 /** The CSS variables one appearance sets on its surface (the same names the preview writes). */
 function appearanceVariables(appearance: AppearanceConfig): Record<string, string> {
-  return {
-    "--messages-frame-strength-percent": `${appearance.frameStrength * 100}%`,
-    "--messages-panel-radius": `${appearance.panelRadius}px`,
-    "--messages-bubble-radius": `${appearance.bubbleRadius}px`,
-  };
+  return { "--messages-bubble-radius": `${appearance.bubbleRadius}px` };
 }
 
-export function appearancePresentation(appearance: AppearanceConfig): {
-  style: CSSProperties;
-  background: string;
-  frameTint: AppearanceConfig["frameTint"];
-  incomingSurface: AppearanceConfig["incomingBubbleSurface"];
-  outgoingSurface: AppearanceConfig["outgoingBubbleSurface"];
-} {
+/** The attributes a chat window's surface carries for its appearance. */
+export function appearanceAttributes(appearance: AppearanceConfig) {
   return {
     style: appearanceVariables(appearance) as CSSProperties,
-    background:
+    "data-appearance-background":
       appearance.background.kind === "safe-color"
         ? appearance.background.token
         : appearance.background.kind,
-    frameTint: appearance.frameTint,
-    incomingSurface: appearance.incomingBubbleSurface,
-    outgoingSurface: appearance.outgoingBubbleSurface,
-  };
-}
-
-/** The attributes a view's surface carries for its appearance. */
-export function appearanceAttributes(appearance: AppearanceConfig) {
-  const presentation = appearancePresentation(appearance);
-  return {
-    style: presentation.style,
-    "data-appearance-background": presentation.background,
-    "data-appearance-frame-tint": presentation.frameTint,
-    "data-appearance-incoming": presentation.incomingSurface,
-    "data-appearance-outgoing": presentation.outgoingSurface,
+    "data-appearance-incoming": appearance.incomingBubbleSurface,
+    "data-appearance-outgoing": appearance.outgoingBubbleSurface,
   };
 }
 
@@ -64,7 +41,7 @@ export function appearanceAttributes(appearance: AppearanceConfig) {
 // only on release. No React render runs per input. Discrete choices
 // (selects) commit at once and render normally.
 
-export type AppearanceSurfaceScope = { scope: "classic"; accountId: string };
+export type AppearanceSurfaceScope = { scope: "canvas"; accountId: string };
 
 /** A managed background's preview hooks (`ManagedBackgroundLayer`). */
 export interface BackgroundPreviewHandle {
@@ -102,9 +79,8 @@ function derivedAppearance(
   switch (target.scope) {
     case "defaults":
       return null;
-    case "classic":
-      return scope.scope === "classic" ? resolveAppearance(appearance) : null;
-
+    case "canvas":
+      return resolveAppearance(appearance);
   }
 }
 

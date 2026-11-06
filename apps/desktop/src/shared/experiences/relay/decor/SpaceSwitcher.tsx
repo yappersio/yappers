@@ -89,7 +89,7 @@ export function DoorArt({ item, still }: { item: SwitcherSpaceItem; still: boole
   const glitch = useMemo(() => createRef<HTMLSpanElement>(), [still]);
   useDoorGlitch(glitch, item.spaceId, still);
   const url = icon ?? (art.status === "url" ? art.url : null);
-  const picture = url === null ? null : <img data-scope="relay-door" data-part="image" src={url} alt="" draggable={false} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-image" />;
+  const picture = url === null ? null : <img data-scope="relay-door" data-part="image" src={url} alt="" decoding="async" draggable={false} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-image" />;
   return (
     <span data-scope="relay-door" data-part="art" aria-hidden="true" className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-art">
       <span ref={glitch} data-scope="relay-door" data-part="duo" data-glitch={still ? undefined : ""} className="hub-has-scope hub-scope-relay-door hub-has-part hub-part-duo">
@@ -317,8 +317,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const entities: Entity[] = items.map((item, index) => ({ item, index })).filter(({ item }) => !isAction(item));
   const actions = items.map((item, index) => ({ item, index })).filter(({ item }) => isAction(item));
   const kinds = entities.map((): DoorColumnEntry => "door");
-  const contentKey = useMemo(() => ({ items, status }), [items, status]);
-  useSwitcherScroller(doors, { orientation: "vertical", currentId, contentKey });
+  useSwitcherScroller(doors, { orientation: "vertical", currentId });
 
   // Door indices, published for the place card and the portal HUD.
   const positions = new Map<string, number>();

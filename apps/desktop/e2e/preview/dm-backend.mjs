@@ -260,6 +260,16 @@ export function createDirectMessageBackend(world, host, mock) {
     },
     // The page that holds one DM (test round 1, T20 and T23): a window of messages around it, newest
     // first, with the cursor to page older ones and whether newer ones remain.
+    // The DM list's rows in one call; the real backend cuts each page to what a row shows.
+    get_dm_summary_pages(args) {
+      return args.peerAccountIds.map((peerAccountId) => {
+        try {
+          return { peerAccountId, page: commands.get_conversation_page({ peerAccountId, beforeSeq: null }), errorCode: null };
+        } catch (error) {
+          return { peerAccountId, page: null, errorCode: error?.code ?? "message_history_failed" };
+        }
+      });
+    },
     get_conversation_page_around(args) {
       const { messages, readThroughSeq } = conversation(args.peerAccountId);
       const index = messages.findIndex((message) => deliveryIdFor(args.peerAccountId, message.seq) === args.deliveryId);

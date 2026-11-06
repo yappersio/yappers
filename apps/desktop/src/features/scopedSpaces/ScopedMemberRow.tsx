@@ -1,32 +1,15 @@
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
-import { memberMenuItems, relationItem, type MemberRowContext } from "./memberRowActions";
-export { memberMenuItems, relationItem } from "./memberRowActions";
+import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 export type { MemberRowContext } from "./memberRowActions";
-import { personPresenceLabel } from "../../shared/presence/personPresence";
-import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
-import { MobileMemberRoles } from "../../mobile/MobileMemberRoles";
+import { personPresenceLabel, shortLastSeen } from "../../shared/presence/personPresence";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { useNotFriendMark } from "../../shared/ui/identity/AccountIdentity";
-import {
-  Ban,
-  Crown,
-  LogOut,
-  MessageCircle,
-  MoreHorizontal,
-  Scissors,
-  ShieldMinus,
-  ShieldPlus,
-  Tags,
-  Undo2,
-  UserMinus,
-  UserPlus,
-} from "lucide-react";
-import { memo, useCallback, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { MoreHorizontal } from "lucide-react";
+import { memo, useCallback, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 
-import type { ScopedSpaceModeration } from "../../bridge/scopedModerationBridge";
-import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import { useI18n } from "../../i18n/I18nProvider";
+import type { MessageCatalog } from "../../i18n/types";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import {
@@ -39,15 +22,8 @@ import {
 import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberRolesControl";
 import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
 import { useRoleColor } from "./useRoleColor";
-import { memberRelationActions, type MemberRelation, type MemberRelationAction } from "./memberRelation";
-import { MEMBER_ROLE_CHIP_HEIGHT, type MemberView } from "./memberSections";
-import type { ScopedModerationTarget } from "./scopedModerationActions";
-import {
-  canManageScopedMemberRoles,
-  scopedMemberMenuActions,
-  type ScopedLocalStanding,
-} from "./scopedRoleModel";
-import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
+import type { MemberView } from "./memberSections";
+import { canManageScopedMemberRoles } from "./scopedRoleModel";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 
 /** Whether a key on a member row opens its context menu: the Menu key, or Shift+F10. */
@@ -56,13 +32,13 @@ export function opensContextMenu(key: string, shiftKey: boolean): boolean {
 }
 
 /**
- * One member in the members panel (design-system 10.4): the avatar with its
- * presence dot, the name as the panel knows it ("(you)" on the reader's own
- * row) and the member's standing (Owner, Admin, else their first role), a
- * line saying what presence proved (this device, online, when they were
- * last seen) with this device's path and round trip where a live session
- * exists, the same path as the end column some dialects print, and the row's
- * tools: Manage roles and More (remove, ban, Admin, the owner's Transfer
+ * One member in the members panel (design-system 10.4; test 0.0.1 #131): the
+ * avatar with its presence dot, as tall as the two lines beside it; the name
+ * as the panel knows it with the member's standing inline after it (Owner,
+ * Admin, else their first role); one muted line saying what presence proved
+ * (this device, online, when they were last seen), "(you)" on the reader's
+ * own row, with this device's path and round trip in its tooltip; and the
+ * row's tools: Manage roles and More (remove, ban, Admin, the owner's Transfer
  * ownership; Leave Space on your own row), shown on hover and focus; More's
  * items open as a context menu too (right click, the Menu key or Shift+F10
  * on the row). Every part renders in every experience;
@@ -82,7 +58,8 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   itemKey: string;
   view: MemberView;
   height: number;
-  avatar: 24 | 32;
+  /** The avatar's side, px: the height of the row's two text lines together. */
+  avatar: number;
   tabbable: boolean;
   context: MemberRowContext;
   /** The windowed list's placement from its top; in flow without one. */
@@ -110,15 +87,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
       ? { kind: "admin", label: text.adminBadge }
       : null;
 
-  let status = "";
-  if (view.isLocal) {
-    status = context.hidingSelf ? admin.thisDeviceHidden : admin.thisDevice;
-  } else {
-    const friend = context.relationOf(view.accountId) === "accepted" ? presenceOf(view.accountId) : null;
-    const scoped = view.presence === "unknown" ? null : { state: view.presence, hidden: false, lastSeenMs: view.lastSeenMs };
-    const evidence = friend?.presence !== null && friend?.presence !== undefined && friend.presence.state !== "unknown" ? friend.presence : scoped;
-    if (evidence !== null) status = personPresenceLabel(evidence, friend?.chosenStatus ?? null, context.nowMs, localeTag, admin).label;
-  }
+  const { status, detail: statusDetail } = memberStatus(view, context, presenceOf, localeTag, admin);
 
   const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
   const tabIndex = tabbable ? 0 : -1;
@@ -158,7 +127,6 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
         data-presence={view.presence}
         data-path={path ?? undefined}
         data-self={view.isLocal ? "" : undefined}
-        data-has-role-chips={tag !== null || view.roles.length > 0 ? "" : undefined}
         onContextMenu={openMenuFromPointer}
         onKeyDown={openMenuFromKeyboard}
         onClick={(event) => {
@@ -170,14 +138,15 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
           openPersonProfile(view.accountId);
         }}
         data-focus-origin="person-profile-trigger"
-        style={
-          offset === undefined
+        style={{
+          ...({ "--member-avatar": `${avatar}px` } as CSSProperties),
+          ...(offset === undefined
             ? { height }
-            : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }
-        } className="hub-has-scope hub-scope-space-members hub-has-part hub-part-row"
+            : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }),
+        }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-row"
       >
-        <span data-scope="space-members" data-part="avatar" data-size={avatar} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-avatar">
-          <HubAvatar seed={view.accountId} name={view.name} size={avatar === 24 ? "md" : "lg"} standalone={false} />
+        <span data-scope="space-members" data-part="avatar" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-avatar">
+          <HubAvatar seed={view.accountId} name={view.name} size="lg" standalone={false} />
           {view.presence !== "unknown" && (
             <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-presence" />
           )}
@@ -201,90 +170,61 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                 color={nameColor}
               />
             )}
-            {view.isLocal && (
-              <span data-scope="space-members" data-part="you" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-you">
-                {admin.youSuffix}
-              </span>
-            )}
-            {view.isLocal && (
-              <span data-scope="space-members" data-part="you-tag" aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-you-tag">
-                {admin.youTag}
+            {(tag !== null || view.roles.length > 0 || view.mirror === true) && (
+              <span data-scope="space-members" data-part="role-chips" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
+                {tag !== null && (
+                  <span data-scope="space-members" data-part="role-chip" data-role={tag.kind} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
+                    {tag.label}
+                  </span>
+                )}
+                {view.mirror === true && (
+                  <HubTooltip kind="description" content={text.mirrorBadgeHelp}><span data-scope="space-members" data-part="role-chip" data-role="role" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
+                    {text.mirrorBadge}
+                  </span></HubTooltip>
+                )}
+                {view.roles.slice(0, 1).map((role) => (
+                  <span
+                    key={role.roleId}
+                    data-scope="space-members"
+                    data-part="role-chip"
+                    data-role="role"
+                    data-user-text=""
+                    className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
+                  >
+                    {role.name}
+                  </span>
+                ))}
+                {view.roles.length > 1 && (
+                  <button
+                    type="button"
+                    data-scope="space-members"
+                    data-part="role-more"
+                    aria-label={text.memberRolesLabel(view.name)}
+                    tabIndex={tabIndex}
+                    onClick={() => setRolesShown(true)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-more"
+                  >
+                    +{view.roles.length - 1}
+                  </button>
+                )}
               </span>
             )}
           </span>
-          {(tag !== null || view.roles.length > 0 || view.mirror === true) && (
-            <MobileMemberRoles data-scope="space-members" data-part="role-chips" style={{ height: MEMBER_ROLE_CHIP_HEIGHT }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
-              {tag !== null && (
-                <span data-scope="space-members" data-part="role-chip" data-role={tag.kind} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
-                  {tag.label}
-                </span>
-              )}
-              {view.mirror === true && (
-                <HubTooltip kind="description" content={text.mirrorBadgeHelp}><span data-scope="space-members" data-part="role-chip" data-role="role" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
-                  {text.mirrorBadge}
-                </span></HubTooltip>
-              )}
-              {(isMobileRuntime() ? view.roles : view.roles.slice(0, 2)).map((role) => (
-                <span
-                  key={role.roleId}
-                  data-scope="space-members"
-                  data-part="role-chip"
-                  data-role="role"
-                  data-user-text=""
-                  className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
-                >
-                  {role.name}
-                </span>
-              ))}
-              {(isMobileRuntime() ? view.roles.length > 0 : view.roles.length > 2) && (
-                <button
-                  type="button"
-                  data-scope="space-members"
-                  data-part="role-more"
-                  aria-label={text.memberRolesLabel(view.name)}
-                  tabIndex={tabIndex}
-                  onClick={() => setRolesShown(true)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-more"
-                >
-                  +{isMobileRuntime() ? view.roles.length : view.roles.length - 2}
-                </button>
-              )}
-            </MobileMemberRoles>
-          )}
-          {status !== "" && (
-            <HubTooltip kind="description" content={[
-              status,
-              path === null ? null : path === "direct" ? admin.pathDirect : admin.pathRelayed,
-              path !== null && view.rttMs !== null ? admin.rtt(view.rttMs) : null,
-            ].filter(Boolean).join(" · ")}>
-              <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
-                <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
-                  {status}
-                </span>
-                {path !== null && (
-                  <span data-scope="space-members" data-part="sub-path" data-path={path} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-path">
-                    {path === "direct" ? admin.pathDirect : admin.pathRelayed}
-                  </span>
-                )}
-                {path !== null && view.rttMs !== null && (
-                  <span data-scope="space-members" data-part="sub-rtt" data-numeric="" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-rtt">
-                    {admin.rtt(view.rttMs)}
-                  </span>
-                )}
+          <HubTooltip kind="description" content={[
+            statusDetail ?? status,
+            path === null ? null : path === "direct" ? admin.pathDirect : admin.pathRelayed,
+            path !== null && view.rttMs !== null ? admin.rtt(view.rttMs) : null,
+          ].filter(Boolean).join(" · ")}>
+            <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
+              <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
+                {status}
               </span>
-            </HubTooltip>
-          )}
-        </span>
-        <span data-scope="space-members" data-part="link" data-path={path ?? undefined} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link">
-          {view.isLocal ? (
-            <b data-scope="space-members" data-part="link-you" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link-you">
-              {admin.youTag}
-            </b>
-          ) : path !== null ? (
-            <span data-scope="space-members" data-part="link-text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-link-text">
-              <b>{path === "direct" ? admin.linkDirect : admin.linkRelay}</b>
-              {view.rttMs !== null && <span data-numeric="">{admin.rtt(view.rttMs)}</span>}
+              {view.isLocal && (
+                <span data-scope="space-members" data-part="you" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-you">
+                  {admin.youSuffix}
+                </span>
+              )}
             </span>
-          ) : null}
+          </HubTooltip>
         </span>
         <MemberTools view={view} items={items} tabIndex={tabIndex} context={context} />
       </div>
@@ -311,6 +251,36 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
     </>
   );
 });
+
+/**
+ * A member's status line: this device on the reader's own row, else what presence proved (a
+ * friend's own status first). Under the "Offline" heading an offline row says only when it was
+ * last seen, short; the full time is its `detail`, for the tooltip (test 0.0.1 #28).
+ */
+export function memberStatus(
+  view: MemberView,
+  context: Pick<MemberRowContext, "hidingSelf" | "nowMs" | "relationOf">,
+  presenceOf: ReturnType<typeof usePersonPresenceLookup>,
+  localeTag: string,
+  admin: MessageCatalog["spaceAdmin"],
+): { status: string; detail: string | null } {
+  if (view.isLocal) {
+    return { status: context.hidingSelf ? admin.thisDeviceHidden : admin.thisDevice, detail: null };
+  }
+  const friend = context.relationOf(view.accountId) === "accepted" ? presenceOf(view.accountId) : null;
+  const scoped = view.presence === "unknown" ? null : { state: view.presence, hidden: false, lastSeenMs: view.lastSeenMs };
+  const evidence = friend?.presence !== null && friend?.presence !== undefined && friend.presence.state !== "unknown" ? friend.presence : scoped;
+  if (evidence === null) return { status: "", detail: null };
+  const shown = personPresenceLabel(evidence, friend?.chosenStatus ?? null, context.nowMs, localeTag, admin);
+  if (shown.dot !== "offline") return { status: shown.label, detail: null };
+  const seenMs = evidence.hidden ? null : evidence.lastSeenMs;
+  const short = shortLastSeen(context.nowMs, seenMs, localeTag, admin.lastSeenNowShort);
+  return {
+    status: short ?? "",
+    detail: short !== null && seenMs !== null ? admin.lastSeen(
+      new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(seenMs)) : null,
+  };
+}
 
 /** A member's row wherever the list shows it now (a transfer moves it to the Owner section). */
 function memberRowOf(accountId: string): HTMLElement | null {

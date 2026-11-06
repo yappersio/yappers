@@ -176,17 +176,16 @@ export function ExperiencePickerView({
   };
 
   const row = view.schemeRow;
+  // A dark-only look says "Always dark" on its own card; the row under the grid stays quiet (#112).
   const note =
-    row.kind === "alwaysDark"
-      ? copy.schemeAlwaysDark
-      : row.kind === "pairing"
+    row.kind === "pairing"
         // #29: which look shows when; the switch under it already says it follows the OS's mode.
         ? copy.pairingLine(lookLabel(copy, row.day), lookLabel(copy, row.night))
         : "";
   const schemeOptions = [
     { value: "light", label: copy.schemeLight },
     { value: "dark", label: copy.schemeDark },
-    { value: "system", label: mobile ? copy.schemeSystemDevice : copy.schemeSystem },
+    { value: "system", label: copy.schemeSystem },
   ];
 
   const cards: HubChoiceCardOption[] = EXPERIENCE_IDS.map((experience) => {

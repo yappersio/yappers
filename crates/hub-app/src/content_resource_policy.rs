@@ -40,7 +40,9 @@ pub(crate) use arrivals::{CustodyArrivals, note_copy_arrived};
 pub use custody::{
     ContentCustodyPreview, ContentCustodyReport, enforce_content_custody, preview_content_custody,
 };
-pub(crate) use custody::{ShownCopies, note_content_use, note_copy_shown};
+pub(crate) use custody::{
+    ShownCopies, note_content_use, note_copy_shown, refresh_released_cards, release_copies,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContentResourceCondition {

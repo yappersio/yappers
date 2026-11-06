@@ -3,12 +3,14 @@
 // as `<img>`; a card wider than a thumbnail draws the full image itself
 // (`useCatalogBackground`). A world is a window-sized bitmap in the texture
 // cache, drawn by `textures.draw(key, ctx)`, with its glass copy under
-// `worldKey(place, target, "world-glass")`; both are pinned while shown, a
-// missing one is baked (from `hub-art-cache` when stored) and the hook updates
-// when it lands. Every key carries its target (look, window size, pixel
+// `worldKey(place, target, "world-glass")`; both are pinned while shown, and
+// the place shown before stays pinned until the next change, so going back
+// (a Space, Settings, the Space again) never bakes it again (0.0.1 test #54).
+// A missing one is baked (from `hub-art-cache` when stored) and the hook
+// updates when it lands. Every key carries its target (look, window size, pixel
 // ratio), so a late bake for another target never shows.
 
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 
 import type { PlaceRef } from "../../../state/appearance/spaceArtStore";
@@ -68,15 +70,26 @@ function useWorld(place: PlaceRef, enabled: boolean, glass: boolean): PlaceArt {
     () => glassKey !== null && textures.get(glassKey) !== null,
     () => false,
   );
+  // The place left keeps its pins while the window and look stay as they were.
+  const previous = useRef<{ target: string; unpin(): void } | null>(null);
+  const targetId = `${look}|${dpr}|${size.width}x${size.height}`;
   useEffect(() => {
     if (key === null || glassKey === null) return undefined;
     const unpinWorld = textures.pin(key);
     const unpinGlass = textures.pin(glassKey);
+    if (previous.current !== null && previous.current.target !== targetId) {
+      previous.current.unpin();
+      previous.current = null;
+    }
     return () => {
-      unpinWorld();
-      unpinGlass();
+      previous.current?.unpin();
+      previous.current = { target: targetId, unpin: () => { unpinWorld(); unpinGlass(); } };
     };
-  }, [key, glassKey]);
+  }, [key, glassKey, targetId]);
+  useEffect(() => () => {
+    previous.current?.unpin();
+    previous.current = null;
+  }, []);
   const { width, height } = size;
   useEffect(() => {
     if (key === null || (ready && glassReady)) return;

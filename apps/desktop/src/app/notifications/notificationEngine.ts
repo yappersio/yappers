@@ -19,6 +19,7 @@ import { createFriendWatcher } from "./friendWatcher";
 import { shownNotice, type Attention, type Delivery } from "./notificationDecision";
 import type { Notice } from "./notificationText";
 import { createVoiceWatcher } from "./voiceWatcher";
+import { quietDelivery } from "./awayNews";
 import type { NotificationEngineDeps, Watcher, WatcherContext } from "./watcherContext";
 import { isAndroidRuntime } from "../../shared/platform/mobileRuntime";
 import { isIosRuntime } from "../../shared/platform/iosRuntime";
@@ -87,6 +88,12 @@ export function createNotificationEngine(deps: NotificationEngineDeps): Notifica
         );
       },
       coalesce: (key, load) => coalesceLoad(deps.queryStore, `notification:${key}`, load),
+      messageDelivery(delivery, createdAtMs, arrivedAtMs, target) {
+        if (deps.awayNews?.(createdAtMs, arrivedAtMs, context.startedAtMs) !== true) return delivery;
+        // What a tap on the content-free push hint opens (`newestArrival.ts`).
+        if (delivery !== null) deps.awayArrival?.(target, createdAtMs);
+        return quietDelivery(delivery);
+      },
     };
 
     const watchers: Watcher[] = [

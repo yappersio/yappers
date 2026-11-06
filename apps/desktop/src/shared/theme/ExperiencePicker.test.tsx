@@ -147,14 +147,14 @@ describe("ExperiencePickerView", () => {
     const segmented = byRole(html, "radiogroup", "Light or dark");
     expect(segmented?.attrs["data-scope"]).toBe("segmented");
     expect(isChecked(html, "Light")).toBe(true);
-    expect(isChecked(html, "Match Windows")).toBe(false);
+    expect(isChecked(html, "Device")).toBe(false);
     expect(html).toContain('data-kind="choice"');
   });
 
-  it("shows Always dark as text for a dark-only experience", () => {
+  it("keeps the row quiet for a dark-only experience: its card already says Always dark (#112)", () => {
     const html = view(RELAY, "onboarding");
     expect(html).toContain('data-kind="alwaysDark"');
-    // The control keeps its reserved place, hidden and inert; the note shows.
+    // The control keeps its reserved place, hidden and inert; no stray note repeats the card.
     const group = onePart(parseMarkup(html), "scheme-group");
     expect(group.attrs["data-hidden"]).toBe("");
     expect(group.attrs.inert).toBe("");
@@ -163,8 +163,8 @@ describe("ExperiencePickerView", () => {
     expect(control.attrs.class.split(/\s+/)).toEqual([
       "hub-segmented", "hub-has-scope", "hub-scope-segmented", "hub-has-part", "hub-part-root",
     ]);
-    expect(html).toMatch(/data-part="scheme-note"[^>]*>Always dark</);
-    expect(html).not.toMatch(/data-part="scheme-note"[^>]*data-hidden/);
+    expect(html).toMatch(/data-part="scheme-note"[^>]*><\/span>/);
+    expect(cardItem(html, "relay")).toContain(DARK);
   });
 
   it("D9: the scheme row reserves one cell for the control and the note", () => {
@@ -286,7 +286,7 @@ describe("ExperiencePickerView", () => {
   it("Settings in Turkish", () => {
     const html = view(LENS_LIGHT, "settings", { locale: "tr" });
     expect(html).toContain("Koyu modda farkl\u0131 tema");
-    expect(html).toContain("Windows&#x27;a uy");
+    expect(html).toContain(">Cihaz<");
   });
 });
 

@@ -41,9 +41,6 @@ export const DM_CALL_CHANGED_EVENT = "dm-call-changed";
 export const DM_CALL_ENDED_EVENT = "dm-call-ended";
 export const DM_CALL_SPEAKING_EVENT = "dm-call-speaking";
 
-/** How long a call rings before its caller gives up, in milliseconds. */
-export const DM_CALL_RING_TIMEOUT_MS = 30_000;
-
 /**
  * The refusals of the DM call commands beside `invalid_account_id` (a malformed peer id) and
  * `friend_network_unavailable` (no ready account).
@@ -58,8 +55,6 @@ export const DM_CALL_ERROR_CODES = [
   "dm_call_unavailable",
   "dm_call_state_changed",
 ] as const;
-
-export type DmCallErrorCode = (typeof DM_CALL_ERROR_CODES)[number];
 
 export const DM_CALL_DIRECTIONS = ["outgoing", "incoming"] as const;
 export type DmCallDirection = (typeof DM_CALL_DIRECTIONS)[number];

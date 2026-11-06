@@ -93,6 +93,15 @@ export function reportingHandlers(context) {
     },
     submit_private_report({ input }) {
       const space = context.memberSpace(input.spaceId);
+      // Admins and moderators (anyone holding report moderation) cannot be reported.
+      if (
+        typeof input.targetAccount === "string" &&
+        permissionsOf(space, input.targetAccount).some((permission) =>
+          ["delete_others_messages", "kick", "ban"].includes(permission),
+        )
+      ) {
+        refuse("scoped_report_target_staff");
+      }
       const reportId = hexId(`report:${input.nonce}`);
       if (!book(space).some((r) => r.reportId === reportId))
         book(space).push({

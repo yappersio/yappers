@@ -1,8 +1,9 @@
 import { enrichInboxInvite } from "./inboxStore";
 import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
-import { inboxCopy } from "./inboxCopy";
 import { playsLocalNotificationSound } from "./notificationDeliveryPolicy";
 import { createInboxDeliverySink } from "./inboxDeliverySink";
+import { createAwayWindows } from "./awayNews";
+import { newestArrivals } from "./newestArrival";
 import { logoNotification as inboxLogoNotice } from "../../shared/ui/brand/logoMotionSignals";
 // The notification engine on the real app (plan slice T5): the stores, bridge calls and outputs
 // `createNotificationEngine` takes, wired to the desktop. The only module of the feature that
@@ -12,11 +13,11 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { createAndroidOsNotifier } from "../../mobile/androidNotifications";
 
-import { scopedChannelMessages } from "../../bridge/scopedMessagesBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { conversationQueryAdapter } from "../../features/messages/ConversationQueryAdapter";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { fetchScopedSpaceChannels } from "../../features/scopedSpaces/scopedSpaceQueries";
+import { readNewestScopedMessages } from "../../features/scopedSpaces/scopedChannelMessagesQuery";
 import { scopedSpaceQueryStore } from "../../features/scopedSpaces/scopedSpaceQueryStore";
 import {
   fetchScopedVoiceParticipants,
@@ -66,7 +67,21 @@ export function createDesktopNotificationEngine(
     },
   };
   let owner: string | null = null;
+  // Mobile: what came while the app was hidden or closed was announced natively (m2).
+  const away = isMobileRuntime() ? createAwayWindows() : null;
+  const visibility = () => {
+    if (document.visibilityState === "visible") away?.shown(Date.now());
+    else away?.hidden(Date.now());
+  };
+  if (away) {
+    if (document.visibilityState !== "visible") away.hidden(Date.now());
+    document.addEventListener("visibilitychange", visibility);
+  }
   const engine = createNotificationEngine({
+    awayNews: away
+      ? (createdAtMs, arrivedAtMs, runStartedAtMs) => away.isAway(createdAtMs, arrivedAtMs, runStartedAtMs)
+      : undefined,
+    awayArrival: away ? (target, createdAtMs) => newestArrivals.note(target, createdAtMs) : undefined,
     environment,
     preferences: notificationPreferencesStore,
     queryStore: scopedSpaceQueryStore,
@@ -74,8 +89,8 @@ export function createDesktopNotificationEngine(
     canonical: canonicalStore,
     conversations: conversationStore,
     listen: listenForInvalidations,
-    fetchChannelMessages: async (spaceId, channelId) =>
-      (await scopedChannelMessages(spaceId, channelId, null, CHANNEL_PAGE_LIMIT)).messages,
+    fetchChannelMessages: (spaceId, channelId) =>
+      readNewestScopedMessages(scopedSpaceQueryStore, spaceId, channelId, CHANNEL_PAGE_LIMIT),
     refreshChannels: (spaceId) => fetchScopedSpaceChannels(scopedSpaceQueryStore, spaceId),
     refreshConversation: (accountId, peerAccountId) =>
       conversationQueryAdapter.refreshForNotice(accountId, peerAccountId),
@@ -120,6 +135,7 @@ export function createDesktopNotificationEngine(
           mobile: isMobileRuntime(),
         }),
       );
+      newestArrivals.reset();
       engine.start(accountId);
     },
     stop() {

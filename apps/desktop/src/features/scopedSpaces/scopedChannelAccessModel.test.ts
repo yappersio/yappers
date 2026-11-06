@@ -9,7 +9,6 @@ import {
   orderedScopedChannelGrants,
   scopedChannelAccessChoice,
   scopedChannelGrantsPrivate,
-  scopedCreationGranteeOptions,
   scopedGrantableOptions,
   scopedGranteeKey,
   scopedGranteeName,
@@ -80,21 +79,6 @@ function memberGrantee(subject: ScopedSpaceMember) {
     membershipOperationId: subject.membershipOperationId,
   };
 }
-
-describe("scopedCreationGranteeOptions", () => {
-  it("offers every role, then every member but the local account, the owner and the Admins", () => {
-    expect(scopedCreationGranteeOptions(MEMBERS, ROLES)).toEqual([
-      { kind: "role", roleId: WRITERS.roleId },
-      { kind: "role", roleId: READERS.roleId },
-      memberGrantee(ALICE),
-      memberGrantee(BOB),
-    ]);
-  });
-
-  it("offers nothing to a Space with no roles and no other member", () => {
-    expect(scopedCreationGranteeOptions([OWNER, LOCAL], [])).toEqual([]);
-  });
-});
 
 describe("scopedChannelAccessChoice", () => {
   const chosen = [memberGrantee(ALICE), { kind: "role" as const, roleId: WRITERS.roleId }];

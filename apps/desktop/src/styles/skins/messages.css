@@ -2,7 +2,7 @@
 .hub-exp-sky {
   .hub-scope-messages-conversation.hub-part-loading {
     background: var(--hub-surface-reading-solid);
-    border-radius: var(--messages-plate-radius, var(--hub-radius-panel));
+    border-radius: var(--hub-radius-panel);
     box-shadow: var(--hub-shadow-skins-messages-1);
   }
 
@@ -38,7 +38,7 @@
     inset-block-end: 0;
     z-index: var(--hub-layer-local-raised);
     block-size: 118px;
-    background: linear-gradient(to bottom, transparent, var(--messages-plate, var(--hub-surface-reading)) 58%);
+    background: linear-gradient(to bottom, transparent, var(--hub-surface-reading) 58%);
     pointer-events: none;
   }
 
@@ -68,11 +68,18 @@
   }
 }
 
+/* Threshold: square corners everywhere, a bubble's too; the accent bubble is a paper tint, so it
+   reads apart from the soft one on a monochrome screen. */
+.hub-exp-terminal {
+  --messages-accent-fill: color-mix(in srgb, var(--hub-accent) 18%, var(--hub-surface-reading-solid));
+
+  .hub-scope-canvas-chat .hub-scope-message-row.hub-part-body {
+    border-radius: 0;
+  }
+}
+
 /* Pixel City: frames of --hub-px, square corners, a shelf under raised things; the current row framed like a channel's. */
 .hub-exp-pixel {
-  --messages-plate-radius: 0px;
-  --messages-bubble-shape-radius: 0px;
-
   /* .ch.active: 2 px ink frame and the shelf */
   .hub-scope-messages-nav .hub-scope-nav-item.hub-part-root[aria-current="page"] {
     --_fc: var(--hub-line-strong);
@@ -97,26 +104,9 @@
     border-radius: 0;
   }
 
-  /* A plate's frame is a pixel line with its shelf, never fainter than the look's frame. */
-  [data-appearance-frame-tint="neutral"] {
-    --messages-frame-color: var(--hub-line-strong);
-  }
-
-  [data-appearance-frame-tint] {
-    --messages-frame: color-mix(
-      in srgb,
-      var(--messages-frame-color) max(var(--messages-frame-strength-percent, 35%), 75%),
-      transparent
-    );
-  }
-
-  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"]) > .hub-scope-messages-conversation {
-    outline-width: var(--hub-px);
-    outline-offset: calc(-1 * var(--hub-px));
-    box-shadow: var(--hub-shadow-skins-messages-6);
-  }
-
-  .hub-scope-message-row.hub-part-row :is(.hub-part-body, .hub-part-attachments) {
+  /* A bubble (a Workspace window's chat appearance) is square, framed by a pixel line. */
+  .hub-scope-canvas-chat .hub-scope-message-row.hub-part-body {
+    border-radius: 0;
     outline-width: var(--hub-px);
     outline-offset: calc(-1 * var(--hub-px));
   }
@@ -127,8 +117,6 @@
  * ("01 // DIRECT MESSAGES"), everything raised is chamfered, lime means you and open.
  */
 .hub-exp-relay {
-  --messages-plate-radius: 0px;
-  --messages-bubble-shape-radius: 0px;
   /* The accent tint the reading surface can carry: lime at 16 %, not a muddy rim. */
   --messages-accent-fill: color-mix(in srgb, var(--hub-accent) 16%, var(--hub-surface-reading-solid));
 
@@ -158,6 +146,11 @@
     clip-path: var(--messages-plate-clip);
   }
 
+  /* A bubble's corner is the chamfer (relay-cut-corner.css), never a radius. */
+  .hub-scope-canvas-chat .hub-scope-message-row.hub-part-body {
+    border-radius: 0;
+  }
+
   /* The card's edge, lime on hover, and its focus ring inside the chamfer (design-system 6.3)
      are one notched ring (styles/skins/relay-notch.css). */
 
@@ -167,7 +160,6 @@
 
   @media (forced-colors: active) {
     --messages-plate-clip: none;
-    --messages-bubble-clip: none;
 
     .hub-scope-messages-chooser.hub-part-card:focus-visible::after {
       box-shadow: var(--hub-shadow-skins-messages-8);

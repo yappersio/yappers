@@ -1,19 +1,16 @@
 import { Plus, UsersRound, Clock3, EyeOff, Ban } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { MobileFriendsEmpty } from "../../mobile/MobileFriendsEmpty";
 
-import { StageHeaderSlot, StageNoticeSlot } from "../../app/shell/RegionSlots";
+import { StageHeaderSlot } from "../../app/shell/RegionSlots";
 import { registerShortcut } from "../../app/shell/shortcuts";
-import { useStageNotices } from "../../app/shell/StageFrame";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import type { PeopleLibraryGroups } from "./peopleModel";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
-import type { FriendRequestSession } from "./friendRequestSession";
 import { ContactSection } from "./ContactSection";
-import { FriendRequestOutcomePanel } from "./FriendRequestOutcomePanel";
-import { peopleSessionStore } from "./peopleSessionStore";
 
 import type { PeopleCollection } from "./peopleModel";
 export type { PeopleCollection } from "./peopleModel";
@@ -30,7 +27,6 @@ export function PeopleList({
   library,
   query,
   onQueryChange,
-  requestSession,
   relationship,
   highlightedContactId,
   onHighlightChange,
@@ -40,6 +36,7 @@ export function PeopleList({
   onBlock,
   onUnblock,
   onRemoveFriend,
+  onRemoveIgnored,
   onMessage,
   friendInviteActionAvailable,
   onAddUsingInvite,
@@ -51,7 +48,6 @@ export function PeopleList({
   library: PeopleLibraryGroups;
   query: string;
   onQueryChange(query: string): void;
-  requestSession: FriendRequestSession;
   relationship: RelationshipMutationSession;
   highlightedContactId: string | null;
   onHighlightChange(accountId: string | null): void;
@@ -61,6 +57,7 @@ export function PeopleList({
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
   onRemoveFriend(contact: ContactSnapshot): void;
+  onRemoveIgnored(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
   friendInviteActionAvailable: boolean;
   onAddUsingInvite(): void;
@@ -71,9 +68,6 @@ export function PeopleList({
   const text = messages.people;
   const searchWrapRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  // The notice line is reserved only while a request's outcome can show there: a quiet list sits
-  // right under its header, with no empty band above it.
-  useStageNotices(requestSession.phase !== "idle");
 
   useEffect(
     () =>
@@ -137,12 +131,6 @@ export function PeopleList({
           </div>
         </div>
       </StageHeaderSlot>
-      <StageNoticeSlot>
-        <FriendRequestOutcomePanel
-          session={requestSession}
-          onDismiss={() => peopleSessionStore.getState().dismiss(accountId)}
-        />
-      </StageNoticeSlot>
       <div
         ref={bodyRef}
         id={isMobileRuntime() && collection !== "blocked" ? "mobile-people-collection" : undefined}
@@ -276,6 +264,7 @@ export function PeopleList({
             onBlock={onBlock}
             onUnblock={onUnblock}
             onRemoveFriend={onRemoveFriend}
+            onRemoveIgnored={onRemoveIgnored}
             onMessage={onMessage}
           />
         )}
@@ -297,6 +286,7 @@ function CollectionSection({
   onBlock,
   onUnblock,
   onRemoveFriend,
+  onRemoveIgnored,
   onMessage,
 }: {
   collection: PeopleCollection;
@@ -311,6 +301,7 @@ function CollectionSection({
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
   onRemoveFriend(contact: ContactSnapshot): void;
+  onRemoveIgnored(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
@@ -327,6 +318,7 @@ function CollectionSection({
           duplicateNameAccountIds={library.duplicateNameAccountIds}
           empty={text.emptyAcceptedDetail}
           emptyArt={{ kind: "no-friends", title: text.emptyAcceptedTitle }}
+          emptyContent={isMobileRuntime() ? <MobileFriendsEmpty accountId={accountId} /> : undefined}
           relationship={relationship}
           highlightedContactId={highlightedContactId}
           onHighlightChange={onHighlightChange}
@@ -367,6 +359,7 @@ function CollectionSection({
           title={text.ignored}
           titleHidden
           icon={<EyeOff aria-hidden="true" size={16} />}
+          onRemoveIgnored={onRemoveIgnored}
           contacts={library.ignored}
           duplicateNameAccountIds={library.duplicateNameAccountIds}
           empty={text.emptyIgnoredDetail}

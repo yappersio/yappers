@@ -237,6 +237,13 @@ export function saveFileHandlers(context) {
     export_logs() {
       return answer("yappers-logs-20261101-101500.zip");
     },
+    /** The hidden "/send-diags": a small stand-in archive (an empty ZIP's end record). */
+    diagnostics_archive(args) {
+      if (typeof args.report !== "string") throw { code: "save_file_write_failed" };
+      const end = new Uint8Array(22);
+      end.set([0x50, 0x4b, 0x05, 0x06]);
+      return end.buffer;
+    },
     save_recovery_words(args) {
       const count = String(args.words ?? "").trim().split(/\s+/u).filter(Boolean).length;
       if (!WORD_COUNTS.includes(count)) throw { code: "recovery_words_invalid" };

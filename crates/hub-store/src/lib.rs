@@ -342,14 +342,14 @@ pub use pending_sends::{
     PendingSendRequest, PendingSendRow, PendingSendState, SendReceipt, SendRequestId,
 };
 pub use physical_blobs::{
-    MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
-    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM,
-    MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
-    PhysicalBlobClaimInput, PhysicalBlobCustody, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
-    PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput, PhysicalBlobLeaseKind,
-    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    PhysicalBlobOwnerRemoval, PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobServeClass,
-    PhysicalBlobStoreError, PhysicalBlobTag,
+    MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_CUSTODY_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES,
+    MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS,
+    MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS,
+    PhysicalBlobApply, PhysicalBlobClaimInput, PhysicalBlobCustody, PhysicalBlobGcClaim,
+    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseInput,
+    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
+    PhysicalBlobOwnerKind, PhysicalBlobOwnerRemoval, PhysicalBlobRecord, PhysicalBlobRepository,
+    PhysicalBlobServeClass, PhysicalBlobStoreError, PhysicalBlobTag,
 };
 pub use physical_blobs::{OwnerLocatorIndexPhase, OwnerLocatorIndexProgress};
 #[cfg(any(test, feature = "test-support"))]
@@ -453,7 +453,10 @@ pub use account_view::{
     PreparedRevokeAccountEvidence, PublishedAccountViewReceipt, UntrustedAccountViewEvidence,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use account_view::{install_account_checkpoint_for_test, reserve_relationship_peers_for_test};
+pub use account_view::{
+    install_account_checkpoint_for_test, reserve_relationship_peers_for_test,
+    touch_account_evidence_for_test,
+};
 
 pub use audio_session::{
     AudioControl, AudioSessionAcceptance, AudioSessionRecord, AudioSessionRejection,

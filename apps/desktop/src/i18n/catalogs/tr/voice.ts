@@ -13,6 +13,8 @@ export const voiceMessages: MessageCatalog["voice"] = {
   previousCameras: "Önceki",
   nextCameras: "Sonraki",
   cameraPage: (page: number, pages: number) => `${page} / ${pages}`,
+  cameraFocus: (name: string) => `Kamerayı büyüt: ${name}`,
+  cameraUnfocus: (name: string) => `Kamerayı küçült: ${name}`,
   callPeople: (count: number) => `Aramada ${count} kişi`,
 
   // Channel list.
@@ -28,6 +30,7 @@ export const voiceMessages: MessageCatalog["voice"] = {
   youTag: "Sen",
   speaking: "Konuşuyor",
   muted: "Mikrofon kapalı",
+  mutedShort: "Mik. sessiz",
   deafened: "Ses kapalı",
   listening: "Dinliyor",
   linkConnecting: "Bağlanıyor…",
@@ -38,9 +41,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   // Voice stage.
   stageMeta: (count: number) => `Ses · ${count} bağlı`,
   stageMetaHere: (count: number) => `Ses · ${count} kişi burada`,
-  invite: "Davet et",
-  chat: "Sohbet",
-  openChat: (channel: string) => `Sohbet: #${channel} kanalını aç`,
   live: "Canlı",
   liveFor: (minutes: number) =>
     minutes === 0 ? "Bir dakikadan az süredir canlı" : `${minutes} dakikadır canlı`,
@@ -53,7 +53,6 @@ export const voiceMessages: MessageCatalog["voice"] = {
   kickerVoice: "Ses",
   participantsError: "Bu kanalda kimlerin olduğu yüklenemedi.",
   rttShort: (ms: number) => `${ms} ms`,
-  rttAfterDot: (ms: number) => ` · ${ms} ms`,
   pathSelf: "Bu cihaz",
   pathDirect: "Doğrudan",
   pathDirectRtt: (ms: number) => `Doğrudan · ${ms} ms`,
@@ -126,6 +125,9 @@ export const voiceMessages: MessageCatalog["voice"] = {
   inputDevice: "Giriş cihazı",
   outputDevice: "Çıkış cihazı",
   systemDefault: "Sistem varsayılanı",
+  systemDefaultIs: (name: string) => `Sistem varsayılanı · ${name}`,
+  systemDefaultNoMicrophone: "Sistem varsayılanı · mikrofon yok",
+  noMicrophone: "Mikrofon yok",
   defaultDevice: (name: string) => `${name} (varsayılan)`,
   unnamedDevice: "Adsız cihaz",
   unavailableDevice: "Kullanılamayan cihaz",

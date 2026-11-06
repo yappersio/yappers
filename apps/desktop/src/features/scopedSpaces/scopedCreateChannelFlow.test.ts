@@ -5,7 +5,7 @@ import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import { enCatalog } from "../../i18n/catalogs/en";
 import { trCatalog } from "../../i18n/catalogs/tr";
 
-import { moveScopedChannelAction } from "./scopedCategoryActions";
+import { moveAndSyncScopedChannelAction, moveScopedChannelAction } from "./scopedCategoryActions";
 import {
   attemptCreateChannel,
   channelNameError,
@@ -23,7 +23,10 @@ import { scopedChannelsKey } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 vi.mock("./scopedSpaceActions", () => ({ createScopedChannelAction: vi.fn() }));
-vi.mock("./scopedCategoryActions", () => ({ moveScopedChannelAction: vi.fn() }));
+vi.mock("./scopedCategoryActions", () => ({
+  moveScopedChannelAction: vi.fn(),
+  moveAndSyncScopedChannelAction: vi.fn(),
+}));
 
 const SPACE_ID = "a".repeat(64);
 const CHANNEL_ID = "b".repeat(64);
@@ -33,6 +36,7 @@ const TEXT = enCatalog.scopedSpaces;
 const FORM = enCatalog.createForms;
 const create = vi.mocked(createScopedChannelAction);
 const move = vi.mocked(moveScopedChannelAction);
+const sync = vi.mocked(moveAndSyncScopedChannelAction);
 
 const ROLE: ScopedChannelGrantee = { kind: "role", roleId: "5".repeat(64) };
 const MEMBER: ScopedChannelGrantee = {
@@ -69,6 +73,7 @@ beforeEach(() => {
   scopedSpaceQueryStore.getState().reset();
   create.mockReset().mockResolvedValue({ ok: true, channelId: CHANNEL_ID });
   move.mockReset().mockResolvedValue({ ok: true });
+  sync.mockReset().mockResolvedValue({ ok: true, synced: true });
 });
 
 describe("channelNameError", () => {
@@ -252,18 +257,18 @@ describe("createChannelAccess", () => {
 
 describe("attemptCreateChannel", () => {
   it("sends nothing for a name that is empty or too long", async () => {
-    await expect(attemptCreateChannel(filled({ name: " " }), SPACE_ID, enCatalog)).resolves.toEqual({
+    await expect(attemptCreateChannel(filled({ name: " " }), SPACE_ID, enCatalog, false)).resolves.toEqual({
       kind: "nameError",
       message: TEXT.channelNameRequired,
     });
     await expect(
-      attemptCreateChannel(filled({ name: "x".repeat(101) }), SPACE_ID, enCatalog),
+      attemptCreateChannel(filled({ name: "x".repeat(101) }), SPACE_ID, enCatalog, false),
     ).resolves.toEqual({ kind: "nameError", message: FORM.nameTooLong });
     expect(create).not.toHaveBeenCalled();
   });
 
   it("makes an open text channel from the trimmed name, and moves nothing without a category", async () => {
-    const attempt = await attemptCreateChannel(filled(), SPACE_ID, enCatalog);
+    const attempt = await attemptCreateChannel(filled(), SPACE_ID, enCatalog, false);
 
     expect(create).toHaveBeenCalledWith(
       scopedSpaceQueryStore,
@@ -274,11 +279,11 @@ describe("attemptCreateChannel", () => {
       null,
     );
     expect(move).not.toHaveBeenCalled();
-    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
   });
 
   it("makes a voice channel when the kind says so", async () => {
-    await attemptCreateChannel(filled({ channelKind: "voice" }), SPACE_ID, enCatalog);
+    await attemptCreateChannel(filled({ channelKind: "voice" }), SPACE_ID, enCatalog, false);
     expect(create).toHaveBeenCalledWith(
       scopedSpaceQueryStore,
       SPACE_ID,
@@ -290,7 +295,7 @@ describe("attemptCreateChannel", () => {
   });
 
   it("gives the channel the icon chosen", async () => {
-    await attemptCreateChannel(filled({ icon: "flame" }), SPACE_ID, enCatalog);
+    await attemptCreateChannel(filled({ icon: "flame" }), SPACE_ID, enCatalog, false);
     expect(create).toHaveBeenCalledWith(
       scopedSpaceQueryStore,
       SPACE_ID,
@@ -306,6 +311,7 @@ describe("attemptCreateChannel", () => {
       filled({ isPrivate: true, chosen: [ROLE, MEMBER] }),
       SPACE_ID,
       enCatalog,
+      false,
     );
     expect(create).toHaveBeenCalledWith(
       scopedSpaceQueryStore,
@@ -322,6 +328,7 @@ describe("attemptCreateChannel", () => {
       filled({ channelKind: "announcement", chosen: [ROLE, MEMBER], icon: "bell" }),
       SPACE_ID,
       enCatalog,
+      false,
     );
     expect(create).toHaveBeenCalledWith(
       scopedSpaceQueryStore,
@@ -334,7 +341,7 @@ describe("attemptCreateChannel", () => {
   });
 
   it("makes an announcement channel with nobody picked, so only its creator, the owner and the Admins write", async () => {
-    await attemptCreateChannel(filled({ channelKind: "announcement" }), SPACE_ID, enCatalog);
+    await attemptCreateChannel(filled({ channelKind: "announcement" }), SPACE_ID, enCatalog, false);
     expect(create).toHaveBeenCalledWith(
       scopedSpaceQueryStore,
       SPACE_ID,
@@ -350,6 +357,7 @@ describe("attemptCreateChannel", () => {
       filled({ channelKind: "announcement", isPrivate: true, chosen: [ROLE] }),
       SPACE_ID,
       enCatalog,
+      false,
     );
     expect(create.mock.calls[0]?.[3]).toEqual({ kind: "announcement", writers: [ROLE] });
   });
@@ -373,7 +381,7 @@ describe("attemptCreateChannel", () => {
       ],
     });
 
-    const attempt = await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog);
+    const attempt = await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, false);
 
     expect(move).toHaveBeenCalledTimes(1);
     expect(move).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, CHANNEL_ID, TRIPS, {
@@ -381,11 +389,11 @@ describe("attemptCreateChannel", () => {
       beforeChannelId: null,
     });
     expect(create.mock.invocationCallOrder[0]).toBeLessThan(move.mock.invocationCallOrder[0]);
-    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
   });
 
   it("moves into a category that has no channel yet as its first", async () => {
-    await attemptCreateChannel(filled({ categoryId: FOOD }), SPACE_ID, enCatalog);
+    await attemptCreateChannel(filled({ categoryId: FOOD }), SPACE_ID, enCatalog, false);
     expect(move).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, CHANNEL_ID, FOOD, {
       afterChannelId: null,
       beforeChannelId: null,
@@ -395,7 +403,7 @@ describe("attemptCreateChannel", () => {
   it("makes no channel and moves nothing when the channel cannot be made", async () => {
     create.mockResolvedValue({ ok: false, errorCode: "scoped_rejected" });
     await expect(
-      attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog),
+      attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, false),
     ).resolves.toEqual({ kind: "failed", message: TEXT.errorMessage("scoped_rejected") });
     expect(move).not.toHaveBeenCalled();
   });
@@ -403,11 +411,12 @@ describe("attemptCreateChannel", () => {
   it("keeps the channel and says so when the move fails", async () => {
     move.mockResolvedValue({ ok: false, errorCode: "scoped_internal" });
     await expect(
-      attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog),
+      attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, false),
     ).resolves.toEqual({
       kind: "created",
       channelId: CHANNEL_ID,
       categoryError: FORM.categorySaveFailed(TEXT.errorMessage("scoped_internal")),
+      unsynced: false,
     });
   });
 
@@ -416,9 +425,52 @@ describe("attemptCreateChannel", () => {
       filled({ categoryId: TRIPS, createdChannelId: CHANNEL_ID, icon: "flame" }),
       SPACE_ID,
       enCatalog,
+      false,
     );
     expect(create).not.toHaveBeenCalled();
     expect(move).toHaveBeenCalledTimes(1);
-    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
+  });
+
+  it("moves and syncs in one call when the creator manages roles, never as two", async () => {
+    await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true);
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(sync).toHaveBeenCalledWith(scopedSpaceQueryStore, SPACE_ID, CHANNEL_ID, TRIPS, {
+      afterChannelId: null,
+      beforeChannelId: null,
+    });
+    expect(move).not.toHaveBeenCalled();
+  });
+
+  it("makes the plain move without manage_roles, and no move outside a category", async () => {
+    await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, false);
+    expect(move).toHaveBeenCalledTimes(1);
+    await attemptCreateChannel(filled({ categoryId: null }), SPACE_ID, enCatalog, true);
+    expect(sync).not.toHaveBeenCalled();
+  });
+
+  it("says so when the combined call fails", async () => {
+    sync.mockResolvedValue({ ok: false, errorCode: "scoped_internal" });
+    await expect(
+      attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true),
+    ).resolves.toEqual({
+      kind: "created",
+      channelId: CHANNEL_ID,
+      categoryError: FORM.categorySaveFailed(TEXT.errorMessage("scoped_internal")),
+      unsynced: false,
+    });
+  });
+
+  it("reports a channel that was moved but not synced, so the dialog can say so", async () => {
+    sync.mockResolvedValue({ ok: true, synced: false });
+    await expect(
+      attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true),
+    ).resolves.toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: true });
+  });
+
+  it("reports nothing unsynced for a plain move, or a synced one", async () => {
+    const plain = await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, false);
+    const synced = await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true);
+    expect([plain, synced].map((attempt) => attempt.kind === "created" && attempt.unsynced)).toEqual([false, false]);
   });
 });

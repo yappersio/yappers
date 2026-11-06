@@ -29,7 +29,6 @@ describe.each([
     ]) {
       expect(detail).toContain("0:");
     }
-    expect(text.contributionBoundary).toContain("0");
   });
 
   it("names every resharing decision apart", () => {

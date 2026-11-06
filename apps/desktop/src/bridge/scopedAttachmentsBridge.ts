@@ -238,6 +238,33 @@ export async function scopedFetchAttachment(
   }).then(parseScopedFetchAttachmentResponse);
 }
 
+/** The code a `scopedFetchAttachment` that `scopedCancelAttachmentFetch` stopped rejects with. */
+export const SCOPED_FETCH_CANCELLED_CODE = "attachment_fetch_cancelled";
+
+/**
+ * Stops the running fetch of a Space file, and its wait for a holder. Resolves whether a fetch was
+ * stopped; the stopped `scopedFetchAttachment` rejects `SCOPED_FETCH_CANCELLED_CODE`.
+ */
+export async function scopedCancelAttachmentFetch(
+  spaceId: string,
+  channelId: string,
+  originOperationId: string,
+): Promise<boolean> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  assertScopedId(originOperationId, "originOperationId");
+  return invoke<unknown>("scoped_cancel_attachment_fetch", {
+    spaceId,
+    channelId,
+    originOperationId,
+  }).then((value) => {
+    const response = record(value, "Scoped cancel attachment fetch response");
+    exactKeys(response, ["cancelled"], "Scoped cancel attachment fetch response");
+    assertBoolean(response.cancelled, "Scoped cancel attachment fetch response cancelled");
+    return response.cancelled;
+  });
+}
+
 /**
  * Ends the wait of a file waiting for a holder (`waiting`); its card reads
  * `not_downloaded` again. Resolves whether it was waiting.

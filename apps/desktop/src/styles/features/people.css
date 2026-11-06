@@ -708,28 +708,6 @@
   letter-spacing: var(--hub-type-meta-tracking);
 }
 
-/* A banned row gives the identity its own line under the name and Unban, in the members panel and
-   on a phone alike: the row's own columns stay as they are. */
-.hub-scope-space-members.hub-part-banned-row:has(> .hub-scope-account-identity) {
-  flex-wrap: wrap;
-  row-gap: 0;
-  padding-block: var(--hub-space-1);
-}
-
-.hub-scope-space-members.hub-part-banned-row > .hub-scope-account-identity.hub-part-root {
-  flex-basis: 100%;
-  padding-inline-start: 42px;
-}
-
-.hub-scope-space-members.hub-part-banned-row:has(> [data-part="avatar"][data-size="24"])
-  > .hub-scope-account-identity.hub-part-root {
-  padding-inline-start: 34px;
-}
-
-.mobile-banned-row > .hub-scope-account-identity.hub-part-root {
-  grid-column: 2 / -1;
-}
-
 /* A phone's finger needs the whole 44 px. */
 :root[data-mobile-runtime] .hub-account-code[data-account-code] {
   min-block-size: 44px;

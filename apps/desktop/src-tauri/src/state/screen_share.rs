@@ -87,9 +87,9 @@ mod sound;
 pub(crate) use capture::CaptureGate;
 use dto::{CaptureDto, ViewerEventDto};
 pub use dto::{
-    CodecDto, PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
-    ScreenShareStateResponse, ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto,
-    StreamPeerDto,
+    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };
 use forward::{ForwardEnd, FrameAcks, forward_sharer_events, forward_viewer_events};
 pub(crate) use forward::{SharerSink, ViewerMessage, ViewerSink};

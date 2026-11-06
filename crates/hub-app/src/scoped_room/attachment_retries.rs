@@ -682,6 +682,25 @@ pub(super) fn holders_came_online(app: &HubApp, accounts: &BTreeSet<AccountId>) 
     });
 }
 
+/// A Space session with `peer` just started in `room_id`: every download waiting in that Space for
+/// a file `peer` uploaded is tried now rather than at its next backoff step, since its holder is
+/// linked this moment. The retry dials the uploader's device itself when the link is gone again.
+pub(super) fn holder_linked(app: &HubApp, room_id: RoomId, peer: AccountId) {
+    let book = app.scoped_room_runtime.attachment_retries();
+    if book.is_empty() {
+        return;
+    }
+    let woken = book.wake_where(Instant::now(), |request| {
+        request.room_id == room_id && request.uploader_account_id == Some(peer)
+    });
+    if woken > 0 {
+        tracing::info!(
+            woken,
+            "scoped attachment fetch: a holder linked; waiting downloads try now"
+        );
+    }
+}
+
 impl ScopedRoomUseCases {
     /// Stops waiting for a holder of the attachment `origin_operation_id` in `room_id`'s
     /// `channel_id` (see `attachment_retries`' module doc), and ends its retry in flight; the

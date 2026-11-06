@@ -1810,8 +1810,9 @@ async fn accepting_a_request_waits_for_another_publication_in_flight() {
 }
 
 /// Bob's acceptance is still being published on Alice's device when Alice declines Carol's
-/// request: the decline waits for that publication instead of failing before it writes, and
-/// the declined request is then retired as usual.
+/// request: the decline waits for that publication instead of failing before it writes; the
+/// declined request stays on the Ignored list (test 0.0.1 #62) until it is removed, which
+/// retires it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn declining_a_request_waits_for_another_publication_in_flight() {
     let alice = local_account(ALICE_WORDS, "settle-decline-alice", 23).await;
@@ -1827,6 +1828,15 @@ async fn declining_a_request_waits_for_another_publication_in_flight() {
 
     assert_waited(&finisher);
     assert_eq!(outcome.write, FriendPrivateDecisionWrite::Inserted);
+    assert_eq!(
+        contact_state(&alice, carol.account_id),
+        Some(AccountContactState::Ignored)
+    );
+    alice
+        .app
+        .friend_private_decisions()
+        .remove_ignored(alice.device.as_ref(), carol.account_id, carols, 1_700)
+        .unwrap();
     assert_eq!(contact_state(&alice, carol.account_id), None);
     let (view, _) = alice.app.action_projection(alice.account_id).unwrap();
     assert!(

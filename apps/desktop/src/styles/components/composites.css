@@ -63,6 +63,15 @@
   contain-intrinsic-size: auto 96px;
 }
 
+/* WebKit (macOS, iOS) can keep laying a drawn group out at its placeholder height, so a group
+   taller than that (a picture's slot) painted over the groups after it (#69). There every group is
+   drawn for real, as a windowed timeline's are. */
+@supports (font: -apple-system-body) {
+  .hub-scope-timeline.hub-part-item {
+    content-visibility: visible;
+  }
+}
+
 /* The group holding the reader's top row is drawn for real, even freshly mounted: an older page
    re-keys the group it joins, and anchoring must find the reader's row at its real place, not
    inside a 96 px placeholder (the reader would be left at the top, and the next page would load). */
@@ -436,9 +445,7 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-message-row.hub-part-row {
   position: relative;
   display: grid;
-  grid-template-columns:
-    var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr)
-    var(--hub-icon-md);
+  grid-template-columns: var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
   column-gap: var(--hub-message-gap, var(--hub-layout-msg-gap));
   align-items: start;
   padding: var(--hub-space-0-5) var(--hub-message-pad-inline, var(--hub-space-4));
@@ -578,51 +585,45 @@ button.hub-scope-message-group.hub-part-author:hover {
   stroke-width: var(--hub-icon-stroke);
 }
 
+/* A message's files (test 0.0.1 #105): pictures and videos flow side by side as tiles, and every
+ * file row and player takes a line of its own at its own width. */
 .hub-scope-message-row.hub-part-attachments {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: var(--hub-space-2);
-}
-
-/* Without text the delivery mark shares the file-card row. */
-.hub-scope-message-row.hub-part-attachments[data-inline-meta] {
-  align-items: flex-end;
-  flex-wrap: nowrap;
-}
-.hub-scope-message-row.hub-part-attachment-cards {
-  display: flex;
-  flex-wrap: wrap;
   min-inline-size: 0;
-  gap: var(--hub-space-2);
-}
-.hub-scope-message-row.hub-part-attachments[data-inline-meta] > :is(.hub-part-meta, .hub-part-edited) {
-  flex: none;
+  padding-block: var(--hub-space-1) var(--hub-space-0-5);
 }
 
-/* A file card's slot in the row takes the card's set width and shrinks with a narrow row, never
- * below a readable card. */
-.hub-scope-message-row.hub-part-attachments > :has(> .hub-scope-attachment-card) {
-  flex: 0 1 auto;
-  min-inline-size: min(13rem, 100%);
+.hub-scope-message-row.hub-part-attachments
+  > :not(.hub-scope-inline-attachment:is([data-kind="image"], [data-kind="video"]), .hub-part-attachment-meta) {
+  grid-column: 1 / -1;
+  justify-self: start;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
-.hub-scope-message-row.hub-part-meta {
+/* The delivery mark (and an edited marker) follows the last file (0.0.1 test #120): in the cell
+ * after a tile, at its foot, or on the line under a file row, which keeps its whole line. */
+/* One file: the mark rides right beside it, whatever the file's own width. */
+.hub-scope-message-row.hub-part-attachments[data-inline-meta]:not(:has(> :nth-child(3))) {
   display: flex;
+  align-items: flex-end;
+}
+.hub-scope-message-row.hub-part-attachment-meta {
+  display: flex;
+  flex: none;
+  align-items: center;
   align-self: end;
-  justify-content: center;
-  justify-self: end;
-  padding-block-start: 0;
+  justify-self: start;
+  gap: var(--hub-space-1);
+  min-block-size: var(--hub-control-sm);
 }
 
-/* The inline tick (`metaPlacement="inline"`): no end column; the tick follows the text. */
-.hub-scope-message-row.hub-part-row[data-meta="inline"] {
-  grid-template-columns: var(--hub-message-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
-}
-
-.hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+/* The tick follows the content's last line: the text's, or the files'. */
+.hub-scope-message-row.hub-part-meta {
   display: inline-flex;
   vertical-align: middle;
-  padding-block-start: 0;
 }
 
 /* The toolbar: an overlay at the row's top-end corner, revealed on hover and focus. */
@@ -718,52 +719,32 @@ button.hub-scope-message-group.hub-part-author:hover {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Attachment card (6.49)                                                                      */
+/* Attachment card (test 0.0.1 #105): one compact strip per file, at the height of a single     */
+/* control. A row stands alone in the message column; a band lies along a picture's edge.       */
 
 .hub-scope-attachment-card.hub-part-root {
-  --hub-attachment-width: 320px;
+  --hub-attachment-width: 400px;
   --hub-attachment-bg: var(--hub-surface-raised);
   --hub-attachment-radius: var(--hub-radius-md);
   --hub-attachment-edge: var(--hub-rim);
   --hub-attachment-shadow: var(--hub-shadow-raised);
+  --hub-attachment-tile-bg: var(--hub-accent-soft);
+  --hub-attachment-tile-ink: var(--hub-accent-ink);
+  --hub-attachment-tile-radius: var(--hub-radius-sm);
+  --hub-attachment-tile-edge: none;
   position: relative;
   container-type: inline-size;
-  /* A column whose one layout fills it: a look's taller card (a min-block-size) keeps its row
-   * centred. */
   display: flex;
   flex-direction: column;
-  /* A set width, not min(width, 100%): a size container has no intrinsic width, so a row that
-   * sizes its items from their content would otherwise collapse the card to its padding. */
+  /* A set width, not min(width, 100%): a row that sizes its items from their content would
+   * otherwise shrink the strip to its name. */
   inline-size: var(--hub-attachment-width);
   max-inline-size: 100%;
-  padding: var(--hub-space-2-5) var(--hub-space-3);
+  min-inline-size: 0;
+  padding: var(--hub-space-1) var(--hub-space-1) var(--hub-space-1) var(--hub-space-1-5);
   border-radius: var(--hub-attachment-radius);
   background: var(--hub-attachment-bg);
   box-shadow: var(--hub-attachment-shadow);
-}
-
-.hub-scope-attachment-card.hub-part-layout {
-  flex: 1 1 auto;
-  display: grid;
-  grid-template-columns: var(--hub-control-lg) minmax(0, 1fr) auto;
-  grid-template-rows: 1fr auto;
-  grid-template-areas:
-    "icon text action"
-    "message message message";
-  align-items: center;
-  column-gap: var(--hub-space-3);
-  min-inline-size: 0;
-}
-
-@container (max-width: 240px) {
-  .hub-scope-attachment-card.hub-part-layout {
-    grid-template-columns: var(--hub-control-lg) minmax(0, 1fr);
-    grid-template-areas: "icon text" "message message" "action action";
-    row-gap: var(--hub-space-2);
-  }
-  .hub-scope-attachment-card.hub-part-layout:has(> .hub-part-message:empty) {
-    grid-template-areas: "icon text" "action action";
-  }
 }
 
 /* The edge is its own layer: a shadow list with a look's "none" in it would be invalid. */
@@ -776,62 +757,62 @@ button.hub-scope-message-group.hub-part-author:hover {
   pointer-events: none;
 }
 
-.hub-scope-attachment-card.hub-part-icon {
+.hub-scope-attachment-card.hub-part-layout {
   position: relative;
-  grid-area: icon;
-  align-self: center;
-  display: grid;
-  place-items: center;
-  inline-size: var(--hub-control-lg);
-  block-size: var(--hub-control-lg);
-  border-radius: var(--hub-radius-sm);
-  background: var(--hub-accent-soft);
-  color: var(--hub-accent-ink);
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  min-block-size: var(--hub-control-md);
 }
 
-.hub-scope-attachment-card.hub-part-icon > svg:first-child {
-  inline-size: var(--hub-icon-xl);
-  block-size: var(--hub-icon-xl);
+.hub-scope-attachment-card.hub-part-lead {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
+  border-radius: var(--hub-attachment-tile-radius);
+  background: var(--hub-attachment-tile-bg);
+  box-shadow: var(--hub-attachment-tile-edge);
+  color: var(--hub-attachment-tile-ink);
+}
+
+.hub-scope-attachment-card.hub-part-lead > svg {
+  inline-size: var(--hub-icon-md);
+  block-size: var(--hub-icon-md);
   stroke-width: var(--hub-icon-stroke);
 }
 
 .hub-scope-attachment-card.hub-part-root:is([data-state="unavailable"], [data-state="transferring"])
-  .hub-part-icon {
+  .hub-part-lead {
   background: var(--hub-surface-sunken);
   color: var(--hub-text-tertiary);
 }
 
-.hub-scope-attachment-card.hub-part-progress {
-  position: absolute;
-  inset: 0;
-  inline-size: 100%;
-  block-size: 100%;
-  fill: none;
-  stroke-width: 2.5;
-  transform: rotate(-90deg);
-}
-
-.hub-scope-attachment-card.hub-part-progress .hub-part-progress-track {
-  stroke: var(--hub-line-subtle);
-}
-
-.hub-scope-attachment-card.hub-part-progress .hub-part-progress-range {
-  stroke: var(--hub-accent);
-  transition: stroke-dashoffset var(--hub-motion-control) var(--hub-ease-standard);
-}
-
 .hub-scope-attachment-card.hub-part-text {
-  grid-area: text;
+  flex: 1 1 0;
   display: grid;
+  gap: var(--hub-space-0-5);
   min-inline-size: 0;
+}
+
+/* The name and the meta share one line: both give way, the name never past its extension. */
+.hub-scope-attachment-card.hub-part-line {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hub-space-2);
+  min-inline-size: 0;
+  white-space: nowrap;
 }
 
 .hub-scope-attachment-card.hub-part-name {
   display: flex;
+  flex: 0 1 auto;
   min-inline-size: 0;
+  overflow: hidden;
   color: var(--hub-text-primary);
   unicode-bidi: isolate;
-  white-space: nowrap;
 }
 
 .hub-scope-attachment-card.hub-part-name-start {
@@ -846,36 +827,96 @@ button.hub-scope-message-group.hub-part-author:hover {
   unicode-bidi: isolate;
 }
 
-/* One line: type, size and state never wrap; a narrow card cuts the end. */
-.hub-scope-attachment-card.hub-part-size {
+/* A very narrow audio pill keeps the seek bar and leaves the time out. */
+@container (max-width: 200px) {
+  .hub-scope-attachment-card.hub-part-tools:has(> .hub-scope-inline-attachment.hub-part-time) {
+    display: none;
+  }
+}
+
+/* The size and status keep their room first; only a long download line gives way. */
+.hub-scope-attachment-card.hub-part-meta {
+  flex: 0 0 auto;
+  max-inline-size: 62%;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
   color: var(--hub-text-tertiary);
+}
+
+/* A narrow strip (a phone, a Canvas panel) puts the meta under the name, so the name keeps its
+ * room. */
+@container (max-width: 300px) {
+  .hub-scope-attachment-card.hub-part-line {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .hub-scope-attachment-card.hub-part-meta {
+    max-inline-size: 100%;
+  }
+
+  /* A text file's Preview toggle moves under the name. */
+  .hub-scope-attachment-card.hub-part-layout:has(> .hub-part-tools .hub-scope-inline-attachment.hub-part-preview-toggle) {
+    flex-wrap: wrap;
+  }
+
+  .hub-scope-attachment-card.hub-part-tools:has(.hub-scope-inline-attachment.hub-part-preview-toggle) {
+    order: 1;
+    flex-basis: 100%;
+    padding-inline-start: calc(var(--hub-control-md) + var(--hub-space-1));
+  }
+}
+
+.hub-scope-attachment-card:is(.hub-part-tools, .hub-part-action) {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
 }
 
 .hub-scope-attachment-card.hub-part-action {
-  grid-area: action;
-  display: grid;
-  justify-items: end;
+  justify-content: center;
+  min-inline-size: var(--hub-control-md);
 }
 
+/* A share downloaded: a hairline along the strip's lower edge. */
+.hub-scope-attachment-card.hub-part-progress {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: calc(-1 * var(--hub-space-1));
+  block-size: var(--hub-space-0-5);
+  overflow: hidden;
+  background: var(--hub-line-subtle);
+  pointer-events: none;
+}
+
+.hub-scope-attachment-card.hub-part-progress .hub-part-progress-range {
+  display: block;
+  block-size: 100%;
+  background: var(--hub-accent);
+  transition: inline-size var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+/* An error or why the file waits, under the name; nothing at all when there is no note. The live
+ * region stays in the tree, so a note that arrives is still announced. */
 .hub-scope-attachment-card.hub-part-message {
-  grid-area: message;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
   min-inline-size: 0;
-  min-block-size: 1lh;
-  overflow: visible;
+  padding: var(--hub-space-0-5) var(--hub-space-1) var(--hub-space-0-5)
+    calc(var(--hub-control-md) + var(--hub-space-2));
   color: var(--hub-text-tertiary);
-  white-space: normal;
   overflow-wrap: anywhere;
 }
 
-/* No message: no empty line under the name, so the card's contents sit centred. The live region
- * stays in the tree, so a message that arrives is still announced. */
 .hub-scope-attachment-card.hub-part-message:empty {
   position: absolute;
-  min-block-size: 0;
+  padding: 0;
+  pointer-events: none;
 }
 
 .hub-scope-attachment-card.hub-part-message > span {
@@ -886,16 +927,45 @@ button.hub-scope-message-group.hub-part-author:hover {
 .hub-scope-attachment-card.hub-part-message-text {
   display: -webkit-box;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   overflow: hidden;
-}
-
-.hub-scope-attachment-card.hub-part-message[data-tone="positive"] {
-  color: var(--hub-positive-ink);
 }
 
 .hub-scope-attachment-card.hub-part-message[data-tone="danger"] {
   color: var(--hub-danger-ink);
+}
+
+/* Audio: the player pill. The play button takes the glyph's place and the seek bar runs under
+ * the name; the time sits before the action. */
+.hub-scope-attachment-card.hub-part-root[data-detail] .hub-part-lead {
+  inline-size: var(--hub-control-lg);
+  block-size: var(--hub-control-lg);
+  background: none;
+  box-shadow: none;
+}
+
+.hub-scope-attachment-card.hub-part-root[data-detail] .hub-part-lead .hub-scope-icon-button.hub-part-root {
+  inline-size: var(--hub-control-lg);
+  block-size: var(--hub-control-lg);
+  border-radius: var(--hub-attachment-tile-radius);
+  background: var(--hub-accent);
+  color: var(--hub-text-on-accent);
+}
+
+/* A band: the strip over a picture, on the look's solid floating surface, so its text reads the
+ * same on any picture. */
+.hub-scope-attachment-card.hub-part-root[data-variant="band"] {
+  inline-size: 100%;
+  background: var(--hub-surface-overlay-solid);
+}
+
+/* The picture already says what it is: the band keeps no glyph. */
+.hub-scope-attachment-card.hub-part-root[data-variant="band"] .hub-part-lead {
+  display: none;
+}
+
+.hub-scope-attachment-card.hub-part-root[data-variant="band"] .hub-part-message {
+  padding-inline-start: var(--hub-space-1);
 }
 
 /* ------------------------------------------------------------------------------------------ */

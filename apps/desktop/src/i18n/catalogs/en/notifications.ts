@@ -2,6 +2,7 @@
 // level (its menu in the switcher, P-PRESENCE-SCALE section 4), the channel header's bell and the wording of the system
 // notifications themselves. The sounds have no words.
 
+import type { MuteDuration } from "../../../app/notifications/muteUntil";
 import type { NotificationLevel } from "../../../app/notifications/notificationLevels";
 
 export const notificationsMessages = {
@@ -22,8 +23,8 @@ export const notificationsMessages = {
   mobileHiddenBody: "You have new activity in Yappers.",
   mobileSilentChannelName: "Silent messages and friend requests",
   mobileCallChannelName: "Incoming calls",
-  backgroundConnection: "Background connection",
-  backgroundConnectionDescription: "Messages and calls arrive while Yappers is closed. Uses more battery.",
+  backgroundConnection: "Stay connected in the background",
+  backgroundConnectionDescription: "Faster delivery while Yappers is in the background. Keeps a notification showing and uses more battery.",
   batteryOptimized: "Android may stop Yappers in the background to save battery.",
   batteryOptimizedAction: "Allow",
   mobilePermissionLoading: "Checking system notification permission…",
@@ -80,10 +81,39 @@ export const notificationsMessages = {
     }
   },
   muteChannel: "Mute channel",
+  mute: {
+    mute: "Mute",
+    unmute: "Unmute",
+    muteChannel: "Mute channel",
+    unmuteChannel: "Unmute channel",
+    muteChat: "Mute chat",
+    unmuteChat: "Unmute chat",
+    duration: (duration: MuteDuration): string => {
+      switch (duration) {
+        case "15m":
+          return "15 minutes";
+        case "1h":
+          return "1 hour";
+        case "8h":
+          return "8 hours";
+        case "24h":
+          return "24 hours";
+        case "forever":
+          return "Until I turn it back on";
+      }
+    },
+    /** `remaining` is null for a mute that lasts until it is turned back on. */
+    status: (remaining: { unit: "minutes" | "hours"; amount: number } | null): string =>
+      remaining === null
+        ? "Muted \u{b7} until you turn it back on"
+        : `Muted \u{b7} ${remaining.amount} ${remaining.unit === "minutes" ? "min" : "h"} left`,
+  },
   conversationGone: "That conversation is no longer available.",
   toast: {
     newMessage: "New message",
     newMention: "New mention",
+    newMessages: (count: string): string => `${count} new messages`,
+    summaryBody: (count: string, text: string): string => `${count} new messages \u{00b7} ${text}`,
     channelTitle: (spaceName: string, channelName: string): string =>
       `${spaceName} \u{203a} #${channelName}`,
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,
@@ -96,5 +126,6 @@ export const notificationsMessages = {
     friendAcceptedBody: (name: string): string => `${name} accepted your friend request.`,
     lockedTitle: "Yappers",
     lockedBody: "You have new activity. Unlock Yappers to see it.",
+    untitledGroup: "Group chat",
   },
 };

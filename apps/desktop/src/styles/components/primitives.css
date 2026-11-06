@@ -228,6 +228,12 @@
   place-self: center;
   animation: hub-primitive-indicator-in var(--hub-motion-control) var(--hub-ease-standard);
 }
+/* A busy button's spinner draws in the button's own text colour: the accent it uses elsewhere is
+   a primary button's fill, where it disappeared (0.0.1 test #117). */
+.hub-scope-button.hub-part-root .hub-scope-spinner.hub-part-root { color: inherit; }
+.hub-scope-button.hub-part-root .hub-scope-spinner.hub-part-track {
+  border-color: color-mix(in srgb, currentColor 30%, transparent);
+}
 .hub-scope-button.hub-part-trailing {
   display: inline-flex;
   align-items: center;
@@ -1119,9 +1125,9 @@
   box-shadow: var(--hub-shadow-components-primitives-12);
   color: var(--hub-text-secondary);
 }
-.hub-scope-badge.hub-part-root[data-size="xs"] { block-size: 16px; }
-.hub-scope-badge.hub-part-root[data-size="sm"] { block-size: 18px; }
-.hub-scope-badge.hub-part-root[data-size="md"] { block-size: 20px; }
+.hub-scope-badge.hub-part-root[data-size="xs"]:not([data-kind="dot"]) { block-size: 16px; }
+.hub-scope-badge.hub-part-root[data-size="sm"]:not([data-kind="dot"]) { block-size: 18px; }
+.hub-scope-badge.hub-part-root[data-size="md"]:not([data-kind="dot"]) { block-size: 20px; }
 .hub-scope-badge.hub-part-label { font: var(--hub-type-badge); }
 
 /* Kbd (6.29) */
@@ -1132,6 +1138,10 @@
   color: var(--hub-kbd-fg);
 }
 .hub-scope-kbd.hub-part-key {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  block-size: calc(1em + var(--hub-space-1) + var(--hub-space-0-5));
   text-align: center;
   padding: 0 var(--hub-space-1-5);
   border-radius: var(--hub-radius-xs);
@@ -1143,6 +1153,8 @@
 .hub-scope-kbd.hub-part-root > .hub-scope-kbd.hub-part-key {
   min-inline-size: 1.9em;
 }
+.hub-scope-kbd.hub-part-label { line-height: 1; }
+.hub-scope-kbd.hub-part-label[data-trim] { text-box: trim-both cap alphabetic; overflow: visible; }
 .hub-scope-kbd.hub-part-separator { opacity: 0.6; }
 
 /* ShortcutRecorder (6.29): a stepped opacity pulse while listening (two
@@ -1442,27 +1454,39 @@
   gap: var(--hub-space-1);
 }
 
-/* Callout (6.38) */
+/* Callout (6.38): the one notice. It sits on its container's content edges, framed like the card
+   it sits in (the card's radius; the cut-corner and pixel looks frame it as their cards in
+   styles/skins), a full border on a tinted fill. Title and body keep the settings row's rhythm: a
+   row title, a caption, one fixed gap. Info is quiet (a sunken fill, secondary ink); only warning
+   and danger take a colour. */
 .hub-scope-callout.hub-part-root {
+  --_callout-line: var(--hub-line-default);
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: var(--hub-space-2) var(--hub-space-3);
+  gap: var(--hub-space-1) var(--hub-space-3);
+  margin: 0;
   padding: var(--hub-space-3) var(--hub-space-4);
-  border-radius: var(--hub-radius-md);
-  background: var(--hub-info-soft);
-  color: var(--hub-info-ink);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-sunken);
+  box-shadow: inset 0 0 0 var(--hub-line-width, 1px) var(--_callout-line);
+  color: var(--hub-text-secondary);
 }
-.hub-scope-callout.hub-part-root[data-tone="positive"] { background: var(--hub-positive-soft); color: var(--hub-positive-ink); }
-.hub-scope-callout.hub-part-root[data-tone="warning"] { background: var(--hub-warning-soft); color: var(--hub-warning-ink); }
-.hub-scope-callout.hub-part-root[data-tone="danger"] { background: var(--hub-danger-soft); color: var(--hub-danger-ink); }
-.hub-scope-callout.hub-part-root[data-tone="neutral"] { background: var(--hub-surface-sunken); color: var(--hub-text-secondary); }
-.hub-scope-callout.hub-part-icon { display: grid; place-items: center; }
-.hub-scope-callout.hub-part-title { grid-column: 2; color: inherit; }
-.hub-scope-callout.hub-part-body { grid-column: 2; }
-.hub-scope-callout.hub-part-actions { grid-column: 2; display: flex; gap: var(--hub-space-2); }
-.hub-scope-callout.hub-part-root[data-header-action] { grid-template-columns: auto minmax(0, 1fr) auto; }
-.hub-scope-callout.hub-part-header-action { grid-column: 3; grid-row: 1; }
+.hub-scope-callout.hub-part-root[data-icon] { grid-template-columns: auto minmax(0, 1fr); }
+.hub-scope-callout.hub-part-root[data-tone="accent"] { --_callout-line: color-mix(in srgb, var(--hub-accent-primary) 45%, transparent); }
+.hub-scope-callout.hub-part-root[data-tone="positive"] { --_callout-line: color-mix(in srgb, var(--hub-positive) 45%, transparent); background: var(--hub-positive-soft); color: var(--hub-positive-ink); }
+.hub-scope-callout.hub-part-root[data-tone="warning"] { --_callout-line: color-mix(in srgb, var(--hub-warning) 55%, transparent); background: var(--hub-warning-soft); color: var(--hub-warning-ink); }
+.hub-scope-callout.hub-part-root[data-tone="danger"] { --_callout-line: color-mix(in srgb, var(--hub-danger) 55%, transparent); background: var(--hub-danger-soft); color: var(--hub-danger-ink); }
+.hub-scope-callout.hub-part-icon { display: grid; place-items: center; color: inherit; }
+.hub-scope-callout.hub-part-root[data-tone="info"] > .hub-part-icon { color: var(--hub-text-muted); }
+.hub-scope-callout.hub-part-title { margin: 0; color: inherit; overflow-wrap: anywhere; }
+.hub-scope-callout.hub-part-root[data-tone="info"] > .hub-part-title { color: var(--hub-text-primary); }
+.hub-scope-callout:is(.hub-part-title, .hub-part-body, .hub-part-actions) { grid-column: -2 / -1; }
+.hub-scope-callout.hub-part-body { margin: 0; color: inherit; }
+.hub-scope-callout.hub-part-body > * { margin: 0; }
+/* An outcome with its own button (Retry, Finish import) keeps the button on the text's line. */
+.hub-scope-callout.hub-part-body:has(> :is(.hub-scope-button, button)) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--hub-space-1) var(--hub-space-2); }
+.hub-scope-callout.hub-part-actions { display: flex; flex-wrap: wrap; gap: var(--hub-space-2); margin-block-start: var(--hub-space-1); }
 
 /* Status (6.39): the label is a stack sized by the widest label of its set;
    the active one crossfades in. */
@@ -1539,9 +1563,25 @@
 .hub-scope-surface.hub-part-header,
 .hub-scope-surface.hub-part-footer { color: var(--hub-text-secondary); }
 
-/* Stepper (6.44) */
+/* Stepper (6.44; test 0.0.1 #100): one row of dots that scrolls sideways in its viewport and never
+   wraps; only the current step's label shows, inline after its dot. */
+/* The viewport scrolls, so it clips: its padding is the room a current dot's ring or glow needs
+   (#112), and the matching negative margin keeps the dots on the content edge. */
+.hub-scope-stepper.hub-part-viewport {
+  min-width: 0;
+  max-inline-size: calc(100% + var(--hub-space-3) * 2);
+  margin: calc(var(--hub-space-3) * -1);
+  padding: var(--hub-space-3);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
+}
+.hub-scope-stepper.hub-part-viewport::-webkit-scrollbar { display: none; }
 .hub-scope-stepper.hub-part-root {
   display: flex;
+  flex-wrap: nowrap;
+  inline-size: max-content;
   align-items: center;
   gap: var(--hub-space-2);
   list-style: none;
@@ -1550,6 +1590,7 @@
 }
 .hub-scope-stepper.hub-part-step {
   position: relative;
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--hub-space-1-5);
@@ -1808,7 +1849,6 @@
 .hub-scope-field.hub-part-label,
 .hub-scope-radio-group:is(.hub-part-label, .hub-part-item-label),
 .hub-scope-kbd.hub-part-key,
-.hub-scope-callout.hub-part-title,
 .hub-scope-empty-state.hub-part-title,
 .hub-scope-stepper.hub-part-label,
 :where(.hub-scope-disclosure.hub-part-trigger) > [data-type="body"] {
@@ -1830,10 +1870,214 @@
 .hub-scope-list-row:is(.hub-part-label, .hub-part-meta),
 .hub-scope-field.hub-part-label,
 .hub-scope-radio-group.hub-part-item-label,
-.hub-scope-callout.hub-part-title,
 .hub-scope-empty-state.hub-part-title,
 .hub-scope-stepper.hub-part-label,
 :where(.hub-scope-disclosure.hub-part-trigger) > [data-type="body"] {
   padding-block: var(--hub-ink-room);
   margin-block: calc(-1 * var(--hub-ink-room));
+}
+/* A badge's text centres in its pill on its own ink (cap height to baseline), not on the font's
+   ascent and descent box, which sets it off-centre (0.0.1 test #83): every kind, a count, "@1" or a
+   short label (`data-trim`, set when the text has no descender). A text with a descender keeps
+   the ink room and the font's box. */
+.hub-scope-badge.hub-part-label[data-trim] {
+  text-box: trim-both cap alphabetic;
+  padding-block: 0;
+  margin-block: 0;
+  /* The trimmed box is the cap height: the glyphs' antialiased edges and round figures reach just
+     past it, so a badge never clips its text (a short label, "99+" at most, needs no ellipsis). */
+  overflow: visible;
+}
+
+/* ------------------------------------------------------------------------
+ * InfoTip (test 0.0.1 #48): the (?) beside a label. A quiet round icon button sized to the
+ * label's line; the note uses the look's hover-card surface.
+ */
+.hub-scope-info-tip.hub-part-trigger {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: calc(var(--hub-icon-md) + 4px);
+  height: calc(var(--hub-icon-md) + 4px);
+  margin-inline-start: var(--hub-space-1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--hub-radius-pill);
+  color: var(--hub-text-tertiary);
+  background: transparent;
+  position: relative;
+  vertical-align: middle;
+  cursor: help;
+  transition: color var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+/* A finger-sized hit area around the small glyph. */
+.hub-scope-info-tip.hub-part-trigger::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
+}
+
+.hub-scope-info-tip.hub-part-trigger > svg {
+  width: var(--hub-icon-sm);
+  height: var(--hub-icon-sm);
+}
+
+.hub-scope-info-tip.hub-part-trigger:is(:hover, [data-state="open"]) {
+  color: var(--hub-accent-ink);
+}
+
+.hub-scope-info-tip.hub-part-note {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  text-wrap: pretty;
+}
+
+/* ------------------------------------------------------------------------
+ * Backdrop picker (test 0.0.1 #33): collapsible sections, each a horizontal strip of small
+ * thumbnails. The selected card carries a thick accent ring, a check badge and the name in the
+ * accent ink, so it never relies on colour alone.
+ */
+.hub-scope-backdrop-picker.hub-part-root {
+  display: grid;
+  gap: var(--hub-space-1);
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.hub-scope-backdrop-picker.hub-part-legend {
+  padding: 0;
+  margin-block-end: var(--hub-space-2);
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-backdrop-picker.hub-part-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.hub-scope-backdrop-picker.hub-part-section-count {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-backdrop-picker.hub-part-section-mark {
+  color: var(--hub-accent-ink);
+}
+
+.hub-scope-backdrop-picker.hub-part-strip-frame {
+  position: relative;
+  min-inline-size: 0;
+}
+
+/* A section's chevron starts on the card's content edge, like every title and row label (#101). */
+.hub-scope-backdrop-picker.hub-part-root .hub-backdrop-section > .hub-scope-disclosure.hub-part-trigger {
+  padding-inline: 0;
+}
+
+/* The strip reaches past the content edges by its cards' own inset, so the first thumbnail starts
+   on the content edge (test 0.0.1 #101) and the selected ring still has room; it scrolls past the
+   end edge. */
+.hub-scope-backdrop-picker.hub-part-strip {
+  margin-inline: calc(-4px - var(--hub-space-1));
+  padding-inline: 4px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+  /* Room for the selected ring, which sits outside the card. */
+  padding-block: 4px;
+}
+
+.hub-scope-backdrop-picker.hub-part-track {
+  position: relative;
+  block-size: calc(72px + 1lh + var(--hub-space-1) * 3);
+}
+
+.hub-scope-backdrop-picker.hub-part-card {
+  position: absolute;
+  inset: 0 auto auto 0;
+  display: grid;
+  gap: var(--hub-space-1);
+  inline-size: 128px;
+  padding: var(--hub-space-1);
+  border: 0;
+  border-radius: var(--hub-radius-md);
+  color: var(--hub-text-secondary);
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+}
+
+.hub-scope-backdrop-picker.hub-part-card:hover {
+  background: var(--hub-surface-hover);
+}
+
+.hub-scope-backdrop-picker.hub-part-card .hub-scope-space-backdrop.hub-part-thumb {
+  aspect-ratio: auto;
+  block-size: 72px;
+}
+
+.hub-scope-backdrop-picker.hub-part-card[data-state="checked"] .hub-scope-space-backdrop.hub-part-thumb {
+  outline: 3px solid var(--hub-accent);
+  outline-offset: 1px;
+}
+
+.hub-scope-backdrop-picker.hub-part-check {
+  position: absolute;
+  inset-block-start: calc(var(--hub-space-1) + 4px);
+  inset-inline-end: calc(var(--hub-space-1) + 4px);
+  display: grid;
+  place-items: center;
+  inline-size: 20px;
+  block-size: 20px;
+  border-radius: var(--hub-radius-pill);
+  color: var(--hub-text-on-accent);
+  background: var(--hub-accent);
+  box-shadow: var(--hub-shadow-components-primitives-18);
+}
+
+.hub-scope-backdrop-picker.hub-part-name {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.hub-scope-backdrop-picker.hub-part-card[data-state="checked"] .hub-part-name {
+  color: var(--hub-accent-ink);
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.hub-scope-backdrop-picker.hub-part-page {
+  position: absolute;
+  inset-block-start: calc(4px + 36px);
+  translate: 0 -50%;
+  opacity: 0;
+  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.hub-scope-backdrop-picker.hub-part-page[data-edge="start"] { inset-inline-start: var(--hub-space-1); }
+.hub-scope-backdrop-picker.hub-part-page[data-edge="end"] { inset-inline-end: var(--hub-space-1); }
+
+.hub-scope-backdrop-picker.hub-part-strip-frame:hover > .hub-part-page {
+  opacity: 1;
+}
+
+.hub-scope-backdrop-picker.hub-part-page .hub-scope-icon-button.hub-part-root {
+  background: var(--hub-surface-overlay);
+  box-shadow: var(--hub-shadow-float);
+}
+
+/* A phone swipes the strip; the page buttons are for a mouse. */
+.mobile-shell .hub-scope-backdrop-picker.hub-part-page {
+  display: none;
+}
+
+.mobile-shell .mobile-stage-content:has(.hub-scope-backdrop-picker.hub-part-strip) {
+  touch-action: pan-x pan-y;
 }

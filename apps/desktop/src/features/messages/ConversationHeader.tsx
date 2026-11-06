@@ -1,6 +1,6 @@
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
-import { Eraser, Images, MoreHorizontal, Paintbrush } from "lucide-react";
-import { useRef, type Ref } from "react";
+import { Images } from "lucide-react";
+import type { Ref } from "react";
 import { MobileChatHeader } from "../../mobile/MobileChatHeader";
 import { MobileConversationActions } from "../../mobile/MobileConversationActions";
 
@@ -10,37 +10,28 @@ import { friendName } from "../people/personName";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
-import { HubMenu } from "../../shared/ui/primitive/HubMenu";
-import { useUtilityStore } from "../../state/utility/utilityStore";
 import { useCamera } from "../calls/cameraHooks";
 import { DmCallButton } from "./calls/DmCallButton";
-import { markConversationClearOpener } from "./ClearConversationModal";
 
 /** Conversation identity and actions; the hidden heading receives keyboard navigation focus. */
 export function ConversationHeader({
   accountId,
   contact,
-  appearanceOpen,
   sharedOpen,
   onShowProfile,
   onToggleShared,
-  onToggleAppearance,
   headingRef,
 }: {
   accountId: string;
   contact: ContactSnapshot;
-  appearanceOpen: boolean;
   sharedOpen: boolean;
   onShowProfile(trigger: HTMLElement): void;
   onToggleShared(): void;
-  onToggleAppearance(trigger: HTMLElement): void;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const cameraAvailable = useCamera().available;
   const { messages } = useI18n();
   const text = messages.messages;
-  const openModal = useUtilityStore((state) => state.openModal);
-  const moreTool = useRef<HTMLSpanElement>(null);
   const name = friendName(contact, messages);
   const presenceOf = usePersonPresenceLookup(accountId);
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
@@ -53,15 +44,6 @@ export function ConversationHeader({
       <DmCallButton peerAccountId={contact.accountId} name={name} video={video} />
     </span>
   ));
-  const clearConversation = (trigger: HTMLElement | null) => {
-    markConversationClearOpener(trigger, contact.accountId);
-    openModal({
-      kind: "clear-conversation",
-      target: { accountId, peerAccountId: contact.accountId },
-      origin: "conversation-clear-trigger",
-    });
-  };
-
   return (
     <>
     <MobileChatHeader name={name} subtitle={status} label={text.openProfile(name)}
@@ -120,10 +102,6 @@ export function ConversationHeader({
         <MobileConversationActions actions={[
           { id: "shared", label: messages.sharedContent.title, icon: <Images size={20} />,
             run: () => onToggleShared() },
-          { id: "appearance", label: text.appearanceTitle, icon: <Paintbrush size={20} />,
-            run: onToggleAppearance },
-          { id: "clear", label: text.clearThisDeviceEllipsis, icon: <Eraser size={20} />,
-            danger: true, run: clearConversation },
         ]} />
       ) : (
       <div data-scope="messages-header" data-part="actions"
@@ -142,41 +120,6 @@ export function ConversationHeader({
           />
         </span>
         {callButtons}
-        <span data-scope="channel-header" data-part="tool"
-          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
-        >
-          <HubIconButton
-            size="md"
-            label={text.appearanceOpenClassic}
-            icon={<Paintbrush aria-hidden="true" />}
-            pressed={appearanceOpen}
-            data-focus-origin="messages-appearance-trigger"
-            onClick={(event) => onToggleAppearance(event.currentTarget)}
-          />
-        </span>
-        <span ref={moreTool} data-scope="channel-header" data-part="tool"
-          className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
-        >
-          <HubMenu
-            label={text.conversationActions(name)}
-            items={[
-              {
-                id: "clear-conversation",
-                label: text.clearThisDeviceEllipsis,
-                tone: "danger",
-                icon: <Eraser aria-hidden="true" />,
-                onSelect: () => clearConversation(
-                  moreTool.current?.querySelector("button") ?? null,
-                ),
-              },
-            ]}
-            trigger={{
-              kind: "icon",
-              size: "default",
-              icon: <MoreHorizontal aria-hidden="true" />,
-            }}
-          />
-        </span>
       </div>
       )}
     </div>

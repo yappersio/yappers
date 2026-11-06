@@ -1,6 +1,6 @@
 import { anatomyProps } from "../../../ui/anatomy";
-// Beacon poses are shared with the portal so a Space switch follows the
-// same arc. Keyboard focus and wheel scrolling bring distant beacons to its apex.
+// A Space switch glides every beacon along the arc to its new pose. Keyboard
+// focus and wheel scrolling bring distant beacons to its apex.
 
 import { AudioLines, Link2, Plus, RotateCcw } from "lucide-react";
 import {
@@ -117,7 +117,7 @@ function SpaceLens({ item }: { item: SwitcherSpaceItem }) {
           {item.code}
         </span>
       ) : (
-        <img data-scope="horizon-beacon" data-part="picture" src={picture} alt="" draggable={false} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-picture" />
+        <img data-scope="horizon-beacon" data-part="picture" src={picture} alt="" decoding="async" draggable={false} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-picture" />
       )}
     </span>
   );
@@ -267,18 +267,35 @@ function BeaconEntry({ pose, ...beacon }: BeaconProps & { pose: BeaconPose }) {
   );
 }
 
-/** Trailing outlined planets continue the dock; both remain keyboard reachable. */
+/** An arc action's box (px), and the room between "+" and its join once the pair splits. */
+const ACTION_PX = 40;
+const ACTION_GAP_PX = 8;
+
+/**
+ * The centre x of arc action `position` (0 create, 1 join): "+" is the arc's next slot after the
+ * last beacon in sight, as far from it as two beacons are from each other (0.0.1 test #125).
+ */
+function actionX(position: number, lastVisible: number, width: number): number {
+  const tail = beaconPose(lastVisible, width);
+  const before = beaconPose(lastVisible - 1, width);
+  const gap = Math.max(ACTION_GAP_PX, tail.x - tail.size / 2 - (before.x + before.size / 2));
+  return tail.x + tail.size / 2 + gap + ACTION_PX / 2 + position * (ACTION_PX + ACTION_GAP_PX);
+}
+
+/**
+ * Trailing outlined planets continue the dock; both remain keyboard reachable. Their names show
+ * below and towards the arc's free end, never over the last beacon's name.
+ */
 function ActionPlanet({ props, index, x, y }: { props: SpaceSwitcherProps; index: number; x: number; y: number }) {
   const bindings = useSwitcherItem(props, index);
   const create = props.items[index].kind === "create";
   return <li data-scope="switcher" data-part="entry" data-kind={props.items[index].kind}
-    data-index={index} data-arc-action="" style={{ left: x - 20, top: y - 20 }}
+    data-index={index} data-arc-action="" style={{ left: x - ACTION_PX / 2, top: y - ACTION_PX / 2 }}
     className="hub-scope-switcher hub-part-entry">
-    <HubTooltip content={bindings["aria-label"]}>
+    <HubTooltip content={bindings["aria-label"]} placement="bottom-start">
       <button type="button" {...anatomyProps("button", { "data-scope": "switcher", "data-part": "item",
         "data-action": "", ...bindings })}>
         {create ? <Plus size={20} aria-hidden="true" /> : <Link2 size={20} aria-hidden="true" />}
-        {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
       </button>
     </HubTooltip>
   </li>;
@@ -363,8 +380,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     };
     const observer = new ResizeObserver(measure);
     // Only the labels the measure reads: a far beacon's never reaches the extent.
-    const labels = '[data-arc]:not([data-far]) [data-scope="horizon-beacon"][data-part="label"], ' +
-      "[data-dock-action-name]";
+    const labels = '[data-arc]:not([data-far]) [data-scope="horizon-beacon"][data-part="label"]';
     for (const label of element.querySelectorAll(labels)) observer.observe(label);
     // A resize across 900 px moves the empty dock between the bar and the lane.
     observer.observe(layout);
@@ -458,8 +474,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
       ))}
       {actions.map((itemIndex, position) => {
         const lastVisible = Math.min(2, Math.max(0, arc.length - 1 - center));
-        const tail = arc.length ? beaconPose(lastVisible, width).x : width / 2 - 84;
-        const x = tail + (arc.length ? 48 * (position + 1) : 168 * position);
+        const x = arc.length ? actionX(position, lastVisible, width) : width / 2 - 84 + 168 * position;
         return <ActionPlanet key={items[itemIndex].id} props={props} index={itemIndex}
           x={x} y={arcY(x, width)} />;
       })}

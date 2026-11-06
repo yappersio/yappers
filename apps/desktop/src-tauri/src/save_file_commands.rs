@@ -383,7 +383,7 @@ pub async fn export_logs(
     tokio::task::spawn_blocking(move || {
         let logs = log_capture::export_snapshot().map_err(|_| SaveFileError::WriteFailed)?;
         write_private_file_with(&path, |file| {
-            crate::log_archive::write_archive(&mut *file, &input, &logs)?;
+            crate::log_archive::write_archive(&mut *file, &input, &logs, None)?;
             file.sync_all()
         })?;
         Ok(Some(SavedFile::at(&path)))

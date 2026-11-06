@@ -24,15 +24,8 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   choicesLabel: "Posta kutunu seç",
   operator: "Yappers posta kutusu",
   recommended: "Önerilen",
-  operatorHint:
-    "Bu sürüm için yapılandırılmış posta kutularını kullan.",
-  operatorUnavailable: "Bu uygulamada Yappers posta kutusu henüz kurulmadı.",
   custom: "Özel bir posta kutusu",
-  customHint:
-    "Başka birinin posta kutusu. Verdiği rotayı yapıştır.",
   routeLabel: "Posta kutusu rotası (JSON)",
-  routeHint:
-    "Posta kutusu sahibinin verdiği rota dosyası.",
   routeError: (error: MailboxRouteTextError): string => {
     switch (error) {
       case "empty":
@@ -52,10 +45,8 @@ export const mailboxMessages: MessageCatalog["mailbox"] = {
   checking: "Posta kutusu kontrol ediliyor…",
   apply: "Uygula",
   applied: "Posta kutusu ayarları uygulandı.",
-  inUse: "Şu an kullanılan",
   notSetUp: "Henüz kurulmadı",
   setupPending: "Posta kutusu kurulumu tamamlanmadı. Yeniden denemek için uygulamayı çevrimiçi tutun.",
-  configurationUnavailable: "Yapılandırılmış bazı posta kutuları kullanılamıyor.",
   loadError: "Posta kutusu ayarları yüklenemedi.",
   refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("tr", code, "mailbox.refusal", graceEnds),
 };

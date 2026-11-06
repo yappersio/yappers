@@ -18,10 +18,13 @@
 }
 
 /*
- * A stage heading takes focus after a keyboard-initiated route change so a
- * screen reader announces the new page (spaceTravel.ts focusStageArrival);
- * it is not a control, so it draws no ring.
+ * What the app focuses only so a screen reader announces it -- a stage or
+ * route heading after a travel (spaceTravel.ts focusStageArrival), a panel or
+ * dialog title, a dialog or the stage itself -- is no control, so it draws no
+ * ring in any look (0.0.1 test #86). Roving items (rows, options, tabs) also
+ * carry tabindex -1 and keep their ring: only headings and containers match.
  */
-[data-region="stage"] :is(h1, [data-stage-heading])[tabindex="-1"]:focus-visible {
+:is(h1, h2, h3, h4, [data-stage-heading], [data-route-focus-fallback]:not(a, button),
+  main, [role="dialog"], [role="alertdialog"])[tabindex="-1"]:focus-visible {
   outline: none;
 }

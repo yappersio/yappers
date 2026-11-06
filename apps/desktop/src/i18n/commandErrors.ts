@@ -137,6 +137,7 @@ const rows: readonly (readonly [string, string, string])[] = [
   ["scoped_send_paced", "Messages are being sent too fast. Wait before sending again.", "Çok hızlı mesaj gönderiyorsun. Biraz bekle."],
   ["scoped_busy", "This Space is still updating. Try again in a moment.", "Bu Space hâlâ güncelleniyor. Birazdan tekrar dene."],
   ["scoped_newcomer_probation", "New members can't send links, files or 3+ mentions on day one. Remove them or wait.", "İlk gün yeni üyeler bağlantı, dosya ya da çok bahsetme gönderemez. Kaldır ya da bekle."],
+  ["scoped_report_target_staff", "Admins and moderators can't be reported.", "Yöneticiler ve moderatörler şikayet edilemez."],
   ["scoped_mirror_not_permitted", "Your role doesn't allow mirroring this Space. Ask the owner or an admin.", "Rolün bu Space'i aynalamaya izin vermiyor. Sahipten ya da bir yöneticiden iste."],
   ["scoped_voice_call_full", "This call has 75 people. Wait for someone to leave.", "Burada 75 kişi var. Birinin çıkmasını bekle."],
   ["scoped_voice_call_full_capacity", "The call's connections cannot carry more people. Try again after someone leaves.", "Bağlantılar daha fazla kişiyi kaldırmıyor. Biri çıkınca tekrar dene."],
@@ -328,13 +329,3 @@ export function commandErrorMessage(locale: Locale, code: unknown, context?: str
   const contextual = context === undefined ? null : contextualErrorCopy(locale, context, safeCode, date);
   return contextual ?? errorText(locale, presentCommandError(locale, safeCode));
 }
-
-// These successful diagnostic responses carry low-level failure families, not a diagnosis or
-// recovery action. Diagnostics deliberately retains these raw fields (including bare words
-// such as "connect" and "store"); do not interpret them as same-named command failures.
-export const unclassifiedDiagnosticFields = [
-  "get_network_diagnostic.networkFailure",
-  "get_account_sync_diagnostic.report.lastPeerGovernanceFailure",
-  "get_account_sync_diagnostic.report.lastDeviceSyncFailure",
-  "get_account_sync_diagnostic.report.lastCatalogFailure",
-] as const;

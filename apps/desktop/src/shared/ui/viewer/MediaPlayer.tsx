@@ -55,7 +55,7 @@ export interface MediaPlayerProps {
   onDismiss?(): void;
 }
 
-interface Snapshot {
+interface MediaSnapshot {
   playing: boolean;
   time: number;
   duration: number;
@@ -63,7 +63,7 @@ interface Snapshot {
   muted: boolean;
 }
 
-const INITIAL: Snapshot = { playing: false, time: 0, duration: Number.NaN, volume: 1, muted: false };
+const INITIAL: MediaSnapshot = { playing: false, time: 0, duration: Number.NaN, volume: 1, muted: false };
 const SEEK_SECONDS = 5;
 const VOLUME_STEP = 0.05;
 /** Video controls fade after the pointer has rested this long while it plays. */
@@ -72,7 +72,7 @@ const IDLE_MS = 2_400;
 /** The volume the user last chose, kept for the session so the next file starts there. */
 const session = { volume: 1, muted: false };
 
-function read(media: HTMLMediaElement): Snapshot {
+function read(media: HTMLMediaElement): MediaSnapshot {
   return {
     playing: !media.paused && !media.ended,
     time: media.currentTime,
@@ -82,7 +82,7 @@ function read(media: HTMLMediaElement): Snapshot {
   };
 }
 
-function same(a: Snapshot, b: Snapshot): boolean {
+function same(a: MediaSnapshot, b: MediaSnapshot): boolean {
   return (
     a.playing === b.playing &&
     a.time === b.time &&
@@ -104,8 +104,8 @@ const MEDIA_EVENTS = [
 ] as const;
 
 /** The element's state as React state, re-read on the media events; a decode error is reported once. */
-function useSnapshot(media: RefObject<HTMLMediaElement | null>, onFailed: () => void): Snapshot {
-  const [snapshot, setSnapshot] = useState<Snapshot>(INITIAL);
+export function useMediaSnapshot(media: RefObject<HTMLMediaElement | null>, onFailed: () => void): MediaSnapshot {
+  const [snapshot, setSnapshot] = useState<MediaSnapshot>(INITIAL);
   const failed = useRef(onFailed);
   failed.current = onFailed;
   useEffect(() => {
@@ -148,7 +148,7 @@ export function MediaPlayer({ kind, url, fileName, onFailed, filled, onFill, foc
   const text = messages.viewer.player;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const mediaRef = useRef<HTMLMediaElement | null>(null);
-  const snapshot = useSnapshot(mediaRef, onFailed);
+  const snapshot = useMediaSnapshot(mediaRef, onFailed);
   useFocusWhenIdle(stageRef, focusOnMount);
   const [fullscreen, setFullscreen] = useState(false);
   const [idle, setIdle] = useState(false);

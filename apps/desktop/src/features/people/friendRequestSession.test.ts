@@ -5,11 +5,23 @@ import {
   abandonFriendRequest,
   beginFriendRequest,
   deriveFriendRequestOutcome,
+  friendRequestNotice,
   initialFriendRequestSession,
   settleFriendRequest,
 } from "./friendRequestSession";
 
 describe("friend request session", () => {
+  it("says nothing for a request that reached the friend or their mailbox, even with issues", () => {
+    expect(friendRequestNotice(deriveFriendRequestOutcome(response("direct_receipt", true)))).toBeNull();
+    expect(friendRequestNotice(deriveFriendRequestOutcome(response("mailbox_submitted", false, {
+      deliveryStateDegraded: true,
+    })))).toBeNull();
+  });
+  it("names a request that is still on this device once", () => {
+    expect(friendRequestNotice(deriveFriendRequestOutcome(response("deferred", false)))).toBe("queued");
+    expect(friendRequestNotice(deriveFriendRequestOutcome(response("direct_only", false)))).toBe("queued");
+    expect(friendRequestNotice(deriveFriendRequestOutcome(response("retry_later", false)))).toBe("retry_later");
+  });
   it("keeps a direct-only request pending without claiming a receipt or mailbox custody", () => {
     expect(deriveFriendRequestOutcome(response("direct_only", false))).toMatchObject({
       kind: "direct_only", receiptVerified: false, outboxPending: true, issues: [],
@@ -25,6 +37,12 @@ describe("friend request session", () => {
     expect(deriveFriendRequestOutcome(response("deferred", false)).kind).toBe(
       "deferred",
     );
+  });
+
+  it("tells a request that reached the friend live as delivered, with nothing queued", () => {
+    expect(
+      deriveFriendRequestOutcome(response("direct_delivered", false, { outboxPending: false })),
+    ).toMatchObject({ kind: "direct_verified", outboxPending: false, issues: [] });
   });
 
   it("marks unverified direct and degraded results as degraded", () => {

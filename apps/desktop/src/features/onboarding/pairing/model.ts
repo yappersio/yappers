@@ -1,12 +1,3 @@
-import type {
-  ApprovedPairingResponse,
-  PairingFailure,
-} from "../../../bridge/backend";
-
-export function pairingFailureCode(reason: PairingFailure): string {
-  return reason;
-}
-
 export function pairingSecondsLeft(
   expiresAtMs: number,
   nowMs: number,
@@ -37,28 +28,4 @@ export function pairingExpiryAnnouncement(
   if (seconds <= 30) return "thirty_seconds";
   if (seconds <= 60) return "one_minute";
   return null;
-}
-
-export interface ApprovedPairingDevice {
-  deviceId: string;
-  deviceGeneration: number;
-  presentInSnapshot: boolean;
-}
-
-export function approvedPairingDevice(
-  response: ApprovedPairingResponse,
-): ApprovedPairingDevice {
-  const account = response.snapshot.account;
-  const presentInSnapshot =
-    account.state === "ready" &&
-    account.devices.items.some(
-      (device) =>
-        device.deviceId === response.pairedDeviceId &&
-        device.deviceGeneration === response.pairedDeviceGeneration,
-    );
-  return {
-    deviceId: response.pairedDeviceId,
-    deviceGeneration: response.pairedDeviceGeneration,
-    presentInSnapshot,
-  };
 }

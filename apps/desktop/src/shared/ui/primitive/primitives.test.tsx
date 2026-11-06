@@ -871,7 +871,6 @@ describe("reserved geometry and legacy sizes (V4, V14, V16, V17, V18)", () => {
         "UtilityFrameEdge",
         "UtilityFrameSize",
         "InspectorFrame",
-        "useDismissibleLayer",
         "HubTooltip label",
         "HubField raw native child",
       ]),

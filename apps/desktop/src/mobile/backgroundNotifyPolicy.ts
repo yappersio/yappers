@@ -6,10 +6,16 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { notificationLevelsStore, spaceNotificationLevel } from "../app/notifications/notificationLevels";
-import { notificationPreferencesStore } from "../app/notifications/notificationPreferences";
+import {
+  activeMutedChannels,
+  activeMutedSpaces,
+  activeTimedChatMutes,
+  notificationPreferencesStore,
+} from "../app/notifications/notificationPreferences";
 import { readReadyAccount } from "../app/notifications/readAccount";
 import { readChatPreferences } from "../features/groups/chatPreferences";
 import { groupDataSnapshot } from "../features/groups/groupData";
+import { contactNamer, groupLabel } from "../features/groups/groupMembers";
 import { contactKnownName, knownMemberNames } from "../features/people/personName";
 import { scopedSpaceQueryStore } from "../features/scopedSpaces/scopedSpaceQueryStore";
 import { shortId } from "../shared/format/shortId";
@@ -20,9 +26,11 @@ import { inboxPreferencesStore } from "../app/notifications/inboxPreferences";
 
 /** The wording with `{space}`, `{channel}`, `{sender}`, `{text}` and `{name}` left to fill. */
 export interface BackgroundCopy {
-  newMessage: string; newMention: string; channelTitle: string; channelOnlyTitle: string; channelBody: string;
+  newMessage: string; newMention: string; newMessages: string; summaryBody: string; channelTitle: string; channelOnlyTitle: string; channelBody: string;
   mentionBody: string; callTitle: string; callTitleHidden: string; callVideoTitle: string;
   callVideoTitleHidden: string; callBody: string; lockedTitle: string; lockedBody: string;
+  /** An unnamed group's name when none of its members' names is known; resolved here, never sent. */
+  untitledGroup: string;
 }
 
 /** The most entries of one kind pushed; Rust refuses more than 4096. */
@@ -37,6 +45,8 @@ function localName(members: readonly { isLocal: boolean; displayName: string | n
 
 export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   const preferences = notificationPreferencesStore.getState().preferences;
+  const now = Date.now();
+  const { untitledGroup: _untitled, ...wireCopy } = copy;
   const account = readReadyAccount(canonicalStore, accountId);
   if (account === null) return null;
   const entries = scopedSpaceQueryStore.getState().entries;
@@ -60,20 +70,21 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
     const name = members?.kind === "members" ? localName(members.members) : null;
     if (name) ownNames.add(name);
   }
-  const groups = groupDataSnapshot();
+  const groups = groupDataSnapshot(), namer = contactNamer(account.contacts);
   if (groups.accountId === accountId) {
     for (const group of groups.groups.slice(0, MAX_ENTRIES)) {
       if (group.archived) continue;
-      spaces[group.groupId] = { name: group.name, group: true, channels: { [group.textChannelId]: group.name } };
+      const name = groupLabel(group, namer, copy.untitledGroup);
+      spaces[group.groupId] = { name, group: true, channels: { [group.textChannelId]: name } };
       levels[group.groupId] = spaceNotificationLevel(preferences, notificationLevelsStore.getState(), group.groupId);
     }
   }
   return {
     accountId, enabled: preferences.desktop, showContent: preferences.showContent, doNotDisturb: preferences.doNotDisturb,
     eventsEnabled: inboxEventGates(inboxPreferencesStore.getState().preferences),
-    mutedSpaces: preferences.mutedSpaces.slice(0, MAX_ENTRIES), mutedChannels: preferences.mutedChannels.slice(0, MAX_ENTRIES),
-    mutedChats: readChatPreferences(accountId).muted.slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
-    contacts, spaces, copy,
+    mutedSpaces: activeMutedSpaces(preferences, now).slice(0, MAX_ENTRIES), mutedChannels: activeMutedChannels(preferences, now).slice(0, MAX_ENTRIES),
+    mutedChats: [...new Set([...readChatPreferences(accountId).muted, ...activeTimedChatMutes(preferences, now)])].slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
+    contacts, spaces, copy: wireCopy,
   };
 }
 

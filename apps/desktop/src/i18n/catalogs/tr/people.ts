@@ -51,16 +51,21 @@ export const peopleMessages: MessageCatalog["people"] = {
   unblockTitle: (name: string) => `${name} kişisinin engeli kaldırılsın mı?`,
   unblockDetail: "Arkadaşlık geri gelmez; istersen yeni istek gönderebilirsin.",
   unblockNotBlocked: "Bu kişi artık engelli değil.",
+  removeIgnored: "Kaldır",
+  removeIgnoredPerson: (name: string) => `${name} kişisinin isteğini kaldır`,
+  removeIgnoredTitle: "Bu istek kaldırılsın mı?",
+  removeIgnoredDetail: (name: string) => `${name} daha sonra yeni bir istek gönderebilir.`,
+  removeIgnoredGone: "Bu istek artık yok sayılmıyor.",
   removeFriend: "Arkadaşlıktan çıkar",
   removeFriendTitle: (name: string) => `${name} arkadaşlıktan çıkarılsın mı?`,
   removeFriendDetail:
     "İki taraf için de arkadaşlık biter. Sonra yeniden istek gönderebilirsin.",
   removeFriendNotFriend: "Bu kişi artık arkadaşın değil.",
-  dismissOutcome: "Kapat",
   relationshipError: (code: string) =>
     commandErrorMessage("tr", code, "people.relationshipError"),
   emptyAcceptedTitle: "Henüz arkadaşın yok",
   emptyAcceptedDetail: "Arkadaş kodunu paylaş ya da birini koduyla ekle.",
+  emptyAcceptedOr: "VEYA",
   emptyPendingTitle: "Bekleyen istek yok",
   emptyPendingDetail: "Gönderdiğin ve aldığın arkadaşlık istekleri burada bekler.",
   emptyIgnoredTitle: "Yok saydığın kimse yok",
@@ -70,66 +75,18 @@ export const peopleMessages: MessageCatalog["people"] = {
   noSearchResults: "Bu grupta eşleşen kişi yok.",
   profileRequiredForRequest:
     "Arkadaşlık isteği göndermeden önce profilini oluştur.",
-  requestPending: "İstek gönderiliyor…",
-  requestPendingDetail:
-    "Ağ hazır olana kadar bu cihazda bekleyebilir.",
-  requestFailed: "İstek gönderilemedi",
-  requestOutcomeTitle: (
-    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "direct_only" | "retry_later" | "degraded",
-  ): string => {
-    switch (kind) {
-      case "direct_verified":
-        return "İstek teslim edildi";
-      case "mailbox_submitted":
-        return "İstek posta kutusunda";
-      case "direct_only":
-        return "Arkadaşın bekleniyor";
-      case "deferred":
-        return "İstek sıraya alındı";
-      case "retry_later":
-        return "Şu an istek alamıyor";
-      case "degraded":
-        return "İstekte sorun var";
-    }
-  },
-  requestOutcomeDetail: (
-    kind: "direct_verified" | "mailbox_submitted" | "deferred" | "direct_only" | "retry_later" | "degraded",
-  ): string => {
-    switch (kind) {
-      case "direct_verified":
-        return "Karşı taraf isteği aldı.";
-      case "mailbox_submitted":
-        return "Posta kutusunda bekliyor; henüz onaylanmadı.";
-      case "direct_only":
-        return "Arkadaşının çevrimiçi olması gerekiyor. Yappers açık kalsın; tekrar deneyeceğiz.";
-      case "deferred":
-        return "Tekrar denenecek. Yappers açık kalsın.";
-      case "retry_later":
-        return "İstek listesi dolu. İsteğin sonra tekrar gönderilecek.";
-      case "degraded":
-        return "Bazı bilgiler kontrol edilemedi. Ayrıntılar aşağıda.";
-    }
-  },
-  durableOutboxPending: "Bu cihazda hâlâ bekleyen bir istek var.",
-  requestIssue: (
-    issue:
-      | "receipt_unverified"
-      | "delivery_state_degraded"
-      | "network_refresh_failed"
-      | "friend_invite_preparation_failed",
-  ): string => {
-    switch (issue) {
-      case "receipt_unverified":
-        return "Teslim onaylanmadı.";
-      case "delivery_state_degraded":
-        return "Teslim durumu okunamadı.";
-      case "network_refresh_failed":
-        return "Ağ durumu yenilenemedi.";
-      case "friend_invite_preparation_failed":
-        return "Arkadaş daveti hazırlanamadı.";
-    }
+  requestNotice: {
+    queued: {
+      title: "İstek henüz gönderilmedi",
+      detail: "Çevrimiçi olunca gider. Yappers açık kalsın.",
+    },
+    retry_later: {
+      title: "Şu an istek alamıyor",
+      detail: "Yappers isteğini sonra yeniden gönderir.",
+    },
   },
   sendRequest: "İstek gönder",
+  requestSent: "İstek gönderildi",
   sendingRequest: "Gönderiliyor…",
   requestSources: {
     groupTitle: "Arkadaşlık istekleri",
@@ -154,7 +111,6 @@ export const peopleMessages: MessageCatalog["people"] = {
     memberLink: "Davet bağlantısı:",
     unnamedLink: "Bir üyenin davet bağlantısı",
     sharedSpaces: (count: number) => (count === 1 ? "Ortak Space" : "Ortak Space'ler"),
-    banned: "Burada yasaklı",
     bannedBefore: "Daha önce burada yasaklandı",
     removedBefore: "Daha önce buradan çıkarıldı",
     noteLabel: "Notu",

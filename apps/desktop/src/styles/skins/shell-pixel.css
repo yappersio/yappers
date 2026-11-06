@@ -171,6 +171,9 @@
 }
 
 .hub-exp-pixel .hub-scope-shell.hub-part-layout[data-layout="pixel"] {
+  /* The skyline bar keeps its full height in a short window, so the row under it must too, or the
+     stage would start under the bar (#110). */
+  --_chrome-h: var(--hub-layout-chrome-h);
   --_context-gap: 0px;
   grid-template-columns: var(--hub-shell-gutter) var(--_nav-w) var(--hub-shell-gutter) minmax(0, 1fr) var(--_context-gap) auto var(--hub-shell-gutter);
   grid-template-rows: var(--_chrome-h) var(--hub-shell-gutter) minmax(0, 1fr) var(--hub-shell-gutter);
@@ -282,13 +285,15 @@
   image-rendering: pixelated;
 }
 
-/* The home dome: the wordmark as the Home link, its sign on the ground. */
+/* The home dome: the wordmark as the Home link, its sign on the ground, inset from the window's
+ * edge so the sign never meets it (0.0.1 test #36). */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand {
   z-index: var(--hub-layer-local-raised);
   display: flex;
   gap: 0;
   width: 64px;
   height: var(--hub-layout-chrome-h);
+  margin-inline-start: var(--hub-space-3);
   padding: 0;
   position: relative;
 }
@@ -316,12 +321,13 @@
   display: none;
 }
 
-/* The dome stands with its foot 18 px above the bar's bottom (the mockup's `84 - horizonY(44) - 2`). */
+/* The bird flies on the bar's control line, the centre of the dock plate, the search and the
+ * drawer toggle (#36, #90). */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark {
   position: absolute;
   left: 50%;
-  bottom: 18px;
-  transform: translateX(-50%);
+  top: var(--pixel-bar-line);
+  transform: translate(-50%, -50%);
   transition: transform var(--hub-motion-micro) steps(2, jump-end);
 }
 
@@ -330,7 +336,7 @@
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-wordmark:hover .hub-part-mark {
-  transform: translate(-50%, calc(-1 * var(--hub-px)));
+  transform: translate(-50%, calc(-50% - var(--hub-px)));
 }
 
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-sign {
@@ -358,11 +364,14 @@
     var(--hub-shadow-skins-shell-pixel-1);
 }
 
-/* Below 900 px the drawer toggle stands at the bar's start and the dome steps aside for it. */
+/* Below 900 px the drawer toggle stands at the bar's start, on the control line, and the dome
+ * steps aside for it. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
   position: absolute;
-  top: 29px;
+  top: var(--hub-space-4);
   left: 0;
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
   z-index: var(--hub-layer-local-raised);
   border-radius: 0;
   color: var(--hub-text-on-chrome);
@@ -848,11 +857,6 @@
   box-shadow: none;
 }
 
-/* The mockup's "you" line is the name and the status; the node id is the profile's. */
-.hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-node {
-  display: none;
-}
-
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-identity-strip.hub-part-profile > .hub-scope-avatar.hub-part-root {
   background: none;
 }
@@ -944,12 +948,6 @@
     var(--hub-paint-skins-shell-pixel-42);
   mask:
     var(--hub-paint-skins-shell-pixel-42);
-}
-
-.hub-exp-pixel .hub-scope-space-header.hub-part-scene {
-  position: absolute;
-  left: -6px;
-  bottom: 0;
 }
 
 /* By night the artworks dim under the night sky's colour (a static wash under the plate). */
@@ -1133,23 +1131,6 @@
   );
   box-shadow:
     var(--hub-shadow-skins-shell-pixel-7);
-}
-
-.hub-exp-pixel .hub-scope-channel-start.hub-part-title {
-  margin: 0 0 4px;
-  color: var(--hub-text-primary);
-  font: var(--hub-type-page-title);
-  font-stretch: var(--hub-type-page-title-stretch);
-  letter-spacing: var(--hub-type-page-title-tracking);
-}
-
-.hub-exp-pixel .hub-scope-channel-start.hub-part-body {
-  max-width: 560px;
-  margin: 0;
-  color: var(--pixel-ink-500);
-  font: var(--hub-type-body);
-  font-stretch: var(--hub-type-body-stretch);
-  letter-spacing: var(--hub-type-body-tracking);
 }
 
 /* ======================================================================
@@ -1424,7 +1405,9 @@
 .hub-exp-pixel .hub-scope-space-peek.hub-part-root[data-decor-host="pixel"] {
   display: grid;
   gap: 4px;
+  box-sizing: border-box;
   width: 248px;
+  max-inline-size: 100%;
   padding: 0 0 12px;
   color: var(--hub-text-primary);
   background: var(--hub-surface-overlay);
@@ -1750,7 +1733,17 @@
   padding-inline: 0;
 }
 
-.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] [data-dock-plus] { display: none; }
+/* Folded, the empty lot is its "+" alone, over the crane's place, on an accent plate; the
+ * signs' plates come with the split (0.0.1 test #116). */
+.hub-exp-pixel .hub-scope-switcher[data-presentation="empty"] [data-dock-plus] {
+  inset-block: 0;
+  inset-inline-start: calc(var(--hub-space-4) - 12px);
+  box-sizing: content-box;
+  margin-block: auto;
+  padding: 2px;
+  color: var(--hub-text-on-accent);
+  background: var(--hub-accent);
+}
 
 .hub-exp-pixel .hub-part-header-nav {
   align-self: flex-start;
@@ -1761,7 +1754,6 @@
   block-size: var(--hub-control-md);
   margin-block-start: var(--hub-space-4);
 }
-.hub-exp-pixel [data-shell-part="search"] { color: var(--pixel-cream); }
 .hub-exp-pixel [data-layout="pixel"]
   .hub-scope-shell.hub-part-brand:has([data-shell-part="drawer-toggle"]) {
   inline-size: calc(var(--hub-space-8) + var(--hub-space-10));
@@ -1830,4 +1822,20 @@
   .hub-scope-voice-tile.hub-part-state[data-state="listening"] {
   display: flex;
   visibility: hidden;
+}
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71), and the line every control
+ * of the bar sits on: the dock plate's centre, 16 px down the skyline (#90). */
+.hub-exp-pixel {
+  --pixel-bar-line: calc(var(--hub-space-4) + var(--hub-control-md) / 2);
+  --hub-titlebar-hit-radius: 0;
+  --hub-titlebar-hit-hover: var(--pixel-dock-hover);
+  --hub-titlebar-hit-ink: var(--pixel-cream);
+}
+
+/* The channel list's ink insets, which the join-requests notice over it shares (#87). */
+.hub-exp-pixel {
+  --hub-channel-list-ink-start: 18px;
+  --hub-space-nav-end-offset: 3px;
+  --hub-channel-list-ink-end: 17px;
 }

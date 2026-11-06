@@ -80,7 +80,7 @@ try{
     await page.screenshot({path:path.join(output,"alignment-and-seam.png")});
   }
   if(cases.includes("empty")){
-    await reset();await page.locator(".workspace-slots button").nth(8).click();await settle();
+    await reset();await page.locator(".workspace-strip-item").nth(8).click();await settle();
     const source=await page.locator(".workspace-nav .workspace-source-row").getByText("Aiko Tanaka",{exact:true}).boundingBox();
     const stage=await page.locator(".workspace-stage").boundingBox();
     await page.mouse.move(source.x+source.width/2,source.y+source.height/2);await page.mouse.down();

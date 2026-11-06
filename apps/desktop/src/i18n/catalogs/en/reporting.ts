@@ -43,6 +43,7 @@ export const reportingMessages = {
   more: "Load more",
   spaceFull: "Too many reports are still waiting to be delivered. Try again later.",
   paced: "You have sent many reports. Try again in an hour.",
+  staff: "Admins and moderators can't be reported. To report abuse by staff, report the Space.",
   error: "Could not complete this action. Try again.",
   matches: "Matches the message",
   differs: "Differs from the message",

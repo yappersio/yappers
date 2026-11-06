@@ -141,19 +141,3 @@ export function choreograph(layers: readonly LayerAnimation[], options: Choreogr
     },
   };
 }
-
-/**
- * Starts already-created paused animations together at the next frame (at
- * once while the document is hidden); resolves with that time.
- */
-export function startTogether(animations: readonly Animation[]): Promise<number> {
-  return new Promise((resolve) => {
-    const start = () => {
-      const time = timelineNow();
-      for (const animation of animations) animation.startTime = time;
-      resolve(time);
-    };
-    if (isHidden()) start();
-    else requestAnimationFrame(start);
-  });
-}

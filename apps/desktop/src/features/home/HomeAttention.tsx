@@ -1,4 +1,4 @@
-import { BellDot, HardDrive, RotateCw, Users, WifiOff } from "lucide-react";
+import { BellDot, HardDrive, RotateCw, WifiOff } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
 
@@ -8,23 +8,23 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
-import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
-import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { HubScrollArea } from "../../shared/ui/overlay/HubScrollArea";
 import type { HomeAttention as HomeAttentionItem } from "./homeModel";
 import { HomePanel, HomePanelHeader } from "./HomePanel";
 import { HomeUnreadSpaces } from "./HomeUnreadSpaces";
+import { HomePendingRequests } from "./HomePendingRequests";
 import { HomeVoiceCard } from "./HomeVoiceCard";
+import type { ContactSnapshot } from "../../bridge/backend";
 import { useUnreadSpaces } from "./useUnreadSpaces";
 import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 
 /**
  * Home's Attention panel (design-system 10.10, THEME2): the first of the
- * panels under the hero. With nothing to show it is a calm, centred
- * all-clear in the row; with something to show it takes the whole first row
+ * panels under the hero. With nothing to show it is not drawn at all (test
+ * 0.0.1 #37); with something to show it takes the whole first row
  * and, past a set height, scrolls inside it. In order (owner 2026-09-29): the
  * voice card while in a call, the attention items (friend requests and the
  * rest), then the Spaces with unread messages. "Refreshing" is not an
@@ -33,19 +33,24 @@ import { useScopedVoiceStore } from "../scopedSpaces/scopedVoiceStore";
 export function HomeAttention({
   accountId,
   items,
+  requests,
 }: {
   accountId: string;
   items: readonly HomeAttentionItem[];
+  /** Incoming friend requests, newest first: shown as rows (test 0.0.1 #102). */
+  requests: readonly ContactSnapshot[];
 }) {
-  const { localeTag, messages } = useI18n();
+  const { messages } = useI18n();
   const text = messages.home;
-  const shown = items.filter((item) => item.kind !== "refreshing");
+  // Requests are rows of their own, never a callout; refreshing is the status pill's.
+  const shown = items.filter((item) => item.kind !== "refreshing" && item.kind !== "pending-relationships");
   const inVoice = useScopedVoiceStore((state) => state.voice?.channel != null);
   const unread = useUnreadSpaces(accountId).rows;
-  const calm = shown.length === 0 && unread.length === 0 && !inVoice;
+  if (shown.length === 0 && unread.length === 0 && requests.length === 0 && !inVoice) return null;
   const splitHeadings = unread.length > 0 && (inVoice || shown.length > 0);
-  const attentionBadge = shown.length > 0
-    ? <HubBadge kind="attention" tone="warning" size="sm" value={shown.length} />
+  const count = shown.length + requests.length;
+  const attentionBadge = count > 0
+    ? <HubBadge kind="attention" tone="warning" size="sm" value={count} />
     : undefined;
 
   return (
@@ -54,51 +59,44 @@ export function HomeAttention({
       panel="attention"
       icon={<BellDot size={16} />}
       title={text.attention}
-      busy={!calm}
+      busy
       headerInBody={splitHeadings}
       meta={unread.length === 0 ? attentionBadge : undefined}
     >
-      {calm ? (
-        <div data-scope="home-attention" data-part="empty"
-          className="hub-empty-region hub-has-scope hub-scope-home-attention hub-has-part hub-part-empty"
+      <HubScrollArea tier="a" label={text.attention} className="home-attention-scroll">
+        <div data-scope="home-attention" data-part="stack"
+          className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-stack"
         >
-          <HubEmptyState kind="nothing-needs-you" size="inline" description={text.attentionEmpty} />
+          {(inVoice || shown.length > 0 || requests.length > 0) && (
+            <div data-scope="home-attention" data-part="now"
+              className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-now"
+            >
+              {splitHeadings && <HomePanelHeader id="home-attention-title" icon={<BellDot size={16} />} title={text.attention} />}
+              <HomeVoiceCard accountId={accountId} />
+              {shown.length > 0 && (
+                <ul data-scope="home-attention" data-part="list"
+                  className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-list"
+                >
+                  {shown.map((item) => (
+                    <li key={attentionKey(item)} data-scope="home-attention" data-part="item"
+                      className={
+                        "hub-has-scope " +
+                        "hub-scope-home-attention " +
+                        "hub-has-part " +
+                        "hub-part-item"
+                      }
+                    >
+                      <AttentionCallout accountId={accountId} item={item} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {requests.length > 0 && <HomePendingRequests accountId={accountId} requests={requests} />}
+            </div>
+          )}
+          {unread.length > 0 && <HomeUnreadSpaces accountId={accountId} rows={unread} headerMeta={attentionBadge} />}
         </div>
-      ) : (
-        <HubScrollArea tier="a" label={text.attention} className="home-attention-scroll">
-          <div data-scope="home-attention" data-part="stack"
-            className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-stack"
-          >
-            {(inVoice || shown.length > 0) && (
-              <div data-scope="home-attention" data-part="now"
-                className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-now"
-              >
-                {splitHeadings && <HomePanelHeader id="home-attention-title" icon={<BellDot size={16} />} title={text.attention} />}
-                <HomeVoiceCard accountId={accountId} />
-                {shown.length > 0 && (
-                  <ul data-scope="home-attention" data-part="list"
-                    className="hub-has-scope hub-scope-home-attention hub-has-part hub-part-list"
-                  >
-                    {shown.map((item) => (
-                      <li key={attentionKey(item)} data-scope="home-attention" data-part="item"
-                        className={
-                          "hub-has-scope " +
-                          "hub-scope-home-attention " +
-                          "hub-has-part " +
-                          "hub-part-item"
-                        }
-                      >
-                        <AttentionCallout accountId={accountId} item={item} localeTag={localeTag} />
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-            {unread.length > 0 && <HomeUnreadSpaces accountId={accountId} rows={unread} headerMeta={attentionBadge} />}
-          </div>
-        </HubScrollArea>
-      )}
+      </HubScrollArea>
     </HomePanel>
   );
 }
@@ -106,30 +104,13 @@ export function HomeAttention({
 function AttentionCallout({
   accountId,
   item,
-  localeTag,
 }: {
   accountId: string;
   item: HomeAttentionItem;
-  localeTag: string;
 }) {
   const { messages } = useI18n();
   const text = messages.home;
   switch (item.kind) {
-    case "pending-relationships":
-      return (
-        <HubCallout
-          tone="info"
-          icon={<Users aria-hidden="true" size={18} />}
-          title={text.pendingRelationships(formatNumber(item.count, localeTag, 0))}
-          actions={
-            <Link to={productRoutePaths.people} state={productLocationState(accountId)}>
-              {text.reviewAction}
-            </Link>
-          }
-        >
-          {text.pendingRelationshipsDetail}
-        </HubCallout>
-      );
     case "content-storage-degraded":
       return (
         <HubCallout
@@ -163,6 +144,7 @@ function AttentionCallout({
       );
     case "refresh-failed":
       return <RefreshFailedCallout code={item.code} />;
+    case "pending-relationships":
     case "refreshing":
       return null;
   }

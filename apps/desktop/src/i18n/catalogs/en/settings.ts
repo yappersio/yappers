@@ -18,6 +18,19 @@ export const settingsMessages = {
   downloadsConfirm: "Others can no longer download it from you.",
   downloadsChanged: "This file or your session changed. Refresh and try again.",
   downloadsRemoved: "File removed from this device.",
+  downloadsRemoveAll: "Remove all",
+  downloadsRemoveAllTitle: "Remove all files from this device?",
+  downloadsRemoveAllConfirm: "Files you sent stay. Others can no longer download the rest from you.",
+  downloadsRemovedAll: (removed: number, kept: number): string =>
+    kept > 0 ? `${removed} removed, ${kept} in use stay.` : `${removed} removed.`,
+  cacheTitle: "Cache",
+  cacheEmpty: "Nothing to clear.",
+  cacheClear: "Clear cache",
+  cacheConfirmTitle: "Clear the cache?",
+  cacheConfirm: (size: string): string =>
+    `Removes ${size} of other people's Space files from this device. Direct message files and your own uploads stay.`,
+  cacheCleared: (size: string, kept: number): string =>
+    kept > 0 ? `${size} freed, ${kept} in use stay.` : `${size} freed.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "This file is in use right now. Try again later."
@@ -46,7 +59,7 @@ export const settingsMessages = {
   accountBackupFriendsToggle: "Back up with friends",
   accountBackupFriendsOffTitle: "Stop backing up to friends?",
   accountBackupFriendsOffDescription:
-    "Your backup buddies stop keeping your backup, and you stop keeping theirs.",
+    "Your trusted friends stop keeping your backup, and you stop keeping theirs.",
   accountBackupFriendsOffConfirm: "Turn off",
   accountBackupBuddiesTitle: "Backup buddies",
   accountBackupBuddiesDescription: "Trusted friends keep each other's encrypted backups.",
@@ -54,16 +67,13 @@ export const settingsMessages = {
     `You keep backups for ${friends} ${friends === 1 ? "friend" : "friends"} (${size}).`,
   accountBackupWaitingUnlock: "Backup waiting for unlock.",
   accountBackupFinishPrompt: "Your backup file is ready to import.",
-  accountBackupNoFriends: "Add friends to choose backup buddies.",
+  accountBackupNoFriends: "Add friends to choose trusted friends.",
   accountBackupBuddyVerified: (ago: string) => `Holds your backup, verified ${ago}`,
   accountBackupBuddyVerifiedNow: "Holds your backup, verified just now",
   accountBackupBuddyMutual: "Trusts you back; not checked yet",
   accountBackupBuddyWaiting: "Waiting for them to trust you back",
   accountBackupBuddyTrustsYou: "Trusts you",
   accountBackupBuddyHolding: (size: string) => `You keep their backup (${size})`,
-  accountBackupStopTitle: (name: string) => `Stop trusting ${name}?`,
-  accountBackupStopDescription: "You stop keeping their backup, and they stop keeping yours.",
-  accountBackupStopConfirm: "Stop trusting",
   accountBackupBuddyFailed: (code: string) =>
     commandErrorMessage("en", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Back up now",
@@ -111,7 +121,7 @@ export const settingsMessages = {
   sectionDevices: "Devices",
   sectionDiagnostics: "Diagnostics",
   sectionAbout: "About",
-  sectionWorkspaces: "Workspaces",
+  sectionWorkspaces: "Canvas",
   sectionVoice: "Voice & audio",
   languageSectionTitle: "Language",
   languagePickerLabel: "App language",
@@ -122,6 +132,10 @@ export const settingsMessages = {
   },
   profileTitle: "Profile",
 
+  profileAccountId: "Your account ID",
+  profileAccountIdCopy: "Copy account ID",
+  profileAccountIdCopied: "Account ID copied",
+  profileAccountIdCopyFailed: "Couldn't copy. Select the ID and copy it.",
   profileBanner: "Banner",
   profileSaved: "Profile saved on this device.",
   profileSavedOffline: "Shared when you're back online.",
@@ -162,7 +176,6 @@ export const settingsMessages = {
 
   homePlace: "Home place",
 
-  autoTunedNote: "Chosen for this device's graphics.",
   keepChanges: "Keep changes",
   cancelPreview: "Cancel preview",
   /** The bar that keeps a previewed look (THEME2). */
@@ -176,18 +189,8 @@ export const settingsMessages = {
   appearanceSaveError: "Appearance couldn't be saved on this device.",
   privacyTitle: "Identity & privacy",
 
-  privacyRootTitle: "Recovery words",
-  privacyRoot: "Your recovery words control your account.",
-  privacyRestoreTitle: "Restoring from words",
-  privacyRestore: "Your recovery words bring back your account, not necessarily its history.",
-  privacyRelationshipTitle: "Contacts",
-  privacyRelationship:
-    "Only people you accept see your About and status. Others see just your name.",
-  privacyAddressTitle: "Your IP address",
-  privacyAddress: "Standard: faster, your contacts can see your IP. Private: always via relay.",
   contributionTitle: "File sharing",
   contributionDescription: "How much of others' files this device keeps and shares.",
-  contributionBoundary: "Keeps Space files available. DM files are never reshared. 0: never.",
   contributionSaved: "Sharing settings saved.",
   contributionRefreshPending: "Settings may have been saved. Showing the latest values.",
   voiceTitle: "Voice & audio",

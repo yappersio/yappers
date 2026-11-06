@@ -33,13 +33,11 @@
   gap: var(--hub-space-1);
 }
 header.hub-scope-shell.hub-part-titlebar :is(
-  .hub-scope-sysnav[data-fit-axis="horizontal"], [data-shell-part="search"],
   .hub-scope-voice-chip.hub-part-root, .hub-scope-status-pill.hub-part-root
 ) {
   block-size: var(--hub-header-control-h);
   align-self: center;
 }
-[data-shell-part="search"] { color: var(--hub-text-secondary); }
 
 /* The dock grows into the free middle; its places scroll before the navigation yields. */
 .hub-part-header-middle > .hub-scope-switcher.hub-part-root { gap: var(--hub-space-2); }

@@ -27,7 +27,7 @@ $artifacts = Join-Path $workspace "target/mobile-$kind/$stamp"
 New-Item -ItemType Directory -Path $artifacts -Force | Out-Null
 $environmentNames = @('ANDROID_HOME', 'ANDROID_NDK_HOME', 'NDK_HOME', 'CARGO_BUILD_JOBS',
     'CARGO_PROFILE_RELEASE_OPT_LEVEL', 'CARGO_PROFILE_RELEASE_DEBUG', 'CARGO_PROFILE_RELEASE_STRIP',
-    'ORG_GRADLE_PROJECT_hubReleaseBenchmark')
+    'ORG_GRADLE_PROJECT_hubReleaseBenchmark', 'YAPPERS_GOOGLE_SERVICES_JSON')
 $previousEnvironment = @{}
 foreach ($name in $environmentNames) { $previousEnvironment[$name] = [Environment]::GetEnvironmentVariable($name) }
 Push-Location $frontend
@@ -40,6 +40,19 @@ try {
     $env:CARGO_PROFILE_RELEASE_DEBUG = '0'
     $env:CARGO_PROFILE_RELEASE_STRIP = 'symbols'
     $env:ORG_GRADLE_PROJECT_hubReleaseBenchmark = $Benchmark.IsPresent.ToString().ToLowerInvariant()
+    # FCM push (m12): a release without the Firebase client config cannot receive any push. The 0.0.1
+    # APKs were built in a worktree, whose own .yappers folder had none, and shipped without it.
+    # Use YAPPERS_GOOGLE_SERVICES_JSON, else this checkout's .yappers, else the main checkout's.
+    if (!$env:YAPPERS_GOOGLE_SERVICES_JSON) {
+        $common = (& git -C $workspace rev-parse --path-format=absolute --git-common-dir 2>$null)
+        $candidates = @((Join-Path $workspace '.yappers/google-services.json'))
+        if ($common) { $candidates += (Join-Path (Split-Path -Parent $common) '.yappers/google-services.json') }
+        $found = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+        if ($found) { $env:YAPPERS_GOOGLE_SERVICES_JSON = $found }
+    }
+    if (!$env:YAPPERS_GOOGLE_SERVICES_JSON -or !(Test-Path -LiteralPath $env:YAPPERS_GOOGLE_SERVICES_JSON)) {
+        throw 'No Firebase client config: set YAPPERS_GOOGLE_SERVICES_JSON or put google-services.json in .yappers. Without it the APK gets no push.'
+    }
     if (!$PackageOnly) {
         # Windows PowerShell 5.1 turns the CLI's stderr Info lines into terminating errors under Stop.
         $ErrorActionPreference = 'Continue'
@@ -75,6 +88,9 @@ try {
         $badging = & $aapt dump badging $signed
         if ($LASTEXITCODE -ne 0 -or ($badging -match 'application-debuggable')) { throw 'APK must be a non-debuggable release.' }
         $badging | Set-Content -LiteralPath (Join-Path $artifacts "$flavor-manifest.txt") -Encoding utf8
+        # The google-services plugin writes google_app_id; without it FCM never starts (m12).
+        $resources = & $aapt dump resources $signed
+        if ($LASTEXITCODE -ne 0 -or !($resources -match 'string/google_app_id')) { throw 'APK has no Firebase config (google_app_id): it cannot receive push.' }
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         $archive = [System.IO.Compression.ZipFile]::OpenRead($signed)
         try {

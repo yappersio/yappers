@@ -7,7 +7,7 @@ vi.mock("../../features/messageBody/invitePreviewSession", () => ({
   },
 }));
 import { createHarness } from "./notificationHarness";
-import { ALICE, ME, directMessage } from "./notificationFixtures";
+import { ALICE, directMessage } from "./notificationFixtures";
 it("invite fingerprint/preview cannot delay that notice or later messages", async () => {
   let resolveHash: (value: string) => void = () => {};
   let resolvePreview: (value: { spaceId: string }) => void = () => {};

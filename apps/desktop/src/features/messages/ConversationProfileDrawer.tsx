@@ -181,7 +181,7 @@ export function ConversationProfileDrawer({
           <div data-scope="messages-profile" data-part="field" data-field="account"
             className="hub-has-scope hub-scope-messages-profile hub-has-part hub-part-field">
             <dt className="hub-visually-hidden">{messages.people.identity.hintsLabel}</dt>
-            <dd><PersonProfileBadges key={profile.accountId} accountId={profile.accountId} /></dd>
+            <dd><PersonProfileBadges key={profile.accountId} accountId={profile.accountId} name={name} /></dd>
           </div>
         }
       />

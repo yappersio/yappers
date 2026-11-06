@@ -18,8 +18,6 @@ export interface NewPasswordFieldsProps {
   mismatch: boolean;
   /** The words for a problem with the password itself (too long, empty), under its field. */
   passwordError?: string | null;
-  /** A form's own line under the repeat field (the backend's refusal). */
-  repeatError?: string | null;
   disabled?: boolean;
   autoFocus?: boolean;
   onRepeatBlur?(): void;
@@ -32,7 +30,6 @@ export function NewPasswordFields({
   onRepeatChange,
   mismatch,
   passwordError = null,
-  repeatError = null,
   disabled = false,
   autoFocus = false,
   onRepeatBlur,
@@ -68,7 +65,7 @@ export function NewPasswordFields({
       </div>
       <HubField
         label={text.repeatLabel}
-        error={mismatch ? text.mismatch : repeatError}
+        error={mismatch ? text.mismatch : null}
         messageLines={1}
       >
         <HubSecretField

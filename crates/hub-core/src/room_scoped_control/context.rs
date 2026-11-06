@@ -313,7 +313,10 @@ pub fn validate_revocation_cutoff_context(
         | DecodedRoomScopedControlAction::RoleUpdated(_)
         | DecodedRoomScopedControlAction::RoleDeleted(_)
         | DecodedRoomScopedControlAction::AdminRemoved(_)
-        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_) => (true, in_space),
+        | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
+        // ADR 0061: a category's reduction is a Space loss, recorded on
+        // demand in each channel that follows the category.
+        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_) => (true, in_space),
         DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_) => {
             (true, in_record_channel)
         }
@@ -403,6 +406,12 @@ pub fn validate_role_reference_context(
         })
         | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(
             RoomChannelPermissionOverrideSetAction {
+                target: RoomPermissionOverrideTarget::Role { role_id },
+                ..
+            },
+        )
+        | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(
+            RoomCategoryPermissionOverrideSetAction {
                 target: RoomPermissionOverrideTarget::Role { role_id },
                 ..
             },

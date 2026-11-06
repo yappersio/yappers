@@ -158,7 +158,7 @@ describe("isContactFriend", () => {
 });
 
 describe("a People row's menu", () => {
-  const all = { removeFriend: true, unblock: true };
+  const all = { removeFriend: true, unblock: true, removeIgnored: false };
 
   it("offers Remove friend for an accepted contact, before Block", () => {
     expect(contactMenuItemIds(contact("accepted"), all)).toEqual(["remove-friend", "block"]);
@@ -167,7 +167,7 @@ describe("a People row's menu", () => {
   it("offers it to nobody else, and only where the list can run it", () => {
     expect(contactMenuItemIds(contact("pending"), all)).toEqual(["ignore", "block"]);
     expect(contactMenuItemIds(contact("blocked"), all)).toEqual(["unblock"]);
-    expect(contactMenuItemIds(contact("accepted"), { removeFriend: false, unblock: true })).toEqual([
+    expect(contactMenuItemIds(contact("accepted"), { removeFriend: false, unblock: true, removeIgnored: false })).toEqual([
       "block",
     ]);
   });

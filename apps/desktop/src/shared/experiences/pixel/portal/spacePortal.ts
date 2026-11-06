@@ -64,7 +64,7 @@ function hold(element: Element, keyframes: Keyframe[], duration: number): LayerA
 }
 
 /** The meter fill's held steps for segments `first` to `last`, over a phase of `total` ms starting at `base` ms. */
-function meterSteps(card: CardLayers, first: number, last: number, total: number, base: number): Keyframe[] {
+function meterSteps(first: number, last: number, total: number, base: number): Keyframe[] {
   const at = meterFill;
   const keys: Array<readonly [number, { transform: string }]> = [[0, { transform: at(first - 1) }]];
   for (let segments = first; segments <= last; segments += 1) {
@@ -83,7 +83,7 @@ function phaseA(card: CardLayers | null): LayerAnimation[] {
     hold(card.copies[25], windows([[in25[0], in25[1]]], A, 0), A),
     hold(card.copies[50], windows([[in50[0], in50[1]]], A, 0), A),
     hold(card.copies[75], windows([[in75[0], in75[1]]], A, 0), A),
-    hold(card.fill, meterSteps(card, 1, METER_A, A, 0), A),
+    hold(card.fill, meterSteps(1, METER_A, A, 0), A),
   ];
 }
 
@@ -97,7 +97,7 @@ function phaseB(card: CardLayers | null): LayerAnimation[] {
     hold(card.copies[75], windows([[out75[0], out75[1]]], B, base), B),
     hold(card.copies[50], windows([[out50[0], out50[1]]], B, base), B),
     hold(card.copies[25], windows([[out25[0], out25[1]]], B, base), B),
-    hold(card.fill, meterSteps(card, METER_A + 1, 16, B, base), B),
+    hold(card.fill, meterSteps(METER_A + 1, 16, B, base), B),
     // Each copy's meter is full from the moment the last segment fills (0.784).
     ...card.fullFills.map((fill) => hold(fill, windows([[0.784, 2]], B, base), B)),
   ];
@@ -194,7 +194,7 @@ export function createRebuildDirector(options: RebuildOptions): PortalDirector {
       const found = await pictures(req, area, ctx, options.waitForPictures);
       const unpin = found.map((picture) => (picture === null ? () => undefined : textures.pin(picture.key)));
       const canvas = canvasLayer(ctx, area);
-      const input = () => ({ width: canvas.width, height: canvas.height, dpr: ctx.viewport.dpr });
+      const input = () => ({ width: canvas.width, height: canvas.height, dpr: 1 });
       let worker: WorkerCanvas;
       try {
         worker = await ctx.worker.attach(canvas, refOf(options.program, area, [req.from.place, req.to.place], found), { ...input(), bitmaps: await clones(found) });
@@ -225,7 +225,7 @@ export function createRebuildDirector(options: RebuildOptions): PortalDirector {
           return bitmap === null ? [] : [bitmap];
         });
         const params = refOf(options.program, area, [req.from.place, req.to.place], found).params ?? {};
-        const frame = program.create({ width: next.width, height: next.height, dpr: ctx.viewport.dpr, params, bitmaps });
+        const frame = program.create({ width: next.width, height: next.height, dpr: 1, params, bitmaps });
         frame(context as unknown as OffscreenCanvasRenderingContext2D, ms);
         next.style.visibility = "visible";
         canvas.style.visibility = "hidden";

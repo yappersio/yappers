@@ -292,3 +292,11 @@
     --_line: CanvasText;
   }
 }
+
+/* A Space's mark keeps its own shape on an invitation (test 0.0.1 #95): the box around it takes
+ * that shape, with no plate of its own, in every look. */
+.hub-scope-messages-invite.hub-part-icon:has(> .hub-scope-avatar):is([class*="hub-exp-"] *) {
+  border-radius: var(--hub-radius-avatar);
+  background: transparent;
+  box-shadow: none;
+}

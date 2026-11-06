@@ -52,6 +52,10 @@ pub(crate) enum Level {
 pub(crate) struct NoticeCopy {
     new_message: String,
     new_mention: String,
+    /// `{count}` new messages, for a summary whose text does not show.
+    new_messages: String,
+    /// `{count}` new messages with the newest `{text}`, for a summary that shows it.
+    summary_body: String,
     channel_title: String,
     channel_only_title: String,
     channel_body: String,
@@ -167,6 +171,9 @@ static POLICY: Mutex<Option<Arc<Policy>>> = Mutex::new(None);
 static BACKGROUND_SINCE_MS: AtomicU64 = AtomicU64::new(0);
 /// The newest message told of per conversation key, by the time it reached this device.
 static TOLD: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+/// How many messages each conversation's notice tells of since the app went to the background:
+/// a catch-up updates one notice per conversation ("3 new messages") instead of one each (m12).
+static TOLD_COUNTS: Mutex<Option<HashMap<String, u32>>> = Mutex::new(None);
 
 /// The webview's snapshot of the rules (see the module doc); `null` forgets it, and nothing
 /// notifies from here until the next one. The policy is kept first: a wake-interest failure
@@ -293,6 +300,43 @@ pub(crate) fn ios_caller(peer: &str, locked: bool) -> Option<String> {
 /// The window went to the background (`now_ms`) or came back (`None`).
 pub(crate) fn set_background(now_ms: Option<u64>) {
     BACKGROUND_SINCE_MS.store(now_ms.unwrap_or(0), Ordering::Release);
+    // Each background stay starts its own counts; on screen the app shows what is unread.
+    TOLD_COUNTS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+}
+
+/// Adds `fresh` newly told messages to `key`'s count; the conversation's count so far.
+fn count_told(key: &str, fresh: usize) -> u32 {
+    let mut counts = TOLD_COUNTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let counts = counts.get_or_insert_with(HashMap::new);
+    if counts.len() >= MAX_REMEMBERED && !counts.contains_key(key) {
+        counts.clear();
+    }
+    let count = counts.entry(key.to_owned()).or_default();
+    *count = count.saturating_add(u32::try_from(fresh.max(1)).unwrap_or(u32::MAX));
+    *count
+}
+
+/// `notice` as a summary of `count` messages: the count, with the newest text when it shows.
+/// A locked notice and a single message stay as they are.
+pub(crate) fn summarized(policy: &Policy, notice: Notice, count: u32) -> Notice {
+    if count <= 1 || notice.target.is_none() {
+        return notice;
+    }
+    let copy = &policy.copy;
+    let count = count.to_string();
+    let generic = notice.body == copy.new_message || notice.body == copy.new_mention;
+    let body = if generic {
+        render(&copy.new_messages, &[("count", &count)])
+    } else {
+        render(
+            &copy.summary_body,
+            &[("count", &count), ("text", &notice.body)],
+        )
+    };
+    Notice { body, ..notice }
 }
 
 /// Since when the app is in the background; `None` while the webview decides.
@@ -667,8 +711,8 @@ mod watcher {
 
     use super::{
         ChannelMessage, PAGE_MESSAGES, call_notice, channel_level, channel_notice, channel_subject,
-        direct_message_open, direct_notice, direct_open, first_tell, level_admits, news_from,
-        policy, shown_caller,
+        count_told, direct_message_open, direct_notice, direct_open, first_tell, level_admits,
+        news_from, policy, shown_caller, summarized,
     };
     use crate::{
         android_background,
@@ -752,10 +796,13 @@ mod watcher {
     }
 
     async fn direct(app: &AppHandle, account: &str, peer: &str, since: u64) {
+        // Never a text or an id in the log (m12).
         let Some(policy) = policy().filter(|policy| policy.account_id == account) else {
+            tracing::info!("background notice: suppressed, no notification policy from the app");
             return;
         };
         if !direct_open(&policy, peer) {
+            tracing::info!("background notice: suppressed by notification settings");
             return;
         }
         let state = app.state::<DesktopState>();
@@ -766,12 +813,19 @@ mod watcher {
             return;
         };
         if !direct_message_open(&policy, peer, text) {
+            tracing::info!("background notice: suppressed by notification settings");
             return;
         }
-        if !first_tell(&format!("dm:{peer}"), admitted, since) {
+        let key = format!("dm:{peer}");
+        let fresh = page.unread_incoming_since(news_from(&key, since));
+        if !first_tell(&key, admitted, since) {
+            tracing::debug!("background notice: already told");
             return;
         }
-        android_background::notify(account, &direct_notice(&policy, peer, text, locked(app)));
+        let count = count_told(&key, fresh);
+        tracing::info!(count, "background notice: direct message posted");
+        let notice = direct_notice(&policy, peer, text, locked(app));
+        android_background::notify(account, &summarized(&policy, notice, count));
     }
 
     async fn channel_message(
@@ -801,9 +855,20 @@ mod watcher {
         else {
             return;
         };
+        let from = news_from(&key, since);
+        let fresh = views
+            .iter()
+            .filter(|view| {
+                view.author_account_id != account
+                    && !view.blocked_author
+                    && view.available
+                    && view.received_at_ms >= from
+            })
+            .count();
         if !level_admits(level, mention) || !first_tell(&key, newest, since) {
             return;
         }
+        let count = count_told(&key, fresh);
         let message = ChannelMessage {
             sender: policy
                 .contacts
@@ -813,7 +878,8 @@ mod watcher {
             mention,
         };
         let notice = channel_notice(&policy, space, channel, &message, locked(app));
-        android_background::notify(account, &notice);
+        tracing::info!(mention, count, "background notice: channel message posted");
+        android_background::notify(account, &summarized(&policy, notice, count));
     }
 
     /// Rings for an incoming DM call while in the background; whether it rang.

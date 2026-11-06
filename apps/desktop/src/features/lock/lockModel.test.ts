@@ -142,11 +142,15 @@ describe("the clock", () => {
     expect(formatClockTime(afternoonUtc, "tr-TR", "UTC")).toBe("15:30");
   });
 
-  it("accepts a one-digit local hour, with or without a leading zero", () => {
-    // Noon UTC is 09:00 in Buenos Aires (UTC-3, no daylight saving): the audit host's zone, where
-    // the locale data may write "9:00" or "09:00" for Turkish.
+  it("writes a 24-hour clock's hour in two digits, also just after midnight (test 0.0.1 #31)", () => {
+    expect(formatClockTime(Date.UTC(2026, 10, 6, 0, 11), "tr-TR", "UTC")).toBe("00:11");
+    expect(formatClockTime(Date.UTC(2026, 10, 6, 0, 11), "en-US", "UTC")).toMatch(/^12:11\sAM$/u);
+  });
+
+  it("writes a one-digit local hour as the clock's style does", () => {
+    // Noon UTC is 09:00 in Buenos Aires (UTC-3, no daylight saving).
     const zone = "America/Argentina/Buenos_Aires";
-    expect(formatClockTime(noonUtc, "tr-TR", zone)).toMatch(/^0?9:00$/u);
+    expect(formatClockTime(noonUtc, "tr-TR", zone)).toBe("09:00");
     expect(formatClockTime(noonUtc, "en-US", zone)).toMatch(/^9:00\sAM$/u);
   });
 

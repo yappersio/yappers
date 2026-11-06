@@ -109,7 +109,8 @@ pub use packet::{
 };
 mod content;
 pub use content::{
-    ContentResourcePolicyInput, ContentResourcePreviewResponse, ContentResourceSettingsResponse,
+    ContentCacheClearedResponse, ContentCacheUsageResponse, ContentResourcePolicyInput,
+    ContentResourcePreviewResponse, ContentResourceSettingsResponse,
 };
 mod device_revocation;
 pub use device_revocation::{CurrentDeviceRevocationResponse, LocalDeviceBinding};
@@ -136,7 +137,9 @@ pub use attachment_selections::{
     DiscardSpaceAttachmentSelectionResponse, PickSpaceAttachmentsResponse,
 };
 mod composer_attachments;
-pub use composer_attachments::AttachmentSelectionBase;
+pub use composer_attachments::{
+    AttachmentSelectionBase, PASTED_HEADER, PasteProgress, pasted_header,
+};
 mod connected_peers;
 mod device;
 pub use connected_peers::ConnectedPeersResponse;
@@ -199,6 +202,8 @@ mod server_link;
 pub use server_link::{ServerLink, ServerLinkAppliedResponse, ServerLinkError, ServerLinkResponse};
 mod reporting;
 mod scoped_attachments;
+mod scoped_fetch_cancellation;
+use scoped_fetch_cancellation::ScopedFetchCancellations;
 mod scoped_channel_access;
 mod scoped_channel_permissions;
 mod scoped_dashboard;
@@ -226,18 +231,19 @@ use push_settings::DesktopPushSettings;
 pub use push_settings::{PushSettingsResponse, PushWakeResponse};
 mod short_codes;
 pub use scoped_attachments::{
-    ScopedAttachmentSelectionRef, ScopedCancelAttachmentWaitResponse,
-    ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
+    ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse, ScopedExportAttachmentResponse,
+    ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 pub use scoped_channel_access::{
     ScopedChannelAccessChoice, ScopedChannelAccessResponse, ScopedChannelGranteeInput,
 };
 pub use scoped_channel_permissions::{
-    ScopedChannelPermissionsResponse, ScopedPermissionTargetInput,
+    ScopedCategoryPermissionsResponse, ScopedChannelPermissionsResponse,
+    ScopedPermissionTargetInput,
 };
 pub use scoped_moderation::{
     ScopedPrunePreviewResponse, ScopedPurgePreviewResponse, ScopedSendPacingResponse,
-    ScopedSpaceModerationResponse,
+    ScopedSpaceBansResponse, ScopedSpaceModerationResponse,
 };
 pub use scoped_roles::{
     ScopedDefineRoleResponse, ScopedOperationsResponse, ScopedSpaceRolesResponse,
@@ -246,9 +252,9 @@ pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinGuardResponse,
     ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
-    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
-    ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse, ScopedRedeemJoinLinkResponse,
-    ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
+    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedMoveAndSyncResponse,
+    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
+    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{
@@ -271,9 +277,9 @@ pub use scoped_word_filter::{
 use screen_share::DesktopScreenShare;
 pub(crate) use screen_share::{CaptureGate, SharerSink, ViewerMessage, ViewerSink};
 pub use screen_share::{
-    CodecDto, PushOutcomeDto, ScreenShareSettingsResponse, ScreenShareStartedResponse,
-    ScreenShareStateResponse, ScreenShareStreamersResponse, ShareSettingsInput, SharerEventDto,
-    StreamPeerDto,
+    CodecDto, EncoderReportInput, PushOutcomeDto, ScreenShareSettingsResponse,
+    ScreenShareStartedResponse, ScreenShareStateResponse, ScreenShareStreamersResponse,
+    ShareSettingsInput, SharerEventDto, StreamPeerDto,
 };
 #[cfg(target_os = "macos")]
 pub use screen_share::{NativeShareInput, NativeUpdateInput};
@@ -327,9 +333,14 @@ pub struct DesktopState {
     /// The files the operating system dropped on the window, which a drop may add to a
     /// selection (test round 1, wave 4; see `state/composer_attachments.rs`).
     dropped_paths: Mutex<composer_attachments::DroppedPaths>,
+    pending_pastes: Mutex<composer_attachments::PendingPastes>,
     /// This session's running and failed DM file fetches (test round 1,
     /// T29h; see `state/dm_attachments.rs`).
     dm_attachment_transfers: Mutex<DmAttachmentTransfers>,
+    /// This session's running Space file fetches, which
+    /// `scoped_cancel_attachment_fetch` ends (see
+    /// `state/scoped_fetch_cancellation.rs`).
+    scoped_fetch_cancellations: ScopedFetchCancellations,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     device_revocation_notice: Mutex<Option<LocalDeviceBinding>>,
     device_revocation_events: tokio::sync::broadcast::Sender<CurrentDeviceRevocationResponse>,
@@ -1530,7 +1541,9 @@ impl DesktopState {
             ),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
             dropped_paths: Mutex::default(),
+            pending_pastes: Mutex::default(),
             dm_attachment_transfers: Mutex::new(DmAttachmentTransfers::default()),
+            scoped_fetch_cancellations: ScopedFetchCancellations::default(),
             content_resource_signals,
             device_revocation_notice: Mutex::new(None),
             device_revocation_events: tokio::sync::broadcast::channel(16).0,
@@ -2668,6 +2681,44 @@ impl DesktopState {
                 .app
                 .friend_private_decisions()
                 .ignore(device.signing_device(), peer_account, request_id, now_ms()?)
+                .map(|_| ());
+            device.lock();
+            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (result, mutation_revision)
+        };
+        self.commit_contact_mutation(context, result, mutation_revision)
+            .await
+    }
+
+    /// Takes an ignored request off the Ignored list (test 0.0.1 #62).
+    pub async fn remove_ignored_request(
+        &self,
+        peer_account_id: String,
+        request_id: String,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        let peer_account = parse_account_id(&peer_account_id)?;
+        let request_id = parse_request_id(&request_id)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
+        let device = self
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .map_err(map_device_unlock_error)?;
+        let (result, mutation_revision) = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                device.lock();
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            let result = self
+                .app
+                .friend_private_decisions()
+                .remove_ignored(device.signing_device(), peer_account, request_id, now_ms()?)
                 .map(|_| ());
             device.lock();
             let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;

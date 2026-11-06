@@ -25,6 +25,8 @@ internal object ColdPushNotifications {
     const val ACCEPT = "coldPushAccept"
     const val OPEN = "io.yappers.app.COLD_PUSH_ACCEPT"
     const val DISMISS = "io.yappers.app.COLD_PUSH_DISMISS"
+    /** A tap on the content-free message hint: open the newest conversation the fetch brings. */
+    const val OPEN_NEWEST = "io.yappers.app.COLD_PUSH_NEWEST"
     const val CALL_TAG = "cold-push-call"
     const val MESSAGE_TAG = "cold-push-message"
     private const val SLOT = "coldCallReceipt"
@@ -61,7 +63,8 @@ internal object ColdPushNotifications {
         val builder = NotificationCompat.Builder(copy, channel).setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title).setVisibility(NotificationCompat.VISIBILITY_PUBLIC).setOnlyAlertOnce(true)
         if (!calls) {
-            val open = PendingIntent.getActivity(c, ID, Intent(c, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            val open = PendingIntent.getActivity(c, ID, Intent(c, MainActivity::class.java).setAction(OPEN_NEWEST)
+                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val body = copy.getString(R.string.push_new_message)
             val notice = builder.setContentText(body).setContentIntent(open).setAutoCancel(true)

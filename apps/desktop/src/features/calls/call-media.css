@@ -1,50 +1,29 @@
 @layer hub.features {
-  .call-media-tile {
-    position: relative;
-    overflow: hidden;
-    min-width: 0;
-  }
-  .call-media-name {
-    position: absolute;
-    inset-inline: var(--hub-space-2);
-    bottom: var(--hub-space-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .call-surface ul[data-call-camera-grid] {
-    margin:0; padding:0; list-style:none;
-    display:grid;
-    max-inline-size:100%;
-    gap:var(--voice-gap);
-    grid-auto-rows:var(--call-picture-h);
-    grid-template-columns:repeat(var(--call-columns,1),minmax(0,1fr));
-  }
-  [data-call-camera-grid]:has(> :nth-child(2)) { --call-columns:2; }
-  [data-call-camera-grid]:has(> :nth-child(3)) { --call-columns:3; }
-  [data-call-camera-grid]:has(> :nth-child(4)) { --call-columns:4; }
-  [data-call-camera-grid]:has(> :nth-child(5)) { --call-columns:5; }
-  .call-surface[data-mobile] ul[data-call-camera-grid]:has(> :nth-child(2)) {
-    --call-columns:2;
-  }
-  .call-media-pager {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: var(--hub-space-3);
-  }
-}
-
-@layer hub.features {
+  /*
+   * The voice room's content edges (`--voice-room-inset`, and `--voice-room-inset-end` where the
+   * header ends on the shell's own control; each look's in skins/voice.css): the call bar's
+   * content, the grid, a focused picture and the strip all start and end on the stage header's.
+   */
   .call-strip {
     display:flex;
     align-items:center;
     gap:var(--hub-space-2);
     min-inline-size:0;
-    padding:var(--hub-space-1) var(--hub-space-2);
+    padding-block:var(--hub-space-1);
+    padding-inline:var(--voice-room-inset,var(--hub-space-2))
+      var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
     color:var(--hub-text-body);
     background:var(--hub-surface-reading-solid);
     border-block-end:1px solid var(--hub-line-default);
+  }
+  /* Over the stage the call bar is the page frame's own first row (0.0.1 test #126): the frame's
+   * surface, radius and edges, with one divider under it; never a second panel laid over the
+   * frame's corners. The notice slot gives it its whole width. */
+  .hub-scope-shell.hub-part-notice:has(.call-strip) {
+    padding:0;
+  }
+  .hub-scope-shell.hub-part-notice .call-strip {
+    background:transparent;
   }
   .call-strip-summary {
     display:flex;
@@ -87,7 +66,8 @@
     place-items:center;
     position:relative;
     border:2px solid transparent;
-    border-radius:50%;
+    /* The speaking ring takes the avatar's own shape (test 0.0.1 #132). */
+    border-radius:var(--hub-radius-avatar);
   }
   .call-strip-people > span[data-speaking] {
     border-color:var(--hub-voice-speaking);
@@ -123,26 +103,40 @@
     min-inline-size:48px;
     min-block-size:48px;
   }
+  /*
+   * The stage opens and closes on the compositor alone: it takes its room at once (one layout),
+   * and slides and fades in over it; closing slides and fades it out before it gives the room
+   * back. Nothing of the timeline or the grid is laid out again per frame.
+   */
   .call-expansion {
-    display:grid;
-    grid-template-rows:0fr;
     flex:none;
     min-block-size:0;
-    transition:grid-template-rows var(--hub-motion-fixed-180) ease;
-  }
-  .call-expansion[data-expanded="true"] {
-    grid-template-rows:1fr;
   }
   .call-expansion-inner {
     overflow:hidden;
     min-block-size:0;
+    container:call-stage / inline-size;
+    opacity:0;
+    transform:translateY(calc(-1 * var(--hub-space-3)));
+    transition:
+      opacity var(--hub-motion-fixed-180) ease,
+      transform var(--hub-motion-fixed-180) ease;
+  }
+  .call-expansion[data-expanded="true"] > .call-expansion-inner {
+    opacity:1;
+    transform:none;
   }
   .call-surface {
-    --voice-pitch:200px;
+    --voice-pitch:160px;
     --voice-gap:var(--hub-space-3);
-    --call-picture-h:min(26dvh,208px);
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    align-content:start;
+    row-gap:var(--hub-space-2);
     overflow:auto;
-    padding:var(--hub-space-2);
+    padding-block:var(--hub-space-2);
+    padding-inline:var(--voice-room-inset,var(--hub-space-2))
+      var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
   }
   /* A desktop stage takes the height its handle sets (`CallStageHandle`), and is the frame its
      rows are measured in. */
@@ -151,18 +145,105 @@
     block-size:var(--call-stage-h,auto);
   }
   .call-surface[data-mobile] {
-    --voice-pitch:100%;
+    --voice-pitch:calc((100% - var(--voice-gap)) / 2);
     max-block-size:min(38dvh,320px);
     border-block-end:1px solid var(--hub-line-default);
   }
-  /* A watched screen fills the visible stage; the people follow below it. */
-  .call-surface:has(> [data-scope="stream-frame"]) {
-    display:grid;
-    grid-template-rows:100% auto;
-    row-gap:var(--hub-space-2);
+  /*
+   * One enlarged picture (a camera, a watched screen) fills the stage; the others are a strip
+   * beside it on a desktop, below it on a phone.
+   */
+  .call-surface[data-focus] {
+    grid-template-rows:minmax(0,1fr) auto;
+    align-content:stretch;
+    overflow:hidden;
   }
-  .call-surface[data-mobile]:has(> [data-scope="stream-frame"]) {
+  .call-surface[data-focus]:not([data-mobile]) {
+    grid-template-columns:minmax(0,1fr) var(--voice-pitch);
+    grid-template-rows:minmax(0,1fr);
+    column-gap:var(--hub-space-2);
+  }
+  .call-surface[data-mobile][data-focus] {
     block-size:min(38dvh,320px);
+  }
+  .call-focus {
+    display:grid;
+    min-block-size:0;
+    min-inline-size:0;
+  }
+  .call-others {
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    align-content:start;
+    row-gap:var(--hub-space-2);
+    min-inline-size:0;
+    min-block-size:0;
+  }
+  /*
+   * The grid: compact cards from the start edge, a row's cards one height; cameras first, at their
+   * own 16:9 size (skins/voice.css).
+   */
+  .call-grid {
+    display:flex;
+    flex-wrap:wrap;
+    align-items:stretch;
+    justify-content:flex-start;
+    gap:var(--voice-gap);
+    margin:0;
+    padding:0;
+    list-style:none;
+  }
+  .call-grid > [data-video] {
+    order:-1;
+  }
+  /* A watched screen fills the room between the edges; only its letterbox shows black. */
+  .call-surface .hub-scope-stream-stage.hub-part-root {
+    inline-size:100%;
+    block-size:100%;
+  }
+  /* The others beside an enlarged picture: the same cards in one column (a row on a phone). */
+  .call-strip-list {
+    display:flex;
+    flex-direction:column;
+    gap:var(--voice-gap);
+    margin:0;
+    padding:0;
+    list-style:none;
+  }
+  .call-strip-list > .hub-scope-voice-tile.hub-part-root {
+    inline-size:auto;
+  }
+  .call-surface[data-focus]:not([data-mobile]) .call-others {
+    overflow-y:auto;
+    overscroll-behavior-block:contain;
+  }
+  .call-surface[data-mobile] .call-strip-list {
+    flex-direction:row;
+    overflow-x:auto;
+    overscroll-behavior-inline:contain;
+  }
+  .call-surface[data-mobile] .call-strip-list > .hub-scope-voice-tile.hub-part-root {
+    flex:none;
+    inline-size:var(--voice-pitch);
+  }
+  /* A narrow stage (a small window) keeps the strip below the picture, as a phone does. */
+  @container call-stage (max-width:560px) {
+    .call-surface[data-focus]:not([data-mobile]) {
+      grid-template-columns:minmax(0,1fr);
+      grid-template-rows:minmax(0,1fr) auto;
+    }
+    .call-surface[data-focus]:not([data-mobile]) .call-others {
+      overflow-y:visible;
+    }
+    .call-surface .call-strip-list {
+      flex-direction:row;
+      overflow-x:auto;
+      overscroll-behavior-inline:contain;
+    }
+    .call-surface .call-strip-list > .hub-scope-voice-tile.hub-part-root {
+      flex:none;
+      inline-size:var(--voice-pitch);
+    }
   }
   /* The stage's bottom edge: a full-width bar with a grip, never the native corner. */
   .call-stage-handle {
@@ -172,7 +253,9 @@
     cursor:row-resize;
     touch-action:none;
   }
+  /* The grip shows where the bar is meant for the pointer: under it, on focus, while dragged. */
   .call-stage-handle::after {
+    opacity:0;
     content:"";
     position:absolute;
     inset-block-start:50%;
@@ -184,59 +267,12 @@
     transform:translate(-50%,-50%);
   }
   .call-stage-handle:is(:hover,:focus-visible,[data-dragging])::after {
+    opacity:1;
     background:var(--hub-accent);
   }
   /* The house ring, drawn inside the bar (forced colours too): the expansion clips outside it. */
   .call-stage-handle {
     --hub-focus-offset:calc(-1 * var(--hub-focus-width));
-  }
-  .call-surface[data-mobile]:has([data-call-camera-grid] > :nth-child(3)) {
-    --call-picture-h:min(12dvh,100px);
-  }
-  .call-surface .call-media-tile {
-    flex:0 1 var(--voice-pitch);
-    inline-size:100%;
-    display:flex;
-    align-items:center;
-    justify-content:center;
-    block-size:var(--call-picture-h);
-    border-radius:var(--hub-radius-control);
-    background:var(--hub-surface-overlay);
-  }
-  /* The rings ride a layer over the picture, which covers an inset outline on the tile itself.
-     Keyboard focus shows over a speaker's ring, inside the tile so the stage's scroll keeps it. */
-  .call-media-tile::after {
-    content:"";
-    position:absolute;
-    inset:0;
-    border-radius:inherit;
-    pointer-events:none;
-  }
-  .call-media-tile[data-speaking]::after {
-    outline:2px solid var(--hub-voice-speaking);
-    outline-offset:-2px;
-  }
-  .call-media-tile:focus-visible::after {
-    outline:var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
-    outline-offset:calc(-1 * var(--hub-focus-width));
-  }
-  /* A focused speaker keeps the speaking ring and takes focus just inside it, so focus still
-     shows where both are the same colour (forced colours). */
-  .call-media-tile[data-speaking]:focus-visible::after {
-    border:2px solid var(--hub-voice-speaking);
-    outline-offset:calc(-2px - var(--hub-focus-width));
-  }
-  /* The tile's own ring (forced colours draw it in hub.a11y) sits where the layer's does. */
-  .call-media-tile:focus-visible {
-    --hub-focus-offset:calc(-1 * var(--hub-focus-width));
-    outline:none;
-  }
-  .call-media-tile:has(.hub-camera-self-tile) .call-media-name {
-    inset-inline-end:var(--hub-space-14);
-  }
-  .call-media-picture {
-    inline-size:100%;
-    block-size:100%;
   }
   .call-starting {
     display:flex;
@@ -246,27 +282,11 @@
     padding:var(--hub-space-2);
   }
   .call-strip-ptt { grid-column:1/-1; }
-  .call-media-pending {
-    position:absolute;
-    inset:0;
-    display:grid;
-    place-items:center;
-  }
-  .call-media-flags {
-    position:absolute;
-    inset-inline-end:var(--hub-space-2);
-    inset-block-start:var(--hub-space-2);
+  .call-media-pager {
     display:flex;
-    gap:var(--hub-space-1);
-    color:var(--hub-text-body);
-    background:var(--hub-surface-overlay);
-    border-radius:var(--hub-radius-control);
-  }
-  .call-surface .call-media-name {
-    padding:var(--hub-space-0-5) var(--hub-space-1);
-    border-radius:var(--hub-radius-control);
-    color:var(--hub-text-body);
-    background:var(--hub-surface-overlay);
+    align-items:center;
+    justify-content:center;
+    gap:var(--hub-space-3);
   }
   .call-chat-layout {
     display:flex;
@@ -286,11 +306,11 @@
     gap:var(--hub-space-2);
   }
   @media (prefers-reduced-motion:reduce) {
-    .call-expansion {
+    .call-expansion-inner {
       transition:none;
     }
   }
-  :root[data-hub-motion="reduced"] .call-expansion {
+  :root[data-hub-motion="reduced"] .call-expansion-inner {
     transition:none;
   }
 }

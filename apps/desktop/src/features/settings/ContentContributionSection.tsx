@@ -1,4 +1,5 @@
 import { Save } from "lucide-react";
+import { ClearCacheGroup } from "./ClearCacheGroup";
 import { DownloadsPanel } from "./DownloadsPanel";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { AutoDownloadSettings } from "./AutoDownloadSettings";
@@ -41,6 +42,7 @@ import {
   SettingsRow,
   SettingsSaveBar,
 } from "./SettingsPage";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 export function ContentContributionSection() {
   const session = useCurrentSession();
@@ -57,6 +59,9 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
   const [checking, setChecking] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [noticeCode, setNoticeCode] = useState<string | null>(null);
+  /** Bumped when files go: the cache size and the downloads list are read again. */
+  const [cacheVersion, setCacheVersion] = useState(0);
+  const [listVersion, setListVersion] = useState(0);
   const loadGeneration = useRef(0);
   const pendingRead = useRef<number | null>(null);
   const actionGeneration = useRef(0);
@@ -164,11 +169,6 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
       title={isMobileRuntime() ? text.mobileDataStorage : text.contributionTitle}
       description={text.contributionDescription}
     >
-      <p data-scope="settings-page" data-part="note" data-type="caption"
-        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note"
-      >
-        {text.contributionBoundary}
-      </p>
       {loading && settings === null && errorCode === null && (
         <p role="status" data-scope="settings-page" data-part="loading"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-loading"
@@ -191,7 +191,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
         <form data-scope="settings-contribution" data-part="form" aria-busy={saving || undefined} onSubmit={(event) => void save(event)}
           className="hub-has-scope hub-scope-settings-contribution hub-has-part hub-part-form"
         >
-          <SettingsGroup title={text.sharingTitle}>
+          <SettingsGroup title={text.sharingTitle} info={<HubTermTip term="contribution" />}>
             {/* HubSwitch already renders its own label and description (it is
                 a complete, self-labeled row by design); SettingsRow would
                 only repeat that text, so it is placed directly. */}
@@ -214,6 +214,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           <SettingsGroup title={text.resources}>
             <SettingsRow
               label={text.cacheSize}
+              info={<HubTermTip term="cache" />}
               description={text.cacheSizeDetail(
                 formatBytes(settings.ciphertextBytes, localeTag, messages.common.units),
               )}
@@ -357,7 +358,9 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
         </form>
       )}
       <AutoDownloadSettings />
-      <DownloadsPanel session={session} />
+      <ClearCacheGroup session={session} version={cacheVersion}
+        onCleared={() => { setCacheVersion((n) => n + 1); setListVersion((n) => n + 1); }} />
+      <DownloadsPanel session={session} reloadKey={listVersion} onRemoved={() => setCacheVersion((n) => n + 1)} />
     </SettingsPage>
   );
 }

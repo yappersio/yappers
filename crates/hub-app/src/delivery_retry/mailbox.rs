@@ -149,7 +149,48 @@ impl DeliveryRetry<'_> {
             != envelope.sender_manifest_id)
     }
 
+    /// [`Self::maintain_mailbox_copy_once`], with a DM copy's outcome logged at INFO under its
+    /// short delivery id (test 0.0.1 #52), so a log shows whether an offline friend's messages
+    /// reached the mailbox.
     pub(super) async fn maintain_mailbox_copy(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: &DeliveryMailboxTarget,
+        envelope: &hub_core::packet::PacketEnvelope,
+        now_ms: u64,
+    ) -> Result<MailboxMaintenance, DeliveryRetryError> {
+        let direct_message = crate::message_history::is_direct_message_packet(envelope);
+        let delivery = crate::latency_trace::Short(envelope.delivery_id.as_bytes());
+        if direct_message {
+            tracing::info!(%delivery, revision = envelope.delivery_revision,
+                "dm mailbox copy: submitted");
+        }
+        let result = self
+            .maintain_mailbox_copy_once(endpoint, target, envelope, now_ms)
+            .await;
+        if direct_message {
+            match &result {
+                Ok(MailboxMaintenance::Acknowledged) => {
+                    tracing::info!(%delivery, "dm mailbox copy: acknowledged");
+                }
+                Ok(MailboxMaintenance::NotDue) => {
+                    tracing::info!(%delivery, "dm mailbox copy: already held");
+                }
+                Ok(MailboxMaintenance::Failed) => {
+                    tracing::info!(%delivery, "dm mailbox copy: failed, retried later");
+                }
+                Ok(MailboxMaintenance::Refused) => {
+                    tracing::info!(%delivery, "dm mailbox copy: refused by the mailbox");
+                }
+                Err(error) => {
+                    tracing::info!(%delivery, %error, "dm mailbox copy: failed, still pending");
+                }
+            }
+        }
+        result
+    }
+
+    async fn maintain_mailbox_copy_once(
         &self,
         endpoint: &IrohEndpoint,
         target: &DeliveryMailboxTarget,
@@ -313,6 +354,32 @@ impl DeliveryRetry<'_> {
                     tracing::debug!(?error, "current contact mailbox attempt remains pending")
                 }
             }
+        }
+        // One line per copy, never an id (m12): where offline delivery stops in a log export.
+        if committed {
+            tracing::info!(
+                stores = actions.len(),
+                "mailbox copy: acknowledged by the mailbox"
+            );
+            // The sender's tick reads custody from the delivery projection: reread it now, or
+            // the screen keeps the clock until the peer's receipt (m12).
+            let _ = self.app.publish_state_invalidation(
+                key.account,
+                [crate::StateInvalidationScope::Delivery {
+                    peer_account_id: envelope.to_account,
+                    delivery_id: envelope.delivery_id,
+                }],
+            );
+        } else if refused {
+            tracing::info!(
+                stores = actions.len(),
+                "mailbox copy: refused by the mailbox"
+            );
+        } else {
+            tracing::info!(
+                stores = actions.len(),
+                "mailbox copy: not stored yet; will retry"
+            );
         }
         Ok(if committed {
             MailboxMaintenance::Acknowledged

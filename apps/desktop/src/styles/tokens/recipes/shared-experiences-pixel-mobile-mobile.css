@@ -13,8 +13,6 @@
     --hub-shadow-shared-experiences-pixel-mobile-mobile-5: inset var(--hub-px) 0 var(--pixel-bar-5); }
   .hub-exp-pixel .mobile-pixel-switch-sign {
     --hub-shadow-shared-experiences-pixel-mobile-mobile-6: 4px 4px var(--pixel-roof-900); }
-  .hub-exp-pixel .mobile-backdrop-card {
-    --hub-shadow-shared-experiences-pixel-mobile-mobile-7: 2px 2px var(--hub-line-strong); }
   .hub-exp-pixel .mobile-emoji-sheet {
     --hub-shadow-shared-experiences-pixel-mobile-mobile-8: 0 -3px var(--hub-line-strong); }
   .hub-exp-pixel .mobile-profile-header {

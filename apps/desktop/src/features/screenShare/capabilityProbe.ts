@@ -13,7 +13,7 @@
 //     probe finds that and falls back to VP8.)
 //   - The camera (a DM call's, `cameraPreset`): where the host allows it and the webview has
 //     `getUserMedia`, a frame source (track processor or video callbacks), WebCodecs and workers, the
-//     camera preset (720p at 15 fps) is probed like any other, H.264 only: a software VP8 encoder
+//     camera preset (720p at 30 fps) is probed like any other, H.264 only: a software VP8 encoder
 //     runs a phone hot.
 //   - The codecs this device decodes -- H.264 at 1080p30's level, and VP8 -- are what a watch tells
 //     the sharer, which refuses a viewer that decodes the codec it sends.
@@ -54,8 +54,11 @@ export interface ScreenShareCapabilities {
   cameraPreset: PresetCapability | null;
 }
 
-/** The camera's quality: 720p at most, 15 fps. */
-export const CAMERA_QUALITY = { resolution: "p720", frameRate: 15 } as const;
+/**
+ * The camera's quality: 720p at most, 30 fps, at the preset's 1.5 Mbit/s (up to its ceiling,
+ * down to 40% of it under congestion).
+ */
+export const CAMERA_QUALITY = { resolution: "p720", frameRate: 30 } as const;
 
 /** What the probe needs of the webview, so a test can stand in for it. */
 export interface ProbeEnvironment {
@@ -190,7 +193,10 @@ export async function probeScreenShareCapabilities(
   };
 }
 
-/** The camera preset with an H.264 encoder for it, or `null`. */
+/**
+ * The camera preset with an H.264 encoder for it, or `null`; with two temporal layers where that
+ * encoder takes them.
+ */
 async function probeCamera(
   presets: readonly ScreenSharePreset[],
   environment: ProbeEnvironment,
@@ -201,7 +207,13 @@ async function probeCamera(
   );
   if (preset === undefined) return null;
   const encoder = await chooseEncoder(preset, environment);
-  return encoder?.codec === "h264_annexb" ? { ...preset, encoder } : null;
+  if (encoder?.codec !== "h264_annexb") return null;
+  const layered: EncoderChoice = { ...encoder, scalabilityMode: "L1T2" };
+  const size = { width: preset.maxWidth, height: preset.maxHeight };
+  const takesLayers = await environment.encoderSupported(
+    encoderConfig(layered, size, preset.frameRate, preset.targetBps),
+  );
+  return { ...preset, encoder: takesLayers ? layered : encoder };
 }
 
 /** The preset of `resolution` at `frameRate`, if the host lists it. */

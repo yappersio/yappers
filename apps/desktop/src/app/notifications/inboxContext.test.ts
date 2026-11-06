@@ -1,8 +1,8 @@
 import { expect, it } from "vitest";
 import type { ScopedQueryEntry } from "../../features/scopedSpaces/scopedSpaceQueryStore";
-import { scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
+import { SCOPED_SPACE_LIST_KEY, scopedChannelsKey } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import { conversationKey } from "../../features/messages/conversationStore";
-import { inboxContexts } from "./inboxContext";
+import { inboxContextKeys, inboxContexts, pickEntries } from "./inboxContext";
 import type { InboxItem } from "./inboxModel";
 import { ALICE, ME, SPACE, GENERAL, directMessage, channelSummary } from "./notificationFixtures";
 
@@ -67,4 +67,14 @@ it("reads only the requested DM message instead of indexing all loaded text", ()
     },
   };
   expect(inboxContexts([row], {}, conversations, ME, true).get(row.id)).toBe("Requested");
+});
+
+it("names the entries the contexts read, and picks only those", () => {
+  const channel = item("channel", { type: "channel", space: SPACE, channel: GENERAL, message: "m", createdAt: 1 });
+  const direct = item("direct", { type: "direct", peer: ALICE, sequence: "7", createdAt: 1 });
+  const join = item("join", { type: "join", peer: ALICE, space: SPACE, requestedAt: 1 });
+  const keys = inboxContextKeys([channel, direct, join, channel], ME);
+  expect(keys.queries).toEqual([SCOPED_SPACE_LIST_KEY, scopedChannelsKey(SPACE)]);
+  expect(keys.conversations).toEqual([conversationKey(ME, ALICE)]);
+  expect(pickEntries({ a: 1, b: 2, c: 3 }, ["c", "a", "missing"])).toEqual({ c: 3, a: 1 });
 });

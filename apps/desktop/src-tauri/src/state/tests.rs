@@ -4292,14 +4292,23 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             .request_friend(friend_invite, "Account A".to_owned())
             .await
             .unwrap();
+        // Test 0.0.1 #52: a live request ends as DirectDelivered once B's device stored it;
+        // only a request that reached neither B nor a mailbox stays queued here.
         assert!(matches!(
             requested.delivery_path,
-            FriendDeliveryPathSnapshot::MailboxSubmitted
+            FriendDeliveryPathSnapshot::DirectDelivered
+                | FriendDeliveryPathSnapshot::MailboxSubmitted
                 | FriendDeliveryPathSnapshot::Deferred
                 | FriendDeliveryPathSnapshot::DirectOnly
         ));
         assert!(!requested.receipt_verified);
-        assert!(requested.outbox_pending);
+        assert_eq!(
+            requested.outbox_pending,
+            matches!(
+                requested.delivery_path,
+                FriendDeliveryPathSnapshot::Deferred | FriendDeliveryPathSnapshot::DirectOnly
+            )
+        );
         assert!(requested.delivery_id.is_none());
         assert!(requested.packet_id.is_none());
 

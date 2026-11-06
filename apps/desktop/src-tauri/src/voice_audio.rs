@@ -184,6 +184,12 @@ pub(crate) trait VoiceAudioStreams: Send {
     /// Stops the streams, leaving the media handle as it is, and reports the
     /// fault that stopped them first, if one did. Blocks until they stopped.
     fn shutdown(self: Box<Self>) -> Result<(), VoiceAudioError>;
+
+    /// Whether a microphone captures: the system default may find none, and the call is then
+    /// heard while this device stays silent.
+    fn has_microphone(&self) -> bool {
+        true
+    }
 }
 
 /// Devices a backend opened for the microphone test, running until shut

@@ -32,10 +32,12 @@
   :root[data-mobile-runtime] .hub-scope-people-stage.hub-part-body { inline-size: 100%; padding: 0; gap: 0; }
   :root[data-mobile-runtime] .hub-scope-person-section.hub-part-list { gap: 0; }
   :root[data-mobile-runtime] .group-chat-list { display: block; padding: 0; }
-  :root[data-mobile-runtime] .group-chat-row { border: 0; }
   :root[data-mobile-runtime] .group-row-meta { align-self: center; display: flex; flex-flow: row wrap; justify-content: end; align-content: center; gap: var(--hub-space-1); padding: 0; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); }
   :root[data-mobile-runtime] .group-row-meta time { flex-basis: 100%; text-align: end; }
-  :root[data-mobile-runtime] .group-row-flags { min-block-size: 0; }
-  :root[data-mobile-runtime] .group-row-flags:empty { display: none; }
-  :root[data-mobile-runtime] .group-unread[data-unknown] { min-inline-size: 0; inline-size: var(--hub-space-2); block-size: var(--hub-space-2); padding: 0; border-radius: 50%; }
+  /* The Chats tab's first-chat state (m8) fills the list down through its hosts and centres there. */
+  :root[data-mobile-runtime] .mobile-main-list:has(.group-chat-empty) { display: flex; flex-direction: column; }
+  :root[data-mobile-runtime] .mobile-main-list :is(:has(> .group-chat-empty), :has(> * > .group-chat-empty), :has(> * > * > .group-chat-empty)) {
+    display: flex; flex-direction: column; flex: 1 0 auto;
+  }
+  :root[data-mobile-runtime] .group-chat-empty.hub-scope-empty-state.hub-part-root { flex: 1 0 auto; align-content: center; margin: var(--hub-space-4); }
 }

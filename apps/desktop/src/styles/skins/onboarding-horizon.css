@@ -73,92 +73,65 @@
     text-transform: var(--hub-type-display-case);
   }
 
-  /* ---- progress: beacons on the horizon arc, each named beneath ---- */
+  /* ---- progress: beacons standing on the limb, the bird at the row's start (test 0.0.1 #112) ----
+     The topline is one row on the content edge: back, the bird, then the beacons. The limb is the
+     mockup's horizon: a sun-coloured line with its glow, bowed so the middle of the row is its
+     apex, every beacon standing on it (`--hub-step-position` from HubStepper). */
   .hub-scope-onboarding-card.hub-part-topline {
-    position: relative;
-    min-block-size: var(--hub-space-10);
+    display: flex;
+    align-items: center;
+    gap: var(--hub-space-3);
   }
 
   .hub-scope-onboarding-card.hub-part-progress {
-    position: absolute;
-    inset-inline: 0;
-    inset-block-start: 0;
-    justify-content: center;
+    flex: 1 1 auto;
+    justify-content: flex-start;
     margin: 0;
-    pointer-events: none;
-  }
-
-  /* The first step's wordmark takes its own row, the beacons theirs under it: the two never
-     overlap (F28). The card's frame keeps its size, so that step's padding gives the
-     second row its room. */
-  .hub-scope-onboarding-card.hub-part-root:has(.hub-part-topline > .hub-part-wordmark) {
-    --_pad-block: max(var(--hub-space-4), var(--onb-pad-block) - var(--hub-space-2));
-  }
-
-  .hub-scope-onboarding-card.hub-part-topline:has(> .hub-part-wordmark) {
-    display: grid;
-    justify-items: start;
-    row-gap: var(--hub-space-1);
-  }
-
-  .hub-scope-onboarding-card.hub-part-topline:has(> .hub-part-wordmark) > .hub-part-progress {
-    position: static;
-    justify-self: stretch;
-  }
-
-  .hub-scope-onboarding-card.hub-part-topline:has(> .hub-part-wordmark) .hub-scope-stepper.hub-part-root {
-    padding-block-start: 0;
   }
 
   .hub-scope-onboarding-card.hub-part-back {
     position: relative;
     z-index: var(--hub-layer-local-raised);
-    align-self: flex-start;
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
+    --_bow: var(--hub-space-2);
     position: relative;
-    align-items: flex-start;
-    gap: var(--hub-space-5);
-    padding-block-start: var(--hub-space-1);
+    align-items: center;
+    gap: var(--hub-space-4);
+    padding-block: var(--hub-space-1) calc(var(--_bow) + var(--hub-space-1));
   }
 
-  /* The limb the beacons stand on: a faint arc across the row. */
-  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::before {
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::before,
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::after {
     content: "";
     position: absolute;
-    inset-inline: calc(var(--hub-space-4) * -1);
-    inset-block: var(--hub-space-2) auto;
-    block-size: var(--hub-space-6);
-    border-block-start: 1px solid var(--hub-line-default);
+    inset-inline: calc(var(--hub-space-2) * -1);
+    inset-block-start: calc(50% - var(--_bow) / 2);
+    block-size: calc(var(--_bow) * 2);
     border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+    pointer-events: none;
+  }
+
+  /* The line itself, and its atmosphere a little wider and softer under it. */
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::before {
+    border-block-start: 1px solid var(--horizon-sun);
+    opacity: 0.55;
+  }
+
+  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root::after {
+    border-block-start: 4px solid var(--horizon-haze);
+    opacity: 0.16;
+    filter: blur(2px);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step {
-    flex-direction: column;
+    position: relative;
+    z-index: var(--hub-layer-local-raised);
     align-items: center;
     gap: var(--hub-space-1-5);
     color: var(--hub-text-tertiary);
-  }
-
-  /* The arc: the middle beacon at the apex, the outer ones lower. */
-  .hub-scope-onboarding-card
-    .hub-scope-stepper.hub-part-step:first-child:nth-last-child(5),
-  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:last-child:nth-child(5) {
-    transform: translateY(7px);
-  }
-
-  .hub-scope-onboarding-card
-    .hub-scope-stepper.hub-part-step:nth-child(2):nth-last-child(4),
-  .hub-scope-onboarding-card
-    .hub-scope-stepper.hub-part-step:nth-child(4):nth-last-child(2) {
-    transform: translateY(2px);
-  }
-
-  .hub-scope-onboarding-card
-    .hub-scope-stepper.hub-part-step:first-child:nth-last-child(3),
-  .hub-scope-onboarding-card .hub-scope-stepper.hub-part-step:last-child:nth-child(3) {
-    transform: translateY(4px);
+    translate: 0 calc((1 - sqrt(1 - var(--hub-step-position, 0) * var(--hub-step-position, 0))) * var(--_bow) * 2 - var(--_bow) / 2);
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-marker {
@@ -183,6 +156,8 @@
   }
 
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-label {
+    padding: 0 var(--hub-space-2);
+    background: var(--horizon-label-pool);
     font: var(--hub-type-micro);
     font-stretch: var(--hub-type-micro-stretch);
     letter-spacing: var(--hub-type-micro-tracking);

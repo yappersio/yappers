@@ -3,9 +3,11 @@ import { useEffect, useRef, useState } from "react";
 
 import type { MailboxTestResult } from "../../bridge/mailboxSettingsBridge";
 import type { ServerLinkApplied } from "../../bridge/serverLinkBridge";
+import { openExternalUrl } from "../../bridge/linkOpenerBridge";
 import { formatNumber } from "../../i18n/format";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { MessageCatalog } from "../../i18n/types";
+import { SERVER_GUIDE_URL } from "../../shared/links/externalLinks";
 import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -184,7 +186,14 @@ export function ServerLinkGroupView({
         ? copy.serverLinkError(test.error)
         : null;
   return (
-    <SettingsGroup title={copy.serverTitle} description={copy.serverHint}>
+    <SettingsGroup title={copy.serverTitle} description={<>
+      {copy.serverHint}{" "}
+      <HubButton type="button" variant="link" size="sm"
+        onClick={() => void openExternalUrl(SERVER_GUIDE_URL).catch(() => undefined)}
+      >
+        {copy.serverGuide}
+      </HubButton>
+    </>}>
       <div data-scope="settings-network" data-part="server-link"
         className="hub-has-scope hub-scope-settings-network hub-has-part hub-part-server-link"
       >

@@ -76,6 +76,14 @@ export function coalesceLoad(store: ScopedSpaceQueryStore, key: string, load: ()
   return flight.promise;
 }
 
+/**
+ * The load in flight for `key`, if any, to wait for without asking for another run (a reader that
+ * only looks at what that load brings, `readNewestScopedMessages`).
+ */
+export function flightOf(store: ScopedSpaceQueryStore, key: string): Promise<void> | null {
+  return flights.get(store)?.get(key)?.promise ?? null;
+}
+
 /** Whether a load for `key` is in flight (tests, the trace). */
 export function loadInFlight(store: ScopedSpaceQueryStore, key: string): boolean {
   return flights.get(store)?.has(key) === true;

@@ -8,8 +8,6 @@ import {
   scopedHeldMessages,
   scopedSetWordFilter,
   scopedWordFilter,
-  scopedWordFilterEntryFromLabel,
-  scopedWordFilterEntryLabel,
   type ScopedWordFilterRule,
 } from "./scopedWordFilterBridge";
 
@@ -77,18 +75,6 @@ describe("entry texts and labels", () => {
     // 64 bytes, not 64 characters: 33 two-byte letters are over the bound.
     expect(isScopedWordFilterEntryText("\u015f".repeat(32))).toBe(true);
     expect(isScopedWordFilterEntryText("\u015f".repeat(33))).toBe(false);
-  });
-
-  it("reads a trailing star as a prefix entry and writes it back", () => {
-    const prefix = scopedWordFilterEntryFromLabel("  salak* ", "hold");
-    expect(prefix).toEqual({ text: "salak", matchMode: "prefix", action: "hold" });
-    expect(scopedWordFilterEntryLabel(prefix!)).toBe("salak*");
-    const word = scopedWordFilterEntryFromLabel("spam", "mask");
-    expect(word).toEqual({ text: "spam", matchMode: "word", action: "mask" });
-    expect(scopedWordFilterEntryLabel(word!)).toBe("spam");
-    for (const label of ["*", "**", "sp*m", "  "]) {
-      expect(scopedWordFilterEntryFromLabel(label, "mask"), label).toBeNull();
-    }
   });
 });
 

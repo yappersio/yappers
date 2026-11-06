@@ -132,14 +132,6 @@
   }
 
   /* Only the current step is named; the others stay in the list for assistive technology. */
-  .hub-scope-onboarding-card
-    .hub-scope-stepper.hub-part-step:not([data-state="current"]) .hub-part-label {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
 
   /* ---- fields: white wells on the paper, the composer's hairline, drop and halo ---- */
   .hub-scope-onboarding-card

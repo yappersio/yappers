@@ -104,6 +104,16 @@ pub(super) async fn push(
             })
         })
         .await?;
+        // m12: the app rereads a message's tick on a `delivery` invalidation. Mailbox custody
+        // must publish one, or the sender's screen keeps the clock while the peer is offline.
+        poll(
+            exec,
+            &a.devices[0],
+            "delivery_invalidated",
+            json!({"deliveryId": sent["deliveryId"]}),
+            |v| v["invalidated"] == true,
+        )
+        .await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let attempts = gateway.attempts(token.as_bytes());
@@ -131,6 +141,22 @@ pub(super) async fn push(
         for d in &b.devices {
             wait_dm(exec, d, &aid, &nonce).await?;
         }
+        // m12: the sender's one tick ("sent", mailbox custody, checked above) turns into two
+        // ("delivered") once the woken receiver fetched the copy and receipted it.
+        poll(exec, &a.devices[0], "dm_activity", json!({}), |v| {
+            v["items"].as_array().is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["deliveryId"] == sent["deliveryId"]
+                        && matches!(
+                            item["localDelivery"]["progress"].as_str(),
+                            Some("delivered" | "read")
+                        )
+                })
+            })
+        })
+        .await?;
+        exec.log
+            .write(&json!({"event":"coverage_push_delivered", "generation":generation}));
         // Duplicate weak wakes must not create a duplicate logical message.
         call(exec, &b.devices[0], "push_test_wake", json!({})).await?;
         let page = call(exec, &b.devices[0], "dm_page", json!({"peer":aid})).await?;

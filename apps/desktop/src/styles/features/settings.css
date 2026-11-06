@@ -250,20 +250,54 @@
    header-to-content and content-to-edge gaps are the standard's, not a row's padding on top (a
    switch or slider row too, whose own padding rule is more specific). */
 .hub-scope-settings-page.hub-part-rows
-  > :is(*, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):first-child {
+  > :is(:not(.hub-scope-callout), .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):first-child {
   padding-block-start: 0;
 }
 
 .hub-scope-settings-page.hub-part-rows
-  > :is(*, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):last-child {
+  > :is(:not(.hub-scope-callout), .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):last-child {
   padding-block-end: 0;
+}
+
+/* A notice among the rows (#134): framed on the card's content edges, a row's padding away from
+   the rows around it, its own padding kept. */
+.hub-scope-settings-page.hub-part-rows > .hub-scope-callout.hub-part-root:not(:first-child) {
+  margin-block-start: var(--hub-space-3);
+}
+
+.hub-scope-settings-page.hub-part-rows > .hub-scope-callout.hub-part-root:has(+ :not(.hub-scope-callout)) {
+  margin-block-end: var(--hub-space-3);
+}
+
+/* A row right above a notice keeps its padding but drops its divider: the notice's frame divides. */
+.hub-scope-settings-page.hub-part-rows
+  > :is(.hub-part-row, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root):has(+ .hub-scope-callout) {
+  border-bottom: none;
+}
+
+.hub-scope-settings-page.hub-part-rows
+  > :is(.hub-part-row, .hub-scope-switch.hub-part-root, .hub-scope-slider.hub-part-root)
+  + .hub-scope-callout.hub-part-root {
+  margin-block-start: 0;
+}
+
+/* Notices in a row of their own: one small gap between them. */
+.hub-scope-settings-page.hub-part-rows > .hub-scope-callout.hub-part-root + .hub-scope-callout.hub-part-root {
+  margin-block-start: var(--hub-space-2);
 }
 
 .hub-scope-settings-page.hub-part-row-label {
   min-width: 0;
 }
 
-.hub-scope-settings-page.hub-part-row-label > :is(label, span) {
+/* The label and its (?) on one line; the label clips first. */
+.hub-scope-settings-page.hub-part-row-heading {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.hub-scope-settings-page.hub-part-row-heading > :is(label, span) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -333,6 +367,7 @@
   gap: var(--hub-space-3);
 }
 .downloads-heading h3, .downloads-meta { margin: 0; }
+.downloads-heading-actions { display: flex; align-items: center; gap: var(--hub-space-2); }
 .downloads-empty { margin: 0; color: var(--hub-text-muted); }
 .downloads-scroller { max-block-size: min(60dvh, 30rem); overflow-y: auto; overscroll-behavior: contain; }
 .downloads-files { position: relative; list-style: none; margin: 0; padding: 0; }
@@ -392,11 +427,6 @@
   }
 }
 
-.hub-scope-settings-page.hub-part-callout-list {
-  display: grid;
-  gap: var(--hub-space-3);
-}
-
 /* Read-only facts (Devices, About, the relay and mailbox status): a label and its value on one
    line, the value on the right. In a card the facts are its rows, divided like the others. */
 .hub-scope-settings-page.hub-part-diagnostics {
@@ -438,13 +468,6 @@
   text-align: end;
 }
 
-.hub-scope-settings-page.hub-part-note {
-  margin: 0;
-  padding: var(--hub-space-4);
-  border-inline-start: 2px solid var(--hub-border-interactive);
-  color: var(--hub-text-muted);
-}
-
 .hub-scope-settings-page.hub-part-loading {
   display: flex;
   align-items: center;
@@ -452,38 +475,7 @@
   color: var(--hub-text-muted);
 }
 
-.hub-scope-settings-page.hub-part-result {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--hub-space-2);
-  margin: 0;
-  padding: var(--hub-space-3);
-  border-inline-start: 2px solid currentColor;
-}
-
-.hub-scope-settings-page.hub-part-result[data-tone="success"] {
-  color: var(--hub-accent-primary);
-}
-
-.hub-scope-settings-page.hub-part-result[data-tone="warning"] {
-  color: var(--hub-state-warning);
-}
-
-.hub-scope-settings-page.hub-part-result[data-tone="error"] {
-  color: var(--hub-state-danger-text);
-}
-
-/* -- Appearance: home place thumbnails and the portal Play preview -- */
-
-img.hub-scope-settings-page.hub-part-home-place-thumb,
-span.hub-scope-settings-page.hub-part-home-place-thumb {
-  width: 28px;
-  height: 18px;
-  border-radius: var(--hub-radius-technical);
-  object-fit: cover;
-  background: var(--hub-surface-sunken);
-}
+/* -- Appearance: the portal Play preview -- */
 
 .hub-scope-settings-page.hub-part-portal-preview {
   display: flex;
@@ -764,35 +756,6 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
 }
 
 .hub-scope-settings-network.hub-part-server-link-result[data-tone="error"] {
-  color: var(--hub-state-danger-text);
-}
-
-/* -- Mailbox: the pasted route -- */
-
-.hub-scope-settings-mailbox.hub-part-form .hub-scope-text-area.hub-part-input {
-  font-family: var(--hub-font-mono);
-  overflow-wrap: anywhere;
-}
-
-/* The route's Test button and what its last test said, below the field. */
-.hub-scope-settings-mailbox.hub-part-route-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hub-space-2) var(--hub-space-3);
-}
-
-.hub-scope-settings-mailbox.hub-part-route-test {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.hub-scope-settings-mailbox.hub-part-route-test[data-tone="success"] {
-  color: var(--hub-accent-primary);
-}
-
-.hub-scope-settings-mailbox.hub-part-route-test[data-tone="error"] {
   color: var(--hub-state-danger-text);
 }
 

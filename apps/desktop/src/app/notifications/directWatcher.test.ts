@@ -6,6 +6,7 @@ import { CATCH_UP_DELAY_MS } from "../../features/messages/catchUpQueue";
 import { conversationKey } from "../../features/messages/conversationStore";
 import { NOW, conversationScope, createHarness, type Harness } from "./notificationHarness";
 import { ALICE, BOB, ME, contact, directMessage } from "./notificationFixtures";
+import { CATCH_UP_LAG_MS, createAwayWindows } from "./awayNews";
 
 /** A message the friend sent that this device admitted after the run started. */
 function newMessage(seq: number, text = "hi", overrides: Partial<ConversationMessageSnapshot> = {}) {
@@ -24,6 +25,40 @@ async function arrive(
 }
 
 describe("a direct message", () => {
+  it("notes quiet away news for a push-hint tap to open (m12)", async () => {
+    const awayArrival = vi.fn();
+    const harness = createHarness({ awayNews: () => true, awayArrival });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "while closed", { createdAtMs: NOW - 60_000 })]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(awayArrival).toHaveBeenCalledExactlyOnceWith({ kind: "direct", peerAccountId: ALICE }, NOW - 60_000);
+  });
+  it("raises nothing on mobile for a mailbox catch-up, one look per arriving message (m12)", async () => {
+    const away = createAwayWindows();
+    const harness = createHarness({ awayNews: (created, arrived, started) => away.isAway(created, arrived, started) });
+    await harness.start();
+    harness.world.focused = false;
+    const late = (seq: number) =>
+      newMessage(seq, `old ${seq}`, { createdAtMs: NOW + seq, admittedAtMs: NOW + seq + CATCH_UP_LAG_MS + 1_000 });
+    await arrive(harness, [late(5)]);
+    await arrive(harness, [late(6), late(5)]);
+    await arrive(harness, [late(7), late(6), late(5)]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(harness.sounds.play).not.toHaveBeenCalled();
+  });
+  it("stays silent on mobile when it came while the app was away, and still notifies live news (m2)", async () => {
+    const harness = createHarness({ awayNews: (atMs) => atMs < NOW + 100 });
+    await harness.start();
+    harness.world.focused = false;
+    await arrive(harness, [newMessage(5, "while away", { createdAtMs: NOW + 50 })]);
+    expect(harness.notifier.show).not.toHaveBeenCalled();
+    expect(harness.sounds.play).not.toHaveBeenCalled();
+    await arrive(harness, [newMessage(6, "live", { createdAtMs: NOW + 200 }), newMessage(5, "while away", { createdAtMs: NOW + 50 })]);
+    expect(harness.notifier.show).toHaveBeenCalledExactlyOnceWith({ title: "Alice", body: "live" });
+    expect(harness.sounds.play).toHaveBeenCalledExactlyOnceWith("direct");
+  });
+
   it("notifies an unfocused window: the sender as the title, the text as the body, the direct sound", async () => {
     const harness = createHarness();
     await harness.start();

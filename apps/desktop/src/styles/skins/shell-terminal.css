@@ -39,15 +39,19 @@
     flex-direction: column; justify-content: center;
     gap: var(--hub-space-0-5); block-size: calc(var(--hub-layout-chrome-h) - var(--hub-space-2));
     padding: var(--hub-space-1); background: none; }
+  /* Every Space tile is one box (0.0.1 test #29): a fixed width whatever its name's length, the
+   * name cut with an ellipsis; the hover dither and the selected frame both fill that box. */
+  .hub-scope-switcher.hub-part-item[data-switcher-item] {
+    inline-size: var(--hub-space-20); flex: none; }
+  .hub-scope-switcher.hub-part-item[data-switcher-item] .hub-part-label {
+    max-inline-size: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hub-scope-switcher.hub-part-item[aria-current="page"] {
     padding-inline: var(--hub-space-1); background: none;
-    box-shadow: none; }
+    box-shadow: inset 0 0 0 var(--hub-line-width) currentColor; }
   .hub-scope-switcher.hub-part-thumb {
     inline-size: var(--hub-space-8); block-size: var(--hub-space-8);
     color: var(--hub-text-on-chrome); background: none;
     box-shadow: none; overflow: visible; }
-  .hub-scope-switcher.hub-part-item[aria-current] .hub-part-thumb {
-    outline: var(--hub-line-width) solid currentColor; outline-offset: var(--hub-space-1); }
   .hub-scope-switcher.hub-part-root[data-density="names"] .hub-scope-switcher.hub-part-label {
     display: block; font: var(--hub-type-nav-item); font-stretch: var(--hub-type-nav-item-stretch); letter-spacing: var(--hub-type-nav-item-tracking); }
   /* The shared short tier is icon-only in Threshold. */
@@ -55,13 +59,16 @@
     .hub-scope-switcher.hub-part-label { display: none; }
   .hub-scope-switcher.hub-part-entry[data-partial] { opacity: 0; pointer-events: none; }
   .hub-scope-switcher:is(.hub-part-badge, .hub-part-voice) { inset-inline-end: 0; }
-  .hub-scope-switcher.hub-part-badge { inset-block-start: 0; }
+  /* The count hangs off the thumb's top-end corner, never over the initials, its top on the tile's
+     own top so the dock's scroller never cuts it (#83). */
+  .hub-scope-switcher.hub-part-badge { inset-block-start: 0; translate: 50% calc(-1 * var(--hub-space-1)); }
   .hub-scope-switcher.hub-part-voice { inset-block-end: 0; }
   .hub-scope-switcher.hub-part-item[data-join-requests]::before {
     inset-block-start: var(--hub-space-1); inset-inline-start: var(--hub-space-1); }
-  .hub-scope-switcher.hub-part-actions .hub-part-item,
-  .hub-scope-switcher[data-presentation="empty"] .hub-part-item {
-    block-size: var(--hub-header-control-h); flex-direction: row; }
+  /* "+" and its join are square header controls, not Space-wide tiles (0.0.1 test #116). */
+  .hub-scope-switcher.hub-part-actions .hub-part-item[data-switcher-item] {
+    inline-size: var(--hub-header-control-h); block-size: var(--hub-header-control-h);
+    justify-content: center; padding: 0; }
   .hub-scope-switcher .hub-part-item:hover {
     background-image: var(--terminal-checker);
     background-size: var(--hub-space-1) var(--hub-space-1); }
@@ -130,13 +137,17 @@
   .hub-scope-timeline.hub-part-older[data-state="loading"] { block-size: 0; padding: 0; }
   .hub-scope-timeline.hub-part-older[data-state="loading"] .hub-part-older-skeleton {
     display: none; }
-  .hub-scope-timeline.hub-part-date-divider { margin: var(--hub-space-1) var(--hub-space-6); }
+  /* Every day label, the first and the later ones, "today" and dated alike, stands at the
+     concept's right edge on the messages' own inset, on a line of its own above them, never drawn
+     over them (test 0.0.1 #97, #108). */
+  .hub-scope-timeline.hub-part-date-divider {
+    grid-template-columns: minmax(0, 1fr); justify-items: end;
+    margin: var(--hub-space-1) var(--hub-space-8); padding-inline: 0; }
   .hub-scope-timeline.hub-part-date-divider::before,
   .hub-scope-timeline.hub-part-date-divider::after { display: none; }
   .hub-scope-timeline.hub-part-item { position: relative; }
   .hub-scope-timeline.hub-part-item:first-child .hub-part-date-divider {
-    position: absolute; inset-block-start: var(--hub-space-4);
-    inset-inline-end: var(--hub-space-8); margin: 0; }
+    margin-block-start: var(--hub-space-4); }
   .hub-scope-message-group.hub-part-group {
     --hub-message-pad-inline: var(--hub-space-8); padding-block-start: var(--hub-space-7); }
   .hub-scope-timeline.hub-part-item:first-child .hub-scope-message-group.hub-part-group {
@@ -153,7 +164,7 @@
     --hub-composer-radius: var(--hub-radius-panel);
     --hub-composer-send-radius: var(--hub-radius-panel);
     --hub-composer-edge: inset 0 0 0 var(--hub-line-width) var(--hub-field-border);
-    margin: var(--hub-space-4) var(--hub-space-6) var(--hub-space-6); }
+    margin: var(--hub-space-4) 0 var(--hub-space-6); }
   .hub-scope-composer.hub-part-control { position: relative; }
   .hub-scope-composer textarea:focus:placeholder-shown { caret-color: transparent; }
   .hub-scope-composer textarea:focus:placeholder-shown::placeholder { color: transparent; }
@@ -165,17 +176,10 @@
     pointer-events: none; }
   .hub-scope-space-members.hub-part-header { background: var(--terminal-stipple-fill); }
   .hub-scope-space-members.hub-part-row { padding-inline: var(--hub-space-4); }
-  .hub-scope-space-members.hub-part-text {
-    display: grid; align-items: baseline;
-    grid-template-columns: minmax(0, max-content) minmax(0, 1fr); column-gap: var(--hub-space-1); }
-  .hub-scope-space-members.hub-part-name { grid-column: 1; }
-  .hub-scope-space-members.hub-part-role-chips { grid-column: 2; min-inline-size: 0; }
   .hub-scope-space-members.hub-part-role-chip {
     padding: 0; background: none;
     font: var(--hub-type-micro); color: var(--hub-text-secondary); }
-  .hub-scope-space-members.hub-part-sub { grid-column: 1 / -1; font: var(--hub-type-micro); }
-  .hub-scope-space-members:is(.hub-part-link, .hub-part-sub-path, .hub-part-sub-rtt) {
-    display: none; }
+  .hub-scope-space-members.hub-part-sub { font: var(--hub-type-micro); }
   .hub-scope-identity-strip.hub-part-root {
     min-block-size: var(--hub-space-12); padding: var(--hub-space-1) var(--hub-space-4);
     box-shadow: none; }
@@ -183,7 +187,7 @@
   .hub-scope-voice-panel.hub-part-controls {
     grid-template-columns: repeat(auto-fit, minmax(var(--hub-space-8), 1fr)); }
   .hub-scope-voice-panel [data-voice-part^="panel-"] { block-size: var(--hub-space-8); }
-  .hub-scope-join-requests-notice.hub-part-root {
+  :is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root {
     color: var(--hub-text-body); background: var(--hub-surface-raised); }
   /* Static one-bit chrome uses the shared glyphs and keeps their measured boxes. */
   .lucide, :is(.hub-scope-sysnav, .hub-scope-icon-button,
@@ -198,6 +202,11 @@
     background: var(--hub-terminal-ink);
     border: var(--hub-line-width) solid var(--hub-terminal-muted); }
   .hub-scope-voice-stage.hub-part-root { background: var(--hub-bg-window); }
+  /* A speaker in the call strip wears the stage's frame (0.0.1 test #132 follow-up): an ink
+     gap, then a 2 px paper square, the inverted edge every Threshold speaker wears. */
+  .call-strip-people > span[data-speaking] {
+    border-color: var(--hub-bg-window);
+    box-shadow: 0 0 0 var(--hub-voice-speaking-width-stage) var(--hub-voice-speaking); }
   .hub-scope-voice-stage.hub-part-top { display: none; }
   .hub-scope-voice-stage[data-crowd="few"] .hub-part-tiles {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -286,4 +295,25 @@
 }
 @keyframes terminal-art-shimmer {
   to { transform: translate(var(--hub-space-1), var(--hub-space-1)); }
+}
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+.hub-exp-terminal {
+  --hub-titlebar-hit-radius: 0;
+}
+
+/* The channel list's ink insets, which the join-requests notice over it shares (#87). */
+.hub-exp-terminal {
+  --hub-channel-list-ink-start: 21px;
+  --hub-space-nav-end-offset: 12px;
+  --hub-channel-list-ink-end: 23px;
+}
+
+/* The messages' geometry on a channel or a chat, for the skeleton, the start and the composer (#108):
+ * the avatar 32 px at the group's 32 px inset, the text 14 px after it. */
+.hub-exp-terminal [data-chat-surface]:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
+  --space-skeleton-x: var(--hub-space-8);
+  --space-skeleton-avatar: var(--hub-layout-msg-avatar);
+  --space-skeleton-gap: var(--hub-layout-msg-gap);
+  --space-start-mark-scale: 0.8;
 }

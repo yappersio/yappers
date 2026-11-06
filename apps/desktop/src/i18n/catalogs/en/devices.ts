@@ -140,6 +140,8 @@ export const deviceMessages = {
   pairNewDevice: "Pair new device",
 
   pairingCode: "Pairing code",
+  pairingConnecting: "Connecting…",
+  pairingCodeInvalid: "That isn't a pairing code. Copy the whole code from the new device.",
   pair: "Pair",
   status: (status: DeviceSnapshot["status"]): string => {
     switch (status) {

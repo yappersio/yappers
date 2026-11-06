@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { useGroupsCopy } from "../../groups/groupsCopy";
 import { placeOfSpace } from "../../../app/shell/spaceTravel";
 import { HubTimelinePolicyContext } from "../../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
 import { ConversationPanel } from "../../messages/ConversationPanel";
+import { CanvasChatSurface } from "../../messages/appearance/CanvasChatSurface";
 import { SpaceReplyJumpProvider } from "../../messageBody/replyJump";
 import { ScopedChannelView } from "../../scopedSpaces/ScopedChannelView";
 import { ScopedChannelSearchPanel } from "../../scopedSpaces/ScopedChannelSearchPanel";
@@ -51,13 +53,16 @@ export function useWorkspaceOnScreen(source: WorkspaceSource | null): void {
   }, [spaceId, channelId]);
 }
 
-/** Only mount for visible windows. Unmounting releases query readers, not the account call. */
+/**
+ * Only mount for visible windows. Unmounting releases query readers, not the account call. A chat
+ * window takes the reader's chat appearance (`CanvasChatSurface`).
+ */
 export function WorkspaceSourceContent(props: WorkspaceSourceContentProps) {
   const policy = useMemo(() => ({ windowing: "always" as const, announce: props.focused }), [props.focused]);
   const { source } = props;
   return <HubTimelinePolicyContext.Provider value={policy}>
-    {source.kind === "dm" ? <DirectContent {...props} peerId={source.peerId} />
-      : source.kind === "channel" || source.kind === "group" ? <ChannelContent {...props} />
+    {source.kind === "dm" ? <CanvasChatSurface accountId={props.accountId}><DirectContent {...props} peerId={source.peerId} /></CanvasChatSurface>
+      : source.kind === "channel" || source.kind === "group" ? <CanvasChatSurface accountId={props.accountId}><ChannelContent {...props} /></CanvasChatSurface>
       : source.kind === "voice" || source.kind === "stage" ? <WorkspaceVoiceContent {...props} />
       : source.kind === "share" ? <WorkspaceShareContent {...props} />
       : <WorkspaceSourceInspector {...props} source={source.source} kind={source.kind} />}
@@ -78,6 +83,7 @@ function DirectContent({ accountId, contacts, canonicalRevision, onSnapshot, foc
 
 function ChannelContent({ source, accountId, contacts, focused, searchQuery = "", onSearchCount, onSearchClose }: WorkspaceSourceContentProps) {
   const { messages, localeTag } = useI18n();
+  const groupCopy = useGroupsCopy();
   const data = useWorkspaceScopedData(accountId, source);
   const { spaceId, channelId, channel, group, space, members, roles, localName } = data;
   const key = scopedChannelMessagesKey(spaceId, channelId);
@@ -116,9 +122,9 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   useEffect(() => { onSearchCount?.(query ? search?.results.length ?? 0 : 0); }, [query, search?.results.length, onSearchCount]);
   const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(shownMembers ?? []) }), [accountId, localName, messages.messages.authorYou, contacts, shownMembers]);
   if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;
-  if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group?.name ?? channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{localeTag.startsWith("tr") ? "Sohbete dön" : "Back to chat"}</HubButton>}</div>;
+  if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{localeTag.startsWith("tr") ? "Sohbete dön" : "Back to chat"}</HubButton>}</div>;
   const isGroup = source.kind === "group";
   return <SpaceReplyJumpProvider value={operation => jump({ createOperationId: operation })}>
-    <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: group.name } : channel} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={shownMembers} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
+    <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} group={isGroup} composerPlaceholder={isGroup ? groupCopy.messagePlaceholder : undefined} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: data.name } : channel} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={shownMembers} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
   </SpaceReplyJumpProvider>;
 }

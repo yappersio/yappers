@@ -17,6 +17,7 @@ import { MobileFriendCode } from "./MobileFriendCode";
 import { useMobileHomeSpaces } from "./useMobileHomeSpaces";
 import { useMobileHomeCopy } from "./mobileHomeCopy";
 import "./MobileHome.css";
+import { clockTimeFormat } from "../i18n/format";
 
 export function MobileHome({ accountId, profile, contacts, backend, refreshState }: {
   accountId: string; profile: ProfileSnapshot | null; contacts: readonly ContactSnapshot[];
@@ -88,7 +89,7 @@ function MobileHomeRecentMessages({ accountId, contacts }: { accountId: string; 
     {rows.map(({ contact, summary }) => <Link key={contact.accountId} className="mobile-home-dm" to={buildConversationRoute(contact.accountId)} state={productLocationState(accountId)}>
       <HubAvatar seed={contact.accountId} name={contact.profile?.displayName ?? copy.friend} size="md" standalone={false} />
       <span className="mobile-home-dm-copy"><strong dir="auto">{contact.profile?.displayName ?? copy.friend}</strong><small dir="auto">{summary.preview ?? ""}</small></span>
-      <span className="mobile-home-dm-meta">{summary.updatedAt !== null && <time dateTime={new Date(summary.updatedAt).toISOString()}>{new Intl.DateTimeFormat(localeTag, { hour: "numeric", minute: "2-digit" }).format(summary.updatedAt)}</time>}
+      <span className="mobile-home-dm-meta">{summary.updatedAt !== null && <time dateTime={new Date(summary.updatedAt).toISOString()}>{clockTimeFormat(localeTag).format(summary.updatedAt)}</time>}
         {summary.unread > 0 && <span className="mobile-home-count">{summary.unread}{summary.unreadPartial ? "+" : ""}</span>}
       </span>
     </Link>)}

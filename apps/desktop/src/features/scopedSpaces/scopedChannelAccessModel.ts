@@ -47,21 +47,6 @@ function grantableMember(member: ScopedSpaceMember): boolean {
   return !member.isOwner && !member.isAdmin;
 }
 
-/**
- * The members and roles a new private channel's picker offers: every role,
- * then every member but the local account -- whose own read-write grant the
- * creation always authors -- the owner and the Admins.
- */
-export function scopedCreationGranteeOptions(
-  members: readonly ScopedSpaceMember[],
-  roles: readonly ScopedRoleSummary[],
-): ScopedChannelGrantee[] {
-  return [
-    ...roles.map(roleGrantee),
-    ...members.filter((member) => !member.isLocal && grantableMember(member)).map(memberGrantee),
-  ];
-}
-
 /** The access choice of a new channel: open to every member, or private to the members and roles `chosen` names. */
 export function scopedChannelAccessChoice(
   isPrivate: boolean,

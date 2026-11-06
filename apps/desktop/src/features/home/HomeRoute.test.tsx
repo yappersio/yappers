@@ -160,15 +160,22 @@ describe("HomeRoute hero", () => {
 });
 
 describe("HomeRoute attention", () => {
-  it("shows nothing needs you when there is no attention item", () => {
+  it("draws no attention panel when nothing needs you (test 0.0.1 #37)", () => {
     const html = render(null, [], devices(), backend());
-    expect(html).toContain("Nothing needs you");
+    expect(html).not.toContain('data-panel="attention"');
   });
 
-  it("surfaces pending relationships with a Review link to People", () => {
+  it("lists a pending request as a row with Accept and Ignore (test 0.0.1 #102)", () => {
     const html = render(null, [contact("b".repeat(64), "pending", "Kenji")], devices(), backend());
-    expect(html).toContain("1 pending request");
-    expect(byRole(html, "link", "Review")?.attrs.href).toBe("/people");
+    expect(html).toContain("Friend requests");
+    expect(byRole(html, "button", "Accept Kenji")).not.toBeNull();
+    expect(byRole(html, "button", "Ignore")).not.toBeNull();
+  });
+
+  it("links the rest of more than three requests to People's Pending", () => {
+    const pending = ["b", "c", "d", "e"].map((letter) => contact(letter.repeat(64), "pending", letter));
+    const html = render(null, pending, devices(), backend());
+    expect(byRole(html, "link", "All (4)")?.attrs.href).toBe("/people/pending");
   });
 
   it("surfaces degraded content storage with a Settings link", () => {
@@ -195,7 +202,7 @@ describe("HomeRoute attention", () => {
     // deriveHomeAttention (frozen) still emits a "refreshing" item; the status
     // pill owns that state (design-system 10.10), so HomeAttention filters it.
     expect(html).not.toContain("Refreshing canonical state");
-    expect(html).toContain("Nothing needs you");
+    expect(html).not.toContain('data-panel="attention"');
   });
 });
 
@@ -207,10 +214,10 @@ describe("HomeRoute nav", () => {
       devices(),
       backend(),
     );
-    const peopleList = partOf(html, "home-nav", "section-title");
-    expect(peopleList).not.toBeNull();
-    expect(html).toContain("Mira");
-    expect(html).not.toContain("Yuki");
+    const nav = html.slice(0, html.indexOf('data-scope="home" data-part="root"'));
+    expect(partOf(html, "home-nav", "section-title")).not.toBeNull();
+    expect(nav).toContain("Mira");
+    expect(nav).not.toContain("Yuki");
   });
 
   it("shows the empty note when there are no accepted people", () => {

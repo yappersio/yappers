@@ -5,17 +5,18 @@ import type { MessageAuthor } from "../shared/ui/composite/HubMessageGroup";
 import "./MobileChatMessages.css";
 
 /** Mobile group chrome; projection, grouping, row actions and virtualization stay shared. */
-export function MobileChatGroup({ author, time, own, onOpenAuthor, headerId, authorId, timeId, children }: {
+export function MobileChatGroup({ author, time, own, onOpenAuthor, menuProps, headerId, authorId, timeId, children }: {
   author: MessageAuthor; time: { label: string; dateTime: string }; own: boolean; onOpenAuthor?(): void;
+  menuProps?: HTMLAttributes<HTMLElement>;
   headerId: string; authorId: string; timeId: string; children: ReactNode;
 }) {
   const { messages } = useI18n();
   const avatar = <HubAvatar name={author.name} seed={author.seed} image={author.image ?? null} size="lg" standalone={false} />;
   return <div role="group" aria-labelledby={headerId} className="mobile-chat-group" data-scope="message-group" data-part="group" data-own={own || undefined}>
     <div className="mobile-chat-avatar">{onOpenAuthor ? <button type="button" aria-label={messages.messages.openProfile(author.name)}
-      data-focus-origin="person-profile-trigger" onClick={onOpenAuthor}>{avatar}</button> : avatar}</div>
+      data-focus-origin="person-profile-trigger" onClick={onOpenAuthor} {...menuProps}>{avatar}</button> : avatar}</div>
     <div id={headerId} className="mobile-chat-author-line">
-      {onOpenAuthor ? <button id={authorId} type="button" onClick={onOpenAuthor} data-focus-origin="person-profile-trigger"
+      {onOpenAuthor ? <button id={authorId} type="button" onClick={onOpenAuthor} {...menuProps} data-focus-origin="person-profile-trigger"
         className="mobile-chat-author" data-user-text="" style={{ color: author.color ?? undefined }}>{author.name}</button>
         : <span id={authorId} className="mobile-chat-author" data-user-text="" style={{ color: author.color ?? undefined }}>{author.name}</span>}
       {author.badge}

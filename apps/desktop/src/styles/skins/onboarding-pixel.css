@@ -54,7 +54,6 @@
 
   /* Seven steps on one line in both languages: the meter keeps tight gaps (UI polish pass). */
   .hub-scope-onboarding-card .hub-scope-stepper.hub-part-root {
-    flex-wrap: wrap;
     gap: var(--hub-space-2);
   }
 

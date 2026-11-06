@@ -137,7 +137,7 @@ describe("turning a trigger on", () => {
       confirmLabel: "Turn on",
       tone: "danger",
     });
-    expect(confirms[0]?.description).toContain("erases this device");
+    expect(confirms[0]?.description).toContain("deletes Yappers data on this device");
     expect(confirms[0]?.description).toContain("can't be undone");
     expect(confirms[0]?.description).toContain("shortcut plus your app password");
     expect(deps.setPanic).toHaveBeenCalledWith("hub-preview", "Control+Alt+KeyP", WORDS);
@@ -296,7 +296,7 @@ describe("the duress password", () => {
     const { flow, deps, confirms } = setup();
     expect(await flow.submit(duress("second", "second"))).toEqual({ kind: "done", mode: "on" });
     expect(confirms[0]).toMatchObject({ title: "Turn on the duress password?", tone: "danger" });
-    expect(confirms[0]?.description).toContain("silently erases this device");
+    expect(confirms[0]?.description).toContain("silently deletes Yappers data on this device");
     expect(deps.setDuress).toHaveBeenCalledWith("hub-preview", "second", WORDS);
   });
 
@@ -335,7 +335,7 @@ describe("the inactivity wipe", () => {
       proof: WORDS,
     });
     expect(result).toEqual({ kind: "done", mode: "on" });
-    expect(confirms[0]?.description).toContain("erased if not unlocked in time");
+    expect(confirms[0]?.description).toContain("deleted if it isn't unlocked in time");
     expect(deps.setInactivity).toHaveBeenCalledWith("hub-preview", 14, WORDS);
   });
 

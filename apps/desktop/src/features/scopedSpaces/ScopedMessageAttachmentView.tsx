@@ -27,7 +27,7 @@ import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMe
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
 import { downloadRunningLine } from "../downloads/downloadText";
 import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
-import { cancelScopedAttachmentWait, downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
+import { cancelScopedAttachmentFetch, cancelScopedAttachmentWait, downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
@@ -71,9 +71,10 @@ export function scopedAttachmentViewerSource(
 }
 
 /**
- * One received attachment as P1E's fixed-size card (design-system 6.49,
- * Appendix B): eligible images and user-requested audio get a reserved
- * inline preview; the card's meta line gives the file's type, its size and, for a
+ * One received attachment as its compact card (test 0.0.1 #105): a picture or a
+ * video is the attachment itself with the card as a band over it, audio a player
+ * pill, a small text file a row with its preview toggle, anything else one row
+ * (`InlineAttachmentMedia`). The card's meta line gives the file's size and, for a
  * file already on this device, "On device"; the action is an icon button
  * -- `available` saves to a folder the user picks, `not_downloaded` fetches
  * its ciphertext (the channel's invalidation then refetches the page and
@@ -81,8 +82,8 @@ export function scopedAttachmentViewerSource(
  * `pending` and `invalid` show a label in the same fixed action box. A file
  * `waiting` for a holder -- its fetch found none online, and the backend
  * fetches it on its own -- says so in the message line, never as a failure,
- * and its action cancels the wait. Saved
- * and error notes open the card's message line. A file that is on this
+ * and its action cancels the wait. Error notes open the card's message line,
+ * and a saved file says so in a toast. A file that is on this
  * device also opens the attachment viewer when the card is pressed (a layer
  * over the card, under its Save button and before it in the tab order); the
  * viewer mounts on the first opening and stays, so its window can play its
@@ -98,11 +99,11 @@ export function scopedAttachmentViewerSource(
  * newer action drops an older one's result: a card hidden with its Space
  * still finishes what it started.
  *
- * Relay's mockup also wears the file's kind as a small tag on the icon's
- * corner and a seeded barcode before the download rail (batch-A gate
- * P3-V-5); the barcode is the pack's own Texture slot (`useDecor("Texture")`,
- * `kind: "barcode"`), seeded from the attachment's origin operation id so it
- * never changes while the attachment does not. Other looks draw neither.
+ * Relay's mockup also wears a seeded barcode before the download rail of a
+ * plain file row (batch-A gate P3-V-5); the barcode is the pack's own Texture
+ * slot (`useDecor("Texture")`, `kind: "barcode"`), seeded from the attachment's
+ * origin operation id so it never changes while the attachment does not. Other
+ * looks draw none.
  */
 export function ScopedMessageAttachmentView({
   accountId,
@@ -138,7 +139,7 @@ export function ScopedMessageAttachmentView({
   const Texture = useDecor("Texture");
   const [exporting, setExporting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const [note, setNote] = useState<{ tone: "positive" | "danger"; text: string } | null>(null);
+  const [note, setNote] = useState<{ tone: "danger"; text: string } | null>(null);
   const [viewer, setViewer] = useState<"never" | "open" | "closed">("never");
   const openRef = useRef<HTMLButtonElement | null>(null);
   const generation = useRef(0);
@@ -173,6 +174,7 @@ export function ScopedMessageAttachmentView({
     async () => {
       const result = await downloadScopedAttachment(spaceId, channelId, createOperationId,
         attachment.originOperationId, purpose, expected);
+      if (!result.ok && result.cancelled === true) return "cancelled";
       if (!result.ok) failure = result.errorCode;
       return !result.ok ? "failed" : result.waiting ? "dropped" : "done";
     });
@@ -181,11 +183,14 @@ export function ScopedMessageAttachmentView({
     return outcome === "done";
   }
 
+  // A running fetch is stopped (its own download then settles as cancelled and the card reads not
+  // downloaded again); a file waiting for a holder only ends its wait.
   async function cancelWait(): Promise<void> {
     if (cancelling || !actionTarget.isCurrent()) return;
     const mine = generation.current;
     setCancelling(true);
-    const result = await cancelScopedAttachmentWait(spaceId, channelId, attachment.originOperationId);
+    const cancel = running === undefined ? cancelScopedAttachmentWait : cancelScopedAttachmentFetch;
+    const result = await cancel(spaceId, channelId, attachment.originOperationId);
     if (mine !== generation.current) return;
     setCancelling(false);
     if (!result.ok) toast.show({ tone: "danger", title: text.errorMessage(result.errorCode) });
@@ -203,8 +208,7 @@ export function ScopedMessageAttachmentView({
     if (!result.ok) setNote({ tone: "danger", text: result.message });
     else if (result.destination !== null) {
       const savedLabel = mobileAttachmentRuntime() ? messages.viewer.mobileSaved : text.attachmentSaved(result.destination);
-      setNote({ tone: "positive", text: savedLabel });
-      if (received) toast.show({ tone: "positive", title: savedLabel, description: messages.viewer.safety.trust });
+      toast.show({ tone: "positive", title: savedLabel, ...(received ? { description: messages.viewer.safety.trust } : {}) });
     }
     return result.ok;
   }
@@ -245,14 +249,23 @@ export function ScopedMessageAttachmentView({
       break;
     case "not_downloaded":
       action = (
-        <HubIconButton
-          label={running === undefined ? text.attachmentDownload : text.attachmentDownloading}
-          size="md"
-          icon={running === undefined ? <Download aria-hidden="true" /> : <HubSpinner size={16} />}
-          aria-busy={running !== undefined || undefined}
-          aria-disabled={running !== undefined || undefined}
-          onClick={() => void download("manual", attachmentMetadataSnapshot(viewerSource))}
-        />
+        running === undefined ? (
+          <HubIconButton
+            label={text.attachmentDownload}
+            size="md"
+            icon={<Download aria-hidden="true" />}
+            onClick={() => void download("manual", attachmentMetadataSnapshot(viewerSource))}
+          />
+        ) : (
+          <HubIconButton
+            label={text.attachmentCancelWait}
+            size="md"
+            icon={cancelling ? <HubSpinner size={16} /> : <X aria-hidden="true" />}
+            aria-busy={cancelling || undefined}
+            aria-disabled={cancelling || undefined}
+            onClick={() => void cancelWait()}
+          />
+        )
       );
       break;
     case "waiting":
@@ -279,11 +292,8 @@ export function ScopedMessageAttachmentView({
       break;
   }
 
-  const kind = scopedFileKind(attachment.fileName, attachment.mediaType);
-  // While it downloads, the share done and the speed take the type's place on the one line; Relay
-  // names the type once, on its corner tag.
+  // The size, then the status: on this device, or the share done and the speed while it downloads.
   const meta = [
-    running === undefined && effective.experience !== "relay" ? kind : "",
     formatBytes(attachment.plaintextBytes, localeTag, messages.common.units),
     attachment.state === "available" ? text.attachmentSavedOffline : "",
     running === undefined ? "" : downloadRunningLine(running, localeTag, messages.common.units, messages.downloads),
@@ -298,12 +308,13 @@ export function ScopedMessageAttachmentView({
       download={download} onOpen={() => setViewer("open")}
       thumbnail={(live, reducedMotion) => loadStoredAttachmentImage(attachment, { kind: "spaceChannel", spaceId, channelId,
         createOperationId, originOperationId: attachment.originOperationId }, live, reducedMotion, 1024)}>
+    {(slots) => (
     <div
       ref={root}
       data-scope="space-attachment"
       data-part="root"
       data-attachment-state={attachment.state}
-      data-kind={kind.toLowerCase()}
+      data-variant={slots.variant}
       className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-root"
     >
       {attachment.state === "available" && (
@@ -318,10 +329,13 @@ export function ScopedMessageAttachmentView({
         />
       )}
       <HubAttachmentCard
+        {...slots}
+        tools={slots.tools ?? (effective.experience === "relay" && slots.variant === "row" && slots.lead === undefined
+          ? <Texture kind="barcode" seed={attachment.originOperationId} width={44} height={24} /> : undefined)}
         fullName
         name={attachment.fileName}
         mediaType={attachment.mediaType}
-        size={meta}
+        meta={meta}
         state={running === undefined ? scopedAttachmentCardState(attachment.state) : "transferring"}
         action={action}
         progress={running === undefined ? null : downloadFraction(running)}
@@ -329,17 +343,6 @@ export function ScopedMessageAttachmentView({
           : attachment.state === "waiting" ? { tone: "neutral", text: text.attachmentWaitingHolder } : note}
         messageContent={<AttachmentSafetyNotice fileName={attachment.fileName} safety={safety} compact />}
       />
-      {/* Relay's kind tag on the icon's corner and its seeded barcode before the download rail. */}
-      {effective.experience === "relay" && kind.length > 0 && (
-        <span data-scope="space-attachment" data-part="kind-tag" aria-hidden="true"
-          className="hub-has-scope hub-scope-space-attachment hub-has-part hub-part-kind-tag"
-        >
-          {kind}
-        </span>
-      )}
-      {effective.experience === "relay" && (
-        <Texture kind="barcode" seed={attachment.originOperationId} width={44} height={24} />
-      )}
       {viewer !== "never" && (
         <AttachmentViewer
           open={viewer === "open"}
@@ -353,6 +356,7 @@ export function ScopedMessageAttachmentView({
         />
       )}
     </div>
+    )}
     </InlineAttachmentMedia>
   );
 }

@@ -1,5 +1,4 @@
-import { FriendRequestOutcomePanel } from "./FriendRequestOutcomePanel";
-import type { FriendRequestSession } from "./friendRequestSession";
+import { friendRequestNotice } from "./friendRequestSession";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useEffect, useRef, useState } from "react";
 
@@ -18,6 +17,7 @@ import { NetworkLoader } from "../../shared/network/NetworkLoader";
 import { waitsForNetwork } from "../../shared/network/networkPhase";
 import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
+import { toast } from "../../shared/ui/overlay/toast";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubField } from "../../shared/ui/primitive/HubField";
@@ -39,6 +39,9 @@ import {
   type FriendCodePreview,
 } from "./friendCodePreview";
 import { peopleSessionStore, usePeopleSessionStore } from "./peopleSessionStore";
+
+/** A request that did not leave this device says so once, briefly. */
+const REQUEST_NOTICE_MS = 3_500;
 
 interface DialogStateProps {
   busy: boolean;
@@ -66,7 +69,6 @@ export function FriendRequestModal({
   origin?: string;
 }) {
   const { messages } = useI18n();
-  const [outcome, setOutcome] = useState<FriendRequestSession | null>(null);
   const request = usePeopleSessionStore((state) => state.request);
   const activeGeneration = useRef<number | null>(null);
 
@@ -99,7 +101,19 @@ export function FriendRequestModal({
       onSnapshot(response.snapshot);
       current.settle(accountId, generation, response);
       activeGeneration.current = null;
-      setOutcome(peopleSessionStore.getState().request);
+      const settled = peopleSessionStore.getState().request;
+      const notice = settled.phase === "settled" ? friendRequestNotice(settled.outcome) : null;
+      if (notice !== null) {
+        const copy = messages.people.requestNotice[notice];
+        toast.show({ tone: "warning", title: copy.title, description: copy.detail, duration: REQUEST_NOTICE_MS,
+          owner: "friend-request" });
+      } else {
+        toast.show({ tone: "positive", title: messages.people.requestSent, owner: "friend-request" });
+      }
+      // The dialog is locked while the request runs: it closes as completed, as the other locked
+      // modals do; a user close is refused while locked and left it open (0.0.1 test #117).
+      operation.complete();
+      onClose();
     } catch (error) {
       const current = peopleSessionStore.getState();
       if (!current.isCurrent(accountId, generation)) return;
@@ -117,13 +131,6 @@ export function FriendRequestModal({
     }
     onClose();
   }
-
-  if (outcome !== null) return (
-    <HubDialog open onClose={close} size="md" title={messages.people.addFriend}
-      closeLabel={messages.common.close}>
-      <FriendRequestOutcomePanel session={outcome} onDismiss={close} />
-    </HubDialog>
-  );
 
   return (
     <AddFriendDialog
@@ -198,7 +205,8 @@ export function FriendInviteQrDialog({
  * the registry unreachable, a Space code, one's own code, a code that now
  * leads elsewhere) sit in the field's message line, every other failure in
  * the dialog's feedback; Find shows busy, and Send request says "Sending" while the request
- * goes out, which may first solve the work its code asks (backlog item 7h). The text stays
+ * goes out, which may first solve the work its code asks (backlog item 7h). A code the dialog
+ * opens with is looked up at once. The text stays
  * after a failure, so a typo can be fixed. While the network starts, the
  * feedback is the look's `NetworkLoader` and the action waits for it (C27);
  * a refusal that only said so is not shown as an error.
@@ -276,6 +284,10 @@ export function AddFriendDialog({
   const input = parseInviteInput(code);
   const lookupCode = friendCodeToLookUp(input);
   const shown = previewStillShown(preview, input) ? preview : null;
+  // A code handed in with the dialog (a link, the empty friends list's field) is looked up at once.
+  useEffect(() => {
+    if (initialCode !== "" && lookupCode !== null && !connecting) void lookUp(lookupCode);
+  }, []);
 
   async function submit(): Promise<FormSubmitResult> {
     if (input.kind === "empty") {

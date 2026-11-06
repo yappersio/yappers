@@ -1,3 +1,4 @@
+use crate::invalidation::InvalidationScope;
 use serde::Serialize;
 use std::{future::Future, pin::Pin};
 use tauri::{AppHandle, Manager, State};
@@ -858,7 +859,7 @@ pub async fn start_device_pairing(
     let started = match state.prepare_joiner_pairing().await {
         Ok(started) => started,
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             return Err(error.into());
         }
     };
@@ -874,7 +875,7 @@ pub async fn resume_device_pairing(
     let action = match state.prepare_pairing_recovery(&session_id).await {
         Ok(action) => action,
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             return Err(error.into());
         }
     };
@@ -955,6 +956,29 @@ fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSna
     snapshot
 }
 
+/// Takes an ignored request off the Ignored list (test 0.0.1 #62).
+#[tauri::command]
+pub async fn remove_ignored_request(
+    peer_account_id: String,
+    request_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state
+        .remove_ignored_request(peer_account_id, request_id)
+        .await;
+    match result {
+        Ok(snapshot) => {
+            emit_revision(&app, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_failed(&app, &state);
+            Err(error.into())
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn ignore_contact(
     peer_account_id: String,
@@ -969,7 +993,7 @@ pub async fn ignore_contact(
             Ok(snapshot)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -988,7 +1012,7 @@ pub async fn block_contact(
             Ok(snapshot)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -1008,7 +1032,7 @@ pub async fn unblock_contact(
             Ok(snapshot)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -1028,7 +1052,7 @@ pub async fn remove_friend(
             Ok(snapshot)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -1088,7 +1112,7 @@ pub async fn approve_pairing(
             Ok(response)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -1136,16 +1160,7 @@ pub async fn send_packet(
     let result = state
         .send_packet(peer_account_id, content_type, payload)
         .await;
-    match result {
-        Ok(response) => {
-            emit_revision(&app, response.revision());
-            Ok(response)
-        }
-        Err(error) => {
-            emit_revision(&app, state.revision());
-            Err(error.into())
-        }
-    }
+    emit_dm_result(&app, &state, result)
 }
 
 #[tauri::command]
@@ -1253,6 +1268,41 @@ pub async fn get_conversation_page(
         .map_err(Into::into)
 }
 
+/// One DM list row: a peer's newest page cut to what the row shows, or the code its read gave.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DmSummaryPageResponse {
+    peer_account_id: String,
+    page: Option<ConversationPageResponse>,
+    error_code: Option<&'static str>,
+}
+
+/// The DM list's rows for `peer_account_ids` in one call, instead of a newest page per row
+/// (`get_conversation_page`): each row keeps the newest DM and the unread incoming ones.
+#[tauri::command]
+pub async fn get_dm_summary_pages(
+    peer_account_ids: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<Vec<DmSummaryPageResponse>, CommandError> {
+    Ok(state
+        .dm_summary_pages(peer_account_ids)
+        .await
+        .into_iter()
+        .map(|(peer_account_id, page)| match page {
+            Ok(page) => DmSummaryPageResponse {
+                peer_account_id,
+                page: Some(page),
+                error_code: None,
+            },
+            Err(error) => DmSummaryPageResponse {
+                peer_account_id,
+                page: None,
+                error_code: Some(CommandError::from(error).code),
+            },
+        })
+        .collect())
+}
+
 /// P-FORWARD-COMPAT slice 3: the DMs of a conversation this build parked,
 /// which the timeline shows as rows needing a newer version.
 #[tauri::command]
@@ -1344,16 +1394,7 @@ pub async fn send_direct_message(
     let result = state
         .send_direct_message_for_request(peer_account_id, text, reply_to, request_id)
         .await;
-    match result {
-        Ok(response) => {
-            emit_revision(&app, response.revision());
-            Ok(response)
-        }
-        Err(error) => {
-            emit_revision(&app, state.revision());
-            Err(error.into())
-        }
-    }
+    emit_dm_result(&app, &state, result)
 }
 
 /// P-MULTI-DEVICE-DM, D4: edits one of the local account's own DMs to say
@@ -1369,16 +1410,7 @@ pub async fn edit_direct_message(
     let result = state
         .edit_direct_message(peer_account_id, delivery_id, text)
         .await;
-    match result {
-        Ok(response) => {
-            emit_revision(&app, response.revision());
-            Ok(response)
-        }
-        Err(error) => {
-            emit_revision(&app, state.revision());
-            Err(error.into())
-        }
-    }
+    emit_dm_result(&app, &state, result)
 }
 
 #[tauri::command]
@@ -1393,16 +1425,7 @@ pub async fn react_to_direct_message(
     let result = state
         .react_to_direct_message(peer_account_id, delivery_id, emoji, present)
         .await;
-    match result {
-        Ok(response) => {
-            emit_revision(&app, response.revision());
-            Ok(response)
-        }
-        Err(error) => {
-            emit_revision(&app, state.revision());
-            Err(error.into())
-        }
-    }
+    emit_dm_result(&app, &state, result)
 }
 
 /// P-MULTI-DEVICE-DM, D4: deletes one of the local account's own DMs for
@@ -1417,16 +1440,7 @@ pub async fn delete_direct_message(
     let result = state
         .delete_direct_message(peer_account_id, delivery_id)
         .await;
-    match result {
-        Ok(response) => {
-            emit_revision(&app, response.revision());
-            Ok(response)
-        }
-        Err(error) => {
-            emit_revision(&app, state.revision());
-            Err(error.into())
-        }
-    }
+    emit_dm_result(&app, &state, result)
 }
 
 #[tauri::command]
@@ -1436,11 +1450,12 @@ pub async fn mark_conversation_read(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<MarkConversationReadResponse, CommandError> {
+    let scopes = conversation_scope(&peer_account_id);
     let response = state
         .mark_conversation_read(peer_account_id, archive_seq)
         .await
         .map_err(CommandError::from)?;
-    emit_revision(&app, response.revision());
+    crate::invalidation::emit_command_scopes(&app, response.revision(), scopes);
     Ok(response)
 }
 
@@ -1450,12 +1465,20 @@ pub async fn clear_conversation_history(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<ClearConversationHistoryResponse, CommandError> {
+    let scopes = conversation_scope(&peer_account_id);
     let response = state
         .clear_conversation_history(peer_account_id)
         .await
         .map_err(CommandError::from)?;
-    emit_revision(&app, response.revision());
+    crate::invalidation::emit_command_scopes(&app, response.revision(), scopes);
     Ok(response)
+}
+
+/// A mark-read or a clear changed one conversation alone.
+fn conversation_scope(peer_account_id: &str) -> Vec<InvalidationScope> {
+    vec![InvalidationScope::Conversation {
+        peer_account_id: peer_account_id.to_owned(),
+    }]
 }
 
 #[tauri::command]
@@ -1474,6 +1497,41 @@ pub async fn remove_download(
     expected: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
 ) -> Result<(), CommandError> {
     let result = state.remove_download(binding, target, expected).await;
+    emit_revision(&app, state.revision());
+    result.map_err(|code| CommandError {
+        code,
+        entry: None,
+        retry_at_ms: None,
+    })
+}
+
+/// What clearing the content cache would remove (see
+/// `DesktopState::content_cache_usage`).
+#[tauri::command]
+pub async fn content_cache_usage(
+    state: State<'_, DesktopState>,
+    binding: crate::state::LocalDeviceBinding,
+) -> Result<crate::state::ContentCacheUsageResponse, CommandError> {
+    state
+        .content_cache_usage(binding)
+        .await
+        .map_err(|code| CommandError {
+            code,
+            entry: None,
+            retry_at_ms: None,
+        })
+}
+
+/// Removes other people's Space files from this device (see
+/// `DesktopState::clear_content_cache`); the revision moves either way, as
+/// after `remove_download`.
+#[tauri::command]
+pub async fn clear_content_cache(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    binding: crate::state::LocalDeviceBinding,
+) -> Result<crate::state::ContentCacheClearedResponse, CommandError> {
+    let result = state.clear_content_cache(binding).await;
     emit_revision(&app, state.revision());
     result.map_err(|code| CommandError {
         code,
@@ -1513,7 +1571,7 @@ pub async fn update_content_resource_settings(
             Ok(response)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -1533,7 +1591,7 @@ pub async fn revoke_device(
             Ok(response)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -1565,7 +1623,7 @@ pub async fn remove_devices(
             Ok(response)
         }
         Err(error) => {
-            emit_revision(&app, state.revision());
+            emit_failed(&app, &state);
             Err(error.into())
         }
     }
@@ -1671,8 +1729,9 @@ pub async fn retry_delivery(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<DeliveryActionResponse, CommandError> {
+    let scopes = delivery_scopes(&peer_account_id, &delivery_id);
     let result = state.retry_delivery(peer_account_id, delivery_id).await;
-    emit_delivery_action_result(&app, &state, result)
+    emit_delivery_action_result(&app, &state, result, scopes)
 }
 
 #[tauri::command]
@@ -1682,8 +1741,9 @@ pub async fn cancel_delivery(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<DeliveryActionResponse, CommandError> {
+    let scopes = delivery_scopes(&peer_account_id, &delivery_id);
     let result = state.cancel_delivery(peer_account_id, delivery_id).await;
-    emit_delivery_action_result(&app, &state, result)
+    emit_delivery_action_result(&app, &state, result, scopes)
 }
 
 fn emit_snapshot_result(
@@ -1697,7 +1757,7 @@ fn emit_snapshot_result(
             Ok(snapshot)
         }
         Err(error) => {
-            emit_revision(app, state.revision());
+            emit_failed(app, state);
             Err(error.into())
         }
     }
@@ -1714,31 +1774,75 @@ pub(crate) fn emit_friend_result(
             Ok(response)
         }
         Err(error) => {
-            emit_revision(app, state.revision());
+            emit_failed(app, state);
             Err(error.into())
         }
     }
 }
 
+/// A retry or cancel changed its delivery and the conversation showing it, nothing else.
 fn emit_delivery_action_result(
     app: &AppHandle,
     state: &DesktopState,
     result: Result<DeliveryActionResponse, DesktopStateError>,
+    scopes: Vec<InvalidationScope>,
 ) -> Result<DeliveryActionResponse, CommandError> {
     match result {
         Ok(response) => {
-            emit_revision(app, response.revision());
+            crate::invalidation::emit_command_scopes(app, response.revision(), scopes);
             Ok(response)
         }
         Err(error) => {
-            emit_revision(app, state.revision());
+            emit_failed(app, state);
             Err(error.into())
         }
     }
 }
 
+/// The conversation with `peer_account_id` and its delivery `delivery_id`; a command that
+/// succeeded parsed both, so they are the ids' own lowercase hex.
+fn delivery_scopes(peer_account_id: &str, delivery_id: &str) -> Vec<InvalidationScope> {
+    vec![
+        InvalidationScope::Conversation {
+            peer_account_id: peer_account_id.to_owned(),
+        },
+        InvalidationScope::Delivery {
+            peer_account_id: peer_account_id.to_owned(),
+            delivery_id: delivery_id.to_owned(),
+        },
+    ]
+}
+
+/// A DM command (a send, an edit, a reaction, a delete) changed its conversation and its new
+/// delivery, never the rest of the account: it tells those scopes, not a full event.
+pub(crate) fn emit_dm_result(
+    app: &AppHandle,
+    state: &DesktopState,
+    result: Result<PacketDeliveryResponse, DesktopStateError>,
+) -> Result<PacketDeliveryResponse, CommandError> {
+    match result {
+        Ok(response) => {
+            let scopes = delivery_scopes(response.peer_account_id(), response.delivery_id());
+            crate::invalidation::emit_command_scopes(app, response.revision(), scopes);
+            Ok(response)
+        }
+        Err(error) => {
+            emit_failed(app, state);
+            Err(error.into())
+        }
+    }
+}
+
+/// A command that may change anything of the account tells a full event ([`FullCause::Command`]).
+///
+/// [`FullCause::Command`]: crate::invalidation::FullCause::Command
 pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
     crate::invalidation::emit_full(app, revision);
+}
+
+/// A failed command tells a full event only when it moved the revision anyway.
+pub(crate) fn emit_failed(app: &AppHandle, state: &DesktopState) {
+    crate::invalidation::emit_full_if_moved(app, state.revision());
 }
 
 #[cfg(test)]

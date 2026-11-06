@@ -106,18 +106,6 @@
 .activity-action-feedback p { margin-block: var(--hub-space-1); }
 .activity-action-feedback time { font: var(--hub-type-caption); }
 
-.activity-action-result {
-  padding: var(--hub-space-2) var(--hub-space-3);
-  border-inline-start: var(--hub-line-width) solid currentColor;
-  border-radius: var(--hub-radius-sm);
-  background: var(--hub-surface-sunken);
-}
-
-.activity-action-pending { color: var(--hub-text-tertiary); }
-.activity-action-success { color: var(--hub-positive-ink); }
-.activity-action-warning { color: var(--hub-warning-ink); }
-.activity-action-error { color: var(--hub-danger-ink); }
-
 /* ------------------------------------------------------------------ */
 /* The recent-50 sidebar. */
 

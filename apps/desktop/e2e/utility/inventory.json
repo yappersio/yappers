@@ -1131,18 +1131,18 @@
       "sourceMarkers": ["overflow-y:auto;"]
     },
     {
-      "id": "scroll.mobilebackdroppicker",
+      "id": "scroll.backdroppicker",
       "semanticKind": "portal",
       "descriptorKind": null,
-      "sourceComponent": "src/mobile/MobileBackdropPicker.css",
-      "styleOwners": ["src/mobile/MobileBackdropPicker.css"],
+      "sourceComponent": "src/styles/components/primitives.css",
+      "styleOwners": ["src/styles/components/primitives.css"],
       "classification": "frame-only",
       "targetPrimitive": "ExistingDomOwner",
       "compactBehavior": "unchanged",
       "scrollOwner": null,
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["surface lifetime, focus, state and feature behavior"],
-      "coverage": [["scroll","src/mobile/MobileBackdropPicker.css","overflow-x:auto;",1]],
+      "coverage": [["scroll","src/styles/components/primitives.css","overflow-x:auto;",2]],
       "sourceMarkers": ["overflow-x:auto;"]
     },
     {

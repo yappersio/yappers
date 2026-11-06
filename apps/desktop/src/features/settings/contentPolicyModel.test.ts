@@ -6,7 +6,6 @@ import {
   UNLIMITED_CACHE_BYTES,
   cacheSizeChoices,
   contentDraftDirty,
-  numberValue,
   toDraft,
   toInput,
 } from "./contentPolicyModel";
@@ -56,12 +55,6 @@ describe("content policy model", () => {
     expect(UNLIMITED_CACHE_BYTES).toBe(2 ** 53 - 1);
   });
 
-  it("bounds numeric draft input", () => {
-    expect(numberValue("bad", 1, 5)).toBe(1);
-    expect(numberValue("-2", 1, 5)).toBe(1);
-    expect(numberValue("8", 1, 5)).toBe(5);
-    expect(numberValue("3.5", 1, 5)).toBe(3.5);
-  });
 });
 
 function fixture(): ContentResourceSettings {

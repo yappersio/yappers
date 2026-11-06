@@ -82,13 +82,6 @@ export function deviceTargetKey(target: DeviceTarget): string {
   return `${target.deviceId}:${target.deviceGeneration}`;
 }
 
-export function sameDeviceTarget(
-  left: DeviceTarget,
-  right: DeviceTarget,
-): boolean {
-  return deviceTargetKey(left) === deviceTargetKey(right);
-}
-
 export function findProjectedDevice(
   projection: DevicesProjection,
   target: DeviceTarget,

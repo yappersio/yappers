@@ -23,20 +23,6 @@
   background: var(--hub-bg-window);
 }
 
-.product-view > .friends-main {
-  width: min(100%, 1120px);
-  min-height: 100%;
-  margin: 0 auto;
-  padding: var(--hub-space-6);
-}
-
-.product-view > .home-surface {
-  width: min(100%, var(--hub-layout-route-max));
-  min-height: 100%;
-  margin: 0 auto;
-  padding: var(--hub-space-5) var(--hub-space-6);
-}
-
 /* ---------------------------------------------------------------------- */
 /* Root and default layout (9.2, 9.9): the strip across the top, then nav,
  * stage and, while docked, the context column. */
@@ -58,6 +44,13 @@
 .hub-scope-shell.hub-part-region-mount,
 .hub-scope-shell.hub-part-region-host {
   display: contents;
+}
+
+/* The nav column's width is read only by the layout's own grid: not inherited, so a change (the
+   Canvas folding its column) restyles the layout alone, never everything inside it. */
+@property --_nav-w {
+  syntax: "*";
+  inherits: false;
 }
 
 .hub-scope-shell.hub-part-layout {
@@ -1115,12 +1108,6 @@
 
 .hub-scope-sheet.hub-part-trailing:empty {
   display: none;
-}
-
-.hub-scope-shell.hub-part-stage-header-end {
-  display: flex;
-  margin-inline-start: auto;
-  padding: var(--hub-space-2);
 }
 
 /* The notice slot (8.1): no box until the route declares notices, then at

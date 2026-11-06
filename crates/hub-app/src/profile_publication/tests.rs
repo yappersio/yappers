@@ -1276,3 +1276,97 @@ async fn three_thousand_profile_recipients_resume_in_bounded_batches_without_che
         start.elapsed()
     );
 }
+
+/// Arms `left` rebuilds of `account`'s view in `app` to lose their publication: each writes the
+/// account's evidence again just before it publishes, as a concurrent write would.
+fn beat_view_rebuilds(app: &HubApp, account: AccountId, left: usize) {
+    if left == 0 {
+        return;
+    }
+    crate::account_view_publication::set_rebuilt_view_pre_publish_hook_for_app(
+        app,
+        Box::new(move |app| {
+            hub_store::touch_account_evidence_for_test(app.store(), account);
+            beat_view_rebuilds(app, account, left - 1);
+        }),
+    );
+}
+
+/// The name and the friends `local`'s ready projection shows.
+fn projected_name_and_friends(local: &LocalAccount) -> (Option<String>, Vec<AccountId>) {
+    let projected = local
+        .app
+        .project_ready_account(local.account_id, 9_000)
+        .unwrap()
+        .account;
+    (
+        projected.profile.map(|profile| profile.display_name),
+        projected
+            .contacts
+            .into_iter()
+            .filter(|contact| contact.state == AccountContactState::Accepted)
+            .map(|contact| contact.account_id)
+            .collect(),
+    )
+}
+
+/// 0.0.1 test #117: evidence written while a projection's rebuild publishes beats that rebuild
+/// on every attempt (`CandidateChanged`). The projection then folds the view for reading and
+/// shows the account with its profile and its friend; it once projected a ready account with
+/// neither, which sent the app back to onboarding.
+#[tokio::test]
+async fn evidence_written_during_every_rebuild_never_projects_the_account_without_its_profile() {
+    let Friends { alice, bob } = friends().await;
+    hub_store::touch_account_evidence_for_test(alice.app.store(), alice.account_id);
+    beat_view_rebuilds(
+        &alice.app,
+        alice.account_id,
+        crate::account_view_publication::VIEW_PUBLICATION_ATTEMPTS,
+    );
+    assert_eq!(
+        projected_name_and_friends(&alice),
+        (Some("Alice".to_owned()), vec![bob.account_id])
+    );
+    // Nothing beats the next rebuild: the view is published again.
+    assert_eq!(
+        projected_name_and_friends(&alice),
+        (Some("Alice".to_owned()), vec![bob.account_id])
+    );
+    assert!(
+        alice
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(alice.account_id)
+            .unwrap()
+            .is_some()
+    );
+}
+
+/// 0.0.1 test #117: while the account view can be neither rebuilt nor folded, the projection
+/// serves the last one this app read, with its profile and its friends, never a ready account
+/// without them; once the view can be had again, the projection reads it.
+#[tokio::test]
+async fn a_view_that_cannot_be_had_serves_the_last_good_projection() {
+    let Friends { alice, bob } = friends().await;
+    let good = alice
+        .app
+        .project_ready_account(alice.account_id, 9_000)
+        .unwrap();
+    assert_eq!(
+        projected_name_and_friends(&alice),
+        (Some("Alice".to_owned()), vec![bob.account_id])
+    );
+
+    hub_store::touch_account_evidence_for_test(alice.app.store(), alice.account_id);
+    crate::account_projection::FAIL_PROJECTION_VIEWS.set(true);
+    let served = alice.app.project_ready_account(alice.account_id, 9_000);
+    crate::account_projection::FAIL_PROJECTION_VIEWS.set(false);
+    assert_eq!(served.unwrap(), good);
+
+    set_name(&alice, "Alice B", 9_100);
+    assert_eq!(
+        projected_name_and_friends(&alice),
+        (Some("Alice B".to_owned()), vec![bob.account_id])
+    );
+}

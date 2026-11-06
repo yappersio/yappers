@@ -22,7 +22,13 @@ const READ_AHEAD = 3;
  * The files stored on this device, as a windowed list: only the rows in view are mounted, each
  * holds plain data (no previews), and the next page is read as the end comes near.
  */
-export function DownloadsPanel({ session }: { session: CurrentSession }) {
+export function DownloadsPanel({ session, reloadKey, onRemoved }: {
+  session: CurrentSession;
+  /** Changes when files were removed elsewhere (the cache was cleared): the list is read again. */
+  reloadKey: number;
+  /** Files left this device from the list. */
+  onRemoved(): void;
+}) {
   const { messages, localeTag } = useI18n(), text = messages.settings;
   const confirm = useConfirm();
   const [rows, setRows] = useState<DownloadRow[]>([]), [more, setMore] = useState(false), [removing, setRemoving] = useState(false);
@@ -55,7 +61,7 @@ export function DownloadsPanel({ session }: { session: CurrentSession }) {
   useEffect(() => {
     alive.current = true; void read(true);
     return () => { alive.current = false; generation.current++; flight.current = false; scan.current = null; };
-  }, [session]);
+  }, [session, reloadKey]);
   async function remove(row: DownloadRow) {
     if (removing || !current() || scan.current === null) return;
     const binding = scan.current.binding;
@@ -68,7 +74,7 @@ export function DownloadsPanel({ session }: { session: CurrentSession }) {
       if (answer.status !== "confirmed" || !current()) return;
       attempted = true;
       await removeDownload(binding, row);
-      if (current()) { setRows((held) => dropDownloadRow(held, row.key)); toast.show({ tone: "positive", title: text.downloadsRemoved }); }
+      if (current()) { setRows((held) => dropDownloadRow(held, row.key)); toast.show({ tone: "positive", title: text.downloadsRemoved }); onRemoved(); }
     } catch (error) { fail(error); }
     finally {
       // G5-01: a DM download this session remembers as saved would mask the file's new state.
@@ -77,6 +83,45 @@ export function DownloadsPanel({ session }: { session: CurrentSession }) {
         dmTransfers.forget({ accountId: binding.accountId, peerAccountId, deliveryId, contentId }, row);
       }
       if (current()) setRemoving(false);
+    }
+  }
+  /** Removes every removable file of the scan, one after the other, then reads the list again. */
+  async function removeAll() {
+    const source = scan.current;
+    if (removing || !current() || source === null) return;
+    setRemoving(true);
+    let removed = 0, kept = 0;
+    const take = async (list: readonly DownloadRow[]) => {
+      for (const row of list) {
+        if (!current()) return;
+        if (!row.removable || row.sentByYou) continue;
+        try {
+          await removeDownload(source.binding, row);
+          removed++;
+        } catch { kept++; }
+        if ("dm" in row.target) {
+          const [peerAccountId, deliveryId, contentId] = row.target.dm;
+          dmTransfers.forget({ accountId: source.binding.accountId, peerAccountId, deliveryId, contentId }, row);
+        }
+      }
+    };
+    try {
+      const answer = await confirm({ title: text.downloadsRemoveAllTitle, description: text.downloadsRemoveAllConfirm,
+        confirmLabel: text.downloadsRemoveAll, tone: "danger",
+        target: { key: `${session.epoch}:all`, isCurrent: current, invalidatedMessage: text.downloadsChanged } });
+      if (answer.status !== "confirmed" || !current()) return;
+      await take(rows);
+      for (let next = more; next && current();) {
+        const page = await source.next();
+        await take(page.rows);
+        next = page.more;
+      }
+      if (!current()) return;
+      toast.show({ tone: kept > 0 ? "warning" : "positive", title: text.downloadsRemovedAll(removed, kept) });
+      onRemoved();
+    } catch (error) { fail(error); }
+    finally {
+      if (current()) { setRemoving(false); void read(true); }
     }
   }
   const showLoader = reading || (more && !failed), count = rows.length + (showLoader ? 1 : 0);
@@ -92,8 +137,13 @@ export function DownloadsPanel({ session }: { session: CurrentSession }) {
     aria-label={text.downloadsTitle}
     header={<div className="downloads-heading">
       <h3 data-type="panel-title">{text.downloadsTitle}</h3>
-      <HubIconButton label={text.downloadsRefresh} icon={<RefreshCw />} size="sm"
-        disabled={removing} onClick={() => void read(true)} />
+      <div className="downloads-heading-actions">
+        <HubButton size="sm" variant="secondary" icon={<Trash2 />}
+          disabled={removing || !rows.some((row) => row.removable && !row.sentByYou)}
+          onClick={() => void removeAll()}>{text.downloadsRemoveAll}</HubButton>
+        <HubIconButton label={text.downloadsRefresh} icon={<RefreshCw />} size="sm"
+          disabled={removing} onClick={() => void read(true)} />
+      </div>
     </div>}>
     {loaded && !reading && !more && rows.length === 0 && <p className="downloads-empty" data-type="caption">{text.downloadsEmpty}</p>}
     {count > 0 && <div ref={scroller} className="downloads-scroller">

@@ -1,7 +1,7 @@
-// Pasted and dropped files (test round 1, wave 4, the composer lane). Mirrors the four Tauri
+// Pasted and dropped files (test round 1, wave 4, the composer lane). Mirrors the three Tauri
 // commands registered from `src-tauri/src/composer_attachment_commands.rs`, whose state methods
-// live in `src-tauri/src/state/composer_attachments.rs`: `stage_pasted_space_attachment` and
-// `stage_pasted_dm_attachment` copy pasted bytes into a file of the app's own, and
+// live in `src-tauri/src/state/composer_attachments.rs`: `stage_pasted_attachment` copies pasted
+// bytes (its raw body, the target in a header) into a file of the app's own, and
 // `add_dropped_space_attachments` and `add_dropped_dm_attachments` name files dropped on the
 // window where they are. All four add to the selection the composer holds (its token and the
 // generation it last saw), or start one, and answer with the selection as the pickers do
@@ -19,7 +19,8 @@ import {
   parseSpaceAttachmentSelection,
   type SpaceAttachmentSelection,
 } from "./backend";
-import { assertSafeCount, assertScopedId, U32_MAX } from "./scopedValidation";
+import { BridgeValidationError } from "./commandErrors";
+import { assertSafeCount, assertScopedId, exactKeys, record, U32_MAX } from "./scopedValidation";
 
 /** The most bytes one pasted file may hold (`PASTED_ATTACHMENT_MAX_BYTES`). */
 export const PASTE_MAX_BYTES = 32 * 1024 * 1024;
@@ -58,21 +59,59 @@ function baseArgument(base: AttachmentBase | null): AttachmentBase | null {
   return base === null ? null : { selectionToken: base.selectionToken, generation: base.generation };
 }
 
-const CHUNK = 0x8000;
+/** The header naming a paste's piece (`PASTED_HEADER`): base64 of its JSON, since a header is ASCII. */
+const PASTE_HEADER = "x-yappers-paste";
 
-/** Standard base64 of `bytes`, in chunks so a large paste does not overflow the call stack. */
-export function bytesToBase64(bytes: Uint8Array): string {
+/**
+ * The bytes one piece of a paste carries. One IPC call of a whole 13 MB photo held the page and
+ * the window for about half a second (0.0.1 #119); a piece of this size takes a few milliseconds.
+ */
+export const PASTE_PIECE_BYTES = 512 * 1024;
+
+/** One piece's header, as the backend's `PastedPiece` reads it. */
+export function pasteHeader(piece: {
+  target: FilesTarget;
+  base: AttachmentBase | null;
+  fileName: string;
+  size: number;
+  upload: string | null;
+}): string {
+  const { target } = piece;
+  const named = {
+    target: target.kind === "space"
+      ? { kind: "space", spaceId: target.spaceId, channelId: target.channelId }
+      : { kind: "dm", peerAccountId: target.peerAccountId },
+    base: baseArgument(piece.base),
+    fileName: piece.fileName,
+    size: piece.size,
+    upload: piece.upload,
+  };
+  const utf8 = new TextEncoder().encode(JSON.stringify(named));
   let binary = "";
-  for (let at = 0; at < bytes.length; at += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(at, at + CHUNK));
-  }
+  for (const byte of utf8) binary += String.fromCharCode(byte);
   return btoa(binary);
+}
+
+/** A piece's answer: the upload to name in the next piece, or the selection once the paste is whole. */
+function parseProgress(value: unknown): { upload: string } | { selection: SpaceAttachmentSelection } {
+  const progress = record(value, "Paste progress");
+  if (progress.kind === "partial") {
+    exactKeys(progress, ["kind", "upload"], "Paste progress");
+    if (typeof progress.upload !== "string" || !/^[0-9a-f]{32}$/u.test(progress.upload)) {
+      throw new BridgeValidationError("Paste progress upload is invalid");
+    }
+    return { upload: progress.upload };
+  }
+  exactKeys(progress, ["kind", "selection"], "Paste progress");
+  if (progress.kind !== "done") throw new BridgeValidationError("Paste progress is invalid");
+  return { selection: parseSpaceAttachmentSelection(progress.selection) };
 }
 
 /**
  * Copies pasted `bytes` into a file named `fileName` in the app's data directory and adds it to
- * the tray of `target`. The backend refuses an empty paste and one over `PASTE_MAX_BYTES`, and a
- * tray that holds `ATTACHMENT_MAX_FILES` already.
+ * the tray of `target`. The bytes go as raw request bodies, never as text, in pieces of
+ * `PASTE_PIECE_BYTES`, so no single call holds the page or the window. The backend refuses an
+ * empty paste and one over `PASTE_MAX_BYTES`, and a tray that holds `ATTACHMENT_MAX_FILES` already.
  */
 export async function stagePastedAttachment(
   target: FilesTarget,
@@ -82,23 +121,18 @@ export async function stagePastedAttachment(
 ): Promise<SpaceAttachmentSelection> {
   assertTarget(target);
   assertBase(base);
-  const data = bytesToBase64(bytes);
-  const request =
-    target.kind === "space"
-      ? invoke<unknown>("stage_pasted_space_attachment", {
-          spaceId: target.spaceId,
-          channelId: target.channelId,
-          base: baseArgument(base),
-          fileName,
-          data,
-        })
-      : invoke<unknown>("stage_pasted_dm_attachment", {
-          peerAccountId: target.peerAccountId,
-          base: baseArgument(base),
-          fileName,
-          data,
-        });
-  return request.then(parseSpaceAttachmentSelection);
+  let upload: string | null = null;
+  let offset = 0;
+  for (;;) {
+    const piece = bytes.subarray(offset, offset + PASTE_PIECE_BYTES);
+    offset += piece.length;
+    const answer = parseProgress(await invoke<unknown>("stage_pasted_attachment", piece, {
+      headers: { [PASTE_HEADER]: pasteHeader({ target, base, fileName, size: bytes.length, upload }) },
+    }));
+    if ("selection" in answer) return answer.selection;
+    if (offset >= bytes.length) throw new BridgeValidationError("Paste ended before the backend took it whole");
+    upload = answer.upload;
+  }
 }
 
 /**

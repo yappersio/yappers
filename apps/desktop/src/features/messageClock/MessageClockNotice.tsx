@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 
 import { getMessageClockNotice } from "../../bridge/backend";
-import { listenForInvalidations } from "../../bridge/stateEvents";
+import { fullFromElsewhere, listenForInvalidations } from "../../bridge/stateEvents";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { toast } from "../../shared/ui/overlay/toast";
@@ -67,7 +67,7 @@ export function MessageClockNotice({ accountId }: { accountId: string }) {
     let unlisten: (() => void) | null = null;
     void listenForInvalidations((event) => {
       if (event.accountId !== null && event.accountId !== accountId) return;
-      if (event.full || event.scopes.some((scope) => scope.kind === "messageClock")) void read();
+      if (fullFromElsewhere(event) || event.scopes.some((scope) => scope.kind === "messageClock")) void read();
     }).then((stop) => { if (alive) unlisten = stop; else stop(); }, () => undefined);
     return () => { alive = false; unlisten?.(); };
   }, [accountId, text]);

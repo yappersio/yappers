@@ -198,32 +198,6 @@ export async function readManagedBackground(
   }
 }
 
-export async function deleteManagedBackground(
-  accountId: string,
-  assetId: string,
-  referencedAssetIds: ReadonlySet<string>,
-  storage: ManagedBackgroundStorage = indexedDbManagedBackgroundStorage,
-): Promise<boolean> {
-  if (referencedAssetIds.has(assetId)) return false;
-  await storage.delete(accountId, assetId);
-  return true;
-}
-
-export async function garbageCollectManagedBackgrounds(
-  accountId: string,
-  referencedAssetIds: ReadonlySet<string>,
-  storage: ManagedBackgroundStorage = indexedDbManagedBackgroundStorage,
-): Promise<string[]> {
-  const deleted: string[] = [];
-  for (const asset of await storage.list(accountId)) {
-    if (!referencedAssetIds.has(asset.assetId)) {
-      await storage.delete(accountId, asset.assetId);
-      deleted.push(asset.assetId);
-    }
-  }
-  return deleted;
-}
-
 export const indexedDbManagedBackgroundStorage: ManagedBackgroundStorage = {
   async get(accountId, assetId) {
     const database = await openDatabase();

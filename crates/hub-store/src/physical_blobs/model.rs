@@ -10,6 +10,8 @@ use crate::StoreError;
 pub const MAX_PHYSICAL_BLOB_CLAIMS_PAGE: usize = 12_256;
 /// The most owners one listing returns.
 pub const MAX_PHYSICAL_BLOB_OWNERS: usize = 200_000;
+/// The most held blobs one custody page returns.
+pub const MAX_PHYSICAL_BLOB_CUSTODY_PAGE: usize = 1_024;
 pub const MAX_PHYSICAL_BLOB_LEASES: usize = 100_000;
 pub(crate) const MAX_PHYSICAL_BLOB_LEASES_PER_BLOB: usize = 64;
 pub const MAX_PHYSICAL_BLOB_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;

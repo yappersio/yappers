@@ -212,7 +212,8 @@ export async function capturePrimitiveEvidence({
   });
   assert.equal(
     await page
-      .locator(".primitive-fixture-controls")
+      .locator('[data-scope="surface"][data-part="root"][data-material="glass"]')
+      .first()
       .evaluate((element) => getComputedStyle(element).backdropFilter),
     "none",
     "reduced transparency did not replace glass",
@@ -395,7 +396,7 @@ async function captureVisualMatrix({ browser, url, artifacts }) {
 }
 
 async function assertTypographyFits(page, label) {
-  const result = await page.locator(".primitive-type-sample").evaluate((element) => ({
+  const result = await page.locator('[data-testid="gallery-primitives"]').evaluate((element) => ({
     width: element.clientWidth,
     scrollWidth: element.scrollWidth,
     height: element.clientHeight,

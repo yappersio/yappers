@@ -18,7 +18,7 @@ use hub_core::{
     },
 };
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::HubTransportPath;
+use hub_net::{HubTransportPath, voice_link::VoiceLinkStats};
 use tokio::{sync::mpsc, time::Instant};
 
 use super::{
@@ -26,7 +26,9 @@ use super::{
     audio::{ShareAudio, StreamAudioFrame},
     frame::ShareFrame,
     hub::ShareHub,
-    rate::{KeyframeLimiter, RateChange, RateControl, relayed_children_for},
+    rate::{
+        KeyframeLimiter, LinkReading, LinkSample, RateChange, RateControl, relayed_children_for,
+    },
     sender::Pushed,
     tree::{Capacity, Placement, RelayTree},
     upload_estimate::UploadBudget,
@@ -71,6 +73,9 @@ pub(super) struct Sharer {
     /// The sharer's children that reported skipped frames since the last
     /// check.
     lagging: BTreeSet<StreamPeer>,
+    /// Each of the sharer's children's links as last read, which the next
+    /// reading is measured against.
+    links: BTreeMap<StreamPeer, LinkSample>,
     /// The share's sound, while it carries sound.
     audio: Option<ShareAudio>,
     /// Audio numbering lasts for the generation, even while its encoder is off.
@@ -200,6 +205,7 @@ impl ShareHub {
             decoders: BTreeMap::new(),
             paused: BTreeSet::new(),
             lagging: BTreeSet::new(),
+            links: BTreeMap::new(),
             audio: settings.stream.audio.then(ShareAudio::new).flatten(),
             next_audio_sequence: 0,
             queue: VecDeque::new(),
@@ -945,30 +951,50 @@ impl ShareHub {
             return;
         };
 
-        // What the sharer's own children kept up with.
+        // What the sharer's own children kept up with: their queues, the
+        // frames they reported skipped, and their links' losses and round
+        // trips.
         let children = sharer.tree.root_children();
         let lagging = std::mem::take(&mut sharer.lagging);
-        let congested = children
+        let readings: Vec<(StreamPeer, bool, Option<LinkReading>)> = children
             .iter()
-            .filter(|child| {
-                let queue = self
-                    .link_of(**child)
+            .map(|child| {
+                let link = self.link_of(*child);
+                let queue = link
                     .and_then(|link| link.share_sender.as_ref())
                     .is_some_and(|sender| sender.take_congested());
-                queue || lagging.contains(*child)
+                let reading = link.map(|link| link_reading(link.carrier.stats()));
+                (*child, queue || lagging.contains(child), reading)
             })
-            .count();
-        let majority = !children.is_empty() && congested * 2 >= children.len();
+            .collect();
         let Some(sharer) = self.sharer.as_mut() else {
             return;
         };
-        // No climb while viewers wait: it would only take their places.
+        sharer.links.retain(|peer, _| children.contains(peer));
+        let mut congested = 0;
+        for (child, behind, reading) in &readings {
+            let lossy = reading.is_some_and(|reading| {
+                let sample = sharer.links.entry(*child).or_default();
+                let (lossy, next) = sample.read(reading);
+                *sample = next;
+                lossy
+            });
+            if *behind || lossy {
+                congested += 1;
+            }
+        }
+        let majority = !children.is_empty() && congested * 2 >= children.len();
+        // No climb while viewers wait: it would only take their places; nor
+        // past what a child's congestion window carries.
         let may_climb = sharer.queue.is_empty()
             && sharer.rate.bitrate_after_climb().is_none_or(|next| {
-                sharer.tree.fits_at(
-                    next,
-                    root_capacity(next, budget, reserved, sharer.is_camera()),
-                )
+                readings
+                    .iter()
+                    .all(|(_, _, reading)| reading.is_none_or(|reading| reading.carries(next)))
+                    && sharer.tree.fits_at(
+                        next,
+                        root_capacity(next, budget, reserved, sharer.is_camera()),
+                    )
             });
         match sharer.rate.tick(majority, may_climb, now) {
             Some(RateChange::Down) => {
@@ -996,6 +1022,17 @@ impl ShareHub {
             }
         }
         self.viewers_changed();
+    }
+}
+
+/// What the rate control reads of a link's statistics.
+fn link_reading(stats: VoiceLinkStats) -> LinkReading {
+    LinkReading {
+        relayed: stats.path == HubTransportPath::Relay,
+        rtt: stats.rtt,
+        congestion_window_bytes: stats.congestion_window_bytes,
+        lost_packets: stats.lost_packets,
+        sent_bytes: stats.sent_bytes,
     }
 }
 

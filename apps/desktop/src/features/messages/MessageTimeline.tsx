@@ -236,8 +236,6 @@ export function MessageTimeline({
   const openAuthor = workspaceProfile ?? openPersonProfile;
   const text = messages.messages;
   const { effective } = useAppearance();
-  // Delivery state stays in the row's trailing column, clear of wrapping message text.
-  const metaPlacement = "end" as const;
   const people = packPalette(effective.look).people;
   const personColor = useCallback(
     (accountKey: string) => people[fnv1a32(accountKey) % people.length]?.ink,
@@ -334,7 +332,6 @@ export function MessageTimeline({
                 peerFriend={peer.friend !== false}
                 timeLabel={timeFormat.format(message.createdAtMs)}
                 highlighted={info.highlightedKey === directMessageKey(message)}
-                metaPlacement={metaPlacement}
                 deliveryStore={deliveryStore}
                 onDeliveryChanged={onDeliveryChanged}
               />
@@ -347,7 +344,6 @@ export function MessageTimeline({
       accountId,
       deliveryStore,
       openAuthor,
-      metaPlacement,
       onDeliveryChanged,
       peer.accountId,
       peer.name,
@@ -551,11 +547,11 @@ function ConversationStart({
       data-part="root"
       className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-root"
     >
-      <HubAvatar seed={peer.accountId} name={peer.name} size="2xl" standalone={false} />
+      <HubAvatar seed={peer.accountId} name={peer.name} size="md" standalone={false} />
       <p
         data-scope="messages-start"
         data-part="title"
-        data-type="channel-title"
+        data-type="panel-title"
         className="hub-has-scope hub-scope-messages-start hub-has-part hub-part-title"
       >
         <span data-user-text="">{peer.name}</span>
@@ -580,7 +576,6 @@ interface DirectMessageRowProps {
   peerFriend: boolean;
   timeLabel: string;
   highlighted: boolean;
-  metaPlacement: "end" | "inline";
   deliveryStore: DeliveryViewStore;
   onDeliveryChanged(): void;
   /** The local id of a send the queue still holds (a pending row), else null. */
@@ -606,7 +601,6 @@ const DirectMessageRow = memo(function DirectMessageRow({
   peerFriend,
   timeLabel,
   highlighted,
-  metaPlacement,
   deliveryStore,
   onDeliveryChanged,
   pendingId,
@@ -1043,7 +1037,6 @@ const DirectMessageRow = memo(function DirectMessageRow({
           reply={reply}
           own
           time={time}
-          metaPlacement={metaPlacement}
           data-pending={pending.state}
           actionsOpen={menu !== null}
           onContextMenu={
@@ -1184,7 +1177,6 @@ const DirectMessageRow = memo(function DirectMessageRow({
         time={time}
         highlighted={highlighted}
         mentioned={!own && (body.mentionsReader || message.replyTo?.mentionsReader === true)}
-        metaPlacement={metaPlacement}
         tick={
           delivery === undefined ? undefined : (
             <DeliveryIndicator tick={{ state: delivery.tick, label: delivery.label }} />

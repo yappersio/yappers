@@ -6,7 +6,7 @@
 //! none, the files start one. Every answer is the selection as it stands then, in the shape the
 //! picker answers with.
 //!
-//! - A paste arrives as base64 in the command's arguments and is copied into a file of its own,
+//! - A paste arrives as the command's raw body (its target in a header) and is copied into a file of its own,
 //!   `pasted-attachments/<random>/<name>` under the data directory: nothing else is ever written
 //!   and nothing outside it is read. The name is made safe as an exported file's is
 //!   (`sanitize_export_file_name`), so it can never leave its folder. One paste is bounded
@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use data_encoding::{BASE64, HEXLOWER};
 use hub_core::{content::ContentFileName, ids::AccountId, limits::ROOM_ATTACHMENT_REFS};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::attachment_selections::{
     AttachmentAddError, PickSpaceAttachmentsResponse, SelectedAttachment, SelectionTarget,
@@ -39,8 +39,8 @@ use super::{DesktopState, DesktopStateError, now_ms, parse_account_id};
 /// Under the data directory: one folder per pasted file, each holding the file.
 const PASTED_ATTACHMENT_DIRECTORY: &str = "pasted-attachments";
 
-/// The most bytes one pasted file may hold. A paste travels through the webview and the IPC as
-/// text, and a larger file has better ways in: the picker, or a drop, which name it where it is.
+/// The most bytes one pasted file may hold. A paste is read whole into the webview's memory, and a
+/// larger file has better ways in: the picker, or a drop, which name it where it is.
 pub(super) const PASTED_ATTACHMENT_MAX_BYTES: usize = 32 * 1024 * 1024;
 
 /// How many dropped paths stay granted at once; the oldest is forgotten first.
@@ -94,36 +94,189 @@ impl AttachmentSelectionBase {
     }
 }
 
-impl DesktopState {
-    /// Stages the bytes a user pasted (`data`, base64) as a file named `file_name` and adds it to
-    /// the selection `base` names for the channel of a Space, or starts one.
-    pub fn stage_pasted_space_attachment(
-        &self,
+/// Whose tray a paste goes to.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub enum PastedTarget {
+    #[serde(rename_all = "camelCase")]
+    Space {
         space_id: String,
         channel_id: String,
-        base: Option<AttachmentSelectionBase>,
-        file_name: String,
-        data: String,
-    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
-        let target = SelectionTarget::SpaceChannel {
-            room_id: parse_room_id(&space_id)?,
-            channel_id: parse_channel_id(&channel_id)?,
+    },
+    #[serde(rename_all = "camelCase")]
+    Dm { peer_account_id: String },
+}
+
+/// One piece of a paste, named beside its bytes (see [`pasted_header`]). A paste travels in
+/// pieces of at most [`PASTED_PIECE_MAX_BYTES`], so no IPC call holds the window or the page for
+/// long: the first piece has no `upload` and starts the copy, each later one names the `upload`
+/// the first answered with, and the piece that completes `size` adds the file to the tray.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PastedPiece {
+    target: PastedTarget,
+    base: Option<AttachmentSelectionBase>,
+    file_name: String,
+    size: u64,
+    upload: Option<String>,
+}
+
+/// How a paste stands after a piece: more is wanted, or the tray holds the file.
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum PasteProgress {
+    Partial {
+        upload: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Done {
+        selection: PickSpaceAttachmentsResponse,
+    },
+}
+
+/// The header that names a paste's piece: the base64 of its JSON. The bytes are the command's
+/// raw body, so a paste is never text on either side of the IPC.
+pub const PASTED_HEADER: &str = "x-yappers-paste";
+
+/// The most bytes one piece of a paste carries (the page sends 512 KiB).
+const PASTED_PIECE_MAX_BYTES: usize = 1024 * 1024;
+
+/// How many pastes may be arriving at once; a newer one ends the oldest.
+const PENDING_PASTES_KEPT: usize = 4;
+
+/// The piece a paste's header names; malformed is a refused paste.
+pub fn pasted_header(value: Option<&str>) -> Result<PastedPiece, DesktopStateError> {
+    let json = value
+        .and_then(|value| BASE64.decode(value.as_bytes()).ok())
+        .ok_or(DesktopStateError::SpaceAttachmentPasteInvalid)?;
+    serde_json::from_slice(&json).map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)
+}
+
+/// The pastes whose pieces are still arriving, each copied into a file of its own as they come.
+#[derive(Default)]
+pub(super) struct PendingPastes {
+    open: VecDeque<(String, PendingPaste)>,
+}
+
+struct PendingPaste {
+    path: PathBuf,
+    size: u64,
+    written: u64,
+}
+
+impl PendingPaste {
+    /// Deletes the copy and its folder.
+    fn discard(&self) {
+        let _ = std::fs::remove_file(&self.path);
+        if let Some(folder) = self.path.parent() {
+            let _ = std::fs::remove_dir(folder);
+        }
+    }
+}
+
+impl DesktopState {
+    /// Takes one piece of a paste (`bytes`): copies it into the paste's own file and, once the
+    /// paste is whole, adds the file to the selection the piece's `base` names for a Space channel
+    /// or a DM, or starts one. A refused piece ends the paste and deletes what it had copied.
+    pub fn stage_pasted(
+        &self,
+        piece: PastedPiece,
+        bytes: &[u8],
+    ) -> Result<PasteProgress, DesktopStateError> {
+        let account_id = self
+            .event_account_id()
+            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
+        let target = match &piece.target {
+            PastedTarget::Space {
+                space_id,
+                channel_id,
+            } => SelectionTarget::SpaceChannel {
+                room_id: parse_room_id(space_id)?,
+                channel_id: parse_channel_id(channel_id)?,
+            },
+            PastedTarget::Dm { peer_account_id } => SelectionTarget::DirectMessage {
+                peer_account_id: parse_account_id(peer_account_id)?,
+            },
         };
-        self.stage_pasted_attachment(target, base, &file_name, &data)
+        let mut pending = self.take_pending_paste(&piece)?;
+        let written = append_piece(&mut pending, bytes);
+        if let Err(error) = written {
+            pending.discard();
+            return Err(error);
+        }
+        if pending.written < pending.size {
+            let upload = HEXLOWER.encode(
+                &random_nonzero_secret()
+                    .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?[..16],
+            );
+            let mut open = self
+                .pending_pastes
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            if open.open.len() >= PENDING_PASTES_KEPT
+                && let Some((_, oldest)) = open.open.pop_front()
+            {
+                oldest.discard();
+            }
+            open.open.push_back((upload.clone(), pending));
+            return Ok(PasteProgress::Partial { upload });
+        }
+        let name = sanitize_export_file_name(&piece.file_name);
+        let staged = SelectedAttachment {
+            source_path: pending.path,
+            file_name: ContentFileName::new(name)
+                .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?,
+            size_bytes: pending.size,
+            staged: true,
+        };
+        let selection =
+            self.join_selection(target, piece.base, account_id, vec![staged], now_ms()?)?;
+        Ok(PasteProgress::Done { selection })
     }
 
-    /// The DM twin of [`Self::stage_pasted_space_attachment`].
-    pub fn stage_pasted_dm_attachment(
-        &self,
-        peer_account_id: String,
-        base: Option<AttachmentSelectionBase>,
-        file_name: String,
-        data: String,
-    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
-        let target = SelectionTarget::DirectMessage {
-            peer_account_id: parse_account_id(&peer_account_id)?,
+    /// The paste a piece continues, taken out of the open ones, or a new one for a first piece.
+    fn take_pending_paste(&self, piece: &PastedPiece) -> Result<PendingPaste, DesktopStateError> {
+        if piece.size == 0 {
+            return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
+        }
+        if piece.size > PASTED_ATTACHMENT_MAX_BYTES as u64 {
+            return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
+        }
+        let name = sanitize_export_file_name(&piece.file_name);
+        ContentFileName::new(name.clone())
+            .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?;
+        let Some(upload) = &piece.upload else {
+            let root = self
+                .app
+                .store()
+                .data_dir()
+                .join(PASTED_ATTACHMENT_DIRECTORY);
+            let path = write_staged_file(&root, &name, &[])
+                .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
+            return Ok(PendingPaste {
+                path,
+                size: piece.size,
+                written: 0,
+            });
         };
-        self.stage_pasted_attachment(target, base, &file_name, &data)
+        let mut open = self
+            .pending_pastes
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let at = open
+            .open
+            .iter()
+            .position(|(token, _)| token == upload)
+            .ok_or(DesktopStateError::SpaceAttachmentPasteInvalid)?;
+        let (_, pending) = open.open.remove(at).expect("position is in range");
+        // A later piece names the same file and size as the first did.
+        if pending.size != piece.size
+            || pending.path.file_name() != Some(std::ffi::OsStr::new(&name))
+        {
+            pending.discard();
+            return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
+        }
+        Ok(pending)
     }
 
     /// Adds the files at `paths`, dropped on the channel of a Space, to the selection `base` names,
@@ -163,37 +316,6 @@ impl DesktopState {
             peer_account_id: parse_account_id(&peer_account_id)?,
         };
         self.add_dropped_attachments(target, base, paths)
-    }
-
-    fn stage_pasted_attachment(
-        &self,
-        target: SelectionTarget,
-        base: Option<AttachmentSelectionBase>,
-        file_name: &str,
-        data: &str,
-    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
-        let account_id = self
-            .event_account_id()
-            .ok_or(DesktopStateError::SpaceAuthorityUnavailable)?;
-        let now = now_ms()?;
-        let bytes = decode_pasted(data)?;
-        let name = sanitize_export_file_name(file_name);
-        let display_name = ContentFileName::new(name.clone())
-            .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?;
-        let root = self
-            .app
-            .store()
-            .data_dir()
-            .join(PASTED_ATTACHMENT_DIRECTORY);
-        let source_path = write_staged_file(&root, &name, &bytes)
-            .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
-        let staged = SelectedAttachment {
-            source_path,
-            file_name: display_name,
-            size_bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            staged: true,
-        };
-        self.join_selection(target, base, account_id, vec![staged], now)
     }
 
     fn add_dropped_attachments(
@@ -277,24 +399,24 @@ fn map_add_error(error: AttachmentAddError) -> DesktopStateError {
     }
 }
 
-/// The bytes of a paste (`data` is standard base64), refused when empty, malformed or larger than
-/// a paste may be. The size is checked on the text first, so an oversized paste is never decoded.
-fn decode_pasted(data: &str) -> Result<Vec<u8>, DesktopStateError> {
-    if data.len() > BASE64.encode_len(PASTED_ATTACHMENT_MAX_BYTES) {
-        return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
-    }
-    let bytes = BASE64
-        .decode(data.as_bytes())
-        .map_err(|_| DesktopStateError::SpaceAttachmentPasteInvalid)?;
-    if bytes.is_empty() {
+/// Appends one piece to a paste's copy; more bytes than the paste said it holds refuse it.
+fn append_piece(pending: &mut PendingPaste, bytes: &[u8]) -> Result<(), DesktopStateError> {
+    use std::io::Write;
+    if bytes.is_empty() || bytes.len() > PASTED_PIECE_MAX_BYTES {
         return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
     }
-    if bytes.len() > PASTED_ATTACHMENT_MAX_BYTES {
-        return Err(DesktopStateError::SpaceAttachmentPasteTooLarge);
+    let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+    if pending.written.saturating_add(length) > pending.size {
+        return Err(DesktopStateError::SpaceAttachmentPasteInvalid);
     }
-    Ok(bytes)
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&pending.path)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|_| DesktopStateError::SpaceAttachmentStagingUnavailable)?;
+    pending.written += length;
+    Ok(())
 }
-
 /// Writes `bytes` to `file_name` in a new folder under `root` (made on first use), named at
 /// random so two pastes of the same name never meet. A write that fails leaves nothing behind.
 fn write_staged_file(root: &Path, file_name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
@@ -354,8 +476,63 @@ mod tests {
         (directory, state)
     }
 
-    fn base64(bytes: &[u8]) -> String {
-        BASE64.encode(bytes)
+    fn piece(
+        target: PastedTarget,
+        base: Option<AttachmentSelectionBase>,
+        name: &str,
+        size: usize,
+        upload: Option<String>,
+    ) -> PastedPiece {
+        PastedPiece {
+            target,
+            base,
+            file_name: name.to_owned(),
+            size: size as u64,
+            upload,
+        }
+    }
+
+    fn space(channel: String) -> PastedTarget {
+        PastedTarget::Space {
+            space_id: space_id(),
+            channel_id: channel,
+        }
+    }
+
+    /// Sends `bytes` as the page does, in pieces of `PIECE` bytes, and answers with the selection.
+    fn paste_to(
+        state: &DesktopState,
+        target: impl Fn() -> PastedTarget,
+        base: Option<AttachmentSelectionBase>,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        const PIECE: usize = 512 * 1024;
+        let mut upload = None;
+        let mut base = base;
+        for chunk in bytes.chunks(PIECE) {
+            let sent = piece(target(), base.take(), name, bytes.len(), upload.take());
+            match state.stage_pasted(sent, chunk)? {
+                PasteProgress::Partial { upload: next } => upload = Some(next),
+                PasteProgress::Done { selection } => return Ok(selection),
+            }
+        }
+        Err(DesktopStateError::SpaceAttachmentPasteInvalid)
+    }
+
+    fn paste(
+        state: &DesktopState,
+        channel: String,
+        base: Option<AttachmentSelectionBase>,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<PickSpaceAttachmentsResponse, DesktopStateError> {
+        if bytes.is_empty() {
+            return state
+                .stage_pasted(piece(space(channel), base, name, 0, None), bytes)
+                .map(|_| unreachable!("an empty paste is refused"));
+        }
+        paste_to(state, || space(channel.clone()), base, name, bytes)
     }
 
     /// The selection as the composer reads it, and its base for the next addition.
@@ -399,18 +576,94 @@ mod tests {
         files
     }
 
+    #[test]
+    fn a_paste_header_names_its_piece_or_the_paste_is_refused() {
+        let header = |json: serde_json::Value| BASE64.encode(json.to_string().as_bytes());
+        let space = header(serde_json::json!({
+            "target": { "kind": "space", "spaceId": space_id(), "channelId": channel_id() },
+            "base": { "selectionToken": "t", "generation": 2 }, "fileName": "image.png",
+            "size": 9, "upload": null,
+        }));
+        assert!(matches!(
+            pasted_header(Some(&space)),
+            Ok(PastedPiece { file_name, base: Some(_), size: 9, upload: None, .. }) if file_name == "image.png"
+        ));
+        let dm = header(serde_json::json!({
+            "target": { "kind": "dm", "peerAccountId": peer() }, "base": null, "fileName": "a.txt",
+            "size": 1, "upload": "ab",
+        }));
+        assert!(matches!(
+            pasted_header(Some(&dm)),
+            Ok(PastedPiece {
+                target: PastedTarget::Dm { .. },
+                upload: Some(_),
+                ..
+            })
+        ));
+        for refused in [
+            None,
+            Some("not base64 !".to_owned()),
+            Some(header(
+                serde_json::json!({ "target": { "kind": "dm", "peerAccountId": peer() } }),
+            )),
+            Some(header(serde_json::json!({
+                "target": { "kind": "dm", "peerAccountId": peer() }, "base": null, "fileName": "a",
+                "size": 1, "upload": null, "path": "C:\\x",
+            }))),
+        ] {
+            assert!(matches!(
+                pasted_header(refused.as_deref()),
+                Err(DesktopStateError::SpaceAttachmentPasteInvalid)
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_paste_arrives_in_pieces_and_a_wrong_piece_ends_it_without_a_trace() {
+        let (_directory, state) = ready_state().await;
+        // Three pieces make one file, byte for byte.
+        let bytes: Vec<u8> = (0..1_300_000_u32)
+            .map(|index| (index % 251) as u8)
+            .collect();
+        let (view, _) = view(paste(&state, channel_id(), None, "photo.jpg", &bytes).unwrap());
+        assert_eq!(names(&view), ["photo.jpg"]);
+        let staged = staged_files(&state);
+        assert_eq!(std::fs::read(&staged[0]).unwrap(), bytes);
+
+        // A piece for an upload nobody started, and one naming another size, are refused; the
+        // half-copied paste is deleted.
+        let unknown = piece(space(channel_id()), None, "x.png", 4, Some("00".repeat(16)));
+        assert!(matches!(
+            state.stage_pasted(unknown, b"ab"),
+            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
+        ));
+        let PasteProgress::Partial { upload } = state
+            .stage_pasted(piece(space(channel_id()), None, "x.png", 4, None), b"ab")
+            .unwrap()
+        else {
+            panic!("half a paste is partial");
+        };
+        assert_eq!(staged_files(&state).len(), 2);
+        let resized = piece(space(channel_id()), None, "x.png", 5, Some(upload));
+        assert!(state.stage_pasted(resized, b"abc").is_err());
+        assert_eq!(staged_files(&state).len(), 1);
+
+        // More bytes than the paste said it holds are refused too.
+        let PasteProgress::Partial { upload } = state
+            .stage_pasted(piece(space(channel_id()), None, "y.png", 3, None), b"ab")
+            .unwrap()
+        else {
+            panic!("half a paste is partial");
+        };
+        let long = piece(space(channel_id()), None, "y.png", 3, Some(upload));
+        assert!(state.stage_pasted(long, b"cd").is_err());
+        assert_eq!(staged_files(&state).len(), 1);
+    }
+
     #[tokio::test]
     async fn a_pasted_file_is_staged_in_the_data_directory_and_joins_the_selection() {
         let (_directory, state) = ready_state().await;
-        let first = state
-            .stage_pasted_space_attachment(
-                space_id(),
-                channel_id(),
-                None,
-                "image.png".to_owned(),
-                base64(b"png bytes"),
-            )
-            .unwrap();
+        let first = paste(&state, channel_id(), None, "image.png", b"png bytes").unwrap();
         let (first, base) = view(first);
         assert_eq!(names(&first), ["image.png"]);
         assert_eq!(first["files"][0]["sizeBytes"], "9");
@@ -421,15 +674,7 @@ mod tests {
         assert_eq!(std::fs::read(&staged[0]).unwrap(), b"png bytes");
 
         // A second paste of the same name adds a file of its own, and the generation moves on.
-        let second = state
-            .stage_pasted_space_attachment(
-                space_id(),
-                channel_id(),
-                Some(base),
-                "image.png".to_owned(),
-                base64(b"more bytes"),
-            )
-            .unwrap();
+        let second = paste(&state, channel_id(), Some(base), "image.png", b"more bytes").unwrap();
         let (second, _) = view(second);
         assert_eq!(names(&second), ["image.png", "image.png"]);
         assert_eq!(second["generation"], 1);
@@ -440,14 +685,10 @@ mod tests {
     #[tokio::test]
     async fn a_pasted_file_reaches_a_dm_selection_and_leaves_with_its_discard() {
         let (_directory, state) = ready_state().await;
-        let response = state
-            .stage_pasted_dm_attachment(
-                peer(),
-                None,
-                "message.txt".to_owned(),
-                base64(b"a long text"),
-            )
-            .unwrap();
+        let dm = || PastedTarget::Dm {
+            peer_account_id: peer(),
+        };
+        let response = paste_to(&state, dm, None, "message.txt", b"a long text").unwrap();
         let (response, base) = view(response);
         assert_eq!(names(&response), ["message.txt"]);
         assert_eq!(staged_files(&state).len(), 1);
@@ -462,25 +703,9 @@ mod tests {
     #[tokio::test]
     async fn a_selection_bound_to_one_channel_takes_no_paste_for_another() {
         let (_directory, state) = ready_state().await;
-        let first = state
-            .stage_pasted_space_attachment(
-                space_id(),
-                channel_id(),
-                None,
-                "one.txt".to_owned(),
-                base64(b"1"),
-            )
-            .unwrap();
+        let first = paste(&state, channel_id(), None, "one.txt", b"1").unwrap();
         let (_, base) = view(first);
-        let error = state
-            .stage_pasted_space_attachment(
-                space_id(),
-                "d".repeat(64),
-                Some(base),
-                "two.txt".to_owned(),
-                base64(b"2"),
-            )
-            .unwrap_err();
+        let error = paste(&state, "d".repeat(64), Some(base), "two.txt", b"2").unwrap_err();
         assert!(matches!(
             error,
             DesktopStateError::SpaceAttachmentSelectionInvalid
@@ -492,33 +717,16 @@ mod tests {
     #[tokio::test]
     async fn a_paste_is_bounded_and_a_refused_one_leaves_nothing_on_disk() {
         let (_directory, state) = ready_state().await;
-        let paste = |data: String| {
-            state.stage_pasted_space_attachment(
-                space_id(),
-                channel_id(),
-                None,
-                "image.png".to_owned(),
-                data,
-            )
-        };
+        let one = |bytes: &[u8]| paste(&state, channel_id(), None, "image.png", bytes);
         assert!(matches!(
-            paste(String::new()),
-            Err(DesktopStateError::SpaceAttachmentPasteInvalid)
-        ));
-        assert!(matches!(
-            paste("not base64 !".to_owned()),
+            one(b""),
             Err(DesktopStateError::SpaceAttachmentPasteInvalid)
         ));
         let largest = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES];
-        assert!(paste(base64(&largest)).is_ok());
+        assert!(one(&largest).is_ok());
         let too_large = vec![7_u8; PASTED_ATTACHMENT_MAX_BYTES + 1];
         assert!(matches!(
-            paste(base64(&too_large)),
-            Err(DesktopStateError::SpaceAttachmentPasteTooLarge)
-        ));
-        // Text longer than the largest paste's is refused without being decoded.
-        assert!(matches!(
-            paste("A".repeat(BASE64.encode_len(PASTED_ATTACHMENT_MAX_BYTES) + 4)),
+            one(&too_large),
             Err(DesktopStateError::SpaceAttachmentPasteTooLarge)
         ));
         // Only the accepted paste is on disk.
@@ -530,26 +738,17 @@ mod tests {
         let (_directory, state) = ready_state().await;
         let mut base = None;
         for index in 0..ROOM_ATTACHMENT_REFS {
-            let response = state
-                .stage_pasted_space_attachment(
-                    space_id(),
-                    channel_id(),
-                    base.take(),
-                    format!("{index}.txt"),
-                    base64(b"x"),
-                )
-                .unwrap();
-            base = Some(view(response).1);
-        }
-        let error = state
-            .stage_pasted_space_attachment(
-                space_id(),
+            let response = paste(
+                &state,
                 channel_id(),
                 base.take(),
-                "one-more.txt".to_owned(),
-                base64(b"x"),
+                &format!("{index}.txt"),
+                b"x",
             )
-            .unwrap_err();
+            .unwrap();
+            base = Some(view(response).1);
+        }
+        let error = paste(&state, channel_id(), base.take(), "one-more.txt", b"x").unwrap_err();
         assert!(matches!(
             error,
             DesktopStateError::SpaceAttachmentSelectionFull

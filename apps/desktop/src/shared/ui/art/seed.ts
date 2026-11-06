@@ -36,11 +36,6 @@ export function between(random: () => number, min: number, max: number): number 
   return min + random() * (max - min);
 }
 
-/** An integer in [min, max], both ends included. */
-export function intBetween(random: () => number, min: number, max: number): number {
-  return min + Math.floor(random() * (max - min + 1));
-}
-
 /** One item of a non-empty list. */
 export function pick<T>(random: () => number, items: readonly T[]): T {
   return items[Math.min(items.length - 1, Math.floor(random() * items.length))];

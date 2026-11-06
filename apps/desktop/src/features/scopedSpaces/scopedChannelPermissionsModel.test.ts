@@ -14,6 +14,9 @@ import {
   overrideOfChoices,
   scopedChannelCapabilities,
   scopedChoiceOffered,
+  scopedChannelAsksSyncAfterMove,
+  scopedChannelMaySyncToCategory,
+  scopedChannelStanding,
 } from "./scopedChannelPermissionsModel";
 
 const MODS = "a".repeat(64);
@@ -35,8 +38,46 @@ function role(roleId: string): ScopedRoleSummary {
 const ROLES = [role(MODS), role(GUESTS)];
 
 function channel(permissions: ScopedChannelPermissions["permissions"]): ScopedChannelPermissions {
-  return { permissions, everyone: [], overrides: [] };
+  return { permissions, everyone: [], overrides: [], synced: false, categoryId: null, source: null };
 }
+
+describe("scopedChannelMaySyncToCategory", () => {
+  it("is true only for a channel in a category that does not follow it", () => {
+    expect(scopedChannelMaySyncToCategory({ synced: false, categoryId: "cat" })).toBe(true);
+    expect(scopedChannelMaySyncToCategory({ synced: true, categoryId: "cat" })).toBe(false);
+    expect(scopedChannelMaySyncToCategory({ synced: false, categoryId: null })).toBe(false);
+    expect(scopedChannelMaySyncToCategory(null)).toBe(false);
+  });
+});
+
+describe("scopedChannelAsksSyncAfterMove", () => {
+  it("asks for a manager moving into a different category the channel does not follow", () => {
+    expect(scopedChannelAsksSyncAfterMove(true, null, "b", null)).toBe(true);
+    expect(scopedChannelAsksSyncAfterMove(true, "a", "b", "a")).toBe(true);
+  });
+  it("asks nothing when the answer would change nothing", () => {
+    expect(scopedChannelAsksSyncAfterMove(false, null, "b", null)).toBe(false);
+    expect(scopedChannelAsksSyncAfterMove(true, "a", null, "a")).toBe(false);
+    expect(scopedChannelAsksSyncAfterMove(true, "a", "a", null)).toBe(false);
+    expect(scopedChannelAsksSyncAfterMove(true, null, "b", "b")).toBe(false);
+  });
+});
+
+describe("scopedChannelStanding", () => {
+  const source = { categoryId: "c".repeat(64), name: "Chat", archived: false };
+  it("is own without a source", () => {
+    expect(scopedChannelStanding({ synced: false, source: null })).toEqual({ kind: "own" });
+  });
+  it("is synced while the source is the category the channel sits in", () => {
+    expect(scopedChannelStanding({ synced: true, source })).toEqual({ kind: "synced", name: "Chat" });
+  });
+  it("follows another or a deleted category otherwise", () => {
+    expect(scopedChannelStanding({ synced: false, source })).toEqual({ kind: "follows", name: "Chat", archived: false });
+    expect(scopedChannelStanding({ synced: false, source: { ...source, archived: true } })).toEqual({
+      kind: "follows", name: "Chat", archived: true,
+    });
+  });
+});
 
 describe("scopedChannelCapabilities", () => {
   it("follows the channel's permissions, not the Space's, once the backend states them", () => {

@@ -19,6 +19,19 @@ export const settingsMessages: MessageCatalog["settings"] = {
   downloadsConfirm: "Başkaları artık onu senden indiremez.",
   downloadsChanged: "Dosya veya oturumun değişti. Yenileyip tekrar dene.",
   downloadsRemoved: "Dosya bu cihazdan kaldırıldı.",
+  downloadsRemoveAll: "Tümünü kaldır",
+  downloadsRemoveAllTitle: "Tüm dosyalar bu cihazdan kaldırılsın mı?",
+  downloadsRemoveAllConfirm: "Gönderdiklerin kalır. Diğerlerini başkaları artık senden indiremez.",
+  downloadsRemovedAll: (removed: number, kept: number): string =>
+    kept > 0 ? `${removed} dosya kaldırıldı, kullanımdaki ${kept} kaldı.` : `${removed} dosya kaldırıldı.`,
+  cacheTitle: "Önbellek",
+  cacheEmpty: "Temizlenecek bir şey yok.",
+  cacheClear: "Önbelleği temizle",
+  cacheConfirmTitle: "Önbellek temizlensin mi?",
+  cacheConfirm: (size: string): string =>
+    `Başkalarının Space dosyalarından ${size} bu cihazdan kaldırılır. Özel mesaj dosyaların ve kendi yüklemelerin kalır.`,
+  cacheCleared: (size: string, kept: number): string =>
+    kept > 0 ? `${size} boşaldı, kullanımdaki ${kept} kaldı.` : `${size} boşaldı.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Dosya şu an kullanımda. Sonra tekrar dene."
@@ -62,9 +75,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
   accountBackupBuddyWaiting: "Onun da sana güvenmesi bekleniyor",
   accountBackupBuddyTrustsYou: "Sana güveniyor",
   accountBackupBuddyHolding: (size: string) => `Onun yedeğini saklıyorsun (${size})`,
-  accountBackupStopTitle: (name: string) => `${name} için güven kaldırılsın mı?`,
-  accountBackupStopDescription: "Sen onun yedeğini, o da seninkini saklamayı bırakır.",
-  accountBackupStopConfirm: "Güveni kaldır",
   accountBackupBuddyFailed: (code: string) =>
     commandErrorMessage("tr", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Şimdi yedekle",
@@ -112,7 +122,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionDevices: "Cihazlar",
   sectionDiagnostics: "Tanılama",
   sectionAbout: "Hakkında",
-  sectionWorkspaces: "Çalışma alanları",
+  sectionWorkspaces: "Kanvas",
   sectionVoice: "Ses",
   languageSectionTitle: "Dil",
   languagePickerLabel: "Uygulama dili",
@@ -123,6 +133,10 @@ export const settingsMessages: MessageCatalog["settings"] = {
   },
   profileTitle: "Profil",
 
+  profileAccountId: "Hesap kimliğin",
+  profileAccountIdCopy: "Hesap kimliğini kopyala",
+  profileAccountIdCopied: "Hesap kimliği kopyalandı",
+  profileAccountIdCopyFailed: "Kopyalanamadı. Kimliği seçip kopyala.",
   profileBanner: "Kapak",
   profileSaved: "Profil bu cihaza kaydedildi.",
   profileSavedOffline: "Tekrar çevrimiçi olunca paylaşılır.",
@@ -162,7 +176,6 @@ export const settingsMessages: MessageCatalog["settings"] = {
 
   homePlace: "Ana sayfa arka planı",
 
-  autoTunedNote: "Bu cihazın ekran kartına göre seçildi.",
   keepChanges: "Değişiklikleri koru",
   cancelPreview: "Vazgeç",
   previewBarLabel: "Önizleme",
@@ -174,20 +187,8 @@ export const settingsMessages: MessageCatalog["settings"] = {
   appearanceSaveError: "Görünüm bu cihazda kaydedilemedi.",
   privacyTitle: "Kimlik ve gizlilik",
 
-  privacyRootTitle: "Kurtarma kelimeleri",
-  privacyRoot: "Hesabını kurtarma kelimelerin yönetir.",
-  privacyRestoreTitle: "Kelimelerle geri yükleme",
-  privacyRestore: "Kurtarma kelimelerin hesabını geri getirir, geçmişini getirmeyebilir.",
-  privacyRelationshipTitle: "Kişiler",
-  privacyRelationship:
-    "Hakkında ve durumunu yalnızca arkadaşların görür. Diğerleri yalnızca adını görür.",
-  privacyAddressTitle: "IP adresin",
-  privacyAddress:
-    "Standart: daha hızlı, kişilerin IP adresini görebilir. Gizli: hep aktarma sunucusundan.",
   contributionTitle: "Dosya paylaşımı",
   contributionDescription: "Bu cihaz başkalarının dosyalarından ne kadar tutsun ve paylaşsın.",
-  contributionBoundary:
-    "Space dosyalarını erişilebilir tutar. Özel mesaj dosyaları paylaşılmaz. 0: hiç.",
   contributionSaved: "Dosya paylaşımı ayarları kaydedildi.",
   contributionRefreshPending: "Ayarlar kaydedilmiş olabilir. Güncel değerler gösteriliyor.",
   voiceTitle: "Ses",

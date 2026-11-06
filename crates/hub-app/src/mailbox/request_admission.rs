@@ -52,6 +52,67 @@ pub async fn admit_verified_request(
     now_ms: u64,
     lease: super::fetch::FetchLease,
 ) -> Result<RequestAdmission, RequestAdmissionError> {
+    let (account, peer) = (event.account, event.peer);
+    let result = admit_verified_request_once(Arc::clone(&app), event, now_ms, lease).await;
+    log_admission(&app, account, peer, &result);
+    result
+}
+
+/// Test 0.0.1 #62: each admission outcome shows in the log, with the contact it left, so a
+/// request that never showed can be traced (admitted, ignored sender, dropped, deferred).
+fn log_admission(
+    app: &HubApp,
+    account: hub_core::ids::AccountId,
+    peer: hub_core::ids::AccountId,
+    result: &Result<RequestAdmission, RequestAdmissionError>,
+) {
+    let peer_short = crate::latency_trace::Short(peer.as_bytes());
+    match result {
+        Ok(RequestAdmission::Published { .. }) => {
+            let contact = app
+                .friend_view(account, SettleWait::Skip)
+                .ok()
+                .and_then(|(view, _)| {
+                    view.checkpoint()
+                        .snapshot
+                        .id_body
+                        .contacts
+                        .as_slice()
+                        .iter()
+                        .find(|contact| contact.peer_account == peer)
+                        .map(|contact| contact.state)
+                });
+            let outcome = match contact {
+                Some(hub_core::wire::ContactState::IGNORED) => "ignored_sender",
+                Some(hub_core::wire::ContactState::ACCEPTED) => "already_friends",
+                Some(hub_core::wire::ContactState::PENDING) => "admitted",
+                _ => "admitted_without_contact",
+            };
+            tracing::info!(peer = %peer_short, outcome, "friend request: admission");
+        }
+        Ok(RequestAdmission::Blocked) => tracing::info!(
+            peer = %peer_short, outcome = "dropped", reason = "blocked", "friend request: admission"
+        ),
+        Ok(RequestAdmission::Rejected) => tracing::info!(
+            peer = %peer_short, outcome = "dropped", reason = "expired_or_rejected",
+            "friend request: admission"
+        ),
+        Ok(RequestAdmission::Deferred) => tracing::info!(
+            peer = %peer_short, outcome = "deferred", reason = "unchanged_inputs",
+            "friend request: admission"
+        ),
+        Err(error) => tracing::info!(
+            peer = %peer_short, outcome = "deferred", reason = %error, "friend request: admission"
+        ),
+    }
+}
+
+async fn admit_verified_request_once(
+    app: Arc<HubApp>,
+    event: ClientControlSemanticRow,
+    now_ms: u64,
+    lease: super::fetch::FetchLease,
+) -> Result<RequestAdmission, RequestAdmissionError> {
     let resources = app
         .mailbox_resources
         .get(event.account)

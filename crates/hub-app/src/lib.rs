@@ -527,27 +527,28 @@ pub use scoped_room::{
     ScopedChannelNeighbors, ScopedChannelSummary, ScopedConnectedPeerIdentities,
     ScopedConnectedPeerIdentity, ScopedDashboardChannel, ScopedDashboardParticipant,
     ScopedEndpointHint, ScopedEndpointHintError, ScopedGroupApprovalRequest, ScopedGroupCall,
-    ScopedGroupCreated, ScopedGroupInfo, ScopedInviteRedemptionError, ScopedInviteTicket,
-    ScopedJoinError, ScopedJoinGuardStatus, ScopedJoinLinkCreateError, ScopedJoinLinkOptions,
-    ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError, ScopedJoinLinkSummary,
-    ScopedJoinRequestError, ScopedJoinRequestRecorded, ScopedJoinRequestSummary, ScopedMemberPhoto,
-    ScopedMemberPresence, ScopedMessageAroundPage, ScopedMessageAttachmentReference,
-    ScopedMessageContent, ScopedMessageCursor, ScopedMessageDelivery, ScopedMessagePage,
-    ScopedMessagePageRequest, ScopedMessageReply, ScopedMessageSearchCursor,
-    ScopedMessageSearchError, ScopedMessageSearchPage, ScopedMessageSent, ScopedMessageView,
-    ScopedModerationLogCursor, ScopedModerationLogPage, ScopedModerationLogRow,
-    ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedPeerLink, ScopedPendingJoin,
-    ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview, ScopedPurgePreview,
-    ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError, ScopedReplyState,
-    ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError, ScopedSessionVisibility,
-    ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan, ScopedSpaceCreated,
-    ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage, ScopedSpaceMemberSearchPage,
-    ScopedSpaceModeration, ScopedSpaceSummary, ScopedStagedAttachments, ScopedSyncError,
-    ScopedSyncHandle, ScopedSyncingSpace, ScopedSyncingState, ScopedTypingChange,
-    ScopedVoiceLinkRetry, ScopedVoiceLinkState, ScopedVoiceLinkStatus, ScopedVoiceMediaError,
-    ScopedVoiceParticipant, establish_and_join_scoped_session, scoped_attachment_caption,
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    ScopedGroupCreated, ScopedGroupInfo, ScopedGroupPreviewMember, ScopedInviteRedemptionError,
+    ScopedInviteTicket, ScopedJoinError, ScopedJoinGuardStatus, ScopedJoinLinkCreateError,
+    ScopedJoinLinkOptions, ScopedJoinLinkRedemption, ScopedJoinLinkRedemptionError,
+    ScopedJoinLinkSummary, ScopedJoinRequestError, ScopedJoinRequestRecorded,
+    ScopedJoinRequestSummary, ScopedMemberPhoto, ScopedMemberPresence, ScopedMessageAroundPage,
+    ScopedMessageAttachmentReference, ScopedMessageContent, ScopedMessageCursor,
+    ScopedMessageDelivery, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageReply,
+    ScopedMessageSearchCursor, ScopedMessageSearchError, ScopedMessageSearchPage,
+    ScopedMessageSent, ScopedMessageView, ScopedModerationLogCursor, ScopedModerationLogPage,
+    ScopedModerationLogRow, ScopedNewcomerRestriction, ScopedOutgoingAttachment, ScopedPeerLink,
+    ScopedPendingJoin, ScopedPinnedPage, ScopedProjectionError, ScopedPrunePreview,
+    ScopedPurgePreview, ScopedPurgeWindow, ScopedReactionSummary, ScopedReadMarkerError,
+    ScopedReplyState, ScopedRequestSent, ScopedRoleLook, ScopedRoleSummary, ScopedRoomError,
+    ScopedRoomUseCases, ScopedSendPace, ScopedSendPacing, ScopedSendWait, ScopedSessionError,
+    ScopedSessionVisibility, ScopedSpaceAvatarImage, ScopedSpaceAvatarSummary, ScopedSpaceBan,
+    ScopedSpaceCreated, ScopedSpaceDashboard, ScopedSpaceMember, ScopedSpaceMemberPage,
+    ScopedSpaceMemberSearchPage, ScopedSpaceModeration, ScopedSpaceSummary,
+    ScopedStagedAttachments, ScopedSyncError, ScopedSyncHandle, ScopedSyncingSpace,
+    ScopedSyncingState, ScopedTypingChange, ScopedVoiceLinkRetry, ScopedVoiceLinkState,
+    ScopedVoiceLinkStatus, ScopedVoiceMediaError, ScopedVoiceParticipant,
+    establish_and_join_scoped_session, scoped_attachment_caption, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 pub use scoped_room::{
     MAX_SCOPED_HELD_MESSAGES, SCOPED_WORD_FILTER_DEFAULT_HOLD_DAYS, ScopedHeldMessage,
@@ -558,7 +559,10 @@ pub use scoped_room::{
     ScopedAdmissionRejection, ScopedAdmissionReport, ScopedLaneGap, ScopedNewlyAdmitted,
 };
 pub use scoped_room::{ScopedAttachmentRetryStats, ScopedAttachmentServeStats};
-pub use scoped_room::{ScopedChannelPermissionOverride, ScopedChannelPermissions};
+pub use scoped_room::{
+    ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
+    ScopedPermissionSource,
+};
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
@@ -771,6 +775,9 @@ pub struct HubApp {
     /// C25: per account, its last published view's profile operation and that profile's banner
     /// ([`Self::profile_banner`]).
     profile_banners: Mutex<account_view_publication::ProfileBanners>,
+    /// 0.0.1 test #117: per account, the last source its projection read, which serves while its
+    /// view can be neither rebuilt nor folded (`HubApp::project_account`).
+    last_projection_sources: Mutex<account_projection::LastProjectionSources>,
     profile_avatar_refs: Mutex<
         BTreeMap<
             hub_core::ids::AccountId,
@@ -941,6 +948,7 @@ impl HubApp {
             account_maintenance_idle: Mutex::new(BTreeMap::new()),
             account_core_targets: Mutex::new(BTreeMap::new()),
             profile_banners: Mutex::new(BTreeMap::new()),
+            last_projection_sources: Mutex::new(BTreeMap::new()),
             profile_avatar_refs: Mutex::new(BTreeMap::new()),
             summary_targets: device_catalog::SummaryTargetCache::default(),
             mailbox_catalog: Mutex::new(Default::default()),

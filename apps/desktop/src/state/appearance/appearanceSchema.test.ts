@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { DEFAULT_APPEARANCE, parseAppearance, selectionsEqual } from "./appearanceSchema";
+import { DEFAULT_APPEARANCE, parseAppearance } from "./appearanceSchema";
 
 describe("parseAppearance", () => {
   it("accepts the defaults and a fully changed document", () => {
@@ -49,10 +49,4 @@ describe("parseAppearance", () => {
     expect(parseAppearance(input)).toBeNull();
   });
 
-  it("compares selections by value", () => {
-    expect(selectionsEqual({ kind: "fixed", look: "relay-dark" }, { kind: "fixed", look: "relay-dark" })).toBe(true);
-    expect(
-      selectionsEqual({ kind: "auto", day: "sky-light", night: "sky-dark" }, { kind: "fixed", look: "sky-light" }),
-    ).toBe(false);
-  });
 });

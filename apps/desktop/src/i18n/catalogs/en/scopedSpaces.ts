@@ -39,11 +39,11 @@ import type { Remaining } from "../../../features/scopedSpaces/inviteShare";
 
 export const scopedSpacesMessages = {
   relays: {
-    title: "Space relays",
+    title: "Space relay servers",
     priority: "Your own connection settings take priority.",
     change: "Change", view: "View",
     server: (position: number) => `Server ${position}`,
-    saved: "Space relays updated.",
+    saved: "Space relay servers updated.",
     none: "No relays set for this Space.",
     invalid: "Enter up to three different HTTPS server addresses without a path.",
     clearTitle: "Clear the Space relays?",
@@ -142,7 +142,6 @@ export const scopedSpacesMessages = {
   attachmentSaving: "Saving…",
   attachmentSaved: (destination: string) => `Saved to ${destination}`,
   attachmentDownload: "Download",
-  attachmentDownloading: "Downloading…",
   attachmentPending: "Waiting…",
   attachmentUnavailable: "Unavailable",
   attachmentWaitingHolder: "Waiting for someone who has this file to come online",
@@ -216,6 +215,18 @@ export const scopedSpacesMessages = {
   bannedHeading: "Banned",
   unbanMember: "Unban",
   unbanMemberLabel: (name: string) => `Unban ${name}`,
+  // The banned page of Space settings > Moderation (0.0.1 test #93).
+  bansSearchLabel: "Find a banned person",
+  bansSearchPlaceholder: "Search by name",
+  bansUnknownPerson: "Name unavailable",
+  bansEmpty: "No one is banned.",
+  bansNoMatch: "No banned person has that name.",
+  bansLoading: "Loading banned people",
+  bansMeta: (date: string | null, by: string | null): string =>
+    date !== null && by !== null ? `Banned ${date} by ${by}` : date !== null ? `Banned ${date}` : by !== null ? `Banned by ${by}` : "Banned",
+  unbanTitle: (name: string) => `Unban ${name}?`,
+  unbanDetail: "They can join the Space again with a new invite.",
+  unbanned: (name: string) => `${name} was unbanned.`,
   spaceDepartedNotice: (name: string) => `You're no longer a member of ${name}.`,
 
   // P-MODERATION-SCALE: purges, prunes, slow mode and the new-member wait.
@@ -281,6 +292,9 @@ export const scopedSpacesMessages = {
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Admin",
   memberRolesLabel: (name: string) => `Roles held by ${name}`,
+  memberMenuLabel: "Member actions",
+  memberRolesMenu: "Roles",
+  memberRoleFailed: (roleName: string) => `Could not change ${roleName}`,
   manageRoles: "Manage roles",
   manageRolesLabel: (name: string) => `Manage roles for ${name}`,
   memberRolesEmpty: "No roles yet. Create one in Space settings.",
@@ -405,8 +419,6 @@ export const scopedSpacesMessages = {
   // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
   privateChannel: "Private channel",
   channelGranteesLegend: "Who can read and write",
-  channelGranteesLoading: "Loading members and roles…",
-  channelGranteesEmpty: "There are no roles or other members to pick yet.",
   granteeEveryone: "Everyone",
   granteeDeletedRole: "Deleted role",
   granteeYou: (name: string) => `${name} (you)`,
@@ -437,8 +449,6 @@ export const scopedSpacesMessages = {
   editAccessTitle: (name: string) => `Access for ${name}`,
   saveAccess: "Save",
   editAccessNeedsAnotherGrant: "Keep another access rule for yourself before editing this rule.",
-  editAccessRegrantFailed: (message: string) =>
-    `The old rule was removed, but the new one wasn't added. ${message} Save again.`,
   addAccessHistoryLabel: "Can see earlier messages",
 
   // A channel's permission rules (7f): what a role or everyone may add, attach, pin or stream here.
@@ -466,6 +476,26 @@ export const scopedSpacesMessages = {
   removePermissionRuleLabel: (name: string) => `Remove the rule for ${name}`,
   removePermissionRuleTitle: (name: string) => `Remove the rule for ${name}?`,
   removePermissionRuleDetail: "Permissions in this channel go back to what the Space gives.",
+  removeCategoryPermissionRuleDetail: "Permissions in this category go back to what the Space gives.",
+  categoryPermissionsTitle: (name: string) => `Permissions of ${name}`,
+  categoryPermissionsEmpty: "No rules. Channels synced with this category use the Space's permissions.",
+  // A channel's standing against its category's permissions (synced or its own).
+  syncWithCategory: "Sync with category",
+  syncWithCategoryTitle: (channel: string, category: string) => `Sync #${channel} with ${category}?`,
+  syncWithCategoryDetail: "The channel's own permission rules are replaced by the category's.",
+  syncWithCategoryConfirm: "Sync",
+  syncedWithCategoryToast: "Synced with the category",
+  permissionsSyncedWith: (category: string) => `Synced with ${category}`,
+  permissionsFollowTip: "A channel follows a category only after you apply it. Moving it changes nothing.",
+  permissionsFollows: (name: string, archived: boolean): string => (archived ? `Follows ${name} (deleted)` : `Follows ${name}`),
+  keepOwn: "Keep as own",
+  keepOwnTitle: (channel: string) => `Keep #${channel}'s permissions as its own?`,
+  keepOwnDetail: "Nothing changes for members now. Later changes to the category stop reaching the channel.",
+  keptOwnToast: "Permissions are now the channel's own",
+  moveSyncTitle: (category: string) => `Apply ${category}'s settings?`,
+  moveSyncDetail: "Moving a channel never changes who can do what. Apply the category's settings, or keep the channel's permissions as they are.",
+  moveKeepPermissions: "Keep permissions",
+  permissionsOwn: "Own permissions",
   attachFilesNotAllowed: "You can't attach files in this channel.",
 
   copyLink: "Copy link",
@@ -598,11 +628,8 @@ export const scopedSpacesMessages = {
   pendingJoinCancelDescription: "You can ask again with the same code or link.",
   joinRequestSent: "Request sent",
   joinRequestSentDetail: "The Space shows in your list while it waits for approval.",
-  joinAnswered: (name: string) => `You can now enter ${name}`,
   joinDeclined: (name: string) => `${name} declined your request`,
   openSpace: "Open",
-  joinRequestsArrived: (count: number, name: string) =>
-    count === 1 ? `A join request is waiting in ${name}` : `${count} join requests are waiting in ${name}`,
   joinRequestsReview: "Review",
   joinRequestsTitle: "Join requests",
   joinRequestsCount: (count: number) => (count === 1 ? "1 join request" : `${count} join requests`),
@@ -633,7 +660,6 @@ export const scopedSpacesMessages = {
   createCategory: "Create category",
   categoriesEmpty: "No categories yet.",
   categoryChannelCount: (count: number) => (count === 1 ? "1 channel" : `${count} channels`),
-  renameCategoryLabel: (name: string) => `Rename ${name}`,
   archiveCategory: "Archive",
   moveChannelUp: "Move channel up",
   moveChannelDown: "Move channel down",
@@ -664,6 +690,8 @@ export const scopedSpacesMessages = {
   readOnlyLabel: "Read only",
   timelineDegradedTitle: "Couldn't refresh channel",
   channelStartLine: "This is the start of the channel.",
+  groupStartWelcome: (groupName: string) => `Welcome to ${groupName}`,
+  groupStartLine: "This is the start of the group.",
   authorYou: "You",
   today: "Today",
   yesterday: "Yesterday",

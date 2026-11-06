@@ -23,7 +23,8 @@ import {
  * failure of the shell itself replaces the whole window.
  */
 const productRoutes: RouteObject[] = [
-  { path: "people/blocked", element: <PeopleRoute blocked /> },
+  { path: "people/blocked", element: <PeopleRoute collection="blocked" /> },
+  { path: "people/pending", element: <PeopleRoute collection="pending" /> },
   { path: "messages/groups/:groupId", element: <GroupProductRoute /> },
   {
     index: true,

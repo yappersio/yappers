@@ -12,7 +12,7 @@ import { useNavigate, useParams } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { groupInfo, type GroupInfo } from "../../bridge/groupsBridge";
 import { productLocationState } from "../../app/router/routeDescriptors";
-import { NavSlot, StageHeaderSlot, useContextColumn } from "../../app/shell/RegionSlots";
+import { StageHeaderSlot, useContextColumn } from "../../app/shell/RegionSlots";
 import { MobileChatHeader } from "../../mobile/MobileChatHeader";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
@@ -31,22 +31,22 @@ import {
   type ScopedJumpOutcome,
 } from "../scopedSpaces/public";
 import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
-import { ScopedSharedContent } from "../messages/sharedContent/ScopedSharedContent";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useGroups, refreshGroups } from "./groupData";
 import { useGroupsCopy } from "./groupsCopy";
-import { ChatList } from "./ChatList";
+import { useGroupLabel } from "./groupMembers";
+import { MessagesNav } from "../messages/MessagesNav";
 import { GroupInfoSheet } from "./GroupInfoSheet";
 import "./groups.css";
 
 export function GroupChatPage({ accountId, contacts, localName }: {
   accountId: string; contacts: readonly ContactSnapshot[]; localName: string | null;
 }) {
-  const { groupId } = useParams<{ groupId: string }>(), copy = useGroupsCopy();
+  const { groupId } = useParams<{ groupId: string }>(), copy = useGroupsCopy(), label = useGroupLabel();
   const navigate = useNavigate(), data = useGroups(accountId), session = useCurrentSession();
   const [fetched, setFetched] = useState<{ id: string; info: GroupInfo } | null>(null);
   const [failed, setFailed] = useState(false), [sheet, setSheet] = useState(false);
-  const [shared, setShared] = useState(false), [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(false);
   const composer = useRef<HTMLTextAreaElement>(null), jumpGeneration = useRef(0);
   const info = data.groups.find(g => g.groupId === groupId) ??
     (fetched && fetched.id === groupId ? fetched.info : null);
@@ -65,7 +65,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
   const current = () => session?.accountId === accountId && session.current();
   useEffect(() => { setBusy(false); setSheet(false); }, [session?.epoch]);
   useEffect(() => {
-    setFetched(null); setFailed(false); setSheet(false); setShared(false);
+    setFetched(null); setFailed(false); setSheet(false);
     ++jumpGeneration.current;
     return () => { ++jumpGeneration.current; };
   }, [accountId, groupId]);
@@ -131,26 +131,28 @@ export function GroupChatPage({ accountId, contacts, localName }: {
     {cameraJoin && <HubIconButton label={copy.videoCall} icon={<Video size={20} />}
       disabled={callDisabled} onClick={() => void join(true)} />}
   </>;
+  const title = info ? label(info) : copy.groups;
   const memberCount = info ? new Intl.NumberFormat(localeTag).format(info.memberCount) : "";
-  const subtitle = info ? `${memberCount} · ${copy.members}` : copy.syncing;
+  const subtitle = info ? copy.memberCount(memberCount) : copy.syncing;
   const header = <div className="group-chat-header">
     {info ? <GroupPhoto info={info} size="lg" />
       : <HubAvatar name={copy.groups} size="lg" icon={<Users />} />}
     <button type="button" className="group-header-identity" disabled={!info} onClick={openDetails}>
-      <strong dir="auto">{info?.name ?? copy.groups}</strong><span>{subtitle}</span>
+      <strong dir="auto">{title}</strong><span>{subtitle}</span>
     </button>{callButton}
   </div>;
   const naming = { localAccountId: accountId, localName, youLabel: copy.member, contacts,
     memberNames: new Map(members?.flatMap(m => m.displayName ?
       [[m.accountId, m.displayName] as const] : []) ?? []) };
   return <SpaceReplyJumpProvider value={jump}>
-    <NavSlot label={copy.chats}><ChatList accountId={accountId} contacts={contacts} /></NavSlot>
+    <MessagesNav accountId={accountId} contacts={contacts}
+      active={{ type: "group", groupId: groupId ?? null }} />
     <StageHeaderSlot>{!mobile && header}</StageHeaderSlot>
-    {mobile && <MobileChatHeader name={info?.name ?? copy.groups} subtitle={subtitle}
-      label={`${copy.info}: ${info?.name ?? copy.groups}`} disabled={!info}
+    {mobile && <MobileChatHeader name={title} subtitle={subtitle}
+      label={`${copy.info}: ${title}`} disabled={!info}
       onOpen={openDetails} calls={callButton} avatar={info ? <GroupPhoto info={info} size="md" />
         : <HubAvatar name={copy.groups} size="md" icon={<Users />} />} />}
-    <section className="group-chat-stage" data-group-chat="" aria-label={info?.name ?? copy.groups}>
+    <section className="group-chat-stage" data-group-chat="" aria-label={title}>
       {info && <GroupCallStage groupId={info.groupId} />}
       {info?.ongoingCall && !call?.localJoined && <div className="group-call-banner">
         <Phone size={18} /><span>{call?.video ? copy.ongoingVideo : copy.ongoing}</span>
@@ -164,14 +166,9 @@ export function GroupChatPage({ accountId, contacts, localName }: {
           { state: productLocationState(accountId) })}>{copy.back}</HubButton>
       </div> : info.archived ? <p className="group-list-empty">{copy.deleted}</p>
         : info.syncing || !channel ? <p className="group-list-empty">{copy.syncing}</p>
-        : shared ? <ScopedSharedContent group spaceId={info.groupId}
-          channelId={info.textChannelId} channelName={info.name} naming={naming}
-          signal={info.previewOperationId}
-          onShow={async op => { setShared(false); return jump(op); }}
-          onBack={() => setShared(false)} />
         : <ScopedChannelView key={`${accountId}:${info.groupId}`} accountId={accountId}
-          spaceId={info.groupId} spaceName={info.name} composerPlaceholder={copy.messagePlaceholder}
-          place={placeOfSpace(info.groupId)} channel={{ ...channel, name: info.name }} entry={entry}
+          spaceId={info.groupId} spaceName={title} composerPlaceholder={copy.messagePlaceholder} group
+          place={placeOfSpace(info.groupId)} channel={{ ...channel, name: title }} entry={entry}
           localName={localName} contacts={contacts} ownerAccountId={owner} members={members}
           roles={[]}
           canDeleteOthers={info.isOwner || info.isAdmin} canPin={info.isOwner || info.isAdmin}
@@ -180,7 +177,7 @@ export function GroupChatPage({ accountId, contacts, localName }: {
           onHighlightEnd={() => setHighlight(null)} composerRef={composer} />}
     </section>
     {sheet && info && <GroupInfoSheet key={`${accountId}:${info.groupId}`} accountId={accountId}
-      info={info} contacts={contacts} members={members ?? []} localName={localName}
-      onClose={closeDetails} onShared={() => { closeDetails(); setShared(true); }} />}
+      info={info} contacts={contacts} members={members ?? []} localName={localName} naming={naming}
+      onShow={jump} onClose={closeDetails} />}
   </SpaceReplyJumpProvider>;
 }

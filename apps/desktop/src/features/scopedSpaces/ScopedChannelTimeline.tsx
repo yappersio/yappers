@@ -1,5 +1,9 @@
 import { useWorkspaceOpenProfile } from "../workspaces/sources/WorkspaceProfileContext";
-import { memo, useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import {
+  memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode,
+} from "react";
+import { useStore } from "zustand";
+import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { ContactSnapshot } from "../../bridge/backend";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
@@ -13,16 +17,18 @@ import { HubMessageGroup } from "../../shared/ui/composite/HubMessageGroup";
 import { NotFriendMark } from "../../shared/ui/identity/AccountIdentity";
 import { HubTimeline, type OlderStatus, type TimelineGroupInfo } from "../../shared/ui/composite/HubTimeline";
 import { localDayKey } from "../../shared/ui/composite/messageGrouping";
+import { shareStructure } from "../../state/structuralShare";
 import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { impersonatedFriendInLists } from "../people/nameMatch";
 
 import { ScopedBlockedRun, createRevealedStore } from "./ScopedBlockedNotice";
-import { ScopedMessageRow } from "./ScopedMessageRow";
+import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
 import { ScopedRoleBadge } from "./ScopedRoleName";
 import { useRoleSurfaces } from "./useRoleColor";
 import { memberLookIndex, nameLookFor } from "./roleLookModel";
 import {
   groupScopedMessages,
+  reuseScopedGroups,
   scopedAuthor,
   scopedBlockedAuthors,
   scopedDayDetail,
@@ -38,6 +44,7 @@ import {
   type ScopedTimelineGroup,
 } from "./scopedTimelineAdapter";
 import { openPersonProfile } from "../profile/PersonProfileModal";
+import { ScopedMemberContextMenu, type MemberMenuTarget } from "./ScopedMemberContextMenu";
 
 export interface ScopedChannelTimelineProps {
   spaceId: string;
@@ -139,6 +146,8 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const { localeTag, messages } = useI18n();
   const workspaceProfile = useWorkspaceOpenProfile();
   const openAuthor = workspaceProfile ?? openPersonProfile;
+  // The member menu of an author's name or avatar (0.0.1 test #98), the members panel's own.
+  const [authorMenu, setAuthorMenu] = useState<MemberMenuTarget | null>(null);
   const text = messages.scopedSpaces;
   // Who is blocked comes from the contacts, current after a Block or an Unblock (cached pages
   // keep the flag they were read with).
@@ -148,10 +157,13 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
     () => (pending.length === 0 ? pages : [...[...pending].reverse(), ...pages]),
     [pages, pending],
   );
-  const groups = useMemo(
-    () => aliasGroupKeys(groupScopedMessages(newestFirst, newDividerId, blockedAuthors), rowKeys),
-    [blockedAuthors, newestFirst, newDividerId, rowKeys],
-  );
+  // Groups whose messages did not change keep their objects, so only the touched ones re-render.
+  const previousGroups = useRef<ScopedTimelineGroup[]>([]);
+  const groups = useMemo(() => {
+    previousGroups.current = reuseScopedGroups(previousGroups.current,
+      aliasGroupKeys(groupScopedMessages(newestFirst, newDividerId, blockedAuthors), rowKeys));
+    return previousGroups.current;
+  }, [blockedAuthors, newestFirst, newDividerId, rowKeys]);
   // Read while rendering rows (the groups change whenever these do).
   const pendingIds = useMemo(() => new Set(pending.map((message) => message.messageId)), [pending]);
   const rows = useRef({ pendingIds, rowKeys });
@@ -169,7 +181,12 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   );
   const roleLabels = useMemo(() => ({ owner: text.ownerBadge, admin: text.adminBadge }), [text]);
   // Who a "@name" can name in this channel, and the names the reader is mentioned by (T22).
-  const mentionNames = useMemo(() => [...memberNames.values()], [memberNames]);
+  // A member page that adds no name keeps the list, so the rows' mention markup stays.
+  const previousNames = useRef<readonly string[]>([]);
+  const mentionNames = useMemo(
+    () => (previousNames.current = shareStructure(previousNames.current, [...memberNames.values()])),
+    [memberNames],
+  );
   const mentionSelf = useMemo(
     () =>
       [localName, memberNames.get(localAccountId)].filter(
@@ -182,10 +199,11 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
   const { backgrounds } = useRoleSurfaces();
   const people = packPalette(effective.look).people;
   const personColor = useCallback((accountId: string) => people[fnv1a32(accountId) % people.length]?.ink, [people]);
-  // Delivery state stays in the row's trailing column, clear of wrapping message text.
-  const metaPlacement = "end" as const;
   const editingGroup = scopedGroupKeyOf(groups, editingId);
   const keepMounted = useMemo(() => (editingGroup === null ? [] : [editingGroup]), [editingGroup]);
+  // The edited message, read by each row: an edit starting or ending re-renders two rows.
+  const [editing] = useState(() => createStore<EditingState>(() => ({ id: editingId })));
+  useLayoutEffect(() => editing.setState({ id: editingId }), [editing, editingId]);
 
   // The blocked messages the reader showed in this channel; each run reads it on its own.
   const revealed = useMemo(() => createRevealedStore(), []);
@@ -221,28 +239,25 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
             time={{ label: timeFormat.format(group.startedAtMs), dateTime: new Date(group.startedAtMs).toISOString() }}
             own={own}
             onOpenAuthor={() => openAuthor(group.author)}
+            onAuthorMenu={(position, anchor) => setAuthorMenu({ accountId: group.author, position, anchor })}
           >
             {group.messages.map((message) => (
-              <ScopedMessageRow
+              <TimelineRow
                 key={rows.current.rowKeys.get(message.messageId) ?? message.messageId}
+                editingStore={editing}
                 pendingId={rows.current.pendingIds.has(message.messageId) ? message.messageId : null}
                 spaceId={spaceId}
                 channelId={channelId}
                 channelName={channelName}
                 message={message}
                 localAccountId={localAccountId}
-                time={{
-                  label: timeFormat.format(message.createdAtMs),
-                  dateTime: new Date(message.createdAtMs).toISOString(),
-                }}
-                editing={message.messageId === editingId}
+                timeFormat={timeFormat}
                 highlighted={info.highlightedKey === message.messageId}
                 canDeleteOthers={canDeleteOthers}
                 canPin={canPin}
                 canReact={canReact}
                 naming={naming}
                 onEdit={onEdit}
-                metaPlacement={metaPlacement}
               />
             ))}
           </HubMessageGroup>
@@ -257,14 +272,14 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
       channelId,
       channelName,
       contacts,
-      editingId,
+      editing,
       effective.look,
       localAccountId,
       memberIndex,
       memberLooks,
-      metaPlacement,
       naming,
       openAuthor,
+      setAuthorMenu,
       onEdit,
       ownerAccountId,
       personColor,
@@ -347,8 +362,22 @@ export const ScopedChannelTimeline = memo(function ScopedChannelTimeline({
         onReaderRow={onReaderRow}
         followToken={followToken}
       />
+      {authorMenu !== null && (
+        <ScopedMemberContextMenu spaceId={spaceId} target={authorMenu} onClose={() => setAuthorMenu(null)} />
+      )}
     </MentionEnvironmentProvider>
   );
+});
+
+interface EditingState {
+  id: string | null;
+}
+
+/** A timeline row that reads whether it is the edited message from the timeline's editing store. */
+const TimelineRow = memo(function TimelineRow({ editingStore, ...props }:
+  Omit<ScopedMessageRowProps, "editing"> & { editingStore: StoreApi<EditingState> }) {
+  const editing = useStore(editingStore, (state) => state.id === props.message.messageId);
+  return <ScopedMessageRow {...props} editing={editing} />;
 });
 
 /** Groups whose first message was a pending row keep that row's key once confirmed (pure). */

@@ -9,7 +9,10 @@ use std::{
 };
 
 use hub_core::{
-    ids::{AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomChannelId, RoomOperationId},
+    ids::{
+        AccountId, ChainRef, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId,
+        RoomOperationId,
+    },
     room_scope::RoomScopeIdBody,
     room_scoped_control::DecodedRoomScopedControlAction,
     room_scoped_governance::{
@@ -54,6 +57,8 @@ pub(super) enum Watch {
     /// Every `ACCESS(channel, *)`.
     AccessOf(RoomChannelId),
     OverridesOf(RoomChannelId),
+    /// Every `CATEGORY_OVERRIDE(category, *)` (ADR 0061).
+    CategoryOverridesOf(RoomCategoryId),
     /// Every `EPOCH(*, epoch)`.
     EpochId(ChannelKeyEpochId),
     /// Every record this build cannot apply whose unknown part is critical
@@ -783,6 +788,15 @@ impl Graph {
             }
         }
         self.nodes[node].newest_losses = self.derive_newest_losses(node);
+    }
+
+    /// ADR 0061: a channel record's causal past in its scope, derived once
+    /// and kept in the slot a checkpoint keeps its own in (a checkpoint's is
+    /// the same walk). Whether a record lies in it is then a sequence check
+    /// per chain, and stays the same once records below a final checkpoint
+    /// are pruned to stubs.
+    pub(super) fn past_frontier(&self, node: NodeId) -> &Derived {
+        self.checkpoint_frontier(node)
     }
 
     /// Lazily derives a checkpoint's covered frontier. Loading an old stored digest must not

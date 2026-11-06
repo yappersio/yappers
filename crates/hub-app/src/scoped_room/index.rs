@@ -1784,7 +1784,8 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
             | DecodedRoomScopedControlAction::ChannelAccessRevoked(_)
             | DecodedRoomScopedControlAction::OwnershipTransferred(_)
             | DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
-            | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_))
+            | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
+            | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_))
     )
 }
 
@@ -1823,6 +1824,10 @@ fn permission_control(operation: &SignedRoomScopedOperation) -> bool {
         Ok(
             DecodedRoomScopedControlAction::SpaceEveryonePermissionsSet(_)
                 | DecodedRoomScopedControlAction::ChannelPermissionOverrideSet(_)
+                // ADR 0061: a category's override reaches its synced channels
+                // by reference; a sync switches one channel's layer.
+                | DecodedRoomScopedControlAction::CategoryPermissionOverrideSet(_)
+                | DecodedRoomScopedControlAction::ChannelPermissionSyncSet(_)
         )
     )
 }

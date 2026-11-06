@@ -1020,6 +1020,7 @@ fn marker_appearing_after_preflight_fails_closed_before_rebuild() {
     let staged_packet = Arc::new(std::sync::Mutex::new(None));
     let staged_packet_for_hook = Arc::clone(&staged_packet);
     set_after_relationship_publication_preflight_hook(
+        &app,
         local_account,
         Box::new(move |app| {
             pair.import_sender_governance(app.store());
@@ -1800,4 +1801,93 @@ fn evidence_write_after_growth_admission_is_a_race_recovery_completes() {
     );
     assert_eq!(reservation_state(app.store(), pair.local.account_id()).0, 0);
     app.rebuild_account_view(pair.local.account_id()).unwrap();
+}
+
+/// 0.0.1 test #117: a relationship publication in flight -- a friend request on its way, its
+/// account view not yet published -- refuses every ordinary rebuild of the view, and the write
+/// that started it dropped the stored one. A projection read meanwhile folds the view for reading
+/// and shows the account with its profile; it once projected a ready account without one, which
+/// sent the app back to onboarding's profile step and then to its finalization card.
+#[test]
+fn a_relationship_publication_in_flight_never_projects_the_account_without_its_profile() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = TestPair::new(ACCOUNT_A, ACCOUNT_B, 210);
+    let password = VaultPassword::new("issue-117-profile-gate");
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    pair.install_local_identity(&app, &password, 211);
+    app.profile_authoring()
+        .set(
+            &pair.local.device,
+            crate::ProfileUpdate {
+                display_name: hub_core::bounded::BoundedString::new("Ada".to_owned()).unwrap(),
+                about: None,
+                status: None,
+                avatar: crate::ProfileAvatarUpdate::Keep,
+                banner: crate::ProfileBannerUpdate::Keep,
+            },
+            1_000,
+        )
+        .unwrap();
+    let projected_name = |app: &HubApp| {
+        app.project_ready_account(pair.local.account_id(), 2_000)
+            .unwrap()
+            .account
+            .profile
+            .map(|profile| profile.display_name)
+    };
+    assert_eq!(projected_name(&app).as_deref(), Some("Ada"));
+
+    pair.import_sender_governance(app.store());
+    let staged = pair.stage(app.store(), 212);
+    let candidate = app
+        .store()
+        .relationships()
+        .load_staged_publication(pair.local.account_id(), staged.packet_id)
+        .unwrap()
+        .unwrap();
+    let publication = prepare_relationship_document_publication(
+        candidate.staging.relationship_descriptor.clone(),
+        None,
+        candidate.staging.records.as_slice(),
+    )
+    .unwrap();
+    app.store()
+        .relationships()
+        .publish_staged_relationship(&candidate, &staged.lane, &publication)
+        .unwrap();
+    assert!(matches!(
+        app.store()
+            .account_views()
+            .load_checkpoint_candidate(pair.local.account_id()),
+        Err(AccountViewEvidenceStoreError::PublicationInFlight)
+    ));
+    assert!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(pair.local.account_id())
+            .unwrap()
+            .is_none(),
+        "the publication's write dropped the stored view"
+    );
+
+    // A fresh app holds no earlier projection. Where no view can be had at all, as for an account
+    // before its first one, it still projects (without a profile), never fails.
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    crate::account_projection::FAIL_PROJECTION_VIEWS.set(true);
+    let viewless = reopened.project_ready_account(pair.local.account_id(), 2_000);
+    crate::account_projection::FAIL_PROJECTION_VIEWS.set(false);
+    assert!(viewless.unwrap().account.profile.is_none());
+    // The name comes from the view folded for reading.
+    assert_eq!(projected_name(&reopened).as_deref(), Some("Ada"));
+    assert!(
+        matches!(
+            reopened
+                .store()
+                .account_views()
+                .load_checkpoint_candidate(pair.local.account_id()),
+            Err(AccountViewEvidenceStoreError::PublicationInFlight)
+        ),
+        "the read never removes the publication gate"
+    );
 }

@@ -36,7 +36,7 @@ export const commandMessages: MessageCatalog["command"] = {
     settings: ["Ayarlar", "Hesap ve cihaz ayarlarını aç", "tercihler"],
   },
   settings: {
-    workspaces: ["Çalışma alanı kısayolları", "Sohbetleri kendi tuşlarınla düzenle", "workspace", "shortcuts"] as const,
+    workspaces: ["Kanvas kısayolları", "Sohbetleri kendi tuşlarınla düzenle", "kanvas", "canvas", "shortcuts"] as const,
     profile: ["Profil", "Adın, hakkında ve durumun", "görünen ad"],
     privacy: ["Gizlilik", "Kimlik ve gizlilik", "kimlik"],
     appearance: ["Görünüm", "Tema, açık/koyu ve hareket", "tema", "görünüm", "hareket"],

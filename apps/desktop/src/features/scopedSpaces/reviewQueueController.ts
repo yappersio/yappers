@@ -13,7 +13,7 @@ import type { ConfirmRequest, ConfirmResult } from "../../shared/ui/overlay/conf
 import type { ToastOptions } from "../../shared/ui/overlay/toastQueue";
 
 import type { ScopedActionResult } from "./scopedSpaceActions";
-import { approvalNotice } from "./scopedWordFilterActions";
+import { approvalNotice, HELD_GONE_CODE } from "./scopedWordFilterActions";
 
 export interface QueueState {
   phase: "loading" | "ready" | "error";
@@ -47,6 +47,10 @@ export interface ReviewQueue {
   restart(): Promise<void>;
   approve(key: string): Promise<void>;
   remove(key: string): Promise<void>;
+  /** Approves every listed message that still waits, one after the other, with one notice at the end. */
+  approveMany(keys: readonly string[]): Promise<void>;
+  /** Deletes the listed messages after one question naming how many, with one notice at the end. */
+  removeMany(keys: readonly string[]): Promise<void>;
   /** The queue is on screen: it reads, and answers that land are kept. */
   start(): Promise<void>;
   /** The queue is gone (another Space, the section closed): nothing that lands later is kept. */
@@ -148,6 +152,77 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
     void read();
   }
 
+  async function approveMany(keys: readonly string[]): Promise<void> {
+    const targets = keys.flatMap((key) => {
+      const held = heldOf(key);
+      return held === undefined || held.message.review == null || state.busy[key] !== undefined
+        ? []
+        : [{ key, held }];
+    });
+    if (targets.length === 0) return;
+    const { section } = deps.text();
+    const busy = { ...state.busy };
+    for (const { key } of targets) busy[key] = "approving";
+    set({ ...state, busy });
+    let approved = 0;
+    let failed = 0;
+    for (const { key, held } of targets) {
+      const result = await deps.approve(held);
+      if (disposed) return;
+      setBusy(key, null);
+      // A message that no longer waits was handled already: nothing to report for it.
+      if (result.ok || result.errorCode === HELD_GONE_CODE) approved += 1;
+      else failed += 1;
+    }
+    deps.notify(
+      failed === 0
+        ? { tone: "positive", title: section.approvedMany(approved) }
+        : { tone: "danger", title: section.approveManyPartial(approved, failed), dedupeKey: "held-approve-many" },
+    );
+    void read();
+  }
+
+  async function removeMany(keys: readonly string[]): Promise<void> {
+    const wanted = keys.filter((key) => heldOf(key) !== undefined && state.busy[key] === undefined);
+    if (wanted.length === 0) return;
+    const { section } = deps.text();
+    const answer = await deps.confirm({
+      title: section.deleteManyConfirmTitle(wanted.length),
+      description: section.deleteConfirmDetail,
+      confirmLabel: section.deleteManyConfirmAction(wanted.length),
+      tone: "danger",
+      target: {
+        key: `held-messages:${wanted.join(",")}`,
+        // Approved, edited or deleted meanwhile, a message is no longer the one asked about.
+        isCurrent: () => !disposed && wanted.every((key) => heldOf(key) !== undefined),
+        invalidatedMessage: section.deleteGone,
+      },
+    });
+    if (answer.status !== "confirmed" || disposed) return;
+    const targets = wanted.flatMap((key) => {
+      const held = heldOf(key);
+      return held === undefined || state.busy[key] !== undefined ? [] : [{ key, held }];
+    });
+    const busy = { ...state.busy };
+    for (const { key } of targets) busy[key] = "deleting";
+    set({ ...state, busy });
+    let deleted = 0;
+    let failed = 0;
+    for (const { key, held } of targets) {
+      const result = await deps.remove(held);
+      if (disposed) return;
+      setBusy(key, null);
+      if (result.ok) deleted += 1;
+      else failed += 1;
+    }
+    deps.notify(
+      failed === 0
+        ? { tone: "positive", title: section.deletedMany(deleted) }
+        : { tone: "danger", title: section.deleteManyPartial(deleted, failed), dedupeKey: "held-delete-many" },
+    );
+    void read();
+  }
+
   return {
     getState: () => state,
     subscribe(listener) {
@@ -161,6 +236,8 @@ export function createReviewQueue(deps: ReviewQueueDeps): ReviewQueue {
     },
     approve,
     remove,
+    approveMany,
+    removeMany,
     start() {
       disposed = false;
       return read();

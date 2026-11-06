@@ -27,7 +27,9 @@
   display: contents;
 }
 
-/* Each frame inherits its own region and keeps only clean, observed regional bounds, out of grid flow. */
+/* Each frame inherits its own region and keeps only clean, observed regional bounds, out of grid flow.
+ * `content-visibility` skips its paint where the engine has it; WebKit before 17.4 has none, so the
+ * frame is also invisible, else a parked scene shows through the one on screen (0.0.1 test #67). */
 .hub-scope-space-scene.hub-part-parked-frame {
   position: absolute;
   inline-size: 0;
@@ -38,6 +40,8 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   content-visibility: hidden;
+  visibility: hidden;
+  opacity: 0;
   pointer-events: none;
   overflow: clip;
 }
@@ -618,13 +622,17 @@
 }
 
 /* The channel's start (THEME2): the look's small mark beside two short lines -- the welcome, and
- * the start with the encryption note -- the same compact block in every look. */
+ * the start with the encryption note -- the same compact block in every look. It stands on the
+ * messages' own columns (0.0.1 test #108): the mark on the avatar column, its lines on the text
+ * edge, from the geometry each look gives its messages on the channel (`--space-skeleton-x`,
+ * `-avatar`, `-gap`); the 40 px mark scales to the avatar (`--space-start-mark-scale`). */
 .hub-scope-space-channel.hub-part-start {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: var(--space-skeleton-avatar, var(--hub-layout-msg-avatar)) minmax(0, 1fr);
   align-items: center;
-  gap: var(--hub-space-3);
-  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-4);
+  column-gap: var(--space-skeleton-gap, var(--hub-layout-msg-gap));
+  margin-inline: calc(-1 * var(--hub-timeline-pad-inline, 0px));
+  padding: var(--hub-space-6) var(--hub-space-5) var(--hub-space-4) var(--space-skeleton-x, var(--hub-space-5));
 }
 
 .hub-scope-space-channel.hub-part-start-mark {
@@ -632,12 +640,18 @@
   place-items: center;
   inline-size: 40px;
   block-size: 40px;
+  zoom: var(--space-start-mark-scale, 1);
 }
 
 .hub-scope-space-channel.hub-part-start-copy {
   display: grid;
   gap: var(--hub-space-0-5);
   min-width: 0;
+}
+
+/* A group's start has no mark: its lines still stand on the text edge, never in the avatar column. */
+.hub-scope-space-channel.hub-part-start-copy:first-child {
+  grid-column: 2;
 }
 
 .hub-scope-space-channel.hub-part-start-title {
@@ -688,7 +702,8 @@
 .hub-scope-space-composer.hub-part-root {
   position: relative;
   min-width: 0;
-  padding: 0 var(--hub-space-5) var(--hub-space-5);
+  /* The composer starts and ends on the messages' avatar inset (0.0.1 test #108). */
+  padding: 0 var(--space-skeleton-x, var(--hub-space-5)) var(--hub-space-5);
 }
 
 .hub-scope-space-composer.hub-part-enter-hint {
@@ -752,7 +767,6 @@
 
 .hub-scope-space-attachment.hub-part-root {
   display: block;
-  margin-block: var(--hub-space-1-5) var(--hub-space-0-5);
 }
 
 .hub-scope-space-attachment.hub-part-state {
@@ -978,13 +992,6 @@
 
 .hub-scope-space-join.hub-part-preview-copy p {
   margin: var(--hub-space-1) 0 0;
-  color: var(--hub-text-secondary);
-}
-
-.hub-scope-channel-access.hub-part-grantee {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-1-5);
   color: var(--hub-text-secondary);
 }
 
@@ -1245,6 +1252,15 @@
   transition: box-shadow var(--hub-motion-control) var(--hub-ease-standard);
 }
 
+/* No art: a slim header, the avatar and name at the tile's top (test 0.0.1 #55). */
+.hub-scope-spaces-dashboard.hub-part-space-link[data-art="none"] {
+  min-block-size: 0;
+}
+
+.hub-scope-spaces-dashboard.hub-part-space-link[data-art="none"] > .hub-part-identity {
+  padding-block-start: var(--hub-space-3);
+}
+
 .hub-scope-spaces-dashboard.hub-part-banner {
   position: absolute;
   inset: 0;
@@ -1419,9 +1435,21 @@
   margin-block-start: var(--hub-space-3);
 }
 
+/* A room is a row like the channel rows above it: the icon on their icon edge, the name on their
+ * name edge. Its people and its "+N" sit on that name edge, inside the room (0.0.1 test #107). */
+.hub-scope-spaces-dashboard.hub-part-voice-channel {
+  --_room-name-start: calc(2 * var(--hub-space-2) + 16px);
+}
 .hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-scope-button.hub-part-root {
   inline-size: 100%;
   justify-content: flex-start;
+  --_icon: 16px;
+  gap: var(--hub-space-2);
+  padding-inline-start: var(--hub-space-2);
+}
+.hub-scope-spaces-dashboard.hub-part-voice-channel > :is(.hub-part-participants, p),
+.hub-scope-spaces-dashboard.hub-part-voice-channel > .hub-part-more-link {
+  padding-inline-start: var(--_room-name-start);
 }
 
 /* A room's people: a person icon and the number, pushed to the row's end (test 0.0.1 #21). */
@@ -1473,6 +1501,7 @@
   align-items: center;
   gap: var(--hub-space-2);
   min-inline-size: 0;
+  min-block-size: var(--hub-control-sm);
   color: var(--hub-text-secondary);
   font: var(--hub-type-caption);
 }

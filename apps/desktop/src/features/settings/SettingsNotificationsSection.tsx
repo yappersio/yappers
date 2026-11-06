@@ -17,6 +17,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useAppearance } from "../../shared/theme/useAppearance";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSlider } from "../../shared/ui/primitive/HubSlider";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsPage";
 import { isAndroidRuntime, isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -81,10 +82,7 @@ export function SettingsNotificationsView({
       <InboxCategorySettings />
       {mobile && <SettingsPushGroup />}
       {isAndroidRuntime() ? <MobileNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : isIosRuntime() ? <IOSNotificationSettings preferences={preferences} onUpdate={onUpdate} /> : mobile ? <SettingsGroup title={text.mobileSystemTitle}>
-        <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
-          {text.mobileSystemUnavailable}
-        </p>
+        <HubCallout tone="info">{text.mobileSystemUnavailable}</HubCallout>
       </SettingsGroup> : <SettingsGroup>
         <HubSwitch
           checked={preferences.desktop}

@@ -26,15 +26,8 @@ export const mailboxMessages = {
   choicesLabel: "Choose your mailbox",
   operator: "Yappers mailbox",
   recommended: "Recommended",
-  operatorHint:
-    "Use the mailbox providers configured for this build.",
-  operatorUnavailable: "The Yappers mailbox isn't set up for this app yet.",
   custom: "A custom mailbox",
-  customHint:
-    "Use a mailbox provider you trust. Paste its configuration.",
   routeLabel: "Mailbox configuration (JSON)",
-  routeHint:
-    "The configuration file your mailbox provider shares.",
   routeError: (error: MailboxRouteTextError): string => {
     switch (error) {
       case "empty":
@@ -54,10 +47,8 @@ export const mailboxMessages = {
   checking: "Applying mailbox configuration...",
   apply: "Apply",
   applied: "Mailbox settings applied.",
-  inUse: "Configured mailboxes",
   notSetUp: "Not set up yet",
   setupPending: "Mailbox setup has not completed. Keep the app online to retry.",
-  configurationUnavailable: "Some configured mailboxes are unavailable.",
   loadError: "Mailbox settings couldn't be loaded.",
   refusal: (code: string, graceEnds: string | null): string => commandErrorMessage("en", code, "mailbox.refusal", graceEnds),
 } as const;

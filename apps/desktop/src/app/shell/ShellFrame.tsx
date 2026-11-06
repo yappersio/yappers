@@ -21,7 +21,7 @@
 // wrappers: route state, drafts, scroll positions and the nav footer stay.
 
 import {
-  lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode, type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
@@ -33,6 +33,7 @@ import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { toggleActiveCallFlag } from "../../features/calls/callShortcuts";
 import { DmCallChip } from "../../features/messages/calls/DmCallChip";
 import { MirrorRevokedToast } from "../../features/scopedSpaces/ScopedMirrorControl";
+import { PerfTourHost } from "../../features/perfDiagnostics/PerfTourHost";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -69,6 +70,7 @@ import { cycleRegion, trackRegionFocus } from "./regionFocus";
 import { RelayStatusToast } from "./RelayStatusToast";
 import {
   ContextColumnContext,
+  ContextSlot,
   DEFAULT_OPT_INS,
   isCompactNav,
   readShellOptIns,
@@ -80,7 +82,8 @@ import {
   shouldDockContext,
   STAGE_MIN_WITH_CONTEXT,
   useContextColumnSuspended,
-  useNavColumnCollapsed,
+  useNavCollapsedMark,
+  useRouteContextPresent,
   useSlotLabel,
   useSlotUserText,
   type ContextColumnControl,
@@ -102,7 +105,8 @@ import type { SwitcherSpaceItem } from "./switcherModel";
 import { adjacentSpace, switcherSpaceOrder } from "./switcherModel";
 import { useSwitcherPrefetch } from "./switcherPrefetch";
 import { SystemNav } from "./SystemNav";
-import { Brand, HeaderSearch } from "./TitleStrip";
+import { NetworkPanel } from "../../features/home/HomeContext";
+import { Brand, HeaderActivityToggle, HeaderSearch } from "./TitleStrip";
 import { HeaderDownloads } from "../../features/downloads/DownloadsMenu";
 import type { SwitcherProps, SwitcherStatus } from "./useSwitcherItem";
 import { VoiceChip } from "./VoiceChip";
@@ -444,7 +448,7 @@ function useShellShortcuts({
         keys: [{ key: ",", ctrl: true }],
         editable: true,
         run: () => {
-          void latest.current.navigate(buildSettingsRoute("appearance"), {
+          void latest.current.navigate(buildSettingsRoute("profile"), {
             state: productLocationState(latest.current.accountId),
           });
         },
@@ -555,7 +559,14 @@ export interface ShellFrameProps {
   listStatus: SwitcherStatus;
 }
 
-export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: ShellFrameProps) {
+/**
+ * Memoised, and every region it hands the layout is a memoised element: a commit that changes
+ * one store (a Space's channels, the canonical snapshot) re-renders the parts that read it,
+ * not the whole nav column, switcher and stage.
+ */
+export const ShellFrame = memo(function ShellFrame({
+  accountId, profile, backend, spaces, listStatus,
+}: ShellFrameProps) {
   const { messages } = useI18n();
   const [dockMotion, setDockMotion] = useState<DockMotion | null>(null);
   const location = useLocation();
@@ -569,12 +580,14 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   const Shader = useOptionalDecor("ShaderLayer");
 
   // -- regions for portals --------------------------------------------------------
-  const nav: NavColumnParts = {
-    surface: useRef<HTMLDivElement>(null),
-    header: useRef<HTMLDivElement>(null),
-    content: useRef<HTMLDivElement>(null),
-    footer: useRef<HTMLDivElement>(null),
-  };
+  const navSurface = useRef<HTMLDivElement>(null);
+  const navHeader = useRef<HTMLDivElement>(null);
+  const navContent = useRef<HTMLDivElement>(null);
+  const navFooter = useRef<HTMLDivElement>(null);
+  const nav = useMemo<NavColumnParts>(
+    () => ({ surface: navSurface, header: navHeader, content: navContent, footer: navFooter }),
+    [],
+  );
   const stage = useRef<HTMLElement>(null);
   const stageContent = useRef<HTMLDivElement>(null);
   const scenePlacement = useMemo(() => ({ stage: stageContent, navHeader: nav.header, nav: nav.content }), []);
@@ -594,11 +607,9 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
       labelsFrom: measured.labelsFrom,
       switcherOrientation: measured.switcherOrientation,
       statusDetail: measured.statusDetail,
-      contextToggle: measured.contextToggle,
     }),
     [
       measured.compactNav,
-      measured.contextToggle,
       measured.drawer,
       measured.labelsFrom,
       measured.short,
@@ -634,15 +645,18 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
   useEffect(() => {
     if (!metrics.drawer) setDrawerState(DRAWER_CLOSED);
   }, [metrics.drawer]);
+  // A route's folded nav column (Canvas, #110) marks the frame without re-rendering it.
+  useNavCollapsedMark(root, !metrics.drawer);
 
   // -- context column -------------------------------------------------------------
   const contextTitle = useSlotLabel("context");
   const contextTitleName = useSlotUserText("context");
+  const routeContext = useRouteContextPresent();
+  const [networkOpen, setNetworkOpen] = useState(false);
   const [dockedHidden, setDockedHidden] = useState(false);
   const [overlayOpen, setOverlayOpen] = useState(false);
   const contextMode: ContextMode = contextTitle === null ? "none" : measured.dockContext ? "docked" : "overlay";
   const contextSuspended = useContextColumnSuspended();
-  const navCollapsed = useNavColumnCollapsed();
   const contextShown =
     !contextSuspended && (contextMode === "docked" ? !dockedHidden : contextMode === "overlay" && overlayOpen);
   const contextColumn = useMemo<ContextColumnControl>(
@@ -744,48 +758,117 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
     return () => setPortalRegions(null);
   }, [Layout, publishRegions]);
 
-  const navNode = (
+  // -- regions: memoised elements, so a layout render does not re-render them ------------------
+  const navHosts = useMemo(() => ({ header: hosts?.navHeader ?? null, content: hosts?.nav ?? null }),
+    [hosts]);
+  const navNode = useMemo(() => (
     <NavColumn
       accountId={accountId}
       profile={profile}
       spaces={spaces}
       routeLabel={routeLabel}
-      hosts={{ header: hosts?.navHeader ?? null, content: hosts?.nav ?? null }}
+      hosts={navHosts}
       parts={nav}
       focusVoice={drawerState.focusVoice}
       opener={drawerState.opener}
     />
-  );
-  const stageNode = (
+  ), [accountId, drawerState.focusVoice, drawerState.opener, nav, navHosts, profile, routeLabel, spaces]);
+  // The outlet follows the route through the router's context, not through this element.
+  const stageNode = useMemo(() => (
     <StageFrame
       pathname={location.pathname}
       headerHost={hosts?.stageHeader ?? null}
       noticeHost={hosts?.stageNotice ?? null}
       stageRef={stage}
       contentRef={stageContent}
-      context={{
-        mode: contextMode,
-        shown: contextShown,
-        toggle: () =>
-          contextMode === "docked" ? setDockedHidden((hidden) => !hidden) : setOverlayOpen((open) => !open),
-      }}
     >
       <Outlet />
     </StageFrame>
+  ), [hosts, location.pathname]);
+  const contextShownChange = useCallback(
+    (shown: boolean) => (contextMode === "docked" ? setDockedHidden(!shown) : setOverlayOpen(shown)),
+    [contextMode],
   );
-  const contextNode = (
+  const contextRef = useCallback((element: HTMLDivElement | null) => {
+    context.current = element;
+  }, []);
+  const contextNode = useMemo(() => (
     <ContextColumn
       mode={contextMode}
       title={contextTitle}
       titleName={contextTitleName}
       host={hosts?.context ?? null}
       shown={contextShown}
-      onShownChange={(shown) => (contextMode === "docked" ? setDockedHidden(!shown) : setOverlayOpen(shown))}
-      regionRef={(element) => {
-        context.current = element;
-      }}
+      onShownChange={contextShownChange}
+      regionRef={contextRef}
     />
-  );
+  ), [contextMode, contextRef, contextShown, contextShownChange, contextTitle, contextTitleName, hosts]);
+  const navRegion = useMemo(() => contentHosts === null ? navNode
+    : <RegionMount region="nav" host={contentHosts.nav} holder={root} />, [contentHosts, navNode]);
+  const stageRegion = useMemo(() => contentHosts === null ? stageNode
+    : <RegionMount region="stage" host={contentHosts.stage} holder={root} />, [contentHosts, stageNode]);
+  const contextRegion = useMemo(() => contentHosts === null ? contextNode
+    : <RegionMount region="context" host={contentHosts.context} holder={root} />,
+  [contentHosts, contextNode]);
+  const worldPlace = currentSpaceId === null ? homePlace : spacePlace;
+  const worldNode = useMemo(() => <World place={worldPlace} route={route} handleRef={handleWorld} />,
+    [World, handleWorld, route, worldPlace]);
+  const brandNode = useMemo(() => <Brand />, []);
+  const homeNode = useMemo(() => <Brand homeFor={accountId} />, [accountId]);
+  const sysnavNode = useMemo(() => <SystemNav accountId={accountId} />, [accountId]);
+  const switcherNode = useMemo(() => <SwitcherHost accountId={accountId} data={switcher} />,
+    [accountId, switcher]);
+  // The activity toggle (#138): the route's own column where it has one, else the shell's network
+  // panel, which stays open from page to page until the toggle closes it.
+  const toggleContext = useCallback(() => {
+    if (contextShown) {
+      if (!routeContext) setNetworkOpen(false);
+      else if (contextMode === "docked") setDockedHidden(true);
+      else setOverlayOpen(false);
+      return;
+    }
+    if (!routeContext) setNetworkOpen(true);
+    setDockedHidden(false);
+    setOverlayOpen(true);
+  }, [contextMode, contextShown, routeContext]);
+  const searchNode = useMemo(() => <>
+    <HeaderSearch />
+    <HeaderDownloads accountId={accountId} />
+    <HeaderActivityToggle shown={contextShown} docked={contextMode === "docked"}
+      onToggle={toggleContext} />
+  </>, [accountId, contextMode, contextShown, toggleContext]);
+  const network = backend.network.state;
+  const storageDegraded = backend.contentStorageDegraded;
+  const statusNode = useMemo(() => (
+    <div {...anatomyProps("div", {
+      "data-scope": "shell",
+      "data-part": "status",
+    })} >
+      <StatusPill
+        network={network}
+        storageDegraded={storageDegraded}
+        detail={metrics.statusDetail}
+        hideHealthy
+      />
+      {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
+      {metrics.drawer && <DmCallChip />}
+    </div>
+  ), [accountId, metrics.drawer, metrics.statusDetail, network, spaces, storageDegraded]);
+  const windowControlsNode = useMemo(() => <WindowControls />, []);
+  const dockMotionOwner = useMemo(() => (
+    <Suspense fallback={null}>
+      <LazyContextDockMotionOwner root={root} onMotion={setDockMotion} />
+    </Suspense>
+  ), []);
+  const shellHosts = useMemo(() => <>
+    <ShortcutsDialog />
+    <CommandSurface />
+    <PerfTourHost accountId={accountId} />
+    <RelayStatusToast />
+    <MirrorRevokedToast />
+    <HealthNotice />
+    <UnusedDevicesStrip accountId={accountId} />
+  </>, [accountId]);
 
   return (
     <ShellMetricsContext.Provider value={metrics}>
@@ -794,9 +877,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
           <RegionHostsContext.Provider value={hosts}>
             <ScenePlacementContext.Provider value={scenePlacement}>
             <DockMotionContext.Provider value={dockMotion}>
-              <Suspense fallback={null}>
-                <LazyContextDockMotionOwner root={root} onMotion={setDockMotion} />
-              </Suspense>
+              {dockMotionOwner}
             <div ref={root} {...anatomyProps("div", {
         "data-scope": "shell",
         "data-part": "root",
@@ -806,56 +887,21 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
         "data-short": metrics.short ? "" : undefined,
         "data-context": contextMode === "docked" && contextShown ? "docked" : contextMode === "none" ? "none" : "released",
         "data-drawer": metrics.drawer ? (drawer.open ? "open" : "closed") : undefined,
-        "data-nav-collapsed": navCollapsed && !metrics.drawer ? "" : undefined,
       })} >
               <Layout
                 bannerLabel={messages.shell.regions.banner}
                 regionFrame={regionFrame}
-                world={
-                  <World
-                    place={currentSpaceId === null ? homePlace : spacePlace}
-                    route={route}
-                    handleRef={handleWorld}
-                  />
-                }
-                brand={<Brand />}
-                home={<Brand homeFor={accountId} />}
-                sysnav={<SystemNav accountId={accountId} />}
-                switcher={<SwitcherHost accountId={accountId} data={switcher} />}
-                search={<><HeaderSearch /><HeaderDownloads accountId={accountId} /></>}
-                status={
-                  <div {...anatomyProps("div", {
-        "data-scope": "shell",
-        "data-part": "status",
-      })} >
-                    <StatusPill
-                      network={backend.network.state}
-                      storageDegraded={backend.contentStorageDegraded}
-                      detail={metrics.statusDetail}
-                      hideHealthy
-                    />
-                    {metrics.drawer && <VoiceChip accountId={accountId} spaces={spaces} />}
-                    {metrics.drawer && <DmCallChip />}
-                  </div>
-                }
-                windowControls={<WindowControls />}
-                nav={
-                  contentHosts === null ? navNode : <RegionMount region="nav" host={contentHosts.nav} holder={root} />
-                }
-                stage={
-                  contentHosts === null ? (
-                    stageNode
-                  ) : (
-                    <RegionMount region="stage" host={contentHosts.stage} holder={root} />
-                  )
-                }
-                context={
-                  contentHosts === null ? (
-                    contextNode
-                  ) : (
-                    <RegionMount region="context" host={contentHosts.context} holder={root} />
-                  )
-                }
+                world={worldNode}
+                brand={brandNode}
+                home={homeNode}
+                sysnav={sysnavNode}
+                switcher={switcherNode}
+                search={searchNode}
+                status={statusNode}
+                windowControls={windowControlsNode}
+                nav={navRegion}
+                stage={stageRegion}
+                context={contextRegion}
               />
               {contentHosts !== null && (
                 <>
@@ -867,16 +913,14 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
             </div>
             {Shader && <Shader shell={root} routeKey={routeKey} />}
             </DockMotionContext.Provider>
-            <ShortcutsDialog />
-            <CommandSurface />
-            <RelayStatusToast />
-            <MirrorRevokedToast />
-            <HealthNotice />
-            <UnusedDevicesStrip accountId={accountId} />
+            {shellHosts}
+            {networkOpen && !routeContext && (
+              <ContextSlot fallback title={messages.home.contextTitle}><NetworkPanel /></ContextSlot>
+            )}
             </ScenePlacementContext.Provider>
           </RegionHostsContext.Provider>
         </ShellDrawerContext.Provider>
       </ContextColumnContext.Provider>
     </ShellMetricsContext.Provider>
   );
-}
+});

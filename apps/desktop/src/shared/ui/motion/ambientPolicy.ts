@@ -2,11 +2,15 @@
 // compositor-only animations on pre-built layers (world drift, clouds,
 // beacons, empty-state loops). The appearance setting and reduced motion
 // choose each loop's mode; pauses (a hidden window, a window unfocused for
-// 30 s, 5 minutes without input, a portal or an experience switch) stop them
-// where they are. Modes change rarely and may re-render; pauses are applied
+// 30 s, 5 minutes without input, a portal or an experience switch, a scroll,
+// the context column's dock motion) stop them where they are. A running
+// loop, even a composited one, costs a style pass in every frame the main
+// thread draws anyway, so the frames of a scroll or a dock motion run
+// without them. Modes change rarely and may re-render; pauses are applied
 // imperatively to the registered loops, so a portal's Commit never causes a
 // React commit. Listeners exist only while a loop is registered, and the
-// only timers are the 30 s unfocused and 5 minute idle deadlines.
+// only timers are the 30 s unfocused and 5 minute idle deadlines and the
+// scroll's settle.
 
 import { useEffect, useRef, type RefObject } from "react";
 import { useStore } from "zustand";
@@ -61,6 +65,10 @@ export function ambientPaused(activity: AmbientActivity): boolean {
 export const UNFOCUSED_PAUSE_MS = 30_000;
 /** Without input this long pauses ambient loops. */
 export const IDLE_PAUSE_MS = 5 * 60_000;
+/** Loops stay paused this long after the last scroll event. */
+export const SCROLL_HOLD_MS = 200;
+/** The shell root's mark while the context column docks or undocks (contextDockMotion.ts). */
+const DOCK_MOTION = '[data-context-motion="busy"]';
 
 export interface AmbientLoop {
   /** Pauses or resumes the loop's animations where they are (no React work). */
@@ -122,21 +130,49 @@ function attach(): () => void {
       apply();
     }
   };
+  let scrollTimer = 0;
+  let scrolling: (() => void) | null = null;
+  const onScroll = () => {
+    scrolling ??= holdAmbient();
+    window.clearTimeout(scrollTimer);
+    scrollTimer = window.setTimeout(() => {
+      scrolling?.();
+      scrolling = null;
+    }, SCROLL_HOLD_MS);
+  };
+  let docking: (() => void) | null = null;
+  const onDockMotion = () => {
+    const busy = document.querySelector(DOCK_MOTION) !== null;
+    if (busy) docking ??= holdAmbient();
+    else if (docking !== null) {
+      docking();
+      docking = null;
+    }
+  };
+  const dock = new MutationObserver(onDockMotion);
+  dock.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ["data-context-motion"] });
   const inputs = ["pointerdown", "pointermove", "keydown", "wheel"] as const;
   for (const type of inputs) window.addEventListener(type, onInput, { passive: true, capture: true });
   document.addEventListener("visibilitychange", onVisibility);
+  document.addEventListener("scroll", onScroll, { passive: true, capture: true });
   window.addEventListener("blur", onBlur);
   window.addEventListener("focus", onFocus);
   onVisibility();
   if (!document.hasFocus()) onBlur();
+  onDockMotion();
   armIdle(IDLE_PAUSE_MS);
   return () => {
     for (const type of inputs) window.removeEventListener(type, onInput, { capture: true });
     document.removeEventListener("visibilitychange", onVisibility);
+    document.removeEventListener("scroll", onScroll, { capture: true });
     window.removeEventListener("blur", onBlur);
     window.removeEventListener("focus", onFocus);
+    dock.disconnect();
     window.clearTimeout(unfocusedTimer);
     window.clearTimeout(idleTimer);
+    window.clearTimeout(scrollTimer);
+    scrolling?.();
+    docking?.();
     activity.hidden = false;
     activity.unfocused = false;
     activity.idle = false;

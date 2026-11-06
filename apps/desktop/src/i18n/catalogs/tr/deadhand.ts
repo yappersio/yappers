@@ -24,9 +24,9 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
   settings: {
     groupTitle: "Acil silme",
     groupDescription:
-      "Bu cihazı hızla sil: kısayolla, ikinci parolayla ya da uzun süre açılmazsa.",
+      "Bu cihazdaki Yappers verilerini hızla sil: kısayolla, ikinci parolayla ya da uzun süre açılmazsa.",
     mobileGroupDescription:
-      "Bu cihazı sil: ikinci parolayla ya da uzun süre açılmazsa.",
+      "Bu cihazdaki Yappers verilerini sil: ikinci parolayla ya da uzun süre açılmazsa.",
     unreadableTitle: "Bu ayarlar okunamadı",
     unreadable: "Hiçbir şey değişmedi. Birazdan tekrar dene.",
     needsPasswordTitle: "Önce parola belirle",
@@ -39,14 +39,13 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
     },
     setPassword: "Parola belirle",
     wipeTitle: "Silme geri alınamaz",
-    wipe: "Tüm Yappers verileri silinir. Başkalarındaki kopyalar kalır, diğer cihazlarına haber verilmez. Hesabı kurtarma kelimelerin ya da başka cihazın geri getirir.",
+    wipe: "Bu cihazdaki tüm Yappers verileri silinir. Başkalarındaki kopyalar kalır, diğer cihazlarına haber verilmez. Hesabı kurtarma kelimelerin ya da başka cihazın geri getirir.",
     diskNote:
       "Diskte şifreli değil; SSD'de silinen verinin izi kalabilir.",
 
     panicTitle: "Panik kısayolu",
     panicDescription:
-      "Her yerde kısayola bas ve parolanı gir; bu cihaz silinir.",
-    panicSwitch: "Kısayolla sil",
+      "Her yerde kısayola bas ve parolanı gir; bu cihazdaki Yappers verileri silinir.",
     shortcutLabel: "Kısayol",
     shortcutChange: "Kısayolu değiştir",
     shortcutWorks: "Her uygulamada çalışır.",
@@ -56,21 +55,19 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
 
     duressTitle: "Baskı parolası",
     duressDescription:
-      "İkinci bir parola. Kilit açarken girilirse bu cihazı sessizce siler.",
-    duressSwitch: "İkinci parolayla sil",
-    duressLabel: "Baskı parolası",
-    duressIsSet: "Belirlendi. Bir daha gösterilmez.",
+      "İkinci bir parola. Kilit açarken girilirse bu cihazdaki Yappers verilerini sessizce siler.",
+    duressIsSet: "Belirlendi",
+    duressHidden: "Bir daha gösterilmez.",
     duressChange: "Parolayı değiştir",
 
     inactivityTitle: "Uzun süre açılmazsa sil",
     inactivityDescription:
-      "Yappers bu süre boyunca açılmazsa bu cihaz silinir.",
-    inactivitySwitch: "Uzun süre açılmazsa sil",
+      "Yappers bu süre boyunca açılmazsa bu cihazdaki Yappers verileri silinir.",
     inactivityLabel: "Şu süre sonra sil",
     inactivityChange: "Süreyi değiştir",
     inactivityOption: (count: number): string => `${count} gün`,
     inactivityDue: (when: string): string =>
-      `O zamana kadar kilidi açmazsan ${when} tarihinde silinir.`,
+      `O zamana kadar kilidi açmazsan ${when} tarihinde bu cihazdaki Yappers verileri silinir.`,
     inactivityClock:
       "Son kilit açılışından sayılır. Saati geri almak bunu bozabilir.",
 
@@ -109,9 +106,9 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
         case "panic":
           return "Silmeyi başlatacak tuşları seç.";
         case "duress":
-          return "Bu cihazı sessizce silecek ikinci bir parola seç.";
+          return "Bu cihazdaki Yappers verilerini sessizce silecek ikinci bir parola seç.";
         case "inactivity":
-          return "Kilit ne kadar süre açılmazsa bu cihaz silinsin, seç.";
+          return "Kilit ne kadar süre açılmazsa bu cihazdaki Yappers verileri silinsin, seç.";
       }
     },
     submit: (mode: "on" | "change" | "off"): string => {
@@ -160,11 +157,11 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
       }
       switch (trigger) {
         case "panic":
-          return "Kısayol ve uygulama parolan bu cihazı siler. Geri alınamaz.";
+          return "Kısayol ve uygulama parolan bu cihazdaki Yappers verilerini siler. Geri alınamaz.";
         case "duress":
-          return "Kilit açarken girilirse bu cihaz sessizce silinir. Geri alınamaz.";
+          return "Kilit açarken girilirse bu cihazdaki Yappers verileri sessizce silinir. Geri alınamaz.";
         case "inactivity":
-          return "Kilit zamanında açılmazsa bu cihaz silinir. Geri alınamaz.";
+          return "Kilit zamanında açılmazsa bu cihazdaki Yappers verileri silinir. Geri alınamaz.";
       }
     },
     action: (mode: "on" | "change" | "off"): string => (mode === "on" ? "Aç" : "Kapat"),
@@ -172,12 +169,12 @@ export const deadhandMessages: MessageCatalog["deadhand"] = {
   },
 
   panic: {
-    title: "Bu cihaz silinsin mi?",
-    lead: "Buradaki tüm Yappers verileri silinir. Geri alınamaz.",
+    title: "Bu cihazdaki Yappers verileri silinsin mi?",
+    lead: "Yappers'ın burada tuttuğu her şey silinir. Geri alınamaz.",
     passwordLabel: "Uygulama parolası",
-    wipe: "Cihazı sil",
+    wipe: "Verileri sil",
     cancel: "Vazgeç",
-    wiping: "Bu cihaz siliniyor. Yappers birazdan yeniden açılır.",
+    wiping: "Bu cihazdaki Yappers verileri siliniyor. Yappers birazdan yeniden açılır.",
     turnedOff: "Panik kısayolu kapatıldı. Hiçbir şey silinmedi.",
     shortcutFailed: (keys: string): string =>
       `${keys} panik kısayolu alınamadı. Başka bir uygulama kullanıyor olabilir.`,

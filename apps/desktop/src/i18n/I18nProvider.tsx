@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import { syncTrayLocale } from "../bridge/trayLocaleBridge";
 
 import { enCatalog } from "./catalogs/en";
-import { trCatalog } from "./catalogs/tr";
+import { loadCatalog, loadedCatalog } from "./catalogs/loadCatalog";
 import { preferredLocale } from "./locale";
 import {
   resolveLocalePreference,
@@ -10,11 +10,6 @@ import {
   type LocalePreference,
 } from "./localePreference";
 import type { Locale, MessageCatalog } from "./types";
-
-const catalogs: Record<Locale, MessageCatalog> = {
-  en: enCatalog,
-  tr: trCatalog,
-};
 
 const localeTags: Record<Locale, string> = {
   en: "en-US",
@@ -56,18 +51,19 @@ export function I18nProvider({
     () => ({
       locale,
       localeTag: localeTags[locale],
-      messages: catalogs[locale],
+      // The mount loads the first locale's catalog before rendering; a picked one before applying.
+      messages: loadedCatalog(locale) ?? enCatalog,
       preference,
       systemLocale,
       setPreference: (next: LocalePreference) => {
         writeLocalePreference(next);
-        setPreferenceState(next);
-        if (typeof document !== "undefined") {
-          document.documentElement.lang = resolveLocalePreference(
-            next,
-            systemLanguages,
-          );
-        }
+        const resolved = resolveLocalePreference(next, systemLanguages);
+        const apply = () => {
+          setPreferenceState(next);
+          if (typeof document !== "undefined") document.documentElement.lang = resolved;
+        };
+        if (loadedCatalog(resolved) !== null) apply();
+        else void loadCatalog(resolved).then(apply, apply);
       },
     }),
     [locale, preference, systemLocale, systemLanguages],

@@ -358,6 +358,11 @@ export function installTauriMock(initial) {
         case "plugin:event|unlisten":
           unregisterListener(args.eventId);
           return null;
+        // A page-side emit stands in for the backend's own event (a preview drives a
+        // notification click this way: `notification-clicked` with its target text).
+        case "plugin:event|emit":
+          emitEvent(args.event, args.payload);
+          return null;
         case "app_password_status":
           // Test round 1, T30: a device without an app password, so nothing is locked and the
           // shell mounts as it always did (the UI shows nothing until it knows the lock).
@@ -609,6 +614,16 @@ export function installTauriMock(initial) {
             readThroughCreatedAtMs: null,
           };
         }
+        case "get_dm_summary_pages": {
+          const configured = conversationPages.find((entry) => entry.beforeSeq === null);
+          return args.peerAccountIds.map((peerAccountId) => ({
+            peerAccountId,
+            page: configured === undefined
+              ? { revision: snapshot.revision, messages: [], nextBeforeSeq: null, readThroughSeq: null, readThroughCreatedAtMs: null }
+              : { ...structuredClone(configured.response), revision: snapshot.revision },
+            errorCode: null,
+          }));
+        }
         case "mark_conversation_read":
           conversationReadCalls.push({
             peerAccountId: args.peerAccountId,
@@ -789,8 +804,11 @@ export function installTauriMock(initial) {
             },
           };
           return structuredClone(snapshot);
-        case "request_friend": {
+        case "request_friend":
+        // A code's request answers as the invite's does, after the moment a real one takes.
+        case "request_friend_by_code": {
           friendRequestCalls += 1;
+          if (command === "request_friend_by_code") await new Promise((resolve) => setTimeout(resolve, 1_500));
           const outcome = nextFriendOutcome ?? {
             deliveryPath: "direct_receipt",
             receiptVerified: true,

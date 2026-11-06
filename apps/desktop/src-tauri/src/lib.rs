@@ -56,6 +56,7 @@ mod log_redaction;
 mod mailbox_commands;
 mod mobile_audio_commands;
 mod network;
+mod notification_gate_log;
 mod projection;
 pub mod push_commands;
 mod received_file_safety;
@@ -417,6 +418,7 @@ pub fn run() {
             commands::discard_space_attachment_selection,
             commands::remove_space_attachment_selection_file,
             commands::get_conversation_page,
+            commands::get_dm_summary_pages,
             commands::get_conversation_page_around,
             commands::get_conversation_placeholders,
             commands::send_direct_message,
@@ -435,6 +437,8 @@ pub fn run() {
             commands::get_message_deliveries,
             commands::get_content_resource_settings,
             commands::remove_download,
+            commands::content_cache_usage,
+            commands::clear_content_cache,
             commands::preview_content_resource_settings,
             commands::current_device_revocation,
             commands::update_content_resource_settings,
@@ -453,6 +457,7 @@ pub fn run() {
             commands::decline_friend_backup,
             commands::restore_backup_available,
             commands::ignore_contact,
+            commands::remove_ignored_request,
             commands::block_contact,
             commands::unblock_contact,
             commands::remove_friend,
@@ -478,6 +483,7 @@ pub fn run() {
             window_lifecycle::set_tray_locale,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
+            notification_gate_log::log_notification_gate,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::clear_system_notifications,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -488,6 +494,7 @@ pub fn run() {
             android_logs::export_logs,
             #[cfg(any(target_os = "android", target_os = "ios"))]
             android_logs::save_logs,
+            log_archive::diagnostics_archive,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             save_file_commands::save_recovery_words,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -572,6 +579,7 @@ pub fn run() {
             scoped_settings_commands::scoped_rename_category,
             scoped_settings_commands::scoped_archive_category,
             scoped_settings_commands::scoped_move_channel,
+            scoped_settings_commands::scoped_move_channel_and_sync,
             scoped_settings_commands::scoped_update_channel,
             scoped_settings_commands::scoped_delete_channel,
             scoped_settings_commands::scoped_rename_space,
@@ -604,6 +612,7 @@ pub fn run() {
             scoped_attachment_commands::scoped_send_attachments,
             scoped_attachment_commands::scoped_fetch_attachment,
             scoped_attachment_commands::scoped_cancel_attachment_wait,
+            scoped_attachment_commands::scoped_cancel_attachment_fetch,
             scoped_attachment_commands::scoped_export_attachment,
             scoped_attachment_commands::scoped_preview_attachment,
             attachment_thumbnail_commands::attachment_selection_thumbnail,
@@ -625,6 +634,7 @@ pub fn run() {
             scoped_moderation_commands::scoped_unban_member,
             scoped_moderation_commands::scoped_leave_space,
             scoped_moderation_commands::scoped_space_moderation,
+            scoped_moderation_commands::scoped_space_bans,
             scoped_moderation_commands::scoped_moderation_log,
             reporting_commands::submit_private_report,
             reporting_commands::private_reports,
@@ -652,6 +662,10 @@ pub fn run() {
             scoped_channel_access_commands::scoped_replace_channel_access,
             scoped_channel_permission_commands::scoped_channel_permissions,
             scoped_channel_permission_commands::scoped_set_channel_permission_override,
+            scoped_channel_permission_commands::scoped_category_permissions,
+            scoped_channel_permission_commands::scoped_set_category_permission_override,
+            scoped_channel_permission_commands::scoped_sync_channel_permissions,
+            scoped_channel_permission_commands::scoped_keep_own_channel_permissions,
             scoped_voice_commands::scoped_voice_devices,
             scoped_voice_commands::voice_devices_changed,
             scoped_voice_commands::scoped_voice_select_devices,
@@ -721,9 +735,10 @@ pub fn run() {
             dm_attachment_commands::dm_preview_attachment,
             dm_attachment_commands::dm_shared_content,
             dm_attachment_commands::scoped_shared_content,
-            composer_attachment_commands::stage_pasted_space_attachment,
-            composer_attachment_commands::stage_pasted_dm_attachment,
+            composer_attachment_commands::stage_pasted_attachment,
             composer_attachment_commands::add_dropped_space_attachments,
+            #[cfg(feature = "runtime-e2e")]
+            runtime_e2e::runtime_e2e_drop_files,
             composer_attachment_commands::add_dropped_dm_attachments,
             mailbox_commands::mailbox_settings,
             mailbox_commands::check_mailbox_change,
@@ -804,6 +819,8 @@ fn spawn_startup_open(app: tauri::AppHandle) {
                 .then(startup_notice_commands::StartupStoreNotice::ios_backup_exclusion_failed),
         ));
         if let Ok(state) = opened {
+            #[cfg(all(feature = "runtime-e2e", feature = "swarm-hooks"))]
+            runtime_e2e::install_synthetic_voice(&state);
             app.manage(state);
             start_services(&app);
         }

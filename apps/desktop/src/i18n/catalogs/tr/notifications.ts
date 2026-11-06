@@ -1,3 +1,4 @@
+import type { MuteDuration } from "../../../app/notifications/muteUntil";
 import type { NotificationLevel } from "../../../app/notifications/notificationLevels";
 import type { MessageCatalog } from "../../types";
 
@@ -28,7 +29,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
 
   mobileCallChannelName: "Gelen aramalar",
   backgroundConnection: "Arka planda bağlı kal",
-  backgroundConnectionDescription: "Yappers kapalıyken de mesajlar ve aramalar gelir. Daha fazla pil kullanır.",
+  backgroundConnectionDescription: "Yappers arka plandayken mesajlar daha hızlı gelir. Sürekli bir bildirim gösterir ve daha fazla pil kullanır.",
   batteryOptimized: "Android, pil tasarrufu için Yappers'ı arka planda durdurabilir.",
   batteryOptimizedAction: "İzin ver",
 
@@ -77,10 +78,38 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     }
   },
   muteChannel: "Kanalı sessize al",
+  mute: {
+    mute: "Sessize al",
+    unmute: "Sesi aç",
+    muteChannel: "Kanalı sessize al",
+    unmuteChannel: "Kanalın sesini aç",
+    muteChat: "Sohbeti sessize al",
+    unmuteChat: "Sohbetin sesini aç",
+    duration: (duration: MuteDuration): string => {
+      switch (duration) {
+        case "15m":
+          return "15 dakika";
+        case "1h":
+          return "1 saat";
+        case "8h":
+          return "8 saat";
+        case "24h":
+          return "24 saat";
+        case "forever":
+          return "Ben açana kadar";
+      }
+    },
+    status: (remaining: { unit: "minutes" | "hours"; amount: number } | null): string =>
+      remaining === null
+        ? "Sessiz \u{b7} ben açana kadar"
+        : `Sessiz \u{b7} ${remaining.amount} ${remaining.unit === "minutes" ? "dk" : "sa"} kaldı`,
+  },
   conversationGone: "Bu sohbet artık yok.",
   toast: {
     newMessage: "Yeni mesaj",
     newMention: "Yeni bahsetme",
+    newMessages: (count: string): string => `${count} yeni mesaj`,
+    summaryBody: (count: string, text: string): string => `${count} yeni mesaj \u{00b7} ${text}`,
     channelTitle: (spaceName: string, channelName: string): string =>
       `${spaceName} \u{203a} #${channelName}`,
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,
@@ -93,5 +122,6 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     friendAcceptedBody: (name: string): string => `${name} arkadaşlık isteğini kabul etti.`,
     lockedTitle: "Yappers",
     lockedBody: "Yeni bir şey var. Görmek için Yappers'ın kilidini aç.",
+    untitledGroup: "Grup sohbeti",
   },
 };

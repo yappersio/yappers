@@ -91,9 +91,9 @@ export class ContextDockController {
     }) ?? [];
   }
   /**
-   * The exit the retained dock waits for. The shell's leaf asks in its layout effect, before the
-   * column's own effect starts the exit in the same commit: with no exit yet, it waits for that
-   * commit to end and then for the exit it started, if any.
+   * The exit the retained dock waits for. The shell's leaf asks in the frame after the commit that
+   * closed the column, when the column's own effect has started the exit; with no exit yet, it
+   * waits a microtask and then for the exit started by then, if any.
    */
   readonly ownedExit = (): OverlayExitAnimation[] => {
     const owned = this.dockAnimations();

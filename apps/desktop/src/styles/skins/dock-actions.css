@@ -1,5 +1,7 @@
-/* The action pair reserves its final footprint. The inverse transform folds Join
- * onto Create; only transform and opacity animate, so no neighbour ever shifts. */
+/* The action pair is one button that splits (0.0.1 test #116). It reserves its final footprint;
+ * at rest the inverse transform folds Join onto Create, so one "+" shows, and hovering or
+ * focusing the pair (useDockActions) unfolds it. Only transform and opacity animate, so no
+ * neighbour ever shifts. */
 .hub-scope-switcher.hub-part-root {
   --hub-dock-action-dx: -48px;
   --hub-dock-action-dy: 0px;
@@ -18,7 +20,7 @@
   [data-switcher-item] {
   opacity: 0.55;
 }
-.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-open])
+.hub-scope-switcher.hub-part-root:not([data-actions-open])
   [data-kind="join"]
   [data-switcher-item] {
   opacity: 0;
@@ -26,33 +28,24 @@
     round(nearest, var(--hub-dock-action-dy), 1px));
   pointer-events: none;
 }
-.hub-scope-switcher [data-dock-action-name] {
-  display: none;
-  white-space: nowrap;
-  font: var(--hub-type-caption);
-}
-/* No Spaces yet: create and join sit inline, icon then name, on the header's one row. */
+/* No Space yet: no places to scroll, and "+" is where a new person starts, so it wears the
+ * look's accent: its colour, its edge and a light tint. */
 .hub-scope-switcher[data-presentation="empty"] > [data-scroller]:empty { display: none; }
-.hub-scope-switcher[data-presentation="empty"] .hub-part-actions { gap: var(--hub-space-2); }
-.hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  inline-size: max-content;
-  block-size: var(--hub-header-control-h);
-  padding-inline: var(--hub-space-2);
-  white-space: nowrap;
+.hub-scope-switcher.hub-part-root:not([data-has-spaces])
+  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
+  [data-switcher-item] {
+  color: var(--hub-accent);
+  border-color: var(--hub-accent);
+  border-style: solid;
+  background: color-mix(in srgb, var(--hub-accent) 14%, transparent);
 }
-/* The glyph's frame joins the row; a look sizes it to its own action art. */
-.hub-scope-switcher[data-presentation="empty"] .hub-scope-switcher.hub-part-thumb-frame {
-  position: static;
-  display: grid;
-  place-items: center;
-  flex: none;
-}
-.hub-scope-switcher[data-presentation="empty"]:not([data-density="icons"]) [data-dock-action-name] {
-  display: block;
+/* Pixel's emphasis is the "+" plate (shell-pixel.css): its crane and door stand on the sky. */
+.hub-exp-pixel .hub-scope-switcher.hub-part-root:not([data-has-spaces])
+  [data-part="entry"]:is([data-kind="create"], [data-kind="join"])
+  [data-switcher-item] {
+  color: var(--hub-text-on-chrome);
+  background: transparent;
+  box-shadow: none;
 }
 .hub-exp-lens .hub-scope-switcher [data-action] {
   border: var(--hub-line-width) solid var(--hub-line-default);
@@ -81,7 +74,7 @@
   font: 700 22px/1 var(--hub-font-display);
 }
 .hub-exp-pixel
-  .hub-scope-switcher[data-has-spaces]:not([data-actions-open])
+  .hub-scope-switcher.hub-part-root:not([data-actions-open])
   [data-kind="create"]
   .hub-part-thumb-frame {
   opacity: 0;
@@ -90,13 +83,13 @@
   transition: opacity 180ms;
 }
 .hub-exp-pixel
-  .hub-scope-switcher[data-has-spaces]:not([data-actions-open])
+  .hub-scope-switcher.hub-part-root:not([data-actions-open])
   [data-part="actions"]
   .hub-part-label {
   opacity: 0;
 }
 .hub-exp-relay
-  .hub-scope-switcher[data-has-spaces]:not([data-actions-open])
+  .hub-scope-switcher.hub-part-root:not([data-actions-open])
   [data-kind="create"]
   .hub-part-action-label {
   opacity: 0;
@@ -111,7 +104,7 @@
 }
 
 /* An emerging Join must not steal the pointer-up from a finger resting on +. */
-.hub-scope-switcher.hub-part-root[data-has-spaces]:not([data-actions-ready])
+.hub-scope-switcher.hub-part-root:not([data-actions-ready])
   [data-kind="join"]
   [data-switcher-item] {
   pointer-events: none;
@@ -120,9 +113,6 @@
 /* Ghosts share the native Space cell rather than the old tiny header controls. */
 .hub-exp-lens [data-layout="lens"] .hub-scope-switcher.hub-part-item[data-action] {
   --_lens: 42px;
-}
-.hub-exp-night .hub-scope-switcher.hub-part-root[data-has-spaces] .hub-part-item[data-action] {
-  inline-size: 44px;
 }
 
 :root[data-hub-motion="reduced"]

@@ -6,7 +6,8 @@ import { enCatalog } from "../../i18n/catalogs/en";
 import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 
-import { memberMenuItems, opensContextMenu, type MemberRowContext } from "./ScopedMemberRow";
+import { opensContextMenu } from "./ScopedMemberRow";
+import { memberMenuItems, type MemberRowContext } from "./memberRowActions";
 import { memberRelationActions, type MemberRelation } from "./memberRelation";
 import { memberViews } from "./memberSections";
 
@@ -54,8 +55,8 @@ function context(
     spaceId: SPACE_ID,
     standing: { isOwner, permissions: isOwner ? SCOPED_PERMISSIONS : REGULAR },
     moderation: isOwner
-      ? { canKick: true, canBan: true, canUnban: true, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0, bans: [] }
-      : { canKick: false, canBan: false, canUnban: false, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0, bans: [] },
+      ? { canKick: true, canBan: true, canUnban: true, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0 }
+      : { canKick: false, canBan: false, canUnban: false, canLeave: true, canPurge: false, canPrune: false, canSetNewMemberWait: false, newMemberWaitMinutes: 0 },
     rolesEntry: null,
     held: SCOPED_PERMISSIONS,
     hidingSelf: false,

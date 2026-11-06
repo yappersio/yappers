@@ -1,8 +1,8 @@
 // Night Transit service card (design-system 4.2 "Service card"; the mockup's
-// `.status`): the transit status as the real network state of this device --
-// "Good service" while the network runs and storage is healthy, "Delays"
-// while it starts or storage needs maintenance, "Service suspended" when it
-// is stopped, failed or not set up -- with a signal lamp in the matching
+// `.status`): the real network state of this device in plain words --
+// "Connection stable" while the network runs and storage is healthy,
+// "Connection slow" while it starts or storage needs maintenance, "No
+// connection" when it is stopped, failed or not set up -- with a signal lamp in the matching
 // colour and the cause in one line. It claims nothing about peers or sync.
 
 import { useI18n } from "../../../../i18n/I18nProvider";

@@ -32,6 +32,13 @@
   background: var(--hub-surface-reading);
 }
 
+/* A Canvas window's material is its plate (workspaces.css): the chat inside paints none, so the
+ * window's frame and focus ring show on every edge, not only around its header (0.0.1 #78). */
+:root .hub-scope-shell.hub-part-root .workspace-route .workspace-window > .workspace-window-body
+  :is(.hub-scope-space-channel.hub-part-root, .hub-scope-messages-conversation.hub-part-root) {
+  background: transparent;
+}
+
 /* Activity, Devices, Settings and Space edge states need one reading plate in Sky and Night.
  * Lens's stage, Pixel's/Relay's layout and Horizon's stage pane already provide theirs. A Space's
  * edge state (no channels, an error) sits in the live scene's host, never over bare art. */
@@ -133,13 +140,16 @@
 }
 
 /* Floating decisions and menus remain opaque. A docked complementary sheet
- * is a panel; its modal counterpart is an opaque dialog. */
+ * is a panel; its modal counterpart is an opaque dialog. Relay paints its cut
+ * dialogs, menus and popovers on a clipped layer (skins/overlays.css), so a fill
+ * on their box would show past the cut corner (0.0.1 test #61). */
 :root:is(.hub-look-sky-light, .hub-look-sky-dark, .hub-look-night-dark,
   .hub-look-lens-light, .hub-look-lens-dark, .hub-look-horizon-dark,
-  .hub-look-pixel-light, .hub-look-pixel-dark, .hub-look-relay-dark)
+  .hub-look-pixel-light, .hub-look-pixel-dark)
   :is(.hub-scope-dialog.hub-part-content, .hub-scope-menu.hub-part-content,
     .hub-scope-select.hub-part-content, .hub-scope-popover.hub-part-content,
-    .hub-scope-sheet.hub-part-content[role="dialog"]) {
+    .hub-scope-sheet.hub-part-content[role="dialog"]),
+:root.hub-look-relay-dark .hub-scope-sheet.hub-part-content[role="dialog"] {
   background: var(--hub-surface-overlay-solid);
 }
 

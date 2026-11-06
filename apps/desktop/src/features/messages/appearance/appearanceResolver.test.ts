@@ -7,21 +7,19 @@ import {
 } from "./appearanceResolver";
 
 describe("Messages appearance resolution", () => {
-  it("inherits absent panel fields and applies explicit overrides", () => {
+  it("inherits absent fields and applies explicit overrides", () => {
     const canvas = {
       ...createDefaultAppearance(),
-      frameStrength: 0.5,
-      panelRadius: 20,
+      incomingBubbleSurface: "soft" as const,
     };
     expect(
       resolveAppearance(canvas, {
-        frameTint: "accent",
+        outgoingBubbleSurface: "accent",
         bubbleRadius: 8,
       }),
     ).toMatchObject({
-      frameStrength: 0.5,
-      panelRadius: 20,
-      frameTint: "accent",
+      incomingBubbleSurface: "soft",
+      outgoingBubbleSurface: "accent",
       bubbleRadius: 8,
     });
     expect(resolveAppearance(canvas, {})).toEqual(canvas);

@@ -79,7 +79,6 @@ const options = (overrides: Partial<CueOptions> = {}): CueOptions => ({
 });
 
 const CUES = Object.keys(THEMES.default) as CueName[];
-const EMPHASES: Emphasis[] = ["subtle", "normal", "strong"];
 
 /** How many sources a play started: one per layer that played. */
 function layersPlayed(theme: ThemeName, cue: CueName, emphasis: Emphasis): number {

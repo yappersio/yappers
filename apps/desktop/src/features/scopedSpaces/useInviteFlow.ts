@@ -9,7 +9,7 @@ import { createStore } from "zustand/vanilla";
 
 import { scopedJoinPolicy, type ScopedJoinPolicy } from "../../bridge/scopedJoinBridge";
 import { commandErrorCode } from "../../bridge/scopedValidation";
-import { listenForInvalidations } from "../../bridge/stateEvents";
+import { fullFromElsewhere, listenForInvalidations } from "../../bridge/stateEvents";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
@@ -123,7 +123,7 @@ export function useInviteJoinPolicy(accountId: string, spaceId: string, open: bo
     load();
     void listenForInvalidations((event) => {
       if (!live || (event.accountId !== null && event.accountId !== accountId)) return;
-      if (event.full || event.scopes.some((scope) => scope.kind === "space" && scope.spaceId === spaceId)) {
+      if (fullFromElsewhere(event) || event.scopes.some((scope) => scope.kind === "space" && scope.spaceId === spaceId)) {
         load();
       }
     }).then(

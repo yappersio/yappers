@@ -89,6 +89,9 @@ function useGlassClip(layer: RefObject<HTMLDivElement | null>) {
       ?.closest('[data-scope="shell"][data-part="layout"]')
       ?.querySelector<HTMLElement>(':scope > [data-scope="shell"][data-part="titlebar"]');
     if (element === null || element === undefined || bar === null || bar === undefined) return undefined;
+    // Most title-bar mutations move no pill: an unchanged clip is not written (a write re-rasters
+    // the full-window glass layer).
+    let written = "";
     const measure = () => {
       const box = element.getBoundingClientRect();
       const scale = box.width === 0 ? 1 : element.offsetWidth / box.width;
@@ -100,7 +103,10 @@ function useGlassClip(layer: RefObject<HTMLDivElement | null>) {
           return pillPath((rect.left - box.left) * scale, (rect.top - box.top) * scale, rect.width * scale, rect.height * scale);
         })
         .join("");
-      element.style.clipPath = path === "" ? "inset(100%)" : `path("${path}")`;
+      const clip = path === "" ? "inset(100%)" : `path("${path}")`;
+      if (clip === written) return;
+      written = clip;
+      element.style.clipPath = clip;
     };
     const resized = new ResizeObserver(measure);
     resized.observe(element);

@@ -29,8 +29,8 @@ const BLUR_PER_DOWNSCALE = 6;
 const MAX_DOWNSCALE = 8;
 
 /**
- * A view's imported background image (design-system 10.9), behind its
- * timeline inside the stage surface. The picture never carries a live
+ * A chat window's imported background image (design-system 10.9), behind its
+ * chat inside the window's surface. The picture never carries a live
  * `filter: blur()` (5.1): the effects worker bakes the committed radius,
  * and while the appearance inspector is open it also bakes four levels the
  * Blur slider crossfades by opacity (at idle, released when the inspector

@@ -113,6 +113,9 @@ function harness() {
       return id;
     },
     clearInterval: (id) => void intervals.delete(id),
+    // The fake pictures carry no timestamp, so they show at once and never wait on a timer.
+    setTimeout: () => nextInterval++,
+    clearTimeout: () => undefined,
     now: () => now,
   });
 

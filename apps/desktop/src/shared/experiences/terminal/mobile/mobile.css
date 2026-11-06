@@ -9,6 +9,8 @@
     .mobile-shell .mobile-header {
       border-block-end: var(--hub-line-width) solid var(--hub-line-subtle); }
     .mobile-header-detail { display: none; }
+    /* The selected collection is inverted: its label reads in the window's ink on the light fill. */
+    .mobile-friends-collections button[aria-selected="true"] { color: var(--hub-bg-window); }
     .mobile-dock-space:is(:hover, :focus-visible) { background: var(--terminal-checker-fill); }
     .mobile-dock { overflow: hidden; }
     .mobile-dock .hub-scope-switcher.hub-part-root {
@@ -31,7 +33,5 @@
       margin: var(--hub-space-2) var(--hub-space-4) var(--hub-space-4); }
     .mobile-shell .hub-scope-composer.hub-part-bar {
       border: 0; box-shadow: none; }
-    .mobile-context-drawer {
-      border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle); }
   }
 }

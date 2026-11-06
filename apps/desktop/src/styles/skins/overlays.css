@@ -176,7 +176,7 @@
     position: absolute;
     inset: var(--hub-line-width);
     z-index: var(--hub-layer-local-behind);
-    background: var(--hub-surface-overlay);
+    background: var(--hub-surface-overlay-solid);
     --hub-cut-tl: 0px;
     --hub-cut-tr: var(--_cut);
     --hub-cut-br: 0px;

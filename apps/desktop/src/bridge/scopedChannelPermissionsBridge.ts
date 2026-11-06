@@ -3,7 +3,9 @@ import { BridgeValidationError } from "./commandErrors";
 // P-ROLE-PERMISSIONS-2). Mirrors the two `scoped_*` Tauri commands registered
 // from `src-tauri/src/scoped_channel_permission_commands.rs` whose own state
 // methods live in `src-tauri/src/state/scoped_channel_permissions.rs`:
-// `scoped_channel_permissions` and `scoped_set_channel_permission_override`.
+// `scoped_channel_permissions` and `scoped_set_channel_permission_override`, and the category
+// layer a channel inherits while it is synced with its category (`scoped_category_permissions`,
+// `scoped_set_category_permission_override`, `scoped_sync_channel_permissions`).
 //
 // What a member may do in one channel is its Space permissions adjusted by the
 // channel's overrides: the Space's Everyone mask, then the channel's override
@@ -34,7 +36,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { canonicalScopedPermissions } from "./scopedRolesBridge";
 import {
   array,
+  assertBoolean,
   assertClosedValue,
+  assertNonEmptyString,
   assertScopedId,
   exactKeys,
   parseScopedOperationResponse,
@@ -73,7 +77,35 @@ export interface ScopedChannelPermissions {
   permissions: ScopedPermission[];
   /** The Space's Everyone mask, ascending. */
   everyone: ScopedPermission[];
-  /** The channel's overrides, one per target; a cleared one has both lists empty. */
+  /**
+   * The channel's EFFECTIVE overrides, one per target; a cleared one has both lists empty. A
+   * synced channel states its category's.
+   */
+  overrides: ScopedChannelPermissionOverride[];
+  /** Whether the channel follows the live category it sits in (`source.categoryId === categoryId`). */
+  synced: boolean;
+  /** The live category the channel sits in; `null` while it is uncategorised. */
+  categoryId: string | null;
+  /**
+   * The category whose overrides apply, wherever the channel sits: it may be another category, or
+   * a deleted one (`archived`). `null` while the channel keeps overrides of its own.
+   */
+  source: ScopedChannelPermissionsSource | null;
+}
+
+export interface ScopedChannelPermissionsSource {
+  categoryId: string;
+  name: string;
+  archived: boolean;
+}
+
+/** A category's permissions: the same layers as a channel's, which its synced channels inherit. */
+export interface ScopedCategoryPermissions {
+  /** The local account's Space-level permissions, ascending. */
+  permissions: ScopedPermission[];
+  /** The Space's Everyone mask, ascending. */
+  everyone: ScopedPermission[];
+  /** The category's overrides, one per target; a cleared one has both lists empty. */
   overrides: ScopedChannelPermissionOverride[];
 }
 
@@ -107,9 +139,12 @@ function parseScopedChannelPermissions(value: unknown): ScopedChannelPermissions
   const response = record(value, "Scoped channel permissions response");
   exactKeys(
     response,
-    ["permissions", "everyone", "overrides"],
+    ["permissions", "everyone", "overrides", "synced", "categoryId", "source"],
     "Scoped channel permissions response",
   );
+  assertBoolean(response.synced, "Scoped channel permissions synced");
+  if (response.categoryId !== null) assertScopedId(response.categoryId, "categoryId");
+  const source = parseScopedChannelPermissionsSource(response.source);
   return {
     permissions: parseScopedPermissionList(
       response.permissions,
@@ -117,6 +152,38 @@ function parseScopedChannelPermissions(value: unknown): ScopedChannelPermissions
     ),
     everyone: parseScopedPermissionList(response.everyone, "Scoped channel permissions everyone"),
     overrides: array(response.overrides, "Scoped channel permissions overrides").map(
+      parseScopedChannelPermissionOverride,
+    ),
+    synced: response.synced,
+    categoryId: response.categoryId,
+    source,
+  };
+}
+
+function parseScopedChannelPermissionsSource(value: unknown): ScopedChannelPermissionsSource | null {
+  if (value === null) return null;
+  const source = record(value, "Scoped channel permissions source");
+  exactKeys(source, ["categoryId", "name", "archived"], "Scoped channel permissions source");
+  assertScopedId(source.categoryId, "categoryId");
+  assertNonEmptyString(source.name, "Scoped channel permissions source name");
+  assertBoolean(source.archived, "Scoped channel permissions source archived");
+  return { categoryId: source.categoryId, name: source.name, archived: source.archived };
+}
+
+function parseScopedCategoryPermissions(value: unknown): ScopedCategoryPermissions {
+  const response = record(value, "Scoped category permissions response");
+  exactKeys(
+    response,
+    ["permissions", "everyone", "overrides"],
+    "Scoped category permissions response",
+  );
+  return {
+    permissions: parseScopedPermissionList(
+      response.permissions,
+      "Scoped category permissions permissions",
+    ),
+    everyone: parseScopedPermissionList(response.everyone, "Scoped category permissions everyone"),
+    overrides: array(response.overrides, "Scoped category permissions overrides").map(
       parseScopedChannelPermissionOverride,
     ),
   };
@@ -173,4 +240,76 @@ export async function scopedSetChannelPermissionOverride(
     allow: allowArgument,
     deny: denyArgument,
   }).then(parseScopedOperationResponse);
+}
+
+/** Needs a Space member; signs nothing. */
+export async function scopedCategoryPermissions(
+  spaceId: string,
+  categoryId: string,
+): Promise<ScopedCategoryPermissions> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(categoryId, "categoryId");
+  return invoke<unknown>("scoped_category_permissions", { spaceId, categoryId }).then(
+    parseScopedCategoryPermissions,
+  );
+}
+
+/**
+ * Replaces `target`'s whole override of the category with `allow` and `deny`; both empty clears
+ * it. Needs `manage_roles` and every permission named among the local account's own. Channels
+ * synced with the category inherit it at once.
+ */
+export async function scopedSetCategoryPermissionOverride(
+  spaceId: string,
+  categoryId: string,
+  target: ScopedPermissionTarget,
+  allow: readonly ScopedPermission[],
+  deny: readonly ScopedPermission[],
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(categoryId, "categoryId");
+  const targetArgument = parseScopedPermissionTarget({ ...target }, "target");
+  const allowArgument = overrideListArgument(allow, "allow");
+  const denyArgument = overrideListArgument(deny, "deny");
+  if (allowArgument.some((permission) => denyArgument.includes(permission))) {
+    throw new BridgeValidationError("allow and deny overlap");
+  }
+  return invoke<unknown>("scoped_set_category_permission_override", {
+    spaceId,
+    categoryId,
+    target: targetArgument,
+    allow: allowArgument,
+    deny: denyArgument,
+  }).then(parseScopedOperationResponse);
+}
+
+/**
+ * "Sync with category": the channel follows the live category it sits in now, whose rules then
+ * apply to it. Needs `manage_roles`; refused for a channel in no category.
+ */
+export async function scopedSyncChannelPermissions(
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  return invoke<unknown>("scoped_sync_channel_permissions", { spaceId, channelId }).then(
+    parseScopedOperationResponse,
+  );
+}
+
+/**
+ * "Keep as own": a channel that follows a category keeps what applies now as overrides of its own,
+ * so nothing changes for members. Needs `manage_roles`; refused (`scoped_rejected`) for a channel
+ * that follows no category.
+ */
+export async function scopedKeepOwnChannelPermissions(
+  spaceId: string,
+  channelId: string,
+): Promise<ScopedOperationResponse> {
+  assertScopedId(spaceId, "spaceId");
+  assertScopedId(channelId, "channelId");
+  return invoke<unknown>("scoped_keep_own_channel_permissions", { spaceId, channelId }).then(
+    parseScopedOperationResponse,
+  );
 }

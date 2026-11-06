@@ -28,15 +28,43 @@ import { useWatchHealthCause, useWatchState } from "../screenShare/useScreenShar
 import { watchController, watchStageShown, type WatchController,
   type WatchEnded, type WatchPhase } from "../screenShare/watchController";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
+import { createKeptElement, type KeptElement } from "./keptElement";
 
 /** The shape of a picture before it is known: what a screen mostly is. */
 export const DEFAULT_RATIO = 16 / 9;
 
+/** Each controller's one canvas, kept while its watch (`session`) lasts and released with it. */
+const sessionCanvases = new WeakMap<WatchController, KeptElement<number, HTMLCanvasElement>>();
+
+/** The canvas of `session`, made and handed to the decode worker once. */
+function sessionCanvas(controller: WatchController, session: number): HTMLCanvasElement {
+  let kept = sessionCanvases.get(controller);
+  if (kept === undefined) {
+    const canvases = createKeptElement((watch: number) => {
+      const canvas = document.createElement("canvas");
+      canvas.setAttribute("data-scope", "stream-stage");
+      canvas.setAttribute("data-part", "canvas");
+      syncAnatomy(canvas);
+      controller.attachCanvas(canvas, watch);
+      return canvas;
+    }, (canvas) => canvas.remove());
+    // A watch that ended (or gave way to the next) lets its canvas go: the worker draws to the next.
+    controller.subscribe(() => {
+      const state = controller.getState();
+      canvases.keepOnly(state.phase === "idle" ? null : state.session);
+    });
+    sessionCanvases.set(controller, canvases);
+    kept = canvases;
+  }
+  return kept.take(session);
+}
+
 /**
  * The canvas the decode worker draws to. A canvas element can be handed to a worker once, so each
- * watch (`session`) brings a new element and attaches it; the worker keeps the last picture on it.
- * Decoded frames never reach the page, so a re-render, a look switch or a move to full screen
- * neither stalls the video nor is stalled by it.
+ * watch (`session`) has one element, made the first time it shows and kept for the watch: a host
+ * that mounts anew (the picture enlarged, gone full screen and back) takes that same element, and
+ * the picture never stalls for it. Decoded frames never reach the page, so a re-render, a look
+ * switch or a move to full screen neither stalls the video nor is stalled by it.
  */
 export function StreamCanvas({ session, label, controller = watchController }: {
   session: number; label: string; controller?: WatchController;
@@ -45,13 +73,11 @@ export function StreamCanvas({ session, label, controller = watchController }: {
   useEffect(() => {
     const host = hostRef.current;
     if (host === null) return undefined;
-    const canvas = document.createElement("canvas");
-    canvas.setAttribute("data-scope", "stream-stage");
-    canvas.setAttribute("data-part", "canvas");
-    syncAnatomy(canvas);
+    const canvas = sessionCanvas(controller, session);
     host.append(canvas);
-    controller.attachCanvas(canvas, session);
-    return () => canvas.remove();
+    return () => {
+      if (canvas.parentElement === host) canvas.remove();
+    };
   }, [session, controller]);
   return (
     <div ref={hostRef} {...anatomyProps("div", {
@@ -194,13 +220,7 @@ export function StreamStageView({
         "aria-label": text.stageLabel(name),
       })} >
           {info?.audio === true && volume}
-          <HubIconButton
-            data-stage-part="fullscreen"
-            label={fullscreen ? text.exitFullScreen : text.fullScreen}
-            pressed={fullscreen}
-            icon={fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-            onClick={onToggleFullscreen}
-          />
+          <StageFullscreenButton fullscreen={fullscreen} onToggle={onToggleFullscreen} />
           {isMobileRuntime() ? <HubIconButton
             data-stage-part="stop" label={text.stopWatchingLabel(name)}
             icon={<CloseIcon size={20} aria-hidden="true" />} onClick={onStop}
@@ -219,6 +239,22 @@ export function StreamStageView({
         </div>
       )}
     </section>
+  );
+}
+
+/** Full screen and back: the one button a watched stream and an enlarged camera share. */
+export function StageFullscreenButton({ fullscreen, onToggle }: {
+  fullscreen: boolean; onToggle(): void;
+}) {
+  const text = useI18n().messages.screenShare;
+  return (
+    <HubIconButton
+      data-stage-part="fullscreen"
+      label={fullscreen ? text.exitFullScreen : text.fullScreen}
+      pressed={fullscreen}
+      icon={fullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+      onClick={onToggle}
+    />
   );
 }
 
@@ -277,6 +313,37 @@ function useStageFullscreen(active: boolean) {
 }
 
 /**
+ * A stage that goes full screen (a watched stream, an enlarged camera): `useStageFullscreen`, and
+ * `present`, which moves what it is given into the full screen layer while full screen lasts (a
+ * phone's sheet, with Escape and Back), keeping Tab among its buttons.
+ */
+export function useFullscreenStage(active: boolean) {
+  const { fullscreen, toggle, close } = useStageFullscreen(active);
+  const layer = useLayerRoot("sheet");
+  const stageRef = useRef<HTMLDivElement>(null);
+  useLayer(isMobileRuntime() && fullscreen, { kind: "sheet", modal: true,
+    element: () => stageRef.current,
+    onDismiss: close, returnFocus: true });
+
+  const present = (content: ReactNode): ReactNode => {
+    if (!fullscreen || layer === null) return content;
+    return createPortal(
+      <div ref={stageRef} {...anatomyProps("div", {
+          "data-scope": "stream-stage",
+          "data-part": "fullscreen-layer",
+          "tabIndex": -1,
+          onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) =>
+            trapTab(event, stageRef.current),
+        })} >
+        {content}
+      </div>,
+      layer,
+    );
+  };
+  return { fullscreen, toggle, present };
+}
+
+/**
  * The stream stage on the real app: it holds the video on while it shows (`holdStage`: ten seconds
  * without a stage, and the sharer stops sending), brings the canvas of the watch, and on Stop
  * watching or Close returns the call to its cameras. `name` is the sharer's name as the host names
@@ -288,19 +355,10 @@ export function StreamStage({ name }: { name: string }) {
   const text = messages.screenShare;
   const watch = useWatchState();
   const healthCause = useWatchHealthCause();
-  const layer = useLayerRoot("sheet");
   const shown = watchStageShown(watch);
-  const { fullscreen, toggle, close } = useStageFullscreen(shown);
-  const stageRef = useRef<HTMLDivElement>(null);
-  useLayer(isMobileRuntime() && fullscreen, { kind: "sheet", modal: true,
-    element: () => stageRef.current,
-    onDismiss: close, returnFocus: true });
+  const { fullscreen, toggle, present } = useFullscreenStage(shown);
 
   useEffect(() => (shown ? watchController.holdStage() : undefined), [shown]);
-
-  useEffect(() => {
-    if (fullscreen) stageRef.current?.focus();
-  }, [fullscreen]);
 
   if (!shown) return null;
   // The frame fits the stage to the picture's shape, so a wide window has no bars above and below.
@@ -332,18 +390,7 @@ export function StreamStage({ name }: { name: string }) {
       {view}
     </div>
   );
-  if (!fullscreen || layer === null) return frame;
-  return createPortal(
-    <div ref={stageRef} {...anatomyProps("div", {
-        "data-scope": "stream-stage",
-        "data-part": "fullscreen-layer",
-        "tabIndex": -1,
-        onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => trapTab(event, stageRef.current),
-      })} >
-      {frame}
-    </div>,
-    layer,
-  );
+  return present(frame);
 }
 
 /** Tab stays among the stage's own buttons while it covers the window. */

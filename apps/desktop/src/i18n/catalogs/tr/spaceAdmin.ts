@@ -95,6 +95,7 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   offline: "Çevrimdışı",
   lastSeen: (ago: string) => `Son görülme ${ago}`,
   lastSeenNow: "Az önce görüldü",
+  lastSeenNowShort: "şimdi",
   pathDirect: "doğrudan",
   pathRelayed: "sunucu üzerinden",
   linkDirect: "Doğrudan",
@@ -138,8 +139,6 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   ownerLabel: "Sahip",
   membersLoading: "Üyeler yükleniyor…",
   transferLabel: "Yeni sahip",
-  transferPlaceholder: "Bir üye seç",
-  transferShowAll: "Tümünü göster",
   transferHint: "Bir şey değişmeden önce iki kez onaylarsın.",
   transferPickRequired: "Listeden bir üye seç.",
   transferNobody: "Bu Space'te devredebileceğin başka kimse yok.",
@@ -166,5 +165,4 @@ export const spaceAdminMessages: MessageCatalog["spaceAdmin"] = {
   joinLinkLabel: "Katılma bağlantısı",
   // Channel settings.
   granteeKinds: { everyone: "herkes", role: "rol", member: "üye" },
-  granteeShowAll: "Tümünü göster",
 };

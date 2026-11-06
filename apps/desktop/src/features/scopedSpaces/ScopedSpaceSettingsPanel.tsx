@@ -14,7 +14,11 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { useMobileLayer } from "../../mobile/useMobileLayer";
 
-import { ScopedSpaceSettingsSections, type MobileSpaceSettingsPage } from "./ScopedSpaceSettingsSections";
+import {
+  ScopedSpaceSettingsSections,
+  type MobileSpaceSettingsPage,
+  type SpaceSettingsSectionId,
+} from "./ScopedSpaceSettingsSections";
 import type { ScopedQueryEntry } from "./scopedSpaceQueryStore";
 
 /**
@@ -42,6 +46,7 @@ export function ScopedSpaceSettingsPanel({
   requestsEntry,
   rolesEntry,
   membersEntry,
+  initialSection,
   onClose,
 }: {
   spaceId: string;
@@ -57,6 +62,8 @@ export function ScopedSpaceSettingsPanel({
   requestsEntry: ScopedQueryEntry | null;
   rolesEntry: ScopedQueryEntry | null;
   membersEntry: ScopedQueryEntry | null;
+  /** A section to open at once, else the Space's own. */
+  initialSection?: Exclude<SpaceSettingsSectionId, "space">;
   onClose(): void;
 }) {
   const { messages } = useI18n();
@@ -71,7 +78,7 @@ export function ScopedSpaceSettingsPanel({
   }, []);
   // On a phone each section is a page pushed inside the sheet, Back left of its title (#46).
   const mobile = isMobileRuntime();
-  const [page, setPage] = useState<MobileSpaceSettingsPage | null>(null);
+  const [page, setPage] = useState<MobileSpaceSettingsPage | null>(initialSection ?? null);
   // Android Back and the edge swipe pop a section page before they close the sheet: the page is one
   // more entry in the shell's own back order (useMobileLayer), above the sheet's.
   useMobileLayer(mobile && page !== null, () => setPage(null));
@@ -124,6 +131,7 @@ export function ScopedSpaceSettingsPanel({
         requestsEntry={requestsEntry}
         rolesEntry={rolesEntry}
         membersEntry={membersEntry}
+        initialSection={initialSection}
         mobilePage={page}
         onMobilePage={setPage}
       />

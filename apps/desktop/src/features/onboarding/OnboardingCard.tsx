@@ -32,6 +32,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubStepper, type HubStepperStep } from "../../shared/ui/primitive/HubStepper";
+import { HubVisuallyHidden } from "../../shared/ui/primitive/HubVisuallyHidden";
+import { BrandBird } from "../../shared/ui/brand/BrandBird";
 import { KeptThrough } from "./visual/OnboardingStage";
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
@@ -76,10 +78,6 @@ let journeyPath: OnboardingPath = "create";
  */
 export function setOnboardingPath(path: OnboardingPath): void {
   journeyPath = path;
-}
-
-export function onboardingPath(): OnboardingPath {
-  return journeyPath;
 }
 
 /** A back control that asked before leaving was answered no: the next card enters forward again. */
@@ -276,7 +274,13 @@ export function OnboardingCard({
         "data-scope": "onboarding-card",
         "data-part": "wordmark",
       })} >
-                <Wordmark size="md" />
+                {/* Beside the stepper the bird alone, so the steps get the row (test 0.0.1 #100). */}
+                {steps === null ? <Wordmark size="md" /> : (
+                  <>
+                    <BrandBird size={28} />
+                    <HubVisuallyHidden lang="en">{messages.common.appName}</HubVisuallyHidden>
+                  </>
+                )}
               </span>
             ) : null}
             {steps !== null ? (

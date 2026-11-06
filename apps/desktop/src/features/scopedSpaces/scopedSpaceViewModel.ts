@@ -1,12 +1,11 @@
 // Small pure view-model helpers shared by the scoped Space rail, channel
 // sidebar, timeline and message rows (ADR 0055 plan slice S7b2b): list
 // loading/empty/error/ready phase resolution, channel-category grouping,
-// unread-count ceiling display, chronological message ordering and the
+// unread-count ceiling display and the
 // interim account-id-prefix author label. No React, no store or bridge
 // imports -- everything here is a plain function over already-fetched data,
 // so it is testable without mocking anything.
 
-import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type {
   ScopedCategorySummary,
   ScopedChannelSummary,
@@ -60,12 +59,14 @@ export interface ScopedChannelGroup {
  * first"). A channel whose `categoryId` does not match any returned
  * category (which the backend should never send, but this is untrusted
  * wire data) still appears, folded into the uncategorised group, rather
- * than silently disappearing. Category groups with no channels in them are
- * omitted.
+ * than silently disappearing. A category with no channels in it is drawn only for
+ * a reader who manages channels (`showEmptyCategories`, 0.0.1 test #38), who
+ * creates or drops channels there; anyone else sees no empty category.
  */
 export function groupScopedChannels(
   channels: readonly ScopedChannelSummary[],
   categories: readonly ScopedCategorySummary[],
+  showEmptyCategories = false,
 ): ScopedChannelGroup[] {
   const placed = new Set<string>();
   const uncategorised = channels.filter((channel) => {
@@ -86,7 +87,7 @@ export function groupScopedChannels(
   const leading = [...uncategorised, ...orphaned];
   if (leading.length > 0) groups.push({ category: null, channels: leading });
   for (const group of categoryGroups) {
-    if (group.channels.length > 0) groups.push(group);
+    if (group.channels.length > 0 || showEmptyCategories) groups.push(group);
   }
   return groups;
 }
@@ -112,13 +113,6 @@ export function scopedGroupUnreadCount(
     (total, channel) => (channel.channelId === activeChannelId ? total : total + channel.unreadCount),
     0,
   );
-}
-
-/** Reorders a newest-first message page (the store's own order) into chronological, oldest-first reading order for the timeline. */
-export function chronologicalScopedMessages(
-  messages: readonly ScopedMessage[],
-): ScopedMessage[] {
-  return [...messages].reverse();
 }
 
 /** Interim author display until profiles are wired up: the leading hex chars of the author's account id. */

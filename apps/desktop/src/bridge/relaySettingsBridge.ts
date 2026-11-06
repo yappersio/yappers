@@ -57,17 +57,6 @@ export const RELAY_TEST_ERRORS = ["invalid_url", "unreachable", "unavailable"] a
 
 export type RelayTestError = (typeof RELAY_TEST_ERRORS)[number];
 
-/** The stable codes `set_relay_settings` refuses a choice with (`commands.rs`). */
-export type RelaySettingsErrorCode =
-  | "relay_urls_empty"
-  | "relay_urls_too_many"
-  | "relay_url_invalid"
-  | "relay_url_scheme"
-  | "relay_url_too_long"
-  | "relay_url_duplicate"
-  | "relay_unreachable"
-  | "relay_settings_unavailable";
-
 export const RELAY_STATUS_CHANGED_EVENT = "relay-status-changed";
 
 export interface RelayStatus {

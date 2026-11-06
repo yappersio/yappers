@@ -21,11 +21,8 @@ export type AccountHint =
   | { kind: "inviteLink"; own: boolean; creatorName: string | null }
   /** The Spaces the reader shares with them, in the reader's list order. */
   | { kind: "sharedSpaces"; spaces: readonly KnownSpace[] }
-  | { kind: "banned" }
   | { kind: "bannedBefore" }
   | { kind: "removedBefore" };
-
-export type AccountHintKind = AccountHint["kind"];
 
 /** A Space of the reader's, as the Space list names it. */
 export interface KnownSpace {
@@ -50,8 +47,6 @@ export interface AccountFacts {
   sharedSpaces: readonly KnownSpace[] | null;
   /** The Space the decision is about; it is never counted as shared. */
   spaceId: string | null;
-  /** Whether the Space (`spaceId`) bans the account now. */
-  banned: boolean;
   history: SpaceHistory;
   /** The join link a request came through, resolved against the Space's links. */
   link: { creatorAccountId: string; creatorName: string | null } | null;
@@ -88,8 +83,7 @@ export function accountHints(facts: AccountFacts): AccountHint[] {
   }
   const shared = (facts.sharedSpaces ?? []).filter((space) => space.spaceId !== facts.spaceId);
   if (shared.length > 0) hints.push({ kind: "sharedSpaces", spaces: shared });
-  if (facts.banned) hints.push({ kind: "banned" });
-  else if (facts.history.banned) hints.push({ kind: "bannedBefore" });
+  if (facts.history.banned) hints.push({ kind: "bannedBefore" });
   if (facts.history.removed) hints.push({ kind: "removedBefore" });
   return hints;
 }

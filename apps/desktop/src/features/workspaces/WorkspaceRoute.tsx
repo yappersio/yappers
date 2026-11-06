@@ -1,23 +1,30 @@
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import { useNavigate, useParams } from "react-router";
-import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, Paintbrush, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { NavSlot, ContextSlot, useCollapseNavColumn, useContextColumn } from "../../app/shell/RegionSlots";
 import { usePublishWorkspaceConversation } from "../../app/notifications/workspaceConversation";
+import { usePublishVisibleVoiceWindows } from "./state/visibleVoiceWindows";
+import { useColumnDrawer } from "./view/useColumnDrawer";
+import { useCanvasStrip } from "./view/useCanvasStrip";
+import { useAppearance } from "../../shared/theme/useAppearance";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubContextMenuLayer, HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { HubPromptDialog } from "../../shared/ui/overlay/HubPromptDialog";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
-import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, findSplit, insertWindow, leaves, promoteWindow, removeWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating, withoutPromotion } from "./model/tree";
-import { MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
+import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
+import { MessagesAppearanceInspector, allocateAppearanceSessionId } from "../messages/appearance/MessagesAppearanceInspector";
+import { alignedWidthBoundary, applyPreset, cornerBoundaries, dockWindow, insertWindow, promoteWindow, resizeCorner, resizeSplit, restorePromotion, swapWindows, toggleFloating } from "./model/tree";
+import { MAX_WORKSPACES, MAX_WORKSPACE_WINDOWS, WORKSPACE_MIN_HEIGHT, WORKSPACE_MIN_WIDTH, sourceKey, type SplitGeometry, type Workspace, type WorkspaceCorner, type WorkspaceDirection, type WorkspaceDockEdge, type WorkspaceRect, type WorkspaceSource, type ConversationSource } from "./model/types";
 import { workspaceStore, useWorkspaceState } from "./state/workspaceStore";
-import { readNavCollapsed, writeNavCollapsed } from "./state/navColumn";
 import { useWorkspaceShortcuts } from "./shortcuts/useWorkspaceShortcuts";
 import type { WorkspaceCommand } from "./shortcuts/commands";
 import { useWorkspaceCatalogue } from "./sources/catalogue";
@@ -40,11 +47,11 @@ interface MenuSession { id?: string; split?: string; position: { x: number; y: n
 interface FormSession { kind: "rename" | "save"; anchor: HTMLElement | null; owner: OperationOwner }
 
 export function WorkspaceRoute(props: Props) {
-  const { locale } = useI18n();
+  const { locale, messages } = useI18n();
   const text = workspaceCopy[locale];
-  // The left column folds away for more room (#19); the choice is this device's.
-  const [navCollapsed, setNavCollapsed] = useState(readNavCollapsed);
-  const toggleNav = () => { writeNavCollapsed(!navCollapsed); setNavCollapsed(!navCollapsed); };
+  // The left column folds away for more room (#19, #110); the choice is this device's.
+  const column = useColumnDrawer();
+  const navCollapsed = column.collapsed;
   useCollapseNavColumn(navCollapsed && !isMobileRuntime());
   const state = useWorkspaceState();
   const workspace = state.document.workspaces[state.document.activeWorkspaceId];
@@ -88,6 +95,9 @@ export function WorkspaceRoute(props: Props) {
   const stage = useRef<HTMLDivElement | null>(null);
   const [bounds, setBounds] = useState<WorkspaceRect>({ x: 0, y: 0, width: 1200, height: 800 });
   const [gap, setGap] = useState(8);
+  // The handlers the windows hold read the stage's size here, so a new size (the column folding,
+  // a window resize) re-renders no window (#110).
+  const geometry = useRef({ bounds, gap }); geometry.current = { bounds, gap };
   const [menu, setMenu] = useState<MenuSession | null>(null);
   const [picker, setPicker] = useState<{ anchor: HTMLElement | null; direction: WorkspaceDirection; anchorId?: string; dockEdge?: WorkspaceDockEdge } | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -95,6 +105,10 @@ export function WorkspaceRoute(props: Props) {
   const [form, setForm] = useState<FormSession | null>(null);
   const formRef = useRef(form); formRef.current = form;
   const [inspector, setInspector] = useState<{ id: string; kind: "members" | "pins" | "files"; trigger: HTMLElement | null } | null>(null);
+  // The chat appearance of every chat window (#77): one inspector session per opening.
+  const [appearance, setAppearance] = useState<{ sessionId: number; trigger: HTMLElement | null } | null>(null);
+  const layoutDocument = useUiLayoutStore(layout => layout.document);
+  const appearanceTarget = useMemo(() => ({ scope: "canvas" as const, accountId: props.accountId }), [props.accountId]);
   const [arrange, setArrange] = useState(false);
   const [resizeMode, setResizeMode] = useState(false);
   const [announcement, setAnnouncement] = useState("");
@@ -107,7 +121,7 @@ export function WorkspaceRoute(props: Props) {
 
   useEffect(() => { workspaceStore.hydrate(props.accountId, locale); }, [props.accountId, locale]);
   useEffect(() => { if (ready && workspaceId && state.document.workspaces[workspaceId]) workspaceStore.selectWorkspace(workspaceId); }, [ready, workspaceId]);
-  useEffect(() => { setMenu(null); setInspector(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
+  useEffect(() => { setMenu(null); setInspector(null); setAppearance(null); setPicker(null); setForm(null); setResizeMode(false); }, [workspace.id]);
   useEffect(() => {
     if (!state.error || !ready) return;
     toast.show({ tone: "warning", title: locale === "tr" ? "Düzen bu cihaza kaydedilemedi." : "The layout could not be saved on this device.", owner: "workspace", dedupeKey: `workspace-storage:${props.accountId}`, action: { label: locale === "tr" ? "Yeniden dene" : "Retry", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.retryWrite(); } } });
@@ -151,11 +165,13 @@ export function WorkspaceRoute(props: Props) {
   const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
   useWorkspaceOnScreen(focusedSource);
   usePublishWorkspaceConversation(focusedSource);
+  usePublishVisibleVoiceWindows(ready ? gestures.projection.visible.flatMap(id => workspace.windows[id]?.source ?? []) : []);
   const metadata = useMemo(() => new Map(catalogue.items.map(item => [sourceKey(item.source), item])), [catalogue.items]);
   const title = (id: string) => { const item = workspace.windows[id]; return item ? metadata.get(sourceKey(item.source))?.title ?? item.title ?? text.unavailable : text.unavailable; };
   const openPicker = useCallback((anchor: HTMLElement | null, direction: WorkspaceDirection = "auto", anchorId?: string, dockEdge?: WorkspaceDockEdge) => { if (!isCurrentOwner(owner)) return; setMenu(null); setPickerQuery(""); setPicker({ anchor, direction, anchorId, dockEdge }); }, [isCurrentOwner, owner]);
   const openSource = useCallback((source: WorkspaceSource, sourceTitle?: string, direction?: WorkspaceDirection, anchorId?: string, trigger?: HTMLElement, dockEdge?: WorkspaceDockEdge) => {
     if (!isCurrentOwner(owner)) return false;
+    const { bounds, gap } = geometry.current;
     const from = trigger?.getBoundingClientRect(), stageRect = stage.current?.getBoundingClientRect();
     pendingOrigin.current = from && stageRect ? { x: from.left - stageRect.left, y: from.top - stageRect.top, width: from.width, height: from.height } : null;
     const id = workspaceStore.addWindow(source, { workspaceId: owner.workspaceId, title: sourceTitle, direction: direction ?? nextDirection.current, anchorId, dockEdge, bounds, gap });
@@ -163,7 +179,7 @@ export function WorkspaceRoute(props: Props) {
     if (!id) { toast.show({ tone: "info", title: text.limit, owner: "workspace" }); return false; }
     if (from && stageRect) origins.current.rects.set(id, { x: from.left - stageRect.left, y: from.top - stageRect.top, width: from.width, height: from.height });
     nextDirection.current = "auto"; setPicker(null); setMenu(null); focusWindow(id, true); return true;
-  }, [bounds, gap, focusWindow, text.limit, isCurrentOwner, owner]);
+  }, [focusWindow, text.limit, isCurrentOwner, owner]);
   const openConversationSource = useCallback((source: ConversationSource) => openSource(source), [openSource]);
   const selectWorkspace = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
@@ -180,24 +196,27 @@ export function WorkspaceRoute(props: Props) {
     workspaceStore.closeWindow(id, before.id);
     setMenu(null);
     requestAnimationFrame(() => { if (!isCurrentOwner(owner)) return; const next = workspaceStore.getSnapshot().document.workspaces[owner.workspaceId].focusedId; if (next) focusWindow(next, true); else stage.current?.focus(); });
-    toast.show({ tone: "info", title: text.close, owner: "workspace", action: { label: locale === "tr" ? "Geri al" : "Undo", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.updateWorkspace(owner.workspaceId, current => current.windows[id] ? current : insertWindow(current, before.windows[id], { bounds, gap })); } } });
-  }, [bounds, gap, focusWindow, locale, text.close, isCurrentOwner, owner]);
+    toast.show({ tone: "info", title: text.close, owner: "workspace", action: { label: locale === "tr" ? "Geri al" : "Undo", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.updateWorkspace(owner.workspaceId, current => current.windows[id] ? current : insertWindow(current, before.windows[id], geometry.current)); } } });
+  }, [focusWindow, locale, text.close, isCurrentOwner, owner]);
   const promote = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
     const before = activeWorkspace.current;
-    const next = before.promoted?.id === id ? restorePromotion(before) : promoteWindow(before, id, bounds, gap);
+    const next = before.promoted?.id === id ? restorePromotion(before) : promoteWindow(before, id, geometry.current.bounds, geometry.current.gap);
     if (next === before && Object.keys(before.windows).length > 1) toast.show({ tone: "info", title: text.noPromotion, owner: "workspace" });
     else commit(next);
     setMenu(null); focusWindow(id, true);
-  }, [bounds, gap, commit, focusWindow, text.noPromotion, isCurrentOwner, owner]);
+  }, [commit, focusWindow, text.noPromotion, isCurrentOwner, owner]);
   const toggleWindowFloating = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
     gestures.cancel();
-    workspaceStore.updateWorkspace(owner.workspaceId, current => toggleFloating(current, id, bounds));
+    workspaceStore.updateWorkspace(owner.workspaceId, current => toggleFloating(current, id, geometry.current.bounds));
     setMenu(null); focusWindow(id, true);
-  }, [bounds, gestures.cancel, focusWindow, isCurrentOwner, owner]);
-  const showInspector = useCallback((id: string, kind: "members" | "pins" | "files", trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; focusWindow(id); setMenu(null); setInspector({ id, kind, trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, focusWindow, isCurrentOwner, owner]);
+  }, [gestures.cancel, focusWindow, isCurrentOwner, owner]);
+  const showInspector = useCallback((id: string, kind: "members" | "pins" | "files", trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; focusWindow(id); setMenu(null); setAppearance(null); setInspector({ id, kind, trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, focusWindow, isCurrentOwner, owner]);
   const closeInspector = useCallback(() => { if (!isCurrentOwner(owner)) return; const trigger = inspector?.trigger; setInspector(null); requestAnimationFrame(() => { if (isCurrentOwner(owner) && trigger?.isConnected) trigger.focus(); }); }, [inspector, isCurrentOwner, owner]);
+  const showAppearance = useCallback((trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; setMenu(null); setInspector(null); setAppearance({ sessionId: allocateAppearanceSessionId(), trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, isCurrentOwner, owner]);
+  const closeAppearance = useCallback(() => { const trigger = appearance?.trigger; setAppearance(null); requestAnimationFrame(() => { if (isCurrentOwner(owner) && trigger?.isConnected) trigger.focus(); }); }, [appearance, isCurrentOwner, owner]);
+  const showMembers = useCallback((id: string, trigger: HTMLElement) => showInspector(id, "members", trigger), [showInspector]);
   const showMenu = useCallback((id: string | undefined, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     event.preventDefault(); event.stopPropagation(); gestures.cancel();
     if (!isCurrentOwner(owner)) return;
@@ -253,12 +272,20 @@ export function WorkspaceRoute(props: Props) {
     }
   }
 
+  /** Deletes the open canvas (#111), never the last one, after a confirm that says what goes. */
   async function deleteWorkspace() {
-    if (!isCurrentOwner(owner)) return;
+    if (!isCurrentOwner(owner) || state.document.order.length <= 1) return;
     setMenu(null);
     const answer = await confirm({ title: text.deleteTitle, description: text.deleteBody, details: workspace.name, confirmLabel: text.delete, cancelLabel: text.cancel, tone: "danger", initialFocus: "cancel",
       target: { key: `workspace-delete:${owner.accountId}:${owner.workspaceId}:${owner.generation}`, isCurrent: () => isCurrentOwner(owner) } });
-    if (answer.status === "confirmed" && isCurrentOwner(owner)) workspaceStore.clearWorkspace(owner.workspaceId);
+    if (answer.status === "confirmed" && isCurrentOwner(owner)) workspaceStore.removeWorkspace(owner.workspaceId);
+  }
+
+  /** A new canvas at the end of the strip, opened at once. */
+  function addCanvas() {
+    if (!isCurrentOwner(owner)) return;
+    const id = workspaceStore.addWorkspace(`${text.workspaces} ${state.document.order.length + 1}`);
+    if (id) void navigate(buildWorkspaceRoute(id), { state: productLocationState(props.accountId) });
   }
 
   async function submitForm(value: string) {
@@ -285,6 +312,7 @@ export function WorkspaceRoute(props: Props) {
   }
   const presetItems: HubMenuEntry[] = (["dwindle", "master", "columns", "balanced"] as const).map(preset => ({ id: preset, label: preset === "dwindle" ? text.auto : text[preset], onSelect: () => { commit(applyPreset(workspace, preset, bounds, gap)); setMenu(null); } }));
   const workspaceItems: HubMenuEntry[] = [
+    ...(navCollapsed ? [{ id: "show-column", label: text.showColumn, icon: <PanelLeftOpen size={16} />, onSelect: column.open }] : []),
     { id: "add", label: text.add, icon: <Plus size={16} />, onSelect: () => openPicker(stage.current) },
     { kind: "submenu", id: "add-column", label: text.addColumn, icon: <Columns3 size={16} />, items: ([
       ["left", text.dockLeft], ["right", text.dockRight],
@@ -296,7 +324,7 @@ export function WorkspaceRoute(props: Props) {
     { id: "arrange", label: arrange ? text.done : text.arrange, icon: <Keyboard size={16} />, onSelect: () => { setArrange(value => !value); setMenu(null); stage.current?.focus(); } },
     { id: "rename", label: text.rename, onSelect: () => { if (!isCurrentOwner(owner)) return; setMenu(null); setForm({ kind: "rename", anchor: stage.current, owner }); } },
     { kind: "separator", id: "danger" },
-    { id: "delete", label: text.deleteWorkspace, tone: "danger", icon: <Trash2 size={16} />, onSelect: deleteWorkspace },
+    ...(state.document.order.length > 1 ? [{ id: "delete", label: text.deleteWorkspace, tone: "danger" as const, icon: <Trash2 size={16} />, onSelect: deleteWorkspace }] : []),
   ];
   function windowItems(id: string): HubMenuEntry[] {
     const item = workspace.windows[id]; if (!item) return workspaceItems;
@@ -317,7 +345,8 @@ export function WorkspaceRoute(props: Props) {
       { id: "below", label: text.openBelow, onSelect: () => openPicker(stage.current, "vertical", id) },
       ...(item.source.kind !== "dm" && item.source.kind !== "pins" && item.source.kind !== "files" ? [{ id: "members", label: text.members, onSelect: () => showInspector(id, "members", stage.current) }] : []),
       ...(["group", "channel"].includes(item.source.kind) ? [{ id: "pins", label: text.pins, onSelect: () => showInspector(id, "pins", stage.current) }] : []),
-      ...(["dm", "group", "channel"].includes(item.source.kind) ? [{ id: "files", label: text.files, onSelect: () => showInspector(id, "files", stage.current) }] : []),
+      ...(["dm", "group", "channel"].includes(item.source.kind) ? [{ id: "files", label: text.files, onSelect: () => showInspector(id, "files", stage.current) },
+        { id: "appearance", label: messages.messages.appearanceOpen, icon: <Paintbrush size={16} />, onSelect: () => showAppearance(stage.current) }] : []),
       { kind: "separator", id: "close-separator" },
       { id: "close", label: text.close, icon: <X size={16} />, onSelect: () => closeWindow(id) },
     ];
@@ -346,30 +375,57 @@ export function WorkspaceRoute(props: Props) {
   const navList = useMemo(() => <div className="workspace-source-list">{spaceRows()}{catalogue.loading ? <p data-type="caption">{text.sourceLoading}</p> : sourceRows(navMatches)}{!catalogue.loading && navMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div>,
     [spaceRows, sourceRows, navMatches, catalogue.loading, text.sourceLoading, text.sourceEmpty]);
   const pickerMatches = picker === null ? [] : filter(pickerQuery);
+  const strip = useRef<HTMLDivElement | null>(null);
+  const { reduced } = useAppearance();
+  useCanvasStrip(strip, workspace.id, ready ? state.document.order.length : 0, reduced.motion);
 
   if (isMobileRuntime()) return <p className="workspace-desktop-only">{text.desktopOnly}</p>;
   if (!ready) return null;
+  // The parked windows and the arrange mode live in the column (or its rail), never over a window's
+  // composer (#78).
+  const parkedItems = gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }));
+  const parkedLabel = `${parkedItems.length} ${text.parked}`;
+  const endArrange = arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
   return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
-    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={toggleNav} /></span></div>}>
+    <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={column.close} /></span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
-        <div className="workspace-name" data-type="section-label" data-user-text="">{workspace.name}</div>
-        <div className="workspace-slots">{state.document.order.map((id, index) => <button type="button" key={id} aria-current={id === workspace.id ? "page" : undefined} aria-label={`${index + 1}: ${state.document.workspaces[id].name}`} onClick={() => selectWorkspace(id)} data-type="meta">{index + 1}</button>)}</div>
+        {/* The canvases as one scrolling strip right under the heading (#111, #122): each its number,
+            the open one its name too; "+" pinned after it adds one; a canvas's own menu renames or
+            deletes it. */}
+        <div className="workspace-strip-row">
+        <div ref={strip} className="workspace-strip" role="list" aria-label={text.workspaces}>
+          {state.document.order.map((id, index) => {
+            const item = state.document.workspaces[id], current = id === workspace.id;
+            return <HubTooltip key={id} content={<span data-user-text="">{item.name}</span>} disabled={current}>
+              <button type="button" role="listitem" className="workspace-strip-item" aria-current={current ? "page" : undefined}
+                aria-label={`${index + 1}: ${item.name}`} onClick={() => selectWorkspace(id)}
+                onContextMenu={event => { const position = { x: event.clientX, y: event.clientY }; event.preventDefault();
+                  if (!current) selectWorkspace(id);
+                  // The canvas's own menu (rename, delete) opens once it is the open canvas.
+                  requestAnimationFrame(() => setMenu({ position, anchor: null }));
+                }}>
+                <span data-type="meta" data-numeric="">{index + 1}</span>
+                {current && <span className="workspace-strip-name" data-type="nav-item" data-user-text="">{item.name}</span>}
+              </button>
+            </HubTooltip>;
+          })}
+        </div>
+          {state.document.order.length < MAX_WORKSPACES && <HubIconButton size="compact" label={text.newCanvas} icon={<Plus size={14} />} onClick={addCanvas} />}
+        </div>
         <HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} />
+        {(parkedItems.length > 0 || arrange) && <div className="workspace-context-hud">{parkedItems.length > 0 && <HubMenu label={parkedLabel} items={parkedItems} />}{endArrange}</div>}
         {navList}
       </nav>
     </NavSlot>
     <main className="workspace-route" data-workspace-id={workspace.id} data-nav-collapsed={navCollapsed ? "" : undefined}
       onDoubleClick={event => { if (event.target === event.currentTarget || event.target === stage.current) openPicker(stage.current); }}
       onContextMenu={event => { if (event.target === event.currentTarget || event.target === stage.current) showMenu(undefined, event); }}>
-      {/* Folded away, the column leaves a rail with the one way back, where the column was. */}
-      {navCollapsed && <div className="workspace-nav-rail">
-        <HubIconButton size="sm" label={text.showColumn} pressed={false} aria-controls="hub-shell-nav"
-          icon={<PanelLeftOpen size={16} aria-hidden="true" />} onClick={toggleNav} />
-      </div>}
+      {/* Folded away, the column leaves no rail: resting on the left edge opens it (#110). */}
+      {navCollapsed && createPortal(<div ref={column.edgeRef} className="workspace-column-edge" aria-hidden="true" {...column.edge} />, document.body)}
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
-        {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={(windowId, trigger) => showInspector(windowId, "members", trigger)} />; })}
+        {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={showMembers} />; })}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}
         {!gestures.active && gestures.projection.splits.map(split => <button key={split.id} type="button" className={`workspace-separator is-${split.axis}`} role="separator" aria-label={split.axis === "x" ? text.resizeColumn : text.resizeRow} aria-orientation={split.axis === "x" ? "vertical" : "horizontal"} aria-valuenow={Math.round(split.ratio * 100)} aria-valuemin={Math.round(split.min / split.span * 100)} aria-valuemax={Math.round(split.max / split.span * 100)} style={split.axis === "x" ? { left: split.rect.x + split.cut + (workspace.gaps ? gap / 2 : 0) - 5, top: split.rect.y, width: 10, height: split.rect.height } : { left: split.rect.x, top: split.rect.y + split.cut + (workspace.gaps ? gap / 2 : 0) - 5, height: 10, width: split.rect.width }} onPointerDown={event => gestures.split(split, event)} onKeyDown={event => { if (event.key.startsWith("Arrow")) { event.preventDefault(); event.stopPropagation(); editSplit(split, event.key === "ArrowLeft" || event.key === "ArrowUp" ? -.05 : .05); } }} onContextMenu={event => { event.preventDefault(); setMenu({ split: split.id, anchor: event.currentTarget, position: { x: event.clientX, y: event.clientY } }); }} />)}
@@ -391,9 +447,9 @@ export function WorkspaceRoute(props: Props) {
           });
         })}
       </div>
-      {(gestures.projection.parked.length > 0 || arrange) && <div className="workspace-context-hud">{gestures.projection.parked.length > 0 && <HubMenu label={`${gestures.projection.parked.length} ${text.parked}`} items={gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }))} />}{arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>}</div>}
       <span className="workspace-sr" aria-live="polite">{announcement}</span>
     </main>
+    {appearance && layoutDocument?.accountId === props.accountId && <ContextSlot title={messages.messages.appearanceTitle}><MessagesAppearanceInspector key={appearance.sessionId} document={layoutDocument} sessionId={appearance.sessionId} target={appearanceTarget} onClose={closeAppearance} /></ContextSlot>}
     {inspector && workspace.windows[inspector.id] && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={workspace.windows[inspector.id].source} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}
     {menu && <HubContextMenuLayer label={menu.id ? title(menu.id) : workspace.name} items={menuItems} position={menu.position} anchor={menu.anchor} onClose={() => setMenu(null)} focusFallback={() => stage.current} />}
     <HubDialog open={picker !== null} onClose={() => setPicker(null)} title={text.add} closeLabel={text.cancel} size="sm" morphFrom={picker?.anchor}><div className="workspace-source-picker"><HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} autoFocus value={pickerQuery} aria-label={text.searchSources} placeholder={text.searchSources} onChange={event => setPickerQuery(event.target.value)} /><div className="workspace-source-list">{spaceRows()}{sourceRows(pickerMatches, true)}{pickerMatches.length === 0 && <p data-type="caption">{text.sourceEmpty}</p>}</div></div></HubDialog>

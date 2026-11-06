@@ -1191,10 +1191,12 @@ impl<'app> DeliveryRetry<'app> {
                     .binary_search_by_key(&peer_account, |contact| contact.peer_account)
                     .ok()
                     .is_some_and(|index| {
+                        // Test 0.0.1 #62: an ignored request stays listed until removed.
                         matches!(
                             contacts[index].state,
                             hub_core::wire::ContactState::ACCEPTED
                                 | hub_core::wire::ContactState::PENDING
+                                | hub_core::wire::ContactState::IGNORED
                         )
                     });
                 if !live && !view.retirements().contains_key(&peer_account) {

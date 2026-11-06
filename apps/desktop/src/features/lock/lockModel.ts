@@ -5,6 +5,7 @@
 
 import { MAX_APP_PASSWORD_BYTES, type AppLockRefusal } from "../../bridge/appLockBridge";
 import type { MessageCatalog } from "../../i18n/types";
+import { clockTimeFormat } from "../../i18n/format";
 
 // -- The wait after a refused entry -------------------------------------------------------------
 
@@ -155,13 +156,9 @@ export function msUntilNextMinute(now: number): number {
   return 60_000 - (((now % 60_000) + 60_000) % 60_000);
 }
 
-/**
- * The clock's hour and minute in the language's own style ("2:32 PM", "14:32"). The hour is
- * whatever the locale writes: one or two digits. `timeZone` is an IANA name; left out, the device's
- * own zone, which is what the lock screen shows.
- */
+/** The lock screen clock's hour and minute (`clockTimeFormat`); left out, `timeZone` is the device's. */
 export function formatClockTime(now: number, localeTag: string, timeZone?: string): string {
-  return new Intl.DateTimeFormat(localeTag, { hour: "numeric", minute: "2-digit", timeZone }).format(now);
+  return clockTimeFormat(localeTag, timeZone).format(now);
 }
 
 /** The clock's date: weekday, month and day in the language's own order and words. */

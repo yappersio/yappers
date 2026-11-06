@@ -85,9 +85,3 @@ export function contentDraftDirty(
     (key) => saved[key] !== next[key],
   );
 }
-
-export function numberValue(raw: string, min: number, max: number): number {
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed)) return min;
-  return Math.min(max, Math.max(min, parsed));
-}

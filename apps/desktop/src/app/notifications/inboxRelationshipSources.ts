@@ -25,7 +25,7 @@ export function createInboxRelationshipSources(
   context: InboxSourceContext,
   joinsFacts: Record<string, string[]>,
 ) {
-  const { accountId, startedAt, changed, emit, view } = context;
+  const { accountId, changed, emit, view } = context;
   const saved = inboxStore.getState().document.ext;
   let beforeContacts: readonly ContactSnapshot[] | null = null;
   let nameContacts: readonly ContactSnapshot[] | null = null;

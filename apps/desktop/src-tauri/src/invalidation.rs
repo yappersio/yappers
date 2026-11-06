@@ -1,5 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
 
@@ -312,6 +313,9 @@ impl BatchTrace {
     }
 }
 
+/// The newest revision any event told; a failed command that moved nothing past it tells nothing.
+static LAST_EMITTED_REVISION: AtomicU64 = AtomicU64::new(0);
+
 /// A full event for a local command's result or state change ([`FullCause::Command`]).
 pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
     let state = app.state::<DesktopState>();
@@ -330,7 +334,36 @@ pub(crate) fn emit_full(app: &AppHandle, revision: u64) {
     );
 }
 
+/// A failed command's full event, only when the revision moved past every event told: an error
+/// that changed nothing sends the frontend nothing to read again.
+pub(crate) fn emit_full_if_moved(app: &AppHandle, revision: u64) {
+    if revision > LAST_EMITTED_REVISION.load(Ordering::Acquire) {
+        emit_full(app, revision);
+    }
+}
+
+/// A local command's own change, named by the scopes it changed: a DM command's conversation and
+/// delivery. Nothing is told without a signed-in account (such a command fails before changing).
+pub(crate) fn emit_command_scopes(app: &AppHandle, revision: u64, scopes: Vec<InvalidationScope>) {
+    let state = app.state::<DesktopState>();
+    let Some(account_id) = state.event_account_id() else {
+        return;
+    };
+    emit(
+        app,
+        AppInvalidatedEvent {
+            revision,
+            account_id: Some(encode_id(account_id.as_bytes())),
+            session_id: state.event_session_id(),
+            full: false,
+            full_cause: None,
+            scopes,
+        },
+    );
+}
+
 fn emit(app: &AppHandle, event: AppInvalidatedEvent) {
+    LAST_EMITTED_REVISION.fetch_max(event.revision, Ordering::AcqRel);
     let _ = app.emit(STATE_CHANGED_EVENT, event);
 }
 

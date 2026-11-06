@@ -14,7 +14,8 @@
   }
   :root[data-mobile-runtime] .mobile-settings-row[data-row-stacked] { grid-template-columns: minmax(0, 1fr); }
   :root[data-mobile-runtime] .mobile-settings-row-label { min-inline-size: 0; font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
-  :root[data-mobile-runtime] .mobile-settings-row-label > :is(label, span) {
+  :root[data-mobile-runtime] .mobile-settings-row-heading { display: flex; align-items: center; min-inline-size: 0; }
+  :root[data-mobile-runtime] .mobile-settings-row-heading > :is(label, span) {
     display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   :root[data-mobile-runtime] .mobile-settings-row-label p { margin: 4px 0 0; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-secondary); }

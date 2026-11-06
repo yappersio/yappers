@@ -27,8 +27,9 @@ import java.util.UUID
 
 /**
  * Local OS delivery from the running Hub process. The webview asks for notifications while it
- * runs; while it is paused Rust asks through `AndroidBackgroundPlugin` (#3), and the background
- * connection service keeps the process running for that. One notification per conversation, so
+ * runs; while it is paused Rust asks through `AndroidBackgroundPlugin` (#3) for as long as Android
+ * keeps the process; FCM push wakes it after that, and the opt-in background connection service
+ * keeps it running. One notification per conversation, so
  * a later one (the webview's after a resume) replaces it.
  */
 class AndroidNotificationEngine(private val activity: ComponentActivity) {
@@ -93,6 +94,13 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
           // The ready, unlocked WebView drains clicks after catch-up and on resume.
           if (!context.optBoolean("locked", true) && !context.isNull("accountId") &&
             activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) ColdPushNotifications.clearMessage(activity)
+          // A tap on the content-free cold hint names no conversation: the webview opens the
+          // newest one its mailbox fetch brings (m12), for whichever account is unlocked.
+          val newestUntil = storage.getLong("queuedNewest", 0)
+          if (newestUntil > 0 && !context.optBoolean("locked", true) && !context.isNull("accountId")) {
+            storage.edit().remove("queuedNewest").apply()
+            if (newestUntil > System.currentTimeMillis()) clicks.put(JSONObject().put("accountId", context.getString("accountId")).put("newest", true))
+          }
           val held = queued
           if (held != null && !context.optBoolean("locked", true) && !context.isNull("accountId")) {
             queued = null
@@ -106,11 +114,12 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
           reply(ok(JSONObject()))
         }
         "notifications.clear" -> { clear(); reply(ok(JSONObject())) }
-        // The background connection (#3): on by default; the webview starts it for a running
-        // session and turns it off from Settings. It starts only from here, in the foreground.
+        // The opt-in background connection (#3, m13): off by default, since FCM push wakes the app
+        // like other messengers do. Only the Settings switch turns it on; the webview then starts it
+        // for a running session. It starts only from here, in the foreground.
         "background.status" -> reply(ok(backgroundStatus()))
         "background.set" -> {
-          storage.edit().putBoolean("backgroundEnabled", args.optBoolean("enabled", true)).apply()
+          storage.edit().putBoolean("backgroundEnabled", args.optBoolean("enabled", false)).apply()
           applyBackground(); reply(ok(backgroundStatus()))
         }
         "background.session" -> { sessionActive = args.optBoolean("active", false); applyBackground(); reply(ok(backgroundStatus())) }
@@ -124,7 +133,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     return true
   }
 
-  private fun backgroundEnabled() = storage.getBoolean("backgroundEnabled", true)
+  private fun backgroundEnabled() = storage.getBoolean("backgroundEnabled", false)
   private fun applyBackground() {
     if (backgroundEnabled() && sessionActive) AndroidConnectionService.start(activity) else AndroidConnectionService.stop(activity)
   }
@@ -263,7 +272,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val builder = NotificationCompat.Builder(activity, channel).setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(true)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public).setCategory(NotificationCompat.CATEGORY_MESSAGE)
-      .setOnlyAlertOnce(call != null || silent)
+      // One notice per conversation (m12): its first post alerts, a catch-up's updates stay silent.
+      .setOnlyAlertOnce(true)
     if (call != null) {
       builder.setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(RING_TIMEOUT_MS)
       val native = activity.getSystemService(NotificationManager::class.java)
@@ -286,6 +296,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       else -> null
     }
   } catch (_: Exception) { null }
+
+  /** The cold hint was tapped; held ten minutes so an unlock in between still routes. */
+  fun queueNewest() { storage.edit().putLong("queuedNewest", System.currentTimeMillis() + 10 * 60 * 1000L).apply() }
 
   /** Explicit activity intent carries only an unguessable owned receipt token. */
   fun acceptIntent(intent: Intent): Boolean {

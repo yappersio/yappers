@@ -77,7 +77,6 @@ describe("DmAttachmentView (test round 1, T29h)", () => {
     expect(byRole(html, "button", "Preview report.pdf")).not.toBeNull();
     expect(html).toContain("On device");
     expect(html).toContain('data-attachment-state="available"');
-    expect(html).toContain("PDF");
     expect(html).toContain("2 KB");
   });
 
@@ -171,18 +170,12 @@ describe("dmAttachmentViewerSource", () => {
 });
 
 describe("dmAttachmentNote", () => {
-  const text = {
-    downloading: "Downloading\u{2026}",
-    errorMessage: (code: string) => `reason of ${code}`,
-  };
+  const text = { errorMessage: (code: string) => `reason of ${code}` };
 
-  it("says nothing for a file at rest, and the reason for a failed one", () => {
+  it("says nothing for a file at rest or downloading, and the reason for a failed one", () => {
     expect(dmAttachmentNote(attachment("available"), text)).toBeNull();
     expect(dmAttachmentNote(attachment("not_downloaded"), text)).toBeNull();
-    expect(dmAttachmentNote(attachment("downloading"), text)).toEqual({
-      tone: "neutral",
-      text: "Downloading\u{2026}",
-    });
+    expect(dmAttachmentNote(attachment("downloading"), text)).toBeNull();
     expect(dmAttachmentNote(attachment("failed", "dm_attachment_corrupt"), text)).toEqual({
       tone: "danger",
       text: "reason of dm_attachment_corrupt",

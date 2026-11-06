@@ -4,6 +4,8 @@ import EMOJI_PATTERN from "emojibase-regex/emoji-loose";
 import { EMOJI_TEXT_PRESENTATION } from "./emojiTextPresentation17";
 
 const WHOLE_EMOJI = new RegExp(`^(?:${EMOJI_PATTERN.source})$`);
+// Compiled once (the pattern is ~13 KB); `splitEmojiText` resets `lastIndex` before each scan.
+const EMOJI_SEARCH = new RegExp(EMOJI_PATTERN.source, "g");
 export interface EmojiLookup { byHexcode: ReadonlyMap<string, unknown> }
 export type EmojiTextPart = { kind: "text" | "emoji"; value: string };
 
@@ -34,14 +36,18 @@ function continuation(point: string): boolean {
 
 /** Text/code/link callers decide where decoration belongs; this helper never changes its raw text. */
 export function splitEmojiText(text: string): readonly EmojiTextPart[] {
-  const pattern = new RegExp(EMOJI_PATTERN.source, "g");
   const parts: EmojiTextPart[] = [];
   let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
+  EMOJI_SEARCH.lastIndex = 0;
+  for (let match = EMOJI_SEARCH.exec(text); match !== null; match = EMOJI_SEARCH.exec(text)) {
     const start = match.index;
     const end = start + match[0].length;
+    if (end === start) {
+      EMOJI_SEARCH.lastIndex += 1;
+      continue;
+    }
     const after = String.fromCodePoint(text.codePointAt(end) ?? 0);
-    const previous = start > 0 ? text.slice(0, start).at(-1) : "";
+    const previous = start > 0 ? text[start - 1] : "";
     if (!isEmojiGlyph(match[0]) || continuation(after) || previous === "\u200d") continue;
     if (start > cursor) parts.push({ kind: "text", value: text.slice(cursor, start) });
     parts.push({ kind: "emoji", value: match[0] });

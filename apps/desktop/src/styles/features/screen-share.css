@@ -148,21 +148,12 @@
 }
 
 /* ------------------------------------------------------------------------
- * The badge where it sits: a tile puts it under the avatar, a list row and a session peer after the
+ * The badge where it sits: a tile puts it in its flow between the avatar and the name, a list row and a session peer after the
  * name, a channel row before the flags.
  */
 .hub-scope-voice-tile.hub-part-live {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-end: -10px;
-  z-index: var(--hub-layer-local-raised);
   display: flex;
   justify-content: center;
-  pointer-events: none;
-}
-
-.hub-scope-voice-tile.hub-part-live > * {
-  pointer-events: auto;
 }
 
 .hub-scope-voice-participant.hub-part-flags > .hub-scope-live-badge {
@@ -372,7 +363,6 @@
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
-  padding-block-end: var(--hub-space-2);
 }
 
 .hub-scope-share-panel.hub-part-root > [data-share-part="share"] {
@@ -394,7 +384,14 @@
   --hub-action-ghost-bg-hover: var(--_tint);
 }
 
+/*
+ * The live card is one grid at one control height (`--_h`), every row on the same content edges:
+ * the preview (the larger column) with the LIVE badge on its corner and the compact facts beside
+ * it, Change source with Quality at the row's end, the sound row (label left, switch right), and
+ * Stop across the foot.
+ */
 .hub-scope-share-live.hub-part-root {
+  --_h: var(--hub-control-sm);
   display: grid;
   gap: var(--hub-space-2);
   min-width: 0;
@@ -405,30 +402,33 @@
   color: var(--_fg);
 }
 
-.hub-scope-share-live.hub-part-head {
+.hub-scope-share-live.hub-part-root > .hub-scope-button.hub-part-root,
+.hub-scope-share-live.hub-part-actions > .hub-scope-button.hub-part-root {
+  min-block-size: var(--_h);
+  block-size: var(--_h);
+}
+
+.hub-scope-share-live.hub-part-root > [data-share-part="stop"] {
+  inline-size: 100%;
+  justify-content: center;
+}
+
+.hub-scope-share-live.hub-part-status {
   display: flex;
-  align-items: center;
-  gap: var(--hub-space-2);
   min-width: 0;
 }
 
-.hub-scope-share-live.hub-part-title {
-  flex: 1 1 auto;
-  min-width: 0;
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.hub-scope-share-live.hub-part-head > [data-share-part="stop"] {
-  flex: none;
+/* Over the picture: its bottom-right corner, a small inset in. */
+.hub-scope-share-live.hub-part-preview > .hub-scope-share-live.hub-part-status {
+  position: absolute;
+  inset-block-end: var(--hub-space-1);
+  inset-inline-end: var(--hub-space-1);
 }
 
 .hub-scope-share-live.hub-part-body {
   display: grid;
-  grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
   gap: var(--hub-space-2);
 }
 
@@ -437,6 +437,7 @@
 }
 
 .hub-scope-share-live.hub-part-preview {
+  position: relative;
   overflow: hidden;
   aspect-ratio: 16 / 9;
   border-radius: var(--hub-radius-sm);
@@ -474,7 +475,8 @@
   gap: var(--hub-space-1);
   max-inline-size: 100%;
   margin: 0;
-  padding: 2px var(--hub-space-1-5);
+  /* Flush with the quality line above it: the same role, the same left edge. */
+  padding: 0;
   border: 0;
   border-radius: var(--hub-radius-sm);
   background: transparent;
@@ -482,8 +484,11 @@
   cursor: pointer;
 }
 
+.hub-scope-share-live.hub-part-viewers > svg {
+  flex: none;
+}
+
 .hub-scope-share-live.hub-part-viewers:hover {
-  background: var(--_tint);
   color: var(--_fg);
 }
 
@@ -491,13 +496,25 @@
 .hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-root {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   column-gap: var(--hub-space-4);
   inline-size: 100%;
+  min-block-size: var(--_h);
 }
 
+/* The sound row mirrors Change source above it: the same icon size and gap, the same type role. */
 .hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-label {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1-5);
   grid-column: 1;
   grid-row: 1;
+  min-width: 0;
+  color: var(--_fg);
+}
+
+.hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-label > svg {
+  flex: none;
 }
 
 .hub-scope-share-live.hub-part-sound .hub-scope-switch.hub-part-track {
@@ -505,16 +522,23 @@
   grid-row: 1;
 }
 
+/*
+ * Change source's icon starts on the content edge (its slim padding drawn outside it), Quality ends the
+ * row; on a narrow card they wrap rather than overflow.
+ */
 .hub-scope-share-live.hub-part-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--hub-space-1);
+  min-width: 0;
 }
 
 .hub-scope-share-live.hub-part-actions > [data-share-part="change-source"] {
   min-width: 0;
-  justify-content: center;
+  padding-inline: var(--hub-space-1);
+  margin-inline-start: calc(-1 * var(--hub-space-1));
 }
 
 .hub-scope-share-viewers.hub-part-list {

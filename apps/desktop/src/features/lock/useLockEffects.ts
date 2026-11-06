@@ -1,6 +1,7 @@
 // What the lock owner does in the page (test round 1, T30): hides the app behind the lock and closes
-// every layer left open, locks after the idle minutes, answers Ctrl+L, and answers the call whose
-// Accept was pressed on the lock screen once the password unlocked the app.
+// every layer left open, locks after the idle minutes (never while this device is live, issue #133),
+// answers Ctrl+L, and answers the call whose Accept was pressed on the lock screen once the password
+// unlocked the app.
 
 import { useEffect, useLayoutEffect, useRef } from "react";
 
@@ -9,10 +10,11 @@ import { layerStack, returnFocus } from "../../shared/ui/overlay/layerStack";
 import { appLockStore, type AppLockPhase } from "./appLockStore";
 import { createIdleTimer } from "./idleTimer";
 import { runAnswerAfterUnlock } from "./lockedCalls";
-import { answerAfterUnlock, answerRingNow } from "./lockCallRuntime";
+import { answerAfterUnlock, answerRingNow, liveNow, subscribeLive } from "./lockCallRuntime";
+import { isLive } from "./lockedCalls";
 import { closeLayersWhileLocked, coverApp, LOCK_ROOT_ID } from "./lockDom";
 import { useLockPreferences } from "./lockPreferences";
-import { lockNow } from "./lockRuntime";
+import { lockByHand, lockNow } from "./lockRuntime";
 
 /** The input that keeps the app awake: any of these in the window restarts the idle period. */
 const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
@@ -71,7 +73,10 @@ export function useCoverApp(covered: boolean): void {
   }, [covered]);
 }
 
-/** Locks after the idle minutes chosen on this device, while a password is set and the app is open. */
+/**
+ * Locks after the idle minutes chosen on this device, while a password is set and the app is open.
+ * While this device is in a call or streams, the period is held and starts over when that ends.
+ */
 export function useIdleLock(active: boolean): void {
   const minutes = useLockPreferences((state) => state.preferences.idleMinutes);
   useEffect(() => {
@@ -89,6 +94,9 @@ export function useIdleLock(active: boolean): void {
         }),
     );
     timer.arm(minutes);
+    const follow = () => timer.hold(isLive(liveNow()));
+    follow();
+    const stopLive = subscribeLive(follow);
     const activity = () => timer.activity();
     const check = () => timer.check();
     for (const type of ACTIVITY_EVENTS) {
@@ -100,6 +108,7 @@ export function useIdleLock(active: boolean): void {
       for (const type of ACTIVITY_EVENTS) window.removeEventListener(type, activity, true);
       document.removeEventListener("visibilitychange", check);
       window.removeEventListener("focus", check);
+      stopLive();
       timer.dispose();
     };
   }, [active, minutes]);
@@ -117,7 +126,7 @@ export function useLockShortcut(): void {
         modal: true,
         run: () => {
           if (appLockStore.getState().status?.passwordSet !== true) return false;
-          void lockNow();
+          void lockByHand();
           return true;
         },
       }),

@@ -136,6 +136,7 @@ pub fn show_system_notification(
         }
         return;
     }
+    tracing::info!(clickable = target.is_some(), "system notification: shown");
     show(
         &app,
         &title,
@@ -256,11 +257,11 @@ fn show(
     let queued = app.run_on_main_thread(move || {
         let on_click = move || activate(&clicked, target.as_deref());
         if let Err(error) = toast::show(&app_id, &xml, history.as_ref(), on_click) {
-            eprintln!("Hub desktop notification was not shown: {error}");
+            tracing::warn!(%error, "system notification: not shown");
         }
     });
     if let Err(error) = queued {
-        eprintln!("Hub desktop notification was not queued: {error}");
+        tracing::warn!(%error, "system notification: not queued");
     }
 }
 
@@ -289,7 +290,7 @@ fn show(
 
     let shown = app.notification().builder().title(title).body(body).show();
     if let Err(error) = shown {
-        eprintln!("Hub desktop notification was not shown: {error}");
+        tracing::warn!(%error, "system notification: not shown");
     }
 }
 

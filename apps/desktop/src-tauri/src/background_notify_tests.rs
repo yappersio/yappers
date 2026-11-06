@@ -4,6 +4,8 @@ fn copy() -> NoticeCopy {
     NoticeCopy {
         new_message: "New message".into(),
         new_mention: "New mention".into(),
+        new_messages: "{count} new messages".into(),
+        summary_body: "{count} new messages - {text}".into(),
         channel_title: "{space} › #{channel}".into(),
         channel_only_title: "#{channel}".into(),
         channel_body: "{sender}: {text}".into(),
@@ -443,4 +445,38 @@ fn video_ring_keeps_its_kind_with_long_names_in_both_languages() {
         assert!(notice.title.contains(kind));
         assert!(notice.title.encode_utf16().count() <= 120);
     }
+}
+
+/// m12: a catch-up in the background updates one notice per conversation with the count, the
+/// newest text only where it shows, and never a locked notice's wording.
+#[test]
+fn a_background_catch_up_summarizes_one_notice_per_conversation() {
+    let mut shown = policy();
+    shown.show_content = true;
+    shown.contacts.insert("p1".into(), "Alice".into());
+    let single = direct_notice(&shown, "p1", "hello there", false);
+    assert_eq!(summarized(&shown, single.clone(), 1).body, "hello there");
+    assert_eq!(
+        summarized(&shown, single, 3).body,
+        "3 new messages - hello there"
+    );
+    let mut hidden = shown.clone();
+    hidden.show_content = false;
+    let generic = direct_notice(&hidden, "p1", "hello there", false);
+    assert_eq!(summarized(&hidden, generic, 4).body, "4 new messages");
+    let locked = direct_notice(&shown, "p1", "hello there", true);
+    assert_eq!(summarized(&shown, locked, 5).body, "You have new activity.");
+}
+
+#[test]
+fn told_counts_add_up_per_conversation_and_reset_with_each_background_stay() {
+    set_background(Some(1_000));
+    assert_eq!(count_told("dm:count-a", 3), 3);
+    assert_eq!(count_told("dm:count-a", 2), 5);
+    // A look that found nothing new still counts the message it tells of.
+    assert_eq!(count_told("dm:count-b", 0), 1);
+    set_background(None);
+    set_background(Some(2_000));
+    assert_eq!(count_told("dm:count-a", 1), 1);
+    set_background(None);
 }

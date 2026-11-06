@@ -27,14 +27,34 @@ export function selectMemberEntries(
   );
 }
 
+/** The people a member or participant list names, by account id. */
+export type MemberNameList = readonly { accountId: string; displayName: string | null }[];
+
+/**
+ * The member and participant lists of the query entries: a `useShallow` selection that keeps
+ * its identity while an entry changes only its status (a refresh), not its people.
+ */
+export function selectMemberLists(
+  entries: Readonly<Record<string, ScopedQueryEntry>>,
+): readonly MemberNameList[] {
+  return selectMemberEntries(entries).map(peopleOf);
+}
+
+function peopleOf(entry: MemberNameEntry): MemberNameList {
+  return entry.kind === "members" ? entry.members : entry.participants;
+}
+
 // Query entries may change on every message; only member/voice array identities invalidate names.
-let lastPeople: readonly (readonly { accountId: string; displayName: string | null }[])[] = [];
+let lastPeople: readonly MemberNameList[] = [];
 let lastNames: ReadonlyMap<string, string> = new Map();
 
 export function memberNamesFromEntries(
   entries: readonly MemberNameEntry[],
 ): ReadonlyMap<string, string> {
-  const lists = entries.map(entry => entry.kind === "members" ? entry.members : entry.participants);
+  return memberNamesFromLists(entries.map(peopleOf));
+}
+
+export function memberNamesFromLists(lists: readonly MemberNameList[]): ReadonlyMap<string, string> {
   if (lists.length === lastPeople.length && lists.every((list, i) => list === lastPeople[i])) return lastNames;
   const names = new Map<string, string>();
   for (const people of lists) {
@@ -95,8 +115,6 @@ export function unnamedContactName(
 
 /** `knownMemberNames` of the query store, kept current. */
 export function useKnownMemberNames(): ReadonlyMap<string, string> {
-  const entries = useStore(scopedSpaceQueryStore, useShallow((state) =>
-    selectMemberEntries(state.entries),
-  ));
-  return useMemo(() => memberNamesFromEntries(entries), [entries]);
+  const lists = useStore(scopedSpaceQueryStore, useShallow((state) => selectMemberLists(state.entries)));
+  return useMemo(() => memberNamesFromLists(lists), [lists]);
 }

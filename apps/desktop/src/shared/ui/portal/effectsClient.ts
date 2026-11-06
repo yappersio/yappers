@@ -1,5 +1,7 @@
 // The main thread's client of the effects worker (design-system 5.3.5). The
-// worker starts on the first request, never at startup. Every request
+// worker starts on the first request, never at startup, and ends after
+// `WORKER_IDLE_MS` with no request in flight and no canvas attached (the next
+// request starts it again; it holds nothing between requests). Every request
 // carries an id and settles exactly once. Where the worker or OffscreenCanvas
 // is missing (design-system 5.6), bakes and encodes run on the main thread
 // (callers already run them at idle) and `attach` rejects, so a director
@@ -8,12 +10,18 @@
 import type { EffectsWorker } from "../../theme/themePack";
 import { runBake, type BakeRecipe, type BakeSurface } from "./bakeRecipes";
 import { createBakeSurfaceScope, releaseBakeSurface } from "./bakeSurfaceScope";
-import type { EffectsRequest, EffectsResponse, WorkerProgramRef } from "./workerRuntime";
+import type { DecodeRequest, EffectsRequest, EffectsResponse, WorkerProgramRef } from "./workerRuntime";
 
 declare module "../../theme/themePack" {
   interface EffectsWorker {
     /** True when the worker runs with OffscreenCanvas 2D. */
     supported(): Promise<boolean>;
+    /**
+     * Decodes, crops, resizes and softens a picture in the worker, so no frame of the main thread
+     * pays for a full-size decode (0.0.1 test #54); rejects where the worker is missing, and the
+     * caller decodes itself.
+     */
+    decode(request: DecodeRequest): Promise<ImageBitmap>;
     /** Bakes a recipe; the inputs are transferred (consumed): pass clones, never cached bitmaps. */
     bake(recipe: BakeRecipe, inputs: ImageBitmap[]): Promise<ImageBitmap>;
     /** Encodes a bitmap as WebP (consumed) for the persistent art cache. */
@@ -23,7 +31,7 @@ declare module "../../theme/themePack" {
   }
 }
 
-export type { WorkerProgramRef };
+export type { DecodeRequest, WorkerProgramRef };
 
 export interface WorkerCanvasInput {
   width: number;
@@ -55,6 +63,8 @@ export interface WorkerCanvas {
 
 /** WebP quality of the persistent art cache. */
 const WEBP_QUALITY = 0.9;
+/** How long an idle worker stays before it is ended (ms). */
+export const WORKER_IDLE_MS = 30_000;
 
 type Pending = { resolve(response: EffectsResponse): void; reject(error: Error): void };
 type DoneWaiter = { resolve(): void; reject(error: Error): void };
@@ -65,6 +75,19 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
   let probe: Promise<boolean> | null = null;
   const pending = new Map<number, Pending>();
   const done = new Map<number, DoneWaiter>();
+  /** Attached canvases not yet disposed: the worker draws them, so it stays. */
+  const canvases = new Set<number>();
+  let idle = 0;
+
+  const rest = () => {
+    clearTimeout(idle);
+    if (!worker || pending.size > 0 || canvases.size > 0) return;
+    idle = setTimeout(() => {
+      if (!worker || pending.size > 0 || canvases.size > 0) return;
+      worker.terminate();
+      worker = undefined;
+    }, WORKER_IDLE_MS);
+  };
 
   const settleDone = (canvasId: number, error: Error | null) => {
     const waiter = done.get(canvasId);
@@ -75,6 +98,7 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
   };
 
   const connect = (): Worker | null => {
+    clearTimeout(idle);
     if (worker !== undefined) return worker;
     try {
       worker = createWorker();
@@ -96,6 +120,7 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
       pending.delete(message.id);
       if (message.type === "error") request.reject(new Error(message.message));
       else request.resolve(message);
+      rest();
     });
     // An uncaught error in the worker does not end it, so requests keep
     // their answers; every animated canvas is treated as failed.
@@ -122,6 +147,7 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
         target.postMessage(build(id), transfer);
       } catch (error) {
         pending.delete(id);
+        rest();
         // A synchronous send failure did not transfer ownership. Async worker errors must not
         // run this cleanup: the worker already owns the transferred inputs in that case.
         unposted?.();
@@ -142,6 +168,12 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
 
   return {
     supported,
+    async decode(request) {
+      if (!(await supported())) throw new Error("no effects worker");
+      const response = await send((id) => ({ type: "decode", id, ...request }));
+      if (response.type !== "bitmap") throw new Error("decode: unexpected response");
+      return response.bitmap;
+    },
     async bake(recipe, inputs) {
       if (!(await supported())) return bakeOnMainThread(recipe, inputs);
       const response = await send((id) => ({ type: "bake", id, recipe, inputs }), inputs, () => {
@@ -176,6 +208,7 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
         },
       );
       const canvasId = response.type === "attached" ? response.id : 0;
+      canvases.add(canvasId);
       const finished = new Promise<void>((resolve, reject) => done.set(canvasId, { resolve, reject }));
       finished.catch(() => undefined);
       const shared = (time: number) => performance.timeOrigin + time;
@@ -185,7 +218,9 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
         finish: () => post({ type: "finish", canvasId }),
         dispose: () => {
           settleDone(canvasId, null);
+          if (!canvases.delete(canvasId)) return;
           post({ type: "dispose", canvasId });
+          rest();
         },
         done: finished,
       };

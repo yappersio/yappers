@@ -337,7 +337,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         if (surface) {
           const bounds = surface.getBoundingClientRect();
           const tiles = surface.querySelectorAll<HTMLElement>(
-            '.call-media-tile, .call-media-pager');
+            '.hub-scope-voice-tile[data-video], .call-media-pager');
           for (const tile of tiles) {
             const rect = tile.getBoundingClientRect();
             if (rect.bottom > bounds.bottom + 1 || rect.right > bounds.right + 1) {
@@ -351,7 +351,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const deadline = performance.now() + 15_000;
         while (true) {
           const count = document.querySelectorAll(
-            ".call-media-tile, [data-call-roster] > li").length;
+            "[data-call-focus-card], [data-call-roster] > li, [data-call-rows] > li").length;
           if (count === step.count) break;
           if (performance.now() >= deadline) {
             throw new Error(`Roster ${count}, expected ${step.count}`);
@@ -368,7 +368,7 @@ async function runSteps(steps: readonly PreviewStep[]): Promise<void> {
         const deadline = performance.now() + 15_000;
         while (true) {
           const playing = document.querySelectorAll(
-            '[data-call-camera-grid] .hub-camera-peer[data-playing]').length;
+            '.call-surface .hub-camera-peer[data-playing]').length;
           const watches = window.__HUB_PREVIEW__!.backend.screenShare.watchCount();
           if (playing === expected && watches === expected) break;
           if (performance.now() >= deadline) {

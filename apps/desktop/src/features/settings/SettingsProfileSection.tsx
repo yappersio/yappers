@@ -13,7 +13,9 @@ import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
 import { BackdropPicker } from "../../shared/ui/art/BackdropPicker";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
+import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubField, HubFieldGroup } from "../../shared/ui/primitive/HubField";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useNetworkOffline } from "../../state/canonical/useNetworkOffline";
@@ -32,7 +34,7 @@ import {
   planProfilePhotoSave,
   type ProfilePhotoChange,
 } from "../profile/profilePhoto";
-import { SettingsGroup, SettingsPage, SettingsResult, SettingsSaveBar } from "./SettingsPage";
+import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow, SettingsSaveBar } from "./SettingsPage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileProfileFields, MobileProfileHeader } from "../../mobile/MobileProfileHeader";
 
@@ -351,6 +353,13 @@ export function SettingsProfileSection({
             </HubFieldGroup>
           </FieldsGroup>
         </div>
+        <SettingsGroup>
+          <SettingsRow label={messages.settings.profileAccountId} info={<HubTermTip term="accountId" />}>
+            <HubCopyField value={accountId} label={messages.settings.profileAccountId}
+              copyLabel={messages.settings.profileAccountIdCopy} copiedLabel={messages.settings.profileAccountIdCopied}
+              failedLabel={messages.settings.profileAccountIdCopyFailed} format="middle" />
+          </SettingsRow>
+        </SettingsGroup>
         <SettingsGroup>
           <BackdropPicker key={`${accountId}:${look}`} look={look}
             legend={messages.settings.profileBanner}

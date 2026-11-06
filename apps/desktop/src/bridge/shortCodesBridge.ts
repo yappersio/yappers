@@ -13,7 +13,7 @@ import { BridgeValidationError } from "./commandErrors";
 // spaces and reads I/L as 1 and O as 0 (`features/shortCodes/shortCode.ts`
 // does the same for display). Codes coming back are the displayed form,
 // `XXXXX-XXXXX`, in Crockford base32; a permanent friend code is
-// `yapcode1:` and 70 base64url characters. A request or join by code names
+// `yapcode1:` and 71 base64url characters (53 bytes). A request or join by code names
 // the account or Space its preview showed; a code that by then stands for
 // another is refused `code_target_changed`. Errors are `CommandError` codes
 // (`code_malformed`, `code_not_found`, `code_expired`, `code_unreachable`,
@@ -38,7 +38,7 @@ import {
 } from "./scopedValidation";
 
 const SHORT_CODE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/u;
-const PERMANENT_CODE_PATTERN = /^yapcode1:[A-Za-z0-9_-]{70}$/u;
+const PERMANENT_CODE_PATTERN = /^yapcode1:[A-Za-z0-9_-]{71}$/u;
 
 export interface FriendShortCodeResponse {
   code: string;

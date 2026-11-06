@@ -2,6 +2,7 @@ import { SCOPED_SPACE_LIST_KEY } from "../scopedSpaces/scopedSpaceQueryRuntime";
 import { create } from "zustand";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { scopedSpaceQueryStore } from "../scopedSpaces/scopedSpaceQueryStore";
+import { reportStaffOf } from "./useReportStaff";
 import { groupDataSnapshot } from "../groups/groupData";
 import { productRouter } from "../../app/router/router";
 import { selectEvidence, type ReportTarget } from "./reportModel";
@@ -87,5 +88,8 @@ export function scopedMessageReport(
 }
 export function profileReport(accountId: string, name: string) {
   const match = /^\/spaces\/([a-f0-9]{64})(?:\/|$)/u.exec(productRouter.state.location.pathname);
-  return match && canReportSpace(match[1]) ? personReport(accountId, name, match[1]) : null;
+  // The Space's owner, Admins and moderators cannot be reported (0.0.1 test #49).
+  return match && canReportSpace(match[1]) && !reportStaffOf(scopedSpaceQueryStore.getState(), match[1]).has(accountId)
+    ? personReport(accountId, name, match[1])
+    : null;
 }

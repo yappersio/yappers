@@ -8,7 +8,7 @@ import { parseSource } from "./state/persistence";
 import { workspaceStore } from "./state/workspaceStore";
 import type { WorkspaceSource } from "./model/types";
 
-export const openWorkspaceLabel = (locale: "en" | "tr") => locale === "tr" ? "Çalışma alanında aç" : "Open in workspace";
+export const openWorkspaceLabel = (locale: "en" | "tr") => locale === "tr" ? "Kanvasta aç" : "Open in canvas";
 export interface OpenWorkspaceSourceRequest {
   accountId: string;
   source: WorkspaceSource;
@@ -52,7 +52,7 @@ export function openWorkspaceSource(request: OpenWorkspaceSourceRequest & { navi
     activeWorkspaceId: () => workspaceStore.getSnapshot().document.activeWorkspaceId,
     navigate: request.navigate,
   });
-  if (result.status === "full") toast.show({ owner: "workspace-open", tone: "warning", title: request.locale === "tr" ? "Bu çalışma alanı dolu. Başka bir alan seç." : "This workspace is full. Choose another workspace." });
+  if (result.status === "full") toast.show({ owner: "workspace-open", tone: "warning", title: request.locale === "tr" ? "Bu kanvas dolu. Başka bir kanvas seç." : "This canvas is full. Choose another canvas." });
   return result;
 }
 

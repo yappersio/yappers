@@ -59,8 +59,8 @@ async fn an_online_acceptance_applies_a_verified_direct_receipt() {
         )
         .await
         .unwrap();
-    // A live R ends with empty EOF, not a request receipt.
-    assert_eq!(requested.delivery.path, FriendDeliveryPath::Deferred);
+    // A live R ends with an empty EOF once the friend's device stored it: delivered, no receipt.
+    assert_eq!(requested.delivery.path, FriendDeliveryPath::DirectDelivered);
     publish(&alice, &a).await;
     wait_contact(&bob, &mut b, alice_id, ContactState::PENDING).await;
     let accepted = accept_ready(&mut b, requested.delivery.request_id).await;
@@ -110,7 +110,11 @@ async fn offline_request_and_acceptance(authority_delay: Duration) {
     .await
     .unwrap()
     .unwrap();
-    assert_eq!(requested.delivery.path, FriendDeliveryPath::Deferred);
+    // The friend is offline, so the request is held by its mailbox at once.
+    assert_eq!(
+        requested.delivery.path,
+        FriendDeliveryPath::MailboxSubmitted
+    );
     assert!(
         alice
             .store()

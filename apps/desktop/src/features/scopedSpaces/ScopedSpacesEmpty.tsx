@@ -14,6 +14,7 @@ import type { ScopedDepartureReason } from "./scopedSpaceDeparture";
 import { fetchScopedSpaceChannels, fetchScopedSpaceList } from "./scopedSpaceQueries";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { ScopedPendingJoinsList } from "./ScopedPendingJoinsList";
+import { EmptyMobileSpacesHeader } from "./MobileSpacesHeader";
 
 const SKELETON_CARDS = 4;
 
@@ -99,19 +100,20 @@ export function ScopedSpacesEmpty({ edge, accountId }: { edge: ScopedSpacesEdge;
         <section data-scope="space-edge" data-part="root" data-kind="no-spaces"
           className="hub-has-scope hub-scope-space-edge hub-has-part hub-part-root"
         >
+          {isMobileRuntime() && <EmptyMobileSpacesHeader onCreate={edge.onCreate} onJoin={edge.onJoin} />}
           <ScopedPendingJoinsList />
           <HubEmptyState
             kind="no-spaces"
             size="page"
             title={text.railEmptyTitle}
             description={text.railEmptyDescription}
-            actions={isMobileRuntime() ? undefined :
+            actions={
               <>
                 <HubButton variant="primary" icon={<Plus aria-hidden="true" size={16} />} onClick={edge.onCreate}>
                   {text.createSpace}
                 </HubButton>
                 <HubButton variant="secondary" icon={<Link2 aria-hidden="true" size={16} />} onClick={edge.onJoin}>
-                  {text.joinWithLink}
+                  {text.joinWithLinkTitle}
                 </HubButton>
               </>
             }

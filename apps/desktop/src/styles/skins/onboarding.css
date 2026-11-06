@@ -419,15 +419,6 @@
   gap: var(--hub-space-1) !important;
 }
 
-:root[data-mobile-runtime]
-  .hub-scope-onboarding-card
-  .hub-scope-stepper.hub-part-label {
-  position: absolute;
-  inline-size: 1px;
-  block-size: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
 
 /* Entry: two paths side by side, each with its title, words and actions at its foot. */
 .hub-scope-onboarding.hub-part-choices {
@@ -497,7 +488,9 @@
    hidden word keeps its cell. */
 .hub-scope-onboarding.hub-part-word-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Three columns where a word fits whole, two in a narrow window: a recovery word is never cut
+     (test 0.0.1 #112). */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
   gap: var(--hub-space-2);
   margin: 0;
   padding: 0;

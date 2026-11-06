@@ -1,6 +1,7 @@
 import { messageRecord, withReplies } from "./scoped-state.mjs";
 import { scope, refuse } from "./scoped-context.mjs";
 import { hexId, accountId, BASE_TIME_MS } from "./ids.mjs";
+import { avatarImage } from "./fixtures/avatars.mjs";
 
 /** GROUP specimens reuse the scoped preview's message, admission and voice owners. */
 export function groupHandlers(context, spaces, voice) {
@@ -15,7 +16,10 @@ export function groupHandlers(context, spaces, voice) {
     const local = context.localAccountId(), member = group.members.find(m => m.accountId === local), owner = group.ownerAccountId === local, admin = member?.isAdmin === true;
     const newest = [...text.messages].sort((a,b) => b.createdAtMs - a.createdAtMs)[0];
     return { groupId:id, name:group.name, description:group.description ?? null, textChannelId:text.channelId, voiceChannelId:call.channelId,
-      memberCount:group.members.length, avatarOperationId:group.avatar?.operationId ?? null,
+      memberCount:group.members.length,
+      // The backend's preview: the first three other members by account id, with the profile name it holds.
+      previewMembers:group.members.filter(m => m.accountId !== local).sort((a,b) => a.accountId.localeCompare(b.accountId)).slice(0,3)
+        .map(m => ({accountId:m.accountId, displayName:m.displayName ?? m.searchName ?? null})), avatarOperationId:group.avatar?.operationId ?? null,
       lastActivityMs:newest?.createdAtMs ?? group.createdAtMs ?? BASE_TIME_MS, previewOperationId:newest?.createOperationId ?? null,
       unreadCount:text.unreadCount, unreadPartial:false, ongoingCall:call.participants.length > 0, revision:group.revision ?? 1,
       isOwner:owner, isAdmin:admin, canInvite:owner || admin || group.everyoneInvites !== false, canEditInfo:owner || admin || group.everyoneEdits === true, canStream:true,
@@ -23,7 +27,8 @@ export function groupHandlers(context, spaces, voice) {
       history:group.historyPolicy === "from_grant" ? "from_join" : "full", syncing:group.syncing === true, archived:group.archived, updateRequired:false };
   }
   function create(name) {
-    const made = spaces.scoped_create_space({name}), group = context.space(made.spaceId); groupKeys.add(group.spaceId);
+    // A group may go unnamed; the Space mock wants a name, so the group's own is set after.
+    const made = spaces.scoped_create_space({name:name || "group"}), group = context.space(made.spaceId); groupKeys.add(group.spaceId); group.name = name;
     group.productKind = "group"; group.presence = null; group.createdAtMs = Date.now(); group.everyoneInvites = true; group.everyoneEdits = false;
     group.defaultPermissions = ["view_channel","send_message","join_voice","speak","add_reactions","attach_files","stream","invite"].sort();
     group.channels[0].name = "group-chat"; group.channels[1].name = "group-call"; group.revision = 1;
@@ -47,11 +52,23 @@ export function groupHandlers(context, spaces, voice) {
     episodes.set(first.spaceId,{until:Date.now()+45_000,declined:true});
     const second = create("Family / Aile").group; second.members = structuredClone(first.members.slice(0,4)); second.description = "Photos, news and everyday moments.";
     if (source) second.channels[0].messages = structuredClone(source.messages.slice(0,3)); second.channels[0].unreadCount = 1;
+    // #114's one Chats list: a group with its own photo, a pair, and a group of seven without a name.
+    const local = first.members.find(m => m.accountId === context.localAccountId()), others = first.members.filter(m => m !== local);
+    const studio = create("Studio").group; studio.members = structuredClone([local, ...others.slice(0,4)]);
+    studio.avatar = {operationId:context.nextId("avatar"),mediaType:"image/svg+xml",pixelWidth:128,pixelHeight:128,encodedBytes:2048,available:true};
+    studio.avatarImage = avatarImage({from:"#7b5cff",to:"#22d3ee",glyph:"S"});
+    const pair = create("Ferry plans").group; pair.members = structuredClone([local, others[0]]);
+    const unnamed = create("Unnamed").group; unnamed.name = ""; unnamed.members = structuredClone([local, ...others.slice(0,6)]);
+    for (const [group, entry, count] of [[studio,["kenji",30,"New poster draft is up"],2],[pair,["aiko",50,"Seven o'clock at the pier?"],0],
+      [unnamed,["elif",20,"Who brings the speaker?"],4]]) {
+      group.channels[0].messages = [messageRecord(group.spaceId, group.channels[0].channelId, context.world.localKey, 0, entry)];
+      group.channels[0].unreadCount = count;
+    }
     if (specimen === "member") { first.ownerAccountId = first.members.find(m => m.accountId !== context.localAccountId()).accountId; first.members.forEach(m => m.isAdmin = false); first.joinPolicy = "approval"; }
     if (specimen === "full") while (first.members.length < 50) first.members.push({accountId:hexId(`group-member:${first.members.length}`),membershipOperationId:context.nextId("membership"),isAdmin:false,roleIds:[]});
     if (specimen === "syncing") first.syncing = true;
     if (specimen === "archived") first.archived = true;
-    const initial = {version:1,mode:params.has("groupModeChoice") ? null : "lite",pinned:[`group:${first.spaceId}`],archived:[],muted:[],lastChat:null,lastSpace:"/spaces"};
+    const initial = {version:1,mode:params.has("groupModeChoice") ? null : "lite",pinned:[`group:${first.spaceId}`,`dm:${accountId("aiko")}`],archived:[],muted:[],lastChat:null,lastSpace:"/spaces"};
     const preferenceKey = `hub.chats.v1:${context.localAccountId()}`;
     if (!params.has("groupPersist") || !window.localStorage.getItem(preferenceKey)) window.localStorage.setItem(preferenceKey,JSON.stringify(initial));
     context.groupSpecimen = {first:first.spaceId,second:second.spaceId};

@@ -12,6 +12,7 @@ import { ProfileSummary } from "../profile/ProfileSummary";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import type { RelationshipMutationSession } from "./peopleSessionStore";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
+import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 
 /**
  * The People context column's selected person (design-system 9.6, 10.11):
@@ -78,7 +79,8 @@ export function PersonCard({
           >
             <dt data-type="section-label">{text.identity.fieldLabel}</dt>
             <dd>
-              <AccountIdentity accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null} />
+              <AccountIdentity accountId={contact.accountId} claimedName={contact.profile?.displayName ?? null}
+                trailing={<TrustedFriendTag peer={contact.accountId} name={name} />} />
             </dd>
           </div>
         }

@@ -58,8 +58,6 @@ export function ringTravel(p: number): number {
 
 /** World A's zoom toward the camera. */
 export const worldZoom = (p: number): number => 1 + 0.9 * p ** 1.7;
-/** World A's dim (the mockup's brightness 1 to 0.7; here a black overlay 0 to 0.3). */
-export const worldDim = (p: number): number => 0.3 * smooth(0, 0.6, p);
 /** World A's blurred copy (the mockup's live blur 0 to 4.5 px; here the copy's opacity). */
 export const worldBlur = (p: number): number => smooth(0, 0.6, p);
 /** The zoom-blur ghosts' opacity envelope. */

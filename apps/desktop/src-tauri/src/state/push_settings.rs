@@ -174,6 +174,15 @@ impl From<PushSnapshot> for PushSettingsResponse {
     }
 }
 
+impl PushSettingsResponse {
+    pub(crate) const fn state_name(&self) -> &'static str {
+        self.state
+    }
+    pub(crate) const fn reason_name(&self) -> Option<&'static str> {
+        self.reason
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PushIncomingCall {
@@ -254,6 +263,16 @@ impl DesktopState {
         tokens
             .validate_shape()
             .map_err(|_| DesktopStateError::InvalidPushToken)?;
+        // Never the token itself: only that one arrived, for the owner's log export (m12).
+        tracing::info!(
+            platform = if platform == PushPlatform::APNS {
+                "apns"
+            } else {
+                "fcm"
+            },
+            voip = tokens.voip_token.is_some(),
+            "push: device token received"
+        );
         self.push_registration()?
             .token_updated(tokens)
             .map(Into::into)
@@ -299,9 +318,17 @@ impl DesktopState {
         if !cfg!(any(target_os = "android", target_os = "ios")) {
             return PushWakeOutcome::default().into();
         }
+        tracing::info!(
+            class = if class == PushWakeClass::CALL {
+                "call"
+            } else {
+                "message"
+            },
+            "push: woken by a push"
+        );
         let mut changed = self.push_settings.network_changed.subscribe();
         let deadline = tokio::time::Instant::now() + budget;
-        tokio::time::timeout_at(deadline, async {
+        let outcome = tokio::time::timeout_at(deadline, async {
             loop {
                 changed.borrow_and_update();
                 let (generation, _, context) = self.push_network_context().await;
@@ -327,8 +354,14 @@ impl DesktopState {
         .unwrap_or(PushWakeOutcome {
             timed_out: true,
             ..PushWakeOutcome::default()
-        })
-        .into()
+        });
+        tracing::info!(
+            fetched = outcome.fetched_items,
+            timed_out = outcome.timed_out,
+            incoming_call = outcome.incoming_call.is_some(),
+            "push: wake handled, mailbox fetched"
+        );
+        outcome.into()
     }
 }
 

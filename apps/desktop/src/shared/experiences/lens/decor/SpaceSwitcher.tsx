@@ -3,7 +3,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // on hover/current. Host bindings keep focus and activation consistent.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
@@ -156,7 +156,6 @@ function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: num
             <span data-scope="switcher" data-part="thumb-frame" aria-hidden="true" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb-frame">
               {item.kind === "create" ? <Plus size={15} /> : <Link2 size={15} />}
             </span>
-            {!props.items.some(item => item.kind === "space" || item.kind === "group") && <span data-dock-action-name="" aria-hidden="true">{bindings["aria-label"]}</span>}
           </button>
         </HubTooltip>
       );
@@ -189,8 +188,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { items, currentId, orientation, status } = props;
   const currentIndex = currentId === null ? -1 : items.findIndex((item) => item.id === currentId);
   const { places, actions } = switcherSections(items);
-  const contentKey = useMemo(() => ({ items, status }), [items, status]);
-  useSwitcherScroller(list, { orientation, currentId, contentKey });
+  useSwitcherScroller(list, { orientation, currentId });
 
   // A change of Space grows the new lens and shrinks the old one: the new one scales from its old
   // size, and the lenses between them glide to their new places. Offsets come from indices (the

@@ -197,9 +197,10 @@
   content: "\00b7\00a0";
 }
 
-/* A row: avatar, name and line, the end column, the tools over the end on hover and focus. */
-.hub-scope-space-members.hub-part-row,
-.hub-scope-space-members.hub-part-banned-row {
+/* A row (test 0.0.1 #131): the avatar as tall as the two lines beside it, the name's line with
+ * the member's standing inline after the name, one muted status line, the tools at the end on
+ * hover and focus. The name's line meets the avatar's top, the status line its bottom. */
+.hub-scope-space-members.hub-part-row {
   position: relative;
   display: flex;
   align-items: center;
@@ -232,14 +233,9 @@
   flex: none;
 }
 
-.hub-scope-space-members.hub-part-avatar[data-size="32"] > .hub-scope-avatar {
-  inline-size: 32px;
-  block-size: 32px;
-}
-
-.hub-scope-space-members.hub-part-avatar[data-size="24"] > .hub-scope-avatar {
-  inline-size: 24px;
-  block-size: 24px;
+.hub-scope-space-members.hub-part-avatar > .hub-scope-avatar {
+  inline-size: var(--member-avatar);
+  block-size: var(--member-avatar);
 }
 
 .hub-scope-space-members.hub-part-presence {
@@ -250,7 +246,7 @@
   height: 12px;
   box-sizing: border-box;
   border: 2.5px solid var(--hub-surface-aside-solid, var(--hub-surface-aside));
-  border-radius: 50%;
+  border-radius: var(--hub-radius-avatar);
   background: var(--hub-presence-online);
 }
 
@@ -266,7 +262,8 @@
   display: flex;
   flex: 1;
   flex-direction: column;
-  gap: 1px;
+  justify-content: space-between;
+  block-size: var(--member-avatar);
   min-width: 0;
 }
 
@@ -283,6 +280,8 @@
 }
 
 .hub-scope-space-members.hub-part-name-text {
+  flex: 0 1 auto;
+  min-width: 0;
   margin-block: calc(-1 * var(--hub-ink-room));
   padding-block: var(--hub-ink-room);
   overflow: hidden;
@@ -301,16 +300,11 @@
 
 .hub-scope-space-members.hub-part-you {
   flex: none;
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-caption);
-}
-
-.hub-scope-space-members.hub-part-you-tag {
-  display: none;
 }
 
 .hub-scope-space-members.hub-part-role-chips {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 4px;
   min-width: 0;
@@ -320,7 +314,7 @@
 .hub-scope-space-members.hub-part-role-more {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: 88px;
+  max-width: 120px;
   overflow: hidden;
   padding: 2px 5px;
   border-radius: var(--hub-radius-badge);
@@ -332,6 +326,11 @@
   text-overflow: ellipsis;
   text-transform: var(--hub-type-badge-case);
   white-space: nowrap;
+}
+
+/* A role's name is the Space's own words: it renders as typed in every look. */
+.hub-scope-space-members.hub-part-role-chip[data-user-text]:is([class*="hub-exp-"] *) {
+  text-transform: none;
 }
 
 .hub-scope-space-members.hub-part-role-chip:is([data-role="owner"], [data-role="admin"]),
@@ -349,14 +348,7 @@
   outline-offset: var(--hub-focus-offset);
 }
 
-/* Reserve the action column so hover controls cannot cover role chips. */
-.hub-scope-space-members.hub-part-row[data-has-role-chips]
-  .hub-scope-space-members.hub-part-tools {
-  position: static;
-  flex: none;
-  transform: none;
-}
-
+/* The status line; the path and round trip are in its tooltip. */
 .hub-scope-space-members.hub-part-sub {
   display: flex;
   align-items: center;
@@ -370,92 +362,30 @@
   white-space: nowrap;
 }
 
-/* Fixed-height rows truncate each fact explicitly; translated relay labels must not
-   run outside the member column. The full line remains available in its tooltip. */
-.hub-scope-space-members.hub-part-sub > * {
+.hub-scope-space-members.hub-part-sub-status {
   flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.hub-scope-space-members:is(.hub-part-sub-path, .hub-part-sub-rtt) {
-  display: block;
-}
-
-.hub-scope-space-members.hub-part-sub-status {
-  flex-shrink: 0;
-  max-width: 100%;
-}
-
-.hub-scope-space-members.hub-part-sub-rtt {
-  flex-shrink: 10;
-}
-
-.hub-scope-space-members.hub-part-sub-path > svg {
-  display: inline-block;
-  margin-inline-end: var(--hub-space-1);
-  vertical-align: text-bottom;
-}
-
-.hub-scope-space-members:is(.hub-part-sub-path, .hub-part-sub-rtt)::before {
-  content: "\00b7";
-  margin-inline-end: 1px;
-}
-
-.hub-scope-space-members.hub-part-link {
-  display: none;
-}
-
+/* The tools take the row's end while it is hovered or focused; the name gives way to them. */
 .hub-scope-space-members.hub-part-tools {
-  position: absolute;
-  inset-block: 0;
-  inset-inline-end: 4px;
-  display: flex;
+  display: none;
+  flex: none;
   align-items: center;
   gap: 2px;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
 }
 
 .hub-scope-space-members.hub-part-row:is(:hover, :focus-within) .hub-part-tools,
 .hub-scope-space-members.hub-part-tools:has([aria-expanded="true"]) {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-/* The row's end holds one thing at a time (#53): where a look shows the path and round trip there,
- * the hover/focus tools take its place instead of stacking on it. */
-.hub-scope-space-members.hub-part-row:is(:hover, :focus-within) .hub-part-link,
-.hub-scope-space-members.hub-part-row:has(.hub-part-tools [aria-expanded="true"]) .hub-part-link {
-  visibility: hidden;
+  display: flex;
 }
 
 .hub-scope-space-members.hub-part-alone {
   margin: 8px 10px;
   color: var(--hub-text-tertiary);
   font: var(--hub-type-caption);
-}
-
-/* Banned: its own group after the members. */
-.hub-scope-space-members.hub-part-banned-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.hub-scope-space-members.hub-part-banned-row {
-  min-height: 44px;
-}
-
-.hub-scope-space-members.hub-part-banned-message {
-  color: var(--hub-danger-ink);
-  font: var(--hub-type-caption);
-}
-
-.hub-scope-space-members.hub-part-banned-message:empty {
-  display: none;
 }
 
 /* Feet. */
@@ -724,19 +654,6 @@
 
 .hub-scope-space-join-policy.hub-part-root[data-variant="invite"] {
   gap: 10px;
-}
-
-.hub-scope-space-join-policy.hub-part-switch {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.hub-scope-space-join-policy.hub-part-switch-detail {
-  margin: 0;
-  color: var(--hub-text-primary);
-  font: var(--hub-type-body);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1196,6 +1113,26 @@
   align-self: flex-start;
 }
 
+/* Where a channel stands against its category's rules (#39): the state and its (?) left, Sync right. */
+.hub-scope-space-channel-permissions.hub-part-sync {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+}
+
+.hub-scope-space-channel-permissions.hub-part-sync-state {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-space-channel-permissions.hub-part-sync > .hub-scope-button {
+  margin-inline-start: auto;
+}
+
 /* Permission rules (7f): the Access rows' look, with the allowed and denied permissions under the name. */
 .hub-scope-space-channel-permissions.hub-part-row {
   display: flex;
@@ -1261,8 +1198,7 @@
   }
 
   .hub-scope-space-members.hub-part-role-chip,
-  .hub-scope-space-members.hub-part-role-more,
-  .hub-scope-space-members.hub-part-you-tag {
+  .hub-scope-space-members.hub-part-role-more {
     border: 1px solid CanvasText;
   }
 
@@ -1484,8 +1420,11 @@
 }
 .hub-scope-pending-joins.hub-part-row[data-status="declined"] .hub-part-status { color: var(--hub-danger-ink); }
 
-/* #36: "3 join requests · Review" above a Space's channels and members for its approvers. */
-.hub-scope-join-requests-notice.hub-part-root {
+/* #36: "3 join requests · Review" above a Space's channels and members for its approvers. Over the
+ * channel list its icon starts where the list's first ink does (the section label or its chevron)
+ * and Review ends where the list's "+" does (0.0.1 test #87): each look names those two insets of
+ * its own list (`--hub-channel-list-ink-start`, `--hub-channel-list-ink-end`). */
+:is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root {
   display: flex;
   align-items: center;
   gap: var(--hub-space-2);
@@ -1496,8 +1435,20 @@
   color: var(--hub-text-primary);
   font: var(--hub-type-caption);
 }
-.hub-scope-join-requests-notice.hub-part-text { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
-.hub-scope-join-requests-notice.hub-part-root > svg { flex: none; }
+.hub-scope-shell.hub-part-nav :is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root {
+  padding-inline: var(--hub-channel-list-ink-start, var(--hub-space-3))
+    var(--hub-channel-list-ink-end, var(--hub-space-3));
+}
+/* The Space header's trailing keys end on the same column edge as the list's "+" (#87): each look
+ * names how far its header's last glyph stands in from that edge (`--hub-space-nav-end-offset`). */
+.hub-scope-shell.hub-part-nav .hub-scope-space-nav.hub-part-header :is(
+  .hub-scope-space-nav.hub-part-actions > *,
+  .hub-scope-space-header.hub-part-root .hub-scope-icon-button.hub-part-root
+) {
+  translate: var(--hub-space-nav-end-offset, 0px) 0;
+}
+:is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-text { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
+:is(.hub-scope-join-requests-notice, .hub-scope-held-notice).hub-part-root > svg { flex: none; }
 
 /* #52: the person-or-role picker: the look's combobox field, then an in-flow list of matches. */
 .hub-scope-grantee-picker.hub-part-root { display: grid; gap: var(--hub-space-1); min-inline-size: 0; }

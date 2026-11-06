@@ -25,21 +25,24 @@ const REVEAL_ROOM_PX = 28;
 export interface SwitcherScrollerOptions {
   orientation: SwitcherOrientation;
   currentId: string | null;
-  /** Anything that changes when the scroller's content may have (the items, the status). */
-  contentKey: unknown;
   /** Called after every scroll and resize, with the scroller (Pixel's landmarks ride the ground). */
   onScroll?: (scroller: HTMLElement) => void;
 }
 
 export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options: SwitcherScrollerOptions): void {
-  const { orientation, currentId, contentKey, onScroll } = options;
+  const { orientation, currentId, onScroll } = options;
   const reducedMotion = useStore(appliedAppearanceStore, (state) => state.effective.motion === "reduced");
   const vertical = orientation === "vertical";
   const onScrollRef = useRef(onScroll);
+  const currentRef = useRef(currentId);
   useLayoutEffect(() => {
     onScrollRef.current = onScroll;
+    currentRef.current = currentId;
   });
 
+  // The strip is measured only where layout is already done (a resize observation, which also
+  // covers an item coming or going) or in the frame's animation callback (a scroll): never in a
+  // commit, and once per frame however many scroll events it has.
   useLayoutEffect(() => {
     const scroller = ref.current;
     if (scroller === null) return undefined;
@@ -69,9 +72,14 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
       if ((vertical ? scroller.scrollTop : scroller.scrollLeft) !== before) event.preventDefault();
     };
     const scrolling = createScrollingMark(scroller);
+    let frame = 0;
     const onScrollEvent = () => {
-      update();
-      scrolling.mark();
+      if (frame !== 0) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        update();
+        scrolling.mark();
+      });
     };
     // Keyboard focus brings the focused item wholly into view, clear of the faded edges, at once:
     // a glide per key press would be cut short by the next one and leave the focus outside.
@@ -87,30 +95,50 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
       if (!(focused instanceof HTMLElement) || !scroller.contains(focused) || !focused.matches(":focus-visible")) return;
       reveal(scroller, focused.closest<HTMLElement>('[data-part="entry"]') ?? focused, vertical, true);
     };
-    update();
     scroller.addEventListener("focusin", onFocus);
 
     scroller.addEventListener("scroll", onScrollEvent, { passive: true });
     const stopWheel = listenBandWheel(scroller, () => bandOf(scroller, vertical), wheel);
+    // Every observation's first report (the strip's at once, an item's when it arrives) runs this
+    // too, so the edges are marked and the current Space shown when the list first fills.
     const observer = new ResizeObserver(() => {
       update();
       keepFocus();
+      const id = currentRef.current;
       const focused = document.activeElement;
-      if (currentId && !(focused instanceof HTMLElement && scroller.contains(focused))) {
-        const current = scroller.querySelector<HTMLElement>(`[data-switcher-item="${CSS.escape(currentId)}"]`);
+      if (id && !(focused instanceof HTMLElement && scroller.contains(focused))) {
+        const current = scroller.querySelector<HTMLElement>(`[data-switcher-item="${CSS.escape(id)}"]`);
         if (current) reveal(scroller, current.closest<HTMLElement>('[data-part="entry"]') ?? current, vertical, true);
       }
     });
     observer.observe(scroller);
     for (const child of scroller.children) observer.observe(child);
+    // An item that leaves resizes nothing observed: observing the strip anew reports it once more.
+    const items = new MutationObserver((records) => {
+      let removed = false;
+      for (const record of records) {
+        record.addedNodes.forEach((node) => { if (node instanceof Element) observer.observe(node); });
+        record.removedNodes.forEach((node) => {
+          if (!(node instanceof Element)) return;
+          observer.unobserve(node);
+          removed = true;
+        });
+      }
+      if (!removed) return;
+      observer.unobserve(scroller);
+      observer.observe(scroller);
+    });
+    items.observe(scroller, { childList: true });
     return () => {
+      cancelAnimationFrame(frame);
       scroller.removeEventListener("scroll", onScrollEvent);
       scroller.removeEventListener("focusin", onFocus);
       scrolling.dispose();
       stopWheel();
+      items.disconnect();
       observer.disconnect();
     };
-  }, [ref, vertical, contentKey, currentId]);
+  }, [ref, vertical]);
 
   useEffect(() => {
     const scroller = ref.current;
@@ -118,7 +146,7 @@ export function useSwitcherScroller(ref: RefObject<HTMLElement | null>, options:
     const item = scroller.querySelector<HTMLElement>(`[data-switcher-item="${CSS.escape(currentId)}"]`);
     if (item === null) return;
     reveal(scroller, item.closest<HTMLElement>('[data-part="entry"]') ?? item, vertical, reducedMotion);
-  }, [ref, currentId, vertical, contentKey, reducedMotion]);
+  }, [ref, currentId, vertical, reducedMotion]);
 }
 
 /** How long after its last move the strip counts as settled (ms). */

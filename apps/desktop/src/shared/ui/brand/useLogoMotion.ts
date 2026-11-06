@@ -3,6 +3,7 @@ import { useStore } from "zustand";
 
 import { appliedAppearanceStore } from "../../theme/applyAppearance";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
+import { ambientMode, registerAmbientLoop } from "../motion/ambientPolicy";
 import { useDocumentMotionPause } from "../motion/useDocumentMotionPause";
 import { INITIAL_LOGO_MOTION, LOGO_TYPING_SETTLE_MS, logoMotion } from "./logoMotionModel";
 import { subscribeLogoVisual } from "./logoMotionSignals";
@@ -32,6 +33,7 @@ export function useLogoMotion(
 ) {
   const [state, dispatch] = useReducer(logoMotion, INITIAL_LOGO_MOTION);
   const reduced = useStore(appliedAppearanceStore, (s) => s.env.reducedMotion || s.effective.motion === "reduced");
+  const ambient = useStore(appliedAppearanceStore, (s) => s.effective.ambient);
   const hidden = useDocumentMotionPause();
   const account = useStore(canonicalStore, (s) => s.loadState.kind === "ready" && s.loadState.snapshot.account.state === "ready" ? s.loadState.snapshot.account.accountId : null);
   const quiet = useRef<number | null>(null);
@@ -64,48 +66,69 @@ export function useLogoMotion(
 
   // Idle beats of the brand logo (blink, twinkle, glint), each a short one-off animation a timer starts through a
   // data attribute and removes when it has played: between beats the logo draws no frame. (An
-  // endless CSS cycle restyled and laid out the SVG every frame for a blink every few seconds.)
+  // endless CSS cycle restyled and laid out the SVG every frame for a blink every few seconds.) A
+  // beat is an SVG animation the main thread draws, so the beats are an ambient decor loop: they
+  // follow the ambient setting and stop wherever the policy pauses loops (hidden, unfocused, idle,
+  // portals, scrolls, dock motion), starting their cycles afresh when it resumes them.
   const { jitter, stars, glint } = idle;
+  const beats = mode === "brand" && ambientMode("decor", { ambient, reducedMotion: reduced }) === "run";
   useEffect(() => {
     const element = root.current;
-    if (element === null || mode !== "brand" || reduced || hidden) return;
-    const timers = new Set<number>();
-    const after = (ms: number, run: () => void) => {
-      const timer = window.setTimeout(() => {
-        timers.delete(timer);
-        run();
-      }, ms);
-      timers.add(timer);
-    };
-    const names: string[] = [];
-    const beat = (name: string, first: number, every: () => number, length: number) => {
-      names.push(name);
-      const play = () => {
-        element.setAttribute(name, "");
-        after(length, () => element.removeAttribute(name));
-        after(every(), play);
+    if (element === null || !beats) return;
+    const start = () => {
+      const timers = new Set<number>();
+      const after = (ms: number, run: () => void) => {
+        const timer = window.setTimeout(() => {
+          timers.delete(timer);
+          run();
+        }, ms);
+        timers.add(timer);
       };
-      after(first, play);
+      const names: string[] = [];
+      const beat = (name: string, first: number, every: () => number, length: number) => {
+        names.push(name);
+        const play = () => {
+          element.setAttribute(name, "");
+          after(length, () => element.removeAttribute(name));
+          after(every(), play);
+        };
+        after(first, play);
+      };
+      // Two blinks per 11.5-16 s cycle, 44% of it apart: the gaps fall in 5-9 s.
+      const cycle = (11.5 + jitter * 4.5) * 1_000;
+      let short = true;
+      beat("data-blink", jitter * cycle, () => {
+        short = !short;
+        return cycle * (short ? 0.44 : 0.56);
+      }, BLINK_MS);
+      if (stars) {
+        TWINKLE_PERIODS_MS.forEach((period, index) => {
+          const first = (TWINKLE_OFFSETS_MS[index] + jitter * 23_000) % period;
+          beat(`data-twinkle-${index + 1}`, first, () => period, period * TWINKLE_SHARE);
+        });
+      }
+      if (glint) beat("data-glint", (GLINT_OFFSET_MS + jitter * GLINT_PERIOD_MS) % GLINT_PERIOD_MS, () => GLINT_PERIOD_MS, GLINT_MS);
+      return () => {
+        for (const timer of timers) window.clearTimeout(timer);
+        for (const name of names) element.removeAttribute(name);
+      };
     };
-    // Two blinks per 11.5-16 s cycle, 44% of it apart: the gaps fall in 5-9 s.
-    const cycle = (11.5 + jitter * 4.5) * 1_000;
-    let short = true;
-    beat("data-blink", jitter * cycle, () => {
-      short = !short;
-      return cycle * (short ? 0.44 : 0.56);
-    }, BLINK_MS);
-    if (stars) {
-      TWINKLE_PERIODS_MS.forEach((period, index) => {
-        const first = (TWINKLE_OFFSETS_MS[index] + jitter * 23_000) % period;
-        beat(`data-twinkle-${index + 1}`, first, () => period, period * TWINKLE_SHARE);
-      });
-    }
-    if (glint) beat("data-glint", (GLINT_OFFSET_MS + jitter * GLINT_PERIOD_MS) % GLINT_PERIOD_MS, () => GLINT_PERIOD_MS, GLINT_MS);
+    let stop: (() => void) | null = null;
+    const unregister = registerAmbientLoop({
+      setPaused(paused) {
+        if (paused) {
+          stop?.();
+          stop = null;
+        } else {
+          stop ??= start();
+        }
+      },
+    });
     return () => {
-      for (const timer of timers) window.clearTimeout(timer);
-      for (const name of names) element.removeAttribute(name);
+      unregister();
+      stop?.();
     };
-  }, [glint, hidden, jitter, mode, reduced, root, stars]);
+  }, [beats, glint, jitter, root, stars]);
 
   useEffect(() => {
     const element = root.current;

@@ -35,7 +35,9 @@ import {
 } from "../../shared/ui/primitive/HubMenu";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
-import { opensContextMenu, relationItem } from "./ScopedMemberRow";
+import { useScopedMemberMenuItems } from "./ScopedMemberContextMenu";
+import { opensContextMenu } from "./ScopedMemberRow";
+import { relationItem } from "./memberRowActions";
 import { memberRelationActions, useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   DEFAULT_PEER_VOLUME,
@@ -184,12 +186,12 @@ function RelationMenu({
   const standing: MemberRelation =
     contacts.find((contact) => contact.accountId === accountId)?.state ?? null;
 
-  const items = useMemo(() => {
-    function addFriend(): void {
+  const addFriend = useCallback(
+    (id: string, memberName: string): void => {
       void voiceFriendRequests.send({
         spaceId,
-        accountId,
-        name,
+        accountId: id,
+        name: memberName,
         localName,
         onSnapshot: acceptSnapshot,
         text: {
@@ -198,19 +200,31 @@ function RelationMenu({
           error: messages.people.error,
         },
       });
-    }
-    return memberRelationActions(standing).map((action) =>
-      relationItem(
-        action,
-        action === "addFriend" ? addFriend : () => relation.onRelation(action, accountId, name),
-        messages.scopedSpaces,
-        sending,
+    },
+    [acceptSnapshot, localName, messages, spaceId],
+  );
+  // The member's own menu (0.0.1 test #98), the same as in the members panel; a person this
+  // device has not loaded as a member keeps the person actions alone.
+  const member = useScopedMemberMenuItems(spaceId, accountId, addFriend);
+  const personItems = useMemo(
+    () =>
+      memberRelationActions(standing).map((action) =>
+        relationItem(
+          action,
+          action === "addFriend" ? () => addFriend(accountId, name) : () => relation.onRelation(action, accountId, name),
+          messages.scopedSpaces,
+          sending,
+        ),
       ),
-    );
-  }, [accountId, acceptSnapshot, localName, messages, name, relation, sending, spaceId, standing]);
+    [accountId, addFriend, messages, name, relation, sending, standing],
+  );
+  const items = member.items.length > 0 ? member.items : personItems;
 
   return (
-    <ParticipantMenu target={target} session={session} relationItems={items} onClose={onClose} />
+    <>
+      <ParticipantMenu target={target} session={session} relationItems={items} onClose={onClose} />
+      {member.dialog}
+    </>
   );
 }
 

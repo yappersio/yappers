@@ -3599,6 +3599,7 @@ async fn run(
                     )
                     .await;
                     retries.note_connected(key);
+                    super::attachment_retries::holder_linked(&app, room_id, peer_account_id);
                     bootstrap_failures.remove(&room_id);
                     // SW-18: in a full room this session took an extra
                     // device's place, whose session ends now -- unless it
@@ -3768,6 +3769,9 @@ async fn run(
                                         priorities.note_visit_end(key, false, Instant::now());
                                     }
                                     retries.note_connected(key);
+                                    if let Some(peer) = key.1.member() {
+                                        super::attachment_retries::holder_linked(&app, room_id, peer);
+                                    }
                                     bootstrap_failures.remove(&room_id);
                                 }
                             }
@@ -5379,6 +5383,15 @@ async fn reap_finished_sessions(
                 },
             );
             if survivor {
+                tracing::info!(
+                    account = ?local_account_id,
+                    room = ?key.0,
+                    peer = ?key.1,
+                    outbound = entry.outbound,
+                    lasted = ?entry.established.elapsed(),
+                    reason = ?end,
+                    "scoped session runtime: session ended; another device of the peer stays linked"
+                );
                 continue;
             }
             let mut floor = end.floor(key.1.is_sibling());
@@ -6641,7 +6654,7 @@ async fn run_outbound_attempt_toward(
     match outcome {
         Some(Ok((link, session))) => Ok(spawn_scoped_sync(app, link, session, device)),
         Some(Err(failure)) => {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?room_id,
                 ?peer,
@@ -6651,7 +6664,7 @@ async fn run_outbound_attempt_toward(
             Err(failure)
         }
         None => {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 room = ?room_id,
                 ?peer,
@@ -7226,7 +7239,7 @@ async fn run_inbound_accept_inner(
     {
         Ok(session) => session,
         Err(error) => {
-            tracing::debug!(
+            tracing::info!(
                 account = ?local_account_id,
                 ?error,
                 "scoped session runtime: an inbound handshake was refused"

@@ -126,9 +126,10 @@ export function HandoffHost({ onComplete }: HandoffProps) {
       });
       return { done };
     })();
-    void run.current.done.then(() => {
+    // A travel that failed lets go as one that ended: the shell is already under the cover.
+    void run.current.done.finally(() => {
       if (live) complete.current();
-    });
+    }).catch(() => undefined);
     return () => {
       live = false;
       window.dispatchEvent(

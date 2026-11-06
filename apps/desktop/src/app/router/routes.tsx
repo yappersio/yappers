@@ -13,6 +13,7 @@ import { ScopedSpacesRoute } from "../../features/scopedSpaces/ScopedSpacesRoute
 import { SettingsRoute } from "../../features/settings/SettingsRoute";
 import { MessagesRoute } from "../../features/messages/MessagesRoute";
 import { PeopleLibrary } from "../../features/people/PeopleLibrary";
+import type { PeopleCollection } from "../../features/people/peopleModel";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
@@ -45,7 +46,7 @@ export function HomeProductRoute() {
   );
 }
 
-export function PeopleRoute({ blocked = false }: { blocked?: boolean }) {
+export function PeopleRoute({ collection = "accepted" }: { collection?: PeopleCollection }) {
   const state = useCanonicalStore((canonical) => canonical.loadState);
   const acceptSnapshot = useCanonicalStore(
     (canonical) => canonical.acceptSnapshot,
@@ -60,8 +61,8 @@ export function PeopleRoute({ blocked = false }: { blocked?: boolean }) {
   const { account } = state.snapshot;
   return (
     <PeopleLibrary
-      key={blocked ? "blocked" : "people"}
-      initialCollection={blocked ? "blocked" : "accepted"}
+      key={collection}
+      initialCollection={collection}
       accountId={account.accountId}
       profile={account.profile}
       friendInvite={account.friendInvite}

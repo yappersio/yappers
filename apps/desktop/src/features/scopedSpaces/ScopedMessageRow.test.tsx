@@ -13,6 +13,7 @@ import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { SpaceReplyJumpProvider, type SpaceReplyJump } from "../messageBody/replyJump";
 
 import { pendingMessageRow, ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
+import { scopedTimeFormat } from "./scopedTimelineAdapter";
 import { pendingScopedMessage } from "./scopedSendQueue";
 
 // Previews stay off until the device setting is read, and static rendering sees only that first
@@ -70,7 +71,7 @@ function render(
               channelName="general"
               message={message()}
               localAccountId={LOCAL_ACCOUNT_ID}
-              time={{ label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" }}
+              timeFormat={scopedTimeFormat("en")}
               editing={false}
               highlighted={false}
               canDeleteOthers={false}
@@ -327,7 +328,6 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
           row,
           status,
           { label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" },
-          "inline",
           enCatalog.scopedSpaces,
           {
             composer: enCatalog.composer,
@@ -376,7 +376,6 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
       row,
       { state: "failed", errorCode: "scoped_network_unavailable", confirmationId: null },
       { label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" },
-      "inline",
       enCatalog.scopedSpaces,
       {
         composer: enCatalog.composer,

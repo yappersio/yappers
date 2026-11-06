@@ -20,11 +20,6 @@ import { showDmMessage, type DmShowOutcome } from "../../messages/dmJump";
 import { showToolSource } from "./showToolSource";
 import { workspaceSourceCurrent } from "./sourceGuard";
 
-export function workspaceSourceCapabilities(source: WorkspaceSource) {
-  const target = underlyingSource(source);
-  const conversation = target.kind === "dm" || target.kind === "group" || target.kind === "channel";
-  return { search: conversation, profile: target.kind === "dm", members: target.kind !== "dm", pins: target.kind === "group" || target.kind === "channel", files: conversation };
-}
 export interface WorkspaceSourceInspectorProps {
   source: WorkspaceSource;
   accountId: string;
@@ -92,5 +87,5 @@ function ScopedTools({ source, accountId, contacts, onSnapshot, kind, onClose, o
   }, [accountId, spaceId, channelId, source, onOpenSource]);
   const naming = useMemo(() => ({ localAccountId: accountId, localName, youLabel: messages.messages.authorYou, contacts, memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []) }), [accountId, localName, messages.messages.authorYou, contacts, members]);
   if (availability !== "ready" || channel === null) return <SourceUnavailable loading={availability === "loading"} />;
-  return <div className="workspace-source-tool">{kind === "members" ? <ScopedMemberPanel spaceId={spaceId} isOwner={space?.isOwner ?? false} isAdmin={space?.isAdmin ?? false} permissions={data.permissions} entry={members} moderationEntry={moderation} rolesEntry={roles} contacts={contacts} onSnapshot={onSnapshot} onClose={onClose} /> : kind === "pins" ? <ScopedPinnedPanel spaceId={spaceId} channelId={channelId} channelName={group?.name ?? channel.name} pinnedCount={channel.pinnedCount} naming={naming} onClose={onClose} onJump={messageId => jump({ messageId })} /> : <ScopedSharedContent group={source.kind === "group"} spaceId={spaceId} channelId={channelId} channelName={group?.name ?? channel.name} naming={naming} signal={entry?.kind === "messages" ? entry.messages[0]?.createOperationId ?? null : null} onShow={createOperationId => jump({ createOperationId })} onBack={onClose} />}</div>;
+  return <div className="workspace-source-tool">{kind === "members" ? <ScopedMemberPanel spaceId={spaceId} isOwner={space?.isOwner ?? false} isAdmin={space?.isAdmin ?? false} permissions={data.permissions} entry={members} moderationEntry={moderation} rolesEntry={roles} contacts={contacts} onSnapshot={onSnapshot} onClose={onClose} /> : kind === "pins" ? <ScopedPinnedPanel spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} pinnedCount={channel.pinnedCount} naming={naming} onClose={onClose} onJump={messageId => jump({ messageId })} /> : <ScopedSharedContent group={source.kind === "group"} spaceId={spaceId} channelId={channelId} channelName={group ? data.name : channel.name} naming={naming} signal={entry?.kind === "messages" ? entry.messages[0]?.createOperationId ?? null : null} onShow={createOperationId => jump({ createOperationId })} onBack={onClose} />}</div>;
 }

@@ -195,3 +195,31 @@ fn group_edit_info_bit_is_assignable_without_management() {
     assert_eq!(RoomPermissions::MANAGE_SPACE.bits() & edit_info, 0);
     assert_eq!(RoomPermissions::CHANNEL_OVERRIDABLE.bits() & edit_info, 0);
 }
+
+#[test]
+fn only_a_group_may_go_unnamed() {
+    let unnamed = |group: bool| RoomSpaceCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomSpaceCreatedKind::GENESIS,
+        genesis: genesis(group),
+        name: RoomName::new(String::new()).unwrap(),
+        default_member_permissions: if group {
+            RoomPermissions::GROUP_MEMBER_DEFAULT
+        } else {
+            RoomPermissions::VIEW_CHANNEL
+        },
+        ext: Default::default(),
+    };
+    assert!(encode_canonical_body(&unnamed(true)).is_ok());
+    assert!(encode_canonical_body(&unnamed(false)).is_err());
+    let mut padded = unnamed(true);
+    padded.name = RoomName::new(" ".into()).unwrap();
+    assert!(encode_canonical_body(&padded).is_err());
+    let unname = RoomSpaceUpdatedAction {
+        version: WireVersion::new(),
+        name: Some(RoomName::new(String::new()).unwrap()),
+        description: None,
+        ext: Default::default(),
+    };
+    assert!(encode_canonical_body(&unname).is_ok());
+}

@@ -108,10 +108,10 @@ describe("ScopedSpacesEmpty", () => {
     );
   }
 
-  it("offers Create Space and Join with a code or link when there are no Spaces", () => {
+  it("offers Create Space and Join a Space when there are no Spaces", () => {
     const html = render({ kind: "no-spaces", onCreate: () => {}, onJoin: () => {} });
     expect(byRole(html, "button", "Create Space")).not.toBeNull();
-    expect(byRole(html, "button", "Join with a code or link")).not.toBeNull();
+    expect(byRole(html, "button", "Join a Space")).not.toBeNull();
   });
 
   it("names the departed Space and leads back to Spaces", () => {
@@ -182,6 +182,7 @@ describe("ScopedChannelSidebar (rendering a mocked store's channels entry)", () 
 
   /** An account that manages channels: drag, menus and "+" appear for it. */
   const MANAGER: ScopedChannelListActions = {
+    canManageRoles: false,
     openSettings: () => {},
     createChannel: () => {},
     createCategory: () => {},

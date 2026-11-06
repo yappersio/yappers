@@ -5,8 +5,11 @@ import { openWorkspaceSource, openWorkspaceLabel } from "../workspaces/openWorks
 import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
 import { Copy, Flag, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
+import { useReportStaff } from "../reporting/useReportStaff";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
-import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode,
+} from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -52,8 +55,8 @@ export interface ScopedMessageRowProps {
   channelName: string;
   message: ScopedMessage;
   localAccountId: string;
-  /** The row's own time, shown in the gutter of a continuation row. */
-  time: { label: string; dateTime: string };
+  /** Formats the row's own time, shown in the gutter of a continuation row. */
+  timeFormat: Intl.DateTimeFormat;
   editing: boolean;
   highlighted: boolean;
   /** The reader holds `delete_others_messages`: Delete on other people's messages too. */
@@ -66,8 +69,6 @@ export interface ScopedMessageRowProps {
   naming: ScopedAuthorNaming;
   /** Opens the composer's edit strip for this message; null where editing is not offered (search results). */
   onEdit: ((message: ScopedMessage) => void) | null;
-  /** The delivery tick's place: its own column (default) or after the text. */
-  metaPlacement?: "end" | "inline";
   /**
    * The local id of a message the send queue still holds (a pending row,
    * `scopedSendQueue.ts`), or null for a message the backend confirmed.
@@ -99,14 +100,16 @@ export interface ScopedMessageRowProps {
  * sending tick and no actions; a failed one says so under its text with
  * Retry and Discard. The confirmed message takes the same row (the timeline
  * keeps its key), with the same tick box, so nothing moves.
+ *
+ * Memoised: the timeline re-renders a group without re-rendering its unchanged rows.
  */
-export function ScopedMessageRow({
+export const ScopedMessageRow = memo(function ScopedMessageRow({
   spaceId,
   channelId,
   channelName,
   message,
   localAccountId,
-  time,
+  timeFormat,
   editing,
   highlighted,
   canDeleteOthers,
@@ -114,7 +117,6 @@ export function ScopedMessageRow({
   canReact,
   naming,
   onEdit,
-  metaPlacement = "end",
   pendingId = null,
 }: ScopedMessageRowProps) {
   const { messages, localeTag } = useI18n();
@@ -125,6 +127,7 @@ export function ScopedMessageRow({
   const [menu, setMenu] = useState<{ position: ContextMenuPosition; anchor: HTMLElement | null } | null>(null);
   const pending = useScopedPendingStatus(pendingId);
   const own = message.authorAccountId === localAccountId;
+  const staff = useReportStaff(spaceId);
   const mutable = scopedMessageMutable(message, localAccountId);
   const deletable = message.content.kind !== "deleted" && (own || canDeleteOthers);
   const copyable =
@@ -140,6 +143,10 @@ export function ScopedMessageRow({
   const [infoOpen, setInfoOpen] = useState(false);
   const rowRef = useRef<HTMLElement | null>(null);
   const { messageId } = message;
+  const time = useMemo(() => ({
+    label: timeFormat.format(message.createdAtMs),
+    dateTime: new Date(message.createdAtMs).toISOString(),
+  }), [message.createdAtMs, timeFormat]);
   // The text as the row draws it (markup, links, mentions) and the cards under it, and the line a
   // reply quotes above it (the reader's own pending message included).
   const body = useMessageBody(
@@ -374,7 +381,7 @@ export function ScopedMessageRow({
     onSelect: () => {
       const group = groupDataSnapshot().accountId === localAccountId ? groupDataSnapshot().groups.find(row => row.groupId === spaceId) : undefined;
       const source = group ? { kind: "group" as const, groupId: spaceId, channelId } : { kind: "channel" as const, spaceId, channelId };
-      const opened = openWorkspaceSource({ accountId: localAccountId, source, title: group?.name ?? channelName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
+      const opened = openWorkspaceSource({ accountId: localAccountId, source, title: group?.name || channelName, locale: localeTag.startsWith("tr") ? "tr" : "en", navigate });
       if (opened.status === "opened") publishWorkspaceJump(localAccountId, spaceId, channelId, message.messageId);
     },
   });
@@ -386,7 +393,9 @@ export function ScopedMessageRow({
       onSelect: () => void setPinned(!message.pinned),
     });
   }
-  const reportable = !own && live && pendingId === null && canReportSpace(spaceId);
+  // The Space's owner, Admins and moderators cannot be reported (0.0.1 test #49).
+  const reportable =
+    !own && live && pendingId === null && canReportSpace(spaceId) && !staff.has(message.authorAccountId);
   if ((deletable || reportable) && menuItems.length > 0) {
     menuItems.push({ kind: "separator", id: "danger" });
   }
@@ -418,7 +427,7 @@ export function ScopedMessageRow({
       reply,
       discard: () => void askDiscardSend(confirm, scopedSendQueue, pendingId, composerText),
     };
-    return <>{pendingMessageRow(pendingId, message, pending, time, metaPlacement, text, extras)}</>;
+    return <>{pendingMessageRow(pendingId, message, pending, time, text, extras)}</>;
   }
 
   const tick = scopedDeliveryTick(message);
@@ -494,7 +503,6 @@ export function ScopedMessageRow({
             </>
           )
         }
-        metaPlacement={metaPlacement}
         toolbar={
           toolbarItems.length === 0 ? undefined : <HubToolbar items={toolbarItems} label={text.messageActions} />
         }
@@ -558,7 +566,7 @@ export function ScopedMessageRow({
       )}
     </>
   );
-}
+});
 
 /**
  * A message the send queue still holds, as the row it will be once
@@ -571,7 +579,6 @@ export function pendingMessageRow(
   message: ScopedMessage,
   status: SendStatus,
   time: { label: string; dateTime: string },
-  metaPlacement: "end" | "inline",
   text: SpacesText,
   extras: { composer: ReturnType<typeof useI18n>["messages"]["composer"]; body: MessageBodyParts; reply: ReactNode; discard: () => void },
 ) {
@@ -585,7 +592,6 @@ export function pendingMessageRow(
       reply={extras.reply}
       own
       time={time}
-      metaPlacement={metaPlacement}
       data-pending={status.state}
       tick={
         <>

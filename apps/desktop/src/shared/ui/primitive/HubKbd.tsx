@@ -7,7 +7,14 @@ export interface HubKbdProps {
   className?: string;
 }
 
-/** A keyboard shortcut, rendered as a `<kbd>` sequence (design-system 6.29). */
+/** Letters and marks that reach below the baseline: such a label keeps its ink room. */
+export const DESCENDER = /[gjpqy\u00e7\u015f\u011f,;_]/u;
+
+/**
+ * A keyboard shortcut, rendered as a `<kbd>` sequence (design-system 6.29). Every cap has one
+ * height; a label without descenders centres on its cap height (`data-trim`), so "K" sits in the
+ * middle of its key as a badge's figure does (0.0.1 test #83).
+ */
 export function HubKbd({ keys, className }: HubKbdProps) {
   return (
     <kbd className={anatomyClass("kbd", "root", ["hub-kbd", className].filter(Boolean).join(" "))} data-scope="kbd" data-part="root">
@@ -19,7 +26,8 @@ export function HubKbd({ keys, className }: HubKbdProps) {
             </span>
           )}
           <span data-scope="kbd" data-part="key" className="hub-has-scope hub-scope-kbd hub-has-part hub-part-key">
-            {key}
+            <span data-scope="kbd" data-part="label" data-trim={DESCENDER.test(key) ? undefined : ""}
+              className="hub-has-scope hub-scope-kbd hub-has-part hub-part-label">{key}</span>
           </span>
         </Fragment>
       ))}

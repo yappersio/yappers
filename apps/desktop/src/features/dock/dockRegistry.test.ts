@@ -1,22 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
-import { deriveDockEntityTargets, dockSystemTargets } from "./dockRegistry";
+import { deriveDockEntityTargets } from "./dockRegistry";
 
 describe("Dock target registry", () => {
-  it("registers only current system destinations and Activity utility", () => {
-    expect(dockSystemTargets.map((target) => target.kind)).toEqual([
-      "home",
-      "people",
-      "messages",
-      "spaces",
-      "devices",
-      "settings",
-      "activity",
-    ]);
-    expect(JSON.stringify(dockSystemTargets)).not.toMatch(/files|apps/i);
-  });
-
   it("registers Spaces only (D12 as amended)", () => {
     const spaces: ScopedSpaceSummary[] = [
       {

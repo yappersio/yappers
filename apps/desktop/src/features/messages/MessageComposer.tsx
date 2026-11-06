@@ -32,6 +32,8 @@ import { useMentionSuggest } from "../composer/useMentionSuggest";
 import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
+import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
+import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
@@ -85,7 +87,7 @@ export function MessageComposer({
   peerAccountId: string;
   peerName: string;
 }) {
-  const { localeTag, messages } = useI18n();
+  const { locale, localeTag, messages } = useI18n();
   const text = messages.messages;
   const files = messages.dmFiles;
   const composerText = messages.composer;
@@ -174,6 +176,7 @@ export function MessageComposer({
   async function addFiles(sources: PastedSource[]): Promise<AddOutcome> {
     return report(await addPastedFiles(sources, adder));
   }
+  usePerfReportDelivery(key, addFiles);
 
   const onPaste = useComposerPaste({
     value: draft,
@@ -200,6 +203,22 @@ export function MessageComposer({
 
   function submit() {
     const generation = dmDrafts.get(key)?.generation;
+    if (isSendDiagnostics(draft)) {
+      if (asking.current) return;
+      asking.current = true;
+      void attachDiagnostics(confirm, composerText.sendDiagnostics, messages.diagnostics.saveLogsFailed,
+        locale, addFiles)
+        .then((outcome) => { if (outcome !== "cancelled" && outcome.kind === "added") clearSubmitted(generation); })
+        .finally(() => { asking.current = false; });
+      return;
+    }
+    if (isPerfDiagnostics(draft)) {
+      if (asking.current) return;
+      asking.current = true;
+      void startPerfDiagnostics(confirm, composerText.perfDiagnostics, key, () => clearSubmitted(generation))
+        .finally(() => { asking.current = false; });
+      return;
+    }
     // The answer this message carries; the strip closes with the send.
     const answered = reply === null ? {} : { replyTo: reply };
     if (withFiles) {

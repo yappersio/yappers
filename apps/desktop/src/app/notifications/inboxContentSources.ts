@@ -47,7 +47,6 @@ export function createInboxContentSources(
 
   function readChannelMessages(
     entry: Extract<ScopedQueryEntry, { kind: "messages" }>,
-    now: number,
   ) {
     if (!diff.changedSource(changed, entry.messages)) return;
 
@@ -100,7 +99,7 @@ export function createInboxContentSources(
   }
 
   function readCallSource(now: number) {
-    const { names, friends } = contacts();
+    const { names } = contacts();
     const calls = dmCallLogStore.getState();
     if (calls.accountId === accountId)
       for (const [peer, entries] of Object.entries(calls.peers)) {

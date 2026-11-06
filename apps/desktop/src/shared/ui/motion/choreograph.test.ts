@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { choreograph, startTogether, type LayerAnimation } from "./choreograph";
+import { choreograph, type LayerAnimation } from "./choreograph";
 
 // Fake animations: `animate()` returns a record of what WAAPI would receive,
 // with the start time, pause state and current time the choreography sets.
@@ -152,16 +152,6 @@ describe("choreograph (design-system 5.3.3 T11)", () => {
     expect(b.animations[0].startTime).toBeNull();
   });
 
-  it("starts existing paused animations together", async () => {
-    const a = fakeElement();
-    const b = fakeElement();
-    const animations = [a.element.animate([], {}), b.element.animate([], {})];
-    const started = startTogether(animations);
-    runFrame(1_032);
-    expect(await started).toBe(1_032);
-    expect(animations.map((animation) => animation.startTime)).toEqual([1_032, 1_032]);
-  });
-
   it("settles ready when finished or cancelled before its first frame", async () => {
     const a = fakeElement();
     const finished = choreograph([layer(a.element, { duration: 200 })]);
@@ -182,7 +172,5 @@ describe("choreograph (design-system 5.3.3 T11)", () => {
     const scene = choreograph([layer(a.element, { duration: 200 })]);
     expect(frames).toHaveLength(0);
     expect(await scene.ready).toBe(1_000);
-    const started = startTogether([a.element.animate([], {})]);
-    expect(await started).toBe(1_000);
   });
 });

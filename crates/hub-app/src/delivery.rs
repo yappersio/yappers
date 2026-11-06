@@ -34,23 +34,6 @@ impl<'store> DeliveryUseCases<'store> {
             receipt,
             &artifact_governance,
             observed_at_ms,
-            true,
-        )
-    }
-
-    pub fn apply_mailbox_receipt_with_finalized_authority_with_outcome(
-        &self,
-        receipt: &Receipt,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
-        observed_at_ms: u64,
-    ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
-        let artifact_governance = ValidatedArtifactGovernance::validate(carrier, evidence)?;
-        self.apply_historical_receipt_authority_with_outcome(
-            receipt,
-            &artifact_governance,
-            observed_at_ms,
-            false,
         )
     }
 
@@ -82,7 +65,6 @@ impl<'store> DeliveryUseCases<'store> {
         receipt: &Receipt,
         artifact_governance: &ValidatedArtifactGovernance,
         observed_at_ms: u64,
-        record_direct_attempt: bool,
     ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
         let historical = self
             .store
@@ -98,19 +80,11 @@ impl<'store> DeliveryUseCases<'store> {
             return Err(ApplyReceiptError::RetryLater);
         }
         let outbox = self.store.outbox();
-        let outcome = if record_direct_attempt {
-            outbox.apply_direct_receipt_attempt_with_historical_authority_with_outcome(
-                verified,
-                historical.manifest(),
-                observed_at_ms,
-            )?
-        } else {
-            outbox.apply_receipt_with_historical_authority_with_outcome(
-                verified,
-                historical.manifest(),
-                observed_at_ms,
-            )?
-        };
+        let outcome = outbox.apply_direct_receipt_attempt_with_historical_authority_with_outcome(
+            verified,
+            historical.manifest(),
+            observed_at_ms,
+        )?;
         self.app.consume_outbox_receipt_apply_outcome(&outcome);
         Ok(outcome)
     }

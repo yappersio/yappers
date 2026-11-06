@@ -18,7 +18,7 @@
 // (the tape, the HUD), each user-typed name in its own language.
 
 import { enCatalog } from "../../../../i18n/catalogs/en";
-import { trCatalog } from "../../../../i18n/catalogs/tr";
+import { loadedCatalog } from "../../../../i18n/catalogs/loadCatalog";
 import type { MessageCatalog } from "../../../../i18n/types";
 import type { PortalContext } from "../../../theme/themePack";
 import { effects } from "../../../ui/portal/effectsClient";
@@ -73,7 +73,8 @@ const LEADERS = " ..................";
 
 /** The words of the pack in the document's language (the portal runs outside React). */
 function relayText(doc: Document): MessageCatalog["experienceRelay"] {
-  return doc.documentElement.lang.toLowerCase().startsWith("tr") ? trCatalog.experienceRelay : enCatalog.experienceRelay;
+  const turkish = doc.documentElement.lang.toLowerCase().startsWith("tr") ? loadedCatalog("tr") : null;
+  return (turkish ?? enCatalog).experienceRelay;
 }
 
 // ---------------------------------------------------------------------------
@@ -538,6 +539,8 @@ export interface JumpLayers {
   src: SlidingWindow;
   depart: HTMLElement;
   departClip: { outer: HTMLElement; inner: HTMLElement };
+  /** The departing place in colour, under the duotone (hidden once the opaque duotone covers it). */
+  srcColour: HTMLCanvasElement;
   /** The orange duotone over the departing colour (it hard-cuts in). */
   srcDuo: HTMLElement;
   /** The orange duotone's slice poses (`SLICE_POSES`), stepped by `translateY`. */
@@ -907,6 +910,7 @@ export function buildJumpLayers(
     src,
     depart,
     departClip,
+    srcColour,
     srcDuo,
     srcSprite,
     fromHud,

@@ -76,6 +76,9 @@ pub(crate) enum ScopedErrorKind {
     /// A risky file from a newcomer on probation is held back for now
     /// (`hub_app::ScopedRoomUseCases::newcomer_holds_files`).
     AttachmentNewcomerHeld,
+    /// The person cancelled the download (`scoped_cancel_attachment_fetch`).
+    /// The DM file download's own code, so one message covers both.
+    AttachmentFetchCancelled,
     /// The peer a dial reached runs a build without the protocol (D7,
     /// `PeerLacksProtocol`): the other side needs to update.
     PeerNeedsUpdate,
@@ -113,6 +116,8 @@ pub(crate) enum ScopedErrorKind {
     /// applied, a record it waits for. The same action succeeds shortly; the
     /// Space send queue tries it again by itself.
     Busy,
+    /// #49: the owner, Admins and moderators cannot be reported.
+    ReportTargetStaff,
     Internal,
 }
 
@@ -143,6 +148,7 @@ impl ScopedErrorKind {
             Self::AttachmentPeersRefused => "scoped_attachment_peers_refused",
             Self::AttachmentNewcomerHeld => "scoped_attachment_newcomer_held",
             Self::AttachmentTransfersFailed => "scoped_attachment_transfers_failed",
+            Self::AttachmentFetchCancelled => "attachment_fetch_cancelled",
             Self::PeerNeedsUpdate => "peer_needs_update",
             Self::ReplyTargetOutsideChannel => "scoped_reply_target_outside_channel",
             Self::PrunePinsExceeded => "scoped_prune_pins_exceeded",
@@ -156,6 +162,7 @@ impl ScopedErrorKind {
             Self::NewcomerProbation => "scoped_newcomer_probation",
             Self::MirrorNotPermitted => "scoped_mirror_not_permitted",
             Self::Busy => "scoped_busy",
+            Self::ReportTargetStaff => "scoped_report_target_staff",
             Self::Internal => "scoped_internal",
         }
     }

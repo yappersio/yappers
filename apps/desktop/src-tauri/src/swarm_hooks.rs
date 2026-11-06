@@ -79,7 +79,8 @@ pub use crate::state::{
     AppSnapshot, DesktopShutdownOutcome, DesktopState, DesktopStateError, DmAttachmentSelectionRef,
     DmExportAttachmentResponse, FriendRequestSourcesDto, ProfileAvatarInput, ProfileBannerInput,
     RelaySetting, ScopedAttachmentSelectionRef, ScopedChannelAccessChoice,
-    ScopedExportAttachmentResponse, ScopedWordFilterEntryInput, ScopedWordFilterPresetInput,
+    ScopedExportAttachmentResponse, ScopedPermissionTargetInput, ScopedWordFilterEntryInput,
+    ScopedWordFilterPresetInput,
 };
 
 use crate::invalidation::{
@@ -597,7 +598,8 @@ pub fn log_export_probe(message_canary: &str) -> Result<serde_json::Value, Strin
     let input = serde_json::from_value(serde_json::json!({"look":"sky-dark","locale":"en"}))
         .map_err(|e| e.to_string())?;
     let mut output = Cursor::new(Vec::new());
-    crate::log_archive::write_archive(&mut output, &input, &logs).map_err(|e| e.to_string())?;
+    crate::log_archive::write_archive(&mut output, &input, &logs, None)
+        .map_err(|e| e.to_string())?;
     if output.get_ref().len() > 3 * crate::log_capture::LOG_CAPTURE_MAX_BYTES + 4096 {
         return Err("log archive exceeds bound".into());
     }

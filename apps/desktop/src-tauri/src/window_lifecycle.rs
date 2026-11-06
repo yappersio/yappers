@@ -18,7 +18,14 @@ const OPEN_MENU_ID: &str = "hub-tray-open";
 const QUIT_MENU_ID: &str = "hub-tray-quit";
 const TRAY_ID: &str = "hub-main";
 const TRAY_TOOLTIP: &str = "Yappers";
+/// How long the network shutdown at exit may take before the app exits without it.
+#[cfg(not(target_os = "ios"))]
 const QUIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+/// On iOS the exit runs on the main thread inside `applicationWillTerminate`, which has about
+/// five seconds in all; past them the watchdog kills the app (0x8BADF00D). The deadhand write and
+/// Tauri's own teardown follow the network shutdown inside that same budget.
+#[cfg(target_os = "ios")]
+const QUIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 /// The main window starts hidden and the frontend reveals it after its first
 /// painted frame (`reveal_main_window`); past this delay it is shown
 /// regardless, unless it was revealed or hidden to the tray meanwhile.

@@ -70,5 +70,6 @@
   :root[data-mobile-runtime] .mobile-settings-group { padding-block: 16px; border-block-end: 1px solid var(--hub-line-default); }
   :root[data-mobile-runtime] .mobile-settings-group h3 { font: var(--hub-type-panel-title); font-stretch: var(--hub-type-panel-title-stretch); letter-spacing: var(--hub-type-panel-title-tracking); margin: 0 0 8px; }
   :root[data-mobile-runtime] .mobile-settings-group-rows { display: grid; gap: 16px; min-inline-size: 0; }
-  :root[data-mobile-runtime] .mobile-stage-content > .mobile-route-deck { display: contents; }
+  /* Notices in a row of their own sit closer, as on desktop (#134). */
+  :root[data-mobile-runtime] .mobile-settings-group-rows > .hub-scope-callout.hub-part-root + .hub-scope-callout.hub-part-root { margin-block-start: -8px; }
 }

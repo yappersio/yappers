@@ -29,7 +29,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--hub-space-2);
-    padding: var(--hub-space-2) var(--hub-space-3);
+    padding: var(--hub-space-2) var(--hub-dialog-inset-end) var(--hub-space-2) var(--hub-dialog-inset);
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
   }
   .inbox-filter {
@@ -60,7 +60,10 @@
     align-items: center;
     gap: var(--hub-space-2);
     min-block-size: var(--hub-space-14);
-    padding: var(--hub-space-1-5) var(--hub-space-2);
+    /* A fixed leading slot holds the unread dot, then the standard gap before the icon; a read row
+       keeps the slot, so every icon starts on one edge (0.0.1 test). */
+    padding: var(--hub-space-1-5) var(--hub-space-2) var(--hub-space-1-5)
+      calc(var(--hub-space-2) + var(--hub-space-1) + var(--hub-space-2));
     margin-inline: var(--hub-space-2);
     border-block-end: var(--hub-line-width) solid var(--hub-line-subtle);
     background: transparent;
@@ -128,7 +131,7 @@
   .inbox-meta-divider, .inbox-meta time { flex: none; white-space: nowrap; }
   .inbox-unread-dot {
     position: absolute;
-    inset-inline-start: 0;
+    inset-inline-start: var(--hub-space-2);
     inset-block-start: 50%;
     transform: translateY(-50%);
     inline-size: var(--hub-space-1);
@@ -251,7 +254,8 @@
   :root:has(.mobile-shell) :is(.inbox-toolbar, .inbox-group) {
     padding-inline: var(--hub-space-4);
   }
-  :root:has(.mobile-shell) .inbox-unread-dot { inset-inline-start: var(--hub-space-1-5); }
+  /* The dot keeps the desktop's gap before the icon. */
+  :root:has(.mobile-shell) .inbox-unread-dot { inset-inline-start: var(--hub-space-1); }
   @media (max-width: 360px) {
     :root:has(.mobile-shell) .inbox-title { -webkit-line-clamp: 3; }
   }

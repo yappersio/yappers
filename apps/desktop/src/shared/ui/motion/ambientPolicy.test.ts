@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ambientMode, ambientPaused, holdAmbient, registerAmbientLoop, type AmbientLayer } from "./ambientPolicy";
+import {
+  SCROLL_HOLD_MS,
+  ambientMode,
+  ambientPaused,
+  holdAmbient,
+  registerAmbientLoop,
+  type AmbientLayer,
+} from "./ambientPolicy";
 
 const LAYERS: AmbientLayer[] = ["drift", "decor", "transient", "beacon", "scene"];
 
@@ -58,5 +65,58 @@ describe("ambient pauses", () => {
     unregister();
     holdAmbient()();
     expect(states).toEqual([false, true, false]);
+  });
+});
+
+describe("ambient holds while the reader scrolls or the shell moves", () => {
+  function fakeDocument() {
+    let observed: (() => void) | null = null;
+    const doc = Object.assign(new EventTarget(), {
+      visibilityState: "visible",
+      busy: false,
+      hasFocus: () => true,
+      documentElement: {},
+      querySelector: () => (doc.busy ? {} : null),
+      move(busy: boolean) {
+        doc.busy = busy;
+        observed?.();
+      },
+    });
+    class Observer {
+      constructor(callback: () => void) { observed = callback; }
+      observe() {}
+      disconnect() { observed = null; }
+    }
+    return { doc, Observer };
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("pauses every loop during a scroll and SCROLL_HOLD_MS after it, and while a dock motion runs", async () => {
+    vi.useFakeTimers();
+    const { doc, Observer } = fakeDocument();
+    vi.stubGlobal("window", Object.assign(new EventTarget(), { setTimeout, clearTimeout }));
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("MutationObserver", Observer);
+    const states: boolean[] = [];
+    const unregister = registerAmbientLoop({ setPaused: (paused) => states.push(paused) });
+    doc.dispatchEvent(new Event("scroll"));
+    doc.dispatchEvent(new Event("scroll"));
+    expect(states).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(SCROLL_HOLD_MS - 1);
+    doc.dispatchEvent(new Event("scroll"));
+    await vi.advanceTimersByTimeAsync(SCROLL_HOLD_MS - 1);
+    expect(states).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(states).toEqual([false, true, false]);
+    doc.move(true);
+    doc.move(true);
+    expect(states).toEqual([false, true, false, true]);
+    doc.move(false);
+    expect(states).toEqual([false, true, false, true, false]);
+    unregister();
   });
 });

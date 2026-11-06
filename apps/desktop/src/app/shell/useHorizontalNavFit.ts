@@ -15,8 +15,7 @@ const SHOWN = '[data-destination]:not([data-fit-hidden]) :is(a,button)';
 const px = (value: string) => parseFloat(value) || 0;
 
 /** An unpainted, out-of-flow copy of `node` beside it, for measuring states it is not in. */
-function probe(node: HTMLElement): HTMLElement {
-  const copy = node.cloneNode(true) as HTMLElement;
+function probe(node: HTMLElement, copy = node.cloneNode(true) as HTMLElement): HTMLElement {
   copy.inert = true;
   copy.setAttribute("aria-hidden", "true");
   copy.dataset.fitProbe = "";
@@ -69,15 +68,32 @@ export function readNavWidths(nav: HTMLElement, scale: number) {
   return { labels, icons, trigger };
 }
 
+/** A deep copy of `node` whose scroller keeps only its first place: the floor's probe, without
+ * copying every place (a street of sprites) only to drop them. */
+function floorCopy(node: Node, scroller: Element): Node {
+  if (!node.contains(scroller)) return node.cloneNode(true);
+  const copy = node.cloneNode(false);
+  let first = true;
+  for (const child of node.childNodes) {
+    const entry = node === scroller && child instanceof Element &&
+      child.matches('[data-part="entry"]');
+    if (entry && !first) continue;
+    if (entry) first = false;
+    copy.appendChild(floorCopy(child, scroller));
+  }
+  return copy;
+}
+
 /** The compact floor, or the full strip at a requested density. */
 function readDockWidth(dock: HTMLElement, scale: number,
   mode: "floor" | "names" | "icons" = "floor"): number {
-  const copy = probe(dock);
+  const live = dock.querySelector("[data-scroller]");
+  const copy = mode === "floor" && live ? probe(dock, floorCopy(dock, live) as HTMLElement)
+    : probe(dock);
   copy.dataset.density = mode === "names" ? "names" : "icons";
   copy.removeAttribute("data-actions-open");
   const scroller = copy.querySelector("[data-scroller]");
-  const [entry = null, ...rest] = scroller?.querySelectorAll(':scope > [data-part="entry"]') ?? [];
-  if (mode === "floor") rest.forEach(node => node.remove());
+  const entry = scroller?.querySelector(':scope > [data-part="entry"]') ?? null;
   const actions = copy.querySelector('[data-part="actions"]');
   const css = getComputedStyle(copy);
   // A positioned street of places has no gap between its rows; a flex row does.
@@ -107,16 +123,26 @@ function readBudget(nav: HTMLElement, middle: HTMLElement, dock: HTMLElement | n
   return middle.getBoundingClientRect().width / scale - reserved(middle);
 }
 
-/** What changes a destination's width without a content change: look, density and fonts. */
-function styleKey(nav: HTMLElement): string {
+/**
+ * What a destination's width depends on: its words and counts, and the look, density and fonts.
+ * A route change that only moves the current page keeps it, so the probe is not built again.
+ */
+function widthsKey(nav: HTMLElement): string {
   const nodes = [...nav.querySelectorAll('a, button, [data-part="label"]')];
-  return [document.documentElement.className,
+  const counts = [...nav.querySelectorAll<HTMLElement>("[data-nav-count]")].map(node => node.dataset.navCount);
+  return [nav.textContent, counts.join(), document.documentElement.className,
     getComputedStyle(nav).getPropertyValue("--hub-nav-icon-size"),
     ...nodes.map(node => {
       const css = getComputedStyle(node);
       return [css.font, css.letterSpacing, css.padding, css.borderWidth, css.gap,
         css.minInlineSize].join();
     })].join(";");
+}
+
+/** Whether the applied look keeps the dock's names before the row's. */
+function namesFirst(): boolean {
+  return getThemePack(appliedAppearanceStore.getState().effective.experience)
+    .headerDockPriority === "names";
 }
 
 /** Names while `labels` allows them and every name fits, then icons, then "More" takes
@@ -126,7 +152,7 @@ export function useHorizontalNavFit(
 ): Fit {
   const [fit, setFit] = useState<Fit>(FULL);
   const restoreFocus = useRef<string | null>(null);
-  const invalidate = useRef(() => {});
+  const remeasure = useRef(() => {});
   const measuredContent = useRef(content);
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
@@ -145,17 +171,32 @@ export function useHorizontalNavFit(
     // this nav too, so the node found here stays the one to measure.
     const dock = header.querySelector<HTMLElement>('[data-region="switcher"]');
     let widths: ReturnType<typeof readNavWidths> | null = null;
-    let widthsKey = "";
+    let measuredKey = "";
     let floor = 0, preferred = 0, allIcons = 0;
     let floorKey = "";
     let observed: Element | null = null;
+    // What of the dock's content can move the floor, read without layout: its first place, how
+    // many places and actions it holds and, where names come first, their text. A badge, a
+    // ring or a tooltip appearing inside it changes none of these and measures nothing.
+    let shapeFirst: Element | null = null, shapeKey = "";
+    const reshaped = (): boolean => {
+      if (!dock) return false;
+      const first = dock.querySelector('[data-scroller] > [data-part="entry"]');
+      const key = [dock.querySelectorAll('[data-scroller] > [data-part="entry"]').length,
+        dock.querySelector('[data-part="actions"]')?.childElementCount,
+        namesFirst() ? [...dock.querySelectorAll('[data-scope="switcher"][data-part="label"]')]
+          .map(node => node.textContent).join() : ""].join();
+      if (first === shapeFirst && key === shapeKey) return false;
+      [shapeFirst, shapeKey] = [first, key];
+      return true;
+    };
     const measure = () => {
       if (!header.clientWidth) return;
+      reshaped();
       const scale = header.getBoundingClientRect().width / header.offsetWidth || 1;
-      const key = styleKey(nav);
-      if (!widths || key !== widthsKey) [widths, widthsKey] = [readNavWidths(nav, scale), key];
-      const namesFirst = getThemePack(appliedAppearanceStore.getState().effective.experience)
-        .headerDockPriority === "names";
+      const key = widthsKey(nav);
+      if (!widths || key !== measuredKey) [widths, measuredKey] = [readNavWidths(nav, scale), key];
+      const names = namesFirst();
       const docked = dock !== null && inFlow(dock);
       if (docked) {
         // The floor follows the Space it keeps and the closed actions: a hover that opens them
@@ -167,20 +208,22 @@ export function useHorizontalNavFit(
           observed = first;
         }
         const key = [dock.dataset.density, dock.dataset.presentation,
-          namesFirst ? [...dock.querySelectorAll('[data-scope="switcher"][data-part="label"]')]
+          names ? [...dock.querySelectorAll('[data-scope="switcher"][data-part="label"]')]
             .map(node => node.textContent).join() : "",
           first?.getBoundingClientRect().width,
           dock.querySelector('[data-part="actions"]')?.childElementCount].join();
         if (key !== floorKey) {
           [floor, floorKey] = [readDockWidth(dock, scale), key];
-          preferred = namesFirst ? readDockWidth(dock, scale, "names") : floor;
-          allIcons = namesFirst ? readDockWidth(dock, scale, "icons") : floor;
+          preferred = names ? readDockWidth(dock, scale, "names") : floor;
+          allIcons = names ? readDockWidth(dock, scale, "icons") : floor;
         }
       }
-      if (dock) dock.style.minInlineSize = docked ? `${floor}px` : "";
+      // Written only when it changes, so the reads below never follow a style write of ours.
+      const minimum = docked ? `${floor}px` : "";
+      if (dock && dock.style.minInlineSize !== minimum) dock.style.minInlineSize = minimum;
       let budget = readBudget(nav, middle, docked ? dock : null, floor, scale);
       const gap = px(getComputedStyle(nav.querySelector('[data-part="list"]')!).columnGap);
-      if (namesFirst && docked) {
+      if (names && docked) {
         const iconWidth = widths.icons.reduce((sum, item) => sum + item.width + gap, -gap);
         const room = budget - iconWidth + FIT_TOLERANCE;
         const reserved = preferred - floor <= room ? preferred
@@ -209,15 +252,15 @@ export function useHorizontalNavFit(
     // Budget inputs only: never the row whose width this hook decides.
     for (const node of [header, middle, ...header.querySelectorAll(
       '[data-header-cluster], [data-scope="shell"][data-part="status"]')]) resize.observe(node);
-    const dockContent = new MutationObserver(update);
+    const dockContent = new MutationObserver(() => { if (reshaped()) update(); });
     if (dock) dockContent.observe(dock, { childList: true, subtree: true });
     const media = [matchMedia("(forced-colors: active)"), matchMedia("(prefers-contrast: more)")];
     document.fonts.addEventListener("loadingdone", restyled);
     media.forEach(query => query.addEventListener("change", restyled));
-    invalidate.current = () => { widths = null; measure(); };
+    remeasure.current = measure;
     measure();
     return () => {
-      invalidate.current = () => {};
+      remeasure.current = () => {};
       resize.disconnect();
       dockContent.disconnect();
       document.fonts.removeEventListener("loadingdone", restyled);
@@ -228,7 +271,7 @@ export function useHorizontalNavFit(
   useLayoutEffect(() => {
     if (measuredContent.current === content) return;
     measuredContent.current = content;
-    invalidate.current();
+    remeasure.current();
   }, [content]);
   return enabled ? fit : FULL;
 }

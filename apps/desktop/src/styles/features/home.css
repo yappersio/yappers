@@ -248,22 +248,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Attention (design-system 10.10): an all-clear centred in the panel, else the items scroll   */
-
-.hub-scope-home-attention.hub-part-empty {
-  display: grid;
-  place-items: center;
-  block-size: 100%;
-}
-
-.hub-scope-home-attention.hub-part-empty .hub-scope-empty-state.hub-part-root {
-  padding: var(--hub-space-2);
-}
-
-.hub-scope-home-attention.hub-part-empty .hub-scope-empty-state.hub-part-art {
-  inline-size: 56px;
-  block-size: 56px;
-}
+/* Attention (design-system 10.10): the items scroll inside the panel                          */
 
 .home-attention-scroll {
   /* Past this the panel scrolls inside itself (design-system 8.1, 10.10); a busy panel, a row
@@ -402,11 +387,6 @@
   gap: var(--hub-space-2);
   padding: var(--hub-space-3) var(--hub-space-2) 0;
   border-block-start: var(--hub-line-width) solid var(--hub-line-subtle);
-}
-
-.hub-scope-home-devices.hub-part-pair-hint {
-  margin: 0;
-  color: var(--hub-text-secondary);
 }
 
 .hub-scope-home-devices.hub-part-pair-link {
@@ -784,6 +764,106 @@
 
 .hub-scope-home-unread.hub-part-channel + :is(.hub-part-channel, .hub-part-more) {
   margin-inline-start: 0.75em;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Recent activity (test 0.0.1 #37): the newest conversations, calls, files and notices, one    */
+/* compact row each on the unread Spaces' rhythm. It takes two columns beside the friend code.  */
+
+.hub-scope-home.hub-part-panels > [data-panel="recent"] {
+  grid-column: 1 / -1;
+  min-block-size: 0;
+}
+
+@container hub-stage (min-width: 1080px) {
+  .hub-scope-home.hub-part-panels > [data-panel="recent"] {
+    grid-column: span 2;
+  }
+}
+
+.hub-scope-home-recent.hub-part-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.hub-scope-home-recent.hub-part-row {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  inline-size: 100%;
+  min-block-size: 44px;
+  padding: var(--hub-space-1) var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-secondary);
+  background: transparent;
+  text-align: start;
+  cursor: pointer;
+  transition: background var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.hub-scope-home-recent.hub-part-row:hover {
+  background: var(--hub-surface-nav-hover);
+}
+
+.hub-scope-home-recent.hub-part-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  color: var(--hub-text-tertiary);
+}
+
+/* The kind of a person's row (a call, a message, a file) as a small mark on their avatar. */
+.hub-scope-home-recent.hub-part-kind {
+  position: absolute;
+  inset-block-end: -2px;
+  inset-inline-end: -2px;
+  display: grid;
+  place-items: center;
+  inline-size: 16px;
+  block-size: 16px;
+  border-radius: var(--hub-radius-pill);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-raised);
+}
+
+.hub-scope-home-recent.hub-part-row[data-missed] .hub-part-kind,
+.hub-scope-home-recent.hub-part-row[data-missed] .hub-part-title {
+  color: var(--hub-danger-ink);
+}
+
+.hub-scope-home-recent.hub-part-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.hub-scope-home-recent:is(.hub-part-title, .hub-part-context) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hub-scope-home-recent.hub-part-title {
+  color: var(--hub-text-primary);
+}
+
+.hub-scope-home-recent.hub-part-context {
+  color: var(--hub-text-tertiary);
+}
+
+.hub-scope-home-recent.hub-part-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
 }
 
 /* Home uses the same Dock order without creating folders. The marker stays outside row art. */

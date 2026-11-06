@@ -61,7 +61,7 @@ function GridCell({ space }: { space: FolderGridSpace }) {
           {Array.from(space.code || space.name)[0] ?? ""}
         </span>
       ) : (
-        <img src={url} alt="" draggable={false} />
+        <img src={url} alt="" decoding="async" draggable={false} />
       )}
     </span>
   );
@@ -85,7 +85,7 @@ export function FolderArtGlyph({ accountId, folderId, size = 18, spaces }: {
       className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-root"
     >
       {photo ? (
-        url === undefined ? null : <img src={url} alt="" onError={() => setFailedUrl(url)} />
+        url === undefined ? null : <img src={url} alt="" decoding="async" onError={() => setFailedUrl(url)} />
       ) : grid !== null ? (
         <span data-scope="folder-art" data-part="grid"
           className="hub-has-scope hub-scope-folder-art hub-has-part hub-part-grid"

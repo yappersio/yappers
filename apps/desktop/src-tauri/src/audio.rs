@@ -235,6 +235,11 @@ impl PlatformVoiceAudio {
             purpose,
             session,
         )?;
+        // The system default may find no microphone on a desktop; a phone's session always has one.
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        let microphone = streams.selected_devices().input_device_id.is_some();
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let microphone = true;
         let bridge = HubDesktopAudioBridge {
             #[cfg(target_os = "android")]
             idle: android_idle(&media, &gate, session)?,
@@ -246,7 +251,7 @@ impl PlatformVoiceAudio {
         let bridge = crate::android_audio::GuardedAudioBridge::new(bridge, lease);
         let worker = DesktopAudioWorker::spawn(streams, bridge)
             .map_err(|error| worker_voice_error(&error))?;
-        Ok(Box::new(PlatformVoiceStreams { worker }))
+        Ok(Box::new(PlatformVoiceStreams { worker, microphone }))
     }
 }
 
@@ -338,9 +343,10 @@ impl VoiceAudioBackend for PlatformVoiceAudio {
 }
 
 /// A voice channel's open devices on Windows, macOS and Linux: their audio
-/// worker.
+/// worker, and whether it captures a microphone.
 struct PlatformVoiceStreams {
     worker: DesktopAudioWorker,
+    microphone: bool,
 }
 
 impl VoiceAudioStreams for PlatformVoiceStreams {
@@ -348,6 +354,10 @@ impl VoiceAudioStreams for PlatformVoiceStreams {
         self.worker
             .shutdown()
             .map_err(|error| worker_voice_error(&error))
+    }
+
+    fn has_microphone(&self) -> bool {
+        self.microphone
     }
 }
 

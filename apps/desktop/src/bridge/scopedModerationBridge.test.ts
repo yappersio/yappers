@@ -5,6 +5,7 @@ import {
   scopedBanMember,
   scopedKickMember,
   scopedLeaveSpace,
+  scopedSpaceBans,
   scopedSpaceModeration,
   scopedUnbanMember,
   type ScopedOperationResponse,
@@ -36,7 +37,6 @@ const OWNER_MODERATION = {
   canPrune: true,
   canSetNewMemberWait: true,
   newMemberWaitMinutes: 10,
-  bans: [{ accountId: ACCOUNT_ID, banOperationIds: [BAN_OPERATION_ID] }],
 };
 
 beforeEach(() => {
@@ -102,14 +102,14 @@ describe("scopedSpaceModeration", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("returns the parsed standing with its bans", async () => {
+  it("returns the parsed standing", async () => {
     vi.mocked(invoke).mockResolvedValue(OWNER_MODERATION);
     const response = await scopedSpaceModeration(SPACE_ID);
     expect(invoke).toHaveBeenCalledWith("scoped_space_moderation", { spaceId: SPACE_ID });
     expect(response).toEqual(OWNER_MODERATION);
   });
 
-  it("returns a member's standing with no bans", async () => {
+  it("returns a member's standing", async () => {
     const standing = {
       canKick: false,
       canBan: false,
@@ -119,7 +119,6 @@ describe("scopedSpaceModeration", () => {
       canPrune: false,
       canSetNewMemberWait: false,
       newMemberWaitMinutes: 0,
-      bans: [],
     };
     vi.mocked(invoke).mockResolvedValue(standing);
     await expect(scopedSpaceModeration(SPACE_ID)).resolves.toEqual(standing);
@@ -127,17 +126,47 @@ describe("scopedSpaceModeration", () => {
 
   it.each([
     ["extra key", { ...OWNER_MODERATION, isOwner: true }],
-    ["missing flag", { canKick: true, canBan: true, canUnban: true, bans: [] }],
+    ["missing flag", { canKick: true, canBan: true, canUnban: true }],
     ["non-boolean flag", { ...OWNER_MODERATION, canLeave: "no" }],
     ["non-boolean purge flag", { ...OWNER_MODERATION, canPurge: 1 }],
     ["negative wait", { ...OWNER_MODERATION, newMemberWaitMinutes: -1 }],
-    ["bans not an array", { ...OWNER_MODERATION, bans: null }],
-    ["extra ban key", { ...OWNER_MODERATION, bans: [{ accountId: ACCOUNT_ID, banOperationIds: [BAN_OPERATION_ID], at: 1 }] }],
-    ["bad ban accountId", { ...OWNER_MODERATION, bans: [{ accountId: "short", banOperationIds: [BAN_OPERATION_ID] }] }],
-    ["empty banOperationIds", { ...OWNER_MODERATION, bans: [{ accountId: ACCOUNT_ID, banOperationIds: [] }] }],
-    ["bad ban operation id", { ...OWNER_MODERATION, bans: [{ accountId: ACCOUNT_ID, banOperationIds: ["B".repeat(64)] }] }],
+    ["the retired bans key", { ...OWNER_MODERATION, bans: [] }],
   ])("rejects: %s", async (_label, response) => {
     vi.mocked(invoke).mockResolvedValue(response);
     await expect(scopedSpaceModeration(SPACE_ID)).rejects.toThrow();
+  });
+});
+
+describe("scopedSpaceBans", () => {
+  const BAN = { accountId: ACCOUNT_ID, banOperationIds: [BAN_OPERATION_ID], bannedAtMs: 1_800_000_000_000, bannedByAccountId: OPERATION_ID };
+
+  it("pre-validates spaceId before invoking", async () => {
+    await expect(scopedSpaceBans("short")).rejects.toThrow("spaceId is invalid");
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("returns the bans, with when and by whom where this device knows", async () => {
+    vi.mocked(invoke).mockResolvedValue({
+      bans: [BAN, { ...BAN, bannedAtMs: null, bannedByAccountId: null }],
+    });
+    await expect(scopedSpaceBans(SPACE_ID)).resolves.toEqual([
+      BAN,
+      { ...BAN, bannedAtMs: null, bannedByAccountId: null },
+    ]);
+    expect(invoke).toHaveBeenCalledWith("scoped_space_bans", { spaceId: SPACE_ID });
+  });
+
+  it.each([
+    ["extra response key", { bans: [], extra: 1 }],
+    ["bans not an array", { bans: null }],
+    ["extra ban key", { bans: [{ ...BAN, at: 1 }] }],
+    ["missing bannedAtMs", { bans: [{ accountId: ACCOUNT_ID, banOperationIds: [BAN_OPERATION_ID], bannedByAccountId: null }] }],
+    ["bad accountId", { bans: [{ ...BAN, accountId: "short" }] }],
+    ["bad banner id", { bans: [{ ...BAN, bannedByAccountId: "short" }] }],
+    ["negative time", { bans: [{ ...BAN, bannedAtMs: -1 }] }],
+    ["empty banOperationIds", { bans: [{ ...BAN, banOperationIds: [] }] }],
+  ])("rejects: %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(scopedSpaceBans(SPACE_ID)).rejects.toThrow();
   });
 });

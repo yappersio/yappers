@@ -1,6 +1,7 @@
 export const connectionPrivacyMessages = {
   "readFailed": "Couldn't read your connection choice. Private mode is on.",
   "title": "Pick how to connect",
+  "loadFailed": "Couldn't load your connection choice.",
   "standard": "Standard",
   "recommended": "Recommended",
   "standardSpeed": "Fastest calls and file transfers",
@@ -8,8 +9,8 @@ export const connectionPrivacyMessages = {
   "standardIp": "Your contacts can see your IP",
   "private": "Private",
   "privateIp": "Hides your IP from others",
-  "privateRelay": "Always via a Yappers relay",
-  "privateSpeed": "Calls and files can be slower",
+  "privateRelay": "Through independent or Yappers-run relays",
+  "privateSpeed": "Calls and screen shares may lose quality and FPS; files may be slower",
   "privateDefaults": "Previews and wake-up push start off",
   "footer": "You can change this later in Settings → Privacy.",
   "device": "This device’s connection",

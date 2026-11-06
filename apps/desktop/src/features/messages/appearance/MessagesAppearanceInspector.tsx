@@ -1,8 +1,9 @@
-import { ImagePlus, RotateCcw, Undo2 } from "lucide-react";
+import { ImagePlus, Undo2 } from "lucide-react";
 import { CloseIcon } from "../../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
+import { useAppearance } from "../../../shared/theme/useAppearance";
 import { HubSelect } from "../../../shared/ui/overlay/HubSelect";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import { HubFileTrigger } from "../../../shared/ui/primitive/HubFileTrigger";
@@ -32,11 +33,7 @@ import {
   settleAppearancePreview,
 } from "./appearancePresentation";
 import { applyReadabilityGuard } from "./appearanceResolver";
-import {
-  appearanceOverridesBetween,
-  readAppearanceLayer,
-  resolveAppearanceTarget,
-} from "./appearanceTarget";
+import { readAppearanceLayer, resolveAppearanceTarget } from "./appearanceTarget";
 import {
   createManagedImageBackground,
   type ManagedBackgroundImportError,
@@ -45,7 +42,7 @@ import { settleManagedBackgroundImport } from "./managedBackgroundImportHandoff"
 import { managedBackgroundLifecycle } from "./managedBackgroundLifecycle";
 
 // ---------------------------------------------------------------------------
-// Sessions. The Messages route opens the inspector in its context column
+// Sessions. The Workspaces route opens the inspector in its context column
 // (design-system 9.6) and gives each opening a session id; the inspector
 // registers it while mounted, and every asynchronous step checks it still
 // owns that session for that target before it touches the layout.
@@ -98,11 +95,11 @@ type ImportState =
  * content while it is open: Selects, Sliders with formatted values and the
  * background import. Sliders preview live through CSS variables, batched to
  * one frame, and commit on release (P-08); selects commit at once; each
- * commit ends the preview, so the view shows what is stored. Panel opacity
- * and material follow the look and system.
+ * commit ends the preview, so the windows show what is stored. A control
+ * shows only where it changes something: the bubble corner with a bubble
+ * chosen, in a look whose bubbles can round or cut a corner.
  * The Dim slider starts at the readability floor. Blur commits wait for a short pause, so a run of key presses
- * bakes once. Undo restores the layer before the last commit; a panel can
- * preview and commit the inbox appearance.
+ * bakes once. Undo restores the layer before the last commit.
  */
 export function MessagesAppearanceInspector({
   document,
@@ -116,6 +113,7 @@ export function MessagesAppearanceInspector({
   onClose(): void;
 }) {
   const { localeTag, messages } = useI18n();
+  const { effective } = useAppearance();
   const text = messages.messages;
   const commitAppearance = useUiLayoutStore((state) => state.commitAppearance);
   const resolved =
@@ -248,7 +246,7 @@ export function MessagesAppearanceInspector({
     if (current === null) return false;
     const committed = await persistIntent({
       target,
-      expectedLayer: persistedAppearance(document, target, next),
+      expectedLayer: next,
       undoAfterCommit: { target, appearance: structuredClone(current) },
       importReadyAfterCommit,
     });
@@ -430,6 +428,8 @@ export function MessagesAppearanceInspector({
     background: image === null ? draft.background : { ...image, dim: 0 },
   });
   const minimumDim = floors.background.kind === "managed-image" ? floors.background.dim : 0;
+  const corner = bubbleCornerRange(effective.experience);
+  const bubbles = draft.incomingBubbleSurface !== "neutral" || draft.outgoingBubbleSurface !== "neutral";
 
   return (
     <section
@@ -457,7 +457,7 @@ export function MessagesAppearanceInspector({
           <span data-scope="messages-appearance" data-part="target" data-type="caption"
             className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-target"
           >
-            {appearanceTargetLabel(document, target, text)}
+            {appearanceTargetLabel(target, text)}
           </span>
         </span>
         <HubIconButton
@@ -471,42 +471,6 @@ export function MessagesAppearanceInspector({
       <div data-scope="messages-appearance" data-part="body"
         className="hub-has-scope hub-scope-messages-appearance hub-has-part hub-part-body"
       >
-        <Group label={text.appearanceGroupSurface}>
-          <HubSlider
-            label={text.appearanceFrameStrength}
-            value={draft.frameStrength}
-            min={0}
-            max={1}
-            step={0.05}
-            format={formats.percent}
-            onValueChange={(value) => slide("frameStrength", value)}
-            onValueCommit={release}
-          />
-          <HubSelect
-            label={text.appearanceFrameTint}
-            size="sm"
-            value={draft.frameTint}
-            placeholder={text.appearanceFrameTint}
-            options={[
-              { value: "neutral", label: text.appearanceFrameNeutral },
-              { value: "accent", label: text.appearanceFrameAccent },
-            ]}
-            onValueChange={(value) =>
-              choose("frameTint", value as AppearanceConfig["frameTint"])
-            }
-          />
-          <HubSlider
-            label={text.appearancePanelRadius}
-            value={draft.panelRadius}
-            min={0}
-            max={UI_LAYOUT_MAX_RADIUS}
-            step={1}
-            format={formats.pixels}
-            onValueChange={(value) => slide("panelRadius", value)}
-            onValueCommit={release}
-          />
-        </Group>
-
         <Group label={text.appearanceGroupMessages}>
           <HubSelect
             label={text.appearanceIncomingBubble}
@@ -534,28 +498,28 @@ export function MessagesAppearanceInspector({
               )
             }
           />
-          <HubSlider
-            label={text.appearanceBubbleRadius}
-            value={draft.bubbleRadius}
-            min={0}
-            max={UI_LAYOUT_MAX_RADIUS}
-            step={1}
-            format={formats.pixels}
-            onValueChange={(value) => slide("bubbleRadius", value)}
-            onValueCommit={release}
-          />
+          {corner !== null && bubbles && (
+            <HubSlider
+              label={text.appearanceBubbleRadius}
+              value={Math.min(draft.bubbleRadius, corner)}
+              min={0}
+              max={corner}
+              step={1}
+              format={formats.pixels}
+              onValueChange={(value) => slide("bubbleRadius", value)}
+              onValueCommit={release}
+            />
+          )}
         </Group>
 
         <Group label={text.appearanceGroupBackground}>
           <HubSelect
-            label={text.appearanceBackground}
+            label={text.appearanceBackgroundFill}
             size="sm"
             value={backgroundChoice(draft)}
-            placeholder={text.appearanceBackground}
+            placeholder={text.appearanceBackgroundFill}
             options={[
               { value: "none", label: text.appearanceBackgroundNone },
-              { value: "canvas", label: text.appearanceBackgroundCanvas },
-              { value: "muted", label: text.appearanceBackgroundMuted },
               { value: "accent", label: text.appearanceBackgroundAccent },
               ...(image !== null
                 ? [{ value: "managed-image", label: text.appearanceManagedImage }]
@@ -567,10 +531,7 @@ export function MessagesAppearanceInspector({
                   ? { kind: "none" }
                   : value === "managed-image"
                     ? draftRef.current.background
-                    : {
-                        kind: "safe-color",
-                        token: value as "canvas" | "muted" | "accent",
-                      },
+                    : { kind: "safe-color", token: "accent" },
               )
             }
           />
@@ -707,7 +668,7 @@ export function MessagesAppearanceInspector({
   );
 }
 
-type SliderKey = "frameStrength" | "panelRadius" | "bubbleRadius";
+type SliderKey = "bubbleRadius";
 
 /** How long Blur waits after its last change before it commits (and bakes). */
 const BLUR_COMMIT_PAUSE_MS = 300;
@@ -728,13 +689,17 @@ function Group({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-function persistedAppearance(
-  document: UiLayoutDocument,
-  target: MessagesAppearanceTarget,
-  effective: AppearanceConfig,
-): AppearanceConfig | AppearanceOverrides {
-  return effective;
+/**
+ * The bubble corner's range in a look, or null where bubbles keep the look's
+ * own square corners: rounded looks round them, Relay cuts its chamfer.
+ */
+function bubbleCornerRange(experience: string): number | null {
+  if (experience === "pixel" || experience === "terminal") return null;
+  return experience === "relay" ? RELAY_MAX_BUBBLE_CUT : UI_LAYOUT_MAX_RADIUS;
 }
+
+/** Relay's deepest bubble chamfer: deeper cuts eat a one-line bubble's text. */
+const RELAY_MAX_BUBBLE_CUT = 12;
 
 function backgroundChoice(appearance: AppearanceConfig): string {
   return appearance.background.kind === "safe-color"
@@ -747,15 +712,14 @@ function appearanceTargetKey(target: MessagesAppearanceTarget): string {
 }
 
 function appearanceTargetLabel(
-  document: UiLayoutDocument,
   target: MessagesAppearanceTarget,
   copy: {
     appearanceDefaultsTarget: string;
-    appearanceClassicTarget: string;
+    appearanceCanvasTarget: string;
   },
 ): string {
   if (target.scope === "defaults") return copy.appearanceDefaultsTarget;
-  return copy.appearanceClassicTarget;
+  return copy.appearanceCanvasTarget;
 }
 
 function bubbleOptions(copy: {

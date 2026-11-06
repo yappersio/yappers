@@ -45,6 +45,9 @@ export function audioDeviceNotice(
         title: text.noticeAudioDeviceFallback,
         dedupeKey: "audio-device:fallback",
       };
+    case "no_microphone":
+      return { tone: "warning", title: text.noticeNoMicrophone,
+        dedupeKey: "audio-device:no-microphone" };
     case "ready":
       return { tone: "positive", title: text.noticeAudioDeviceBack, dedupeKey: "audio-device:back" };
   }

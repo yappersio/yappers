@@ -44,9 +44,13 @@ export interface ScopedSpaceBan {
   accountId: string;
   /** Every effective ban of `accountId`, ascending: never empty. */
   banOperationIds: string[];
+  /** When the ban was made; `null` while this device does not know. */
+  bannedAtMs: number | null;
+  /** Who banned `accountId`; `null` while this device does not know. */
+  bannedByAccountId: string | null;
 }
 
-/** What the local account may do about one Space's membership: `canKick`, `canBan` and `canUnban` are its own permission bits (the owner holds every one), and every member but the owner may leave. `bans` is empty unless `canUnban`. `canPurge` is its `delete_others_messages` bit, `canPrune` that and `manage_channels`, `canSetNewMemberWait` its `manage_space` bit; `newMemberWaitMinutes` is the Space's new-member wait, 0 for off. */
+/** What the local account may do about one Space's membership: `canKick`, `canBan` and `canUnban` are its own permission bits (the owner holds every one), and every member but the owner may leave. `canPurge` is its `delete_others_messages` bit, `canPrune` that and `manage_channels`, `canSetNewMemberWait` its `manage_space` bit; `newMemberWaitMinutes` is the Space's new-member wait, 0 for off. */
 export interface ScopedSpaceModeration {
   canKick: boolean;
   canBan: boolean;
@@ -56,7 +60,6 @@ export interface ScopedSpaceModeration {
   canPrune: boolean;
   canSetNewMemberWait: boolean;
   newMemberWaitMinutes: number;
-  bans: ScopedSpaceBan[];
 }
 
 /** How far back a purge reaches: the last hour, day or week, or every message. */
@@ -93,8 +96,10 @@ export type { ScopedOperationResponse, ScopedOperationsResponse };
 
 function parseScopedSpaceBan(value: unknown): ScopedSpaceBan {
   const ban = record(value, "Scoped space ban");
-  exactKeys(ban, ["accountId", "banOperationIds"], "Scoped space ban");
+  exactKeys(ban, ["accountId", "banOperationIds", "bannedAtMs", "bannedByAccountId"], "Scoped space ban");
   assertScopedId(ban.accountId, "accountId");
+  if (ban.bannedAtMs !== null) assertSafeCount(ban.bannedAtMs, "Scoped space ban bannedAtMs");
+  if (ban.bannedByAccountId !== null) assertScopedId(ban.bannedByAccountId, "bannedByAccountId");
   const banOperationIds = array(ban.banOperationIds, "Scoped space ban banOperationIds").map(
     (operationId) => {
       assertScopedId(operationId, "banOperationId");
@@ -104,7 +109,12 @@ function parseScopedSpaceBan(value: unknown): ScopedSpaceBan {
   if (banOperationIds.length === 0) {
     throw new BridgeValidationError("Scoped space ban banOperationIds is invalid");
   }
-  return { accountId: ban.accountId, banOperationIds };
+  return {
+    accountId: ban.accountId,
+    banOperationIds,
+    bannedAtMs: ban.bannedAtMs,
+    bannedByAccountId: ban.bannedByAccountId,
+  };
 }
 
 function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
@@ -120,7 +130,6 @@ function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
       "canPrune",
       "canSetNewMemberWait",
       "newMemberWaitMinutes",
-      "bans",
     ],
     "Scoped space moderation response",
   );
@@ -136,7 +145,6 @@ function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
     "Scoped space moderation newMemberWaitMinutes",
     U16_MAX,
   );
-  const bans = array(response.bans, "Scoped space moderation bans").map(parseScopedSpaceBan);
   return {
     canKick: response.canKick,
     canBan: response.canBan,
@@ -146,7 +154,6 @@ function parseScopedSpaceModeration(value: unknown): ScopedSpaceModeration {
     canPrune: response.canPrune,
     canSetNewMemberWait: response.canSetNewMemberWait,
     newMemberWaitMinutes: response.newMemberWaitMinutes,
-    bans,
   };
 }
 
@@ -357,4 +364,14 @@ export async function scopedLeaveSpace(spaceId: string): Promise<ScopedOperation
 export async function scopedSpaceModeration(spaceId: string): Promise<ScopedSpaceModeration> {
   assertScopedId(spaceId, "spaceId");
   return invoke<unknown>("scoped_space_moderation", { spaceId }).then(parseScopedSpaceModeration);
+}
+
+/** The Space's banned accounts, ascending by account id. Needs the ban or unban permission. */
+export async function scopedSpaceBans(spaceId: string): Promise<ScopedSpaceBan[]> {
+  assertScopedId(spaceId, "spaceId");
+  return invoke<unknown>("scoped_space_bans", { spaceId }).then((value) => {
+    const response = record(value, "Scoped space bans response");
+    exactKeys(response, ["bans"], "Scoped space bans response");
+    return array(response.bans, "Scoped space bans").map(parseScopedSpaceBan);
+  });
 }

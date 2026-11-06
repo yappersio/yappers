@@ -41,6 +41,7 @@ import { createScopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 
 vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 vi.mock("../../bridge/scopedAttachmentsBridge", () => ({
+  SCOPED_FETCH_CANCELLED_CODE: "attachment_fetch_cancelled",
   scopedSendAttachments: vi.fn(),
   scopedFetchAttachment: vi.fn(),
   scopedExportAttachment: vi.fn(),

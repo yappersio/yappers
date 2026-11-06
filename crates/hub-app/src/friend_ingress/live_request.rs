@@ -33,7 +33,7 @@ impl FriendRequestIngress {
             }
         })
         .map_err(|error| {
-            tracing::debug!(?error, "live request staging could not commit");
+            tracing::info!(outcome = "dropped", reason = %error, "friend request: live intake");
             FriendRequestServiceError::Rejected("invalid live request")
         })
     }
@@ -55,6 +55,18 @@ impl FriendRequestIngress {
         let admit = known
             || self.admits_request_source(account, request.sender, body.ext.work.as_ref(), now);
         let staged = repo.stage_live_request(prepared, admit)?;
+        // Test 0.0.1 #62: every live request's intake shows in the log.
+        let outcome = match staged {
+            hub_store::mailbox::requests::LiveRequestStage::Staged => "staged",
+            hub_store::mailbox::requests::LiveRequestStage::Duplicate => "duplicate",
+            hub_store::mailbox::requests::LiveRequestStage::Refused => "dropped",
+        };
+        tracing::info!(
+            peer = %crate::latency_trace::Short(request.sender.as_bytes()),
+            outcome,
+            reason = if admit { "none" } else { "request_setting_or_work" },
+            "friend request: live intake"
+        );
         if admit && staged == hub_store::mailbox::requests::LiveRequestStage::Staged {
             self.app.signal_mailbox_work(account);
         }

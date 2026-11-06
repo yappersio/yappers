@@ -10,6 +10,7 @@ import { uiSound } from "../../app/sounds/uiSounds";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout, type HubCalloutTone } from "../../shared/ui/primitive/HubCallout";
 import { HubSurface } from "../../shared/ui/primitive/HubSurface";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileSettingsPage, MobileSettingsRow } from "../../mobile/MobileSettingsPage";
@@ -19,17 +20,20 @@ export function SettingsPage({
   titleId,
   title,
   description,
+  info,
   actions,
   children,
 }: {
   titleId: string;
   title: string;
   description?: string;
+  /** The title's (?) when it names one of our own terms (`HubTermTip`). */
+  info?: ReactNode;
   /** The reserved action bar (a section's own buttons). */
   actions?: ReactNode;
   children: ReactNode;
 }) {
-  if (isMobileRuntime()) return <MobileSettingsPage titleId={titleId} title={title} description={description} actions={actions}>{children}</MobileSettingsPage>;
+  if (isMobileRuntime()) return <MobileSettingsPage titleId={titleId} title={title} description={description} info={info} actions={actions}>{children}</MobileSettingsPage>;
   return (
     <section
       className="settings-page hub-has-scope hub-scope-settings-page hub-has-part hub-part-root"
@@ -42,6 +46,7 @@ export function SettingsPage({
       >
         <h2 id={titleId} data-type="page-title">
           {title}
+          {info}
         </h2>
         {description !== undefined && <p data-scope="settings-page" data-part="description" data-type="body"
           className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-description"
@@ -133,6 +138,7 @@ export function SettingsSaveBar({
 
 export function SettingsGroup({
   title,
+  info,
   description,
   footer,
   children,
@@ -144,12 +150,14 @@ export function SettingsGroup({
    * heading right above it would be a duplicated, not a described, name.
    */
   title?: string;
+  /** The title's (?) when it names one of our own terms (`HubTermTip`). */
+  info?: ReactNode;
   description?: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
   className?: string;
 }) {
-  if (isMobileRuntime()) return <MobileSettingsGroup title={title} description={description} footer={footer} className={className}>{children}</MobileSettingsGroup>;
+  if (isMobileRuntime()) return <MobileSettingsGroup title={title} info={info} description={description} footer={footer} className={className}>{children}</MobileSettingsGroup>;
   return (
     <HubSurface
       as="section"
@@ -162,6 +170,7 @@ export function SettingsGroup({
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-panel-title"
           >
             {title}
+            {info}
           </h3>
         )
       }
@@ -185,12 +194,15 @@ export function SettingsGroup({
 
 export function SettingsRow({
   label,
+  info,
   htmlFor,
   description,
   wide = false,
   children,
 }: {
   label: ReactNode;
+  /** The label's (?) when it names one of our own terms (`HubTermTip`); it sits outside the label. */
+  info?: ReactNode;
   /** The id of the row's one focusable control; omit for a control that names itself (a group of radios). */
   htmlFor?: string;
   description?: ReactNode;
@@ -203,7 +215,7 @@ export function SettingsRow({
 }) {
   if (isMobileRuntime()) {
     return (
-      <MobileSettingsRow label={label} htmlFor={htmlFor} description={description} wide={wide}>
+      <MobileSettingsRow label={label} info={info} htmlFor={htmlFor} description={description} wide={wide}>
         {children}
       </MobileSettingsRow>
     );
@@ -215,13 +227,18 @@ export function SettingsRow({
       <div data-scope="settings-page" data-part="row-label"
         className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row-label"
       >
-        {htmlFor === undefined ? (
-          <span data-type="row-title">{label}</span>
-        ) : (
-          <label htmlFor={htmlFor} data-type="row-title">
-            {label}
-          </label>
-        )}
+        <span data-scope="settings-page" data-part="row-heading"
+          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row-heading"
+        >
+          {htmlFor === undefined ? (
+            <span data-type="row-title">{label}</span>
+          ) : (
+            <label htmlFor={htmlFor} data-type="row-title">
+              {label}
+            </label>
+          )}
+          {info}
+        </span>
         {description !== undefined && (
           <p data-scope="settings-page" data-part="row-description" data-type="caption"
             className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-row-description"
@@ -241,7 +258,13 @@ export function SettingsRow({
 
 export type SettingsResultTone = "success" | "warning" | "error";
 
-/** Replaces the repeated `settings-result-*` paragraph every section used to hand-roll. */
+const RESULT_TONE: Record<SettingsResultTone, HubCalloutTone> = {
+  success: "positive",
+  warning: "warning",
+  error: "danger",
+};
+
+/** An outcome in a settings card, in the app's one notice (`HubCallout`, #134). */
 export function SettingsResult({
   tone,
   icon,
@@ -256,21 +279,10 @@ export function SettingsResult({
     if (tone === "success") uiSound("successToast");
   }, [tone]);
   return (
-    <p
-      data-scope="settings-page"
-      data-part="result"
-      data-tone={tone}
-      role={tone === "error" ? "alert" : "status"}
-      className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-result"
+    <HubCallout tone={RESULT_TONE[tone]} icon={icon} role={tone === "error" ? "alert" : "status"}
+      data-settings-result={tone}
     >
-      {icon !== undefined && (
-        <span aria-hidden="true" data-scope="settings-page" data-part="result-icon"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-result-icon"
-        >
-          {icon}
-        </span>
-      )}
       {children}
-    </p>
+    </HubCallout>
   );
 }

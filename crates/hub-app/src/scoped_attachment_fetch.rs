@@ -570,7 +570,12 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
             ciphertext_blob_hash: reference.ciphertext_blob_hash,
             ciphertext_bytes: reference.ciphertext_bytes,
         });
-    let (custody, provider_account_id) = fetch_and_keep(
+    let started = std::time::Instant::now();
+    tracing::info!(
+        bytes = reference.ciphertext_bytes,
+        "scoped attachment fetch: started"
+    );
+    let fetched = fetch_and_keep(
         &app,
         endpoint,
         blobs,
@@ -590,7 +595,24 @@ pub(crate) async fn fetch_scoped_attachment_ciphertext(
             .flatten()
         },
     )
-    .await?;
+    .await;
+    let (custody, provider_account_id) = match fetched {
+        Ok(fetched) => fetched,
+        Err(error) => {
+            tracing::info!(
+                bytes = reference.ciphertext_bytes,
+                elapsed = ?started.elapsed(),
+                ?error,
+                "scoped attachment fetch: failed"
+            );
+            return Err(error.into());
+        }
+    };
+    tracing::info!(
+        bytes = reference.ciphertext_bytes,
+        elapsed = ?started.elapsed(),
+        "scoped attachment fetch: finished"
+    );
     let own = matches!(
         custody,
         PhysicalBlobOwnerKind::ScopedAttachment(_)
@@ -989,6 +1011,11 @@ async fn fetch_with_targeted_retry(
         )
         .await
         else {
+            tracing::info!(
+                room = ?room_id,
+                holder = ?holder_account_id,
+                "scoped attachment fetch: no session could be asked for to reach the holder"
+            );
             return first_attempt;
         };
         Some(service)
@@ -1582,6 +1609,31 @@ async fn install_custody(
     drop(blob_operation);
     crate::content_resource_policy::note_copy_arrived(app, ciphertext_bytes);
     Ok(())
+}
+
+/// What a cancelled fetch leaves of `hash`: a dropped transfer keeps its
+/// partial ciphertext for an hour to resume. Under the physical-blob barrier,
+/// a blob no owner or collection record names yet is a partial nothing keeps,
+/// so it goes now (`FilesystemBlobStore::discard_partial_space_blob`,
+/// which never touches a complete blob). Best effort.
+pub(crate) async fn discard_partial_ciphertext(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    hash: CiphertextBlobHash,
+) {
+    let _operation = app.acquire_physical_blob_operation().await;
+    let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+    match crate::run_store_work(|| app.store().physical_blobs().get(key)) {
+        Ok(None) => {}
+        Ok(Some(_)) => return,
+        Err(error) => {
+            tracing::warn!(?error, "cancelled download cleanup could not read custody");
+            return;
+        }
+    }
+    if let Err(error) = blobs.discard_partial_space_blob(hash).await {
+        tracing::warn!(?error, "cancelled download cleanup deferred");
+    }
 }
 
 /// See this module's own "Waking the projection" doc.

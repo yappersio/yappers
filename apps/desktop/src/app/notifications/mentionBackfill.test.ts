@@ -1,7 +1,6 @@
 import { expect, it } from "vitest";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
-import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
-import { backfillCandidates, backfillMentions } from "./mentionBackfill";
+import { backfillMentions } from "./mentionBackfill";
 import { channelMessageCursor } from "./inboxModel";
 const message = (i: number, extra = {}) =>
   ({
@@ -13,14 +12,6 @@ const message = (i: number, extra = {}) =>
     reactions: [],
     ...extra,
   }) as unknown as ScopedMessage;
-it("only unread text channels qualify, including role/everyone candidates", () => {
-  const channels = [
-    { channelType: "text", unreadCount: 0 },
-    { channelType: "text", unreadCount: 3 },
-    { channelType: "voice", unreadCount: 4 },
-  ] as ScopedChannelSummary[];
-  expect(backfillCandidates(channels)).toEqual([channels[1]]);
-});
 it("backfills at most twenty old unread mentions, replies and roles", () => {
   const input = {
     page: Array.from({ length: 40 }, (_, i) => message(i + 1)),

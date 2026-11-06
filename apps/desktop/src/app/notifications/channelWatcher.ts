@@ -2,6 +2,7 @@ import { groupNotificationsSilent } from "./groupNotificationPolicy";
 import { beginChannelLook } from "./channelLookActivity";
 import { isChannelMuted, isSpaceMuted } from "./notificationPreferences";
 import { groupDataSnapshot } from "../../features/groups/groupData";
+import { contactNamer, groupLabel } from "../../features/groups/groupMembers";
 import { readChatPreferences } from "../../features/groups/chatPreferences";
 // New messages in Space channels (plan slice T5). Each `spaceChannel` invalidation names a channel
 // whose messages, reactions, pins or voice presence changed; the watcher reads the channel's newest
@@ -29,6 +30,7 @@ import {
   scopedMemberNames,
 } from "../../features/scopedSpaces/scopedTimelineAdapter";
 import { rememberBounded } from "./boundedMemory";
+import { logSuppressed } from "./notificationGateLog";
 import { detectNewChannelMessages, type ChannelSeen } from "./channelMessages";
 import { mentionsAny } from "./mentions";
 import { channelIsSilent, decideChannelMessage } from "./notificationDecision";
@@ -100,7 +102,10 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
             (g) => g.groupId === spaceId && g.textChannelId === channelId,
           )
         : null;
-    if (groupNotificationsSilent(group, readChatPreferences(context.accountId).muted)) return;
+    if (groupNotificationsSilent(group, readChatPreferences(context.accountId).muted)) {
+      logSuppressed("channelMessage", "group_silent");
+      return;
+    }
     if (channel === null || channel.channelType !== "text") return;
     if (space !== null && (!space.isMember || space.archived)) return;
 
@@ -117,9 +122,14 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
     rememberBounded(seen, key, result.seen, MAX_WATCHED_CHANNELS);
     // Late-synced history leaves the channel to the mention catch-up rather than counting as live.
     if (!result.late) observed();
+    else logSuppressed("channelMessage", "late_history");
     if (result.fresh.length === 0) return;
 
     const names = ownNames(spaceId, account.displayName);
+    // An unnamed group goes by its members' names, as the list names it.
+    const groupName = group
+      ? groupLabel(group, contactNamer(account.contacts), deps.environment.copy().untitledGroup)
+      : null;
     // A reply to one of the reader's own messages mentions it too (test round 1, T20), as a
     // Discord reply pings the author it answers. A newcomer on probation mentions nobody (6e E3).
     const mentions = (message: ScopedMessage) =>
@@ -146,7 +156,10 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
       notificationLevelsStore.getState(),
       spaceId,
     );
-    if (level === "nothing" || (level === "mentions" && !mention)) return;
+    if (level === "nothing" || (level === "mentions" && !mention)) {
+      logSuppressed(mention ? "mention" : "channelMessage", `level_${level}`);
+      return;
+    }
     const members = deps.queryStore.getState().entries[scopedMembersKey(spaceId)];
     for (const message of deps.emit ? [...result.fresh].reverse() : [subject]) {
       const messageMention = mentions(message);
@@ -167,11 +180,18 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
       });
       context.deliver(
-        message === subject ? messageDelivery : { toast: false, sound: null },
+        message === subject
+          ? context.messageDelivery(
+              messageDelivery,
+              message.createdAtMs,
+              message.receivedAtMs ?? null,
+              { kind: "channel", spaceId, channelId },
+            )
+          : { toast: false, sound: null },
         {
           ...channelNotice(deps.environment.copy(), {
-            spaceName: group?.name ?? space?.name ?? null,
-            channelName: group ? group.name : channel.name,
+            spaceName: groupName ?? space?.name ?? null,
+            channelName: groupName ?? channel.name,
             // Without a known name, show the text without an id prefix.
             sender: author.kind === "id" ? null : author.name,
             text: scopedExcerpt(message),

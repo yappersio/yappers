@@ -8,7 +8,6 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { accountFingerprint } from "../../shared/format/accountFingerprint";
 import type { ExperienceId } from "../../shared/theme/experiences";
 
 import { MeshFoot, ScopedMemberPanel } from "./ScopedMemberPanel";
@@ -79,7 +78,6 @@ const SPACE_ID = "a".repeat(64);
 const OWNER_ACCOUNT_ID = "b".repeat(64);
 const LOCAL_ACCOUNT_ID = "c".repeat(64);
 const OTHER_ACCOUNT_ID = "d".repeat(64);
-const BANNED_ACCOUNT_ID = "e".repeat(64);
 const ADMIN_ACCOUNT_ID = "7".repeat(64);
 const MODERATORS_ROLE_ID = "9".repeat(64);
 const HELPERS_ROLE_ID = "8".repeat(64);
@@ -147,7 +145,6 @@ const ownerStanding: ScopedSpaceModeration = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
-  bans: [{ accountId: BANNED_ACCOUNT_ID, banOperationIds: ["f".repeat(64)] }],
 };
 
 const memberStanding: ScopedSpaceModeration = {
@@ -159,7 +156,6 @@ const memberStanding: ScopedSpaceModeration = {
   canPrune: false,
   canSetNewMemberWait: false,
   newMemberWaitMinutes: 0,
-  bans: [],
 };
 
 function moderationEntry(moderation: ScopedSpaceModeration): ScopedSpaceModerationEntry {
@@ -347,21 +343,10 @@ describe("ScopedMemberPanel moderation", () => {
     expect(html).toContain(memberActionsLabel(OWNER_ACCOUNT_ID, LOCAL_ACCOUNT_ID));
   });
 
-  it("shows who is banned, with Unban, only to an account that may unban", () => {
+  it("keeps the banned list out of the member list, whoever the reader is (0.0.1 test #93)", () => {
     const owner = render(true, ownerViewEntry, moderationEntry(ownerStanding));
-    expect(owner).toContain(">Banned<");
-    // An account this device holds no name of is told apart by its account code.
-    expect(owner).toContain(`aria-label="Account code ${accountFingerprint(BANNED_ACCOUNT_ID)}, copy the full code"`);
-    expect(owner).toContain(`aria-label="Unban ${accountFingerprint(BANNED_ACCOUNT_ID)}"`);
-
-    const member = render(false, readyEntry, moderationEntry(memberStanding));
-    expect(member).not.toContain(">Banned<");
-    expect(member).not.toContain("Unban");
-  });
-
-  it("leaves the banned group out while no one is banned", () => {
-    const html = render(true, ownerViewEntry, moderationEntry({ ...ownerStanding, bans: [] }));
-    expect(html).not.toContain(">Banned<");
+    expect(owner).not.toContain(">Banned<");
+    expect(owner).not.toContain("Unban");
   });
 
   it("shows the standing's own error in the panel's notice when it could not be read", () => {
@@ -452,7 +437,6 @@ describe("ScopedMemberPanel roles and Admins", () => {
     canPrune: false,
     canSetNewMemberWait: false,
     newMemberWaitMinutes: 0,
-    bans: [],
   };
 
   it("tags an Admin, and a member by the first role they hold", () => {
@@ -585,7 +569,7 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain("24 ms");
   });
 
-  it("draws Relay's Peers panel: the link map, the online count and the path column, no foot", () => {
+  it("draws Relay's Peers panel: the link map and the online count, no path column, no foot", () => {
     stub.experience = "relay";
     stub.presence = presence;
     const html = render(false);
@@ -594,8 +578,8 @@ describe("ScopedMemberPanel in each concept", () => {
     expect(html).toContain('data-section="online"');
     expect(html).not.toContain('data-part="foot"');
     expect(html).toMatch(/data-part="count"[^>]*>.*03.*\/3/);
-    expect(html).toContain("<b>Direct</b>");
-    expect(html).toContain("<b>Relay</b>");
+    expect(html).not.toContain("<b>Direct</b>");
+    expect(html).not.toContain("<b>Relay</b>");
   });
 
   it("draws a Members panel elsewhere: no map, grouped by presence, the concept's foot", () => {
@@ -827,7 +811,7 @@ describe("ScopedMemberSections windowing", () => {
     const { items, html } = renderWindowed(null);
     expect(items).toHaveLength(201);
     expect(html).toContain("data-windowed");
-    expect(html).toContain(`height:${metrics.head + 200 * metrics.row + 20}px`);
+    expect(html).toContain(`height:${metrics.head + 200 * metrics.row}px`);
     const rows = html.split('data-part="row"').length - 1;
     expect(rows).toBeGreaterThan(10);
     expect(rows).toBeLessThan(40);

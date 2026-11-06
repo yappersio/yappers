@@ -1,11 +1,12 @@
 // Title strip parts (design-system 9.4) that are not regions of their own:
 // the brand node (the nav drawer's toggle below 900 px, then the `Wordmark`
-// slot, which is the Home link in the layouts that ask for it) and the search
-// icon button, which opens the command palette. Its shortcut lives in the tooltip. The
+// slot, which is the Home link in the layouts that ask for it), the search
+// icon button, which opens the command palette (its shortcut lives in the tooltip), and the
+// activity toggle, in one place on every page (0.0.1 test #35, #138). The
 // system navigation, switcher, status and window controls are their own
 // modules.
 
-import { Menu, Search } from "lucide-react";
+import { Activity, Menu, Search } from "lucide-react";
 import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef } from "react";
 import { Link, useLocation } from "react-router";
@@ -88,6 +89,30 @@ export function HeaderSearch() {
       aria-controls={open ? "command-palette" : undefined}
       data-focus-origin="command-shortcut"
       onClick={() => toggleCommandPalette(trigger.current)}
+    />
+  );
+}
+
+/**
+ * The activity toggle, right of the search and Downloads, on every page (0.0.1 test #138): it
+ * shows and hides the context column, the route's own panel where it has one, else the shell's
+ * network panel (the connection, the devices, the recent activity). It never comes and goes, so
+ * the title bar keeps one layout on every route.
+ */
+export function HeaderActivityToggle({ shown, docked, onToggle }: {
+  shown: boolean; docked: boolean; onToggle(): void;
+}) {
+  const { messages } = useI18n();
+  const text = messages.shell.context;
+  return (
+    <HubIconButton
+      data-shell-part="context-toggle"
+      data-chrome="plain"
+      label={shown ? text.hide : text.show}
+      pressed={shown}
+      aria-controls={shown && docked ? "hub-shell-context" : undefined}
+      icon={<Activity size={16} aria-hidden="true" />}
+      onClick={onToggle}
     />
   );
 }

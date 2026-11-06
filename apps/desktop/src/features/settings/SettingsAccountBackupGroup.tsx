@@ -1,6 +1,5 @@
 import { applyBackupBuddyStatus } from "../backup/backupBuddyStore";
 import { useRootPassword } from "../lock/useRootPassword";
-import { BackupProtectionStatus } from "../../shared/backup/BackupBuddyProfile";
 import { backupBuddyStore, openBackupBuddy, refreshBackupBuddies } from "../backup/backupBuddyStore";
 import { useStore } from "zustand";
 import { useEffect, useRef, useState } from "react";
@@ -11,6 +10,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { lastSeenAgo } from "../../shared/presence/personPresence";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { openRestoreAsk, restoreAskStore } from "../restore/restoreAskStore";
@@ -21,6 +21,7 @@ import {
   setBackupFriendsEnabled,
   type AccountBackupImportResult, type AccountBackupStatus, type AccountExportResult, type BackupBuddyStatus,
 } from "./accountStateExport";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
 
@@ -164,16 +165,14 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
   const lastBackup = ownBackup === null ? null : relativeAgo(nowMs, ownBackup.createdAtMs, localeTag);
 
   return <>
-    <BackupProtectionStatus />
     <SettingsGroup title={text.accountBackupTitle} description={text.accountBackupWarning}>
       <SettingsRow label={messages.devices.restore.ask.settingsEntry}
         description={restore === null ? undefined : messages.devices.restore.ask.summary[restore]}>
         <HubButton variant="secondary" onClick={openRestoreAsk}>{messages.devices.restore.askFriend}</HubButton>
       </SettingsRow>
-      {status !== null && <p data-scope="settings-page" data-part="note" data-type="caption"
-        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
+      {status !== null && <HubCallout tone="info">
         {ownBackup === null ? text.accountBackupNone : lastBackup === null ? text.accountBackupLast(text.accountBackupJustNow) : text.accountBackupLast(lastBackup)}
-      </p>}
+      </HubCallout>}
       {status?.waitingForUnlock === true && <SettingsResult tone="warning">{text.accountBackupWaitingUnlock}</SettingsResult>}
       {status?.unverified === true && <SettingsResult tone="warning">{text.accountBackupUnverified}</SettingsResult>}
       {friendBackups && <HubButton onClick={() => void backUpNow()} disabled={busy !== null}>{busy === "backup" ? text.accountBackupBackingUp : text.accountBackupBackUpNow}</HubButton>}
@@ -200,21 +199,20 @@ export function SettingsAccountBackupGroup({ accountId }: { accountId: string })
       {failure !== null && <SettingsResult tone="error">{failure}</SettingsResult>}
       {password.prompt}
     </SettingsGroup>
-    <SettingsGroup title={text.accountBackupBuddiesTitle} description={text.accountBackupBuddiesDescription}>
+    <SettingsGroup title={text.accountBackupBuddiesTitle} info={<HubTermTip term="trustedFriend" />}
+      description={text.accountBackupBuddiesDescription}>
       {/* The no-guarantee warning leads the backup group above; the switch does not repeat it. */}
       <HubSwitch checked={friendBackups} disabled={status === null || busy !== null} label={text.accountBackupFriendsToggle}
         onCheckedChange={toggleFriendBackups} />
       {friendBackups && (friends.length === 0 && others.length === 0
-        ? <p data-scope="settings-page" data-part="note" data-type="caption"
-          className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">{text.accountBackupNoFriends}</p>
+        ? <HubCallout tone="info">{text.accountBackupNoFriends}</HubCallout>
         : <>
           {friends.map((friend) => buddySwitch(friend.accountId, friend.profile?.displayName ?? friend.accountId.slice(0, 12)))}
           {others.map((buddy) => buddySwitch(buddy.accountId, buddy.accountId.slice(0, 12)))}
         </>)}
-      {status !== null && status.heldForOthers > 0 && <p data-scope="settings-page" data-part="note" data-type="caption"
-        className="hub-has-scope hub-scope-settings-page hub-has-part hub-part-note">
+      {status !== null && status.heldForOthers > 0 && <HubCallout tone="info">
         {text.accountBackupHeldTotal(status.heldForOthers, formatBytes(status.heldBytes, localeTag, messages.common.units))}
-      </p>}
+      </HubCallout>}
     </SettingsGroup>
   </>;
 }

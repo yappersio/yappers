@@ -2,15 +2,14 @@
 // the mockup's geometry block, docs/design/mockups/horizon/index.html): one
 // circle of radius 3200 px whose apex sits 50 px below the window's top,
 // centred on the window. The limb is drawn on it, the Space beacons stand on
-// it with fisheye spacing, the glint turns about its pivot and a portal rolls
-// the world about the same pivot. Pure functions of the window width (CSS
-// px); nothing here reads layout.
+// it with fisheye spacing and the glint turns about its pivot. Pure functions
+// of the window width (CSS px); nothing here reads layout.
 
 /** The arc's apex below the window's top (`--horizon-apex`). */
 export const APEX_Y = 50;
 /** The globe's radius (`--globe-radius`). */
 const GLOBE_R = 3_200;
-/** The pivot's height: the world rolls and the glint turns about (W / 2, PIVOT_Y). */
+/** The pivot's height: the glint turns about (W / 2, PIVOT_Y). */
 const PIVOT_Y = APEX_Y + GLOBE_R;
 /** The mockup's window. */
 const REFERENCE = { w: 1_440 } as const;
@@ -20,8 +19,8 @@ const LIMB_OVERHANG = 60;
 /** The earth shade closes this far down (`L ... 420`). */
 export const LIMB_SHADE_BOTTOM = 420;
 
-export const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
-export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
+const clamp01 = (value: number): number => Math.max(0, Math.min(1, value));
+const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
 
 /** The height of the arc at `x` in a window `width` wide. */
 export function arcY(x: number, width: number): number {
@@ -192,7 +191,7 @@ export function poseProperties(pose: BeaconPose): Record<string, string> {
 
 // ---------------------------------------------------------------------------
 // The world's frame: each place is framed so its horizon sits on the apex.
-// Worlds are baked taller than the window (a bleed above and below) so a
-// portal can roll them about the pivot without showing their edges.
+// Worlds are baked taller than the window (a bleed above and below); every
+// stage that shows one places it by the same bleed.
 
 export const WORLD_BLEED = { top: 96, bottom: 64 } as const;

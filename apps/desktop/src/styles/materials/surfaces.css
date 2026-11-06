@@ -5,16 +5,6 @@
   --hub-material-filter-floating: none;
 }
 
-:root[data-mobile-runtime] .hub-glass-surface {
-  background: var(--hub-material-reduced-fill);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-}
-
-:root[data-mobile-runtime] .hub-glass-surface::before {
-  content: none;
-}
-
 :root[data-hub-material="solid"] {
   --hub-material-filter-soft: none;
   --hub-material-filter-floating: none;
@@ -24,13 +14,10 @@
   --hub-material-interactive-fill: var(--hub-surface-interactive);
 }
 
-:root[data-hub-material="clear"] {
+/* Tinted glass has no frost: the tint thickens instead. */
+:root[data-hub-material="tinted"] {
   --hub-material-filter-soft: none;
   --hub-material-filter-floating: none;
-  --hub-material-stage-fill: var(--hub-surface-content-muted);
-  --hub-material-soft-fill: var(--hub-surface-content-muted);
-  --hub-material-floating-fill: var(--hub-surface-content);
-  --hub-material-interactive-fill: var(--hub-surface-interactive);
 }
 
 @media (prefers-reduced-transparency: reduce) {
@@ -58,9 +45,18 @@
   }
 }
 
-.hub-exp-lens {
+/* Aperture's frosted channel header blurs the history scrolling under it in every frame: only with
+   the glass material, on a desktop, and never under reduced transparency. Elsewhere its 0.76-0.8
+   frost stands alone. */
+:root[data-hub-material="glass"]:not([data-mobile-runtime]).hub-exp-lens {
   .hub-scope-channel-header.hub-part-root {
 
     --hub-material-skins-spaces-5: blur(18px) saturate(1.6);
+  }
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-hub-material="glass"]:not([data-mobile-runtime]).hub-exp-lens .hub-scope-channel-header.hub-part-root {
+    --hub-material-skins-spaces-5: none;
   }
 }

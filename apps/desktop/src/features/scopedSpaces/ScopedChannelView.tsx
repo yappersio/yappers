@@ -80,6 +80,8 @@ export interface ScopedChannelViewProps {
   spaceId: string;
   spaceName: string;
   composerPlaceholder?: string;
+  /** A group chat's one channel: the start greets the group, not a channel (test 0.0.1 #78). */
+  group?: boolean;
   place: PlaceRef;
   channel: ScopedChannelSummary;
   entry: ScopedQueryEntry | null;
@@ -148,6 +150,7 @@ export const ScopedChannelView = memo(function ScopedChannelView({
   spaceId,
   spaceName,
   composerPlaceholder,
+  group = false,
   place,
   channel,
   entry,
@@ -349,9 +352,10 @@ export const ScopedChannelView = memo(function ScopedChannelView({
         channel={{ id: channelId, name: channel.name }}
         space={{ id: spaceId, name: spaceName }}
         place={place}
+        group={group}
       />
     ),
-    [channel.name, channelId, place, spaceId, spaceName],
+    [channel.name, channelId, group, place, spaceId, spaceName],
   );
 
   // An empty channel the reader can write in puts the caret in the composer.

@@ -83,8 +83,6 @@ export const SCREEN_SHARE_ERROR_CODES = [
   "screen_share_capture_failed",
 ] as const;
 
-export type ScreenShareErrorCode = (typeof SCREEN_SHARE_ERROR_CODES)[number];
-
 /** The size presets, smallest first; "source" is the display's own size, up to 1440p. */
 export const SHARE_RESOLUTIONS = ["p720", "p1080", "p1440", "source"] as const;
 export type ShareResolution = (typeof SHARE_RESOLUTIONS)[number];
@@ -171,6 +169,17 @@ export interface StreamSettings {
   fps: number;
   audio: boolean;
   source: StreamSource;
+}
+
+/**
+ * The encoder a share runs on, for the log (test 0.0.1 #47): its WebCodecs codec string, whether
+ * it was asked to run in hardware (a choice the probe made only where the webview has one), and
+ * whether it makes two temporal layers.
+ */
+export interface EncoderReport {
+  codecString: string;
+  hardware: boolean;
+  temporalLayers: boolean;
 }
 
 /** What going live, or changing a live share, asks for. */
@@ -806,13 +815,15 @@ async function stopShare(): Promise<void> {
 export async function startScreenShare(
   settings: ShareSettings,
   handlers: SharerHandlers,
+  encoder: EncoderReport,
 ): Promise<ShareHandle> {
   const argument = shareSettingsArgument(settings);
   const channel = sharerChannel(handlers);
   let generation: string;
   try {
     generation = parseStarted(
-      await invoke<unknown>("screen_share_start", { settings: argument, events: channel.events }),
+      await invoke<unknown>("screen_share_start",
+        { settings: argument, events: channel.events, encoder }),
     );
   } catch (error) {
     channel.refused();

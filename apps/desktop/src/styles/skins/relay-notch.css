@@ -81,18 +81,14 @@
     --_line: var(--hub-danger);
   }
 
-  /* A message bubble of the soft or accent appearance: its edge colour, the bubble's notch. */
-  .hub-scope-message-row.hub-part-row:not([data-emoji-only]) :is(.hub-part-body, .hub-part-attachments) {
-    --_cut: var(--hub-cut-s);
+  /* A bubble of a Workspace window's chat appearance: its edge colour, its notch (the bubble
+     corner, relay-cut-corner.css). */
+  .hub-scope-canvas-chat
+    .hub-scope-message-row.hub-part-row:not([data-emoji-only])
+    > .hub-part-main
+    > .hub-scope-message-row.hub-part-body {
+    --_cut: var(--messages-bubble-cut);
     --_line: var(--messages-bubble-edge, transparent);
-    --_line-w: var(--hub-line-width);
-  }
-
-  /* The classic view's reading plate over a background: the frame colour, the plate's notch. */
-  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
-    > .hub-scope-messages-conversation {
-    --_cut: var(--hub-cut-m);
-    --_line: var(--messages-frame, transparent);
     --_line-w: var(--hub-line-width);
   }
 
@@ -149,13 +145,11 @@
     display: none;
   }
 
-  .hub-scope-message-row.hub-part-row:not([data-emoji-only]) :is(.hub-part-body, .hub-part-attachments) {
+  .hub-scope-canvas-chat
+    .hub-scope-message-row.hub-part-row:not([data-emoji-only])
+    > .hub-part-main
+    > .hub-scope-message-row.hub-part-body {
     position: relative;
-    outline: none;
-  }
-
-  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
-    > .hub-scope-messages-conversation {
     outline: none;
   }
 
@@ -176,10 +170,11 @@
       .hub-scope-choice-cards.hub-part-item,
       .hub-scope-checkbox.hub-part-control,
       .hub-scope-onboarding.hub-part-choice,
-      .hub-scope-message-row.hub-part-row:not([data-emoji-only]) :is(.hub-part-body, .hub-part-attachments)
-    )::after,
-  .hub-scope-messages-surface[data-view="classic"]:not([data-appearance-background="none"])
-    > .hub-scope-messages-conversation::before {
+      .hub-scope-canvas-chat
+        .hub-scope-message-row.hub-part-row:not([data-emoji-only])
+        > .hub-part-main
+        > .hub-scope-message-row.hub-part-body
+    )::after {
     content: "";
     position: absolute;
     inset: 0;

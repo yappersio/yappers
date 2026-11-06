@@ -3,6 +3,8 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { adoptOnboardingMode, readChatPreferences, useChatPreferences, setChatMode } from "../../features/groups/chatPreferences";
 import { RefreshCw } from "lucide-react";
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useRef,
@@ -13,8 +15,8 @@ import { RouterProvider } from "react-router/dom";
 
 import { retryStartupOpen, type AppSnapshot } from "../../bridge/backend";
 import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
-import { OnboardingRoute } from "../../features/onboarding/OnboardingRoute";
-import { shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
+import { PreProductFrame } from "../../features/onboarding/PreProductFrame";
+import { HandoffHost, shouldSkipOnboardingHandoff } from "../../features/onboarding/visual/HandoffHost";
 import {
   IdentityGlass,
   OnboardingStage,
@@ -22,6 +24,7 @@ import {
 import {
   deriveOnboardingStage,
   isUninitializedOnboardingStage,
+  startsOnboardingJourney,
 } from "../../features/onboarding/model/deriveStage";
 import { useI18n } from "../../i18n/I18nProvider";
 import { ConfirmHost } from "../../shared/ui/overlay/ConfirmHost";
@@ -31,8 +34,22 @@ import type { LoadState } from "../../state/canonical/canonicalStore";
 import { AppContent } from "../AppStates";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import { activateProductAccount, productRouter } from "../router/router";
-import { HandoffSlot } from "./HandoffSlot";
-import { PreProductChrome, WindowChromeStrip } from "./WindowChromeStrip";
+import { HandoffSlot, registerHandoff } from "./HandoffSlot";
+import { PreProductChrome, WindowChromeStrip, registerPreProductChrome } from "./WindowChromeStrip";
+
+// P10's pre-product strip and handoff fill P2A's slots before the gate renders anything (every
+// pre-product frame shows the strip; the onboarding flows themselves load on demand).
+registerPreProductChrome(PreProductFrame);
+registerHandoff(HandoffHost);
+
+/**
+ * The onboarding flows, a chunk only a new or restoring device loads. While it loads (a few ms from
+ * the app's own files) the look's stage and its empty identity glass show, as the startup state
+ * shows nothing for its first 300 ms.
+ */
+const OnboardingRoute = lazy(() => import("../../features/onboarding/OnboardingRoute").then((module) => ({
+  default: module.OnboardingRoute,
+})));
 
 interface ShellGateProps {
   state: LoadState;
@@ -44,23 +61,23 @@ export function ShellGate({
   onSnapshot,
 }: ShellGateProps) {
   const coordinator = useSnapshotCoordinator();
+  // True from the first onboarding stage until its finalization card is confirmed (or skipped).
+  // The product gate remounts whenever the account's stage leaves "product" and comes back; it plays
+  // the finalization and the handoff only for a journey still open, and an account that reached the
+  // product (`settledAccounts`) opens none again (0.0.1 test #117).
   const onboardingJourneyActive = useRef(false);
+  const settledAccounts = useRef(new Set<string>());
   const stage = deriveOnboardingStage(state, {
     entrySubstep: "entry",
     backupSessionAccountId: null,
   });
-  const settleOnboardingJourney = useCallback(() => {
+  const settleOnboardingJourney = useCallback((accountId: string) => {
     onboardingJourneyActive.current = false;
+    settledAccounts.current.add(accountId);
   }, []);
 
   useEffect(() => {
-    if (
-      state.kind === "ready" &&
-      (isUninitializedOnboardingStage(stage) ||
-        stage.kind === "backup_resume" ||
-        stage.kind === "backup_reveal" ||
-        stage.kind === "profile_required")
-    ) {
+    if (state.kind === "ready" && startsOnboardingJourney(stage, settledAccounts.current)) {
       onboardingJourneyActive.current = true;
     }
   }, [stage, state.kind]);
@@ -75,7 +92,9 @@ export function ShellGate({
       stage.kind === "profile_required" ? "profile" : stage.kind;
     return (
       <GateFrame refreshDisabled identityRole={identityRole}>
-        <OnboardingRoute state={state} onSnapshot={onSnapshot} />
+        <Suspense fallback={null}>
+          <OnboardingRoute state={state} onSnapshot={onSnapshot} />
+        </Suspense>
       </GateFrame>
     );
   }
@@ -121,7 +140,7 @@ function ProductRouterGate({
   accountId: string;
   snapshot: AppSnapshot;
   playHandoff: boolean;
-  onJourneySettled(): void;
+  onJourneySettled(accountId: string): void;
 }) {
   const { messages } = useI18n();
   const chatPreferences = useChatPreferences(accountId);
@@ -146,9 +165,19 @@ function ProductRouterGate({
     };
   }, [accountId, chatPreferences.mode === null]);
 
+  // Without a journey to end (a start of an existing account) or with the handoff skipped (which
+  // skips the finalization card too), the account has reached the product with this mount.
+  useEffect(() => {
+    if (!playHandoff || skipHandoff) onJourneySettled(accountId);
+  }, []);
+
+  const confirmFinalization = useCallback(() => {
+    setFinalizationConfirmed(true);
+    onJourneySettled(accountId);
+  }, [accountId, onJourneySettled]);
+
   const completeHandoff = useCallback(() => {
     setHandoffComplete(true);
-    onJourneySettled();
     window.setTimeout(() => {
       document
         .querySelector<HTMLElement>("[data-route-focus-fallback]")
@@ -165,7 +194,7 @@ function ProductRouterGate({
       <GateFrame refreshDisabled identityRole="finalization">
         <FinalizationStatus
           snapshot={snapshot}
-          onContinue={() => setFinalizationConfirmed(true)}
+          onContinue={confirmFinalization}
           continueDisabled={activeAccountId !== accountId}
         />
       </GateFrame>

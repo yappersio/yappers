@@ -32,6 +32,23 @@ export function lastSeenText(nowMs: number, seenMs: number | null, locale: strin
   return text.lastSeen(format.format(-ago.value, ago.unit));
 }
 
+const shortRelativeTimes = new Map<string, Intl.RelativeTimeFormat>();
+/**
+ * When an offline person was last seen, short ("2h ago", `now` under a minute), for
+ * a list under an "Offline" heading (test 0.0.1 #28); null without a usable time.
+ */
+export function shortLastSeen(nowMs: number, seenMs: number | null, locale: string, now: string): string | null {
+  if (seenMs === null || !Number.isSafeInteger(seenMs) || seenMs < 0 || !Number.isFinite(nowMs)) return null;
+  const ago = lastSeenAgo(nowMs, seenMs);
+  if (ago === "now") return now;
+  let format = shortRelativeTimes.get(locale);
+  if (format === undefined) {
+    format = new Intl.RelativeTimeFormat(locale, { numeric: "always", style: "narrow" });
+    shortRelativeTimes.set(locale, format);
+  }
+  return format.format(-ago.value, ago.unit);
+}
+
 export function personPresenceLabel(presence: PersonPresence | null, chosenStatus: string | null,
   nowMs: number, locale: string, text: PresenceText): { label: string; dot: "online" | "offline" | null } {
   if (presence === null || presence.state === "unknown") return { label: text.offline, dot: null };

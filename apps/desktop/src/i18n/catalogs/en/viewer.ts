@@ -66,6 +66,11 @@ export const viewerMessages = {
     stillGif: "This GIF is too large to animate",
     zoomLevel: (percent: string) => `Zoom ${percent}`,
   },
+  inline: {
+    preview: "Preview",
+    closePreview: "Close",
+    previewLabel: (fileName: string) => `Start of ${fileName}`,
+  },
   player: {
     audioLabel: (fileName: string) => `Audio player for ${fileName}`,
     videoLabel: (fileName: string) => `Video player for ${fileName}`,

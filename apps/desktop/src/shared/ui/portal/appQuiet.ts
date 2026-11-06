@@ -2,9 +2,9 @@
 // Idle work that paints canvases, decodes images or encodes bitmaps (world
 // bakes, texture bakes, artwork variants) waits for it, so it never lands in
 // the frames of a portal or a switch. `requestIdleCallback` alone cannot say
-// so: WKWebView has no such call, and the polyfill of `main.tsx` is a 1 ms
-// timeout with a made-up 50 ms budget, so on the Mac every "idle" task runs
-// at once, animation or not (docs/design/perf/p1-memory-and-frames.md, 3.4).
+// so: an idle frame can still fall inside a portal's animation (WKWebView's
+// idle callbacks come from `shared/browser/idleCallback.ts`, the rest of each
+// drawn frame).
 
 import { switchStatusStore } from "../../theme/experienceSwitch";
 import { portalStore } from "./portalStore";
@@ -31,10 +31,11 @@ export function whenAppQuiet(): Promise<void> {
 
 /**
  * Runs `callback` in an idle callback of a quiet app: it waits for the app to
- * be quiet, then for idle time, and again when a portal or a switch started
- * meanwhile. Returns the cancel; a cancelled request never runs.
+ * be quiet, then for idle time (at most `options.timeout` once quiet), and
+ * again when a portal or a switch started meanwhile. Returns the cancel; a
+ * cancelled request never runs.
  */
-export function requestQuietIdle(callback: IdleRequestCallback): () => void {
+export function requestQuietIdle(callback: IdleRequestCallback, options?: IdleRequestOptions): () => void {
   let cancelled = false;
   let handle = 0;
   const request = () => {
@@ -44,7 +45,7 @@ export function requestQuietIdle(callback: IdleRequestCallback): () => void {
         if (cancelled) return;
         if (appQuiet()) callback(deadline);
         else request();
-      });
+      }, options);
     });
   };
   request();

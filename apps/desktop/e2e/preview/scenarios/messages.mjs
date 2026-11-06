@@ -62,7 +62,7 @@ export const MESSAGES_SCENARIOS = [
   { id: "mobile-group-invite-controls", world: "default", route: "/messages", steps: [
     { kind: "seed-group-controls" },
     { kind: "click-target", selector: '[data-chat-identity]' },
-    { kind: "click-target", selector: '[data-conversation-action=invite]' },
+    { kind: "click-target", selector: '[data-group-card="link"]' },
     { kind: "wait-for", selector: '[role="spinbutton"]' },
     { kind: "scroll-target", selector: '[role="spinbutton"]' },
   ] },
@@ -113,11 +113,13 @@ export const MESSAGES_SCENARIOS = [
     ],
   },
   {
-    id: "messages-appearance",
+    id: "workspaces-appearance",
     world: "default",
-    route: aiko,
+    route: "/workspaces",
     steps: [
-      { kind: "click", role: "button", nameKey: "messages.appearanceOpenClassic" },
+      { kind: "context-menu", selector: '[data-workspace-grip="window-2"]' },
+      { kind: "wait-for", selector: '[role="menu"]' },
+      { kind: "click", role: "menuitem", nameKey: "messages.appearanceOpen" },
       { kind: "wait", ms: 600 },
     ],
   },
@@ -149,5 +151,7 @@ export const MESSAGES_SCENARIOS = [
     { kind: "hover-target", selector: '[data-switcher-item="create"]' },
   ] },
   { id: "workspaces-six-channels", world: "default", route: "/workspaces" },
+  // The voice room joined and empty, and two tool windows (0.0.1 test #30, #50).
+  { id: "workspaces-voice", world: "voice-connected", route: "/workspaces" },
   { id: "settings-workspaces", world: "default", route: "/settings/workspaces" },
 ];

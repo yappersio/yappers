@@ -228,6 +228,15 @@ fn ended_pair_retires_only_after_owned_control_finishes_and_new_public_head_reac
         .friend_private_decisions()
         .ignore(&pending.local.device(0), peer, request, 2_600)
         .unwrap();
+    // Test 0.0.1 #62: an ignored request stays listed (no retirement) until it is removed.
+    let listed = pending.app.prepare_rebuilt_account_view(account).unwrap();
+    assert_eq!(listed.checkpoint.pending_inbound_slots(), 0);
+    assert!(!listed.checkpoint.retirements().contains_key(&peer));
+    pending
+        .app
+        .friend_private_decisions()
+        .remove_ignored(&pending.local.device(0), peer, request, 2_650)
+        .unwrap();
     let after_ignore = pending.app.prepare_rebuilt_account_view(account).unwrap();
     assert_eq!(after_ignore.checkpoint.pending_inbound_slots(), 0);
     assert!(after_ignore.checkpoint.retirements().contains_key(&peer));

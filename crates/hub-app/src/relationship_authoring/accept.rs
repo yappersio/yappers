@@ -259,8 +259,9 @@ impl FriendRequestAuthoring<'_> {
             .as_slice()
             .iter()
             .find(|contact| {
+                // Test 0.0.1 #62: an ignored request may still be accepted.
                 contact.peer_account == peer_account
-                    && contact.state == ContactState::PENDING
+                    && matches!(contact.state, ContactState::PENDING | ContactState::IGNORED)
                     && contact.request_id == Some(request_id)
             })
             .ok_or(AcceptFriendRequestError::PendingRequestUnavailable)?;

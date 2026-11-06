@@ -192,15 +192,6 @@ export function setSwitchAnnouncer(next: ((look: LookId) => void) | null): void 
   announce = next;
 }
 
-/**
- * Announces "{look} applied" (design-system 10.12.3.1 rule 7). The picker
- * handle's `commit()` and `switchLook({ commit: true })` already announce, once,
- * at Settle; call this only for a commit that bypasses both.
- */
-export function announceApplied(look: LookId): void {
-  announce?.(look);
-}
-
 export function getAppearanceEnv(): AppearanceEnv {
   return environment;
 }
@@ -531,28 +522,6 @@ export function reapplyAppearance(): Promise<void> {
 export function switchForEnvironment(next: AppearanceEnv): Promise<void> {
   environment = next;
   return reapplyAppearance();
-}
-
-/**
- * Applies a document at once, with no transition, after cancelling every
- * uncommitted request (the provider's first apply).
- */
-export function applyInstantly(next: AppearanceDocument, mode: Mode = "none"): void {
-  cancelSwitches();
-  if (!isPackEssentialsReady(resolveEffective(next, environment).experience)) {
-    enqueue(createRequest(patchFrom(next), mode));
-    return;
-  }
-  applyAppearanceToDocument(next, environment);
-  if (mode === "none") return;
-  const store = appearanceStore.getState();
-  if (mode === "choice") {
-    store.commitChoice({ selection: next.selection, schemePreference: next.schemePreference });
-    return;
-  }
-  const { version: _version, ...patch } = next;
-  store.previewPatch(patch);
-  if (mode === "commit") store.commitPreview();
 }
 
 /**

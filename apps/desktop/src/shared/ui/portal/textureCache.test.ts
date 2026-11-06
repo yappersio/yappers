@@ -9,6 +9,7 @@ const renders = vi.hoisted(() => ({ count: 0 }));
 vi.mock("./artCacheDb", () => ({ artCacheDb: { get: async () => null, put: async () => undefined } }));
 vi.mock("./effectsClient", () => ({
   effects: {
+    supported: async () => true,
     encode: async () => new Blob([]),
     bake: async () => ({ width: 1, height: 1, close: () => undefined }),
   },
@@ -425,6 +426,30 @@ describe("texture ownership and world residency", () => {
     expect(texturePlatformForAgent({ userAgent: "Unknown", userAgentData: { mobile: false } })).toBe("desktop");
     expect(textureBudgetForPlatform("desktop")).toBe(64 * 1024 * 1024);
     expect(textureBudgetForPlatform("mobile")).toBe(32 * 1024 * 1024);
+    expect(textureBudgetForPlatform("desktop", 8)).toBe(64 * 1024 * 1024);
+    expect(textureBudgetForPlatform("desktop", 4)).toBe(32 * 1024 * 1024);
+    expect(textureBudgetForPlatform("mobile", 2)).toBe(8 * 1024 * 1024);
+  });
+
+  it("trims the least recently used unpinned textures down to a byte count", () => {
+    const cache = createTextureCache({ budgetBytes: 1000 });
+    const old = bitmap(5, 5), pinned = bitmap(5, 5), recent = bitmap(5, 5);
+    cache.put(key("old"), old);
+    cache.put(key("pinned"), pinned);
+    cache.put(key("recent"), recent);
+    const unpin = cache.pin(key("pinned"));
+    const changed = vi.fn();
+    cache.subscribe(changed);
+    cache.trim(200);
+    expect(old.closeCount).toBe(1);
+    expect(pinned.closeCount).toBe(0);
+    expect(recent.closeCount).toBe(0);
+    expect(cache.bytes()).toBe(200);
+    expect(changed).toHaveBeenCalledTimes(1);
+    cache.trim(0);
+    expect(recent.closeCount).toBe(1);
+    expect(cache.has(key("pinned"))).toBe(true);
+    unpin();
   });
 
   it("applies the injected mobile32 and desktop64 budgets at the owned pixel boundary", () => {

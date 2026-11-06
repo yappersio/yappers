@@ -180,9 +180,10 @@
   /* .msgs: rows 2 px 64 px 2 px 76 px, the avatar at 22, the status at the row's end */
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 38 px, the text 16 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 22px;
       --space-skeleton-avatar: 38px;
+      --space-start-mark-scale: 0.95;
       --space-skeleton-gap: 16px;
     }
 
@@ -273,17 +274,10 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    /* .mstatus: right 22, bottom 5 */
-    .hub-scope-message-row.hub-part-meta {
-      position: absolute;
-      inset-block-end: 5px;
-      inset-inline-end: 22px;
-      padding: 0;
-    }
-
-    /* .cfoot: 0 20 22; the reserved footer line sits in the bottom gutter */
+    /* .cfoot: the reserved footer line sits in the bottom gutter; the composer starts and ends on
+       the messages' avatar inset (0.0.1 test #108). */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 20px 4px;
+      padding: 0 var(--space-skeleton-x) 4px;
     }
 
     /* .composer: 52 px, radius 14, padding 0 8, gap 4; the ring and drop are the pack shadow; .send 36 radius 11 */
@@ -413,12 +407,14 @@
     inset-block-end: var(--night-line-end);
   }
 
+  /* The terminus bar is exactly a station's width, so a station at the line's end covers it
+     whole: no stub ever sticks out of the last ring (0.0.1 test #96). */
   .hub-scope-channel-list.hub-part-category:last-of-type::after {
     content: "";
     position: absolute;
-    inset-inline-start: calc(var(--night-rail-x) - 6px - var(--night-rail-w) / 2);
+    inset-inline-start: calc(var(--night-rail-x) - 6px);
     inset-block-end: calc(var(--night-line-end) - var(--night-rail-w));
-    inline-size: calc(12px + var(--night-rail-w));
+    inline-size: 12px;
     block-size: calc(2 * var(--night-rail-w));
     border-radius: var(--night-rail-w);
     background: var(--space-accent, var(--hub-accent));
@@ -656,9 +652,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 36 px, the text 12 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 22px;
       --space-skeleton-avatar: 36px;
+      --space-start-mark-scale: 0.9;
       --space-skeleton-gap: 12px;
     }
 
@@ -782,7 +779,7 @@
     }
 
     /* .tick: 16 px, 6 after the text, in text-lo; delivered in neon */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -3px;
       color: var(--night-text-lo, var(--hub-text-tertiary));
@@ -792,9 +789,10 @@
       outline-offset: -3px;
     }
 
-    /* .composer-wrap: 0 18 16, the typing line's 26 px above the composer */
+    /* .composer-wrap: the typing line's 26 px above the composer, which starts and ends on the
+       messages' avatar inset (#108) */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 18px 0;
+      padding: 0 var(--space-skeleton-x) 0;
     }
 
     .hub-scope-space-composer.hub-part-typing {
@@ -952,17 +950,18 @@
     color: var(--hub-text-disabled);
   }
 
-  /* .ch: 32 px, margin 1 10 (collapsing into a 33 px pitch), padding 0 8 0 12, radius 9 */
+  /* .ch: 32 px, margin 1 10 (collapsing into a 33 px pitch), padding 0 12, radius 9 */
   .hub-scope-channel-list.hub-part-rows {
     gap: 1px;
     padding-block-start: 1px;
   }
 
+  /* Counts and voice flags end under the "+", as far in as the rows' ink starts (#87). */
   .hub-scope-channel-row.hub-part-link {
     gap: 10px;
     block-size: 32px;
     margin: 0 10px;
-    padding: 0 8px 0 12px;
+    padding: 0 12px;
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
@@ -1076,9 +1075,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 24, 36 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 24px;
       --space-skeleton-avatar: 36px;
+      --space-start-mark-scale: 0.9;
       --space-skeleton-gap: 14px;
     }
 
@@ -1099,9 +1099,10 @@
       pointer-events: none;
     }
 
+    /* The floating composer starts and ends on the messages' avatar inset (#108). */
     .hub-scope-space-composer.hub-part-root {
       position: absolute;
-      inset-inline: 20px;
+      inset-inline: var(--space-skeleton-x);
       inset-block-end: 4px;
       z-index: var(--hub-layer-local-overlay);
       padding: 0;
@@ -1212,7 +1213,7 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr);
       column-gap: 0;
       max-inline-size: 700px;
       padding: 2px 10px;
@@ -1235,58 +1236,16 @@
     }
 
     /* .tick: 6 after the text, lowered 3, in ink-3 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -3px;
       color: var(--hub-text-tertiary);
     }
 
-    /* .att-file: 360, padding 10 8 10 10, gap 12, the 38 x 42 tile, the name 600 14/18, the meta 12/16, a 34 px save */
+    /* The file strip (test 0.0.1 #105): .att-file's radius and its tile's, one control high */
     .hub-scope-attachment-card.hub-part-root {
-      --hub-attachment-width: 360px;
       --hub-attachment-radius: var(--hub-radius-lg);
-      grid-template-columns: 38px minmax(0, 1fr) auto;
-      column-gap: 12px;
-      padding: 10px 8px 10px 10px;
-    }
-
-    .hub-scope-attachment-card.hub-part-icon {
-      inline-size: 38px;
-      block-size: 42px;
-      border-radius: var(--hub-radius-control);
-    }
-
-    .hub-scope-attachment-card.hub-part-name {
-      font: var(--hub-type-row-title);
-      font-stretch: var(--hub-type-row-title-stretch);
-      letter-spacing: var(--hub-type-row-title-tracking);
-    }
-
-    .hub-scope-attachment-card.hub-part-size {
-      margin-block-start: 2px;
-      font: var(--hub-type-meta);
-      font-stretch: var(--hub-type-meta-stretch);
-      letter-spacing: var(--hub-type-meta-tracking);
-    }
-
-    .hub-scope-attachment-card.hub-part-action .hub-scope-icon-button.hub-part-root {
-      inline-size: 34px;
-      block-size: 34px;
-    }
-
-    .hub-scope-attachment-card.hub-part-action svg {
-      inline-size: 17px;
-      block-size: 17px;
-    }
-
-    .hub-scope-attachment-card.hub-part-message:empty {
-      display: none;
-    }
-
-    /* .att-file: margin 8 0 2 under the text (the row's own 6 px gap included), 360 wide */
-    .hub-scope-space-attachment.hub-part-root {
-      inline-size: min(360px, 100%);
-      margin-block: 2px;
+      --hub-attachment-tile-radius: var(--hub-radius-control);
     }
 
     .hub-scope-message-row.hub-part-edited {
@@ -1384,12 +1343,12 @@
     text-transform: inherit;
   }
 
-  /* .ch: 34 px, radius 10 */
+  /* .ch: 34 px, radius 10; its counts end on the column's end edge, under the "+" (#87) */
   .hub-scope-channel-row.hub-part-link {
     gap: 10px;
     block-size: 34px;
     margin-block: 0;
-    padding: 0 8px 0 10px;
+    padding: 0 7px 0 10px;
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
@@ -1564,9 +1523,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 22, 40 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 22px;
       --space-skeleton-avatar: 40px;
+      --space-start-mark-scale: 1;
       --space-skeleton-gap: 14px;
     }
 
@@ -1576,9 +1536,10 @@
       grid-template-rows: minmax(0, 1fr);
     }
 
+    /* The floating composer starts and ends on the messages' avatar inset (#108). */
     .hub-scope-space-composer.hub-part-root {
       position: absolute;
-      inset-inline: 16px;
+      inset-inline: var(--space-skeleton-x);
       inset-block-end: 0;
       z-index: var(--hub-layer-local-overlay);
       padding: 0;
@@ -1744,56 +1705,23 @@
     }
 
     /* .tick: 7 after the text, lowered 3, in text-3 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 2px;
       vertical-align: -3px;
       color: var(--hub-text-tertiary);
     }
 
-    /* .att-file: 392 x 64, radius 16, padding 0 12, gap 12; the 40 px ember tile; the name 600 14/19; the meta 12/16 */
-    .hub-scope-space-attachment.hub-part-root {
-      inline-size: min(392px, 100%);
-      margin-block: 2px 0;
-    }
-
+    /* The file strip (test 0.0.1 #105): .att-file's radius 16, the ember tile, a round
+       action */
     .hub-scope-attachment-card.hub-part-root {
-      --hub-attachment-width: 392px;
       --hub-attachment-radius: var(--hub-radius-xl);
-      grid-template-columns: 40px minmax(0, 1fr) auto;
-      column-gap: 12px;
-      min-block-size: 64px;
-      padding: 0 12px;
-    }
-
-    .hub-scope-attachment-card.hub-part-icon {
-      align-self: center;
-      inline-size: 40px;
-      block-size: 40px;
-      border-radius: var(--hub-radius-lg);
-      background: var(--horizon-file-tile, var(--hub-accent-soft));
-      color: var(--horizon-file-ink, var(--hub-accent-ink));
-    }
-
-    .hub-scope-attachment-card.hub-part-name {
-      font: var(--hub-type-row-title);
-      font-stretch: var(--hub-type-row-title-stretch);
-      letter-spacing: var(--hub-type-row-title-tracking);
-    }
-
-    .hub-scope-attachment-card.hub-part-size {
-      font: var(--hub-type-meta);
-      font-stretch: var(--hub-type-meta-stretch);
-      letter-spacing: var(--hub-type-meta-tracking);
+      --hub-attachment-tile-bg: var(--horizon-file-tile, var(--hub-accent-soft));
+      --hub-attachment-tile-ink: var(--horizon-file-ink, var(--hub-accent-ink));
+      --hub-attachment-tile-radius: var(--hub-radius-lg);
     }
 
     .hub-scope-attachment-card.hub-part-action .hub-scope-icon-button.hub-part-root {
-      inline-size: 32px;
-      block-size: 32px;
       border-radius: var(--hub-radius-avatar);
-    }
-
-    .hub-scope-attachment-card.hub-part-message:empty {
-      display: none;
     }
 
     /* .composer: a 54 px pill, padding 0 7, gap 4; the send button is a 40 px atmosphere */
@@ -2121,9 +2049,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 24, 36 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 24px;
       --space-skeleton-avatar: 36px;
+      --space-start-mark-scale: 0.9;
       --space-skeleton-gap: 14px;
     }
 
@@ -2137,7 +2066,7 @@
     }
 
     .hub-scope-space-channel.hub-part-start {
-      padding: 24px 32px 10px 24px;
+      padding: 24px 32px 10px var(--space-skeleton-x);
     }
 
     .hub-scope-timeline.hub-part-date-divider {
@@ -2245,7 +2174,7 @@
     }
 
     /* .tick: 6 after the text, lowered 2, in ink-400 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -2px;
       color: var(--hub-text-tertiary);
@@ -2255,15 +2184,10 @@
       outline-offset: -3px;
     }
 
-    /* .att-file.pfs: 360 x 56, raised, framed in ink-900; the 36 px tower tile framed in its own colour; 600 14/18 */
-    .hub-scope-space-attachment.hub-part-root {
-      inline-size: min(360px, 100%);
-      margin-block: 2px;
-    }
-
+    /* The file strip (test 0.0.1 #105): .att-file.pfs, raised and framed in ink-900; the tower tile
+       framed in its own colour */
     .hub-scope-attachment-card.hub-part-root {
       --_fc: var(--hub-line-strong);
-      --hub-attachment-width: 360px;
       --hub-attachment-radius: 0;
       --hub-attachment-edge: none;
       --hub-attachment-shadow:
@@ -2271,55 +2195,24 @@
         0 var(--hub-px) 0 var(--_fc),
         calc(-1 * var(--hub-px)) 0 0 var(--_fc),
         var(--hub-px) 0 0 var(--_fc);
-      grid-template-columns: 36px minmax(0, 1fr) auto;
-      column-gap: 12px;
-      min-block-size: 56px;
-      padding: 0 10px;
+      --hub-attachment-tile-bg: var(--hub-attention-soft);
+      --hub-attachment-tile-ink: var(--hub-attention-ink);
+      --hub-attachment-tile-radius: 0;
     }
 
-    .hub-scope-attachment-card.hub-part-icon {
+    .hub-scope-attachment-card.hub-part-lead {
       --_fc: var(--hub-attention-soft);
-      align-self: center;
-      inline-size: 36px;
-      block-size: 36px;
-      border-radius: 0;
-      background: var(--hub-attention-soft);
-      box-shadow:
-        var(--hub-shadow-skins-spaces-7);
-      color: var(--hub-attention-ink);
-    }
-
-    .hub-scope-attachment-card.hub-part-name {
-      font: var(--hub-type-row-title);
-      font-stretch: var(--hub-type-row-title-stretch);
-      letter-spacing: var(--hub-type-row-title-tracking);
-    }
-
-    .hub-scope-attachment-card.hub-part-size {
-      font: var(--hub-type-meta);
-      font-stretch: var(--hub-type-meta-stretch);
-      letter-spacing: var(--hub-type-meta-tracking);
+      --hub-attachment-tile-edge: var(--hub-shadow-skins-spaces-7);
     }
 
     .hub-scope-attachment-card.hub-part-action .hub-scope-icon-button.hub-part-root {
-      inline-size: 32px;
-      block-size: 32px;
       border-radius: 0;
-    }
-
-    .hub-scope-attachment-card.hub-part-action svg {
-      inline-size: 18px;
-      block-size: 18px;
-    }
-
-    .hub-scope-attachment-card.hub-part-message:empty {
-      display: none;
     }
 
     /* .composer: 0 24 18, the typing line's 22 px; .cbox 48, framed in ink on a shelf; .send 40 x 32, framed, on a
      * shelf */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 24px;
+      padding: 0 var(--space-skeleton-x);
     }
 
     .hub-scope-space-composer.hub-part-typing {
@@ -2663,9 +2556,10 @@
 
   [data-chat-surface] {
     /* The loading skeleton sits where the messages will: avatar at 24, 35 px, the text 14 after it */
-    &.hub-scope-space-channel.hub-part-root {
+    &:is(.hub-scope-space-channel, .hub-scope-messages-conversation).hub-part-root {
       --space-skeleton-x: 24px;
       --space-skeleton-avatar: 35px;
+      --space-start-mark-scale: 0.875;
       --space-skeleton-gap: 14px;
     }
 
@@ -2799,7 +2693,7 @@
     }
 
     /* .st: the tick and "SENT" (micro caps), 8 after the text, lowered 3 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       gap: 5px;
       align-items: center;
       margin-inline-start: 3px;
@@ -2808,11 +2702,10 @@
       white-space: nowrap;
     }
 
-    /* The state in words on the newest message only (#mLast), and only where the tick runs on in
-       the text's line: the end column (a message of files only) has room for the tick alone. */
+    /* The state in words on the newest message only (#mLast). */
     .hub-scope-timeline.hub-part-item:last-child
       .hub-scope-message-row.hub-part-row:last-child
-      .hub-scope-message-row.hub-part-meta[data-placement="inline"]
+      .hub-scope-message-row.hub-part-meta
       .hub-scope-space-message.hub-part-tick-label {
       display: inline;
     }
@@ -2829,47 +2722,19 @@
       outline-offset: -3px;
     }
 
-    /* .att-file: 400 x 62 on ink-3, the lime-ringed 36 x 42 tile, the name 600 14, a 46 px download past a hairline */
-    .hub-scope-space-attachment.hub-part-root {
-      position: relative;
-      inline-size: min(400px, 100%);
-      margin-block: 2px;
-    }
-
+    /* The file strip (test 0.0.1 #105): .att-file flat on ink-3; the lime-ringed tile; the
+       download past a hairline */
     .hub-scope-attachment-card.hub-part-root {
-      --hub-attachment-width: 400px;
       --hub-attachment-radius: 0;
-      --hub-attachment-bg: var(--hub-surface-raised);
       --hub-attachment-edge: none;
       --hub-attachment-shadow: none;
-      grid-template-columns: 36px minmax(0, 1fr) minmax(46px, auto);
-      column-gap: 12px;
-      min-block-size: 62px;
-      padding: 0 0 0 12px;
+      --hub-attachment-tile-bg: none;
+      --hub-attachment-tile-ink: var(--hub-accent);
+      --hub-attachment-tile-radius: 0;
     }
 
-    .hub-scope-attachment-card.hub-part-icon {
-      align-self: center;
-      inline-size: 36px;
-      block-size: 42px;
-      border-radius: 0;
-      background: none;
-      box-shadow: var(--hub-shadow-skins-spaces-12);
-      color: var(--hub-accent);
-    }
-
-    .hub-scope-attachment-card.hub-part-name {
-      font: var(--hub-type-row-title);
-      font-stretch: var(--hub-type-row-title-stretch);
-      letter-spacing: var(--hub-type-row-title-tracking);
-    }
-
-    .hub-scope-attachment-card.hub-part-size {
-      margin-block-start: 5px;
-      font: var(--hub-type-meta);
-      font-stretch: var(--hub-type-meta-stretch);
-      letter-spacing: var(--hub-type-meta-tracking);
-      text-transform: uppercase;
+    .hub-scope-attachment-card.hub-part-lead {
+      --hub-attachment-tile-edge: var(--hub-shadow-skins-spaces-12);
     }
 
     .hub-scope-attachment-card.hub-part-action {
@@ -2878,80 +2743,32 @@
     }
 
     .hub-scope-attachment-card.hub-part-action .hub-scope-icon-button.hub-part-root {
-      inline-size: 46px;
       block-size: 100%;
       border-radius: 0;
     }
 
-    .hub-scope-attachment-card.hub-part-action svg {
-      inline-size: 17px;
-      block-size: 17px;
-    }
-
-    /* A word in the action column ("Waiting") keeps one line, padded like the download button. */
-    .hub-scope-attachment-card.hub-part-action > .hub-scope-space-attachment.hub-part-state {
-      display: flex;
-      align-items: center;
-      block-size: 100%;
-      padding-inline: 12px;
-      white-space: nowrap;
-    }
-
-    .hub-scope-attachment-card.hub-part-message:empty {
-      display: none;
-    }
-
-    /* .fi em: the kind tag on the icon tile's corner, lime on ink, 7.5 700 mono */
-    .hub-scope-space-attachment.hub-part-kind-tag {
-      position: absolute;
-      inset-inline-start: 11px;
-      inset-block-end: 9px;
-      padding: 2px 3px 1px;
-      background: var(--hub-accent);
-      color: var(--hub-text-on-accent);
-      font: var(--hub-type-micro);
-      font-stretch: var(--hub-type-micro-stretch);
-      letter-spacing: var(--hub-type-micro-tracking);
-      text-transform: var(--hub-type-micro-case);
-    }
-
-    /* A message line (a file waiting for a holder, a saved or failed note) starts under the
-       name, clear of the kind tag on the icon tile's corner, and keeps the tile's 10 below. */
-    .hub-scope-space-attachment.hub-part-root:has(> .hub-scope-space-attachment.hub-part-kind-tag)
-      .hub-scope-attachment-card.hub-part-message:not(:empty) {
-      padding-inline-start: 48px;
-      padding-block-end: 10px;
-    }
-
-    /* .bc: the seeded barcode 44 x 24, faded, before the download hairline */
-    .hub-scope-space-attachment.hub-part-root > .hub-scope-relay-barcode.hub-part-root {
-      position: absolute;
-      inset-inline-end: 58px;
-      inset-block-start: 50%;
-      transform: translateY(-50%);
+    /* .bc: the seeded barcode 44 x 24, faded, before the download hairline of a plain file row; a
+       narrow row (a phone, a Canvas panel) leaves it out for the name */
+    .hub-scope-attachment-card.hub-part-tools > .hub-scope-relay-barcode.hub-part-root {
       color: var(--hub-text-tertiary);
       opacity: 0.55;
     }
 
-    /* A state word in the action column ("Waiting") widens it past the barcode's fixed offset, and
-       a message line runs under where the centred barcode would sit. */
-    .hub-scope-space-attachment.hub-part-root:has(.hub-scope-space-attachment.hub-part-state)
-      > .hub-scope-relay-barcode.hub-part-root,
-    .hub-scope-space-attachment.hub-part-root:has(.hub-scope-attachment-card.hub-part-message:not(:empty))
-      > .hub-scope-relay-barcode.hub-part-root {
-      display: none;
+    @container (max-width: 300px) {
+      .hub-scope-attachment-card.hub-part-tools:has(> .hub-scope-relay-barcode) {
+        display: none;
+      }
     }
 
-    /* The name and size stop short of the barcode, so a narrow card (a Canvas panel) never prints
-       its size under it. */
-    .hub-scope-space-attachment.hub-part-root:has(> .hub-scope-relay-barcode):not(:has(.hub-scope-space-attachment.hub-part-state))
-      .hub-scope-attachment-card.hub-part-text {
-      padding-inline-end: 52px;
+    /* A running download's share and speed take the barcode's room. */
+    .hub-scope-attachment-card.hub-part-root[data-state="transferring"]
+      .hub-part-tools:has(> .hub-scope-relay-barcode) {
+      display: none;
     }
 
     /* .cmp-wrap: 0 24 12, the typing line's 24 px; .composer 52, gap 2, padding 0 8; .cmp-send 38 x 36 */
     .hub-scope-space-composer.hub-part-root {
-      padding: 0 24px 12px;
+      padding: 0 var(--space-skeleton-x) 12px;
     }
 
     .hub-scope-space-composer.hub-part-typing {

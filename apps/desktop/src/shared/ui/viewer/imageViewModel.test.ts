@@ -9,7 +9,6 @@ import {
   panBy,
   wheelFactor,
   zoomAt,
-  zoomPercent,
 } from "./imageViewModel";
 
 const STAGE = { width: 800, height: 600 };
@@ -111,12 +110,10 @@ describe("wheelFactor", () => {
   });
 });
 
-describe("isFitted and zoomPercent", () => {
-  it("knows the fit view and rounds the zoom to whole percent", () => {
+describe("isFitted", () => {
+  it("knows the fit view", () => {
     const image = { width: 2000, height: 1000 };
     expect(isFitted(fittedView(STAGE, image), STAGE, image)).toBe(true);
     expect(isFitted({ scale: 1, x: 0, y: 0 }, STAGE, image)).toBe(false);
-    expect(zoomPercent(0.4)).toBe(40);
-    expect(zoomPercent(1.234)).toBe(123);
   });
 });

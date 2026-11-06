@@ -16,6 +16,23 @@ export const SETTINGS_SCENARIOS = [
   { id: "settings-downloads-confirm", world: "downloads", route: "/settings/contribution",
     steps: [{ kind: "wait", ms: 900 }, { kind: "click", role: "button", nameKey: "settings.downloadsRemove" }] },
   { id: "settings-profile", world: "default", route: "/settings/profile" },
+  // Every notice of Settings (#134): Privacy with a password and the deadhand triggers on,
+  // Notifications and Contribution.
+  { id: "settings-privacy-notices", world: "default", route: "/settings/privacy",
+    params: { lock: "set", deadhand: "panic,duress,inactivity" } },
+  { id: "settings-notifications", world: "default", route: "/settings/notifications" },
+  // The same notices on a phone (#134), one card in view each.
+  ...[
+    ["presence", "presence.settings.groupTitle"],
+    ["lock", "lock.settings.groupTitle"],
+    ["backup", "settings.accountBackupTitle"],
+    ["deadhand", "deadhand.settings.groupTitle"],
+  ].map(([part, nameKey]) => ({
+    id: `mobile-privacy-${part}`, world: "default", route: "/settings/privacy",
+    params: { lock: "set", deadhand: "panic,duress,inactivity" },
+    steps: [{ kind: "scroll", role: "region", nameKey }],
+  })),
+  { id: "settings-contribution", world: "default", route: "/settings/contribution" },
   { id: "settings-appearance", world: "default", route: "/settings/appearance" },
   { id: "settings-language", world: "default", route: "/settings/language" },
   { id: "settings-voice", world: "default", route: "/settings/voice" },

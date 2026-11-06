@@ -3,8 +3,11 @@
 // look, window size and device pixel ratio: the catalog image cover-cropped
 // around its focal point and softened once at decode (Pixel's set stays
 // crisp), with its blurred glass copy (T2) at 1/8 size, rebuilt when it was
-// evicted. A baked world is also written to `hub-art-cache` (WebP), so a later
-// bake decodes that instead of the full image. Every bake carries its target
+// evicted. The decode, crop, resize and blur run in the effects worker; the
+// main thread only queues them (0.0.1 test #54). A baked world is also written
+// to `hub-art-cache` when the worker can encode WebP, so a later bake decodes
+// that instead of the full image; an engine that would write PNG (WebKit)
+// keeps no copy, since decoding the large PNG costs more than the bake. Every bake carries its target
 // (look, size, pixel ratio) in its key, concurrent bakes of one key share one
 // promise, a bake whose target is no longer current is dropped, and the idle
 // queue schedules nothing when it is empty. The glass copy is the blur only:
@@ -25,6 +28,14 @@ import { textureKey, textures } from "./textureCache";
 /** The blurred glass copy: downscale to 1/8 and blur 3 px; stored at that size and drawn scaled up (T1, T2). */
 const GLASS_DOWNSCALE = 8;
 const GLASS_BLUR_PX = 3;
+/**
+ * A bake starts only in an idle slice with this much time left: its main-thread part (the cache
+ * read, the texture store, the hand-offs to the worker) fits, and a busy frame waits for a calmer
+ * one instead.
+ */
+const MIN_IDLE_MS = 4;
+/** A world waits at most this long for such a slice. */
+const IDLE_TIMEOUT_MS = 2_000;
 /** A window size is read once resizing has paused this long. */
 const RESIZE_SETTLE_MS = 150;
 
@@ -130,6 +141,13 @@ function render(place: PlaceRef, target: WorldTarget): Promise<ImageBitmap> {
   return catalogBitmap(place.id, size.w, size.h, SOFTEN_CSS_PX * target.dpr);
 }
 
+/** A stored world, decoded in the effects worker where there is one. */
+async function decodeStored(stored: Blob, target: WorldTarget): Promise<ImageBitmap> {
+  if (!(await effects.supported())) return createImageBitmap(stored);
+  const size = deviceSize(target);
+  return effects.decode({ source: stored, width: size.w, height: size.h, soften: 0 });
+}
+
 async function bakeGlass(place: PlaceRef, target: WorldTarget, key: string): Promise<void> {
   const clone = await textures.cloneForRenderer(key);
   if (clone === null) return;
@@ -149,7 +167,7 @@ async function bakeResident(place: PlaceRef, target: WorldTarget, key: string): 
   try {
     if (textures.get(key) === null) {
       const stored = await artCacheDb.get(key);
-      const decoded = stored === null ? null : await createImageBitmap(stored).catch(() => null);
+      const decoded = stored === null ? null : await decodeStored(stored, target).catch(() => null);
       const fresh = decoded === null;
       const bitmap = decoded ?? await render(place, target);
       if (!stillCurrent(target)) {
@@ -157,9 +175,14 @@ async function bakeResident(place: PlaceRef, target: WorldTarget, key: string): 
         return null;
       }
       textures.put(key, bitmap, { worldGroup: key });
-      if (fresh) {
+      if (fresh && await effects.supported()) {
         const clone = await textures.cloneForRenderer(key);
-        if (clone !== null) void effects.encode(clone).then((blob) => artCacheDb.put(key, blob), () => undefined);
+        if (clone !== null) {
+          void effects.encode(clone).then(
+            (blob) => (blob.type === "image/webp" ? artCacheDb.put(key, blob) : undefined),
+            () => undefined,
+          );
+        }
       }
     }
     // The glass copy can be evicted on its own; it is rebuilt from the world on demand.
@@ -198,12 +221,19 @@ export function bakeWorld(place: PlaceRef, target: WorldTarget = currentWorldTar
 const pending = new Map<string, { place: PlaceRef; target: WorldTarget }>();
 let scheduled = false;
 
-/** One bake per idle callback, and only in a quiet app: no bake lands in the frames of a portal or a switch. */
+/**
+ * One bake per idle slice with time left, and only in a quiet app: no bake lands in the frames of
+ * a portal or a switch.
+ */
 function schedule(): void {
   if (scheduled || pending.size === 0) return;
   scheduled = true;
-  requestQuietIdle(() => {
+  requestQuietIdle((deadline) => {
     scheduled = false;
+    if (deadline.timeRemaining() < MIN_IDLE_MS && !deadline.didTimeout) {
+      schedule();
+      return;
+    }
     const next = pending.entries().next();
     if (next.done === true) return;
     const [key, item] = next.value;
@@ -211,7 +241,7 @@ function schedule(): void {
     void bakeWorld(item.place, item.target)
       .catch(() => null)
       .finally(schedule);
-  });
+  }, { timeout: IDLE_TIMEOUT_MS });
 }
 
 /**

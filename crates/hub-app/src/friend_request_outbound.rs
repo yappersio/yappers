@@ -63,6 +63,9 @@ mod direct_window_tests {
 pub enum FriendDeliveryPath {
     /// A decision received a permitted current-intent recipient receipt.
     DirectReceipt,
+    /// A request reached the friend's device live: its EOF came after the friend's device
+    /// durably kept it (test 0.0.1 #52). Nothing about consent is inferred.
+    DirectDelivered,
     /// At least one named store committed the exact frozen request or decision copy.
     MailboxSubmitted,
     /// Exact durable work remains pending for a later opportunity.
@@ -131,7 +134,16 @@ pub(crate) fn pending_peer_account(
         .contacts
         .as_slice()
         .iter()
-        .filter(|contact| contact.is_pending_inbound() && contact.request_id == Some(request_id));
+        .filter(|contact| {
+            // Test 0.0.1 #62: an ignored request may still be accepted.
+            let inbound = contact.is_pending_inbound()
+                || (contact.state == hub_core::wire::ContactState::IGNORED
+                    && contact
+                        .requested
+                        .as_ref()
+                        .is_some_and(|request| request.event_account == contact.peer_account));
+            inbound && contact.request_id == Some(request_id)
+        });
     let peer_account = matches
         .next()
         .map(|contact| contact.peer_account)

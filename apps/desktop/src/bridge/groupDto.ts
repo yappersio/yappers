@@ -2,7 +2,7 @@ import type {
   GroupInfo, GroupCall, GroupInvitation, CreatedGroup, GroupApproval,
 } from "./groupsBridge";
 import {
-  array, assertBoolean, assertClosedValue, assertNonEmptyString, assertOptionalScopedId,
+  array, assertBoolean, assertClosedValue, assertOptionalScopedId,
   assertOptionalString, assertSafeCount, assertScopedId, exactKeys, record,
   parseScopedOperationResponse, parseScopedOperationsResponse, U32_MAX,
 } from "./scopedValidation";
@@ -11,17 +11,23 @@ import { BridgeValidationError } from "./commandErrors";
 const flags = ["unreadPartial", "ongoingCall", "isOwner", "isAdmin", "canInvite", "canEditInfo",
   "canStream", "everyoneInvites", "everyoneEdits", "requiresApproval", "syncing", "archived",
   "updateRequired"];
-const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount",
+const fields = ["groupId", "name", "description", "textChannelId", "voiceChannelId", "memberCount", "previewMembers",
   "avatarOperationId", "lastActivityMs", "previewOperationId", "unreadCount", "revision", "history",
   ...flags];
 export function parseGroupInfo(value: unknown): GroupInfo {
   const row=record(value,"Group"); exactKeys(row,fields,"Group");
   for(const key of ["groupId","textChannelId","voiceChannelId"])assertScopedId(row[key],`Group ${key}`);
   if(row.textChannelId===row.voiceChannelId)throw new BridgeValidationError("Group slots collide");
-  assertNonEmptyString(row.name,"Group name"); assertOptionalString(row.description,"Group description");
+  // An unnamed group's name is empty; the reader shows its members' names.
+  if(typeof row.name!=="string" || row.name.trim()!==row.name)throw new BridgeValidationError("Group name"); assertOptionalString(row.description,"Group description");
   if(new TextEncoder().encode(row.name).length>128 || (row.description!==null && new TextEncoder().encode(row.description).length>1024))throw new BridgeValidationError("Group info exceeds its bounds");
   assertOptionalScopedId(row.avatarOperationId,"Group avatar"); assertOptionalScopedId(row.previewOperationId,"Group preview");
-  assertSafeCount(row.memberCount,"Group members",U32_MAX); assertSafeCount(row.lastActivityMs,"Group activity"); assertSafeCount(row.revision,"Group revision");
+  assertSafeCount(row.memberCount,"Group members",U32_MAX);
+  const preview=array(row.previewMembers,"Group preview members");
+  if(preview.length>3)throw new BridgeValidationError("Group preview members exceed three");
+  for(const value of preview){const member=record(value,"Group preview member"); exactKeys(member,["accountId","displayName"],"Group preview member");
+    assertScopedId(member.accountId,"Group preview member id"); assertOptionalString(member.displayName,"Group preview member name");}
+  if(new Set(preview.map(m=>(m as {accountId:string}).accountId)).size!==preview.length)throw new BridgeValidationError("Duplicate group preview member"); assertSafeCount(row.lastActivityMs,"Group activity"); assertSafeCount(row.revision,"Group revision");
   if(row.unreadCount!==null)assertSafeCount(row.unreadCount,"Group unread",U32_MAX);
   for (const key of flags) assertBoolean(row[key], `Group ${key}`);
   assertClosedValue(row.history,["full","from_join"],"Group history");
@@ -62,13 +68,6 @@ export function parseCreatedGroup(value: unknown): CreatedGroup {
   assertScopedId(row.genesisOperationId, "Group genesis");
   return { genesisOperationId: row.genesisOperationId, group: parseGroupInfo(row.group),
     invitations: array(row.invitations, "Group invitations").map(parseGroupInvitation) };
-}
-
-export function parseGroupsPage(value: unknown): { groups: GroupInfo[]; next: string | null } {
-  const row = record(value, "Groups page");
-  exactKeys(row, ["groups", "next"], "Groups page");
-  assertOptionalScopedId(row.next, "Groups cursor");
-  return { groups: parseGroups(row.groups), next: row.next };
 }
 
 export function parseGroupAction(value: unknown):

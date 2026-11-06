@@ -25,10 +25,10 @@ export const deadhandMessages = {
   settings: {
     groupTitle: "Panic and deadhand",
     groupDescription:
-      "Wipe this device fast: by shortcut, second password or time away.",
+      "Quickly delete Yappers data on this device: by shortcut, second password or time away.",
     // Phones have no system-wide shortcut, so their description leaves the panic shortcut out (#30).
     mobileGroupDescription:
-      "Wipe this device: by second password or time away.",
+      "Delete Yappers data on this device: by second password or time away.",
     unreadableTitle: "Couldn't read these settings",
     unreadable: "Nothing was changed. Try again in a moment.",
     needsPasswordTitle: "Set an app password first",
@@ -43,14 +43,13 @@ export const deadhandMessages = {
     },
     setPassword: "Set app password",
     wipeTitle: "A wipe cannot be undone",
-    wipe: "Erases all Yappers data here. Others keep their copies and your other devices aren't told. Only your recovery words or another device restore it.",
+    wipe: "Deletes all Yappers data on this device. Others keep their copies and your other devices aren't told. Only your recovery words or another device restore it.",
     diskNote:
       "Not encrypted on disk, so an SSD may keep traces of deleted data.",
 
     panicTitle: "Panic shortcut",
     panicDescription:
-      "Press a shortcut anywhere, then your app password, to wipe this device.",
-    panicSwitch: "Wipe with a shortcut",
+      "Press a shortcut anywhere, then your app password: Yappers data on this device is deleted.",
     shortcutLabel: "Shortcut",
     shortcutChange: "Change shortcut",
     shortcutWorks: "Works in every app.",
@@ -60,21 +59,19 @@ export const deadhandMessages = {
 
     duressTitle: "Duress password",
     duressDescription:
-      "A second password. Entered at unlock, it silently wipes this device.",
-    duressSwitch: "Wipe with a second password",
-    duressLabel: "Duress password",
-    duressIsSet: "Set. Yappers does not show it again.",
+      "A second password. Entered at unlock, it silently deletes Yappers data on this device.",
+    duressIsSet: "Set",
+    duressHidden: "Yappers does not show it again.",
     duressChange: "Change password",
 
     inactivityTitle: "Wipe after time away",
     inactivityDescription:
-      "Wipes this device if Yappers isn't unlocked for this long.",
-    inactivitySwitch: "Wipe after time away",
+      "If Yappers isn't unlocked for this long, its data on this device is deleted.",
     inactivityLabel: "Wipe after",
     inactivityChange: "Change period",
     inactivityOption: (count: number): string => days(count),
     inactivityDue: (when: string): string =>
-      `Wipes on ${when} unless you unlock Yappers before then.`,
+      `Yappers data on this device is deleted on ${when} unless you unlock before then.`,
     inactivityClock:
       "Counts from your last unlock. Setting the clock back can defeat it.",
 
@@ -125,9 +122,9 @@ export const deadhandMessages = {
         case "panic":
           return "Choose the keys that open the wipe prompt.";
         case "duress":
-          return "Choose a second password that silently wipes this device.";
+          return "Choose a second password that silently deletes Yappers data on this device.";
         case "inactivity":
-          return "Choose how long Yappers can go unopened before a wipe.";
+          return "Choose how long Yappers can go unopened before its data on this device is deleted.";
       }
     },
     submit: (mode: DeadhandModeName): string => {
@@ -178,11 +175,11 @@ export const deadhandMessages = {
       }
       switch (trigger) {
         case "panic":
-          return "The shortcut plus your app password erases this device. It can't be undone.";
+          return "The shortcut plus your app password deletes Yappers data on this device. It can't be undone.";
         case "duress":
-          return "Entering it at unlock silently erases this device. It can't be undone.";
+          return "Entering it at unlock silently deletes Yappers data on this device. It can't be undone.";
         case "inactivity":
-          return "This device is erased if not unlocked in time. It can't be undone.";
+          return "Yappers data on this device is deleted if it isn't unlocked in time. It can't be undone.";
       }
     },
     action: (mode: DeadhandModeName): string => (mode === "on" ? "Turn on" : "Turn off"),
@@ -191,12 +188,12 @@ export const deadhandMessages = {
 
   // The panic prompt, in the look's own card.
   panic: {
-    title: "Wipe this device?",
-    lead: "Erases all Yappers data here. It can't be undone.",
+    title: "Delete Yappers data on this device?",
+    lead: "Everything Yappers keeps here is deleted. It can't be undone.",
     passwordLabel: "App password",
-    wipe: "Wipe this device",
+    wipe: "Delete data",
     cancel: "Cancel",
-    wiping: "Wiping this device. Yappers restarts in a moment.",
+    wiping: "Deleting Yappers data on this device. Yappers restarts in a moment.",
     turnedOff: "The panic shortcut was turned off. Nothing was wiped.",
     shortcutFailed: (keys: string): string =>
       `Yappers could not take the panic shortcut ${keys}. Another app may be using it.`,

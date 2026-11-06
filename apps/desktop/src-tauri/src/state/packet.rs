@@ -68,6 +68,18 @@ impl PacketDeliveryResponse {
     pub const fn revision(&self) -> u64 {
         self.revision
     }
+
+    /// The peer's account id, lowercase hex.
+    #[must_use]
+    pub fn peer_account_id(&self) -> &str {
+        &self.peer_account_id
+    }
+
+    /// The new delivery's id, lowercase hex.
+    #[must_use]
+    pub fn delivery_id(&self) -> &str {
+        &self.delivery_id
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -722,7 +734,7 @@ fn packet_delivery_response_from(
         packet_id: encode_id(delivery.packet_id.as_bytes()),
         delivery_path: delivery.path.into(),
         receipt_verified: matches!(delivery.path, hub_app::FriendDeliveryPath::DirectReceipt),
-        outbox_pending: !matches!(delivery.path, hub_app::FriendDeliveryPath::DirectReceipt),
+        outbox_pending: super::friendship::outbox_pending(delivery.path),
         delivery_state_degraded: delivery.delivery_state_degraded,
         snapshot_refresh_failed,
     }

@@ -6,9 +6,7 @@ import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPre
 import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
-  acceptContact,
   commandErrorCode,
-  ignoreContact,
   prepareFriendInvite,
   type AppSnapshot,
   type ContactSnapshot,
@@ -18,7 +16,6 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useNetworkPhase } from "../../shared/network/useNetworkPhase";
 import { useDecor } from "../../shared/theme/decorSlots";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
-import { toast } from "../../shared/ui/overlay/toast";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   utilityStore,
@@ -26,7 +23,6 @@ import {
 } from "../../state/utility/utilityStore";
 import { personCallLinesNow } from "../calls/callImpact";
 import { deviceDisplayName } from "../devices/deviceModel";
-import { initialFriendRequestSession } from "./friendRequestSession";
 import { buildPeopleLibrary, countIncomingFriendRequests } from "./peopleModel";
 import { PeopleList, type PeopleCollection } from "./PeopleList";
 import { PeopleNav } from "./PeopleNav";
@@ -39,9 +35,11 @@ import {
   usePeopleSessionStore,
   type RelationshipMutationSession,
 } from "./peopleSessionStore";
+import { respondToRequest } from "./respondToRequest";
 import { contactDisplayName, useKnownMemberNames } from "./personName";
 import { isContactFriend, removeFriendRequest, runRemoveFriend } from "./removeFriend";
 import { isContactBlocked, runUnblockContact, unblockContactRequest } from "./unblockContact";
+import { removeIgnoredRequestConfirm } from "./removeIgnoredRequest";
 
 /**
  * People (design-system 9.6, 10.11): `PeopleNav` (collections, invite block)
@@ -75,10 +73,7 @@ export function PeopleLibrary({
   const [highlightedContactId, setHighlightedContactId] = useState<string | null>(null);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
   const context = useContextColumn();
-  const sessionAccountId = usePeopleSessionStore((state) => state.accountId);
-  const storedRequestSession = usePeopleSessionStore((state) => state.request);
   const relationship = usePeopleSessionStore((state) => state.relationship);
-  const requestSession = sessionAccountId === accountId ? storedRequestSession : initialFriendRequestSession;
   const openModal = useUtilityStore((state) => state.openModal);
   const confirm = useConfirm();
   const memberNames = useKnownMemberNames();
@@ -129,43 +124,6 @@ export function PeopleLibrary({
     }
   }
 
-  async function runRelationshipAction(contact: ContactSnapshot, action: "accept" | "ignore") {
-    const requestId = contact.requestId;
-    if (action === "accept" && (!contact.canAccept || requestId === null)) return;
-    if (action === "ignore" && (!contact.canIgnore || requestId === null)) return;
-    const session = peopleSessionStore.getState();
-    const generation = session.beginRelationship(accountId, contact.accountId, action, contact.state);
-    try {
-      let response: AppSnapshot | Awaited<ReturnType<typeof acceptContact>>;
-      switch (action) {
-        case "accept":
-          if (requestId === null) return;
-          response = await acceptContact(requestId);
-          break;
-        case "ignore":
-          if (requestId === null) return;
-          response = await ignoreContact(contact.accountId, requestId);
-          break;
-      }
-      const current = peopleSessionStore.getState();
-      if (!current.isRelationshipCurrent(accountId, contact.accountId, generation)) return;
-      const snapshot = "snapshot" in response ? response.snapshot : response;
-      current.settleRelationship(accountId, contact.accountId, generation);
-      onSnapshot(snapshot);
-      current.reconcileRelationship(accountId, snapshot.account.state === "ready" ? snapshot.account.contacts : []);
-    } catch (error) {
-      const code = commandErrorCode(error);
-      const current = peopleSessionStore.getState();
-      if (!current.isRelationshipCurrent(accountId, contact.accountId, generation)) return;
-      if (code === "friend_request_not_synced") {
-        current.completeRelationship(accountId, contact.accountId, generation);
-        toast.show({ tone: "info", title: messages.people.relationshipError(code) });
-      } else {
-        current.failRelationship(accountId, contact.accountId, generation, code);
-      }
-    }
-  }
-
   function openBlockContact(contact: ContactSnapshot) {
     if (!contact.canBlock) return;
     void openModal({
@@ -186,6 +144,19 @@ export function PeopleLibrary({
         text,
         () => runUnblockContact(peerAccountId, onSnapshot, text),
         () => isContactBlocked(peerAccountId),
+      ),
+    );
+  }
+
+  function requestRemoveIgnored(contact: ContactSnapshot) {
+    if (contact.state !== "ignored" || contact.requestId === null) return;
+    void confirm(
+      removeIgnoredRequestConfirm(
+        contact.accountId,
+        contact.requestId,
+        contactDisplayName(contact, memberNames, messages),
+        messages.people,
+        onSnapshot,
       ),
     );
   }
@@ -243,7 +214,7 @@ export function PeopleLibrary({
         onPrepareInvite={() => void prepareInvite()}
         preparingInvite={preparingInvite || (friendInvite === null && !inviteAttempted)}
       />
-      {isMobileRuntime() && initialCollection !== "blocked" && <MobileFriendsToolbar key={accountId} active={collection} count={countIncomingFriendRequests(contacts)}
+      {isMobileRuntime() && initialCollection !== "blocked" && <MobileFriendsToolbar key={accountId} accountId={accountId} active={collection} count={countIncomingFriendRequests(contacts)}
         query={query} onQueryChange={setQuery} onSelect={setCollection} onAdd={openAddFriend} />}
       <PeopleList
         accountId={accountId}
@@ -251,16 +222,16 @@ export function PeopleLibrary({
         library={library}
         query={query}
         onQueryChange={setQuery}
-        requestSession={requestSession}
         relationship={relationship}
         highlightedContactId={highlightedContactId}
         onHighlightChange={setHighlightedContactId}
         selectedContactId={selectedContactId}
         onSelect={selectContact}
-        onAction={(contact, action) => void runRelationshipAction(contact, action)}
+        onAction={(contact, action) => void respondToRequest(accountId, contact, action, onSnapshot, messages.people)}
         onBlock={openBlockContact}
         onUnblock={requestUnblock}
         onRemoveFriend={requestRemoveFriend}
+        onRemoveIgnored={requestRemoveIgnored}
         onMessage={(contact) => executeMessagesContactIntent(accountId, contact.accountId, navigate)}
         friendInviteActionAvailable={friendInviteActionAvailable}
         onAddUsingInvite={addUsingInvite}
@@ -274,7 +245,7 @@ export function PeopleLibrary({
           accountId={accountId}
           shown={shown}
           relationship={relationship}
-          onAction={(contact, action) => void runRelationshipAction(contact, action)}
+          onAction={(contact, action) => void respondToRequest(accountId, contact, action, onSnapshot, messages.people)}
           onBlock={openBlockContact}
           onUnblock={requestUnblock}
           onRemoveFriend={requestRemoveFriend}

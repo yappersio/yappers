@@ -10,18 +10,18 @@ export const experienceNightMessages = {
   /** The service card (`ContextCard`): the network state of this device as transit service. */
   service: {
     title: {
-      good: "Good service",
-      delays: "Delays",
-      suspended: "Service suspended",
+      good: "Connection stable",
+      delays: "Connection slow",
+      suspended: "No connection",
     },
     detail: {
-      ready: "The network is running on this device.",
+      ready: "Your connection is working fine.",
       storage: "Storage needs attention; what's here stays readable.",
-      starting: "The network is starting on this device.",
-      waiting_for_account: "The network starts once this device has an account.",
-      unconfigured: "The network is not set up on this device.",
-      stopped: "The network is stopped on this device.",
-      error: "The network reported an error on this device.",
+      starting: "Connecting…",
+      waiting_for_account: "Connects once your account is open.",
+      unconfigured: "The connection is not set up.",
+      stopped: "The connection stopped.",
+      error: "The connection hit an error.",
     },
   },
   /** The link map (`LinkMap`): your terminus's sign and how each person is reached, for the list read aloud. */

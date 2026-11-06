@@ -4,8 +4,6 @@
  * phone. hub.a11y: the 48 px button minimum and the user's font scale, which outrank every look.
  */
 @layer hub.mobile {
-  :root[data-mobile-runtime] .mobile-header-leading-space { display: none; }
-  :root[data-mobile-runtime] .mobile-shell[data-platform="mobile"] .mobile-header:has(.mobile-header-leading-space) { padding-inline-start: 16px; }
   :root[data-mobile-runtime] .mobile-main-list[hidden] { display: none; }
   :root[data-mobile-runtime] .mobile-global-call-strip { flex: none; min-inline-size: 0; padding-block-start: var(--mobile-header-after-space, 0px); }
   :root[data-mobile-runtime] .mobile-global-call-strip:not(:has([data-call-strip])) { display: none; }

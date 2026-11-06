@@ -18,8 +18,10 @@ import java.util.Locale
  * Keeps the Hub process running while the app is in the background (#3), so the node keeps
  * receiving and Rust can tell of messages and calls. It does no work of its own: no timer, no
  * wake lock, no polling; its ongoing low-importance notification is what Android asks for.
- * Started by the webview while the app is on screen (`background.session`), stopped from
- * Settings or when the account leaves; never restarted by the system without the app.
+ * Opt-in (m13): runs only when the user turned on "Stay connected in the background" in Settings;
+ * by default FCM push wakes the app instead. Started by the webview while the app is on screen
+ * (`background.session`), stopped from Settings or when the account leaves; never restarted by
+ * the system without the app.
  */
 class AndroidConnectionService : Service() {
   companion object {

@@ -39,9 +39,8 @@ import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
-import { ScopedBannedList } from "./ScopedBannedList";
 import { ScopedInviteDialog } from "./ScopedInviteDialog";
-import type { MemberRowContext } from "./ScopedMemberRow";
+import { memberStatus, type MemberRowContext } from "./ScopedMemberRow";
 import { ScopedMemberSections } from "./ScopedMemberSections";
 import { useScopedModeration } from "./ScopedModerationDialog";
 import { useScopedOwnershipTransfer } from "./ScopedOwnershipTransfer";
@@ -68,8 +67,7 @@ import { fetchScopedSpaceMembers, loadMoreScopedSpaceMembers } from "./scopedSpa
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedSpaceQueryStore, useScopedSpaceQuery, type ScopedQueryEntry } from "./scopedSpaceQueryStore";
 import { scopedListPhase } from "./scopedSpaceViewModel";
-import { scopedAuthor, scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
-import { unbanScopedMemberAction } from "./scopedModerationActions";
+import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { usePeerLinkMap } from "./usePeerLinkMap";
 import { usePeersPending } from "./usePeersPending";
 import { voiceDeviceCode } from "./voiceStageModel";
@@ -79,8 +77,6 @@ import { useMemberSearch } from "./useMemberSearch";
 import { useScopedMemberPaging } from "./scopedMemberPaging";
 
 const NO_CONTACTS: readonly ContactSnapshot[] = [];
-// The role line contains 48px touch controls; the virtualized row geometry must reserve it.
-const MOBILE_MEMBER_METRICS = { row: 80, head: 40, gap: 8, avatar: 32 } as const;
 const NO_MEMBERS: readonly ScopedSpaceMember[] = [];
 /** Skeleton rows while the member list loads. */
 const SKELETON_ROWS = 6;
@@ -157,7 +153,7 @@ export function ScopedMemberPanel({
   const experience = effective.experience;
   const mobile = isMobileRuntime();
   const dialect = MEMBER_DIALECTS[experience];
-  const metrics = isMobileRuntime() ? MOBILE_MEMBER_METRICS : MEMBER_METRICS[experience];
+  const metrics = MEMBER_METRICS[experience];
   const accountId = useCanonicalStore((state) =>
     state.loadState.kind === "ready" && state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.accountId
@@ -271,7 +267,7 @@ export function ScopedMemberPanel({
     // The card lists who is here under its own title; a hoisted role's group keeps its heading.
     const here = sections.filter((section) => section.id === "online" || section.id === "role");
     return memberListItems(here, here.some((section) => section.id === "role"));
-  }, [collapsed, dialect.grouping, finding, localeTag, query, roles, views]);
+  }, [collapsed, dialect.grouping, localeTag, roles, views]);
 
   // Presence changes re-render with a fresh clock for "last seen".
   const nowMs = useMemo(() => Date.now(), [presence, personPresenceOf]);
@@ -323,17 +319,15 @@ export function ScopedMemberPanel({
       ? "close"
       : dialect.action;
 
-  const mobileItems = useMemo(() => memberListItems(memberSections(views, "presence", localeTag, roles))
-    .filter(item => item.kind !== "head" || item.section !== "all"), [views, query, localeTag, roles]);
+  // The phone's list, built only on a phone (the desktop list above is the other one).
+  const mobileItems = useMemo(() => mobile ? memberListItems(memberSections(views, "presence", localeTag, roles))
+    .filter(item => item.kind !== "head" || item.section !== "all") : [], [mobile, views, localeTag, roles]);
   if (mobile) return <>
     <MobileMembers items={mobileItems} phase={phase} error={phase === "error" ? text.errorMessage(entry?.errorCode ?? null) : null}
       searchComplete={!searching || search.complete}
       query={query} onQuery={setQuery} onRetry={() => void fetchScopedSpaceMembers(scopedSpaceQueryStore, spaceId)}
       onShown={onShown} onOpen={view => openPersonProfile(view.accountId)}
-      bans={moderation?.canUnban ? moderation.bans.map(ban => { const author = scopedAuthor(ban.accountId, naming); return {
-        accountId: ban.accountId, name: author.kind === "id" ? messages.messages.mobileNameUnavailable : author.name,
-        known: author.kind !== "id",
-      }; }) : []} onUnban={accountId => unbanScopedMemberAction(scopedSpaceQueryStore, spaceId, accountId)}
+      statusOf={view => memberStatus(view, context, personPresenceOf, localeTag, admin).status}
       actionsOf={(view, viewRoles) => memberMenuItems(view, { ...context, register: () => undefined }, messages, viewRoles)}
       onInvite={scopedSpaceCapabilities({ isOwner, permissions }).invite ? () => setMobileInviteOpen(true) : undefined}
       notice={<><ScopedJoinRequestsNotice spaceId={spaceId} />{moderationData?.status === "error" && <HubCallout tone="danger" title={admin.moderationUnavailable}>{text.errorMessage(moderationData.errorCode)}</HubCallout>}
@@ -494,14 +488,6 @@ export function ScopedMemberPanel({
                 <p data-scope="space-members" data-part="alone" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-alone">
                   {admin.onlyYou}
                 </p>
-              )}
-              {moderation !== null && moderation.canUnban && moderation.bans.length > 0 && (
-                <ScopedBannedList
-                  spaceId={spaceId}
-                  bans={moderation.bans}
-                  metrics={metrics}
-                  naming={naming}
-                />
               )}
             </>
           }

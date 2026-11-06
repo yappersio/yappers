@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  chronologicalScopedMessages,
   groupScopedChannels,
   scopedAccountIdPrefix,
   scopedGroupUnreadCount,
@@ -63,34 +62,6 @@ describe("scopedUnreadDisplay", () => {
   });
 });
 
-function minimalMessage(id: string) {
-  return {
-    messageId: id,
-    createOperationId: id,
-    authorAccountId: "a".repeat(64),
-    authorDeviceId: "d".repeat(64),
-    createdAtMs: 1,
-    edited: false,
-    content: { kind: "deleted" as const },
-    delivery: null,
-    reactions: [],
-    pinned: false,
-    blockedAuthor: false,
-    replyTo: null,
-  };
-}
-
-describe("chronologicalScopedMessages", () => {
-  it("reverses a newest-first page into oldest-first reading order", () => {
-    const newestFirst = [minimalMessage("3"), minimalMessage("2"), minimalMessage("1")];
-    expect(chronologicalScopedMessages(newestFirst).map((m) => m.messageId)).toEqual([
-      "1",
-      "2",
-      "3",
-    ]);
-  });
-});
-
 describe("scopedAccountIdPrefix", () => {
   it("takes the leading 12 hex chars", () => {
     expect(scopedAccountIdPrefix("a".repeat(64))).toBe("a".repeat(12));
@@ -147,7 +118,7 @@ describe("groupScopedChannels", () => {
     expect(groups[1]!.channels.map((c) => c.channelId)).toEqual(["cat-a-1", "cat-a-2"]);
   });
 
-  it("omits a category with no channels in it", () => {
+  it("omits a category with no channels in it for a reader who cannot manage channels", () => {
     const channels = [channel("only-one", "cat-a")];
     const categories = [
       { categoryId: "cat-a", name: "Category A" },
@@ -155,6 +126,30 @@ describe("groupScopedChannels", () => {
     ];
     const groups = groupScopedChannels(channels, categories);
     expect(groups.map((group) => group.category?.categoryId)).toEqual(["cat-a"]);
+    expect(
+      groupScopedChannels(channels, categories, false).map((group) => group.category?.categoryId),
+    ).toEqual(["cat-a"]);
+  });
+
+  it("draws an empty category, in its place, for a reader who manages channels (#38)", () => {
+    const channels = [channel("only-one", "cat-b")];
+    const categories = [
+      { categoryId: "cat-empty", name: "Empty" },
+      { categoryId: "cat-b", name: "Category B" },
+      { categoryId: "cat-last", name: "Last" },
+    ];
+    const groups = groupScopedChannels(channels, categories, true);
+    expect(groups.map((group) => group.category?.categoryId)).toEqual([
+      "cat-empty",
+      "cat-b",
+      "cat-last",
+    ]);
+    expect(groups[0]!.channels).toEqual([]);
+  });
+
+  it("draws only empty categories, and no uncategorised group, when nothing else exists", () => {
+    const groups = groupScopedChannels([], [{ categoryId: "cat-empty", name: "Empty" }], true);
+    expect(groups.map((group) => group.category?.categoryId)).toEqual(["cat-empty"]);
   });
 
   it("folds a channel with an unrecognised categoryId into the uncategorised group instead of dropping it", () => {

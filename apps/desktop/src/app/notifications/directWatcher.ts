@@ -17,6 +17,8 @@ import { conversationKey } from "../../features/messages/conversationStore";
 import { CatchUpQueue, CoalescingTimer } from "../../features/messages/catchUpQueue";
 import { contactKnownName, knownMemberNames } from "../../features/people/personName";
 import { rememberBounded } from "./boundedMemory";
+import { logSuppressed } from "./notificationGateLog";
+import { isChatMutedTimed } from "./notificationPreferences";
 import { detectNewDirectMessages } from "./directMessages";
 import { decideDirectMessage } from "./notificationDecision";
 import { directNotice } from "./notificationText";
@@ -53,7 +55,14 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
     const newest = result.fresh[0];
     const contact = account.contacts.find((candidate) => candidate.accountId === peerAccountId);
     if (newest === undefined || contact === undefined) return;
-    if (readChatPreferences(context.accountId).muted.includes(`dm:${peerAccountId}`)) return;
+    const chatKey = `dm:${peerAccountId}` as const;
+    if (
+      readChatPreferences(context.accountId).muted.includes(chatKey) ||
+      isChatMutedTimed(context.preferences(), chatKey)
+    ) {
+      logSuppressed("directMessage", "chat_muted");
+      return;
+    }
     const delivery = decideDirectMessage(context.preferences(), context.attention(), peerAccountId);
     if (delivery === null && !deps.emit) return;
     const copy = deps.environment.copy();
@@ -67,7 +76,12 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
       if (fresh !== newest && !invite && !fresh.replyTo?.mentionsReader) continue;
       const id = `direct:${peerAccountId}:${fresh.archiveSeq}`;
       context.deliver(
-        fresh === newest ? delivery : { toast: false, sound: null },
+        fresh === newest
+          ? context.messageDelivery(delivery, fresh.createdAtMs, fresh.admittedAtMs, {
+              kind: "direct",
+              peerAccountId,
+            })
+          : { toast: false, sound: null },
         {
           ...directNotice(copy, {
             sender: actor || copy.unknownActor,

@@ -13,6 +13,7 @@ import { useScopedNaming } from "../scopedSpaces/useScopedNaming";
 import { voiceParticipantName } from "../scopedSpaces/voiceStageModel";
 import { usePeerName } from "../messages/calls/dmCallPeer";
 import { useGroups } from "../groups/groupData";
+import { useGroupLabel } from "../groups/groupMembers";
 import { useLiveKeys } from "../screenShare/streamersStore";
 import { useAnnouncedStreams } from "../screenShare/screenShareStore";
 import { useShareState } from "../screenShare/useScreenShare";
@@ -36,7 +37,7 @@ export function useCallStrip() {
     state.loadState.snapshot.account.state === "ready"
       ? state.loadState.snapshot.account.profile?.displayName ?? messages.voice.you
       : messages.voice.you);
-  const groups = useGroups(accountId);
+  const groups = useGroups(accountId), groupLabel = useGroupLabel();
   const group = groups.groups.find(group => group.groupId === channel?.spaceId);
   const channels = useScopedSpaceQuery(accountId, scopedChannelsKey(channel?.spaceId ?? ""));
   const entry = useScopedSpaceQuery(accountId,
@@ -65,7 +66,7 @@ export function useCallStrip() {
     call, accountId, selfName, peerName, adapter?.muted, adapter?.deafened, share.surface,
     share.phase]);
   if (!session || !adapter) return null;
-  const name = channel ? group?.name ?? (channels?.kind === "channels" ?
+  const name = channel ? (group ? groupLabel(group) : null) ?? (channels?.kind === "channels" ?
     channels.channels.find(c => c.channelId === channel.channelId)?.name : null)
       ?? messages.voice.panelLabel : peerName;
   return { ...adapter, name, people, scope, expanded, flagsDisabled: false,

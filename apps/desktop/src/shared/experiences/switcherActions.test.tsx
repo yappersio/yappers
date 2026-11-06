@@ -52,8 +52,8 @@ const LOOKS: ReadonlyArray<{ look: string; Switcher: ComponentType<SwitcherProps
     look: "Relay",
     Switcher: RelaySwitcher,
     words: {
-      en: { create: "New Space", join: "Join" },
-      tr: { create: "Yeni Space", join: "Kat\u0131l" },
+      en: { create: "New", join: "Join" },
+      tr: { create: "Yeni", join: "Kat\u0131l" },
     },
   },
 ];

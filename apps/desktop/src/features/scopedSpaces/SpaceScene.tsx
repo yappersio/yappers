@@ -17,7 +17,7 @@
 
 import { canReportSpace, openReport } from "../reporting/reportStore";
 import {
-  Flag, FolderPlus, ImageIcon, Inbox, Network, Plus, Settings, UserPlus,
+  Flag, FolderPlus, ImageIcon, Inbox, MessageSquareWarning, Network, Plus, Settings, UserPlus,
 } from "lucide-react";
 import {
   lazy,
@@ -50,6 +50,10 @@ import type { ScopedChannelSummary, ScopedSpaceSummary } from "../../bridge/scop
 import { useI18n } from "../../i18n/I18nProvider";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { leaveSpaceMenuEntry } from "./leaveSpaceMenuEntry";
+import { spaceNotificationsMenuEntry } from "../../app/notifications/spaceNotificationsMenu";
+import { useStore } from "zustand";
+import { notificationLevelsStore } from "../../app/notifications/notificationLevels";
+import { useNotificationPreferences } from "../../app/notifications/notificationPreferences";
 import { useDecor } from "../../shared/theme/decorSlots";
 import type { VoiceContextMode } from "../../shared/theme/themePack";
 import { HubBadge } from "../../shared/ui/primitive/HubBadge";
@@ -82,7 +86,6 @@ import { CallChat } from "./CallChat";
 import { CallSurface } from "../calls/CallSurface";
 import { useScopedVoiceStore } from "./scopedVoiceStore";
 import { ScopedVoiceStage } from "./ScopedVoiceStage";
-import { StreamStage } from "../calls/StreamStage";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { SpaceBackdropDialog } from "./SpaceBackdropDialog";
 import { loadScopedChannelMessages } from "./scopedChannelMessagesQuery";
@@ -115,13 +118,14 @@ import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
 import { callChatChannel, landingChannel, rememberChannel,
   rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
-import { useStageContextControls } from "../../app/shell/StageFrame";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
 import type { SceneRegion } from "./sceneParking";
+import { ScopedHeldMessagesNotice } from "./ScopedHeldMessagesNotice";
 import { ScopedJoinRequestsNotice } from "./ScopedJoinRequestsSheet";
 import { scopedJoinsStore, useScopedJoinRequestCount } from "./scopedJoins";
+import { useScopedHeldCount } from "./useScopedHeldCount";
 
 
 /**
@@ -133,7 +137,8 @@ export type ScenePanel =
   | { kind: "auto" }
   | { kind: "none" }
   | { kind: "members" }
-  | { kind: "settings" }
+  /** Space settings; \`section\` opens one of its sections at once (Moderation, from the held-messages count). */
+  | { kind: "settings"; section?: "moderation" }
   | { kind: "search"; channelId: string; previous: ScenePanel }
   | { kind: "pins"; channelId: string }
   | { kind: "shared"; channelId: string };
@@ -308,10 +313,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const searchOpen = shownId !== null && searchOpenFor === shownId;
   const voiceContext = useVoiceContextMode();
   const resolved = resolveScenePanel(panel, channel?.channelType ?? null, voiceContext);
-  // Relay hides the shell's own toggle while the column is docked
-  // (--hub-context-toggle: overlay), so this button is the only way to show
-  // or hide it there; every look shares the wiring, which also clears a
-  // column left hidden by an earlier, unrelated visit.
+  // The route's own panel buttons (Members, shared content) and the title bar's toggle work the
+  // same column; the wiring also clears a column left hidden by an earlier, unrelated visit.
   const contextColumn = useContextColumn();
   const membersShown = resolved === "members" && contextColumn.shown;
 
@@ -603,8 +606,15 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const createCategory = useCallback(() => setCreateCategoryOpen(true), []);
   const channelListActions = useMemo<ScopedChannelListActions | null>(
     () =>
-      canManageChannels ? { openSettings: openChannelSettings, createChannel: createChannelIn, createCategory } : null,
-    [canManageChannels, createCategory, createChannelIn, openChannelSettings],
+      canManageChannels
+        ? {
+            canManageRoles: capabilities.manageRoles,
+            openSettings: openChannelSettings,
+            createChannel: createChannelIn,
+            createCategory,
+          }
+        : null,
+    [canManageChannels, capabilities.manageRoles, createCategory, createChannelIn, openChannelSettings],
   );
   const openInvite = useCallback(() => setInviteOpen(true), []);
   const retryChannels = useCallback(() => {
@@ -613,13 +623,27 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
 
   // -- region content --------------------------------------------------------------
   const joinRequests = useScopedJoinRequestCount(spaceId);
+  // Held messages wait in Moderation for the members who may approve them (#51).
+  const heldCount = useScopedHeldCount(spaceId, active && capabilities.moderateMessages && canOpenSettings);
+  const openHeldMessages = useCallback(() => setPanel({ kind: "settings", section: "moderation" }), []);
   const menuEntries: HubMenuEntry[] = [];
+  // The notifications entry shows the mute and the level, so it renders again when either changes.
+  useNotificationPreferences((state) => state.preferences);
+  useStore(notificationLevelsStore, (state) => state.levels);
   if (canInvite) {
     menuEntries.push({
       id: "invite",
       label: text.invitePeople,
       icon: <UserPlus aria-hidden="true" />,
       onSelect: openInvite,
+    });
+  }
+  if (heldCount > 0) {
+    menuEntries.push({
+      id: "held-messages",
+      label: messages.wordFilter.section.heldMenuEntry(heldCount),
+      icon: <MessageSquareWarning aria-hidden="true" />,
+      onSelect: openHeldMessages,
     });
   }
   if (canInvite && joinRequests > 0) {
@@ -652,6 +676,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
       onSelect: createCategory,
     });
   }
+  menuEntries.push(spaceNotificationsMenuEntry(spaceId, messages.notifications));
   menuEntries.push({
     id: "backdrop",
     label: text.changeBackdrop,
@@ -745,6 +770,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         <HubCallout tone="warning" className="space-update-required" title={text.updateToManage} />
       )}
       {canInvite && <ScopedJoinRequestsNotice spaceId={spaceId} />}
+      <ScopedHeldMessagesNotice count={heldCount} onReview={openHeldMessages} />
       <ScopedChannelSidebar
         accountId={accountId}
         spaceId={spaceId}
@@ -758,7 +784,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
 
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
-  useStageContextControls(active && textChannel !== null);
   let stageHeader: ReactNode = null;
   if (textChannel !== null) {
     stageHeader = (
@@ -838,7 +863,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
         accountId={accountId}
         spaceId={spaceId}
         channelId={channel.channelId}
-        onInvite={onInvite}
         canStream={canStream}
         call={call}
       />
@@ -921,6 +945,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
               requestsEntry={requestsEntry}
               rolesEntry={rolesEntry}
               membersEntry={membersEntry}
+              initialSection={panel.kind === "settings" ? panel.section : undefined}
               onClose={() => setPanel({ kind: "auto" })}
             />
           ),
@@ -1004,6 +1029,7 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
           channelName={settingsTarget?.name ?? ""}
           channelIcon={settingsTarget?.icon ?? null}
           accessEntry={accessEntry}
+          categoryName={categories.find((category) => category.categoryId === settingsTarget?.categoryId)?.name ?? null}
           permissionsEntry={settingsPermissionsEntry}
           canEditPermissions={canEditPermissions}
           membersEntry={membersEntry}

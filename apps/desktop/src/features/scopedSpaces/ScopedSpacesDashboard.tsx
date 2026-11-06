@@ -1,9 +1,8 @@
 import { anatomyProps } from "../../shared/ui/anatomy";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileSpacesDashboard.css";
-import { MobileTabHeader } from "../../mobile/MobileTabHeader";
 import { useMobileCopy } from "../../mobile/mobileCopy";
-import { ArrowDownUp, ChevronRight, Link2, LogIn, Plus, RotateCcw, Volume2 } from "lucide-react";
+import { ChevronRight, Link2, Plus, RotateCcw, Volume2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link } from "react-router";
 import { useStore } from "zustand";
@@ -28,12 +27,12 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
 import { HubContextMenu, HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
-import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubCallout } from "../../shared/ui/primitive/HubCallout";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { useSpaceArt } from "../../state/appearance/spaceArtStore";
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
-import type { CatalogImageId } from "../../shared/ui/art/catalogModel";
+import { catalogImage, type CatalogImageId } from "../../shared/ui/art/catalogModel";
 import { useCatalogBackground } from "../../shared/ui/art/useCatalogBackground";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
@@ -50,8 +49,8 @@ import { scopedVoiceStore, useScopedVoiceStore } from "./scopedVoiceStore";
 import { scopedSpaceQueryStore, useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { ScopedPendingJoinsList } from "./ScopedPendingJoinsList";
+import { MobileSpacesHeader, SPACE_SORTS } from "./MobileSpacesHeader";
 
-const SORTS: readonly ScopedDashboardSort[] = ["activity", "name", "unread", "dock"];
 const SHOWN_RECENT_CHANNELS = 3;
 const SHOWN_VOICE_CHANNELS = 1;
 const SHOWN_PARTICIPANTS = 4;
@@ -140,8 +139,8 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
   const sortLabels = { activity: text.dashboardSortActivity, name: text.dashboardSortName,
     unread: text.dashboardSortUnread, dock: text.dashboardSortDock };
   const sortControl = <HubSelect label={text.dashboardSort} labelVisibility="hidden" value={sort} onValueChange={(value) => {
-    if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
-  }} options={SORTS.map((value) => ({ value, label: sortLabels[value] }))}
+    if (SPACE_SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort);
+  }} options={SPACE_SORTS.map((value) => ({ value, label: sortLabels[value] }))}
     placeholder={text.dashboardSortActivity} size={mobile ? "md" : "sm"} />;
 
   return <>
@@ -166,19 +165,8 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
     </StageHeaderSlot>}
     <section data-scope="spaces-dashboard" data-part="root" aria-label={text.dashboardTitle}
       aria-busy={loading || undefined} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-root">
-      {mobile && <MobileTabHeader tab="spaces" search={{ value: query, onValueChange: setQuery, label: mobileCopy.searchSpaces,
-        clearLabel: messages.ui.searchField.clear }} action={<>
-        <HubMenu label={text.dashboardSort} items={[{ kind: "radio-group", id: "space-sort", label: text.dashboardSort, labelHidden: true, value: sort,
-          items: SORTS.map(value => ({ value, label: sortLabels[value] })),
-          onValueChange: value => { if (SORTS.includes(value as ScopedDashboardSort)) setSort(value as ScopedDashboardSort); },
-        }]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={text.dashboardSort}
-          icon={<ArrowDownUp size={22} />} data-mobile-action="space-sort" /> }} />
-        <HubMenu label={mobileCopy.spaceActions} items={[
-          { id: "create", label: text.createSpace, icon: <Plus size={22} />, onSelect: onCreate },
-          { id: "join", label: text.joinWithLinkTitle, icon: <LogIn size={22} />, onSelect: onJoin },
-        ]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={mobileCopy.spaceActions}
-          icon={<Plus size={24} />} data-mobile-action="space-actions" /> }} />
-      </>} />}
+      {mobile && <MobileSpacesHeader query={query} onQueryChange={setQuery} sort={sort} onSortChange={setSort}
+        onCreate={onCreate} onJoin={onJoin} />}
       <ScopedPendingJoinsList />
       <div data-scope="spaces-dashboard" data-part="feedback" role="status" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-feedback">
         {errorCode !== null ? <HubCallout tone="warning" title={text.dashboardRefreshFailed}
@@ -208,6 +196,7 @@ export function ScopedSpacesDashboard({ accountId, spaces, contacts, localName, 
 /** A phone overview is a directory; channel detail belongs inside the Space. */
 function MobileSpaceRow({ accountId, space }: { accountId: string; space: ScopedDashboardSpace }) {
   const { messages, localeTag } = useI18n();
+  const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const travel = useSpaceTravel();
   const prepare = usePortalPrepare(space.spaceId);
   const people = space.channels?.filter(channel => channel.channelType === "voice")
@@ -222,7 +211,7 @@ function MobileSpaceRow({ accountId, space }: { accountId: string; space: Scoped
       <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
       <span className="mobile-space-row-copy mobile-list-copy">
         <strong className="mobile-list-name" data-user-text="">{space.name}</strong>
-        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, new Intl.NumberFormat(localeTag).format(people))}</small>}
+        {people > 0 && <small className="mobile-list-secondary"><Volume2 size={14} aria-hidden="true" />{messages.scopedSpaces.dashboardVoicePeople(people, numbers.format(people))}</small>}
       </span>
       <span className="mobile-list-tail"><ScopedDashboardCounts unread={space.unreadCount} mentions={space.mentionCount} partial={space.mentionsPartial} />
       <ChevronRight size={18} aria-hidden="true" /></span>
@@ -252,18 +241,21 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
 }) {
   const { messages, localeTag } = useI18n();
   const text = messages.scopedSpaces;
-  const numbers = new Intl.NumberFormat(localeTag);
+  const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
+  const activityFormat = useMemo(() => new Intl.DateTimeFormat(localeTag, {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
+  }), [localeTag]);
   const travel = useSpaceTravel();
   const prepare = usePortalPrepare(space.spaceId);
   const recent = recentScopedDashboardChannels(space.channels).slice(0, SHOWN_RECENT_CHANNELS);
   const remainingText = (space.channels?.filter(channel => channel.channelType === "text").length ?? 0) - recent.length;
   const place=useSpaceArt(space.spaceId);
+  // A plain black backdrop (Threshold's own) is no art: the tile keeps a slim header (test 0.0.1 #55).
+  const plain = catalogImage(place.id).name === "black";
   const channels = space.channels?.filter((channel) => channel.channelType === "voice") ?? [];
   const at = space.lastActivityMs === null ? null : new Date(space.lastActivityMs);
   const validActivity = at !== null && Number.isFinite(at.getTime());
-  const when = validActivity ? new Intl.DateTimeFormat(localeTag, {
-    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
-  }).format(at) : null;
+  const when = validActivity ? activityFormat.format(at) : null;
 
   return <li data-scope="spaces-dashboard" data-part="card" data-space-id={space.spaceId} className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-card">
     <article aria-labelledby={`dashboard-space-${space.spaceId}`}>
@@ -271,13 +263,14 @@ function DashboardSpaceCard({ accountId, space, contacts, localName, voice, load
 ...(prepare),
 "data-scope": "spaces-dashboard",
 "data-part": "space-link",
+"data-art": plain ? "none" : undefined,
 "onClick": (event) => {
           if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
           event.preventDefault(); travel({ spaceId: space.spaceId,
             origin: event.currentTarget.getBoundingClientRect(), keyboard: event.detail === 0 });
         }
 })}>
-        <DashboardBanner id={place.id} />
+        {!plain && <DashboardBanner id={place.id} />}
         <span data-scope="spaces-dashboard" data-part="identity" className="hub-has-scope hub-scope-spaces-dashboard hub-has-part hub-part-identity">
         <ScopedSpaceAvatar spaceId={space.spaceId} name={space.name} avatar={space.avatar} size="large" />
         <HubTooltip kind="truncation" label={space.name}><h2 id={`dashboard-space-${space.spaceId}`} data-type="panel-title" data-user-text="">
@@ -395,6 +388,7 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
   localName: string | null; voice: ScopedDashboardVoiceActions;
 }) {
   const { messages, localeTag } = useI18n();
+  const numbers = useMemo(() => new Intl.NumberFormat(localeTag), [localeTag]);
   const connected = voice.connected?.spaceId === spaceId && voice.connected.channelId === channel.channelId;
   const joining = voice.busy && voice.joiningChannelId === channel.channelId;
   const nameOf = (person: ScopedDashboardParticipant) => scopedAuthor(person.accountId, {
@@ -430,8 +424,8 @@ function DashboardVoiceChannel({ accountId, spaceId, channel, contacts, localNam
     {channel.participants.length === 0 ? <p data-type="caption">{messages.scopedSpaces.dashboardVoiceEmpty}</p> :
       people(channel.participants.slice(0, SHOWN_PARTICIPANTS))}
     {more.length > 0 && <DashboardMoreLink accountId={accountId} to={buildSpaceChannelRoute(spaceId, channel.channelId)}
-      label={`${messages.voice.participantsLabel(channel.name)}: ${messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}`}>
-      {messages.scopedSpaces.dashboardPeopleMore(new Intl.NumberFormat(localeTag).format(more.length))}
+      label={`${messages.voice.participantsLabel(channel.name)}: ${messages.scopedSpaces.dashboardPeopleMore(numbers.format(more.length))}`}>
+      {messages.scopedSpaces.dashboardPeopleMore(numbers.format(more.length))}
     </DashboardMoreLink>}
   </li>;
 }

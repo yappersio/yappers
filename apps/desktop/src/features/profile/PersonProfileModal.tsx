@@ -18,6 +18,7 @@ import { utilityStore } from "../../state/utility/utilityStore";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 import { contactDisplayName, unnamedContactName, useKnownMemberNames } from "../people/personName";
 import { ProfileSummary } from "./ProfileSummary";
+import { TrustedFriendTag } from "../../shared/backup/BackupBuddyProfile";
 
 /**
  * Opens the profile of the person `peerAccountId` names, wherever a person is shown (a message's
@@ -136,7 +137,8 @@ export function PersonProfileModal({
             >
               <dt data-type="section-label">{text.identity.fieldLabel}</dt>
               <dd>
-                <AccountIdentity accountId={peerAccountId} claimedName={friend === null ? name : null} />
+                <AccountIdentity accountId={peerAccountId} claimedName={friend === null ? name : null}
+                  trailing={<TrustedFriendTag peer={peerAccountId} name={name} />} />
               </dd>
             </div>
           }
