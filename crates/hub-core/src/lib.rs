@@ -80,6 +80,7 @@ pub mod push;
 pub mod receipt;
 pub mod recovery;
 pub mod relationship;
+pub mod relationship_freeze_evidence;
 pub mod relationship_policy;
 pub mod relationship_proof;
 pub mod relationship_publication;

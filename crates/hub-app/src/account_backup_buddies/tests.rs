@@ -631,6 +631,7 @@ async fn an_offer_waits_for_the_holders_work_permits() {
     bounded(mailbox.close()).await;
 }
 
+mod removal_cutoffs;
 mod restore;
 
 /// Recovery/pairing installs signed own-account authority before any account-data restore.

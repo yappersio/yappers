@@ -167,6 +167,8 @@ export const deviceMessages: MessageCatalog["devices"] = {
     installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) =>
       `${contacts} arkadaş geri yüklendi, ${waiting} arkadaş bekleniyor, ${failed} doğrulanamadı; ${spaces} Alan geri yüklendi.`,
     continueWithoutBackup: "Yedeksiz devam et",
+    skipTitle: "Yedeğin olmadan başlansın mı?",
+    skipDescription: "Arkadaşların eski yedeğini şimdilik saklar. Yeniden yedek aldığında onunkinin yerine geçer.",
     continue: "Devam et",
     reviewTitle: "Eski cihazları kaldır",
     reviewLead: "Sen kaldırana kadar bu cihazlar yeni mesajlarını okuyabilir.",

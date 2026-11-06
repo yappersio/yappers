@@ -91,6 +91,7 @@ interface RestoreOmissions {
 
 export function RestoreOwner({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
+  const confirmSkip = useConfirm();
   const [phase, setPhase] = useState<RestorePhase>("idle");
   const [status, setLocalStatus] = useState<RestoreBackupSearch | null>(null);
   const setStatus = (next: RestoreBackupSearch) => {
@@ -293,7 +294,15 @@ export function RestoreOwner({ accountId }: { accountId: string }) {
       onAsk={askFriend} onUnlock={unlockAsked} onDone={finishAsk} onClose={closeAsk} />;
   }
   if (phase === "backup" && status !== null) {
-    return <BackupStep status={status} onAsk={available ? openRestoreAsk : undefined} onSkip={() => { void skipRestoreBackupSearch().catch(() => undefined); void toDevices(); }}
+    return <BackupStep status={status} onAsk={available ? openRestoreAsk : undefined} onSkip={async () => {
+      // Skipping is the person's "start fresh": a later backup may replace the old copies.
+      const text = messages.devices.restore;
+      const answer = await confirmSkip({ title: text.skipTitle, description: text.skipDescription,
+        confirmLabel: text.continueWithoutBackup, tone: "danger" });
+      if (answer.status !== "confirmed") return;
+      void skipRestoreBackupSearch().catch(() => undefined);
+      void toDevices();
+    }}
       onContinue={() => {
         if (status.kind === "installed") writeSession(CONTINUED_KEY, `${accountId}:${status.version}`);
         void toDevices();

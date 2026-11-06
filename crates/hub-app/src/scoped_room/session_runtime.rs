@@ -419,6 +419,14 @@ impl HubApp {
         self.scoped_room_runtime.known_peers().clone()
     }
 
+    /// A friend's standing changed without a new card (its device removal's lane cutoffs
+    /// arrived): room sessions with it re-evaluate its authority and re-dial.
+    pub(crate) fn notify_scoped_peer_standing_changed(&self, peer_account: AccountId) {
+        self.scoped_room_runtime
+            .authority_changes()
+            .publish(peer_account);
+    }
+
     /// Pure contact imports may not publish an account projection. Wake room
     /// admission only when their successful commit changed peer authority.
     pub(crate) fn notify_scoped_peer_authority_changed(

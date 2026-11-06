@@ -319,6 +319,10 @@ impl HubApp {
                 .observe_signed_floor(owner, &verified)?;
         }
         self.store().account_backup_adoptions().begin(owner, blob)?;
+        // #58/#59: this device's state now builds on this copy; its next backup names it.
+        self.store()
+            .own_account_backup_versions()
+            .observe_adopted(owner, version)?;
         let evidence = self.backup_adoption_evidence(owner);
         let (account_records_merged, mut left_out) =
             self.merge_backup_account_records(identity, &snapshot, evidence.as_ref());

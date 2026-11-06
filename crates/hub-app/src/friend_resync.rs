@@ -71,6 +71,9 @@ enum Check {
         restart: bool,
     },
     BackupPeer(AccountId, AccountId),
+    /// A device removal committed: its lane cutoffs go to every friend whose pair it froze
+    /// (`crate::relationship_freeze_evidence`).
+    RemovalCutoffs(AccountId, hub_core::ids::GovernanceOpId),
 }
 
 #[derive(Default)]
@@ -163,6 +166,17 @@ impl HubApp {
     /// Queues a check of `peer`'s requests; called after a friend request was admitted.
     pub(crate) fn schedule_friend_resync(&self, local: AccountId, peer: AccountId) {
         self.queue_friend_resync(Check::Peer(local, peer));
+    }
+
+    /// Queues sending the lane cutoffs of `removal`, a device removal of `local` just committed,
+    /// to the friends whose pairs it froze. Without a running worker the removal's friends learn
+    /// nothing from this device until it removes again.
+    pub(crate) fn schedule_removal_cutoffs(
+        &self,
+        local: AccountId,
+        removal: hub_core::ids::GovernanceOpId,
+    ) {
+        self.queue_friend_resync(Check::RemovalCutoffs(local, removal));
     }
 
     pub(crate) fn schedule_backup_friend_resync(&self, local: AccountId, peer: Option<AccountId>) {

@@ -27,6 +27,10 @@ pub struct OwnAccountBackupVersionState {
     /// Highest cryptographically verified observation, independent of unfinished
     /// local reservations. An unfinished higher counter is not a signed backup.
     pub signed_floor: Option<OwnAccountBackupSignedFloor>,
+    /// The newest backup this device's state is built on: one it adopted (installed) or
+    /// sealed itself. A copy merely offered during a restore never raises it. A new backup
+    /// names it as `based_on`, so a holder never takes a copy that skipped it (#58/#59).
+    pub adopted_floor: Option<AccountBackupVersion>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,12 +200,47 @@ impl OwnAccountBackupVersionRepository<'_> {
     }
 
     /// Export completion CAS. Crypto is already complete before the writer is acquired.
+    /// A device's own sealed backup is also what its state is built on (`adopted_floor`).
     pub fn observe_export_signed_floor(
         &self,
         binding: &OwnAccountBackupExportBinding,
         verified: &VerifiedAccountBackup<'_>,
     ) -> Result<OwnAccountBackupObserveOutcome, OwnAccountBackupVersionError> {
-        self.observe_signed_floor_inner(binding.identity.account_id(), verified, Some(binding))
+        let outcome = self.observe_signed_floor_inner(
+            binding.identity.account_id(),
+            verified,
+            Some(binding),
+        )?;
+        self.observe_adopted(
+            binding.identity.account_id(),
+            verified.envelope().unsigned.metadata.backup_version,
+        )?;
+        Ok(outcome)
+    }
+
+    /// Records that this device's state now builds on `version`: an adoption installed it, or
+    /// this device sealed it. Never lowers the floor.
+    pub fn observe_adopted(
+        &self,
+        owner: AccountId,
+        version: AccountBackupVersion,
+    ) -> Result<(), OwnAccountBackupVersionError> {
+        let write = crate::durable_write(&self.store.database())?;
+        {
+            let mut table = write.open_table(schema::OWN_ACCOUNT_BACKUP_VERSIONS)?;
+            let mut state = read_state(&table, owner)?;
+            if state
+                .adopted_floor
+                .is_some_and(|adopted| adopted >= version)
+            {
+                return Ok(());
+            }
+            state.adopted_floor = Some(version);
+            state.reserved_counter = state.reserved_counter.max(version.counter);
+            table.insert(owner.as_bytes().as_slice(), encode_state(state).as_slice())?;
+        }
+        write.commit()?;
+        Ok(())
     }
 
     /// Records the exact verified file identity off the writer. The final promotion
@@ -359,11 +398,12 @@ fn read_state(
         .map(|value| value.unwrap_or_default())
 }
 
-// Exact bounded private Store encoding: u16 version=1, u64 reservation,
-// u8 presence, and optionally u64 counter + fixed device-id + ciphertext hash.
+// Exact bounded private Store encoding: u16 version=2, u64 reservation, u8 presence and
+// optionally u64 counter + fixed device-id + ciphertext hash (the signed floor), then u8
+// presence and optionally u64 counter + fixed device-id (the adopted floor).
 fn encode_state(state: OwnAccountBackupVersionState) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(if state.signed_floor.is_some() { 83 } else { 11 });
-    bytes.extend_from_slice(&1u16.to_be_bytes());
+    let mut bytes = Vec::with_capacity(124);
+    bytes.extend_from_slice(&2u16.to_be_bytes());
     bytes.extend_from_slice(&state.reserved_counter.to_be_bytes());
     match state.signed_floor {
         None => bytes.push(0),
@@ -374,39 +414,64 @@ fn encode_state(state: OwnAccountBackupVersionState) -> Vec<u8> {
             bytes.extend_from_slice(&floor.ciphertext_hash);
         }
     }
+    match state.adopted_floor {
+        None => bytes.push(0),
+        Some(version) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&version.counter.to_be_bytes());
+            bytes.extend_from_slice(version.author_device_id.as_bytes());
+        }
+    }
     bytes
+}
+
+fn decode_version(bytes: &[u8]) -> Option<AccountBackupVersion> {
+    Some(AccountBackupVersion {
+        counter: u64::from_be_bytes(bytes.get(..8)?.try_into().ok()?),
+        author_device_id: DeviceId::from_bytes(bytes.get(8..40)?.try_into().ok()?),
+    })
 }
 
 fn decode_state(
     bytes: &[u8],
 ) -> Result<OwnAccountBackupVersionState, OwnAccountBackupVersionError> {
     let bad = || OwnAccountBackupVersionError::Corrupt;
-    if !matches!(bytes.len(), 11 | 83) || bytes[..2] != 1u16.to_be_bytes() {
+    if bytes.len() < 12 || bytes[..2] != 2u16.to_be_bytes() {
         return Err(bad());
     }
     let reserved_counter = u64::from_be_bytes(bytes[2..10].try_into().map_err(|_| bad())?);
-    let signed_floor = match (bytes[10], bytes.len()) {
-        (0, 11) => None,
-        (1, 83) => {
-            let counter = u64::from_be_bytes(bytes[11..19].try_into().map_err(|_| bad())?);
-            if counter > reserved_counter {
+    let (signed_floor, rest) = match bytes[10] {
+        0 => (None, &bytes[11..]),
+        1 if bytes.len() >= 84 => {
+            let version = decode_version(&bytes[11..51]).ok_or_else(bad)?;
+            if version.counter > reserved_counter {
                 return Err(bad());
             }
-            Some(OwnAccountBackupSignedFloor {
-                version: AccountBackupVersion {
-                    counter,
-                    author_device_id: DeviceId::from_bytes(
-                        bytes[19..51].try_into().map_err(|_| bad())?,
-                    ),
-                },
-                ciphertext_hash: bytes[51..83].try_into().map_err(|_| bad())?,
-            })
+            (
+                Some(OwnAccountBackupSignedFloor {
+                    version,
+                    ciphertext_hash: bytes[51..83].try_into().map_err(|_| bad())?,
+                }),
+                &bytes[83..],
+            )
+        }
+        _ => return Err(bad()),
+    };
+    let adopted_floor = match rest {
+        [0] => None,
+        [1, version @ ..] if version.len() == 40 => {
+            let version = decode_version(version).ok_or_else(bad)?;
+            if version.counter > reserved_counter {
+                return Err(bad());
+            }
+            Some(version)
         }
         _ => return Err(bad()),
     };
     Ok(OwnAccountBackupVersionState {
         reserved_counter,
         signed_floor,
+        adopted_floor,
     })
 }
 

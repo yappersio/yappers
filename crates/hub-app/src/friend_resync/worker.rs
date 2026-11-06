@@ -29,6 +29,10 @@ pub(super) fn run_check(
             );
             return;
         }
+        Check::RemovalCutoffs(local, removal) => {
+            crate::relationship_freeze_evidence::send_removal_cutoffs(app, device, local, removal);
+            return;
+        }
         Check::Peer(local, peer) => (local, Some(peer), None),
         Check::All(local, after) => (local, None, after),
     };

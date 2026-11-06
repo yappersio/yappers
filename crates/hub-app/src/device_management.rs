@@ -365,10 +365,26 @@ impl<'app> DeviceManagementUseCases<'app> {
         let mut reports = Vec::with_capacity(targets.len());
         let mut failure = None;
         for (device_id, generation) in targets {
-            match self
-                .prepare_revoke(*device_id, *generation)
-                .and_then(|prepared| self.commit_revoke_with(&root, prepared))
-            {
+            // A ceremony goes stale when the account view moved between its prepare and its
+            // commit -- in a batch, often the previous removal's own follow-up work (its lane
+            // cutoffs going out to friends). It is prepared again from the current view.
+            let mut attempt = 0;
+            let result = loop {
+                attempt += 1;
+                match self
+                    .prepare_revoke(*device_id, *generation)
+                    .and_then(|prepared| self.commit_revoke_with(&root, prepared))
+                {
+                    Err(DeviceManagementError::StaleRevokeCeremony) if attempt < 4 => {
+                        tracing::info!(
+                            attempt,
+                            "devices: a removal went stale; preparing it again"
+                        );
+                    }
+                    other => break other,
+                }
+            };
+            match result {
                 Ok(report) => reports.push(report),
                 Err(error) => {
                     failure = Some(error);
@@ -504,6 +520,10 @@ impl<'app> DeviceManagementUseCases<'app> {
             manifest = ?manifest.manifest_id,
             "devices: removed a device of this account in its signed governance"
         );
+        // Friends hold none of the removal's openings: without them they freeze the removed
+        // device's lanes, and the friendships with them.
+        self.app
+            .schedule_removal_cutoffs(prepared.account_id, operation_id);
 
         let account_rebuild_failed = self
             .app

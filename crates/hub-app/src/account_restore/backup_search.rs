@@ -208,6 +208,12 @@ fn write_window(app: &HubApp, window: SearchWindow) {
     }
 }
 
+/// Whether the person chose to go on without the backup ("Skip backup", confirmed): their
+/// next backup may then replace the old copies their friends hold (a fresh start).
+pub(crate) fn chose_fresh_start(app: &HubApp) -> bool {
+    read_window(app).is_some_and(|window| window.skipped)
+}
+
 /// When this device was restored from the words, while its search file says so.
 pub(crate) fn restored_at_ms(app: &HubApp) -> Option<u64> {
     read_window(app).map(|window| window.opened_ms)
@@ -304,6 +310,34 @@ impl HubApp {
         let Some(pending) = self.pending_account_backup_adoption()? else {
             return Ok(false);
         };
+        let adoption = self.adopt_account_backup(Some(root), pending.blob())?;
+        self.installed_restore_backup(adoption);
+        Ok(true)
+    }
+
+    /// The restore step removed the old devices before finishing the install: the copy whose
+    /// adoption already began (an install or the person's confirmation, never a mere offer)
+    /// is adopted again, as an install does, so cutoffs that needed the removal are restated.
+    /// Whether one was adopted.
+    pub fn readopt_begun_restore_backup(
+        &self,
+        root: &RootVaultSession,
+    ) -> Result<bool, crate::AccountBackupImportError> {
+        let restored = self
+            .store()
+            .local_identity()?
+            .is_some_and(|identity| identity.kind() == hub_store::LocalIdentityKind::Restored);
+        let Some(pending) = self.pending_account_backup_adoption()? else {
+            return Ok(false);
+        };
+        if !restored || !pending.begun() {
+            tracing::info!(
+                restored,
+                begun = pending.begun(),
+                "restore: a waiting copy is not adopted by a device removal"
+            );
+            return Ok(false);
+        }
         let adoption = self.adopt_account_backup(Some(root), pending.blob())?;
         self.installed_restore_backup(adoption);
         Ok(true)
@@ -1119,6 +1153,37 @@ mod tests {
         }));
         app.open_restore_backup_search(unix_now_ms_saturating());
         (directory, app, secrets, password)
+    }
+
+    /// Review B: a device removal re-adopts only a copy whose adoption began; an offered copy
+    /// still waiting for the person is not installed by it.
+    #[test]
+    fn a_device_removal_never_installs_an_offered_copy() {
+        let (_directory, app, _secrets, password) = journaled_search();
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let root = app
+            .store()
+            .vault()
+            .unlock_root_password(
+                VaultKey::new(identity.account_id(), VaultRecordKind::Root),
+                &password,
+                1,
+            )
+            .unwrap();
+        let pending = app.pending_account_backup_adoption().unwrap().unwrap();
+        assert!(!pending.begun(), "an offered copy has not begun");
+        assert!(!app.readopt_begun_restore_backup(&root).unwrap());
+        assert_eq!(
+            app.pending_account_backup_adoption()
+                .unwrap()
+                .unwrap()
+                .blob(),
+            pending.blob()
+        );
+        assert!(!matches!(
+            app.restore_backup_search_status(),
+            Some(RestoreBackupSearchStatus::Installed { .. })
+        ));
     }
 
     #[tokio::test]

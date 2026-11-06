@@ -169,6 +169,8 @@ export const deviceMessages = {
     installedDetail: (contacts: number, spaces: number, waiting: number, failed: number) =>
       `${contacts} friends restored, ${waiting} waiting for friends, ${failed} not verified; ${spaces} Spaces restored.`,
     continueWithoutBackup: "Skip backup",
+    skipTitle: "Start without your backup?",
+    skipDescription: "Your friends keep your old backup for now. Once you back up again, it replaces theirs.",
     continue: "Continue",
     reviewTitle: "Remove unused devices",
     reviewLead: "Until you remove them, these devices can still read your new messages.",

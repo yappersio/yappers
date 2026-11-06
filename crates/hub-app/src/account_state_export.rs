@@ -451,18 +451,19 @@ impl HubApp {
             return Err(AccountStateExportError::Stale);
         }
         self.require_export_authority(identity)?;
-        // #58/#59 lineage: the newest version this device knows, read before its own
-        // reservation. A device restored from the words that never saw a backup (its search
-        // ended without an install: the person chose to go on without it) starts fresh.
+        // #58/#59 lineage: the newest backup this device's state builds on (one it adopted or
+        // sealed; a copy merely offered during a restore never counts). A fresh start only
+        // when the person chose it: a restored device that went on without its backup
+        // ("Skip backup", confirmed) and adopted none since.
         let based_on = self
             .store()
             .own_account_backup_versions()
             .state(identity.account_id())?
-            .signed_floor
-            .map(|floor| floor.version);
+            .adopted_floor;
         let fresh_start = (based_on.is_none()
-            && identity.kind() == hub_store::LocalIdentityKind::Restored)
-            .then_some(());
+            && identity.kind() == hub_store::LocalIdentityKind::Restored
+            && crate::account_restore::backup_search::chose_fresh_start(self))
+        .then_some(());
         let version = self
             .store()
             .own_account_backup_versions()

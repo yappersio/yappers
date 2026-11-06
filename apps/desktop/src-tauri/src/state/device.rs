@@ -257,7 +257,7 @@ impl DesktopState {
     /// removed device's lane cutoffs that the backup could not rebuild while the device was
     /// still listed are restated now that no other device is (adoption is idempotent).
     async fn readopt_restored_backup(&self) {
-        let Ok(Some(pending)) = self.app.pending_account_backup_adoption() else {
+        let Ok(Some(_)) = self.app.pending_account_backup_adoption() else {
             return;
         };
         let Ok(root) = self.app.unlock_local_root_platform_user().await else {
@@ -266,15 +266,13 @@ impl DesktopState {
             );
             return;
         };
-        let adopted =
-            hub_app::run_store_work(|| self.app.adopt_account_backup(Some(&root), pending.blob()));
+        let adopted = hub_app::run_store_work(|| self.app.readopt_begun_restore_backup(&root));
         root.lock();
         match adopted {
-            Ok(adoption) => tracing::info!(
-                contacts = adoption.contacts,
-                spaces = adoption.spaces,
-                "restore: adopted the backup again after removing the old devices"
-            ),
+            Ok(true) => {
+                tracing::info!("restore: adopted the backup again after removing the old devices");
+            }
+            Ok(false) => {}
             Err(error) => {
                 tracing::info!(
                     ?error,

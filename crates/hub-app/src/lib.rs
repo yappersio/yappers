@@ -147,6 +147,7 @@ mod queued_friend_control;
 mod rebuild;
 mod relationship_authoring;
 mod relationship_delivery;
+mod relationship_freeze_evidence;
 #[allow(dead_code)] // Called by the direct friend handler after durable receipt commit.
 mod relationship_publication;
 mod relationship_publication_runtime;
