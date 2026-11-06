@@ -33,7 +33,7 @@ pub(super) fn ordinary(app: &crate::HubApp, account: AccountId, action: &Action,
             if result.new_delivery {
                 app.signal_delivery_retry_for_new_work(account, *peer);
                 if *profile_request {
-                    app.answer_profile_card_request(account, *peer);
+                    app.answer_profile_card_request(*peer);
                 }
             }
             if result.catchup_pending {

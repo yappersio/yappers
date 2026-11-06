@@ -366,6 +366,41 @@ fn owns_deleted_space(state: &GovernanceState, local_account_id: AccountId) -> b
     state.is_archived() && state.owner_account_id() == Some(local_account_id)
 }
 
+/// The local account's memberships of `room_id` the directory lists with `peer` among the
+/// entry's bootstrap hints: a peer dialing for a Space this device holds nothing of brings
+/// it history only when it is hinted there, and only a history holding one of these
+/// (0.0.1 test #63).
+pub(super) fn bootstrap_memberships(
+    entries: &[hub_core::view::SpaceDirectoryView],
+    room_id: RoomId,
+    peer: AccountId,
+) -> Vec<RoomOperationId> {
+    entries
+        .iter()
+        .filter(|entry| {
+            entry.room_id == room_id
+                && entry
+                    .bootstrap
+                    .as_slice()
+                    .iter()
+                    .any(|(account_id, _)| *account_id == peer)
+        })
+        .map(|entry| entry.membership_operation_id)
+        .collect()
+}
+
+/// The listed membership ids of `room_id`'s directory entries.
+pub(super) fn listed_memberships(
+    entries: &[hub_core::view::SpaceDirectoryView],
+    room_id: RoomId,
+) -> Vec<RoomOperationId> {
+    entries
+        .iter()
+        .filter(|entry| entry.room_id == room_id)
+        .map(|entry| entry.membership_operation_id)
+        .collect()
+}
+
 /// Whether `directory` lists `room_id` under any live incarnation.
 pub(super) fn directory_lists(directory: &SpaceDirectoryReduction, room_id: RoomId) -> bool {
     directory

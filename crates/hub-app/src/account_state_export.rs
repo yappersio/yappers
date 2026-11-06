@@ -451,12 +451,35 @@ impl HubApp {
             return Err(AccountStateExportError::Stale);
         }
         self.require_export_authority(identity)?;
+        // #58/#59 lineage: the newest version this device knows, read before its own
+        // reservation. A device restored from the words that never saw a backup (its search
+        // ended without an install: the person chose to go on without it) starts fresh.
+        let based_on = self
+            .store()
+            .own_account_backup_versions()
+            .state(identity.account_id())?
+            .signed_floor
+            .map(|floor| floor.version);
+        let fresh_start = (based_on.is_none()
+            && identity.kind() == hub_store::LocalIdentityKind::Restored)
+            .then_some(());
         let version = self
             .store()
             .own_account_backup_versions()
             .reserve_export(&binding)?;
-        let bytes =
-            root.seal_account_backup(version, ACCOUNT_STATE_EXPORT_SCHEMA, &plaintext, entropy)?;
+        let ext = hub_core::account_backup::AccountBackupExt {
+            author_device_generation: Some(identity.device_generation()),
+            based_on,
+            fresh_start,
+            ..Default::default()
+        };
+        let bytes = root.seal_account_backup_with(
+            version,
+            ACCOUNT_STATE_EXPORT_SCHEMA,
+            &plaintext,
+            ext,
+            entropy,
+        )?;
         let verified = verify_account_backup(&bytes, identity.account_id())?;
         // CAS catches authority/source/frontier changes during sealing in one short writer.
         self.store()

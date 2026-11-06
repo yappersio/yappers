@@ -1194,10 +1194,12 @@ fn reduce_relationship_lanes(
         .iter()
         .flat_map(|device| &device.generations)
         .flat_map(|generation| {
-            generation
-                .freezes
-                .iter()
-                .chain(&generation.superseded_freezes)
+            generation.freezes.iter().chain(
+                generation
+                    .restatements
+                    .iter()
+                    .map(|restatement| &restatement.freeze),
+            )
         })
         .map(|freeze| freeze.governance_op_id)
         .collect::<BTreeSet<_>>();
@@ -1207,10 +1209,12 @@ fn reduce_relationship_lanes(
         .flat_map(|peer| &peer.governance.reduction().devices)
         .flat_map(|device| &device.generations)
         .flat_map(|generation| {
-            generation
-                .freezes
-                .iter()
-                .chain(&generation.superseded_freezes)
+            generation.freezes.iter().chain(
+                generation
+                    .restatements
+                    .iter()
+                    .map(|restatement| &restatement.freeze),
+            )
         })
         .map(|freeze| freeze.governance_op_id)
         .collect::<BTreeSet<_>>();

@@ -85,7 +85,7 @@ impl From<RestoreBackupPreview> for RestoreBackupPreviewResponse {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestoreBackupAskResponse {
-    /// installed, no_copy, unreachable, needs_unlock, not_restored or invalid_code.
+    /// installed, needs_confirm, no_copy, unreachable, needs_unlock, not_restored or invalid_code.
     outcome: &'static str,
     status: RestoreBackupSearchResponse,
 }
@@ -315,6 +315,7 @@ impl DesktopState {
             Some(RestoreBackupAskOutcome::Unreachable) => "unreachable",
             Some(RestoreBackupAskOutcome::NeedsUnlock) => "needs_unlock",
             Some(RestoreBackupAskOutcome::NotRestored) => "not_restored",
+            Some(RestoreBackupAskOutcome::NeedsConfirm) => "needs_confirm",
         };
         Ok(RestoreBackupAskResponse {
             outcome,

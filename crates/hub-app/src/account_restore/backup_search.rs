@@ -133,6 +133,22 @@ pub enum RestoreBackupAskOutcome {
     NeedsUnlock,
     /// This account was not restored from its recovery words on this device.
     NotRestored,
+    /// The friend's copy is older than a backup this device knows of: it waits for the
+    /// person's confirmation ([`RestoreBackupSearchStatus::ConfirmInstall`]).
+    NeedsConfirm,
+}
+
+/// The journal copy's counter when it is older than the newest backup version this device
+/// has verified (its signed floor).
+fn older_than_known(app: &HubApp, identity: LocalIdentity) -> Option<u64> {
+    let pending = app.pending_account_backup_adoption().ok().flatten()?;
+    let floor = app
+        .store()
+        .own_account_backup_versions()
+        .state(identity.account_id())
+        .ok()?
+        .signed_floor?;
+    (pending.backup_version < floor.version).then_some(pending.backup_version.counter)
 }
 
 #[derive(Default)]
@@ -700,6 +716,11 @@ fn queue_friend_asks(
     asked: &mut std::collections::BTreeMap<AccountId, Instant>,
     direct: &mut std::collections::VecDeque<(IrohEndpointAddr, AccountId)>,
 ) {
+    // #59 review item 6: once a copy waits in the journal, no friend is asked again; the
+    // install (or the person) decides, and no full copy is downloaded every minute.
+    if pending_version(app).is_some() {
+        return;
+    }
     let now = Instant::now();
     let friends = friends::accepted_contacts(app, identity.account_id()).unwrap_or_default();
     for friend in friends {
@@ -798,6 +819,27 @@ impl HubApp {
                 }
                 Some(RetrieveOutcome::Failed) => {}
             }
+        }
+        if outcome == RestoreBackupAskOutcome::Installed
+            && let Some(version) = older_than_known(self, identity)
+        {
+            // #59 review item 8: this friend's copy is older than a backup this device knows
+            // of: the person sees what it holds and confirms.
+            let preview = preview(self, identity).await;
+            tracing::info!(
+                ?holder,
+                version,
+                ?preview,
+                "restore: the asked copy is older than a known one; waiting for the person"
+            );
+            self.set_search_status(Some(RestoreBackupSearchStatus::ConfirmInstall {
+                holder_account: Some(holder),
+                holder_name: holder_name.clone(),
+                version,
+                found_at_ms: unix_now_ms_saturating(),
+                preview,
+            }));
+            return RestoreBackupAskOutcome::NeedsConfirm;
         }
         if outcome == RestoreBackupAskOutcome::Installed {
             self.set_search_status(Some(asking(RestoreAskPhase::Found)));

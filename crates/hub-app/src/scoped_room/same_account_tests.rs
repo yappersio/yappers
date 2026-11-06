@@ -1032,82 +1032,6 @@ async fn a_new_device_syncs_a_space_from_its_hinted_member_while_its_sibling_is_
     let _ = member_runtime.shutdown().await;
 }
 
-/// 0.0.1 test #63/#66: a device restored from the account's seed, whose directory lists a
-/// Space it holds nothing of while its old device is gone and no member is hinted, takes the
-/// Space from a member that dials it -- instead of answering that member BUSY for good.
-#[tokio::test(start_paused = true)]
-async fn a_restored_device_takes_a_listed_space_from_a_member_that_dials_it() {
-    let seed = fresh_seed();
-    let old = Device::import("t63-restore-old", &seed).await;
-    let restored = Device::import("t63-restore-new", &seed).await;
-    let member = Device::create("t63-restore-member").await;
-    pair(&old, &restored);
-    let base = test_now_ms();
-    let rooms = old.app.scoped_rooms();
-    let room_id = rooms
-        .create_space(&old.device, "Space", base)
-        .expect("create space")
-        .room_id;
-    // Recorded before the member joins: the restored device has nobody to dial for it.
-    record_directory(&old);
-    register(&old, &member, room_id);
-    register(&member, &old, room_id);
-    let channel_id = rooms
-        .create_channel(&old.device, room_id, "general", base + 10)
-        .expect("create channel");
-    let (acceptance, _ticket) = admit(&old, &member, room_id, base + 20);
-    rooms
-        .grant_channel_access(
-            &old.device,
-            room_id,
-            channel_id,
-            RoomChannelAccessGrantee::Member {
-                account_id: member.account_id(),
-                membership_operation_id: acceptance,
-            },
-            RoomChannelAccessMode::READ_WRITE,
-            base + 50,
-        )
-        .expect("grant channel access");
-    send(&old, room_id, channel_id, "from the owner", base + 100);
-    import_room(&old, &member, room_id, channel_id);
-    send(&member, room_id, channel_id, "from the member", base + 110);
-    sync_account_core(&old, &restored);
-    let directory = restored
-        .app
-        .scoped_rooms()
-        .space_directory()
-        .expect("read the directory");
-    let entry = directory
-        .entries()
-        .iter()
-        .find(|entry| entry.room_id == room_id)
-        .expect("the Space is listed");
-    assert!(
-        entry
-            .bootstrap
-            .as_slice()
-            .iter()
-            .all(|(account_id, _)| *account_id != member.account_id()),
-        "no member is hinted: {:?}",
-        entry.bootstrap
-    );
-
-    // The old device stays offline: nothing listens at its endpoint.
-    let network = MemoryNetwork::new();
-    let restored_runtime = spawn_runtime(&restored, &network);
-    let member_runtime = spawn_runtime(&member, &network);
-    wait_for(|| {
-        shows_text(&restored, room_id, channel_id, "from the owner")
-            && shows_text(&restored, room_id, channel_id, "from the member")
-    })
-    .await;
-    assert!(lists_space(&restored, room_id));
-
-    let _ = member_runtime.shutdown().await;
-    let _ = restored_runtime.shutdown().await;
-}
-
 /// ADR 0055 plan slice S37d (C3-1): two new devices of an account whose only
 /// device holding a Space is offline hold sessions with each other that
 /// bring neither the Space; neither gives up, and once the holder comes
@@ -4067,6 +3991,7 @@ async fn member_keeps_a_deleted_space_until_it_leaves() {
 
 mod departure_hint_tests;
 mod own_read_through_tests;
+mod restored_space_tests;
 
 /// Real 66-device bundle, a real account revocation and its signed Space
 /// loss: local custody proves exposure, a reader retaining only its own

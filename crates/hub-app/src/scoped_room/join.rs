@@ -413,6 +413,15 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             );
             return Err(error);
         }
+        // A Space this device holds nothing of yet but is in -- just joined, or listed by the
+        // account's directory on a restored or new device -- takes its history from the issuer
+        // or a hinted member with no proof to give first. Anyone else, or once the history
+        // came, proves first.
+        let awaited = if blind {
+            None
+        } else {
+            awaited_history(&app, room_id, peer_account_id)?
+        };
         let retry_after_ms = recover_member_opening(
             &app,
             &mut send,
@@ -421,11 +430,7 @@ pub(super) async fn establish_and_join_scoped_session_outcome(
             peer_account_id,
             link.remote().endpoint_id(),
             opening,
-            // A Space this device holds nothing of yet but is in -- just joined, or listed by
-            // the account's directory on a restored or new device -- takes its history from
-            // the peer with no proof to give first. Anyone else, or once the history came,
-            // proves first.
-            !brings_awaited_history(&app, room_id, peer_account_id)? || blind,
+            awaited.as_deref(),
             blind,
         )
         .await?;
@@ -966,7 +971,7 @@ async fn run_issuer_join(
                 peer_account_id,
                 peer_endpoint,
                 request_frame,
-                false,
+                Some(&[]),
                 false,
             )
             .await?;
@@ -1473,7 +1478,7 @@ async fn run_link_issuer_join(
                 peer_account_id,
                 peer_endpoint,
                 first_frame,
-                false,
+                Some(&[]),
                 false,
             )
             .await?;
@@ -1669,29 +1674,55 @@ async fn run_link_issuer_join(
     Ok(LinkIssuerOutcome::Joined)
 }
 
-/// Whether `peer` dials this device for `room` while this device holds nothing of the Space
-/// yet and awaits its history: as the issuer it just joined through
-/// ([`super::registry::ScopedRoomRuntime::note_joining`]), or as anyone while the account's
-/// Space directory lists the Space -- a device restored from the recovery words, or added to
-/// the account, whose sibling devices are gone or offline (0.0.1 test #63). The room id is
-/// derived from the genesis and every operation is verified, so a peer can bring only the
-/// Space's genuine history.
-fn brings_awaited_history(
+/// What `peer`, dialing this device for `room` while this device holds nothing of the Space
+/// yet, may bring it with no proof first: `None` when it proves first. The issuer it just
+/// joined through ([`super::registry::ScopedRoomRuntime::note_joining`]) brings any history
+/// (`Some` of nothing required). For a Space the account's directory only lists -- a device
+/// restored from the recovery words, or added to the account, whose sibling devices are gone
+/// or offline (0.0.1 test #63) -- only a member the entry hints at does, and its history must
+/// hold one of the listed memberships it names
+/// ([`super::space_directory::bootstrap_memberships`]): no removed member feeds a stale one.
+fn awaited_history(
     app: &Arc<HubApp>,
     room: RoomId,
     peer: AccountId,
-) -> Result<bool, ScopedJoinError> {
-    let awaited = app.scoped_room_runtime.joining_issuer(room) == Some(peer)
-        || app
-            .scoped_rooms()
+) -> Result<Option<Vec<RoomOperationId>>, ScopedJoinError> {
+    let awaited = if app.scoped_room_runtime.joining_issuer(room) == Some(peer) {
+        Some(Vec::new())
+    } else {
+        // A Space this device only lists takes history from a member its directory entry
+        // hints at, or from an accepted friend of this account (a Space the account created
+        // names no hint; its friends came back with the backup). Either way the history must
+        // carry the listed membership before anything is admitted.
+        let friend = app
+            .store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .and_then(|identity| {
+                crate::account_restore::friends::accepted_contacts(app, identity.account_id())
+            })
+            .is_some_and(|friends| friends.contains(&peer));
+        app.scoped_rooms()
             .space_directory()
-            .is_ok_and(|directory| super::space_directory::directory_lists(&directory, room));
-    if !awaited {
-        return Ok(false);
+            .ok()
+            .map(|directory| {
+                if friend {
+                    super::space_directory::listed_memberships(directory.entries(), room)
+                } else {
+                    super::space_directory::bootstrap_memberships(directory.entries(), room, peer)
+                }
+            })
+            .filter(|required| !required.is_empty())
+    };
+    if awaited.is_none()
+        || governance::state(app, room)?
+            .genesis_operation_id()
+            .is_some()
+    {
+        return Ok(None);
     }
-    Ok(governance::state(app, room)?
-        .genesis_operation_id()
-        .is_none())
+    Ok(awaited)
 }
 
 /// A returning member learns the admission, or defers this non-member without a protocol penalty.
@@ -1704,7 +1735,7 @@ async fn recover_member_opening(
     peer: AccountId,
     peer_endpoint: IrohEndpointId,
     opening: RoomScopedFrame,
-    prove_first: bool,
+    awaited: Option<&[RoomOperationId]>,
     blind: bool,
 ) -> Result<u32, ScopedJoinError> {
     use super::join_catch_up::Recovered;
@@ -1714,7 +1745,7 @@ async fn recover_member_opening(
         send,
         recv,
         opening,
-        prove_first,
+        awaited,
         blind,
     )
     .await;

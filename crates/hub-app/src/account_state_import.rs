@@ -374,10 +374,24 @@ impl HubApp {
         crate::account_view_publication::retry_view_publication(|| {
             self.rebuild_account_view(owner)
         })?;
-        let sealer = version.author_device_id;
+        let sealer = unsigned
+            .ext
+            .author_device_generation
+            .map(|generation| (version.author_device_id, generation));
+        if rebuilt.unrebuilt_restatements > 0 {
+            *left_out
+                .entry("relationship: a restated removal this backup cannot rebuild")
+                .or_default() += rebuilt.unrebuilt_restatements;
+        }
         let mut restated_removals = 0;
         for removal in &rebuilt.unmatched {
-            match self.restate_lost_removal(root, owner, sealer, removal, &snapshot) {
+            let restate = match evidence.as_ref() {
+                Some(evidence) if restatement_allowed(identity, &evidence.governance, removal) => {
+                    self.restate_lost_removal(root, owner, sealer, removal, &snapshot)
+                }
+                _ => Ok(false),
+            };
+            match restate {
                 Ok(true) => restated_removals += 1,
                 Ok(false) => {
                     *left_out
@@ -632,23 +646,42 @@ impl HubApp {
         (merged, left)
     }
 
-    /// Restates under `root` the lane cutoffs of `removal`, whose openings no device here holds
-    /// and this backup cannot rebuild, as the heads this backup holds -- only when the removed
-    /// device sealed this backup itself (`sealer`, root-signed in the file). Its records are
-    /// then provably its own, signed while it held the account's root: a device key alone can
-    /// sign no backup, so nothing a stolen key signed after the removal is in it. The
-    /// restatement is a root-signed removal with the earlier one in its history, which replaces
-    /// it ([`crate::DeviceManagementUseCases::prepare_restated_removal`]); it keeps the earlier
-    /// account-core cutoff. Returns whether it restated.
+    /// Restates under `root` the lane cutoffs of `removal`, as the heads this backup holds, for
+    /// the lanes that hold no opening of it. Only when every other way to the cutoffs is gone:
+    /// - the removed generation itself sealed this backup (`sealer`, device and generation,
+    ///   both root-signed in the file; a copy that does not name its generation is never used);
+    /// - no relationship document here holds an opening of the removal;
+    /// - governance lists no other active or pending device of the account, so no sibling can
+    ///   hold the openings, and the removed device has no later generation
+    ///   ([`restatement_allowed`]); friends hold no openings of this account's removals;
+    /// - the backup carries no account record of the removed generation past the removal's
+    ///   account-core cutoff, so it was sealed no later than the removing device saw.
+    ///
+    /// What this proves: the restated heads are records the removed generation held when it
+    /// sealed a copy under the account's root. A device key alone cannot seal a copy. It does
+    /// not prove each record predates the removal: a lane record the removed device signed
+    /// after the removal, before it learned of it, and then sealed, is restated too.
+    ///
+    /// The restatement is a root-signed removal with the earlier one in its history and the
+    /// same account-core cutoff ([`crate::DeviceManagementUseCases::prepare_restated_removal`]).
+    /// It never replaces the removal: a lane that holds the removal's own opening keeps it.
+    /// Returns whether it restated.
     fn restate_lost_removal(
         &self,
         root: &RootVaultSession,
         owner: AccountId,
-        sealer: hub_core::ids::DeviceId,
+        sealer: Option<(hub_core::ids::DeviceId, u32)>,
         removal: &freeze_openings::UnmatchedRemoval,
         snapshot: &AccountStateExport,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
-        if removal.device_id != sealer
+        let carried_past_cutoff = snapshot.account_carry.as_slice().iter().any(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.author_device_id == removal.device_id
+                && body.author_device_generation == removal.device_generation
+                && body.source_seq > removal.frozen_seq
+        });
+        if sealer != Some((removal.device_id, removal.device_generation))
+            || carried_past_cutoff
             || self.holds_freeze_openings(owner, snapshot, removal.governance_op_id)?
         {
             return Ok(false);
@@ -793,6 +826,30 @@ impl HubApp {
         };
         Ok(if changed { new_lanes.len() } else { 0 })
     }
+}
+
+/// Whether governance leaves `removal` no other source of its openings: no device of the
+/// account but this one (`identity`) is active or pending, and the removed device has no
+/// generation after the removed one.
+fn restatement_allowed(
+    identity: LocalIdentity,
+    governance: &CompleteGovernance,
+    removal: &freeze_openings::UnmatchedRemoval,
+) -> bool {
+    let devices = &governance.reduction().devices;
+    let others_active = devices.iter().any(|device| {
+        device.generations.iter().any(|generation| {
+            (generation.active || generation.pending)
+                && (device.device_id, generation.device_generation)
+                    != (identity.device_id(), identity.device_generation())
+        })
+    });
+    let later_generation = devices
+        .iter()
+        .filter(|device| device.device_id == removal.device_id)
+        .flat_map(|device| &device.generations)
+        .any(|generation| generation.device_generation > removal.device_generation);
+    !others_active && !later_generation
 }
 
 struct AdoptionEvidence {

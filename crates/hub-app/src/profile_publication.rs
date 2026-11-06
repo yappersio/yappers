@@ -7,10 +7,10 @@
 //! outbox carries it to an offline contact, so a card is queued once per revision. A contact
 //! no longer accepted is sent nothing and its row is forgotten.
 //!
-//! [`ProfilePublicationRuntime`] publishes as it starts and on every `AccountProjection`
-//! invalidation of the local account (a burst is one pass); when the profile revision moved,
-//! it also keeps the profile photo for Space members and announces the redacted card. A
-//! contact whose card did not queue backs off. Nothing polls. Beside it runs the worker that
+//! [`ProfilePublicationRuntime`] publishes as it starts, when a friend asks for the card, and on
+//! every `AccountProjection` invalidation of the local account (a burst is one pass); when the
+//! profile revision moved, it also keeps the profile photo for Space members and announces the
+//! redacted card. A contact whose card did not queue backs off. Nothing polls. Beside it runs the worker that
 //! asks friends for their own missing cards (`crate::profile_card_asks`).
 
 use std::{
@@ -126,7 +126,14 @@ impl<'app> ProfilePublication<'app> {
             stale,
             payload: None,
         };
+        // #58: a friend that asked is due the card whatever its marker says.
+        let asks = &self.app.profile_card_asks;
+        let owed = asks.owed();
+        for peer in owed.difference(&accepted) {
+            asks.settle(*peer);
+        }
         let Some(profile) = checkpoint.snapshot.id_body.profile else {
+            asks.settle_all();
             return Ok(plan);
         };
         let current = ProfileCardPublication {
@@ -136,7 +143,7 @@ impl<'app> ProfilePublication<'app> {
         plan.report.card = Some(current);
         for peer in accepted
             .into_iter()
-            .filter(|peer| published.get(peer) != Some(&current))
+            .filter(|peer| published.get(peer) != Some(&current) || owed.contains(peer))
         {
             if skip(peer, &current) {
                 plan.report.skipped.push(peer);
@@ -197,6 +204,7 @@ impl<'app> ProfilePublication<'app> {
                     // The publication marker is already committed with this outbox artifact.
                     self.app
                         .signal_delivery_retry_for_new_work(payload.local, peer);
+                    self.app.profile_card_asks.settle(peer);
                     plan.report.queued.push(delivery);
                 }
                 Err(error) => {
@@ -290,6 +298,8 @@ async fn run(
         let received = tokio::select! {
             () = cancel.cancelled() => return,
             () = sleep_until(retry), if retry.is_some() => Ok(None),
+            // #58: a friend asked for the card (`crate::profile_card_asks`).
+            () = app.profile_card_asks.wake.notified() => Ok(None),
             received = invalidations.recv() => received.map(Some),
         };
         let relevant = |invalidation: &crate::StateInvalidation| {

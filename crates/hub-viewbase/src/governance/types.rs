@@ -34,6 +34,14 @@ pub struct FreezeConstraint {
     pub room_lane_map_root: Option<SparseMerkleRoot>,
 }
 
+/// A removal of a device generation signed with earlier removals of it in its history.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FreezeRestatement {
+    pub freeze: FreezeConstraint,
+    /// The earlier removals in its history whose lane cutoffs it restates.
+    pub restates: Vec<GovernanceOpId>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceGenerationState<A = DeviceAuthorizedPayload> {
     pub device_generation: u32,
@@ -43,9 +51,10 @@ pub struct DeviceGenerationState<A = DeviceAuthorizedPayload> {
     pub conflicting_authorizations: bool,
     pub conflict_resolved: bool,
     pub freezes: Vec<FreezeConstraint>,
-    /// Earlier removals a later one restated (latest state per generation). They freeze
-    /// nothing; an opening of one stays valid evidence a document may keep.
-    pub superseded_freezes: Vec<FreezeConstraint>,
+    /// Removals signed with earlier removals of this generation (`freezes`) in their history.
+    /// A restatement never replaces those: it only supplies the relationship cutoff of a lane
+    /// that holds no opening of the removal it restates.
+    pub restatements: Vec<FreezeRestatement>,
     pub activation_id: Option<GovernanceOpId>,
     pub pending: bool,
     pub active: bool,

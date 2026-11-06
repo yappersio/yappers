@@ -192,8 +192,10 @@ async fn a_backup_sealed_by_a_device_removed_since_restores_its_friends_and_spac
 }
 
 /// The removing device held more than the older copy restored later: a friendship the removed
-/// device made after sealing it. No head set of the copy reproduces the removal's cutoffs, so
-/// the adoption restates them under the unlocked root, as the copy holds them.
+/// device made after sealing it. No head set of the copy reproduces the removal's cutoffs. While
+/// the removing device is still on the account it may hold the openings, so nothing is
+/// restated; once it is removed too, the adoption restates the cutoffs under the unlocked root,
+/// as the copy holds them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_backup_than_the_removal_saw_restates_its_authors_cutoffs() {
     restore_after_the_author_is_removed(true).await;
@@ -253,6 +255,26 @@ async fn restore_after_the_author_is_removed(friend_after_seal: bool) {
 
     let (restored, _restored_dir) = fresh_sibling(&survivor);
     install_derived_manifest_history(&restored, local);
+    if friend_after_seal {
+        let frontier = restored.store().governance().frontier(local).unwrap();
+        let waiting = restored
+            .adopt_account_backup(Some(&root(&restored)), &backup)
+            .unwrap();
+        assert_eq!(
+            waiting.contacts, 0,
+            "the survivor may still hold the openings"
+        );
+        assert_eq!(
+            restored.store().governance().frontier(local).unwrap(),
+            frontier
+        );
+        let identity = survivor.store().local_identity().unwrap().unwrap();
+        let (_, failure) = restored.devices().revoke_many(
+            root(&restored),
+            &[(identity.device_id(), identity.device_generation())],
+        );
+        assert!(failure.is_none(), "{failure:?}");
+    }
     let frontier = restored.store().governance().frontier(local).unwrap();
     let adopted = restored
         .adopt_account_backup(Some(&root(&restored)), &backup)

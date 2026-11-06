@@ -204,10 +204,12 @@ impl<'app> DeviceManagementUseCases<'app> {
     }
 
     /// Prepares a removal that restates the relationship cutoffs of a generation the account
-    /// already removed, as `lane_heads`, when the openings of its earlier removal are lost: the
-    /// restating removal is signed with that one in its history, so it replaces it (latest
-    /// state per generation, `hub_viewbase` device reduction). Its account-core cutoff is the
-    /// source head this device's account view holds, never past the earlier removal's.
+    /// already removed, as `lane_heads`, when the openings of its earlier removal are lost. It
+    /// is signed with that removal in its history and never replaces it: a lane that holds the
+    /// removal's own opening keeps that cutoff (`hub_viewbase` lane reduction). Its account-core
+    /// cutoff must equal an earlier removal's exactly. Refused while any other device of the
+    /// account is active or pending, which could still hold the openings, and for a generation
+    /// the device has a later one of.
     pub(crate) fn prepare_restated_removal(
         &self,
         target_device_id: DeviceId,
@@ -251,6 +253,24 @@ impl<'app> DeviceManagementUseCases<'app> {
         if restating {
             if generation.active || generation.pending || generation.freezes.is_empty() {
                 return Err(DeviceManagementError::DeviceGenerationNotRemoved);
+            }
+            let devices = &complete.reduction().devices;
+            if devices
+                .iter()
+                .filter(|device| device.device_id == target_device_id)
+                .flat_map(|device| &device.generations)
+                .any(|later| later.device_generation > target_device_generation)
+            {
+                return Err(DeviceManagementError::DeviceGenerationNotLatest);
+            }
+            if devices.iter().any(|device| {
+                device.generations.iter().any(|other| {
+                    (other.active || other.pending)
+                        && (device.device_id, other.device_generation)
+                            != (identity.device_id(), identity.device_generation())
+                })
+            }) {
+                return Err(DeviceManagementError::OtherDevicesActive);
             }
         } else if !(generation.active || generation.pending) {
             return Err(DeviceManagementError::DeviceGenerationNotActive);
@@ -550,6 +570,10 @@ pub enum DeviceManagementError {
     DeviceGenerationNotActive,
     #[error("device generation is not removed")]
     DeviceGenerationNotRemoved,
+    #[error("the device has a later generation")]
+    DeviceGenerationNotLatest,
+    #[error("another device of the account is active or pending")]
+    OtherDevicesActive,
     #[error("the currently running local device cannot revoke itself")]
     CannotRevokeLocalDevice,
     #[error("account view is stale relative to current governance")]

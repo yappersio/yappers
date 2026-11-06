@@ -237,6 +237,7 @@ impl DesktopState {
         let refresh_revision = self
             .refresh_network_after_mutation_for_generation(context.network_generation)
             .await;
+        self.readopt_restored_backup().await;
         let _operation = self.operations.lock().await;
         let revision = refresh_revision.unwrap_or(mutation_revision);
         let snapshot = self
@@ -248,6 +249,39 @@ impl DesktopState {
             removed,
             incomplete,
         })
+    }
+}
+
+impl DesktopState {
+    /// The restore step removes the old devices before it finishes the backup install: a
+    /// removed device's lane cutoffs that the backup could not rebuild while the device was
+    /// still listed are restated now that no other device is (adoption is idempotent).
+    async fn readopt_restored_backup(&self) {
+        let Ok(Some(pending)) = self.app.pending_account_backup_adoption() else {
+            return;
+        };
+        let Ok(root) = self.app.unlock_local_root_platform_user().await else {
+            tracing::info!(
+                "restore: the backup was not adopted again after the device removal; the root did not open"
+            );
+            return;
+        };
+        let adopted =
+            hub_app::run_store_work(|| self.app.adopt_account_backup(Some(&root), pending.blob()));
+        root.lock();
+        match adopted {
+            Ok(adoption) => tracing::info!(
+                contacts = adoption.contacts,
+                spaces = adoption.spaces,
+                "restore: adopted the backup again after removing the old devices"
+            ),
+            Err(error) => {
+                tracing::info!(
+                    ?error,
+                    "restore: adopting the backup again after the device removal failed"
+                );
+            }
+        }
     }
 }
 

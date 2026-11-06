@@ -638,7 +638,14 @@ export interface DevicesRemoveResponse {
 export type RestoreAskPhase = "connecting" | "found" | "restoring";
 
 /** #59: how a direct ask of a friend for the backup ended. */
-export type RestoreAskOutcome = "installed" | "no_copy" | "unreachable" | "needs_unlock" | "not_restored" | "invalid_code";
+export type RestoreAskOutcome =
+  | "installed"
+  | "needs_confirm"
+  | "no_copy"
+  | "unreachable"
+  | "needs_unlock"
+  | "not_restored"
+  | "invalid_code";
 
 /** #32: the trusted-friend backup search after a restore from the recovery words. */
 export type RestoreBackupSearch =

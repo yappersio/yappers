@@ -61,6 +61,8 @@ export function AskFriendDialog({ status, friends, onAsk, onUnlock, onDone, onCl
     }
     if (result.outcome === "installed") setView({ kind: "installed" });
     else if (result.outcome === "needs_unlock") setView({ kind: "unlock" });
+    // An older copy than one this device knows: the restore step shows what it holds (#64).
+    else if (result.outcome === "needs_confirm") onClose();
     else setView({ kind: "form", reason: ask.reason[result.outcome] ?? null });
   }
 

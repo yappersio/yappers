@@ -474,8 +474,7 @@ impl FriendPacketIngress {
                 self.app.request_dm_pin_cleanup();
             }
             if content == SupportedFriendPacketContent::ProfileCardRequest {
-                self.app
-                    .answer_profile_card_request(envelope.to_account, envelope.from_account);
+                self.app.answer_profile_card_request(envelope.from_account);
             }
             let shows_row = match content {
                 SupportedFriendPacketContent::TextPlain

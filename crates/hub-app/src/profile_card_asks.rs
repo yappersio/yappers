@@ -5,7 +5,9 @@
 //! showed the friend as a bare key. Now an accepted, unblocked friend whose card this device
 //! holds none of, or one signed under another manifest than the friend's current one, is asked
 //! for it with a friend packet under [`PROFILE_CARD_REQUEST_CONTENT_TYPE`]; the friend answers
-//! with its card ([`HubApp::answer_profile_card_request`]).
+//! with its card ([`HubApp::answer_profile_card_request`]): the asker is owed the card in
+//! memory, and only the publication runtime is woken to queue it. Each friend is answered at
+//! most once per [`ANSWER_EVERY`]; an ask within it is receipted and does nothing more.
 //!
 //! It is asked when the network starts (every accepted friend with no card), when the friend
 //! answers this device directly after a silence (`crate::direct_contacts`), and when its DM
@@ -41,6 +43,8 @@ const RETRY_DELAYS: [Duration; 3] = [
 const RECHECK_AFTER: Duration = Duration::from_secs(60);
 /// Queued triggers; a full queue drops one, which the next trigger repeats.
 const QUEUE: usize = 64;
+/// A friend's ask is answered at most once per this long.
+const ANSWER_EVERY: Duration = Duration::from_secs(60);
 
 type AskError = Box<dyn std::error::Error + Send + Sync>;
 
@@ -62,10 +66,50 @@ enum Trigger {
     Peer(AccountId, AccountId, AskReason),
 }
 
-/// The running worker's queue (see the module doc).
+/// The running worker's queue, and the answers owed to friends that asked (see the module
+/// doc).
 #[derive(Default)]
 pub(crate) struct ProfileCardAsks {
     queue: Mutex<Option<mpsc::Sender<Trigger>>>,
+    answers: Mutex<Answers>,
+    /// Wakes the publication runtime, and nothing else, for an owed card.
+    pub(crate) wake: tokio::sync::Notify,
+}
+
+#[derive(Debug, Default)]
+struct Answers {
+    limit: AnswerLimit,
+    /// The friends owed this account's card, whatever their publication marker says.
+    owed: BTreeSet<AccountId>,
+}
+
+impl ProfileCardAsks {
+    /// The friends owed this account's card now.
+    pub(crate) fn owed(&self) -> BTreeSet<AccountId> {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .owed
+            .clone()
+    }
+
+    /// `peer`'s card was queued, or it is due none: it is owed nothing more.
+    pub(crate) fn settle(&self, peer: AccountId) {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .owed
+            .remove(&peer);
+    }
+
+    /// Nothing is owed: this account has no card to send.
+    pub(crate) fn settle_all(&self) {
+        self.answers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .owed
+            .clear();
+    }
 }
 
 impl HubApp {
@@ -80,19 +124,31 @@ impl HubApp {
         self.ask_profile_card(local, peer, AskReason::DmOpen);
     }
 
-    /// #58: the accepted friend `peer` asked `local` for its profile card. The card is due to
-    /// `peer` again (`crate::profile_publication`), and the publication runtime, woken by the
-    /// account projection's invalidation, queues it.
-    pub(crate) fn answer_profile_card_request(&self, local: AccountId, peer: AccountId) {
-        if let Err(error) = self.store().forget_profile_card_publications(&[peer]) {
-            tracing::debug!(?error, "profile card: a friend's ask was not armed");
+    /// #58: the accepted friend `peer` asked for this account's profile card. Once per
+    /// [`ANSWER_EVERY`], `peer` is owed the card in memory and the publication runtime
+    /// (`crate::profile_publication`) is woken to queue it; nothing is written here.
+    pub(crate) fn answer_profile_card_request(&self, peer: AccountId) {
+        let admitted = {
+            let mut answers = self
+                .profile_card_asks
+                .answers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let admitted = answers.limit.admit(peer, Instant::now());
+            if admitted {
+                answers.owed.insert(peer);
+            }
+            admitted
+        };
+        if !admitted {
+            tracing::debug!("profile card: a friend asked again within a minute; not answered");
             return;
         }
         tracing::info!(
             peer = %Short(peer.as_bytes()),
             "profile card: a friend asked for this account's card; sending it"
         );
-        self.notify_account_projection_changed(local);
+        self.profile_card_asks.wake.notify_one();
     }
 
     fn queue_profile_card_ask(&self, trigger: Trigger) {
@@ -321,6 +377,26 @@ fn friends_without_card(app: &HubApp, local: AccountId) -> Result<Vec<AccountId>
     Ok(missing)
 }
 
+/// When each friend's ask was last answered, within [`ANSWER_EVERY`]: older entries go at
+/// each admission, so it holds only the friends answered in the last minute.
+#[derive(Debug, Default)]
+struct AnswerLimit {
+    answered: BTreeMap<AccountId, Instant>,
+}
+
+impl AnswerLimit {
+    /// Whether `peer`'s ask at `now` is answered: not when it was within [`ANSWER_EVERY`].
+    fn admit(&mut self, peer: AccountId, now: Instant) -> bool {
+        self.answered
+            .retain(|_, at| now.saturating_duration_since(*at) < ANSWER_EVERY);
+        if self.answered.contains_key(&peer) {
+            return false;
+        }
+        self.answered.insert(peer, now);
+        true
+    }
+}
+
 /// When each friend was last checked or asked, and its next retry while its card is missing.
 #[derive(Debug, Default)]
 struct AskSchedule {
@@ -511,6 +587,23 @@ mod tests {
         assert!(schedule.should_check(peer, start + RECHECK_AFTER, DmOpen));
         // Another friend is checked on its own.
         assert!(schedule.should_check(account(3), start, DmOpen));
+    }
+
+    #[test]
+    fn a_friend_is_answered_at_most_once_a_minute() {
+        let mut limit = AnswerLimit::default();
+        let (peer, other) = (account(2), account(3));
+        let start = Instant::now();
+        assert!(limit.admit(peer, start));
+        assert!(!limit.admit(peer, start + secs(1)));
+        assert!(!limit.admit(peer, start + secs(59)));
+        // Another friend has its own minute.
+        assert!(limit.admit(other, start + secs(30)));
+        assert!(limit.admit(peer, start + ANSWER_EVERY));
+        // Answers older than the minute leave the map.
+        assert!(limit.admit(account(4), start + secs(91)));
+        assert_eq!(limit.answered.len(), 2);
+        assert!(!limit.answered.contains_key(&other));
     }
 
     #[test]

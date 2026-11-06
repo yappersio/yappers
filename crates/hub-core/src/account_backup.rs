@@ -59,11 +59,38 @@ impl AccountBackupMetadata {
     }
 }
 
+crate::codec::extensions! {
+    /// Root-signed lineage of a backup (#58/#59 data-loss rule, #64).
+    pub struct AccountBackupExt {
+        /// The sealing device's generation: with `backup_version.author_device_id` it names
+        /// exactly which device sealed the copy.
+        2 => author_device_generation: u32,
+        /// The newest backup version the sealing device knew of when it sealed this one. A
+        /// holder replaces its copy only with one that builds on it (or a `fresh_start`).
+        4 => based_on: AccountBackupVersion,
+        /// The owner chose to start without their earlier backup: this copy may replace one
+        /// it does not build on.
+        6 => fresh_start: (),
+    }
+}
+
+impl AccountBackupExt {
+    /// Whether this copy may replace a held copy of `held` version: it builds on a version at
+    /// least as new, or the owner chose a fresh start.
+    #[must_use]
+    pub fn may_replace(&self, held: AccountBackupVersion) -> bool {
+        self.fresh_start.is_some()
+            || self
+                .based_on
+                .is_some_and(|based_on| based_on.counter >= held.counter)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountBackupUnsigned {
     pub metadata: AccountBackupMetadata,
     pub ciphertext_hash: [u8; 32],
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: AccountBackupExt,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -60,6 +60,12 @@ pub enum RestoreError {
     #[error("recovery source set is incomplete or exceeds its bound")]
     Sources,
 }
+/// A recovery record that does not bind, with its reason at INFO.
+fn binding(reason: &'static str) -> AuthorityError {
+    tracing::info!(reason, "restore: a mailbox recovery record was refused");
+    AuthorityError::Binding
+}
+
 /// Opens one complete staged recovery with only one decrypted page buffered at a time.
 /// This contributes evidence; it does not install account/device/contact permissions.
 pub fn read_recovery_staged(
@@ -99,7 +105,7 @@ pub fn read_recovery_staged_with_root(
     let row = progress.row();
     let head = row.head.decode()?;
     if !progress.complete() || row.peer != account || head.kind != RecordKind::RECOVERY {
-        return Err(AuthorityError::Binding);
+        return Err(binding("incomplete or foreign recovery record"));
     }
     let source = row.store;
     let mut reader = RecordReader::new(
@@ -136,11 +142,13 @@ pub fn read_recovery_staged_with_root(
                 .collect::<Vec<_>>()
                 .as_slice()
         {
-            return Err(AuthorityError::Binding);
+            return Err(binding(
+                "governance heads differ from the record's authority",
+            ));
         }
         let mailbox = metadata.mailbox.decode()?;
         if mailbox.account != account {
-            return Err(AuthorityError::Binding);
+            return Err(binding("mailbox of another account"));
         }
         let roster = mailbox
             .rosters
@@ -150,17 +158,17 @@ pub fn read_recovery_staged_with_root(
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .find(|roster| roster.store_id == source)
-            .ok_or(AuthorityError::Binding)?;
+            .ok_or_else(|| binding("no roster for the source"))?;
         verify_roster(
             &roster,
-            pins(source).ok_or(AuthorityError::Binding)?,
+            pins(source).ok_or_else(|| binding("no pin for the source"))?,
             source,
             root.allocation(),
         )?;
         if roster.recovery_encryption_key != root.recovery_encryption().public_key().into_bytes()
             || roster.recovery_key != root.recovery_signing().public_key().into_bytes()
         {
-            return Err(AuthorityError::Binding);
+            return Err(binding("roster recovery keys differ"));
         }
         let slot = roster
             .slots
@@ -170,7 +178,7 @@ pub fn read_recovery_staged_with_root(
             .collect::<Result<Vec<_>, _>>()?
             .into_iter()
             .find(|slot| slot.slot == head.publisher_slot && !slot.pending)
-            .ok_or(AuthorityError::Binding)?;
+            .ok_or_else(|| binding("publisher slot missing or pending"))?;
         verify_record_head(
             Ed25519PublicKey::from_bytes(slot.slot_key),
             source,

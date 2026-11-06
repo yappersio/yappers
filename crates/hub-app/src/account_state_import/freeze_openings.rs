@@ -13,10 +13,11 @@
 //! a record signed after the cutoff stays out and nothing is admitted on this module's word.
 //!
 //! The removing device usually held more than an older backup: lanes other removed devices
-//! signed later, a friend's later acceptance. Then no head set of the backup matches, and the
-//! removal is returned as unmatched with the heads this backup holds, for the adoption to
-//! restate under the unlocked root when the removed device sealed this backup itself
-//! (`HubApp::restate_lost_removal`).
+//! signed later, a friend's later acceptance. Then no head set of the backup matches. A
+//! restatement of the removal already in governance is tried next; without one the removal is
+//! returned as unmatched with the heads this backup holds, for the adoption to decide whether
+//! to restate it (`HubApp::restate_lost_removal`). A restatement never replaces the removal:
+//! a lane that holds the removal's own opening keeps its cutoff.
 use super::*;
 use hub_core::{
     codec::decode_canonical_body_preserving_unknown,
@@ -32,18 +33,22 @@ use hub_core::{
 };
 
 /// The opening records rebuilt for each peer's relationship document, and the account's
-/// removals this backup's records could not match.
+/// removals this backup's records could not match, by whether governance restated them.
 #[derive(Default)]
 pub(super) struct RebuiltFreezeOpenings {
     pub(super) records: BTreeMap<AccountId, Vec<RelationshipDocumentRecord>>,
     pub(super) unmatched: Vec<UnmatchedRemoval>,
+    /// Removals already restated whose restatement this backup does not reproduce either.
+    pub(super) unrebuilt_restatements: usize,
 }
 
-/// A removal whose committed lane heads this backup does not reproduce.
+/// A removal, never restated, whose committed lane heads this backup does not reproduce.
 pub(super) struct UnmatchedRemoval {
     pub(super) governance_op_id: GovernanceOpId,
     pub(super) device_id: DeviceId,
     pub(super) device_generation: u32,
+    /// The removal's account-core cutoff.
+    pub(super) frozen_seq: u64,
     /// The heads of the removed device's lanes and of its requests' acceptance lanes, as this
     /// backup holds them, derived as the removing device derived its own.
     pub(super) heads: Vec<RelationshipLaneHead>,
@@ -104,17 +109,37 @@ pub(super) fn rebuild(
                 } else {
                     vec![with_acceptors, own]
                 };
-                let held = candidates[0].clone();
-                let Some((heads, map)) = candidates.into_iter().find_map(|heads| {
-                    let map = RelationshipLaneMap::from_heads(&heads).ok()?;
-                    (map.root() == freeze.relationship_lane_map_root).then_some((heads, map))
-                }) else {
-                    rebuilt.unmatched.push(UnmatchedRemoval {
-                        governance_op_id: freeze.governance_op_id,
-                        device_id: device.device_id,
-                        device_generation: generation.device_generation,
-                        heads: held,
+                let restatements: Vec<_> = generation
+                    .restatements
+                    .iter()
+                    .filter(|restatement| restatement.restates.contains(&freeze.governance_op_id))
+                    .map(|restatement| &restatement.freeze)
+                    .collect();
+                let matched = std::iter::once(freeze)
+                    .chain(restatements.iter().copied())
+                    .filter(|removal| !carried.contains(&removal.governance_op_id))
+                    .find_map(|removal| {
+                        candidates.iter().find_map(|heads| {
+                            let map = RelationshipLaneMap::from_heads(heads).ok()?;
+                            (map.root() == removal.relationship_lane_map_root)
+                                .then(|| (removal.governance_op_id, heads.clone(), map))
+                        })
                     });
+                let Some((removal, heads, map)) = matched else {
+                    if restatements.is_empty() {
+                        rebuilt.unmatched.push(UnmatchedRemoval {
+                            governance_op_id: freeze.governance_op_id,
+                            device_id: device.device_id,
+                            device_generation: generation.device_generation,
+                            frozen_seq: freeze.frozen_seq,
+                            heads: candidates[0].clone(),
+                        });
+                    } else if !restatements
+                        .iter()
+                        .any(|restatement| carried.contains(&restatement.governance_op_id))
+                    {
+                        rebuilt.unrebuilt_restatements += 1;
+                    }
                     continue;
                 };
                 for head in heads {
@@ -129,8 +154,7 @@ pub(super) fn rebuild(
                     else {
                         continue;
                     };
-                    let Some(record) = opening_record(pair, freeze.governance_op_id, &map, head)
-                    else {
+                    let Some(record) = opening_record(pair, removal, &map, head) else {
                         continue;
                     };
                     rebuilt.records.entry(peer).or_default().push(record);

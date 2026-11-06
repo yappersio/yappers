@@ -286,25 +286,36 @@ fn equal_sequence_statements_converge_independently_of_arrival_order() {
     }
 }
 
-/// #58/#59 data-loss rule: a much smaller copy from another device of the same account (a
-/// device restored without its backup) never replaces the held copy; the same device's
-/// smaller copy, or a similar-size copy from another device, does.
+/// #58/#59 data-loss rule: a copy replaces the held one only when it builds on a version at
+/// least as new, or the owner chose a fresh start; size plays no part.
 #[test]
-fn a_much_emptier_copy_from_another_device_does_not_replace_the_held_one() {
-    use hub_core::{account_backup::AccountBackupVersion, ids::DeviceId};
-    let copy = |device: u8, counter: u64, file_len: u32| crate::HeldBackupMeta {
-        owner: hub_core::ids::AccountId::from_bytes([1; 32]),
-        backup_version: AccountBackupVersion {
-            counter,
-            author_device_id: DeviceId::from_bytes([device; 32]),
-        },
-        ciphertext_hash: [counter as u8; 32],
-        file_len,
-        received_at_ms: 1,
-        challenged_at_ms: 0,
+fn only_a_copy_that_builds_on_the_held_one_or_a_fresh_start_replaces_it() {
+    use hub_core::{
+        account_backup::{AccountBackupExt, AccountBackupVersion},
+        ids::DeviceId,
     };
-    let held = copy(1, 5, 12_000);
-    assert!(crate::is_emptier_replacement(&held, &copy(2, 6, 2_000)));
-    assert!(!crate::is_emptier_replacement(&held, &copy(1, 6, 2_000)));
-    assert!(!crate::is_emptier_replacement(&held, &copy(2, 6, 9_000)));
+    let version = |counter| AccountBackupVersion {
+        counter,
+        author_device_id: DeviceId::from_bytes([1; 32]),
+    };
+    let held = version(5);
+    assert!(!AccountBackupExt::default().may_replace(held));
+    let stale = AccountBackupExt {
+        based_on: Some(version(4)),
+        ..Default::default()
+    };
+    assert!(
+        !stale.may_replace(held),
+        "a device that never saw the held copy"
+    );
+    let builds = AccountBackupExt {
+        based_on: Some(version(5)),
+        ..Default::default()
+    };
+    assert!(builds.may_replace(held));
+    let fresh = AccountBackupExt {
+        fresh_start: Some(()),
+        ..Default::default()
+    };
+    assert!(fresh.may_replace(held));
 }
