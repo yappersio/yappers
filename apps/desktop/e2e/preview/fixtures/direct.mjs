@@ -113,6 +113,26 @@ export const DIRECT_MESSAGES = {
       ["out", 890, "Send her the join link from the Space settings"],
       ["in", 880, "Done, she requested to join"],
       ["in", 870, "Te\u015fekk\u00fcrler!"],
+      // One file of every kind the message column draws (test 0.0.1 #105).
+      ["in", 60, "Bosphorus at golden hour", [
+        file("bosphorus-golden-hour-from-the-ferry-to-kadikoy-original-scan.jpg", "image/jpeg", 1_412_007, "available"),
+      ]],
+      ["in", 58, "", [file("ferry-wake-timelapse.webm", "video/webm", 3_120_554, "available")]],
+      ["in", 57, "The tea garden recording and my notes", [
+        file("cay-bahcesi-ambience-recording.mp3", "audio/mpeg", 1_204_331, "available"),
+        file("breakfast-places-cihangir.txt", "text/plain", 2_048, "available"),
+        file("istanbul-trip-photos-2026-originals.zip", "application/zip", 18_403_221, "not_downloaded"),
+      ]],
+      ["in", 56, "", [
+        file("galata-tower.jpg", "image/jpeg", 2_204_331, "available"),
+        file("karakoy-street-food.jpg", "image/jpeg", 1_904_007, "not_downloaded"),
+        file("moda-sunset.jpg", "image/jpeg", 1_604_552, "available"),
+      ]],
+      ["in", 55, "", [
+        file("ferry-schedule-2026.pdf", "application/pdf", 3_402_118, "downloading"),
+        file("ferry-route-map.png", "image/png", 734_912, "failed", "dm_attachment_sender_unreachable"),
+        file("recipes-menemen.txt", "text/plain", 1_204, "failed", "dm_attachment_sender_unreachable"),
+      ]],
     ],
   },
   ada: {

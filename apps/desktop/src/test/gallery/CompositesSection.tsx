@@ -65,7 +65,6 @@ interface GalleryCopy {
   download: string;
   waiting: string;
   unavailable: string;
-  saved: string;
   saveFailed: string;
   composer: HubComposerProps["labels"];
   placeholder: string;
@@ -112,7 +111,6 @@ const COPY: Record<Locale, GalleryCopy> = {
     download: "Download",
     waiting: "Waiting for the file",
     unavailable: "Unavailable",
-    saved: "Saved to Downloads",
     saveFailed: "Couldn't save the file. Check the folder and try again.",
     composer: {
       send: "Send",
@@ -187,7 +185,6 @@ const COPY: Record<Locale, GalleryCopy> = {
     download: "\u0130ndir",
     waiting: "Dosya bekleniyor",
     unavailable: "Kullan\u0131lam\u0131yor",
-    saved: "\u0130ndirilenler klas\u00f6r\u00fcne kaydedildi",
     saveFailed: "Dosya kaydedilemedi. Klas\u00f6r\u00fc denetleyip yeniden deneyin.",
     composer: {
       send: "G\u00f6nder",
@@ -826,7 +823,7 @@ function DemoAttachmentCard({ attachment, copy }: { attachment: DemoAttachment; 
     <HubAttachmentCard
       name={attachment.name}
       mediaType={attachment.mediaType}
-      size={attachment.size}
+      meta={attachment.size}
       state={attachment.state}
       action={action}
       progress={attachment.progress ?? null}
@@ -911,17 +908,9 @@ function StaticStates({ copy }: { copy: GalleryCopy }) {
             <DemoAttachmentCard key={attachment.id} attachment={attachment} copy={copy} />
           ))}
           <HubAttachmentCard
-            name="boarding-pass-IST-HND.pdf"
-            mediaType="application/pdf"
-            size="220 KB"
-            state="available"
-            action={<HubButton size="sm" variant="ghost">{copy.save}</HubButton>}
-            message={{ tone: "positive", text: copy.saved }}
-          />
-          <HubAttachmentCard
             name="hotel-confirmation.pdf"
             mediaType="application/pdf"
-            size="88 KB"
+            meta="88 KB"
             state="available"
             action={<HubButton size="sm" variant="ghost">{copy.save}</HubButton>}
             message={{ tone: "danger", text: copy.saveFailed }}

@@ -40,20 +40,6 @@
   unicode-bidi: isolate;
 }
 
-.hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-card.hub-part-message {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--hub-space-2);
-  block-size: auto;
-  overflow: visible;
-}
-
-.hub-scope-attachment-card.hub-part-root[data-full]
-  .hub-scope-attachment-card.hub-part-message:not(:empty) {
-  min-block-size: calc(var(--hub-space-6) + var(--hub-space-0-5));
-}
-
 .hub-scope-attachment-card.hub-part-root[data-full] .hub-scope-attachment-card.hub-part-message-text {
   flex: 1 1 100%;
 }
@@ -104,10 +90,12 @@
 
 /* ------------------------------------------------------------------------------------------ */
 /* The message card's open layer: a downloaded file's card opens the viewer when pressed. The   */
-/* layer comes first in the tab order and the card's own Save button stays above it.            */
+/* layer comes first in the tab order and the card's own controls stay above it.                */
 
 .hub-scope-space-attachment.hub-part-root {
   position: relative;
+  min-inline-size: 0;
+  max-inline-size: 100%;
 }
 
 .hub-scope-space-attachment.hub-part-open {
@@ -122,15 +110,11 @@
   box-shadow: var(--hub-shadow-features-attachment-viewer-1);
 }
 
-.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-action,
-.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message:not(:empty) {
+.hub-scope-space-attachment.hub-part-root
+  :is(.hub-scope-attachment-card:is(.hub-part-lead:has(button), .hub-part-tools, .hub-part-action,
+    .hub-part-message:not(:empty)), .hub-scope-inline-attachment:is(.hub-part-seek, .hub-part-text-preview)) {
   position: relative;
   z-index: var(--hub-layer-local-overlay);
-}
-
-/* The reserved feedback row must not block the file's Preview hit target when empty. */
-.hub-scope-space-attachment.hub-part-root .hub-scope-attachment-card.hub-part-message:empty {
-  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -571,7 +555,7 @@
 }
 
 /* The sliders' labels and values are their accessible names, not part of the bar. */
-.hub-scope-viewer-player .hub-scope-slider :is(.hub-part-label, .hub-part-value) {
+:is(.hub-scope-viewer-player, .hub-scope-inline-attachment.hub-part-seek) .hub-scope-slider :is(.hub-part-label, .hub-part-value) {
   position: absolute;
   inline-size: 1px;
   block-size: 1px;
@@ -645,27 +629,31 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Inline images/audio keep their box through loading, decoding and fallback. */
-.hub-scope-inline-attachment.hub-part-root {
-  inline-size: min(360px, 100%);
-  block-size: 248px;
+/* Pictures and videos (test 0.0.1 #105) are the attachment itself: a box of one size through
+ * loading and decoding, with the file's card as a band over it. A failed preview gives the box up
+ * and the card stands alone as a row (#69). */
+.hub-scope-inline-attachment.hub-part-root:is([data-kind="image"], [data-kind="video"]) {
+  --hub-attachment-band-inset: var(--hub-space-2);
+  position: relative;
+  inline-size: 100%;
+  max-inline-size: 360px;
+  aspect-ratio: 16 / 11;
   overflow: hidden;
   border-radius: var(--hub-viewer-well-radius, var(--hub-radius-lg));
 }
-.hub-scope-inline-attachment.hub-part-root[data-kind="audio"] { block-size: 156px; }
-/* A failed preview gives its box up: the file card stands alone (#69). */
-.hub-scope-inline-attachment.hub-part-root[data-failed] { block-size: auto; }
+.hub-scope-inline-attachment.hub-part-root[data-kind="video"] { aspect-ratio: 16 / 9; }
+.hub-scope-inline-attachment.hub-part-root[data-kind="audio"] {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
 .hub-scope-inline-attachment.hub-part-body {
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: var(--hub-space-2);
+  position: relative;
+  display: grid;
   block-size: 100%;
 }
-/* A loading preview's slot: a framed well the size of the picture to come. */
+/* A preview still loading, or a video not playing yet: a framed well the size of the media. */
 .hub-scope-inline-attachment.hub-part-placeholder {
   display: grid;
-  flex: 1;
   min-block-size: 0;
   place-items: center;
   border-radius: inherit;
@@ -675,9 +663,18 @@
   color: var(--hub-text-tertiary);
 }
 .hub-scope-inline-attachment.hub-part-placeholder > svg { inline-size: 32px; block-size: 32px; }
+.hub-scope-inline-attachment.hub-part-body[data-kind="video"] > .hub-part-placeholder {
+  background: var(--hub-surface-reading-solid);
+}
+.hub-scope-inline-attachment.hub-part-play .hub-scope-icon-button.hub-part-root {
+  inline-size: var(--hub-control-xl);
+  block-size: var(--hub-control-xl);
+  border-radius: var(--hub-radius-avatar);
+  background: var(--hub-surface-overlay-solid);
+  box-shadow: var(--hub-shadow-raised);
+}
 .hub-scope-inline-attachment.hub-part-image-open {
   display: grid;
-  flex: 1;
   min-block-size: 0;
   inline-size: 100%;
   padding: 0;
@@ -692,18 +689,73 @@
   block-size: 100%;
   object-fit: contain;
 }
-.hub-scope-inline-attachment.hub-part-file { flex: none; }
-.hub-scope-inline-attachment .hub-scope-viewer-player.hub-part-root {
-  flex: 1;
-  min-block-size: 0;
-}
-.hub-scope-inline-attachment .hub-scope-viewer-player[data-kind="audio"] .hub-part-stage {
-  grid-template-rows: minmax(0, 1fr);
-  padding: var(--hub-space-2);
-  gap: 0;
-}
-.hub-scope-inline-attachment .hub-scope-viewer-player.hub-part-cover { display: none; }
+.hub-scope-inline-attachment .hub-scope-viewer-player.hub-part-root { min-block-size: 0; }
 .hub-scope-inline-attachment .hub-scope-viewer-player.hub-part-volume { flex-basis: 48px; }
+/* The band: along a picture's lower edge, a video's upper one (clear of the player's controls). */
+.hub-scope-inline-attachment.hub-part-band {
+  position: absolute;
+  inset-inline: var(--hub-attachment-band-inset);
+  inset-block-end: var(--hub-attachment-band-inset);
+  z-index: var(--hub-layer-local-raised);
+  transition: opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+.hub-scope-inline-attachment.hub-part-body[data-kind="video"] > .hub-part-band {
+  inset-block: var(--hub-attachment-band-inset) auto;
+}
+.hub-scope-inline-attachment.hub-part-band > .hub-scope-space-attachment.hub-part-root { inline-size: 100%; }
+/* A pointer sees a picture at rest whole: its band shows on hover and focus. Touch keeps it, and
+ * so does any file that is not simply on this device or has a note. */
+@media (hover: hover) {
+  .hub-scope-inline-attachment.hub-part-root:not(:hover, :focus-within)
+    > .hub-part-body[data-ready][data-kind="image"]
+    > .hub-part-band:not(:has(.hub-scope-attachment-card.hub-part-root:not([data-state="available"]),
+      .hub-scope-attachment-card.hub-part-message:not(:empty))) {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hub-scope-inline-attachment.hub-part-band { transition: none; }
+}
+/* Audio's pill: the seek bar under the name, the time before the action. */
+.hub-scope-inline-attachment.hub-part-seek {
+  position: relative;
+  display: block;
+  min-inline-size: 0;
+  padding-inline: var(--hub-space-1-5) var(--hub-space-2);
+}
+.hub-scope-inline-attachment.hub-part-time {
+  min-inline-size: 4ch;
+  color: var(--hub-text-tertiary);
+  text-align: end;
+}
+/* A text file's first lines, under its row, in a short scrolling well. */
+.hub-scope-inline-attachment.hub-part-text-preview {
+  max-block-size: 14em;
+  margin: var(--hub-space-1) 0 0;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--hub-attachment-tile-radius, var(--hub-radius-sm));
+  background: var(--hub-surface-reading-solid);
+  box-shadow: var(--hub-viewer-well-edge, inset 0 0 0 var(--hub-line-width) var(--hub-line-subtle));
+  color: var(--hub-text-body);
+  outline-offset: calc(-1 * var(--hub-focus-width));
+}
+.hub-scope-inline-attachment.hub-part-text-preview:not([data-state="text"]) {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-tertiary);
+}
+.hub-scope-inline-attachment.hub-part-text {
+  margin: 0;
+  font: var(--hub-type-caption);
+  font-family: var(--hub-font-mono);
+  font-variant-ligatures: none;
+  overflow-wrap: anywhere;
+  tab-size: 4;
+  white-space: pre-wrap;
+}
 .hub-scope-attachment-thumbnail.hub-part-root {
   display: grid;
   inline-size: 100%;

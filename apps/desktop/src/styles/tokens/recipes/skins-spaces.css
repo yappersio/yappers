@@ -89,7 +89,7 @@
       --hub-shadow-skins-spaces-10: calc(-1 * var(--hub-px)) 0 0 var(--_fc), var(--hub-px) 0 0 var(--_fc);
     }
 
-    .hub-scope-attachment-card.hub-part-icon {
+    .hub-scope-attachment-card.hub-part-lead {
 
       --hub-shadow-skins-spaces-7: 0 calc(-1 * var(--hub-px)) 0 var(--_fc),
         0 var(--hub-px) 0 var(--_fc),
@@ -112,7 +112,7 @@
 
   [data-chat-surface] {
 
-    .hub-scope-attachment-card.hub-part-icon {
+    .hub-scope-attachment-card.hub-part-lead {
 
       --hub-shadow-skins-spaces-12: inset 0 0 0 var(--hub-line-width) var(--relay-line-lime, var(--hub-line-accent));
     }
