@@ -1584,6 +1584,31 @@ async fn install_custody(
     Ok(())
 }
 
+/// What a cancelled fetch leaves of `hash`: a dropped transfer keeps its
+/// partial ciphertext for an hour to resume. Under the physical-blob barrier,
+/// a blob no owner or collection record names yet is a partial nothing keeps,
+/// so it goes now (`FilesystemBlobStore::discard_partial_space_blob`,
+/// which never touches a complete blob). Best effort.
+pub(crate) async fn discard_partial_ciphertext(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    hash: CiphertextBlobHash,
+) {
+    let _operation = app.acquire_physical_blob_operation().await;
+    let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+    match crate::run_store_work(|| app.store().physical_blobs().get(key)) {
+        Ok(None) => {}
+        Ok(Some(_)) => return,
+        Err(error) => {
+            tracing::warn!(?error, "cancelled download cleanup could not read custody");
+            return;
+        }
+    }
+    if let Err(error) = blobs.discard_partial_space_blob(hash).await {
+        tracing::warn!(?error, "cancelled download cleanup deferred");
+    }
+}
+
 /// See this module's own "Waking the projection" doc.
 pub(crate) fn wake_projection(app: &Arc<HubApp>, room_id: RoomId, channel_id: RoomChannelId) {
     app.scoped_room_runtime

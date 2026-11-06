@@ -6,7 +6,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import { notificationLevelsStore, spaceNotificationLevel } from "../app/notifications/notificationLevels";
-import { notificationPreferencesStore } from "../app/notifications/notificationPreferences";
+import {
+  activeMutedChannels,
+  activeMutedSpaces,
+  activeTimedChatMutes,
+  notificationPreferencesStore,
+} from "../app/notifications/notificationPreferences";
 import { readReadyAccount } from "../app/notifications/readAccount";
 import { readChatPreferences } from "../features/groups/chatPreferences";
 import { groupDataSnapshot } from "../features/groups/groupData";
@@ -36,6 +41,7 @@ function localName(members: readonly { isLocal: boolean; displayName: string | n
 
 export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   const preferences = notificationPreferencesStore.getState().preferences;
+  const now = Date.now();
   const account = readReadyAccount(canonicalStore, accountId);
   if (account === null) return null;
   const entries = scopedSpaceQueryStore.getState().entries;
@@ -69,8 +75,8 @@ export function backgroundPolicy(accountId: string, copy: BackgroundCopy) {
   return {
     accountId, enabled: preferences.desktop, showContent: preferences.showContent, doNotDisturb: preferences.doNotDisturb,
     eventsEnabled: inboxEventGates(inboxPreferencesStore.getState().preferences),
-    mutedSpaces: preferences.mutedSpaces.slice(0, MAX_ENTRIES), mutedChannels: preferences.mutedChannels.slice(0, MAX_ENTRIES),
-    mutedChats: readChatPreferences(accountId).muted.slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
+    mutedSpaces: activeMutedSpaces(preferences, now).slice(0, MAX_ENTRIES), mutedChannels: activeMutedChannels(preferences, now).slice(0, MAX_ENTRIES),
+    mutedChats: [...new Set([...readChatPreferences(accountId).muted, ...activeTimedChatMutes(preferences, now)])].slice(0, MAX_ENTRIES), levels, ownNames: [...ownNames].slice(0, MAX_ENTRIES),
     contacts, spaces, copy,
   };
 }

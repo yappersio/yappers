@@ -15,6 +15,9 @@ import { NavSlot } from "../../app/shell/RegionSlots";
 import { usePeerTravel } from "../../app/shell/spaceTravel";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
+import { chatMuteEntries } from "../../app/notifications/muteMenu";
+import { useNotificationPreferences } from "../../app/notifications/notificationPreferences";
+import { useChatPreferences } from "../groups/chatPreferences";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
 export { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
@@ -50,6 +53,8 @@ export function MessagesNav({
   const text = messages.messages;
   const mobile = isMobileRuntime();
   const presenceOf = usePersonPresenceLookup(accountId);
+  const notices = useNotificationPreferences((state) => state.preferences);
+  const chats = useChatPreferences(accountId);
   const [query, setQuery] = useState("");
   const peerTravel = usePeerTravel();
   const pinned = useMemo(() => pinnedContactIds(document), [document]);
@@ -134,7 +139,7 @@ export function MessagesNav({
                     <HubContextMenu label={text.conversationActions(entry.name)} items={[{
                       id: "open-workspace", label: openWorkspaceLabel(locale), icon: <LayoutGrid size={16} aria-hidden="true" />,
                       onSelect: () => { openWorkspaceSource({ accountId, source: { kind: "dm", peerId: entry.contact.accountId }, title: entry.name, locale, navigate }); },
-                    }]} renderTarget={(targetProps) => <Link
+                    }, ...chatMuteEntries(accountId, `dm:${entry.contact.accountId}`, { ...messages.notifications.mute, mute: messages.notifications.mute.muteChat, unmute: messages.notifications.mute.unmuteChat }, notices, chats.muted)]} renderTarget={(targetProps) => <Link
                       {...targetProps}
                       to={buildConversationRoute(entry.contact.accountId)}
                       state={productLocationState(accountId)}

@@ -92,6 +92,18 @@ impl<'store> PhysicalBlobRepository<'store> {
         let read = self.store.database().begin_read()?;
         transaction::custody_in_read(&read)
     }
+    /// One page of [`Self::custody`]: at most `limit` (up to
+    /// [`super::MAX_PHYSICAL_BLOB_CUSTODY_PAGE`]) held blobs after `after`, in
+    /// key order. The next page starts after the last key of this one; an
+    /// empty page ends the walk.
+    pub fn custody_page(
+        &self,
+        after: Option<PhysicalBlobKey>,
+        limit: usize,
+    ) -> Result<Vec<PhysicalBlobCustody>, PhysicalBlobStoreError> {
+        let read = self.store.database().begin_read()?;
+        transaction::custody_page_in_read(&read, after, limit)
+    }
     /// Whether this device holds `key` for an owner or a live operation (test
     /// round 1, T38). A record nothing holds any more only waits for
     /// collection: its blob may still be on disk, but it is no longer kept.

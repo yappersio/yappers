@@ -12,6 +12,7 @@ import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubMenu } from "../../shared/ui/primitive/HubMenu";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import { useChatMuteEntries } from "../../app/notifications/muteMenu";
 import { useCamera } from "../calls/cameraHooks";
 import { DmCallButton } from "./calls/DmCallButton";
 import { markConversationClearOpener } from "./ClearConversationModal";
@@ -46,6 +47,7 @@ export function ConversationHeader({
   const shown = presenceOf(contact.accountId, contact.profile?.status ?? null);
   const status = shown.label;
 
+  const muteEntries = useChatMuteEntries(accountId, `dm:${contact.accountId}`, messages.notifications.mute);
   const callButtons = [false, ...(cameraAvailable ? [true] : [])].map((video) => (
     <span key={String(video)} data-scope="channel-header" data-part="tool"
       className="hub-has-scope hub-scope-channel-header hub-has-part hub-part-tool"
@@ -160,6 +162,8 @@ export function ConversationHeader({
           <HubMenu
             label={text.conversationActions(name)}
             items={[
+              ...muteEntries,
+              { kind: "separator", id: "mute-separator" },
               {
                 id: "clear-conversation",
                 label: text.clearThisDeviceEllipsis,

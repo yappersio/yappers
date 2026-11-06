@@ -68,8 +68,10 @@ impl MailboxRepository<'_> {
                 .any(|contact| {
                     contact.peer_account == peer
                         && (contact.state == ContactState::ACCEPTED
-                            || (contact.state == ContactState::PENDING
-                                && contact.request_id == Some(request_id)
+                            || (matches!(
+                                contact.state,
+                                ContactState::PENDING | ContactState::IGNORED
+                            ) && contact.request_id == Some(request_id)
                                 && contact.requested.as_ref().is_some_and(|requested| {
                                     requested.event_account == peer && requested.event_id == node
                                 })))

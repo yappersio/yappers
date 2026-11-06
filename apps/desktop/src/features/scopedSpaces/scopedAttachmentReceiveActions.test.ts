@@ -14,6 +14,8 @@ import { uiSound } from "../../app/sounds/uiSounds";
 vi.mock("../../app/sounds/uiSounds", () => ({ uiSound: vi.fn() }));
 
 vi.mock("../../bridge/scopedAttachmentsBridge", () => ({
+  SCOPED_FETCH_CANCELLED_CODE: "attachment_fetch_cancelled",
+  scopedCancelAttachmentFetch: vi.fn(),
   scopedFetchAttachment: vi.fn(),
   scopedExportAttachment: vi.fn(),
   scopedCancelAttachmentWait: vi.fn(),
@@ -83,6 +85,13 @@ describe("downloadScopedAttachment", () => {
     vi.mocked(scopedFetchAttachment).mockRejectedValue({ code: "scoped_network_unavailable" });
     const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "manual", DOWNLOAD_METADATA);
     expect(result).toEqual({ ok: false, errorCode: "scoped_network_unavailable" });
+  });
+
+  it("reports a fetch the reader cancelled as cancelled, with no failure event", async () => {
+    vi.mocked(scopedFetchAttachment).mockRejectedValue({ code: "attachment_fetch_cancelled" });
+    const result = await downloadScopedAttachment(SPACE_ID, CHANNEL_ID, CREATE_OPERATION_ID, ORIGIN_OPERATION_ID, "manual", DOWNLOAD_METADATA);
+    expect(result).toEqual({ ok: false, errorCode: "attachment_fetch_cancelled", cancelled: true });
+    expect(uiSound).not.toHaveBeenCalled();
   });
 
   it("preserves each attachment failure and gives distinct recovery messages in both languages", async () => {

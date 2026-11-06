@@ -435,6 +435,8 @@ pub fn run() {
             commands::get_message_deliveries,
             commands::get_content_resource_settings,
             commands::remove_download,
+            commands::content_cache_usage,
+            commands::clear_content_cache,
             commands::preview_content_resource_settings,
             commands::current_device_revocation,
             commands::update_content_resource_settings,
@@ -449,6 +451,7 @@ pub fn run() {
             commands::skip_restore_backup_search,
             commands::confirm_restore_backup,
             commands::ignore_contact,
+            commands::remove_ignored_request,
             commands::block_contact,
             commands::unblock_contact,
             commands::remove_friend,
@@ -474,6 +477,7 @@ pub fn run() {
             window_lifecycle::set_tray_locale,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::show_system_notification,
+            system_notification::log_notification_gate,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             system_notification::clear_system_notifications,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -598,6 +602,7 @@ pub fn run() {
             scoped_attachment_commands::scoped_send_attachments,
             scoped_attachment_commands::scoped_fetch_attachment,
             scoped_attachment_commands::scoped_cancel_attachment_wait,
+            scoped_attachment_commands::scoped_cancel_attachment_fetch,
             scoped_attachment_commands::scoped_export_attachment,
             scoped_attachment_commands::scoped_preview_attachment,
             attachment_thumbnail_commands::attachment_selection_thumbnail,

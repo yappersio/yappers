@@ -18,6 +18,19 @@ export const settingsMessages = {
   downloadsConfirm: "Others can no longer download it from you.",
   downloadsChanged: "This file or your session changed. Refresh and try again.",
   downloadsRemoved: "File removed from this device.",
+  downloadsRemoveAll: "Remove all",
+  downloadsRemoveAllTitle: "Remove all files from this device?",
+  downloadsRemoveAllConfirm: "Files you sent stay. Others can no longer download the rest from you.",
+  downloadsRemovedAll: (removed: number, kept: number): string =>
+    kept > 0 ? `${removed} removed, ${kept} in use stay.` : `${removed} removed.`,
+  cacheTitle: "Cache",
+  cacheEmpty: "Nothing to clear.",
+  cacheClear: "Clear cache",
+  cacheConfirmTitle: "Clear the cache?",
+  cacheConfirm: (size: string): string =>
+    `Removes ${size} of other people's Space files from this device. Direct message files and your own uploads stay.`,
+  cacheCleared: (size: string, kept: number): string =>
+    kept > 0 ? `${size} freed, ${kept} in use stay.` : `${size} freed.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "This file is in use right now. Try again later."

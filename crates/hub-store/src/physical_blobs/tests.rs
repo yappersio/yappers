@@ -1480,6 +1480,52 @@ fn scoped_copies_are_listed_in_custody_beside_own_uploads() {
     );
 }
 
+/// Custody pages walk every held blob once, in key order, each with all its
+/// owners, and never hold more blobs than asked.
+#[test]
+fn custody_pages_list_every_held_blob_once_with_all_its_owners() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    for byte in 1..=5 {
+        transaction::add_owner_in_write(&write, key(byte), 100, scoped_copy(byte), 10).unwrap();
+    }
+    transaction::add_owner_in_write(&write, key(3), 100, scoped(9), 10).unwrap();
+    transaction::add_owner_in_write(&write, key(6), 600, scoped_copy(6), 10).unwrap();
+    transaction::remove_owner_in_write(&write, key(6), 600, &scoped_copy(6), 20, 20).unwrap();
+    write.commit().unwrap();
+
+    let read = database.begin_read().unwrap();
+    let mut after = None;
+    let mut walked = Vec::new();
+    loop {
+        let page = transaction::custody_page_in_read(&read, after, 2).unwrap();
+        assert!(page.len() <= 2);
+        let Some(last) = page.last() else {
+            break;
+        };
+        after = Some(last.record.key);
+        walked.extend(page);
+    }
+    assert_eq!(walked, transaction::custody_in_read(&read).unwrap());
+    assert_eq!(walked.len(), 5, "a released blob is no longer held");
+    assert_eq!(
+        walked[2].owners,
+        vec![scoped(9).kind, scoped_copy(3).kind],
+        "a page never splits one blob's owners"
+    );
+    assert!(
+        transaction::custody_page_in_read(&read, Some(key(u8::MAX)), 2)
+            .unwrap()
+            .is_empty()
+    );
+    for limit in [0, super::MAX_PHYSICAL_BLOB_CUSTODY_PAGE + 1] {
+        assert!(matches!(
+            transaction::custody_page_in_read(&read, None, limit),
+            Err(super::PhysicalBlobStoreError::InvalidLimit)
+        ));
+    }
+}
+
 /// Test round 1, T38: a use moves a held blob's recency forward, never back,
 /// and leaves one that only waits for collection alone.
 #[test]

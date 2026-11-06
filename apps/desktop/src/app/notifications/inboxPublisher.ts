@@ -15,6 +15,7 @@ import {
 import { metadataInboxEvent, type InboxEvent, type InboxItem } from "./inboxModel";
 import type { Delivery } from "./notificationDecision";
 import type { Notice } from "./notificationText";
+import { logSuppressed } from "./notificationGateLog";
 export type InboxDeliverySink = (
   event: InboxItem,
   delivery: Delivery | null | undefined,
@@ -66,7 +67,8 @@ export function publishInboxEvent(
     quietBackfills.clear();
   }
   const enabled = inboxKindEnabled(event.kind, inboxPreferencesStore.getState().preferences);
-  if (!enabled && inboxDefinition(event.kind).category !== "friends") return;
+  if (!enabled && inboxDefinition(event.kind).category !== "friends")
+    return logSuppressed(event.kind, "kind_disabled");
   const prefs = notificationPreferencesStore.getState().preferences;
   const source = event.source;
   if (
@@ -74,8 +76,9 @@ export function publishInboxEvent(
     source.space &&
     isSpaceMuted(prefs, source.space)
   )
-    return;
-  if (source.type === "channel" && isChannelMuted(prefs, source.space, source.channel)) return;
+    return logSuppressed(event.kind, "space_muted");
+  if (source.type === "channel" && isChannelMuted(prefs, source.space, source.channel))
+    return logSuppressed(event.kind, "channel_muted");
   // DND suppresses attention, not security history or actionable source recovery.
   const quiet =
     delivery === null ||
@@ -83,7 +86,10 @@ export function publishInboxEvent(
     inboxDefinition(event.kind).os === "quiet" ||
     (delivery?.toast === false && delivery.sound === null);
   const deliverWithoutStorage = () => {
-    if (!enabled || quiet || !sink || deliveredWithoutStorage.has(event.id)) return;
+    if (!enabled) return logSuppressed(event.kind, "kind_disabled");
+    if (quiet) return logSuppressed(event.kind, prefs.doNotDisturb ? "do_not_disturb" : "quiet");
+    if (!sink) return logSuppressed(event.kind, "not_current");
+    if (deliveredWithoutStorage.has(event.id)) return logSuppressed(event.kind, "duplicate");
     remember(deliveredWithoutStorage, event.id);
     sink?.(
       {
@@ -101,6 +107,7 @@ export function publishInboxEvent(
   // Ordinary unread messages belong in their conversation list, never in the bell.
   if (event.kind === "directMessage" || event.kind === "channelMessage") {
     if (delivery) deliverWithoutStorage();
+    else logSuppressed(event.kind, delivery === null ? "decision_null" : "no_toast");
     return;
   }
   void addInboxEvent(accountId, event).then((fresh) => {
@@ -119,12 +126,19 @@ export function publishInboxEvent(
       for (const id of quietBackfills) if (!current.has(id)) quietBackfills.delete(id);
       quietBackfills.add(item.id);
     }
-    if (!enabled || quiet) return;
+    if (!enabled) return logSuppressed(event.kind, "kind_disabled");
+    if (quiet) return logSuppressed(event.kind, prefs.doNotDisturb ? "do_not_disturb" : "quiet");
     const upgrade = quietBackfills.delete(item.id);
-    if (!fresh && !upgrade) return;
+    if (!fresh && !upgrade) return logSuppressed(event.kind, "duplicate");
     if (upgrade) {
       upgradeInboxBackfill(item.id, event);
       item = inboxStore.getState().document.items.find((row) => row.id === item!.id)!;
+    }
+    // Test 0.0.1 #62: a friend request tells at once, as a direct message does: nothing
+    // coalesces with it, and no timer stands between it and the system notification.
+    if (event.kind === "friendRequest" || event.kind === "friendAccepted") {
+      sink?.(item, delivery, notice);
+      return;
     }
     const key = `${accountId}:${item.id}`;
     const previous = pending.get(key);

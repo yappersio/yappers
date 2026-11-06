@@ -1,3 +1,4 @@
+import type { MuteDuration } from "../../../app/notifications/muteUntil";
 import type { NotificationLevel } from "../../../app/notifications/notificationLevels";
 import type { MessageCatalog } from "../../types";
 
@@ -77,6 +78,32 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
     }
   },
   muteChannel: "Kanalı sessize al",
+  mute: {
+    mute: "Sessize al",
+    unmute: "Sesi aç",
+    muteChannel: "Kanalı sessize al",
+    unmuteChannel: "Kanalın sesini aç",
+    muteChat: "Sohbeti sessize al",
+    unmuteChat: "Sohbetin sesini aç",
+    duration: (duration: MuteDuration): string => {
+      switch (duration) {
+        case "15m":
+          return "15 dakika";
+        case "1h":
+          return "1 saat";
+        case "8h":
+          return "8 saat";
+        case "24h":
+          return "24 saat";
+        case "forever":
+          return "Ben açana kadar";
+      }
+    },
+    status: (remaining: { unit: "minutes" | "hours"; amount: number } | null): string =>
+      remaining === null
+        ? "Sessiz \u{b7} ben açana kadar"
+        : `Sessiz \u{b7} ${remaining.amount} ${remaining.unit === "minutes" ? "dk" : "sa"} kaldı`,
+  },
   conversationGone: "Bu sohbet artık yok.",
   toast: {
     newMessage: "Yeni mesaj",

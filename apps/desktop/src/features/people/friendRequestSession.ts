@@ -97,7 +97,7 @@ export function deriveFriendRequestOutcome(
   const kind =
     issues.length > 0
       ? "degraded"
-      : response.deliveryPath === "direct_receipt"
+      : response.deliveryPath === "direct_receipt" || response.deliveryPath === "direct_delivered"
         ? "direct_verified"
         : response.deliveryPath;
   return {

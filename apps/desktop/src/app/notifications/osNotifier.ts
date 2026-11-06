@@ -18,6 +18,7 @@ import {
 } from "../../bridge/notificationBridge";
 import { encodeNoticeTarget } from "./noticeTarget";
 import type { Notice } from "./notificationText";
+import { logSuppressed } from "./notificationGateLog";
 
 /** The functions the notifier uses; tests pass fakes. */
 export interface NotificationApi {
@@ -60,7 +61,7 @@ export function createOsNotifier(api: NotificationApi = nativeApi): OsNotifier {
   return {
     show(notice) {
       void allowed().then((granted) => {
-        if (!granted) return;
+        if (!granted) return logSuppressed("other", "permission_denied");
         const request: SystemNotificationRequest = {
           title: notice.title,
           body: notice.body,

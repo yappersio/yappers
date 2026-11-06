@@ -955,6 +955,29 @@ fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSna
     snapshot
 }
 
+/// Takes an ignored request off the Ignored list (test 0.0.1 #62).
+#[tauri::command]
+pub async fn remove_ignored_request(
+    peer_account_id: String,
+    request_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<AppSnapshot, CommandError> {
+    let result = state
+        .remove_ignored_request(peer_account_id, request_id)
+        .await;
+    match result {
+        Ok(snapshot) => {
+            emit_revision(&app, snapshot.revision());
+            Ok(snapshot)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn ignore_contact(
     peer_account_id: String,
@@ -1474,6 +1497,41 @@ pub async fn remove_download(
     expected: crate::state::attachment_safety::ReceivedAttachmentExpectedMetadata,
 ) -> Result<(), CommandError> {
     let result = state.remove_download(binding, target, expected).await;
+    emit_revision(&app, state.revision());
+    result.map_err(|code| CommandError {
+        code,
+        entry: None,
+        retry_at_ms: None,
+    })
+}
+
+/// What clearing the content cache would remove (see
+/// `DesktopState::content_cache_usage`).
+#[tauri::command]
+pub async fn content_cache_usage(
+    state: State<'_, DesktopState>,
+    binding: crate::state::LocalDeviceBinding,
+) -> Result<crate::state::ContentCacheUsageResponse, CommandError> {
+    state
+        .content_cache_usage(binding)
+        .await
+        .map_err(|code| CommandError {
+            code,
+            entry: None,
+            retry_at_ms: None,
+        })
+}
+
+/// Removes other people's Space files from this device (see
+/// `DesktopState::clear_content_cache`); the revision moves either way, as
+/// after `remove_download`.
+#[tauri::command]
+pub async fn clear_content_cache(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    binding: crate::state::LocalDeviceBinding,
+) -> Result<crate::state::ContentCacheClearedResponse, CommandError> {
+    let result = state.clear_content_cache(binding).await;
     emit_revision(&app, state.revision());
     result.map_err(|code| CommandError {
         code,

@@ -29,8 +29,9 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useGroupsCopy } from "./groupsCopy";
 import { refreshGroups } from "./groupData";
 import { GroupPhoto, GroupPhotoEditor } from "./GroupPhoto";
-import { readChatPreferences, toggleChatFlag, useChatPreferences } from "./chatPreferences";
-import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { useChatPreferences } from "./chatPreferences";
+import { chatMuted, muteChatFor, unmuteChat } from "../../app/notifications/muteMenu";
+import { useNotificationPreferences } from "../../app/notifications/notificationPreferences";
 import { AccountIdentity } from "../../shared/ui/identity/AccountIdentity";
 
 export function GroupInfoSheet({accountId,info,contacts,members,localName,onClose,onShared}:{accountId:string;info:GroupInfo;contacts:readonly ContactSnapshot[];members:readonly ScopedSpaceMember[];localName:string|null;onClose():void;onShared():void}) {
@@ -63,7 +64,7 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
     if(result.status==="confirmed"&&current())refreshGroups();
   }
   const nameOf=(member:ScopedSpaceMember)=>member.isLocal ? localName ?? copy.member : contacts.find(c=>c.accountId===member.accountId)?.profile?.displayName ?? member.displayName ?? copy.member;
-  const key=`group:${info.groupId}` as const, muted=prefs.muted.includes(key);
+  const key=`group:${info.groupId}` as const, muted=chatMuted(useNotificationPreferences(state=>state.preferences),prefs.muted,key);
   const flag=(id:keyof typeof flags,value:boolean)=>{dirty.current.add(id);setFlags(f=>({...f,[id]:value}));};
   const mobile = isMobileRuntime();
   const exit = () => destructive(info.isOwner ? copy.deleteAsk : copy.leaveAsk,
@@ -101,7 +102,7 @@ export function GroupInfoSheet({accountId,info,contacts,members,localName,onClos
         aria-pressed={tab === "settings"}>{copy.settings}</HubButton>}
       <HubButton onClick={onShared}>{copy.media}</HubButton>
     </div>}
-    {tab==="members" ? <><HubSwitch checked={muted} label={copy.mute} onCheckedChange={()=>{toggleChatFlag(accountId,"muted",key);notificationPreferencesStore.getState().setSpaceMuted(info.groupId,readChatPreferences(accountId).muted.includes(key));}}/>
+    {tab==="members" ? <><HubSwitch checked={muted} label={copy.mute} onCheckedChange={()=>{if(muted)unmuteChat(accountId,key);else muteChatFor(accountId,key,"forever");}}/>
       <ul className="group-member-list">{members.map(member=> {
         const items:HubMenuEntry[]=[];
         if(admin&&!member.isOwner&&!member.isLocal) {

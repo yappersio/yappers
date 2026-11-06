@@ -13,7 +13,7 @@ use tauri::{AppHandle, State};
 
 use crate::commands::CommandError;
 use crate::state::{
-    DesktopState, ScopedAttachmentSelectionRef, ScopedCancelAttachmentWaitResponse,
+    DesktopState, ScopedAttachmentSelectionRef, ScopedCancelAttachmentResponse,
     ScopedExportAttachmentResponse, ScopedFetchAttachmentResponse, ScopedSendAttachmentsResponse,
 };
 
@@ -79,9 +79,24 @@ pub async fn scoped_cancel_attachment_wait(
     channel_id: String,
     origin_operation_id: String,
     state: State<'_, DesktopState>,
-) -> Result<ScopedCancelAttachmentWaitResponse, CommandError> {
+) -> Result<ScopedCancelAttachmentResponse, CommandError> {
     state
         .scoped_cancel_attachment_wait(space_id, channel_id, origin_operation_id)
+        .map_err(Into::into)
+}
+
+/// Ends the running download of a Space file and its wait for a holder (see
+/// `DesktopState::scoped_cancel_attachment_fetch`).
+#[tauri::command]
+pub async fn scoped_cancel_attachment_fetch(
+    space_id: String,
+    channel_id: String,
+    origin_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<ScopedCancelAttachmentResponse, CommandError> {
+    state
+        .scoped_cancel_attachment_fetch(space_id, channel_id, origin_operation_id)
+        .await
         .map_err(Into::into)
 }
 

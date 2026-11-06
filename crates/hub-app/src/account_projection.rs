@@ -302,14 +302,15 @@ fn contact_action_eligibility(
     contact: &ContactView,
     state: AccountContactState,
 ) -> ContactActionEligibility {
-    let is_incoming_pending = state == AccountContactState::Pending
-        && contact.request_id.is_some()
+    let is_incoming = contact.request_id.is_some()
         && contact
             .requested
             .as_ref()
             .is_some_and(|requested| requested.event_account == contact.peer_account);
+    let is_incoming_pending = state == AccountContactState::Pending && is_incoming;
     ContactActionEligibility {
-        can_accept: is_incoming_pending,
+        // Test 0.0.1 #62: an ignored request can still be accepted from the Ignored list.
+        can_accept: is_incoming_pending || (state == AccountContactState::Ignored && is_incoming),
         can_ignore: is_incoming_pending,
         can_block: state != AccountContactState::Blocked && contact.peer_account != local_account,
     }

@@ -40,6 +40,7 @@ export function PeopleList({
   onBlock,
   onUnblock,
   onRemoveFriend,
+  onRemoveIgnored,
   onMessage,
   friendInviteActionAvailable,
   onAddUsingInvite,
@@ -61,6 +62,7 @@ export function PeopleList({
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
   onRemoveFriend(contact: ContactSnapshot): void;
+  onRemoveIgnored(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
   friendInviteActionAvailable: boolean;
   onAddUsingInvite(): void;
@@ -276,6 +278,7 @@ export function PeopleList({
             onBlock={onBlock}
             onUnblock={onUnblock}
             onRemoveFriend={onRemoveFriend}
+            onRemoveIgnored={onRemoveIgnored}
             onMessage={onMessage}
           />
         )}
@@ -297,6 +300,7 @@ function CollectionSection({
   onBlock,
   onUnblock,
   onRemoveFriend,
+  onRemoveIgnored,
   onMessage,
 }: {
   collection: PeopleCollection;
@@ -311,6 +315,7 @@ function CollectionSection({
   onBlock(contact: ContactSnapshot): void;
   onUnblock(contact: ContactSnapshot): void;
   onRemoveFriend(contact: ContactSnapshot): void;
+  onRemoveIgnored(contact: ContactSnapshot): void;
   onMessage(contact: ContactSnapshot): void;
 }) {
   const { messages } = useI18n();
@@ -367,6 +372,7 @@ function CollectionSection({
           title={text.ignored}
           titleHidden
           icon={<EyeOff aria-hidden="true" size={16} />}
+          onRemoveIgnored={onRemoveIgnored}
           contacts={library.ignored}
           duplicateNameAccountIds={library.duplicateNameAccountIds}
           empty={text.emptyIgnoredDetail}

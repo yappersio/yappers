@@ -27,6 +27,12 @@ describe("friend request session", () => {
     );
   });
 
+  it("tells a request that reached the friend live as delivered, with nothing queued", () => {
+    expect(
+      deriveFriendRequestOutcome(response("direct_delivered", false, { outboxPending: false })),
+    ).toMatchObject({ kind: "direct_verified", outboxPending: false, issues: [] });
+  });
+
   it("marks unverified direct and degraded results as degraded", () => {
     expect(
       deriveFriendRequestOutcome(response("direct_receipt", false)).issues,

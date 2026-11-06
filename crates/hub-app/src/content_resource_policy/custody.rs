@@ -114,7 +114,7 @@ pub(crate) fn note_copy_shown(
 /// R6-I-06: each channel whose cards showed a file of `released` as
 /// available is invalidated, once, so its cards read it as not downloaded
 /// and offer to download it again.
-fn refresh_released_cards(app: &HubApp, released: &BTreeSet<PhysicalBlobKey>) {
+pub(crate) fn refresh_released_cards(app: &HubApp, released: &BTreeSet<PhysicalBlobKey>) {
     if released.is_empty() {
         return;
     }
@@ -184,7 +184,7 @@ pub async fn enforce_content_custody(
             if planned.is_empty() {
                 break;
             }
-            let released = release(app, &planned, &mut failed);
+            let released = release_copies(app, &planned, &mut failed);
             released_keys.extend(released.iter().copied());
             copies.retain(|(blob, _)| {
                 if !released.contains(&blob.key) {
@@ -222,7 +222,7 @@ pub async fn enforce_content_custody(
 /// Commits `planned` in batches of [`RELEASE_BATCH`]: the keys released. A
 /// batch that fails is retried one copy at a time, and each copy that still
 /// fails joins `failed`.
-fn release(
+pub(crate) fn release_copies(
     app: &HubApp,
     planned: &[PhysicalBlobOwnerRemoval],
     failed: &mut BTreeSet<PhysicalBlobKey>,

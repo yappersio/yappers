@@ -142,7 +142,6 @@ export const scopedSpacesMessages = {
   attachmentSaving: "Saving…",
   attachmentSaved: (destination: string) => `Saved to ${destination}`,
   attachmentDownload: "Download",
-  attachmentDownloading: "Downloading…",
   attachmentPending: "Waiting…",
   attachmentUnavailable: "Unavailable",
   attachmentWaitingHolder: "Waiting for someone who has this file to come online",

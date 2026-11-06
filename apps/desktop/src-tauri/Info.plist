@@ -10,5 +10,7 @@
 	<string>Yappers shares what your Mac plays with the people watching your screen, without your call's voices.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Yappers connects directly to your devices and friends on the same network, so messages and voice skip the relay.</string>
+	<key>NSAppSleepDisabled</key>
+	<true/>
 </dict>
 </plist>

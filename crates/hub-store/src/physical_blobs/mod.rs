@@ -27,13 +27,13 @@ pub(crate) const ELIGIBLE: redb::TableDefinition<&[u8], &[u8]> =
     redb::TableDefinition::new("physical_blob_eligible");
 
 pub use model::{
-    MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
-    MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM,
-    MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
-    PhysicalBlobCustody, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey,
-    PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
-    PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobServeClass,
-    PhysicalBlobStoreError, PhysicalBlobTag,
+    MAX_PHYSICAL_BLOB_CLAIMS_PAGE, MAX_PHYSICAL_BLOB_CUSTODY_PAGE, MAX_PHYSICAL_BLOB_GC_CANDIDATES,
+    MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_OWNERS,
+    MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS,
+    PhysicalBlobApply, PhysicalBlobCustody, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
+    PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
+    PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord,
+    PhysicalBlobServeClass, PhysicalBlobStoreError, PhysicalBlobTag,
 };
 pub use repository::{
     PhysicalBlobClaimInput, PhysicalBlobLeaseInput, PhysicalBlobOwnerRemoval,

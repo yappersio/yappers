@@ -1,5 +1,8 @@
 use super::*;
-use crate::downloads::{DownloadTarget, remove_download};
+use crate::downloads::{
+    ContentCacheCleared, ContentCacheUsage, DownloadTarget, clear_content_cache,
+    content_cache_usage, remove_download,
+};
 use hub_store::{PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind};
 
 pub(super) async fn check(
@@ -166,4 +169,93 @@ pub(super) async fn check(
     .await
     .unwrap();
     assert_eq!(std::fs::read(path).unwrap(), expected_bytes);
+    check_clear_content_cache(owner, member, room, channel, message, file).await;
+}
+
+/// Clearing the cache removes the member's copy alone: never the uploader's
+/// own file, nor a copy another owner keeps too.
+async fn check_clear_content_cache(
+    owner: &RealIrohOwner,
+    member: &RealIrohMember,
+    room: RoomId,
+    channel: RoomChannelId,
+    message: RoomOperationId,
+    file: &ScopedMessageAttachmentReference,
+) {
+    let state = |side: &Arc<HubApp>, device: &DeviceKeyBundle| {
+        message_attachment(side, device, room, channel, message)
+            .unwrap()
+            .state
+    };
+    let usage = content_cache_usage(&member.app).unwrap();
+    assert!(usage.removable_count >= 1);
+    assert!(usage.removable_bytes >= file.ciphertext_bytes);
+
+    let key = PhysicalBlobKey::from_bytes(*file.ciphertext_blob_hash.as_bytes());
+    let mirror = PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::ScopedAttachmentMirror(file.content_id),
+    };
+    let physical_blobs = member.app.store().physical_blobs();
+    physical_blobs
+        .add_owner(key, file.ciphertext_bytes, mirror.clone(), test_now_ms())
+        .unwrap();
+    let held = content_cache_usage(&member.app).unwrap();
+    assert_eq!(held.removable_count, usage.removable_count - 1);
+    assert_eq!(
+        held.removable_bytes,
+        usage.removable_bytes - file.ciphertext_bytes
+    );
+    let cleared = clear_content_cache(&member.app, &member.blobs, || true)
+        .await
+        .unwrap();
+    assert_eq!(cleared.removed_count, held.removable_count);
+    assert_eq!(cleared.kept_count, 1, "a copy a mirror keeps too stays");
+    assert_eq!(
+        state(&member.app, &member.device),
+        ScopedAttachmentState::Available
+    );
+    physical_blobs
+        .remove_owner(key, file.ciphertext_bytes, &mirror, test_now_ms())
+        .unwrap();
+
+    assert_eq!(
+        clear_content_cache(&member.app, &member.blobs, || false).await,
+        Err("download_changed")
+    );
+    let operation = member.app.begin_content_operation().unwrap();
+    assert_eq!(
+        clear_content_cache(&member.app, &member.blobs, || true).await,
+        Err("download_held")
+    );
+    drop(operation);
+    let cleared = clear_content_cache(&member.app, &member.blobs, || true)
+        .await
+        .unwrap();
+    assert_eq!(
+        cleared,
+        ContentCacheCleared {
+            removed_count: 1,
+            removed_bytes: file.ciphertext_bytes,
+            kept_count: 0,
+        }
+    );
+    assert_eq!(
+        state(&member.app, &member.device),
+        ScopedAttachmentState::NotDownloaded
+    );
+    assert_eq!(
+        content_cache_usage(&member.app).unwrap(),
+        ContentCacheUsage::default()
+    );
+
+    let own = content_cache_usage(&owner.app).unwrap();
+    let cleared = clear_content_cache(&owner.app, &owner.blobs, || true)
+        .await
+        .unwrap();
+    assert_eq!(cleared.removed_count, own.removable_count);
+    assert_eq!(
+        state(&owner.app, &owner.device),
+        ScopedAttachmentState::Available,
+        "an own upload is never cache"
+    );
 }

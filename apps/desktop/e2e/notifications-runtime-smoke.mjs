@@ -200,6 +200,7 @@ async function preferences(app, locale) {
         doNotDisturb: false,
         mutedSpaces: [],
         mutedChannels: [],
+        mutedUntil: {},
       }),
     );
     localStorage.setItem(

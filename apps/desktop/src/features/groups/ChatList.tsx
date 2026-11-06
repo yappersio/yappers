@@ -5,7 +5,8 @@ import { Link, useNavigate } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { useI18n } from "../../i18n/I18nProvider";
-import { notificationPreferencesStore } from "../../app/notifications/notificationPreferences";
+import { chatMuteEntries, chatMuted } from "../../app/notifications/muteMenu";
+import { useNotificationPreferences } from "../../app/notifications/notificationPreferences";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
@@ -31,6 +32,7 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
   const addPerson=useAddPerson(accountId);
   // The phone's Chats tab puts the title, search and "+" in the shared tab bar; in a drawer the list keeps its own.
   const tabBar=useMobileTab()==="messages" && !groupsOnly;
+  const notices=useNotificationPreferences(state=>state.preferences);
   const prefs=useChatPreferences(accountId), data=useGroups(accountId), rows=useChatRows(accountId,contacts);
   const [query,setQuery]=useState(""), [archived,setArchived]=useState(false), [create,setCreate]=useState(false);
   const hits=useGroupSearch(accountId,data.groups,query);
@@ -58,11 +60,11 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
     {data.loading && <p aria-live="polite">{copy.syncing}</p>}
     {!data.loading && shown.length===0 && <p className="group-list-empty" data-type="caption">{query ? copy.noMatch : groupsOnly ? copy.noGroups : copy.emptyHint}</p>}
     {shown.length>0 && <ul ref={body} className="group-chat-rows" style={virtual ? {position:"relative",height:list.getTotalSize()} : undefined}>{(virtual ? list.getVirtualItems().map(item=>({row:shown[item.index],item})) : shown.map(row=>({row,item:null}))).map(({row,item})=> {
-      const group=row.key.startsWith("group:"), id=row.key.slice(group ? 6 : 3), pinned=prefs.pinned.includes(row.key), mute=prefs.muted.includes(row.key);
+      const group=row.key.startsWith("group:"), id=row.key.slice(group ? 6 : 3), pinned=prefs.pinned.includes(row.key), mute=chatMuted(notices,prefs.muted,row.key);
       const info=group ? data.groups.find(g=>g.groupId===id) : null;
       const entries=[{ id:"pin", label:pinned ? copy.unpin : copy.pin, onSelect:()=>toggleChatFlag(accountId,"pinned",row.key) },
         {id:"archive",label:archived ? copy.restore : copy.archive,onSelect:()=>toggleChatFlag(accountId,"archived",row.key)},
-        {id:"mute",label:mute ? copy.unmute : copy.mute,onSelect:()=>{ toggleChatFlag(accountId,"muted",row.key); if(group) notificationPreferencesStore.getState().setSpaceMuted(id,!mute); }}];
+        ...chatMuteEntries(accountId,row.key,{...messages.notifications.mute,mute:messages.notifications.mute.muteChat,unmute:messages.notifications.mute.unmuteChat},notices,prefs.muted)];
       const rowLink = (menuProps?: HubContextMenuTargetProps) => <Link {...menuProps} to={chatRoute(row.key)} state={productLocationState(accountId)} className={mobile ? "group-chat-link mobile-list-row" : "group-chat-link"}>
           {info ? <GroupPhoto info={info} size="xl"/> : <HubAvatar seed={id} name={row.name} size="xl" standalone={false}/>}
           <span className="group-row-body mobile-list-copy"><span className="group-row-name mobile-list-name" data-type="nav-item" data-user-text="" dir="auto">{row.name}</span><span className="group-row-preview mobile-list-secondary" data-type="caption" dir="auto">{info?.syncing ? copy.syncing : info?.archived ? copy.deleted : row.preview ?? (group ? copy.emptyHint : "")}</span>

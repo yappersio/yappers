@@ -19,6 +19,19 @@ export const settingsMessages: MessageCatalog["settings"] = {
   downloadsConfirm: "Başkaları artık onu senden indiremez.",
   downloadsChanged: "Dosya veya oturumun değişti. Yenileyip tekrar dene.",
   downloadsRemoved: "Dosya bu cihazdan kaldırıldı.",
+  downloadsRemoveAll: "Tümünü kaldır",
+  downloadsRemoveAllTitle: "Tüm dosyalar bu cihazdan kaldırılsın mı?",
+  downloadsRemoveAllConfirm: "Gönderdiklerin kalır. Diğerlerini başkaları artık senden indiremez.",
+  downloadsRemovedAll: (removed: number, kept: number): string =>
+    kept > 0 ? `${removed} dosya kaldırıldı, kullanımdaki ${kept} kaldı.` : `${removed} dosya kaldırıldı.`,
+  cacheTitle: "Önbellek",
+  cacheEmpty: "Temizlenecek bir şey yok.",
+  cacheClear: "Önbelleği temizle",
+  cacheConfirmTitle: "Önbellek temizlensin mi?",
+  cacheConfirm: (size: string): string =>
+    `Başkalarının Space dosyalarından ${size} bu cihazdan kaldırılır. Özel mesaj dosyaların ve kendi yüklemelerin kalır.`,
+  cacheCleared: (size: string, kept: number): string =>
+    kept > 0 ? `${size} boşaldı, kullanımdaki ${kept} kaldı.` : `${size} boşaldı.`,
   downloadsError: (code: string) =>
     code === "download_held"
       ? "Dosya şu an kullanımda. Sonra tekrar dene."

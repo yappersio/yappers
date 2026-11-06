@@ -207,14 +207,23 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
             .expect("friend request must finish after gate release")
             .unwrap()
             .unwrap();
+        // Test 0.0.1 #52: a request that reached the friend's device or a mailbox is not
+        // queued on this device.
         assert!(matches!(
             requested.delivery_path,
-            FriendDeliveryPathSnapshot::MailboxSubmitted
+            FriendDeliveryPathSnapshot::DirectDelivered
+                | FriendDeliveryPathSnapshot::MailboxSubmitted
                 | FriendDeliveryPathSnapshot::Deferred
                 | FriendDeliveryPathSnapshot::DirectOnly
         ));
         assert!(!requested.receipt_verified);
-        assert!(requested.outbox_pending);
+        assert_eq!(
+            requested.outbox_pending,
+            matches!(
+                requested.delivery_path,
+                FriendDeliveryPathSnapshot::Deferred | FriendDeliveryPathSnapshot::DirectOnly
+            )
+        );
         assert!(requested.delivery_id.is_none());
         assert!(requested.packet_id.is_none());
         assert_eq!(

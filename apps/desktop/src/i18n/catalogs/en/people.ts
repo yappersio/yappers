@@ -49,6 +49,11 @@ export const peopleMessages = {
   unblockTitle: (name: string) => `Unblock ${name}?`,
   unblockDetail: "You won't be friends again; you can send a new request.",
   unblockNotBlocked: "This person isn't blocked anymore.",
+  removeIgnored: "Remove",
+  removeIgnoredPerson: (name: string) => `Remove request from ${name}`,
+  removeIgnoredTitle: "Remove this request?",
+  removeIgnoredDetail: (name: string) => `${name} can send a new request later.`,
+  removeIgnoredGone: "This request is no longer ignored.",
   removeFriend: "Remove friend",
   removeFriendTitle: (name: string) => `Remove ${name}?`,
   removeFriendDetail:

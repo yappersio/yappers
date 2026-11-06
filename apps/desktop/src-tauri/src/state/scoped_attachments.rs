@@ -62,6 +62,7 @@ use super::attachment_safety::{
 use super::attachment_selections::{
     AttachmentSelectionError, AttachmentSelectionLease, SelectionTarget,
 };
+use super::scoped_fetch_cancellation::ScopedFetchScope;
 use super::scoped_spaces::{
     ScopedErrorKind, map_scoped_projection_error, map_scoped_room_error, parse_scoped_channel_id,
     parse_scoped_mentions, parse_scoped_operation_id, parse_scoped_room_id, scoped_invalid_input,
@@ -183,11 +184,12 @@ impl ScopedFetchAttachmentResponse {
     }
 }
 
-/// What `scoped_cancel_attachment_wait` answers: whether the file waited for a
-/// holder until now.
+/// What `scoped_cancel_attachment_wait` and `scoped_cancel_attachment_fetch`
+/// answer: whether the file was waiting for a holder (or, for the latter,
+/// downloading) until now.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ScopedCancelAttachmentWaitResponse {
+pub struct ScopedCancelAttachmentResponse {
     cancelled: bool,
 }
 
@@ -305,6 +307,12 @@ fn scoped_projection_error_kind(error: &hub_app::ScopedProjectionError) -> Scope
         E::Room(inner) => scoped_room_error_kind(inner),
         E::Publication(_) | E::MissingMessageIdentity => ScopedErrorKind::Internal,
     }
+}
+
+/// What a fetch `scoped_cancel_attachment_fetch` ended answers: the DM file
+/// download's own `attachment_fetch_cancelled`.
+const fn scoped_fetch_cancelled() -> DesktopStateError {
+    DesktopStateError::Scoped(ScopedErrorKind::AttachmentFetchCancelled)
 }
 
 fn map_scoped_attachment_fetch_network_error(
@@ -855,6 +863,12 @@ impl DesktopState {
     /// instead of letting it run on a stopping network. The network start
     /// stays outside that cut-off, since a start dropped half way skips its
     /// cleanup. Ended by shutdown, this is `NetworkUnavailable`.
+    ///
+    /// [`Self::scoped_cancel_attachment_fetch`] ends it the same way, waiting
+    /// for a slot or transferring, and it fails `attachment_fetch_cancelled`:
+    /// the dropped transfer releases its slot, guard and progress entry, and
+    /// the partial ciphertext it wrote goes too
+    /// (`hub_app::AccountAttachmentFetcher::discard_cancelled_scoped_attachment`).
     pub async fn scoped_fetch_attachment(
         &self,
         space_id: String,
@@ -897,6 +911,14 @@ impl DesktopState {
             if available {
                 return Ok(ScopedFetchAttachmentResponse::already_available());
             }
+            let fetch_lease = self
+                .scoped_fetch_cancellations
+                .register(ScopedFetchScope::new(
+                    context,
+                    room_id,
+                    channel_id,
+                    origin_operation_id,
+                ));
             #[cfg(test)]
             let before_network = self
                 .content_test_gates
@@ -908,7 +930,11 @@ impl DesktopState {
             if let Some(gate) = before_network {
                 gate.enter().await;
             }
-            let _slot = self.attachment_fetch_slot().await?;
+            let _slot = tokio::select! {
+                biased;
+                () = fetch_lease.cancelled() => return Err(scoped_fetch_cancelled()),
+                slot = self.attachment_fetch_slot() => slot?,
+            };
             let mut network = self.network.lock().await;
             if network
                 .running_identity()
@@ -941,71 +967,87 @@ impl DesktopState {
                 .attachment_fetcher(DesktopScopedAttachmentFetchNetworkError::Unconfigured)
                 .map_err(map_scoped_attachment_fetch_network_error)?;
             drop(network);
-            let fetched = self
-                .until_shutdown(async {
-                    #[cfg(test)]
-                    let fetch_gate = self
-                        .content_test_gates
-                        .lock()
-                        .await
-                        .during_scoped_attachment_fetch
-                        .clone();
-                    #[cfg(test)]
-                    if let Some(gate) = fetch_gate {
-                        gate.enter().await;
-                    }
-                    if self.preflight_scoped_attachment_fetch(
-                        context,
-                        device.signing_device(),
+            let fetch = async {
+                #[cfg(test)]
+                let fetch_gate = self
+                    .content_test_gates
+                    .lock()
+                    .await
+                    .during_scoped_attachment_fetch
+                    .clone();
+                #[cfg(test)]
+                if let Some(gate) = fetch_gate {
+                    gate.enter().await;
+                }
+                if self.preflight_scoped_attachment_fetch(
+                    context,
+                    device.signing_device(),
+                    room_id,
+                    channel_id,
+                    create_operation_id,
+                    origin_operation_id,
+                    &intent,
+                )? {
+                    return Ok(ScopedFetchAttachmentResponse::already_available());
+                }
+                let result = fetcher
+                    .fetch_scoped_attachment(
                         room_id,
                         channel_id,
                         create_operation_id,
                         origin_operation_id,
                         &intent,
-                    )? {
-                        return Ok(ScopedFetchAttachmentResponse::already_available());
+                    )
+                    .await;
+                match result {
+                    Ok(outcome) => Ok(ScopedFetchAttachmentResponse {
+                        fetched: true,
+                        waiting: false,
+                        content_id: Some(encode_id(outcome.content_id.as_bytes())),
+                        ciphertext_blob_hash: Some(encode_id(
+                            outcome.ciphertext_blob_hash.as_bytes(),
+                        )),
+                        ciphertext_bytes: Some(outcome.ciphertext_bytes),
+                        provider_account_id: outcome
+                            .provider_account_id
+                            .map(|account_id| encode_id(account_id.as_bytes())),
+                    }),
+                    Err(ScopedAttachmentFetchError::AlreadyAvailable) => {
+                        Ok(ScopedFetchAttachmentResponse::already_available())
                     }
-                    let result = fetcher
-                        .fetch_scoped_attachment(
+                    Err(other) => {
+                        if fetcher.wait_for_holder(
                             room_id,
                             channel_id,
                             create_operation_id,
                             origin_operation_id,
                             &intent,
-                        )
-                        .await;
-                    match result {
-                        Ok(outcome) => Ok(ScopedFetchAttachmentResponse {
-                            fetched: true,
-                            waiting: false,
-                            content_id: Some(encode_id(outcome.content_id.as_bytes())),
-                            ciphertext_blob_hash: Some(encode_id(
-                                outcome.ciphertext_blob_hash.as_bytes(),
-                            )),
-                            ciphertext_bytes: Some(outcome.ciphertext_bytes),
-                            provider_account_id: outcome
-                                .provider_account_id
-                                .map(|account_id| encode_id(account_id.as_bytes())),
-                        }),
-                        Err(ScopedAttachmentFetchError::AlreadyAvailable) => {
-                            Ok(ScopedFetchAttachmentResponse::already_available())
-                        }
-                        Err(other) => {
-                            if fetcher.wait_for_holder(
-                                room_id,
-                                channel_id,
-                                create_operation_id,
-                                origin_operation_id,
-                                &intent,
-                                &other,
-                            ) {
-                                tracing::info!(error = ?other,
-                                    "scoped attachment fetch waits for a holder");
-                                Ok(ScopedFetchAttachmentResponse::waiting_for_holder())
-                            } else {
-                                Err(map_scoped_attachment_fetch_network_error(other.into()))
+                            &other,
+                        ) {
+                            // A cancel that came as this fetch settled ends its wait too.
+                            if fetch_lease.is_cancelled() {
+                                self.app.scoped_rooms().cancel_attachment_wait(
+                                    room_id,
+                                    channel_id,
+                                    origin_operation_id,
+                                );
+                                return Err(scoped_fetch_cancelled());
                             }
+                            tracing::info!(error = ?other,
+                                "scoped attachment fetch waits for a holder");
+                            Ok(ScopedFetchAttachmentResponse::waiting_for_holder())
+                        } else {
+                            Err(map_scoped_attachment_fetch_network_error(other.into()))
                         }
+                    }
+                }
+            };
+            let fetched = self
+                .until_shutdown(async {
+                    tokio::select! {
+                        biased;
+                        () = fetch_lease.cancelled() => None,
+                        result = fetch => Some(result),
                     }
                 })
                 .await;
@@ -1013,6 +1055,18 @@ impl DesktopState {
                 return Err(DesktopStateError::Scoped(
                     ScopedErrorKind::NetworkUnavailable,
                 ));
+            };
+            // The person cancelled it: the transfer is dropped, and its partial goes too.
+            let Some(result) = result else {
+                fetcher
+                    .discard_cancelled_scoped_attachment(
+                        room_id,
+                        channel_id,
+                        create_operation_id,
+                        origin_operation_id,
+                    )
+                    .await;
+                return Err(scoped_fetch_cancelled());
             };
             if !self.network_operation_is_current(context) {
                 return Err(DesktopStateError::StateUnavailable);
@@ -1033,16 +1087,55 @@ impl DesktopState {
         space_id: String,
         channel_id: String,
         origin_operation_id: String,
-    ) -> Result<ScopedCancelAttachmentWaitResponse, DesktopStateError> {
+    ) -> Result<ScopedCancelAttachmentResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
-        Ok(ScopedCancelAttachmentWaitResponse {
+        Ok(ScopedCancelAttachmentResponse {
             cancelled: self.app.scoped_rooms().cancel_attachment_wait(
                 room_id,
                 channel_id,
                 origin_operation_id,
             ),
+        })
+    }
+
+    /// Ends this session's running fetches of a Space file
+    /// (`scoped_fetch_attachment`, which then fails `attachment_fetch_cancelled`
+    /// and drops what it downloaded so far), and its wait for a holder
+    /// ([`Self::scoped_cancel_attachment_wait`]). `cancelled: false` when it was
+    /// neither downloading nor waiting.
+    pub async fn scoped_cancel_attachment_fetch(
+        &self,
+        space_id: String,
+        channel_id: String,
+        origin_operation_id: String,
+    ) -> Result<ScopedCancelAttachmentResponse, DesktopStateError> {
+        let room_id = parse_scoped_room_id(&space_id)?;
+        let channel_id = parse_scoped_channel_id(&channel_id)?;
+        let origin_operation_id = parse_scoped_operation_id(&origin_operation_id)?;
+        let context = self
+            .capture_network_operation_context(DesktopStateError::Scoped(
+                ScopedErrorKind::NetworkUnavailable,
+            ))
+            .await?;
+        let fetch = self
+            .scoped_fetch_cancellations
+            .cancel(ScopedFetchScope::new(
+                context,
+                room_id,
+                channel_id,
+                origin_operation_id,
+            ));
+        let wait = self.app.scoped_rooms().cancel_attachment_wait(
+            room_id,
+            channel_id,
+            origin_operation_id,
+        );
+        let file = encode_id(origin_operation_id.as_bytes());
+        tracing::info!(file = &file[..8], fetch, wait, "space file download cancel");
+        Ok(ScopedCancelAttachmentResponse {
+            cancelled: fetch || wait,
         })
     }
 
@@ -3262,6 +3355,72 @@ mod tests {
         })
         .await
         .expect("attachment fetch shutdown test must not hang");
+    }
+
+    /// A cancel ends a running scoped attachment fetch, which fails with the
+    /// DM download's own `attachment_fetch_cancelled`; with nothing running,
+    /// a cancel answers `false`.
+    #[tokio::test]
+    async fn a_cancel_ends_a_running_scoped_attachment_fetch() {
+        timeout(Duration::from_secs(60), async {
+            let (_directory, state) = ready_networked_state().await;
+            let (space, channel, create, origin) =
+                send_attachment_note(&state, b"fetch cancel").await;
+            let metadata = received_fetch_metadata(&state, &space, &channel).await;
+            release_scoped_fixture_custody(&state, &space, &channel, &origin);
+            let state = Arc::new(state);
+            let gate = DesktopAsyncContentTestGate::default();
+            state
+                .content_test_gates
+                .lock()
+                .await
+                .during_scoped_attachment_fetch = Some(gate.clone());
+            let fetch_state = Arc::clone(&state);
+            let (fetch_space, fetch_channel, fetch_origin) =
+                (space.clone(), channel.clone(), origin.clone());
+            let fetch = tokio::spawn(async move {
+                fetch_state
+                    .scoped_fetch_attachment(
+                        fetch_space,
+                        fetch_channel,
+                        create,
+                        fetch_origin,
+                        ReceivedAttachmentFetchPurpose::Manual,
+                        metadata,
+                    )
+                    .await
+            });
+            timeout(SHORT_WAIT, gate.wait_until_entered())
+                .await
+                .expect("the attachment fetch must reach its gate");
+
+            let cancel = state
+                .scoped_cancel_attachment_fetch(space.clone(), channel.clone(), origin.clone())
+                .await
+                .unwrap();
+            assert!(cancel.cancelled);
+            let ended = timeout(SHORT_WAIT, fetch)
+                .await
+                .expect("the attachment fetch must end with its cancel")
+                .unwrap();
+            assert!(matches!(
+                ended,
+                Err(DesktopStateError::Scoped(
+                    ScopedErrorKind::AttachmentFetchCancelled
+                ))
+            ));
+            assert_eq!(
+                ScopedErrorKind::AttachmentFetchCancelled.code(),
+                "attachment_fetch_cancelled"
+            );
+            let again = state
+                .scoped_cancel_attachment_fetch(space, channel, origin)
+                .await
+                .unwrap();
+            assert!(!again.cancelled, "nothing runs or waits any more");
+        })
+        .await
+        .expect("attachment fetch cancel test must not hang");
     }
 
     /// R-DESK-2: a download in progress leaves the `network` lock free, so

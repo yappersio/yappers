@@ -481,6 +481,63 @@ impl FilesystemBlobStore {
         Ok(local.local_bytes())
     }
 
+    /// What a Space file fetch the person cancelled leaves of `hash`: a
+    /// partial ciphertext's resume lease ends now, and the partial itself is
+    /// collected at once unless a pin names its hash or a transfer still uses
+    /// the store. A complete blob is never touched. `true` when a partial was
+    /// removed; one left behind waits for the ordinary content collection.
+    pub async fn discard_partial_space_blob(
+        &self,
+        hash: CiphertextBlobHash,
+    ) -> Result<bool, BlobStoreError> {
+        let raw = Hash::from_bytes(hash.into_bytes());
+        let partial = |status: BlobStatus| matches!(status, BlobStatus::Partial { .. });
+        {
+            let _operation = self.operations.read().await;
+            let status = self.inner.blobs().status(raw).await.map_err(|error| {
+                BlobStoreError::upstream("read cancelled download status", error)
+            })?;
+            if !partial(status) {
+                return Ok(false);
+            }
+            self.finish_download(hash).await?;
+        }
+        let exclusive = match self.exclusive_for_collection().await {
+            Ok(exclusive) => exclusive,
+            Err(BlobStoreError::GcContentInUse) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let status =
+            self.inner.blobs().status(raw).await.map_err(|error| {
+                BlobStoreError::upstream("read cancelled download status", error)
+            })?;
+        if !partial(status)
+            || self
+                .list_content_pins_owned()
+                .await?
+                .iter()
+                .any(|pin| pin.hash == hash)
+            || self
+                .list_scoped_attachment_pins_owned()
+                .await?
+                .iter()
+                .any(|pin| pin.hash == hash)
+        {
+            return Ok(false);
+        }
+        let store = self.clone();
+        let collected =
+            tokio::spawn(async move { store.collect_exact_owned(hash, None, exclusive).await })
+                .await
+                .map_err(BlobStoreError::GcTaskJoin)?;
+        match collected {
+            Ok(_) => Ok(true),
+            // A fetch of the same blob began again meanwhile.
+            Err(BlobStoreError::GcContentInUse) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// Imports and pins one scoped ATTACHMENT channel object's ciphertext
     /// (ADR 0055 plan slice S23b2, owner decision 21) in an
     /// import-then-verify-then-pin shape: import through `add_path`/`temp_tag`

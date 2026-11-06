@@ -46,6 +46,8 @@ pub(crate) async fn send_friend_request_on_endpoint(
         peer_card,
         display_name,
         work,
+        // The person pressed send: a request still pending is renewed (test 0.0.1 #62).
+        true,
         now_ms,
         &mut OsEntropy,
     )?;
@@ -65,18 +67,54 @@ pub(crate) async fn send_friend_request_on_endpoint(
             .await
             .ok()
     };
-    let _ = direct_opportunity(direct_deadline, direct).await;
-    // R's empty EOF carries no authenticated admission receipt.
+    let delivered = matches!(
+        direct_opportunity(direct_deadline, direct).await,
+        Ok(Some(()))
+    );
+    // R's empty EOF carries no authenticated admission receipt, but it only comes once the
+    // friend's device kept R, so the request reached it (test 0.0.1 #52). Else the path says
+    // whether the mailbox already holds a copy, which the mailbox worker sends meanwhile.
+    let path = if delivered {
+        FriendDeliveryPath::DirectDelivered
+    } else if mailbox_copy_committed(app, account, authored.request_id) {
+        FriendDeliveryPath::MailboxSubmitted
+    } else if authored.request.request.decode()?.ext.direct_card.is_some() {
+        FriendDeliveryPath::DirectOnly
+    } else {
+        FriendDeliveryPath::Deferred
+    };
+    tracing::info!(
+        peer = %crate::latency_trace::Short(peer_card.unsigned.account_id.as_bytes()),
+        path = ?path,
+        "friend request: sent"
+    );
     Ok(FriendControlDelivery {
         peer_account: peer_card.unsigned.account_id,
         request_id: authored.request_id,
         delivery_id: None,
         packet_id: None,
-        path: if authored.request.request.decode()?.ext.direct_card.is_some() {
-            FriendDeliveryPath::DirectOnly
-        } else {
-            FriendDeliveryPath::Deferred
-        },
+        path,
         delivery_state_degraded: false,
+    })
+}
+
+/// Whether a mailbox already committed a copy of the request (any destination store).
+fn mailbox_copy_committed(
+    app: &HubApp,
+    account: hub_core::ids::AccountId,
+    request_id: FriendRequestId,
+) -> bool {
+    use hub_core::mailbox::storage_types::client_request::RequestDeliveryState;
+    let Ok(Some(intent)) = app
+        .store()
+        .mailbox()
+        .request_intent(account, *request_id.as_bytes())
+    else {
+        return false;
+    };
+    intent.destinations.as_slice().iter().any(|destination| {
+        destination
+            .decode()
+            .is_ok_and(|destination| destination.state == RequestDeliveryState::COMMITTED)
     })
 }

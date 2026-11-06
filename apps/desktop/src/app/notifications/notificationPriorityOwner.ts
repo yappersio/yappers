@@ -5,6 +5,8 @@
 import { nativeSessionKey, type NativeSessionBinding } from "../../bridge/sessionBinding";
 import { MAX_CHOSEN_LEVELS, type NotificationLevelsStore } from "./notificationLevels";
 import {
+  activeMutedChannels,
+  activeMutedSpaces,
   MAX_MUTED_CHANNELS,
   MAX_MUTED_SPACES,
   type NotificationPreferencesStore,
@@ -53,8 +55,8 @@ function currentPreferences(deps: NotificationPriorityOwnerDependencies): Device
     .filter(([spaceId, level]) => ID.test(spaceId) && (level === "all" || level === "mentions"))
     .map(([spaceId, level]) => ({ spaceId, level }))
     .sort((left, right) => left.spaceId.localeCompare(right.spaceId));
-  const mutedSpaces = [...new Set(preferences.mutedSpaces.slice(0, MAX_MUTED_SPACES).filter(id => ID.test(id)))].sort();
-  const mutedChannels = [...new Set(preferences.mutedChannels.slice(0, MAX_MUTED_CHANNELS))]
+  const mutedSpaces = [...new Set(activeMutedSpaces(preferences, Date.now()).slice(0, MAX_MUTED_SPACES).filter(id => ID.test(id)))].sort();
+  const mutedChannels = [...new Set(activeMutedChannels(preferences, Date.now()).slice(0, MAX_MUTED_CHANNELS))]
     .flatMap(key => {
       const [spaceId, channelId, extra] = key.split("/");
       return extra === undefined && typeof spaceId === "string" && typeof channelId === "string" && ID.test(spaceId) && ID.test(channelId)

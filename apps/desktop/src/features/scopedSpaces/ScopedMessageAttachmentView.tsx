@@ -27,7 +27,7 @@ import { InlineAttachmentMedia } from "../../shared/ui/viewer/InlineAttachmentMe
 import { downloadFraction, downloadKey, markDownloadSaved, type DownloadFile } from "../downloads/downloadsStore";
 import { downloadRunningLine } from "../downloads/downloadText";
 import { trackDownload, useDownloadEntry } from "../downloads/trackDownload";
-import { cancelScopedAttachmentWait, downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
+import { cancelScopedAttachmentFetch, cancelScopedAttachmentWait, downloadScopedAttachment, saveScopedAttachment } from "./scopedAttachmentReceiveActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { scopedAttachmentCardState } from "./scopedTimelineAdapter";
@@ -173,6 +173,7 @@ export function ScopedMessageAttachmentView({
     async () => {
       const result = await downloadScopedAttachment(spaceId, channelId, createOperationId,
         attachment.originOperationId, purpose, expected);
+      if (!result.ok && result.cancelled === true) return "cancelled";
       if (!result.ok) failure = result.errorCode;
       return !result.ok ? "failed" : result.waiting ? "dropped" : "done";
     });
@@ -181,11 +182,14 @@ export function ScopedMessageAttachmentView({
     return outcome === "done";
   }
 
+  // A running fetch is stopped (its own download then settles as cancelled and the card reads not
+  // downloaded again); a file waiting for a holder only ends its wait.
   async function cancelWait(): Promise<void> {
     if (cancelling || !actionTarget.isCurrent()) return;
     const mine = generation.current;
     setCancelling(true);
-    const result = await cancelScopedAttachmentWait(spaceId, channelId, attachment.originOperationId);
+    const cancel = running === undefined ? cancelScopedAttachmentWait : cancelScopedAttachmentFetch;
+    const result = await cancel(spaceId, channelId, attachment.originOperationId);
     if (mine !== generation.current) return;
     setCancelling(false);
     if (!result.ok) toast.show({ tone: "danger", title: text.errorMessage(result.errorCode) });
@@ -245,14 +249,23 @@ export function ScopedMessageAttachmentView({
       break;
     case "not_downloaded":
       action = (
-        <HubIconButton
-          label={running === undefined ? text.attachmentDownload : text.attachmentDownloading}
-          size="md"
-          icon={running === undefined ? <Download aria-hidden="true" /> : <HubSpinner size={16} />}
-          aria-busy={running !== undefined || undefined}
-          aria-disabled={running !== undefined || undefined}
-          onClick={() => void download("manual", attachmentMetadataSnapshot(viewerSource))}
-        />
+        running === undefined ? (
+          <HubIconButton
+            label={text.attachmentDownload}
+            size="md"
+            icon={<Download aria-hidden="true" />}
+            onClick={() => void download("manual", attachmentMetadataSnapshot(viewerSource))}
+          />
+        ) : (
+          <HubIconButton
+            label={text.attachmentCancelWait}
+            size="md"
+            icon={cancelling ? <HubSpinner size={16} /> : <X aria-hidden="true" />}
+            aria-busy={cancelling || undefined}
+            aria-disabled={cancelling || undefined}
+            onClick={() => void cancelWait()}
+          />
+        )
       );
       break;
     case "waiting":
