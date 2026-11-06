@@ -82,6 +82,20 @@ export function setSheetAnchor(anchor: { top: number } | null): void {
   else root.style.setProperty("--hub-stage-top", `${anchor.top}px`);
 }
 
+/**
+ * The end-side overlay sheets on screen, by width: `body[data-sheet-cover]` names the widest, so
+ * a chat on the stage gives up the width the sheet covers (messages-conversation.css). An
+ * attribute the sheet sets, not a `body:has()` rule: Chromium re-checked such a rule, and restyled
+ * the whole document, whenever any overlay's status changed.
+ */
+const sheetCovers = new Map<symbol, "480" | "context">();
+
+function publishSheetCover(): void {
+  const widths = [...sheetCovers.values()];
+  if (widths.length === 0) delete document.body.dataset.sheetCover;
+  else document.body.dataset.sheetCover = widths.includes("480") ? "480" : "context";
+}
+
 /** Resize step and bounds of a docked sheet (logic values, px). */
 const RESIZE_STEP = 16;
 const RESIZE_MIN = 240;
@@ -411,6 +425,19 @@ function OverlaySheetLayer({
     },
     [frameRef],
   );
+
+  // An end-side sheet covers the stage's end until its exit starts.
+  const cover = side === "end" && !closing ? (width === 480 ? "480" : "context") : null;
+  useLayoutEffect(() => {
+    if (cover === null) return undefined;
+    const key = Symbol("sheet-cover");
+    sheetCovers.set(key, cover);
+    publishSheetCover();
+    return () => {
+      sheetCovers.delete(key);
+      publishSheetCover();
+    };
+  }, [cover]);
 
   // A sheet that grew out of its control closes back into it.
   useLayoutEffect(() => {
