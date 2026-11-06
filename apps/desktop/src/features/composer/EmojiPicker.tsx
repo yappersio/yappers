@@ -234,8 +234,8 @@ export function EmojiPickerBody({ onPick, onClose }: { onPick(emoji: string): vo
         <span data-type="caption" dir="auto">{preview === null ? "" : emojiName(preview, locale)}</span>
         <span data-type="meta" dir="ltr" translate="no">{preview === null ? "" : `:${preview.shortcode}:`}</span>
       </span>
-      <HubButton type="button" variant="quiet" size="xs" disabled={preview === null || variants.length < 2 || variantOf !== null}
-        onClick={() => { if (preview !== null) inspectVariants(preview); }}>{text.emojiVariants}</HubButton>
+      {preview !== null && variants.length >= 2 && variantOf === null &&
+        <HubButton type="button" variant="quiet" size="xs" onClick={() => inspectVariants(preview)}>{text.emojiVariants}</HubButton>}
     </div>}
   </div>;
 }
