@@ -138,6 +138,7 @@ async fn a_retained_latest_record_cannot_restore_a_locally_known_revoked_signer(
             )
             .unwrap(),
             2,
+            1,
         )
         .unwrap();
     let mut operations = sender.local.authority.operations().to_vec();

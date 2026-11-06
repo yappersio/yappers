@@ -126,8 +126,6 @@ pub(super) struct RoomGovernance {
     /// Derived from ORIGINAL governance; invalidated on every verdict flip.
     line_cache: BTreeMap<(RoomChannelId, RoomChannelId, Vec<RoomOperationId>), RoomChannelId>,
     bundle_cache: BTreeMap<hub_core::ids::ChannelKeyEpochId, Option<hub_room::BundleEpochStanding>>,
-    // One shared loss-id snapshot per ORIGINAL revision, not per reader/send.
-    bundle_loss_ids: Option<Arc<Vec<RoomOperationId>>>,
     // Only checked ciphertext-derived absence/reach proofs; never an unknown.
     bundle_device_exposure:
         BTreeMap<hub_core::ids::ChannelKeyEpochId, super::key_bundle::DeviceExposureMemo>,
@@ -152,7 +150,6 @@ impl RoomGovernance {
         if !report.changed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
-            self.bundle_loss_ids = None;
             self.bundle_device_exposure.clear();
         }
         report
@@ -163,7 +160,6 @@ impl RoomGovernance {
         if !report.changed.is_empty() || !report.removed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
-            self.bundle_loss_ids = None;
             self.bundle_device_exposure.clear();
         }
         report
@@ -246,7 +242,6 @@ impl RoomGovernance {
         if !changed.is_empty() {
             self.line_cache.clear();
             self.bundle_cache.clear();
-            self.bundle_loss_ids = None;
             self.bundle_device_exposure.clear();
         }
         changed
@@ -973,7 +968,6 @@ fn load(app: &HubApp, room_id: RoomId) -> Result<RoomGovernance, ScopedRoomError
         authored_changed: BTreeSet::new(),
         line_cache: BTreeMap::new(),
         bundle_cache: BTreeMap::new(),
-        bundle_loss_ids: None,
         bundle_device_exposure: BTreeMap::new(),
         #[cfg(test)]
         line_walks: 0,
@@ -1326,7 +1320,6 @@ fn own_membership(action: &DecodedRoomScopedControlAction, author: AccountId) ->
         DecodedRoomScopedControlAction::Denial(denial) => {
             denial.kind == RoomScopedDenialKind::MEMBER_LEFT && denial.subject_account_id == author
         }
-        DecodedRoomScopedControlAction::DeviceRevoked(loss) => loss.subject_account_id == author,
         DecodedRoomScopedControlAction::RevocationCutoff(record) => {
             record.subject_account_id == author
         }
@@ -2441,25 +2434,6 @@ pub(super) fn bundle_reader_owed(
     })
 }
 
-pub(super) fn bundle_loss_ids(
-    app: &HubApp,
-    room: RoomId,
-) -> Result<Arc<Vec<RoomOperationId>>, ScopedRoomError> {
-    with(app, room, |governance| {
-        if let Some(ids) = &governance.bundle_loss_ids {
-            return Ok(Arc::clone(ids));
-        }
-        let ids = Arc::new(
-            governance
-                .state()
-                .device_losses()
-                .map(|(id, _)| id)
-                .collect(),
-        );
-        governance.bundle_loss_ids = Some(Arc::clone(&ids));
-        Ok(ids)
-    })
-}
 pub(super) fn bundle_device_exposure_memo(
     app: &HubApp,
     state: &GovernanceState,
@@ -2471,11 +2445,10 @@ pub(super) fn bundle_device_exposure_memo(
             .flatten())
     })
 }
-pub(super) fn remember_bundle_device_exposure(
+pub(super) fn remember_clear_device_exposure(
     app: &HubApp,
     state: &GovernanceState,
     epoch: hub_core::ids::ChannelKeyEpochId,
-    loss: Option<RoomOperationId>,
 ) -> Result<bool, ScopedRoomError> {
     with(app, state.room_id(), |governance| {
         if !std::ptr::eq(governance.state().as_ref(), state) {
@@ -2484,13 +2457,9 @@ pub(super) fn remember_bundle_device_exposure(
         if governance.bundle_device_exposure.len() >= 4096 {
             governance.bundle_device_exposure.clear();
         }
-        governance.bundle_device_exposure.insert(
-            epoch,
-            match loss {
-                Some(id) => super::key_bundle::DeviceExposureMemo::RoomLoss(id),
-                None => super::key_bundle::DeviceExposureMemo::Clear,
-            },
-        );
+        governance
+            .bundle_device_exposure
+            .insert(epoch, super::key_bundle::DeviceExposureMemo::Clear);
         Ok(true)
     })
 }

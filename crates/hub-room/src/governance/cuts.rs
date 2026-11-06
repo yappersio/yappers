@@ -446,7 +446,6 @@ fn reach(
 fn reason(graph: &Graph, cutter: NodeId) -> ScopedRejectReason {
     let taken = |action: &Action| match action {
         Action::Denial(_) => ScopedRejectReason::AfterDenialCutoff,
-        Action::DeviceRevoked(_) => ScopedRejectReason::DeviceRevoked,
         Action::ChannelAccessRevoked(_) => ScopedRejectReason::ChannelAccessRevoked,
         _ => ScopedRejectReason::PermissionRevoked,
     };
@@ -520,11 +519,6 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
         Action::AdminRemoved(removal) => authority.contains(&removal.appointment_operation_id),
         Action::RoleDeleted(deletion) => names_assignment_of(deletion.role_id),
         Action::RoleUpdated(update) => names_assignment_of(update.role_id),
-        Action::DeviceRevoked(loss) => {
-            loss.subject_account_id == body.author_account_id
-                && loss.device_id == body.author_device_id
-                && loss.device_generation == body.author_device_generation
-        }
         Action::ChannelAccessRevoked(revocation) => {
             through_record && authority.contains(&revocation.grant_operation_id)
         }

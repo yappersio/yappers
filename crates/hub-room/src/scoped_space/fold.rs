@@ -63,8 +63,7 @@
 //! entitlement (plan slice S35): see "History entitlement" below. So are
 //! channel and Space names, topics and deletion, pins and reactions (plan
 //! slices S41b and S42b): see "Channel and Space settings", "Pins" and
-//! "Reactions" below. So are device losses (plan slice S37g, owner decision
-//! 88): see "Device losses" below. So are ownership transfers and invites
+//! "Reactions" below. So are ownership transfers and invites
 //! whose issuer lost the right to invite (plan slices S38 and S39): see
 //! "Ownership" below.
 //!
@@ -380,47 +379,11 @@
 //! which the fold never sees. A `REACTION` publication of an older build is
 //! of a kind this build does not know.
 //!
-//! # Device losses
+//! # Removed devices
 //!
-//! A device its account revoked keeps signing operations under an older
-//! manifest of the account in which it was active, and the caller's
-//! historical signer check admits them (ADR 0055 plan slice S37g, owner
-//! decision 88). So a revocation is a loss too, and reaches every scope
-//! through a record, as a denial does. A `DEVICE_REVOKED` in the Space scope,
-//! authored by another device of the same account -- one that ever joined,
-//! needing no standing, as a leaver's own record needs none -- states the
-//! revoked device's Space-scope chain as its author had admitted it. Each
-//! channel's `REVOCATION_CUTOFF` naming it states that device's chains there
-//! -- its channel-authority chain and its writer lanes under every
-//! incarnation of its account -- authored by the same account without any
-//! bit or access, as a leaver states its own chains, or by a
-//! `manage_channels` holder with access (see [`authorize_device_revoked`] and
-//! [`authorize_revocation_cutoff`]).
-//!
-//! Every operation of the revoked device at that generation that would be
-//! admitted with effect is judged against them ([`device_cut`]), governance,
-//! content and records alike. In the Space scope it keeps its effect only
-//! when it lies in the causal past of every loss of its device, which the
-//! loss's cutoff covers, so a fork the device signs below its cutoff has
-//! none; in a channel's authority scope, likewise, only when it lies in the
-//! causal past of every record there of every such loss. In a writer lane
-//! it keeps its effect at or below its chain's cutoff in those records: this
-//! fold judges a lane by sequence alone, so it does not tell a fork below a
-//! lane cutoff apart, though every record names its chain's last operation
-//! since plan slice S46b and the lane judge's fork verdict reads that tip's
-//! path (see "Content judge" below). A channel operation
-//! of the device waits while a loss of its device has no record there,
-//! since an unrecorded chain is cut at 0. Concurrent losses of one device
-//! intersect, and so do the records of each in one channel. A loss
-//! following an effective loss of the same device has none, and a record of
-//! it by another account than the device's is owed only where that account
-//! no longer reads the channel.
-//! The Space scope reads the losses admitted so far and those the previous
-//! governance pass admitted; a channel, as for every other loss, only those
-//! of the previous pass (see [`ScopedLossIndex`]), so a record never waits on
-//! an operation that waits on it. Nothing here reads a manifest: that the
-//! loss's author is active, and the revoked device not, in the manifest the
-//! loss names is the caller's to check, as every signature is.
+//! A device its account removed is no loss here (ADR 0062): the caller
+//! refuses every operation it signed at or after its removal before the fold
+//! sees it, and the fold never judges its past again.
 //!
 //! # Ownership
 //!
@@ -495,7 +458,7 @@ use hub_core::{
         validate_channel_message_edit_context,
     },
     channel_tombstone::{decode_scoped_channel_tombstone, validate_channel_tombstone_context},
-    ids::{ManifestId, RoomChannelId, RoomId},
+    ids::{RoomChannelId, RoomId},
     room_category::derive_room_category_id,
     room_operation::RoomOperationKind,
     room_permissions::RoomHistoryEntitlement,
@@ -505,16 +468,15 @@ use hub_core::{
         RoomAdminAppointedAction, RoomAdminRemovedAction, RoomCategoryArchivedAction,
         RoomCategoryCreatedAction, RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction,
         RoomChannelAccessGrantee, RoomChannelAccessMode, RoomChannelAccessRevokedAction,
-        RoomChannelPlacementSetAction, RoomDeviceRevokedAction, RoomIconId, RoomMemberPurgedAction,
-        RoomMessagePinnedAction, RoomMessageUnpinnedAction, RoomObservedUnbanAction,
-        RoomOwnershipTransferredAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoffs, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedJoinPolicy, RoomTargetInviteAcceptanceAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        validate_admin_removal_context, validate_category_created_context,
-        validate_channel_access_revocation_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_device_revoked_context,
+        RoomChannelPlacementSetAction, RoomIconId, RoomMemberPurgedAction, RoomMessagePinnedAction,
+        RoomMessageUnpinnedAction, RoomObservedUnbanAction, RoomOwnershipTransferredAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoffs, RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedJoinPolicy,
+        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, validate_admin_removal_context,
+        validate_category_created_context, validate_channel_access_revocation_context,
+        validate_channel_created_context, validate_channel_key_epoch_context,
         validate_message_unpin_context, validate_ownership_transfer_context,
         validate_revocation_cutoff_context, validate_role_reference_context,
         validate_role_unassignment_context, validate_scoped_denial_context,
@@ -533,7 +495,7 @@ use hub_core::{
 use super::{
     judge::{
         ChainAnchors, ChannelAccess, RecordVerdict, Standing, both, channel_access,
-        lane_device_cut, lane_permission_at,
+        lane_permission_at,
     },
     profile::lane_losses,
     *,
@@ -672,73 +634,6 @@ pub struct ScopedSpaceDenial {
     place: ScopedSpacePlace,
 }
 
-/// One admitted device loss with effect (ADR 0055 plan slice S37g, owner
-/// decision 88): the device of `subject_account_id` its account revoked, at
-/// its generation, the manifest the loss names, and the device's Space-scope
-/// chain cutoff it states. Of that device's Space-scope operations it keeps
-/// exactly those in its own causal past; each channel's records of it cut
-/// the device's chains there (see "Device losses" in the module
-/// documentation).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScopedDeviceLoss {
-    pub subject_account_id: AccountId,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-    pub revoking_manifest_id: ManifestId,
-    pub cutoffs: ScopedChainCutoffs,
-    /// The device's Space-scope operations in the loss's causal past: the
-    /// only ones of that scope it keeps, whatever sequence a fork claims.
-    space_past: BTreeSet<RoomOperationId>,
-}
-
-impl ScopedDeviceLoss {
-    /// The Space-scope chain of the device this loss revoked.
-    fn device(&self) -> SpaceChain {
-        (
-            self.subject_account_id,
-            self.device_id,
-            self.device_generation,
-        )
-    }
-}
-
-/// Device losses with effect (ADR 0055 plan slice S37g), by their own
-/// operation id and indexed by the device each revoked, so judging an
-/// operation reads only its own device's losses.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct DeviceLosses {
-    by_id: BTreeMap<RoomOperationId, ScopedDeviceLoss>,
-    by_device: BTreeMap<SpaceChain, BTreeSet<RoomOperationId>>,
-}
-
-impl DeviceLosses {
-    fn insert(&mut self, loss_id: RoomOperationId, loss: ScopedDeviceLoss) {
-        self.by_device
-            .entry(loss.device())
-            .or_default()
-            .insert(loss_id);
-        self.by_id.insert(loss_id, loss);
-    }
-
-    fn get(&self, loss_id: RoomOperationId) -> Option<&ScopedDeviceLoss> {
-        self.by_id.get(&loss_id)
-    }
-
-    /// Every loss, in ascending operation id order.
-    fn iter(&self) -> impl Iterator<Item = (RoomOperationId, &ScopedDeviceLoss)> {
-        self.by_id.iter().map(|(loss_id, loss)| (*loss_id, loss))
-    }
-
-    /// Every loss of `device`, in ascending operation id order.
-    fn of(&self, device: SpaceChain) -> impl Iterator<Item = (RoomOperationId, &ScopedDeviceLoss)> {
-        self.by_device
-            .get(&device)
-            .into_iter()
-            .flatten()
-            .filter_map(move |loss_id| Some((*loss_id, self.by_id.get(loss_id)?)))
-    }
-}
-
 /// One channel's cutoff of one loss for one of its subjects (ADR 0055 owner
 /// decisions 28 and 33): the intersection of every admitted
 /// `REVOCATION_CUTOFF` record of that revocation for that subject in that
@@ -747,11 +642,6 @@ impl DeviceLosses {
 pub struct ScopedRevocationRecord {
     pub record_operation_ids: BTreeSet<RoomOperationId>,
     pub cutoffs: ScopedChainCutoffs,
-    /// Of a device loss's records (ADR 0055 plan slice S37g), the revoked
-    /// device's operations in the channel's authority scope that lie in the
-    /// causal past of every one of them: the only ones of that scope they
-    /// keep, whatever sequence a fork claims. Empty for any other loss.
-    authority_past: BTreeSet<RoomOperationId>,
 }
 
 /// One ownership transfer with effect (ADR 0055 plan slice S38): the
@@ -1092,7 +982,6 @@ struct ScopedEnforcement {
     override_writes: OverrideWrites,
     role_removals: BTreeMap<RoomOperationId, ScopedRoleRemoval>,
     access_revocations: BTreeMap<RoomOperationId, ScopedAccessRevocation>,
-    device_losses: DeviceLosses,
     transfers: BTreeMap<RoomOperationId, ScopedOwnershipTransfer>,
 }
 
@@ -1118,7 +1007,6 @@ impl ScopedEnforcement {
         );
         operations.extend(self.role_removals.keys().copied());
         operations.extend(self.access_revocations.keys().copied());
-        operations.extend(self.device_losses.by_id.keys().copied());
         operations.extend(self.transfers.keys().copied());
         operations
     }
@@ -1250,10 +1138,6 @@ pub struct ScopedSpaceState {
     /// (revocation, channel, subject) to that channel's intersected cutoff
     /// records of that loss (ADR 0055 owner decisions 28 and 33).
     revocation_records: BTreeMap<RecordKey, ScopedRevocationRecord>,
-    /// Every admitted device loss with effect, by its own operation id and
-    /// by the device it revoked (ADR 0055 plan slice S37g, owner decision
-    /// 88).
-    device_losses: DeviceLosses,
     /// Every role whose definition has effect, keyed by role id, with its
     /// writes and deletions (ADR 0055 plan slice S33a, owner decision 30).
     roles: BTreeMap<RoomOperationId, ScopedRoleRecord>,
@@ -1350,7 +1234,6 @@ impl ScopedSpaceState {
             denials: BTreeMap::new(),
             unbans: BTreeMap::new(),
             revocation_records: BTreeMap::new(),
-            device_losses: DeviceLosses::default(),
             roles: BTreeMap::new(),
             everyone_writes: BTreeMap::new(),
             override_writes: BTreeMap::new(),
@@ -1626,47 +1509,6 @@ impl ScopedSpaceState {
         self.denials.get(&denial_operation_id)
     }
 
-    /// The admitted device loss with effect `loss_operation_id` names, if any
-    /// (ADR 0055 plan slice S37g, owner decision 88).
-    #[must_use]
-    pub fn device_loss(&self, loss_operation_id: RoomOperationId) -> Option<&ScopedDeviceLoss> {
-        self.device_losses.get(loss_operation_id)
-    }
-
-    /// Every admitted device loss with effect, in ascending operation id
-    /// order (ADR 0055 plan slice S37g).
-    pub fn device_losses(&self) -> impl Iterator<Item = (RoomOperationId, &ScopedDeviceLoss)> {
-        self.device_losses.iter()
-    }
-
-    /// Whether an admitted device loss with effect revoked `account_id`'s
-    /// device `device_id` at `device_generation` (ADR 0055 plan slice S37g):
-    /// what an operation of that device, signed under an older manifest of
-    /// its account, needs before it is judged at all (owner decision 88).
-    #[must_use]
-    pub fn device_lost(
-        &self,
-        account_id: AccountId,
-        device_id: DeviceId,
-        device_generation: u32,
-    ) -> bool {
-        let device = (account_id, device_id, device_generation);
-        self.device_losses.of(device).next().is_some()
-    }
-
-    /// Every loss of `device` a Space-scope authorization enforces: the ones
-    /// admitted so far and, ahead of their own admission, the ones the
-    /// previous pass admitted (see [`admit_enforcing`]).
-    fn known_device_losses(&self, device: SpaceChain) -> impl Iterator<Item = &ScopedDeviceLoss> {
-        let admitted = &self.device_losses;
-        let enforced = self
-            .enforced
-            .device_losses
-            .of(device)
-            .filter(move |(loss_id, _)| admitted.get(*loss_id).is_none());
-        admitted.of(device).chain(enforced).map(|(_, loss)| loss)
-    }
-
     /// `channel_id`'s intersected cutoff record of the loss `revocation_id`
     /// for `subject_account_id` (ADR 0055 owner decisions 28 and 33), once at
     /// least one such record is admitted with effect.
@@ -1692,9 +1534,7 @@ impl ScopedSpaceState {
     /// cuts (see [`channel_standing`]). A channel access revocation is a loss
     /// in its own channel only. A loss's author records every channel it can
     /// see; these are the ones it could not, which a `manage_channels` holder
-    /// records instead. A device loss (ADR 0055 plan slice S37g) takes every
-    /// incarnation of its account, and so is owed a record wherever that
-    /// account holds a chain. Reads only the channel scope this state folds.
+    /// records instead. Reads only the channel scope this state folds.
     #[must_use]
     pub fn unrecorded_losses(
         &self,
@@ -1816,8 +1656,7 @@ impl ScopedSpaceState {
     /// channel access revocation (plan slice S34c) the subject of a member
     /// grant, every holder of a role grant's role, and every account that
     /// was ever a member for a grant to everyone -- never the owner, who reads
-    /// every channel whatever a grant says -- and for a device loss (plan
-    /// slice S37g) the account whose device it revoked, the owner's included.
+    /// every channel whatever a grant says.
     /// Empty for an operation that is no loss with effect.
     #[must_use]
     pub fn loss_subjects(&self, revocation_id: RoomOperationId) -> BTreeSet<AccountId> {
@@ -1834,11 +1673,9 @@ impl ScopedSpaceState {
     /// denial ends -- for a ban in force, also every incarnation no denial
     /// ended -- or the incarnations of the role and Admin grants a role or
     /// Admin loss takes, or those a revoked channel access grant gave access
-    /// (plan slice S34c), or for a device loss every incarnation of its
-    /// account (plan slice S37g). A channel's record of the loss lists the
+    /// (plan slice S34c). A channel's record of the loss lists the
     /// subject's writer lanes of these incarnations there (plan slice S34b),
-    /// beside its channel-authority chains -- for a device loss, only the
-    /// revoked device's. Empty when the loss takes nothing from the subject.
+    /// beside its channel-authority chains. Empty when the loss takes nothing from the subject.
     #[must_use]
     pub fn loss_incarnations(
         &self,
@@ -2181,7 +2018,6 @@ impl ScopedSpaceState {
             override_writes: self.override_writes.clone(),
             role_removals: self.role_removals.clone(),
             access_revocations: self.access_revocations.clone(),
-            device_losses: self.device_losses.clone(),
             transfers: self.transfers.clone(),
         };
         let admitted = admitted.operations();
@@ -2554,19 +2390,13 @@ impl ScopedSpaceState {
     /// it, an unassignment or Admin removal of one of its grants, a deletion
     /// or mask reduction of a role it was assigned with effect, a revocation
     /// of a channel access grant naming it, a role it was assigned with
-    /// effect, or everyone while it ever was a member (plan slice S34c), or a
-    /// loss of one of its devices (plan slice S37g), or its own transfer of
+    /// effect, or everyone while it ever was a member (plan slice S34c), or its own transfer of
     /// the Space's ownership (plan slice S38). Nothing else is a loss of the
     /// owner -- the one the previous pass enforced (see
     /// [`ScopedSpaceState::enforced_owner`]) -- whom no denial or grant
     /// reaches.
     fn is_loss_of(&self, revocation: &SignedRoomScopedOperation, subject: AccountId) -> bool {
         let revocation_id = revocation.unsigned.operation_id;
-        // A device loss is its own account's, the owner's included (ADR 0055
-        // plan slice S37g).
-        if let Some(loss) = self.device_losses.get(revocation_id) {
-            return loss.subject_account_id == subject;
-        }
         if self.transfers.contains_key(&revocation_id) {
             return revocation.unsigned.id_body.author_account_id == subject;
         }
@@ -3247,7 +3077,6 @@ fn admit_enforcing(
             override_writes: attempt.override_writes.clone(),
             role_removals: attempt.role_removals.clone(),
             access_revocations: attempt.access_revocations.clone(),
-            device_losses: attempt.device_losses.clone(),
             transfers: attempt.transfers.clone(),
         };
         passes.push(enforcement);
@@ -3403,88 +3232,13 @@ pub fn authorize_scoped_operation(
     if body.scope.room_id != state.room_id {
         return ScopedAuthorization::Reject(ScopedRejectReason::WrongRoom);
     }
-    let verdict = match body.operation_kind {
+    match body.operation_kind {
         RoomOperationKind::GOVERNANCE => authorize_governance(state, operation),
         RoomOperationKind::WRITER_LANE_CONTROL => authorize_writer_lane_control(state, operation),
         RoomOperationKind::MESSAGE => authorize_message(state, operation),
         RoomOperationKind::MODERATION => authorize_moderation(state, operation),
         _ => ScopedAuthorization::Reject(ScopedRejectReason::Unsupported),
-    };
-    match verdict {
-        ScopedAuthorization::Admit => {
-            device_cut(state, operation).unwrap_or(ScopedAuthorization::Admit)
-        }
-        // A device loss decides before the missing anchor a cut of the
-        // chain's anchor leaves, as the content judge's lane standing does.
-        ScopedAuthorization::NoEffect(ScopedRejectReason::Unanchored) => {
-            device_cut(state, operation).unwrap_or(verdict)
-        }
-        verdict => verdict,
     }
-}
-
-/// How the losses of `operation`'s author device judge an operation that
-/// would otherwise be admitted with effect (ADR 0055 plan slice S37g, owner
-/// decision 88; see "Device losses" in the module documentation): `None`
-/// while no loss of that device reaches it or every one keeps it. In the
-/// Space scope each known loss keeps it only when it lies in that loss's
-/// causal past; in a channel, each loss the previous pass admitted judges it
-/// through its records there, the operation waiting while one has none: in
-/// the channel's authority scope by their causal past, in a writer lane by
-/// sequence. A cut wins over a missing record, since a record can only
-/// lower what another keeps. Rejections, waits and verdicts without effect
-/// stand as they are -- a cut takes only effect away -- but for a position
-/// no anchor covers, which a cut names.
-fn device_cut(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-) -> Option<ScopedAuthorization> {
-    let body = &operation.unsigned.id_body;
-    let device = space_chain(body);
-    let account_id = body.author_account_id;
-    let cut = ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceRevoked);
-    let Some(channel_id) = body.scope.channel_id else {
-        let mut known = state.known_device_losses(device).peekable();
-        known.peek()?;
-        let operation_id = operation.unsigned.operation_id;
-        let kept = known.all(|loss| loss.space_past.contains(&operation_id));
-        return (!kept).then_some(cut);
-    };
-    if body.scope.kind == RoomScopeKind::WRITER_LANE
-        && let Some(membership) = body.scope.authority_grant_id
-    {
-        let chain = LaneChainId::in_lane(operation, channel_id, membership);
-        let anchors = chain_anchors(state, &chain, Some(operation));
-        return lane_device_cut(
-            state,
-            &anchors,
-            &chain.at(body.author_seq),
-            StatementReading::Kept,
-        );
-    }
-    let mut missing = false;
-    for (loss_id, _) in state.enforced.device_losses.of(device) {
-        let Some(record) = state
-            .enforced
-            .records
-            .get(&(loss_id, channel_id, account_id))
-        else {
-            missing = true;
-            continue;
-        };
-        if !record
-            .authority_past
-            .contains(&operation.unsigned.operation_id)
-        {
-            return Some(cut);
-        }
-    }
-    if missing {
-        return Some(ScopedAuthorization::Pending {
-            missing: Vec::new(),
-        });
-    }
-    None
 }
 
 fn authorize_governance(
@@ -3684,9 +3438,6 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::MessageUnpinned(action) => {
             authorize_message_unpinned(state, operation, &action)
-        }
-        DecodedRoomScopedControlAction::DeviceRevoked(action) => {
-            authorize_device_revoked(state, operation, &action)
         }
         DecodedRoomScopedControlAction::OwnershipTransferred(action) => {
             authorize_ownership_transferred(state, operation, &action)
@@ -5644,10 +5395,6 @@ struct AccountLosses {
     /// access (ADR 0055 plan slice S34c), to the channel it takes access in
     /// and the incarnations it took access from.
     access: BTreeMap<RoomOperationId, AccessLoss>,
-    /// Each loss of one of the account's devices (ADR 0055 plan slice
-    /// S37g): it takes every incarnation's chains of that device, and no
-    /// permission or access of the account's.
-    devices: BTreeSet<RoomOperationId>,
 }
 
 /// One channel access revocation as a loss of one account (see
@@ -5671,20 +5418,15 @@ impl AccountLosses {
             .copied()
             .chain(role_losses)
             .chain(access_losses)
-            .chain(self.devices.iter().copied())
             .collect()
     }
 
     /// The incarnations whose standing `revocation_id` takes from the
     /// account: the ones a denial takes, those of the grants a role or Admin
-    /// loss takes, or those a revoked channel access grant gave access -- and
-    /// for a device loss every one, whose lanes the device may write in.
+    /// loss takes, or those a revoked channel access grant gave access.
     fn taken_incarnations(&self, revocation_id: RoomOperationId) -> BTreeSet<RoomOperationId> {
         if let Some(taken) = self.denials.get(&revocation_id) {
             return taken.clone();
-        }
-        if self.devices.contains(&revocation_id) {
-            return self.incarnations.keys().copied().collect();
         }
         if let Some(loss) = self.access.get(&revocation_id) {
             return loss.incarnations.clone();
@@ -5994,15 +5736,6 @@ impl ScopedLossIndex {
                     .insert(founding);
             }
         }
-        // A device loss takes its device's chains under every incarnation of
-        // its account (ADR 0055 plan slice S37g).
-        for (loss_id, loss) in enforced.device_losses.iter() {
-            accounts
-                .entry(loss.subject_account_id)
-                .or_default()
-                .devices
-                .insert(loss_id);
-        }
         let genesis = state
             .default_member_permissions()
             .unwrap_or(RoomPermissions::NONE);
@@ -6242,17 +5975,6 @@ impl GovernanceView for ScopedSpaceState {
         membership: RoomOperationId,
     ) -> bool {
         has_ineffective_access_grant(self, channel_id, account_id, membership)
-    }
-
-    fn account_device_losses(
-        &self,
-        account_id: AccountId,
-    ) -> impl Iterator<Item = (RoomOperationId, DeviceId, u32)> {
-        self.enforced
-            .device_losses
-            .iter()
-            .filter(move |(_, loss)| loss.subject_account_id == account_id)
-            .map(|(loss_id, loss)| (loss_id, loss.device_id, loss.device_generation))
     }
 
     fn statement(
@@ -6756,7 +6478,6 @@ fn stated_cutoffs(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     subject: AccountId,
-    device: Option<(DeviceId, u32)>,
     cutoffs: &RoomScopedChainCutoffs,
 ) -> ScopedChainCutoffs {
     let scope = operation.unsigned.id_body.scope;
@@ -6767,10 +6488,7 @@ fn stated_cutoffs(
         };
         let body = &ancestor.unsigned.id_body;
         let chain = (body.author_device_id, body.author_device_generation);
-        if body.author_account_id != subject
-            || body.scope != scope
-            || device.is_some_and(|device| device != chain)
-        {
+        if body.author_account_id != subject || body.scope != scope {
             continue;
         }
         let top = tops.entry(chain).or_insert((body.author_seq, ancestor_id));
@@ -6785,14 +6503,11 @@ fn stated_cutoffs(
 /// Whether `cutoffs` keep every operation of `subject` in `operation`'s own
 /// scope and causal past (ADR 0055 owner decisions 28 and 33): a denial or a
 /// revocation cutoff record states at least what its author had admitted, so
-/// it can never take effect away from an operation it itself follows. With
-/// `device`, a device loss's (plan slice S37g), only that device's
-/// operations count: its cutoffs state no other.
+/// it can never take effect away from an operation it itself follows.
 fn cutoffs_cover_causal_past(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
     subject: AccountId,
-    device: Option<(DeviceId, u32)>,
     cutoffs: &ScopedChainCutoffs,
 ) -> bool {
     let scope = operation.unsigned.id_body.scope;
@@ -6804,7 +6519,6 @@ fn cutoffs_cover_causal_past(
             let chain = (ancestor.author_device_id, ancestor.author_device_generation);
             ancestor.author_account_id != subject
                 || ancestor.scope != scope
-                || device.is_some_and(|device| device != chain)
                 || ancestor.author_seq <= cutoffs.cutoff(None, chain.0, chain.1)
         })
 }
@@ -6893,14 +6607,8 @@ fn authorize_denial(
             return ScopedAuthorization::Reject(ScopedRejectReason::DenialMembershipMismatch);
         }
     }
-    let cutoffs = stated_cutoffs(
-        state,
-        operation,
-        action.subject_account_id,
-        None,
-        &action.cutoffs,
-    );
-    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, None, &cutoffs) {
+    let cutoffs = stated_cutoffs(state, operation, action.subject_account_id, &action.cutoffs);
+    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, &cutoffs) {
         return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
     }
     let (needed, denied) = match action.kind {
@@ -7013,13 +6721,8 @@ fn authorize_observed_unban(
 /// channel as well (plan slice S34c), having nothing of the channel to state
 /// otherwise; and so does, for a leave, the leaving member itself, with no
 /// access needed, for an ownership transfer (plan slice S38) the old owner
-/// that authored it, the same way, and for a device loss (plan slice S37g)
-/// any other device of the account whose device it revoked, the same way --
-/// whose cutoffs then state that device's chains alone, and must keep that
-/// device's operations in its own causal past -- while a `manage_channels`
-/// holder of another account records a device loss only in a channel that
-/// account no longer reads. A record of a revocation without effect has
-/// none either.
+/// that authored it, the same way. A record of a revocation without effect
+/// has none either.
 fn authorize_revocation_cutoff(
     state: &ScopedSpaceState,
     operation: &SignedRoomScopedOperation,
@@ -7046,24 +6749,8 @@ fn authorize_revocation_cutoff(
     if !state.is_loss_of(revocation, action.subject_account_id) {
         return ScopedAuthorization::Reject(ScopedRejectReason::InvalidRevocationCutoffContext);
     }
-    let device = state
-        .device_losses
-        .get(action.revocation_id)
-        .map(|loss| (loss.device_id, loss.device_generation));
-    let cutoffs = stated_cutoffs(
-        state,
-        operation,
-        action.subject_account_id,
-        device,
-        &action.cutoffs,
-    );
-    if !cutoffs_cover_causal_past(
-        state,
-        operation,
-        action.subject_account_id,
-        device,
-        &cutoffs,
-    ) {
+    let cutoffs = stated_cutoffs(state, operation, action.subject_account_id, &action.cutoffs);
+    if !cutoffs_cover_causal_past(state, operation, action.subject_account_id, &cutoffs) {
         return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
     }
     let leaves = state
@@ -7071,7 +6758,7 @@ fn authorize_revocation_cutoff(
         .get(&action.revocation_id)
         .is_some_and(|denial| denial.kind == RoomScopedDenialKind::MEMBER_LEFT);
     let transfers = state.transfers.contains_key(&action.revocation_id);
-    let own_chains = leaves || transfers || device.is_some();
+    let own_chains = leaves || transfers;
     if own_chains && body.author_account_id == action.subject_account_id {
         return ScopedAuthorization::Admit;
     }
@@ -7080,79 +6767,12 @@ fn authorize_revocation_cutoff(
     } else {
         RoomPermissions::MANAGE_CHANNELS
     };
-    let verdict = require_channel_permission(
+    require_channel_permission(
         state,
         operation,
         needed,
         ScopedRejectReason::RevocationCutoffPermissionDenied,
-    );
-    // ADR 0055 plan slice S37g: another account records a device loss only
-    // in a channel the device's own account no longer reads, and so records
-    // no more itself.
-    let subject_reads = device.is_some()
-        && state
-            .channel_access(action.subject_account_id, channel_id)
-            .is_some();
-    if verdict == ScopedAuthorization::Admit && subject_reads {
-        return ScopedAuthorization::Reject(ScopedRejectReason::DeviceLossRecordNotOwed);
-    }
-    verdict
-}
-
-/// A device loss (ADR 0055 plan slice S37g, owner decision 88; see "Device
-/// losses" in the module documentation): authored by another device of the
-/// account whose device it revoked ([`validate_device_revoked_context`]), an
-/// account that ever joined the Space -- the owner's included -- whose cutoff
-/// must keep every Space-scope operation of that device in the loss's own
-/// causal past. It needs no bit and no standing at its position, as a
-/// leaver's own record needs none: nothing the revoked device authored can
-/// take effect from its own loss, not even a leave of its account the loss
-/// had not seen. A loss that follows an effective loss of the same device
-/// has no effect, so a device's losses are only ever concurrent ones. That
-/// the author is active in the manifest it names, or one descending from it,
-/// and the revoked device is not, is the caller's to verify.
-fn authorize_device_revoked(
-    state: &ScopedSpaceState,
-    operation: &SignedRoomScopedOperation,
-    action: &RoomDeviceRevokedAction,
-) -> ScopedAuthorization {
-    if validate_device_revoked_context(operation).is_err() {
-        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidDeviceLossContext);
-    }
-    if !state.ever_member(action.subject_account_id) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::DeviceLossNotMember);
-    }
-    let device = Some((action.device_id, action.device_generation));
-    let cutoffs = stated_cutoffs(
-        state,
-        operation,
-        action.subject_account_id,
-        device,
-        &action.cutoffs,
-    );
-    if !cutoffs_cover_causal_past(
-        state,
-        operation,
-        action.subject_account_id,
-        device,
-        &cutoffs,
-    ) {
-        return ScopedAuthorization::Reject(ScopedRejectReason::DenialCutoffBelowCausalPast);
-    }
-    let lost = (
-        action.subject_account_id,
-        action.device_id,
-        action.device_generation,
-    );
-    let past = causal_past(state, operation);
-    if state
-        .device_losses
-        .of(lost)
-        .any(|(loss_id, _)| past.contains(&loss_id))
-    {
-        return ScopedAuthorization::NoEffect(ScopedRejectReason::DeviceAlreadyLost);
-    }
-    ScopedAuthorization::Admit
+    )
 }
 
 /// Defines a role (ADR 0055 plan slice S33a, owner decision 30): needs
@@ -8507,7 +8127,6 @@ fn apply_admitted_governance(
                         state,
                         operation,
                         action.subject_account_id,
-                        None,
                         &action.cutoffs,
                     ),
                     ended,
@@ -8520,93 +8139,22 @@ fn apply_admitted_governance(
                 state.unbans.entry(ban_id).or_default().insert(operation_id);
             }
         }
-        // Concurrent losses of one device intersect where they are read (see
-        // `device_cut`); each keeps its own records, and the device's
-        // Space-scope operations in its causal past, all admitted before it.
-        DecodedRoomScopedControlAction::DeviceRevoked(action) => {
-            let device = (
-                action.subject_account_id,
-                action.device_id,
-                action.device_generation,
-            );
-            let space_past = causal_past(state, operation)
-                .into_iter()
-                .filter(|ancestor_id| {
-                    state.admitted.get(ancestor_id).is_some_and(|ancestor| {
-                        let ancestor = &ancestor.unsigned.id_body;
-                        ancestor.scope.kind == RoomScopeKind::SPACE_GOVERNANCE
-                            && space_chain(ancestor) == device
-                    })
-                })
-                .collect();
-            state.device_losses.insert(
-                operation_id,
-                ScopedDeviceLoss {
-                    subject_account_id: action.subject_account_id,
-                    device_id: action.device_id,
-                    device_generation: action.device_generation,
-                    revoking_manifest_id: action.revoking_manifest_id,
-                    cutoffs: stated_cutoffs(
-                        state,
-                        operation,
-                        action.subject_account_id,
-                        Some((action.device_id, action.device_generation)),
-                        &action.cutoffs,
-                    ),
-                    space_past,
-                },
-            );
-        }
         // Concurrent records of one loss for one subject in one channel
         // intersect, in whatever order they fold.
-        // A device loss's records keep, in the channel's authority scope, only
-        // the revoked device's operations in the causal past of every one.
         DecodedRoomScopedControlAction::RevocationCutoff(action) => {
             if let Some(channel_id) = body.scope.channel_id {
                 let key = (action.revocation_id, channel_id, action.subject_account_id);
-                let device = state
-                    .device_losses
-                    .get(action.revocation_id)
-                    .map(|loss| (loss.device_id, loss.device_generation));
-                let cutoffs = stated_cutoffs(
-                    state,
-                    operation,
-                    action.subject_account_id,
-                    device,
-                    &action.cutoffs,
-                );
-                let authority_past: BTreeSet<RoomOperationId> =
-                    match state.device_losses.get(action.revocation_id) {
-                        Some(loss) => {
-                            let device = loss.device();
-                            causal_past(state, operation)
-                                .into_iter()
-                                .filter(|ancestor_id| {
-                                    state.admitted.get(ancestor_id).is_some_and(|ancestor| {
-                                        let ancestor = &ancestor.unsigned.id_body;
-                                        ancestor.scope == body.scope
-                                            && space_chain(ancestor) == device
-                                    })
-                                })
-                                .collect()
-                        }
-                        None => BTreeSet::new(),
-                    };
+                let cutoffs =
+                    stated_cutoffs(state, operation, action.subject_account_id, &action.cutoffs);
                 let record = match state.revocation_records.remove(&key) {
                     Some(mut record) => {
                         record.cutoffs = record.cutoffs.intersect(&cutoffs);
                         record.record_operation_ids.insert(operation_id);
-                        record.authority_past = record
-                            .authority_past
-                            .intersection(&authority_past)
-                            .copied()
-                            .collect();
                         record
                     }
                     None => ScopedRevocationRecord {
                         record_operation_ids: BTreeSet::from([operation_id]),
                         cutoffs,
-                        authority_past,
                     },
                 };
                 state.revocation_records.insert(key, record);

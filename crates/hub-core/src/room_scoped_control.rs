@@ -34,8 +34,8 @@ use crate::{
     domains::IdentifierDomain,
     fractional_index::OrderKey,
     ids::{
-        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, ManifestId, RoomCategoryId,
-        RoomChannelId, RoomId, RoomOperationId,
+        AccountId, ChannelKeyEpochId, CiphertextBlobHash, DeviceId, RoomCategoryId, RoomChannelId,
+        RoomId, RoomOperationId,
     },
     limits::{
         CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, CHANNEL_KEY_EPOCH_EXTENSION_BYTES,
@@ -44,9 +44,8 @@ use crate::{
         ROOM_CATEGORY_UPDATED_ACTION_BYTES, ROOM_CHANNEL_ACCESS_GRANTED_ACTION_BYTES,
         ROOM_CHANNEL_ACCESS_REVOKED_ACTION_BYTES, ROOM_CHANNEL_ARCHIVED_ACTION_BYTES,
         ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_CHANNEL_PLACEMENT_SET_ACTION_BYTES,
-        ROOM_CHANNEL_UPDATED_ACTION_BYTES, ROOM_DEVICE_REVOKED_ACTION_BYTES,
-        ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES, ROOM_ICON_ID_BYTES,
-        ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
+        ROOM_CHANNEL_UPDATED_ACTION_BYTES, ROOM_GOVERNANCE_CHECKPOINT_ACTION_BYTES,
+        ROOM_ICON_ID_BYTES, ROOM_MESSAGE_APPROVED_ACTION_BYTES, ROOM_MESSAGE_PINNED_ACTION_BYTES,
         ROOM_MESSAGE_UNPINNED_ACTION_BYTES, ROOM_OBSERVED_UNBAN_ACTION_BYTES,
         ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, ROOM_REVOCATION_CUTOFF_ACTION_BYTES,
         ROOM_ROLE_ASSIGNED_ACTION_BYTES, ROOM_ROLE_DEFINED_ACTION_BYTES,
@@ -144,8 +143,8 @@ macro_rules! open_kind {
 
 open_kind!(
     RoomScopedControlKind,
-    // Retired codes: they never decode and are never reused (17 and 26, below).
-    reserved[17, 26],
+    // Retired codes: they never decode and are never reused (17, 26 and 34, below).
+    reserved[17, 26, 34],
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
     // ADR 0055 owner decisions 28 and 33: one channel's record of one
@@ -218,12 +217,9 @@ open_kind!(
     // its own CHANNEL_AUTHORITY scope.
     MESSAGE_PINNED = 32,
     MESSAGE_UNPINNED = 33,
-    // ADR 0055 plan slice S37g, owner decision 88: a device loss, in
-    // SPACE_GOVERNANCE -- another device of the same account stating that the
-    // account revoked one of its devices, and that device's Space-scope chain
-    // as it had admitted it. Each channel where the device holds a chain
-    // records the loss through a REVOCATION_CUTOFF naming it.
-    DEVICE_REVOKED = 34,
+    // Code 34 (DEVICE_REVOKED, a room-level device loss) is retired and
+    // reserved, above: ADR 0062 closes a removed device's future through its
+    // account's signed governance and never re-judges its past in a Space.
     // ADR 0055 plan slice S38: the owner hands the Space to another member,
     // in SPACE_GOVERNANCE beside the Admin controls only the owner authors.
     // Each channel records what it takes from the old owner through a
@@ -375,11 +371,6 @@ canonical!(
     RoomRevocationCutoffAction,
     "room-revocation-cutoff-action-v1",
     ROOM_REVOCATION_CUTOFF_ACTION_BYTES
-);
-canonical!(
-    RoomDeviceRevokedAction,
-    "room-device-revoked-action-v1",
-    ROOM_DEVICE_REVOKED_ACTION_BYTES
 );
 canonical!(
     RoomChannelAccessGrantedAction,

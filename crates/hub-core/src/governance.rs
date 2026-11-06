@@ -41,7 +41,26 @@ pub struct DeviceRevokedWithLanesPayload {
     pub frozen_head: Option<OperationId>,
     pub relationship_lane_map_root: SparseMerkleRoot,
     pub room_lane_map_root: Option<SparseMerkleRoot>,
-    pub ext: crate::codec::OpaqueExtensions,
+    pub ext: DeviceRevokedExt,
+}
+
+crate::codec::extensions! {
+    /// The fields of a device removal beyond its freeze point.
+    pub struct DeviceRevokedExt {
+        /// ADR 0062: when the account removed the device (the removing device's wall clock,
+        /// milliseconds). A Space record the device signed at or after it is never admitted; one
+        /// signed before it stays. A removal without it closes the device's records outright.
+        2 => revoked_at_ms: u64,
+    }
+}
+
+impl DeviceRevokedWithLanesPayload {
+    /// ADR 0062: the instant from which the removed device's Space records are refused; 0 when
+    /// the removal names none, which refuses every record not already admitted.
+    #[must_use]
+    pub fn revoked_at_ms(&self) -> u64 {
+        self.ext.revoked_at_ms.unwrap_or(0)
+    }
 }
 
 /// The explicit v1 governance signer tag. Device=0 and Root=1 are frozen wire codes.

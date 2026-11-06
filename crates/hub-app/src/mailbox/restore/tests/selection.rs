@@ -74,6 +74,7 @@ fn neutral_history_cannot_bypass_gathered_revocation_or_declared_lost_reset() {
                     .max()
                     .unwrap()
                     + 1,
+                1,
             )
             .unwrap(),
     );
@@ -193,6 +194,7 @@ fn revoked_source_contributes_governance_but_current_sibling_supplies_recovery_c
                 )
                 .unwrap(),
                 height,
+                1,
             )
             .unwrap(),
     );

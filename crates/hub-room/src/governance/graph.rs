@@ -52,8 +52,6 @@ pub(super) enum Watch {
     RoleHolders(RoomOperationId),
     /// Every `RECORD(*, channel, account)`.
     RecordsFor(RoomChannelId, AccountId),
-    /// Every `DEVICE(account, *, *)`.
-    DevicesOf(AccountId),
     /// Every `ACCESS(channel, *)`.
     AccessOf(RoomChannelId),
     OverridesOf(RoomChannelId),
@@ -952,7 +950,6 @@ impl Graph {
         };
         match &self.nodes[node].action {
             Action::Denial(denial) => Some(denial.subject_account_id),
-            Action::DeviceRevoked(loss) => Some(loss.subject_account_id),
             Action::RevocationCutoff(cutoff) => Some(cutoff.subject_account_id),
             Action::RoleUnassigned(unassigned) => named_subject(unassigned.assignment_operation_id),
             Action::AdminRemoved(removed) => named_subject(removed.appointment_operation_id),

@@ -14,7 +14,8 @@ import { HubCopyField } from "../../shared/ui/primitive/HubCopyField";
 import { HubDisclosure } from "../../shared/ui/primitive/HubDisclosure";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { DeviceStateCue } from "./DeviceStateCue";
-import { deviceRevokeRequest } from "./deviceRevoke";
+import { DeviceCleanupPicker } from "./DeviceCleanupPicker";
+import { deviceRevokeRequest, type DeviceCleanupChoice } from "./deviceRevoke";
 import {
   deviceDisplayName,
   deviceTargetKey,
@@ -58,18 +59,28 @@ export function DeviceInspector({
 
   async function revoke() {
     const pending = device?.status === "pending";
+    // Only an active device can have sent messages worth cleaning up.
+    const cleanup: DeviceCleanupChoice | undefined =
+      device?.status === "active" ? { windowMs: null, deleted: null } : undefined;
+    const request = deviceRevokeRequest({
+      accountId: projection.accountId,
+      target,
+      name,
+      text,
+      pending,
+      cleanup,
+      onSnapshot: (snapshot) => canonicalStore.getState().acceptSnapshot(snapshot),
+    });
     const answer = await confirm(
-      deviceRevokeRequest({
-        accountId: projection.accountId,
-        target,
-        name,
-        text,
-        pending,
-        onSnapshot: (snapshot) => canonicalStore.getState().acceptSnapshot(snapshot),
-      }),
+      cleanup === undefined
+        ? request
+        : { ...request, details: <DeviceCleanupPicker target={target} choice={cleanup} text={text} /> },
     );
     if (answer.status === "confirmed") {
       toast.show({ tone: "positive", title: pending ? text.removeDone : text.revoked });
+      if (cleanup?.deleted != null) {
+        toast.show({ tone: "positive", title: text.cleanupDone(cleanup.deleted) });
+      }
     }
   }
 

@@ -235,29 +235,6 @@ pub fn validate_scoped_denial_context(
     Ok(())
 }
 
-/// Binding only (ADR 0055 plan slice S37g, owner decision 88): a device loss
-/// is authored by another device of the account it names -- never by the
-/// revoked device, which could otherwise state its own cutoff. Does not verify
-/// the device signature, that the author is active in the revoking manifest or
-/// a later one, that the revoked device is not, or the cutoffs against any
-/// history.
-pub fn validate_device_revoked_context(
-    operation: &SignedRoomScopedOperation,
-) -> Result<(), RoomScopedDenialContextError> {
-    let DecodedRoomScopedControlAction::DeviceRevoked(action) =
-        decode_room_scoped_control_action(operation)?
-    else {
-        return Err(RoomScopedDenialContextError::WrongAction);
-    };
-    let body = &operation.unsigned.id_body;
-    let by_revoked_device = body.author_device_id == action.device_id
-        && body.author_device_generation == action.device_generation;
-    if body.author_account_id != action.subject_account_id || by_revoked_device {
-        return Err(RoomScopedDenialContextError::BindingMismatch);
-    }
-    Ok(())
-}
-
 /// Binding only (ADR 0055 plan slice S38): an ownership transfer never names
 /// its own author as the new owner. Does not verify the device signature,
 /// that the author owns the Space at the transfer, or that the named
@@ -279,10 +256,7 @@ pub fn validate_ownership_transfer_context(
 /// Binding only (ADR 0055 owner decisions 28, 32 and 33): `record` is a
 /// channel's cutoff record of exactly `revocation`, in the same room -- a
 /// Space-scope denial, whose own subject the record must name; a Space-scope
-/// role unassignment, role update, role deletion or Admin removal; since plan
-/// slice S37g a Space-scope device loss (owner decision 88), whose account the
-/// record must name, whose revoked device alone its cutoffs may list, and
-/// which that device may not record itself; since plan slice S38 a
+/// role unassignment, role update, role deletion or Admin removal; since plan slice S38 a
 /// Space-scope ownership transfer, whose author -- the old owner -- the record
 /// must name; or, in the record's own channel scope, a channel access
 /// revocation (plan slice S34c) -- whose subjects (the grant's subject, the
@@ -325,21 +299,6 @@ pub fn validate_revocation_cutoff_context(
             in_space,
         ),
         DecodedRoomScopedControlAction::ChannelAccessRevoked(_) => (true, in_record_channel),
-        DecodedRoomScopedControlAction::DeviceRevoked(loss) => {
-            let device_chains_only = cutoff.cutoffs.as_slice().iter().all(|chain| {
-                chain.device_id == loss.device_id
-                    && chain.device_generation == loss.device_generation
-            });
-            let by_revoked_device = record_body.author_account_id == loss.subject_account_id
-                && record_body.author_device_id == loss.device_id
-                && record_body.author_device_generation == loss.device_generation;
-            (
-                loss.subject_account_id == cutoff.subject_account_id
-                    && device_chains_only
-                    && !by_revoked_device,
-                in_space,
-            )
-        }
         _ => return Err(RoomScopedDenialContextError::WrongAction),
     };
     if !scope_bound

@@ -27,8 +27,8 @@ use hub_core::ids::RoomOperationId;
 use super::{
     ScopedAuthorization, ScopedRejectReason,
     judge::{
-        ChainAnchors, ContentNeed, GovernanceView, LaneChainId, StatementReading, lane_device_cut,
-        lane_standing_at, need_verdicts,
+        ChainAnchors, ContentNeed, GovernanceView, LaneChainId, StatementReading, lane_standing_at,
+        need_verdicts,
     },
 };
 
@@ -39,8 +39,6 @@ pub enum LaneOverlay {
     /// A loss that may take what the position needs has no statement in its
     /// channel yet.
     StatementMissing,
-    /// A loss of the position's device has no statement in its channel yet.
-    DeviceStatementMissing,
     /// A statement names a tip this device does not store, so which
     /// positions at or below its cutoff lie on the tip's path is not known.
     TipMissing,
@@ -200,12 +198,6 @@ pub fn lane_losses<G: GovernanceView>(view: &G, chain: &LaneChainId) -> BTreeSet
     for source in view.access_sources(chain.channel_id, chain.account_id, chain.membership) {
         losses.extend(source.losses);
     }
-    let device = (chain.device_id, chain.device_generation);
-    for (loss_id, device_id, generation) in view.account_device_losses(chain.account_id) {
-        if (device_id, generation) == device {
-            losses.insert(loss_id);
-        }
-    }
     losses
 }
 
@@ -221,7 +213,6 @@ fn segment_at<G: GovernanceView>(
     let reach_standing = lane_standing_at(view, anchors, &position, StatementReading::Reach);
     let reach = ContentNeed::ALL.map(|need| LaneVerdict::of(reach_standing.verdict(need)));
     let kept = need_verdicts(view, anchors, &position, StatementReading::Kept);
-    let kept_cut = lane_device_cut(view, anchors, &position, StatementReading::Kept);
     let tip_missing = tips.iter().any(|tip| !tip.stored && from_seq <= tip.cutoff);
     let mut held = [None; ContentNeed::COUNT];
     for need in ContentNeed::ALL {
@@ -229,11 +220,8 @@ fn segment_at<G: GovernanceView>(
         if reach[index] != LaneVerdict::Admit {
             continue;
         }
-        held[index] = match (&kept[index], &kept_cut) {
-            (ScopedAuthorization::Pending { .. }, _) => Some(LaneOverlay::StatementMissing),
-            (ScopedAuthorization::Admit, Some(ScopedAuthorization::Pending { .. })) => {
-                Some(LaneOverlay::DeviceStatementMissing)
-            }
+        held[index] = match &kept[index] {
+            ScopedAuthorization::Pending { .. } => Some(LaneOverlay::StatementMissing),
             _ if tip_missing => Some(LaneOverlay::TipMissing),
             _ => None,
         };

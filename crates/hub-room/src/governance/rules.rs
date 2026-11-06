@@ -10,7 +10,7 @@ use std::{
 
 use hub_core::{
     channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
-    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomCategoryId, RoomChannelId, RoomOperationId},
+    ids::{AccountId, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomOperationId},
     room_category::derive_room_category_id,
     room_permissions::RoomPermissions,
     room_scope::RoomScopeKind,
@@ -19,12 +19,11 @@ use hub_core::{
         RoomGovernanceCheckpointAction, RoomScopedChainCutoffs, RoomScopedDenialKind,
         validate_admin_removal_context, validate_category_created_context,
         validate_channel_access_revocation_context, validate_channel_created_context,
-        validate_channel_key_epoch_context, validate_device_revoked_context,
-        validate_message_unpin_context, validate_ownership_transfer_context,
-        validate_revocation_cutoff_context, validate_role_reference_context,
-        validate_role_unassignment_context, validate_scoped_denial_context,
-        validate_space_created_context, validate_target_invite_acceptance_context,
-        validate_target_invite_cancellation_context,
+        validate_channel_key_epoch_context, validate_message_unpin_context,
+        validate_ownership_transfer_context, validate_revocation_cutoff_context,
+        validate_role_reference_context, validate_role_unassignment_context,
+        validate_scoped_denial_context, validate_space_created_context,
+        validate_target_invite_acceptance_context, validate_target_invite_cancellation_context,
     },
 };
 
@@ -2811,14 +2810,13 @@ impl<'a> Ctx<'a> {
     /// Whether `rival`, a record racing another for one subject -- a
     /// transfer of the same ownership, an acceptance or cancellation of the
     /// same invite --, takes part in that race: nothing judged before or
-    /// after its kind's rule keeps it from effect, neither [`Ctx::gate`] nor
-    /// a loss of its author device ([`Ctx::device_cut`]). A rival that has
-    /// no effect yet -- future dated, or waiting for a parent -- or never
-    /// will -- signed by a lost device -- decides no other record's verdict;
+    /// after its kind's rule keeps it from effect ([`Ctx::gate`]). A rival
+    /// that has no effect yet -- future dated, or waiting for a parent --
+    /// decides no other record's verdict;
     /// once it may, the change to its own verdict judges the race again.
     /// None of this reads a verdict the race decides.
     fn races(&self, rival: NodeId) -> bool {
-        self.gate(rival).is_none() && self.device_cut(rival).is_none()
+        self.gate(rival).is_none()
     }
 
     /// A stored record's verdict (see the parent module's documentation).
@@ -2828,11 +2826,6 @@ impl<'a> Ctx<'a> {
         }
         let verdict = match self.rule(node) {
             Ok(verdict) | Err(verdict) => verdict,
-        };
-        let verdict = if verdict.is_effective() {
-            self.device_cut(node).unwrap_or(verdict)
-        } else {
-            verdict
         };
         match self.cuts.suppressed(node) {
             Some(reason) if verdict.is_effective() => no_effect(reason),
@@ -2856,48 +2849,6 @@ impl<'a> Ctx<'a> {
         self.bucket(Watch::CriticalUnknown)
             .iter()
             .any(|critical| self.verdict(*critical).is_admitted())
-    }
-
-    /// How the losses of a record's author device judge a record that would
-    /// otherwise be effective (today's `device_cut`): in the Space scope it
-    /// keeps its effect only inside every loss's frontier; in a channel,
-    /// only where every loss's records there keep it, and it is held while
-    /// one has none.
-    fn device_cut(&self, node: NodeId) -> Option<GovernanceVerdict> {
-        let record = self.record(node);
-        let body = record.body();
-        let device = (body.author_device_id, body.author_device_generation);
-        let losses: Vec<NodeId> = self
-            .effective_in(Watch::DevicesOf(body.author_account_id))
-            .filter(|loss| {
-                *loss != node
-                    && !self.cuts.same_component(node, *loss)
-                    && matches!(
-                        &self.record(*loss).action,
-                        Action::DeviceRevoked(revoked)
-                            if (revoked.device_id, revoked.device_generation) == device
-                    )
-            })
-            .collect();
-        if losses.is_empty() {
-            return None;
-        }
-        let cut = no_effect(ScopedRejectReason::DeviceRevoked);
-        let Some(channel) = record.channel() else {
-            let kept = losses
-                .iter()
-                .all(|loss| self.frontier_contains(*loss, node));
-            return (!kept).then_some(cut);
-        };
-        let mut missing = false;
-        for loss in losses {
-            match self.record_kept(loss, channel, body.author_account_id, node) {
-                Kept::Keeps => {}
-                Kept::Missing => missing = true,
-                Kept::Cuts => return Some(cut),
-            }
-        }
-        missing.then_some(GovernanceVerdict::Held)
     }
 
     fn group_approval_required(&self, at: NodeId) -> bool {
@@ -3082,12 +3033,6 @@ impl<'a> Ctx<'a> {
                 cutoff.revocation_id,
                 cutoff.subject_account_id,
                 &cutoff.cutoffs,
-            ),
-            Action::DeviceRevoked(loss) => self.device_revoked(
-                node,
-                loss.subject_account_id,
-                (loss.device_id, loss.device_generation),
-                &loss.cutoffs,
             ),
             Action::SpaceEveryonePermissionsSet(action) => {
                 self.require_grant(node, action.permissions)
@@ -4430,18 +4375,12 @@ impl<'a> Ctx<'a> {
         )
     }
 
-    /// Whether a loss's frontier covers every operation of `subject` (only
-    /// `device`'s, for a device loss) in its causal past at or below the
+    /// Whether a loss's frontier covers every operation of `subject` in its
+    /// causal past at or below the
     /// cutoffs it states: a cutoff states at least what its author had seen.
     /// A chain of the loss's own scope it does not list is cut at its top in
     /// the frontier (P-SPACE-AUTHZ slice AZ0), so it always covers.
-    fn covers(
-        &self,
-        node: NodeId,
-        subject: AccountId,
-        device: Option<(DeviceId, u32)>,
-        cutoffs: &RoomScopedChainCutoffs,
-    ) -> bool {
+    fn covers(&self, node: NodeId, subject: AccountId, cutoffs: &RoomScopedChainCutoffs) -> bool {
         let Some(frontier) = &self.record(node).frontier else {
             return false;
         };
@@ -4450,9 +4389,7 @@ impl<'a> Ctx<'a> {
             .into_iter()
             .all(|(chain, (top, _))| {
                 let chain = &self.graph.chains[chain];
-                let other_device =
-                    device.is_some_and(|device| device != (chain.device, chain.generation));
-                if chain.account != subject || other_device {
+                if chain.account != subject {
                     return true;
                 }
                 cutoffs
@@ -4551,7 +4488,7 @@ impl<'a> Ctx<'a> {
                 return Ok(reject(Reason::DenialMembershipMismatch));
             }
         }
-        if !self.covers(node, subject, None, cutoffs) {
+        if !self.covers(node, subject, cutoffs) {
             return Ok(reject(Reason::DenialCutoffBelowCausalPast));
         }
         let (needed, denied) = if kind == RoomScopedDenialKind::GRANT_REVOKED {
@@ -4640,20 +4577,6 @@ impl<'a> Ctx<'a> {
             })
     }
 
-    /// Whether `account` ever joined, as a device loss reads it: it founded
-    /// the Space, or an acceptance of its own is present, whatever its
-    /// verdict. A device loss cuts the revoked device's own records, its
-    /// acceptance among them, so it never reads their verdicts: judged by
-    /// them, the loss would stand only while the acceptance it cuts does,
-    /// and flip with it.
-    fn has_joined(&self, account: AccountId) -> bool {
-        self.space().is_ok_and(|(_, founder, _)| founder == account)
-            || self
-                .subject(SubjectId::Member(account))
-                .iter()
-                .any(|node| self.is_acceptance_of(*node, account))
-    }
-
     /// Whether `account` ever held an effective incarnation.
     pub(super) fn ever_member(&self, account: AccountId) -> bool {
         !self.incarnations(account).is_empty()
@@ -4664,10 +4587,8 @@ impl<'a> Ctx<'a> {
     /// slice S38).
     pub(super) fn is_loss_of(&self, loss: NodeId, account: AccountId) -> bool {
         let record = self.record(loss);
-        match &record.action {
-            Action::DeviceRevoked(revoked) => return revoked.subject_account_id == account,
-            Action::OwnershipTransferred(_) => return record.author() == account,
-            _ => {}
+        if let Action::OwnershipTransferred(_) = &record.action {
+            return record.author() == account;
         }
         if self.owner() == Some(account) {
             return false;
@@ -4764,20 +4685,15 @@ impl<'a> Ctx<'a> {
         if !self.is_loss_of(revocation, subject) {
             return Ok(no_effect(Reason::InvalidRevocationCutoffContext));
         }
-        let device = match &revocation_record.action {
-            Action::DeviceRevoked(revoked) => Some((revoked.device_id, revoked.device_generation)),
-            _ => None,
-        };
-        if !self.covers(node, subject, device, cutoffs) {
+        if !self.covers(node, subject, cutoffs) {
             return Ok(reject(Reason::DenialCutoffBelowCausalPast));
         }
         // A loss its own subject authored -- a leave, or since plan slice
-        // S38 a transfer -- or a device loss its account states is recorded
-        // by that account with no standing, stating its own chains.
+        // S38 a transfer -- is recorded by that account with no standing,
+        // stating its own chains.
         let own_loss = match &revocation_record.action {
             Action::Denial(denial) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
             Action::OwnershipTransferred(_) => true,
-            Action::DeviceRevoked(_) => true,
             _ => false,
         };
         if own_loss && record.author() == subject {
@@ -4788,44 +4704,7 @@ impl<'a> Ctx<'a> {
         } else {
             RoomPermissions::MANAGE_CHANNELS
         };
-        let verdict =
-            self.require_channel(node, needed, Reason::RevocationCutoffPermissionDenied)?;
-        let subject_reads =
-            device.is_some() && self.current_channel_access(subject, channel).is_some();
-        if verdict.is_effective() && subject_reads {
-            return Ok(no_effect(Reason::DeviceLossRecordNotOwed));
-        }
-        Ok(verdict)
-    }
-
-    /// A device loss (today's `authorize_device_revoked`): it needs no
-    /// standing, and one that had seen a valid loss of the same device has
-    /// no effect.
-    fn device_revoked(
-        &self,
-        node: NodeId,
-        account: AccountId,
-        device: (DeviceId, u32),
-        cutoffs: &RoomScopedChainCutoffs,
-    ) -> Judged<GovernanceVerdict> {
-        let record = self.record(node);
-        if validate_device_revoked_context(&record.operation).is_err() {
-            return Ok(reject(ScopedRejectReason::InvalidDeviceLossContext));
-        }
-        if !self.has_joined(account) {
-            return Err(unresolved());
-        }
-        if !self.covers(node, account, Some(device), cutoffs) {
-            return Ok(reject(ScopedRejectReason::DenialCutoffBelowCausalPast));
-        }
-        let subject = SubjectId::Device(account, device.0, device.1);
-        let already_lost = self
-            .effective_of(subject)
-            .any(|loss| loss != node && self.dominates(node, subject, loss));
-        if already_lost {
-            return Ok(no_effect(ScopedRejectReason::DeviceAlreadyLost));
-        }
-        Ok(GovernanceVerdict::Effective)
+        self.require_channel(node, needed, Reason::RevocationCutoffPermissionDenied)
     }
 
     /// The role's mask as a record reads it (today's `RoleView::role_mask`):
@@ -5218,8 +5097,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// The frontiers below which a chain's records do not count against the
-    /// store bound: those of the valid losses of its device, or else those of
-    /// the valid denials taking its author's latest incarnation -- the one no
+    /// store bound: those of the valid denials taking its author's latest incarnation -- the one no
     /// other incarnation of the author had seen -- while every incarnation
     /// is taken (erratum E6: a later valid incarnation lifts it). A record
     /// inside any of them is below the floor. None for a chain of another
@@ -5230,21 +5108,6 @@ impl<'a> Ctx<'a> {
             return Vec::new();
         }
         let frontier_of = |loss: NodeId| self.record(loss).frontier.as_ref();
-        let device_losses: Vec<&'a Derived> = self
-            .effective_in(Watch::DevicesOf(chain.account))
-            .filter(|loss| {
-                matches!(
-                    &self.record(*loss).action,
-                    Action::DeviceRevoked(revoked)
-                        if revoked.device_id == chain.device
-                            && revoked.device_generation == chain.generation
-                )
-            })
-            .filter_map(frontier_of)
-            .collect();
-        if !device_losses.is_empty() {
-            return device_losses;
-        }
         let incarnations = self.incarnations(chain.account);
         let mut taken = Vec::new();
         for incarnation in &incarnations {

@@ -168,6 +168,7 @@ fn a_relay_cannot_use_another_manifest_or_a_publisher_revoked_in_current_local_a
                     )
                     .unwrap(),
                     2,
+                    1,
                 )
                 .unwrap()
         } else {

@@ -42,16 +42,16 @@ use hub_core::{
         DecodedRoomScopedControlAction as Action, RoomAdminAppointedAction, RoomAdminRemovedAction,
         RoomChannelAccessGrantedAction, RoomChannelAccessGrantee, RoomChannelAccessMode,
         RoomChannelCreatedAction, RoomChannelCreatedKind, RoomChannelSlowModeSetAction,
-        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction,
-        RoomDeviceRevokedAction, RoomIconId, RoomMemberPurgedAction, RoomNewMemberWaitSetAction,
-        RoomOwnershipTransferredAction, RoomRevocationCutoffAction, RoomRoleAssignedAction,
-        RoomRoleColor, RoomRoleDefinedAction, RoomRoleDeletedAction, RoomRoleUnassignedAction,
-        RoomRoleUpdatedAction, RoomScopedChainCutoff, RoomScopedControlAction,
-        RoomScopedDenialAction, RoomScopedDenialKind, RoomScopedGenesisIdBody,
-        RoomSpaceArchivedAction, RoomSpaceCreatedAction, RoomSpaceCreatedKind,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
-        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
-        default_room_target_invite_expiry, derive_room_scoped_room_id,
+        RoomChannelType, RoomChannelUpdatedAction, RoomContentPrunedAction, RoomIconId,
+        RoomMemberPurgedAction, RoomNewMemberWaitSetAction, RoomOwnershipTransferredAction,
+        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleColor, RoomRoleDefinedAction,
+        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
+        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
+        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomSpaceArchivedAction,
+        RoomSpaceCreatedAction, RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteAction, RoomTargetInviteCancellationAction,
+        decode_room_scoped_control_action, default_room_target_invite_expiry,
+        derive_room_scoped_room_id,
     },
     room_scoped_governance::{
         GovernanceHeader, RoomScopedChainRefIdBody, SpaceField, SubjectClock, SubjectKey,
@@ -308,7 +308,6 @@ fn loss_subjects(
     };
     match action {
         Action::Denial(denial) => BTreeSet::from([denial.subject_account_id]),
-        Action::DeviceRevoked(loss) => BTreeSet::from([loss.subject_account_id]),
         Action::RevocationCutoff(cutoff) => BTreeSet::from([cutoff.subject_account_id]),
         Action::OwnershipTransferred(transfer) => BTreeSet::from([
             operation.unsigned.id_body.author_account_id,
@@ -624,13 +623,12 @@ fn authority_of(
     let operation_id = operation.unsigned.operation_id;
     let body = &operation.unsigned.id_body;
     let author = body.author_account_id;
-    // An acceptance proves its right through its invite, and a device loss
-    // or a subject's record of its own leave, transfer or device loss needs
-    // no standing at all.
+    // An acceptance proves its right through its invite, and a subject's
+    // record of its own leave or transfer needs no standing at all.
     let own_record = match action {
         Action::RevocationCutoff(record) => {
             let own_chains = match records.action(record.revocation_id) {
-                Some(Action::DeviceRevoked(_) | Action::OwnershipTransferred(_)) => true,
+                Some(Action::OwnershipTransferred(_)) => true,
                 Some(Action::Denial(denial)) => denial.kind == RoomScopedDenialKind::MEMBER_LEFT,
                 _ => false,
             };
@@ -638,10 +636,7 @@ fn authority_of(
         }
         _ => false,
     };
-    let needs_no_standing = matches!(
-        action,
-        Action::TargetInviteAccepted(_) | Action::DeviceRevoked(_)
-    ) || own_record;
+    let needs_no_standing = matches!(action, Action::TargetInviteAccepted(_)) || own_record;
     if needs_no_standing {
         return (vec![genesis], false);
     }
@@ -901,13 +896,6 @@ fn mark_differences(
         let (subject, stated) = match action {
             Action::Denial(denial) => (denial.subject_account_id, denial.cutoffs.as_slice()),
             Action::RevocationCutoff(record) => {
-                let device_loss = matches!(
-                    records.action(record.revocation_id),
-                    Some(Action::DeviceRevoked(_))
-                );
-                if device_loss {
-                    continue;
-                }
                 (record.subject_account_id, record.cutoffs.as_slice())
             }
             _ => continue,
@@ -970,7 +958,6 @@ fn mark_differences(
                     | ScopedRejectReason::CategoryAlreadyArchived
                     | ScopedRejectReason::ChannelKeyEpochMismatch
                     | ScopedRejectReason::InvalidRevocationCutoffContext
-                    | ScopedRejectReason::DeviceLossRecordNotOwed
             )
         );
         if refused {
@@ -1007,7 +994,7 @@ fn mark_differences(
         if let Action::RevocationCutoff(record) = action {
             let own_chains = matches!(
                 records.action(record.revocation_id),
-                Some(Action::DeviceRevoked(_) | Action::OwnershipTransferred(_))
+                Some(Action::OwnershipTransferred(_))
             ) || matches!(
                 records.action(record.revocation_id),
                 Some(Action::Denial(denial)) if denial.kind == RoomScopedDenialKind::MEMBER_LEFT
@@ -1760,19 +1747,6 @@ fn mark_unsettled(
     if unsettled.is_empty() {
         return;
     }
-    // Device-cut authorization reads its author's device loss implicitly, not through
-    // a header subject. A last-pass-only loss must taint those readers too.
-    let unsettled_devices: BTreeSet<_> = unsettled
-        .iter()
-        .filter_map(|id| match records.action(*id) {
-            Some(Action::DeviceRevoked(loss)) => Some((
-                loss.subject_account_id,
-                loss.device_id,
-                loss.device_generation,
-            )),
-            _ => None,
-        })
-        .collect();
     let subjects_of = |input: &GovernanceInput| -> Vec<SubjectKey> {
         let header = &input.header;
         let mut keys: Vec<SubjectKey> = header
@@ -1795,13 +1769,7 @@ fn mark_unsettled(
         let Some(action) = records.action(operation_id) else {
             continue;
         };
-        let body = &input.operation.unsigned.id_body;
         let reads = unsettled.contains(&operation_id)
-            || unsettled_devices.contains(&(
-                body.author_account_id,
-                body.author_device_id,
-                body.author_device_generation,
-            ))
             || named_by(input, action)
                 .iter()
                 .any(|named| unsettled.contains(named))
@@ -2614,35 +2582,6 @@ impl<'a> Story<'a> {
         self.sign(author, draft, parents, Some((author_seq, previous)))
     }
 
-    /// `author`'s loss of the other device `revoked` of its account.
-    fn revoke_device(
-        &mut self,
-        author: usize,
-        revoked: usize,
-        parents: Vec<RoomOperationId>,
-    ) -> RoomOperationId {
-        self.tick();
-        let scope = self.space();
-        let (author_seq, previous) = self.next(author, &scope);
-        let mut roots = parents.clone();
-        roots.extend(previous);
-        let cast = self.builder.cast;
-        let lost = &cast[revoked];
-        let cutoffs = self.exact_cutoffs(scope, &roots, lost.account, Some(revoked));
-        let action = RoomDeviceRevokedAction {
-            version: WireVersion::new(),
-            subject_account_id: lost.account,
-            device_id: lost.key.device_id(),
-            device_generation: lost.key.generation(),
-            revoking_manifest_id: ManifestId::from_bytes([99; 32]),
-            cutoffs: BoundedVec::new(cutoffs).unwrap(),
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::device_revoked(&action).unwrap();
-        let draft = self.builder.space_draft(&control);
-        self.sign(author, draft, parents, Some((author_seq, previous)))
-    }
-
     /// A text channel `author` creates, and the creation's id.
     fn create_channel(&mut self, author: usize) -> (RoomChannelId, RoomOperationId) {
         self.create_channel_with_icon(author, None)
@@ -3368,59 +3307,6 @@ fn forked_old_invite_stays_valid() {
     assert_eq!(evaluator.membership(MEMBER), Some(joined));
 }
 
-/// A revoked device's fork is cut: the loss keeps only what its causal past
-/// holds, whatever sequence the fork claims -- what the device signs after the
-/// loss is cut, and a record skipping positions of its chain is rejected.
-#[test]
-fn revoked_device_fork_and_chain_gap_are_cut() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 22, member_bits());
-    let (member, _) = join_both(&mut story);
-    let first = story.invite(3, THIRD, vec![member]);
-    let second = story.invite(3, THIRD, vec![]);
-    let fork_point = story.next(3, &story.space());
-    let kept = story.invite(3, THIRD, vec![]);
-    story.tick();
-    let action = RoomTargetInviteAction {
-        version: WireVersion::new(),
-        target_account_id: THIRD,
-        invite_nonce: story.builder.nonce(),
-        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
-        ext: Default::default(),
-    };
-    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
-    let draft = story.builder.space_draft(&control);
-    let forked = story.sign(3, draft, vec![], Some(fork_point));
-    let loss = story.revoke_device(2, 3, vec![kept]);
-    let after = story.invite(3, THIRD, vec![]);
-    story.tick();
-    let action = RoomTargetInviteAction {
-        version: WireVersion::new(),
-        target_account_id: THIRD,
-        invite_nonce: story.builder.nonce(),
-        expires_at_ms: default_room_target_invite_expiry(story.builder.clock()).unwrap(),
-        ext: Default::default(),
-    };
-    let control = RoomScopedControlAction::target_invite_created(&action).unwrap();
-    let draft = story.builder.space_draft(&control);
-    let gap = story.sign(3, draft, vec![], Some((110, Some(after))));
-    let evaluator = evaluate(&story.inputs());
-    assert_eq!(verdict(&evaluator, loss), GovernanceVerdict::Effective);
-    for record in [first, second, kept] {
-        assert_eq!(verdict(&evaluator, record), GovernanceVerdict::Effective);
-    }
-    for cut in [forked, after] {
-        assert_eq!(
-            verdict(&evaluator, cut),
-            no_effect(ScopedRejectReason::DeviceRevoked)
-        );
-    }
-    assert_eq!(
-        verdict(&evaluator, gap),
-        GovernanceVerdict::Reject(GovernanceRejectReason::ChainGap)
-    );
-}
-
 /// Regression B3 of the r4 check (erratum E3): a role deletion concurrent
 /// with an unassignment of one of the role's holders gets the same
 /// frontier and verdict whatever arrived first, since its chain set comes
@@ -3779,58 +3665,6 @@ fn own_record_without_an_independent_record_cuts_itself() {
         no_effect(ScopedRejectReason::AfterDenialCutoff)
     );
     assert_eq!(verdict(&evaluator, renamed), GovernanceVerdict::Held);
-}
-
-/// The shape of the devices seed 8 oscillation (errata E2 and E9): MEMBER
-/// joins through its device 3, and its device 2 states the loss of device
-/// 3 twice at one position -- a fork -- neither loss's causal past holding
-/// the acceptance. Each loss cuts the acceptance, and neither loss's
-/// validity reads it: the account joined, whatever its acceptance's verdict
-/// now. So both losses stand, the acceptance has no effect, and every
-/// arrival order agrees.
-#[test]
-fn device_loss_does_not_rest_on_the_acceptance_it_cuts() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 30, member_bits());
-    let genesis = story.genesis;
-    let invite = story.invite(0, MEMBER, vec![genesis]);
-    let joined = story.accept(3, invite, vec![invite]);
-    let first = story.revoke_device(2, 3, vec![]);
-    story.tick();
-    let lost = &cast[3];
-    let action = RoomDeviceRevokedAction {
-        version: WireVersion::new(),
-        subject_account_id: lost.account,
-        device_id: lost.key.device_id(),
-        device_generation: lost.key.generation(),
-        revoking_manifest_id: ManifestId::from_bytes([98; 32]),
-        cutoffs: BoundedVec::new(Vec::new()).unwrap(),
-        ext: Default::default(),
-    };
-    let control = RoomScopedControlAction::device_revoked(&action).unwrap();
-    let draft = story.builder.space_draft(&control);
-    let second = story.sign(2, draft, vec![], Some((1, None)));
-    let inputs = story.inputs();
-    let expected = evaluate(&inputs);
-    for loss in [first, second] {
-        assert_eq!(verdict(&expected, loss), GovernanceVerdict::Effective);
-    }
-    assert_eq!(
-        verdict(&expected, joined),
-        no_effect(ScopedRejectReason::DeviceRevoked)
-    );
-    let expected = outcome(&expected);
-    let records = Records::of(story.history());
-    let mut reversed = inputs.clone();
-    reversed.reverse();
-    let differing = outcome_differences(&records, &expected, &outcome(&evaluate(&reversed)));
-    assert!(differing.is_empty(), "{}", differing.join("\n"));
-    let mut rng = SplitMix64(30);
-    for _ in 0..4 {
-        let shuffled = outcome(&evaluate_shuffled(&inputs, &mut rng));
-        let differing = outcome_differences(&records, &expected, &shuffled);
-        assert!(differing.is_empty(), "{}", differing.join("\n"));
-    }
 }
 
 /// Compares the production judgment with the independent fold oracle.
@@ -4354,30 +4188,6 @@ fn concurrent_transfers_pick_one_owner_in_every_order() {
     assert_eq!(state.owner_account_id(), Some(expected));
 }
 
-/// Review R2-01: a transfer takes part in the race of its ownership only
-/// while nothing keeps it from effect. The owner's revoked device signs a
-/// transfer concurrent with the one its other device signed, and later, so
-/// the conflict order would rank it first; cut by the device loss, it
-/// neither wins nor voids the other, which would hand the Space back to its
-/// old owner. Every arrival order agrees.
-#[test]
-fn a_revoked_devices_transfer_does_not_void_a_concurrent_one() {
-    let cast = cast();
-    let mut story = Story::new(&cast, 922, member_bits());
-    let (member, third) = join_both(&mut story);
-    let loss = story.revoke_device(0, 1, vec![member, third]);
-    let to_member = story.transfer(0, MEMBER, member, vec![loss]);
-    let to_third = story.transfer(1, THIRD, third, vec![loss]);
-    let evaluator = assert_order_independent(&story, 922);
-    assert_eq!(verdict(&evaluator, loss), GovernanceVerdict::Effective);
-    assert_eq!(verdict(&evaluator, to_member), GovernanceVerdict::Effective);
-    assert_eq!(
-        verdict(&evaluator, to_third),
-        no_effect(ScopedRejectReason::DeviceRevoked)
-    );
-    assert_eq!(evaluator.owner(), Some(MEMBER));
-}
-
 /// Plan slice S38: the new owner appoints an Admin; the old owner cannot,
 /// whether after the transfer or concurrently with it. The fold agrees.
 #[test]
@@ -4854,114 +4664,6 @@ fn lagging_admins_kick_does_not_void_an_older_join() {
     assert!(state.is_effective(kick));
     assert!(state.is_effective(used));
     assert_eq!(state.membership(FOURTH), Some(used));
-}
-
-/// Wave-3 review M3: the founder hands the Space to MEMBER while MEMBER, not
-/// having seen the transfer, leaves -- signed before the transfer or after
-/// it. In every order the leave has effect and the transfer none, so the
-/// founder stays owner and MEMBER is out, and the founder can then hand the
-/// Space to THIRD. A leave that had seen the transfer is the new owner's,
-/// which has no effect, and the transfer stands; so does one racing a leave
-/// without effect, signed by a revoked device of MEMBER. The fold agrees.
-#[test]
-fn a_transfer_racing_its_new_owners_leave_leaves_the_old_owner() {
-    let cast = cast();
-    let left = RoomScopedDenialKind::MEMBER_LEFT;
-    for (seed, order) in [(61, 0), (62, 1), (63, 2)] {
-        let mut story = Story::new(&cast, seed, member_bits());
-        let (member, third) = join_both(&mut story);
-        let (transfer, leave) = match order {
-            // The leave is signed first, neither having seen the other.
-            0 => {
-                let leave = story.deny(2, left, MEMBER, Some(member), vec![member, third]);
-                (
-                    story.transfer(0, MEMBER, member, vec![member, third]),
-                    leave,
-                )
-            }
-            // The transfer is signed first, neither having seen the other.
-            1 => {
-                let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
-                (
-                    transfer,
-                    story.deny(2, left, MEMBER, Some(member), vec![member, third]),
-                )
-            }
-            // The leave had seen the transfer.
-            _ => {
-                let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
-                (
-                    transfer,
-                    story.deny(2, left, MEMBER, Some(member), vec![transfer]),
-                )
-            }
-        };
-        let evaluator = assert_order_independent(&story, seed);
-        let state = fold(&story);
-        if order == 2 {
-            assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
-            assert_eq!(
-                verdict(&evaluator, leave),
-                no_effect(ScopedRejectReason::OwnerCannotBeDenied)
-            );
-            assert_eq!(evaluator.owner(), Some(MEMBER));
-            assert!(state.is_effective(transfer));
-            assert_eq!(
-                state.ineffective_reason(leave),
-                Some(&ScopedRejectReason::OwnerCannotBeDenied)
-            );
-            assert_eq!(state.owner_account_id(), Some(MEMBER));
-            continue;
-        }
-        assert_eq!(
-            verdict(&evaluator, transfer),
-            no_effect(ScopedRejectReason::OwnershipTargetNotMember),
-            "order {order}"
-        );
-        assert_eq!(verdict(&evaluator, leave), GovernanceVerdict::Effective);
-        assert_eq!(evaluator.owner(), Some(OWNER));
-        assert_eq!(evaluator.membership(MEMBER), None);
-        assert_eq!(
-            state.ineffective_reason(transfer),
-            Some(&ScopedRejectReason::OwnershipTargetNotMember),
-            "order {order}"
-        );
-        assert!(state.is_effective(leave));
-        assert_eq!(state.owner_account_id(), Some(OWNER));
-        assert!(!state.is_member(MEMBER));
-
-        let again = story.transfer(0, THIRD, third, vec![transfer, leave]);
-        let evaluator = assert_order_independent(&story, seed);
-        assert_eq!(verdict(&evaluator, again), GovernanceVerdict::Effective);
-        assert_eq!(evaluator.owner(), Some(THIRD));
-        let state = fold(&story);
-        assert!(state.is_effective(again));
-        assert_eq!(state.owner_account_id(), Some(THIRD));
-    }
-
-    // A leave signed by a revoked device of MEMBER has no effect, so it ends
-    // nothing and the transfer racing it stands.
-    let mut story = Story::new(&cast, 64, member_bits());
-    let (member, third) = join_both(&mut story);
-    let device_loss = story.revoke_device(2, 3, vec![member, third]);
-    let revoked_leave = story.deny(3, left, MEMBER, Some(member), vec![member, third]);
-    let transfer = story.transfer(0, MEMBER, member, vec![member, third]);
-    let evaluator = assert_order_independent(&story, 64);
-    assert_eq!(
-        verdict(&evaluator, device_loss),
-        GovernanceVerdict::Effective
-    );
-    assert_eq!(
-        verdict(&evaluator, revoked_leave),
-        no_effect(ScopedRejectReason::DeviceRevoked)
-    );
-    assert_eq!(verdict(&evaluator, transfer), GovernanceVerdict::Effective);
-    assert_eq!(evaluator.owner(), Some(MEMBER));
-    assert_eq!(evaluator.membership(MEMBER), Some(member));
-    let state = fold(&story);
-    assert!(!state.is_effective(revoked_leave));
-    assert!(state.is_effective(transfer));
-    assert_eq!(state.owner_account_id(), Some(MEMBER));
 }
 
 /// A governance action of `code`, a kind this build does not know

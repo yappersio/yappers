@@ -724,7 +724,6 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::ROOM_SCOPED_CHAIN_CUTOFF_BYTES, 112);
     assert_eq!(limits::ROOM_SCOPED_DENIAL_ACTION_BYTES, 7_236);
     assert_eq!(limits::ROOM_REVOCATION_CUTOFF_ACTION_BYTES, 7_234);
-    assert_eq!(limits::ROOM_DEVICE_REVOKED_ACTION_BYTES, 183);
     assert_eq!(limits::ROOM_OWNERSHIP_TRANSFERRED_ACTION_BYTES, 65);
     assert_eq!(limits::ROOM_WORD_FILTER_SET_ACTION_BYTES, 7);
     assert_eq!(limits::ROOM_WORD_FILTER_ENTRY_ENCODED_BYTES, 67);

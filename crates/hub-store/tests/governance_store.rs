@@ -203,6 +203,7 @@ fn room_freeze_root_rejects_without_mutating_frontier() {
             Some(SparseMerkleRoot::from_bytes([83; 32])),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
+            1,
         )
         .unwrap();
     let operation_id = id(&operation);

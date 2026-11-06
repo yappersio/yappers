@@ -815,6 +815,7 @@ impl Fixture {
                 None,
                 refs([governance_id(&self.authorize)]),
                 1,
+                1,
             )
             .unwrap();
         let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();
@@ -852,6 +853,7 @@ impl Fixture {
                 None,
                 refs([governance_id(parent)]),
                 parent.unsigned.id_body.logical_height + 1,
+                1,
             )
             .unwrap();
         let key = derive_relationship_lane_map_key(&head.key_body()).unwrap();

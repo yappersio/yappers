@@ -172,7 +172,7 @@ pub(super) use own_read::{
 pub(super) use own_read::{reconcile_own_read_for_commit, reconcile_own_read_through};
 
 type KeyValueRows = Vec<(Vec<u8>, Vec<u8>)>;
-type DeviceLossTip = (RoomOperationId, DeviceId, u32, u64, RoomOperationId);
+type LossLaneTip = (RoomOperationId, DeviceId, u32, u64, RoomOperationId);
 pub(super) type TimelinePosition = (u64, RoomOperationId);
 type TimelineWindow = (Vec<TimelinePosition>, Option<TimelinePosition>);
 #[cfg(test)]
@@ -355,7 +355,7 @@ impl<'a> RowReader<'a> {
 /// The reasons a stored row or a profile verdict can carry, by code: what
 /// the content judge, an epoch and a fork give. Any other reason, which none
 /// of them gives, encodes as code 0 and reads back as `InvalidPayload`.
-const REASONS: [ScopedRejectReason; 21] = [
+const REASONS: [ScopedRejectReason; 20] = [
     ScopedRejectReason::IneffectiveReference,
     ScopedRejectReason::AfterDenialCutoff,
     ScopedRejectReason::PermissionRevoked,
@@ -366,7 +366,6 @@ const REASONS: [ScopedRejectReason; 21] = [
     ScopedRejectReason::ReactionPermissionDenied,
     ScopedRejectReason::MessageDeletePermissionDenied,
     ScopedRejectReason::VoiceChannelContent,
-    ScopedRejectReason::DeviceRevoked,
     ScopedRejectReason::ChannelKeyEpochMismatch,
     ScopedRejectReason::Equivocation,
     ScopedRejectReason::AnchorBehindEpoch,
@@ -418,7 +417,6 @@ fn overlay_code(overlay: Option<LaneOverlay>) -> u8 {
     match overlay {
         None => 0,
         Some(LaneOverlay::StatementMissing) => 1,
-        Some(LaneOverlay::DeviceStatementMissing) => 2,
         Some(LaneOverlay::TipMissing) => 3,
     }
 }
@@ -427,7 +425,6 @@ fn overlay_of(code: u8) -> Result<Option<LaneOverlay>, ScopedRoomError> {
     match code {
         0 => Ok(None),
         1 => Ok(Some(LaneOverlay::StatementMissing)),
-        2 => Ok(Some(LaneOverlay::DeviceStatementMissing)),
         3 => Ok(Some(LaneOverlay::TipMissing)),
         _ => Err(corrupt()),
     }
@@ -1776,7 +1773,6 @@ fn is_loss(operation: &SignedRoomScopedOperation) -> bool {
     matches!(
         decode_room_scoped_control_action(operation),
         Ok(DecodedRoomScopedControlAction::Denial(_)
-            | DecodedRoomScopedControlAction::DeviceRevoked(_)
             | DecodedRoomScopedControlAction::RoleUnassigned(_)
             | DecodedRoomScopedControlAction::RoleUpdated(_)
             | DecodedRoomScopedControlAction::RoleDeleted(_)
@@ -2447,16 +2443,9 @@ impl<'a> IndexBatch<'a> {
         if !state.incarnation_effective(lane.account_id, lane.membership) {
             floor = lowered(floor, 0);
         }
-        let device = (lane.device_id, lane.device_generation);
-        let mut losses: Vec<RoomOperationId> = state
+        let losses: Vec<RoomOperationId> = state
             .incarnation_denials(lane.account_id, lane.membership)
             .collect();
-        losses.extend(
-            state
-                .account_device_losses(lane.account_id)
-                .filter(|(_, device_id, generation)| (*device_id, *generation) == device)
-                .map(|(loss_id, _, _)| loss_id),
-        );
         for loss_id in losses {
             let cutoff = match state.statement(loss_id, lane.channel_id, lane.account_id) {
                 Some(statement) => statement.cutoff(
@@ -4540,9 +4529,6 @@ impl<'a> IndexBatch<'a> {
                 Ok(DecodedRoomScopedControlAction::Denial(action)) => {
                     Some(action.subject_account_id)
                 }
-                Ok(DecodedRoomScopedControlAction::DeviceRevoked(action)) => {
-                    Some(action.subject_account_id)
-                }
                 Ok(DecodedRoomScopedControlAction::RevocationCutoff(action)) => {
                     Some(action.subject_account_id)
                 }
@@ -4997,10 +4983,6 @@ impl<'a> IndexBatch<'a> {
     ) -> Result<(), ScopedRoomError> {
         let state = self.state()?;
         let topic = channel_topic(self.room_id, channel_id)?;
-        let device = state
-            .device_loss(loss_id)
-            .map(|loss| (loss.device_id, loss.device_generation));
-
         let marker = snapshot_marker_key(self.room_id, loss_id, topic, subject);
         if self.rows.get(Table::LossSnapshots, &marker)?.is_some() {
             return Ok(());
@@ -5022,10 +5004,6 @@ impl<'a> IndexBatch<'a> {
             for (chain_key, value) in chains {
                 let (chain, chain_state) = ChainState::decode(&chain_key, &value)?;
                 let lane = &chain.lane;
-                let chain_device = (lane.device_id, lane.device_generation);
-                if device.is_some_and(|device| device != chain_device) {
-                    continue;
-                }
                 let Some((seq, tip)) = chain_state.tip else {
                     continue;
                 };
@@ -7653,6 +7631,47 @@ impl ScopedRoomUseCases {
     }
 }
 
+/// ADR 0062: the creates `device` (a device id and generation) of `account_id` signed in
+/// `channel_id` at or after `since_ms` that this device shows and no tombstone deletes, oldest
+/// first: what removing that device may clean up. One range read of the channel's timeline from
+/// `since_ms`, then a point read of each create in it.
+pub(super) fn device_creates_since(
+    app: &HubApp,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    device: (DeviceId, u32),
+    since_ms: u64,
+) -> Result<Vec<RoomOperationId>, ScopedRoomError> {
+    let topic = channel_topic(room_id, channel_id)?;
+    let floor = timeline_key(topic, since_ms, RoomOperationId::from_bytes(ZERO_ID));
+    let ceiling = timeline_key(topic, u64::MAX, RoomOperationId::from_bytes(MAX_ID));
+    let rows =
+        app.store()
+            .room_scoped_index_range(Table::Timeline, &floor, &ceiling, usize::MAX)?;
+    let mut batch = IndexBatch::new(app, room_id);
+    let mut creates = Vec::new();
+    for (key, _) in rows {
+        let (_, create_operation_id) = timeline_position(&key)?;
+        let Some(create) = batch.content(create_operation_id)? else {
+            continue;
+        };
+        let lane = &create.chain.lane;
+        if create.kind != ContentKind::Create
+            || lane.channel_id != channel_id
+            || lane.account_id != account_id
+            || (lane.device_id, lane.device_generation) != device
+        {
+            continue;
+        }
+        let listed = batch.listing(create_operation_id, &create)?;
+        if listed.shown && !listed.deleted {
+            creates.push(create_operation_id);
+        }
+    }
+    Ok(creates)
+}
+
 /// One message of a channel as a reader names it (ADR 0055 plan slice
 /// S46f): its create, that create's creation time, whether it shows --
 /// stored with effect, not held and no moderation rule covering it -- whether
@@ -8286,13 +8305,9 @@ pub(super) fn loss_lane_tips(
     channel_id: RoomChannelId,
     subject_account_id: AccountId,
     incarnations: &BTreeSet<RoomOperationId>,
-    device: Option<(DeviceId, u32)>,
-) -> Result<Vec<DeviceLossTip>, ScopedRoomError> {
+) -> Result<Vec<LossLaneTip>, ScopedRoomError> {
     let topic = channel_topic(room_id, channel_id)?;
     let marker = snapshot_marker_key(room_id, loss_id, topic, subject_account_id);
-    let matches = |device_id: DeviceId, generation: u32| {
-        device.is_none_or(|device| device == (device_id, generation))
-    };
     let mut tips = Vec::new();
     if store
         .room_scoped_index_get(Table::LossSnapshots, &marker)?
@@ -8319,9 +8334,6 @@ pub(super) fn loss_lane_tips(
             let device_id = DeviceId::from_bytes(key_input.id()?);
             let generation = key_input.u32()?;
             key_input.finish()?;
-            if !matches(device_id, generation) {
-                continue;
-            }
             let snapshot = SnapshotRow::decode(&value)?;
             tips.push((
                 snapshot.membership,
@@ -8348,9 +8360,7 @@ pub(super) fn loss_lane_tips(
         for (key, value) in chains {
             let (chain, chain_state) = ChainState::decode(&key, &value)?;
             let (device_id, generation) = (chain.lane.device_id, chain.lane.device_generation);
-            if let Some((seq, tip)) = chain_state.tip
-                && matches(device_id, generation)
-            {
+            if let Some((seq, tip)) = chain_state.tip {
                 tips.push((*membership, device_id, generation, seq, tip));
             }
         }

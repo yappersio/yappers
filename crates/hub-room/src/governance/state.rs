@@ -47,10 +47,7 @@ use std::{
 
 use hub_core::{
     governance_checkpoint::CheckpointEntry,
-    ids::{
-        AccountId, ChannelKeyEpochId, DeviceId, ManifestId, RoomCategoryId, RoomChannelId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, ChannelKeyEpochId, RoomCategoryId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
     room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scoped_control::{
@@ -101,18 +98,6 @@ pub struct GovernanceDenial {
     pub ended: BTreeSet<RoomOperationId>,
     /// #93: the account that signed it, for the bans list.
     pub issuer_account_id: AccountId,
-}
-
-/// One effective device loss: the device of `subject_account_id` its
-/// account revoked, at its generation, the manifest it names and the
-/// Space-scope cutoff it states.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GovernanceDeviceLoss {
-    pub subject_account_id: AccountId,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-    pub revoking_manifest_id: ManifestId,
-    pub cutoffs: ScopedChainCutoffs,
 }
 
 impl Member {
@@ -286,7 +271,6 @@ pub struct GovernanceState {
     denials: Sharded<RoomOperationId, GovernanceDenial>,
     /// Each account an effective denial names, to those denials.
     account_denials: Sharded<AccountId, BTreeSet<RoomOperationId>>,
-    device_losses: Sharded<RoomOperationId, GovernanceDeviceLoss>,
     records: Sharded<(RoomOperationId, RoomChannelId, AccountId), LossRecords>,
     roles: Sharded<RoomOperationId, ScopedSpaceRole>,
     /// Each effective epoch, to its effective announcements.
@@ -401,7 +385,6 @@ impl GovernanceState {
             join_histories: Sharded::default(),
             denials: Sharded::default(),
             account_denials: Sharded::default(),
-            device_losses: Sharded::default(),
             records: Sharded::default(),
             roles: Sharded::default(),
             epochs: Sharded::default(),
@@ -483,7 +466,6 @@ impl GovernanceState {
             join_histories,
             denials,
             account_denials,
-            device_losses,
             records,
             roles,
             epochs,
@@ -538,7 +520,7 @@ mod row {
     pub(super) const INCARNATIONS: u8 = 11;
     pub(super) const BAN: u8 = 12;
     pub(super) const DENIAL: u8 = 13;
-    pub(super) const DEVICE_LOSS: u8 = 14;
+    // 14 was DEVICE_LOSS, the retired room-level device loss's row (ADR 0062): never reused.
     pub(super) const ROLE: u8 = 15;
     pub(super) const OPEN_INVITE: u8 = 16;
     pub(super) const CATEGORY: u8 = 17;
@@ -700,16 +682,6 @@ impl GovernanceState {
                     .u32(u32::from(denial.kind.code()))
                     .id(denial.subject_account_id.as_bytes())
                     .ids(denial.ended.iter()),
-            );
-        }
-        for (loss_id, loss) in self.device_losses.iter() {
-            push(
-                CheckpointEntry::new(row::DEVICE_LOSS)
-                    .id(loss_id.as_bytes())
-                    .id(loss.subject_account_id.as_bytes())
-                    .id(loss.device_id.as_bytes())
-                    .u32(loss.device_generation)
-                    .id(loss.revoking_manifest_id.as_bytes()),
             );
         }
         for (role_id, role) in self.roles.iter() {
@@ -1388,40 +1360,6 @@ impl GovernanceState {
     #[must_use]
     pub fn created_at(&self, operation_id: RoomOperationId) -> Option<u64> {
         self.created.get(&operation_id).copied()
-    }
-
-    /// The effective device loss `loss_operation_id` names, if any.
-    #[must_use]
-    pub fn device_loss(&self, loss_operation_id: RoomOperationId) -> Option<&GovernanceDeviceLoss> {
-        self.device_losses.get(&loss_operation_id)
-    }
-
-    /// Every effective device loss, ascending by id.
-    pub fn device_losses(
-        &self,
-    ) -> impl Iterator<Item = (RoomOperationId, &GovernanceDeviceLoss)> + '_ {
-        self.device_losses
-            .iter()
-            .map(|(loss_id, loss)| (*loss_id, loss))
-    }
-
-    /// Whether an effective loss revoked `account_id`'s device `device_id`
-    /// at `device_generation`.
-    #[must_use]
-    pub fn device_lost(
-        &self,
-        account_id: AccountId,
-        device_id: DeviceId,
-        device_generation: u32,
-    ) -> bool {
-        self.view
-            .device_losses
-            .get(&account_id)
-            .is_some_and(|losses| {
-                losses
-                    .values()
-                    .any(|lost| *lost == (device_id, device_generation))
-            })
     }
 
     /// `channel_id`'s effective records of the loss `revocation_id` for
@@ -2709,13 +2647,6 @@ impl GovernanceView for GovernanceState {
     ) -> bool {
         self.view
             .ineffective_access_grant(channel_id, account_id, membership)
-    }
-
-    fn account_device_losses(
-        &self,
-        account_id: AccountId,
-    ) -> impl Iterator<Item = (RoomOperationId, DeviceId, u32)> {
-        self.view.account_device_losses(account_id)
     }
 
     fn statement(

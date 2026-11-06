@@ -119,26 +119,6 @@ pub struct RoomRevocationCutoffAction {
     pub ext: OpaqueExtensions,
 }
 
-/// A device loss (ADR 0055 plan slice S37g, owner decision 88): the Space-scope
-/// statement, by another device of the same account, that the account revoked
-/// `device_id` at `device_generation` -- `revoking_manifest_id` names one of
-/// the account's manifests in which that device is no longer active -- and
-/// that device's own Space-scope chain as the author had admitted it. Its
-/// chains in a channel travel in that channel's [`RoomRevocationCutoffAction`]
-/// naming this loss, as a denial's do (owner decisions 28 and 33). `cutoffs`
-/// holds at most the revoked device's own Space-scope chain, the one chain it
-/// holds in this scope; an empty list cuts it at 0.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomDeviceRevokedAction {
-    pub version: WireVersion,
-    pub subject_account_id: AccountId,
-    pub device_id: DeviceId,
-    pub device_generation: u32,
-    pub revoking_manifest_id: ManifestId,
-    pub cutoffs: RoomScopedChainCutoffs,
-    pub ext: OpaqueExtensions,
-}
-
 /// Whom one channel access grant names (ADR 0055 plan slice S34c, owner
 /// decision 32): one membership incarnation of a member -- its
 /// `TARGET_INVITE_ACCEPTED`, the Space genesis for the owner -- with which the

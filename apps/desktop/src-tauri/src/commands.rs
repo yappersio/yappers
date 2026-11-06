@@ -1597,6 +1597,35 @@ pub async fn revoke_device(
     }
 }
 
+/// ADR 0062: how many messages a device of this account wrote in the last `window_ms` (one
+/// hour, day or week), which removing it with the cleanup deletes.
+#[tauri::command]
+pub async fn count_device_messages(
+    device_id: String,
+    device_generation: u32,
+    window_ms: u64,
+    state: State<'_, DesktopState>,
+) -> Result<u32, CommandError> {
+    state
+        .count_device_messages(device_id, device_generation, window_ms)
+        .await
+        .map_err(Into::into)
+}
+
+/// ADR 0062: deletes for everyone what a removed device wrote in the last `window_ms`.
+#[tauri::command]
+pub async fn delete_device_messages(
+    device_id: String,
+    device_generation: u32,
+    window_ms: u64,
+    state: State<'_, DesktopState>,
+) -> Result<u32, CommandError> {
+    state
+        .delete_device_messages(device_id, device_generation, window_ms)
+        .await
+        .map_err(Into::into)
+}
+
 /// One device the restore step removes.
 #[derive(Debug, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

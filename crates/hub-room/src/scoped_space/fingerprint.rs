@@ -135,15 +135,6 @@ pub fn content_fingerprint<G: GovernanceView>(
         entry
     });
     push_set(&mut inputs, incarnations);
-    let devices = view
-        .account_device_losses(account_id)
-        .map(|(loss_id, device_id, generation)| {
-            let mut entry = loss(loss_id);
-            entry.extend(device_id.as_bytes());
-            entry.extend(generation.to_be_bytes());
-            entry
-        });
-    push_set(&mut inputs, devices);
     derive_room_scoped_content_fingerprint(&inputs)
 }
 

@@ -235,6 +235,7 @@ fn composing_before_and_after_pairing_revocation_and_fifty_other_operations_keep
                 ])
                 .unwrap(),
                 3,
+                1,
             )
             .unwrap(),
     );

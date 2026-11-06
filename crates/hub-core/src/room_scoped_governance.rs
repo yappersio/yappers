@@ -238,12 +238,6 @@ pub enum SubjectKey {
     },
     /// `ADMIN(incarnation)`: one membership incarnation's Admin class.
     Admin(RoomOperationId),
-    /// `DEVICE(account, device, generation)`: one device loss.
-    Device {
-        account_id: AccountId,
-        device_id: DeviceId,
-        device_generation: u32,
-    },
     /// `CATEGORY(id)`: a channel category.
     Category(RoomCategoryId),
     /// `CHANNEL(id)`: a channel genesis record. Written once, by
@@ -377,18 +371,6 @@ impl SubjectKey {
             Self::Admin(membership_operation_id) => {
                 reject_zero_id(membership_operation_id.as_bytes())
             }
-            Self::Device {
-                account_id,
-                device_id,
-                device_generation,
-            } => {
-                reject_zero_id(account_id.as_bytes())?;
-                reject_zero_id(device_id.as_bytes())?;
-                if *device_generation == 0 {
-                    return Err(RoomScopedGovernanceShapeError::ZeroIdentifier);
-                }
-                Ok(())
-            }
             Self::Category(category_id) => reject_zero_id(category_id.as_bytes()),
             Self::Channel(channel_id) => reject_zero_id(channel_id.as_bytes()),
             Self::ChannelField {
@@ -505,14 +487,6 @@ impl Serialize for SubjectKey {
             Self::Admin(membership_operation_id) => {
                 tuple.serialize_element(&7_u16)?;
                 tuple.serialize_element(membership_operation_id)?;
-            }
-            Self::Device {
-                account_id,
-                device_id,
-                device_generation,
-            } => {
-                tuple.serialize_element(&9_u16)?;
-                tuple.serialize_element(&(account_id, device_id, device_generation))?;
             }
             Self::Category(category_id) => {
                 tuple.serialize_element(&10_u16)?;
@@ -659,15 +633,9 @@ impl<'de> Deserialize<'de> for SubjectKey {
                     // `ROUTE(account, incarnation)`, the Space mailbox route's
                     // subject, is retired with it (ADR 0057): never reused.
                     8 => return Err(de::Error::custom("retired governance subject tag")),
-                    9 => {
-                        let (account_id, device_id, device_generation) =
-                            next!(sequence, (AccountId, DeviceId, u32));
-                        SubjectKey::Device {
-                            account_id,
-                            device_id,
-                            device_generation,
-                        }
-                    }
+                    // `DEVICE(account, device, generation)`, a room-level device loss's
+                    // subject, is retired with it (ADR 0062): never reused.
+                    9 => return Err(de::Error::custom("retired governance subject tag")),
                     10 => SubjectKey::Category(next!(sequence, RoomCategoryId)),
                     11 => SubjectKey::Channel(next!(sequence, RoomChannelId)),
                     12 => {

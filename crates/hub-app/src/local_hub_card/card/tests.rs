@@ -149,6 +149,7 @@ fn a_large_valid_governance_closure_uses_public_pages_and_keeps_a_small_card() {
                 ])
                 .unwrap(),
                 height + 2,
+                1,
             )
             .unwrap();
         heads = vec![revoked.unsigned.governance_op_id];

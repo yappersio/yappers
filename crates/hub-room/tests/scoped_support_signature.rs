@@ -1,22 +1,19 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
-    codec::encode_canonical_body,
     governance::{GovernanceEnvelope, GovernanceRefs},
     ids::*,
     manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     room_operation::RoomOperationKind,
     room_scope::*,
-    room_scoped_control::{RoomDeviceRevokedAction, RoomScopedControlAction},
-    room_scoped_governance::{GovernanceHeader, GovernanceRecord},
     room_scoped_operation::*,
     room_scoped_support::RoomScopedSupportOperation,
     wire::*,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_room::{
-    AcceptedRoomAccountAuthority, ScopedSupportSignatureError, verify_device_loss_provenance,
-    verify_scoped_support_signature,
+    AcceptedRoomAccountAuthority, ScopedSupportSignatureError, verify_scoped_support_signature,
+    verify_signed_before_device_removal,
 };
 use hub_viewbase::validate_complete_governance;
 struct Entropy(u8);
@@ -30,19 +27,6 @@ fn device(seed: u8, generation: u32) -> DeviceKeyBundle {
     DeviceKeyBundle::generate(generation, &mut Entropy(seed)).unwrap()
 }
 const ROOM: RoomId = RoomId::from_bytes([90; 32]);
-/// `control` as a GOVERNANCE operation's body (ADR 0055 plan slice S46m): a
-/// governance record with the empty header.
-fn governance_body(control: &RoomScopedControlAction) -> Vec<u8> {
-    encode_canonical_body(&GovernanceRecord {
-        header: GovernanceHeader {
-            writes: BoundedVec::new(vec![]).unwrap(),
-            reads: BoundedVec::new(vec![]).unwrap(),
-            authority: BoundedVec::new(vec![]).unwrap(),
-        },
-        action: control.clone(),
-    })
-    .unwrap()
-}
 struct Fixture {
     root: RootSigningKey,
     first: DeviceKeyBundle,
@@ -52,6 +36,10 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        Self::removed_at(1)
+    }
+    /// The account's second device removes the first at `revoked_at_ms` (ADR 0062).
+    fn removed_at(revoked_at_ms: u64) -> Self {
         let root=AccountMnemonic::import("abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").unwrap().derive_root_signing_key().unwrap();
         let first = device(5, 1);
         let second = device(6, 1);
@@ -77,14 +65,18 @@ impl Fixture {
                 1,
             )
             .unwrap();
+        let empty = hub_core::relationship_smt::RelationshipLaneMap::from_heads(&[]).unwrap();
         let revoke = root
-            .revoke_device(
+            .revoke_device_with_lanes(
                 first.device_id(),
                 1,
                 0,
                 None,
+                empty.root(),
+                None,
                 GovernanceRefs::new(vec![b.unsigned.governance_op_id]).unwrap(),
                 2,
+                revoked_at_ms,
             )
             .unwrap();
         let mut operations = vec![a, b, revoke];
@@ -122,14 +114,23 @@ impl Fixture {
         .unwrap()
     }
     fn operation(&self, key: &DeviceKeyBundle, manifest: ManifestId) -> SignedRoomScopedOperation {
-        self.operation_with(key, manifest, vec![1])
+        self.signed(key, manifest, vec![1], 1000)
     }
-    /// `key`'s Space-scope operation under `manifest`, carrying `body`.
-    fn operation_with(
+    /// `key`'s Space-scope operation under `manifest`, signed at `created_at_ms`.
+    fn operation_at(
+        &self,
+        key: &DeviceKeyBundle,
+        manifest: ManifestId,
+        created_at_ms: u64,
+    ) -> SignedRoomScopedOperation {
+        self.signed(key, manifest, vec![1], created_at_ms)
+    }
+    fn signed(
         &self,
         key: &DeviceKeyBundle,
         manifest: ManifestId,
         body: Vec<u8>,
+        created_at_ms: u64,
     ) -> SignedRoomScopedOperation {
         let scope = RoomScopeIdBody {
             version: WireVersion::new(),
@@ -165,7 +166,7 @@ impl Fixture {
                     operation_id: None,
                 },
             },
-            created_at_ms: 1000,
+            created_at_ms,
             operation_kind: RoomOperationKind::GOVERNANCE,
             operation_body: BoundedBytes::new(body).unwrap(),
         };
@@ -205,6 +206,31 @@ fn historical_signature_provenance_survives_revoke_without_current_permission() 
     assert_eq!(proof.account_authority_commitment(), authority.commitment());
     let current = f.operation(&device(6, 1), f.current.manifest_id);
     verify_scoped_support_signature(&record(&current), &current, &authority).unwrap();
+}
+
+/// ADR 0062: a removed device's past stays and its future is refused, by the removal's instant
+/// in the account's own signed governance; an active device is never refused.
+#[test]
+fn a_removed_device_signs_its_past_but_never_its_future() {
+    let f = Fixture::removed_at(5_000);
+    let authority = f.authority(ROOM, true);
+    assert_eq!(
+        authority.device_removed_at(f.first.device_id(), 1),
+        Some(5_000)
+    );
+    let past = f.operation_at(&f.first, f.historical.manifest_id, 4_999);
+    verify_scoped_support_signature(&record(&past), &past, &authority).unwrap();
+    verify_signed_before_device_removal(&past, &authority).unwrap();
+    for at in [5_000, 9_000] {
+        let future = f.operation_at(&f.first, f.historical.manifest_id, at);
+        verify_scoped_support_signature(&record(&future), &future, &authority).unwrap();
+        assert_eq!(
+            verify_signed_before_device_removal(&future, &authority),
+            Err(ScopedSupportSignatureError::SignedAfterDeviceRemoval)
+        );
+    }
+    let active = f.operation_at(&device(6, 1), f.current.manifest_id, 9_000);
+    verify_signed_before_device_removal(&active, &authority).unwrap();
 }
 
 #[test]
@@ -285,163 +311,4 @@ fn forged_historical_manifest_cannot_enter_accepted_authority() {
         )
         .is_err()
     );
-}
-
-/// ADR 0055 plan slice S37g, owner decision 88: a device loss names a
-/// manifest of its author's account in which the device is no longer active,
-/// a device the account's governance revoked, and is signed under that
-/// manifest or a later one. The revoked first device can state no loss --
-/// not even of the second, which the older manifest it signs under did not
-/// hold yet -- and no device states the loss of one still active.
-#[test]
-fn device_loss_provenance_binds_a_revoked_device_and_the_manifest_revoking_it() {
-    let f = Fixture::new();
-    let authority = f.authority(ROOM, true);
-    let second = device(6, 1);
-    let loss = |key: &DeviceKeyBundle,
-                signed_under: ManifestId,
-                account: AccountId,
-                lost: &DeviceKeyBundle,
-                revoking: ManifestId| {
-        let action = RoomDeviceRevokedAction {
-            version: WireVersion::new(),
-            subject_account_id: account,
-            device_id: lost.device_id(),
-            device_generation: lost.generation(),
-            revoking_manifest_id: revoking,
-            cutoffs: BoundedVec::new(vec![]).unwrap(),
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::device_revoked(&action).unwrap();
-        f.operation_with(key, signed_under, governance_body(&control))
-    };
-    let account = f.root.account_id();
-    let (current, historical) = (f.current.manifest_id, f.historical.manifest_id);
-
-    let stated = loss(&second, current, account, &f.first, current);
-    verify_scoped_support_signature(&record(&stated), &stated, &authority).unwrap();
-    verify_device_loss_provenance(&stated, &authority).unwrap();
-    let plain = f.operation(&second, current);
-    verify_device_loss_provenance(&plain, &authority).unwrap();
-
-    for unrevoked in [
-        loss(&second, current, account, &f.first, historical),
-        loss(&f.first, historical, account, &second, historical),
-        loss(&second, current, account, &second, current),
-    ] {
-        assert_eq!(
-            verify_device_loss_provenance(&unrevoked, &authority),
-            Err(ScopedSupportSignatureError::DeviceLossOfUnrevokedDevice)
-        );
-    }
-    let early = loss(&f.first, historical, account, &f.first, current);
-    assert_eq!(
-        verify_device_loss_provenance(&early, &authority),
-        Err(ScopedSupportSignatureError::DeviceLossBeforeRevocation)
-    );
-    let unknown = ManifestId::from_bytes([9; 32]);
-    let stray = loss(&second, current, account, &f.first, unknown);
-    assert_eq!(
-        verify_device_loss_provenance(&stray, &authority),
-        Err(ScopedSupportSignatureError::MissingManifest {
-            manifest_id: unknown,
-        })
-    );
-    let foreign = loss(
-        &second,
-        current,
-        AccountId::from_bytes([9; 32]),
-        &f.first,
-        current,
-    );
-    assert_eq!(
-        verify_device_loss_provenance(&foreign, &authority),
-        Err(ScopedSupportSignatureError::AccountAuthorityMismatch)
-    );
-}
-
-/// The account's governance forks: one branch pairs a second device and
-/// revokes the first, the other pairs a third and a fourth. The third
-/// device's manifest is as high a generation as the revoking one but does
-/// not include the revocation, so the third device states the first's loss
-/// only under a manifest descending from the revoking one.
-#[test]
-fn device_loss_provenance_needs_a_manifest_descending_from_the_revocation() {
-    let f = Fixture::new();
-    let third = device(7, 1);
-    let fourth = device(8, 1);
-    let first_id = f
-        .operations
-        .iter()
-        .find(|operation| operation.unsigned.id_body.parents.as_slice().is_empty())
-        .unwrap()
-        .unsigned
-        .governance_op_id;
-    let paired = f
-        .root
-        .authorize_device(
-            &third,
-            IrohEndpointId::from_bytes([3; 32]),
-            GovernanceRefs::new(vec![first_id]).unwrap(),
-            1,
-        )
-        .unwrap();
-    let paired_again = f
-        .root
-        .authorize_device(
-            &fourth,
-            IrohEndpointId::from_bytes([4; 32]),
-            GovernanceRefs::new(vec![paired.unsigned.governance_op_id]).unwrap(),
-            2,
-        )
-        .unwrap();
-    let manifest_of = |operations: &[GovernanceEnvelope]| {
-        let mut operations = operations.to_vec();
-        operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
-        let manifest = validate_complete_governance(f.root.account_id(), &operations)
-            .unwrap()
-            .authority_snapshot()
-            .unwrap()
-            .manifest()
-            .clone();
-        (operations, manifest)
-    };
-    let branch = f
-        .operations
-        .iter()
-        .find(|operation| operation.unsigned.governance_op_id == first_id)
-        .unwrap()
-        .clone();
-    let (_, concurrent) = manifest_of(&[branch, paired.clone(), paired_again.clone()]);
-    let mut merged = f.operations.clone();
-    merged.extend([paired, paired_again]);
-    let (operations, current) = manifest_of(&merged);
-    let authority = AcceptedRoomAccountAuthority::new(
-        ROOM,
-        f.root.account_id(),
-        ManifestAuthorityCommitment::from_manifest_and_envelopes(&current, &operations).unwrap(),
-        operations.clone(),
-        vec![f.current.clone(), concurrent.clone()],
-    )
-    .unwrap();
-    assert!(concurrent.id_body.generation >= f.current.id_body.generation);
-
-    let loss = |signed_under: ManifestId| {
-        let action = RoomDeviceRevokedAction {
-            version: WireVersion::new(),
-            subject_account_id: f.root.account_id(),
-            device_id: f.first.device_id(),
-            device_generation: f.first.generation(),
-            revoking_manifest_id: f.current.manifest_id,
-            cutoffs: BoundedVec::new(vec![]).unwrap(),
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::device_revoked(&action).unwrap();
-        f.operation_with(&third, signed_under, governance_body(&control))
-    };
-    assert_eq!(
-        verify_device_loss_provenance(&loss(concurrent.manifest_id), &authority),
-        Err(ScopedSupportSignatureError::DeviceLossBeforeRevocation)
-    );
-    verify_device_loss_provenance(&loss(current.manifest_id), &authority).unwrap();
 }

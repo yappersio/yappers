@@ -16,7 +16,7 @@ use hub_core::{
         DecodedDmHistoryEntry, DmHistoryDelete, DmHistoryEdit, DmHistoryEditExt, DmHistoryEntry,
         DmHistoryMessage, DmHistoryReaction, DmHistoryRead,
     },
-    ids::{AccountId, ContentId, DeliveryId, PacketId},
+    ids::{AccountId, ContentId, DeliveryId, DeviceId, PacketId},
     packet::PacketEnvelope,
     wire::{ActivityDirection, ContentType, ContentTypeError, WireVersion},
 };
@@ -826,6 +826,52 @@ impl<'app> MessageHistoryUseCases<'app> {
             .map_err(Into::into)
     }
 
+    /// ADR 0062: the local account's own DMs `device_id` at `device_generation` sent at or
+    /// after `since_ms` that this device still archives undeleted, as (peer, delivery), newest
+    /// first. Read from this device's packet activity -- its own sends and the DM history its
+    /// siblings' logs copied here -- down to `since_ms`, a page at a time.
+    pub fn device_messages_since(
+        &self,
+        local_account: AccountId,
+        device_id: DeviceId,
+        device_generation: u32,
+        since_ms: u64,
+    ) -> Result<Vec<(AccountId, DeliveryId)>, MessageHistoryError> {
+        let activity = self.app.store().packet_activity();
+        let mut messages = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut after = None;
+        loop {
+            let page = activity.page(local_account, after, hub_store::MAX_PACKET_ACTIVITY_PAGE)?;
+            for record in &page.records {
+                if record.created_at_ms < since_ms {
+                    return Ok(messages);
+                }
+                let sent_by_device = record.direction == ActivityDirection::SENT
+                    && record.author_device_id == device_id
+                    && record.author_device_generation == device_generation;
+                if sent_by_device
+                    && seen.insert(record.delivery_id)
+                    && self
+                        .own_message(local_account, record.peer_account, record.delivery_id)
+                        .is_ok()
+                {
+                    messages.push((record.peer_account, record.delivery_id));
+                }
+            }
+            let Some(last) = page.records.last() else {
+                return Ok(messages);
+            };
+            if !page.has_more {
+                return Ok(messages);
+            }
+            after = Some(hub_store::PacketActivityCursor {
+                created_at_ms: last.created_at_ms,
+                delivery_id: last.delivery_id,
+            });
+        }
+    }
+
     /// The local account's own DM `target` of the conversation with `peer`.
     fn own_message(
         &self,
@@ -1153,6 +1199,8 @@ pub enum MessageHistoryError {
     Canonical(#[from] CanonicalWireError),
     #[error(transparent)]
     ContentType(#[from] ContentTypeError),
+    #[error(transparent)]
+    Activity(#[from] hub_store::PacketActivityStoreError),
 }
 
 impl From<MessageArchiveStoreError> for MessageHistoryError {

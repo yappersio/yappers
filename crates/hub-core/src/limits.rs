@@ -242,22 +242,9 @@ pub const ROOM_SCOPED_DENIAL_ACTION_BYTES: usize =
 /// 112 = 7,234.
 pub const ROOM_REVOCATION_CUTOFF_ACTION_BYTES: usize =
     1 + 32 + 32 + 1 + ROOM_SCOPED_CHAIN_CUTOFFS * ROOM_SCOPED_CHAIN_CUTOFF_BYTES;
-/// Exact maximum canonical `DEVICE_REVOKED` body, a device loss (ADR 0055
-/// plan slice S37g, owner decision 88): V1 byte + 32-byte subject account +
-/// 32-byte revoked device id + maximum u32 varint (5) for its generation +
-/// 32-byte revoking manifest id + one-byte length prefix + at most one chain
-/// cutoff, the revoked device's own Space-scope chain, which names no writer
-/// lane: Option tag byte + 32-byte device id + 5 + maximum u64 varint (10) +
-/// 32-byte tip = 1 + 32 + 32 + 5 + 32 + 1 + 80 = 183.
-pub const ROOM_DEVICE_REVOKED_ACTION_BYTES: usize =
-    1 + 32 + 32 + 5 + 32 + 1 + (1 + 32 + 5 + 10 + 32);
 const _: () = assert!(
     ROOM_SCOPED_CHAIN_CUTOFFS < 128,
     "a chain cutoff list's length prefix must stay one Postcard varint byte"
-);
-const _: () = assert!(
-    ROOM_DEVICE_REVOKED_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,
-    "a device loss must fit the scoped control body budget"
 );
 const _: () = assert!(
     ROOM_SCOPED_DENIAL_ACTION_BYTES + SMALL_EXTENSION_BYTES <= ROOM_SCOPED_CONTROL_BODY_BYTES,

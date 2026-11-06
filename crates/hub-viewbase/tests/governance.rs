@@ -713,6 +713,7 @@ impl Fixture {
                 room_lane_map_root,
                 parents,
                 height,
+                1,
             )
             .unwrap()
     }

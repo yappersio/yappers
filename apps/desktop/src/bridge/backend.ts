@@ -615,6 +615,38 @@ export function revokeDevice(
   }).then(parseDeviceRevoke);
 }
 
+/** The windows the device-message cleanup offers, in ms: 1 hour, 24 hours, 7 days. */
+export type DeviceCleanupWindowMs = 3_600_000 | 86_400_000 | 604_800_000;
+
+function parseMessageCount(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new BridgeValidationError("Device message count is invalid");
+  }
+  return value;
+}
+
+/** How many messages the device sent inside the window (they are deleted by the call below). */
+export function countDeviceMessages(
+  deviceId: string,
+  deviceGeneration: number,
+  windowMs: DeviceCleanupWindowMs,
+): Promise<number> {
+  return invoke<unknown>("count_device_messages", { deviceId, deviceGeneration, windowMs }).then(
+    parseMessageCount,
+  );
+}
+
+/** Deletes what the device sent inside the window, everywhere; answers how many were deleted. */
+export function deleteDeviceMessages(
+  deviceId: string,
+  deviceGeneration: number,
+  windowMs: DeviceCleanupWindowMs,
+): Promise<number> {
+  return invoke<unknown>("delete_device_messages", { deviceId, deviceGeneration, windowMs }).then(
+    parseMessageCount,
+  );
+}
+
 /** #34: one of the account's other devices in the restore step. */
 export interface OwnDeviceReview {
   deviceId: string;

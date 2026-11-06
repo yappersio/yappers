@@ -115,11 +115,6 @@ pub(super) struct PendingScopedOperation {
     /// no authority this device holds for that account shows (see
     /// [`PendingWait`]); `None` while it waits on anything else.
     pub(super) stale: Option<PendingWait>,
-    /// ADR 0055 plan slice S37g: how long and how often the operation has
-    /// waited for a loss of its revoked signing device, which no authority
-    /// brings, so no authority is asked for it; `None` while it waits on
-    /// anything else.
-    pub(super) uncut: Option<PendingWait>,
     /// ADR 0055 plan slice S46m: the peer whose session it arrived over, if
     /// any, whose budget of rejected governance records its rejection spends
     /// when a later admission releases it (`super::governance::admit`).

@@ -562,11 +562,11 @@ pub use scoped_room::{
     ScopedCategoryPermissions, ScopedChannelPermissionOverride, ScopedChannelPermissions,
     ScopedPermissionSource,
 };
+pub use scoped_room::{ScopedDeviceMessage, ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{
     ScopedJoinLinkKind, ScopedJoinPreview, ScopedJoinPreviewDetails, ScopedJoinPreviewLink,
     ScopedJoinPreviewStatus, ScopedJoinPreviewer,
 };
-pub use scoped_room::{ScopedTargetedInvitePage, ScopedTargetedInviteRow};
 pub use scoped_room::{ScopedVoiceCallFull, ScopedVoiceCallNotice, ScopedVoiceCallStatus};
 pub use scoped_room::{SpaceRelayTrust, canonical_space_relays};
 pub use scoped_session_priorities::{

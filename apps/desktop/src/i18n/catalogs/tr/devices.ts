@@ -119,6 +119,15 @@ export const deviceMessages: MessageCatalog["devices"] = {
   revokeConfirmTitle: (name: string) => `${name} kaldırılsın mı?`,
   revokeConfirmDescription:
     "Yeni mesajları okuyamaz, senin adına bir şey yapamaz. Üzerindekiler kalır.",
+  cleanupLabel: "Cihazın son gönderdiklerini her yerden sil",
+  cleanupOff: "Kapalı",
+  cleanupWindow: (windowMs: number) =>
+    windowMs === 3_600_000 ? "1 saat" : windowMs === 86_400_000 ? "24 saat" : "7 gün",
+  cleanupCounting: "Sayılıyor...",
+  cleanupCount: (count: number) =>
+    count === 0 ? "Silinecek bir şey yok" : `${count} mesaj silinecek`,
+  cleanupCountFailed: "Şu an sayılamadı",
+  cleanupDone: (count: number) => `${count} mesaj silindi`,
   revoked: "Cihaz kaldırıldı",
   neverConnectedNote: "Bu cihaz eşleşmeyi hiç tamamlamadı.",
   removeDevice: "Kaldır",

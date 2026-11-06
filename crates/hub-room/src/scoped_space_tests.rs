@@ -68,11 +68,11 @@ use hub_core::{
         RoomCategoryUpdatedAction, RoomChannelAccessGrantedAction, RoomChannelAccessGrantee,
         RoomChannelAccessMode, RoomChannelAccessRevokedAction, RoomChannelCreatedAction,
         RoomChannelCreatedKind, RoomChannelPlacementSetAction, RoomChannelType,
-        RoomDeviceRevokedAction, RoomObservedUnbanAction, RoomOwnershipTransferredAction,
-        RoomRevocationCutoffAction, RoomRoleAssignedAction, RoomRoleDefinedAction,
-        RoomRoleDeletedAction, RoomRoleUnassignedAction, RoomRoleUpdatedAction,
-        RoomScopedChainCutoff, RoomScopedControlAction, RoomScopedDenialAction,
-        RoomScopedDenialKind, RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
+        RoomObservedUnbanAction, RoomOwnershipTransferredAction, RoomRevocationCutoffAction,
+        RoomRoleAssignedAction, RoomRoleDefinedAction, RoomRoleDeletedAction,
+        RoomRoleUnassignedAction, RoomRoleUpdatedAction, RoomScopedChainCutoff,
+        RoomScopedControlAction, RoomScopedDenialAction, RoomScopedDenialKind,
+        RoomScopedGenesisIdBody, RoomScopedJoinPolicy, RoomScopedSpaceAvatar,
         RoomScopedSpaceAvatarKey, RoomSpaceAvatarSetAction, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomSpaceJoinPolicySetAction, RoomTargetInviteAcceptanceAction,
         RoomTargetInviteAction, RoomTargetInviteCancellationAction,
@@ -814,7 +814,6 @@ impl HistoryBuilder<'_> {
             37 => self.unassign_role(),
             38 => self.appoint_admin(),
             39 => self.remove_admin(),
-            40 | 41 => self.revoke_device(),
             42 | 43 => self.record_cutoffs(),
             44 | 45 => self.transfer_ownership(),
             _ => self.write_content(),
@@ -1646,47 +1645,6 @@ impl HistoryBuilder<'_> {
         self.record_at_once(author, denial_id);
     }
 
-    /// ADR 0055 plan slice S37g: one of OWNER's or MEMBER's two devices
-    /// states the loss of the other, naming the Space scope's heads half the
-    /// time, with the revoked device's Space-scope chain cut as
-    /// [`HistoryBuilder::cut_chains`] cuts its account's, then half the time
-    /// records it at once (see [`HistoryBuilder::record_at_once`]). The
-    /// revoked device goes on authoring as any other.
-    fn revoke_device(&mut self) {
-        let account = [OWNER, MEMBER][self.rng.below(2)];
-        let devices = self.devices_of(account);
-        let lost = self.rng.below(devices.len());
-        let (author, revoked) = (devices[devices.len() - 1 - lost], devices[lost]);
-        let scope = space_scope(self.room);
-        let mut parents = Vec::new();
-        if self.rng.below(2) == 0 {
-            parents.extend(self.heads_in(&scope));
-        }
-        let place = self.place(author, &scope);
-        let revoked_key = &self.cast[revoked].key;
-        let chain = (revoked_key.device_id(), revoked_key.generation());
-        let cutoffs: Vec<RoomScopedChainCutoff> = self
-            .cut_chains(scope, &parents, place.1, account)
-            .into_iter()
-            .filter(|cutoff| (cutoff.device_id, cutoff.device_generation) == chain)
-            .collect();
-        let action = RoomDeviceRevokedAction {
-            version: WireVersion::new(),
-            subject_account_id: account,
-            device_id: chain.0,
-            device_generation: chain.1,
-            revoking_manifest_id: ManifestId::from_bytes([99; 32]),
-            cutoffs: BoundedVec::new(cutoffs).unwrap(),
-            ext: Default::default(),
-        };
-        let control = RoomScopedControlAction::device_revoked(&action).unwrap();
-        let mut draft = self.space_draft(&control);
-        draft.parents = parents;
-        draft.name_heads = false;
-        let (loss_id, _) = self.sign_at(author, draft, place);
-        self.record_at_once(author, loss_id);
-    }
-
     /// Lifts a random nonempty subset of the bans in force on one account,
     /// naming them as causal parents -- or, one time in six, not naming
     /// them, which is refused unless its causal past holds them anyway.
@@ -1846,10 +1804,6 @@ impl HistoryBuilder<'_> {
             }
         }
         cutoffs.sort_by_key(RoomScopedChainCutoff::chain);
-        if let Some(loss) = self.state.device_loss(revocation_id) {
-            let chain = (loss.device_id, loss.device_generation);
-            cutoffs.retain(|cutoff| (cutoff.device_id, cutoff.device_generation) == chain);
-        }
         let action = RoomRevocationCutoffAction {
             version: WireVersion::new(),
             revocation_id,
@@ -2877,53 +2831,6 @@ fn roles_fold_order_independently_and_extend_exactly_over_random_histories() {
     assert!(
         saw_recorded_access_loss,
         "no seed recorded an access revocation in a channel"
-    );
-}
-
-/// The property device losses rest on (ADR 0055 plan slice S37g, owner
-/// decision 88), over random histories that also state device losses of
-/// OWNER's and MEMBER's devices -- the revoked devices authoring on as
-/// before -- and record them in channels, beside every role, denial,
-/// governance and content kind (see
-/// [`assert_folds_order_independently_and_extends_exactly`]): what a revoked
-/// device authored above its cutoffs is admitted without effect, whatever
-/// order it folds in. Some seed must admit a device loss with effect, some
-/// seed must cut an operation of a revoked device, and some seed must record
-/// a device loss in a channel.
-#[test]
-fn device_losses_fold_order_independently_and_extend_exactly_over_random_histories() {
-    let cast = cast();
-    let mut saw_device_loss = false;
-    let mut saw_cut_operation = false;
-    let mut saw_recorded_device_loss = false;
-    for seed in 1..=DEVICE_SEEDS {
-        let (room, history) = random_mixed_history(&cast, seed, true, true, true, false);
-        let full = assert_folds_order_independently_and_extends_exactly(room, &history, seed);
-        let state = full.state();
-        for operation in &history {
-            let operation_id = operation.unsigned.operation_id;
-            saw_device_loss |= state.device_loss(operation_id).is_some();
-            let reason = state.ineffective_reason(operation_id);
-            saw_cut_operation |= reason == Some(&ScopedRejectReason::DeviceRevoked);
-            if let Ok(DecodedRoomScopedControlAction::RevocationCutoff(record)) =
-                decode_room_scoped_control_action(operation)
-            {
-                saw_recorded_device_loss |= state.is_effective(operation_id)
-                    && state.device_loss(record.revocation_id).is_some();
-            }
-        }
-    }
-    assert!(
-        saw_device_loss,
-        "no seed admitted a device loss with effect"
-    );
-    assert!(
-        saw_cut_operation,
-        "no seed cut an operation of a revoked device"
-    );
-    assert!(
-        saw_recorded_device_loss,
-        "no seed recorded a device loss in a channel"
     );
 }
 

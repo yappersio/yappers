@@ -120,6 +120,19 @@ export const deviceMessages = {
   revokeConfirmTitle: (name: string) => `Revoke ${name}?`,
   revokeConfirmDescription:
     "It can't read new messages or act for you. It keeps what it has.",
+  cleanupLabel: "Also delete its recent messages everywhere",
+  cleanupOff: "Off",
+  cleanupWindow: (windowMs: number) =>
+    windowMs === 3_600_000 ? "1 hour" : windowMs === 86_400_000 ? "24 hours" : "7 days",
+  cleanupCounting: "Counting...",
+  cleanupCount: (count: number) =>
+    count === 0
+      ? "Nothing will be deleted"
+      : count === 1
+        ? "1 message will be deleted"
+        : `${count} messages will be deleted`,
+  cleanupCountFailed: "Couldn't count right now",
+  cleanupDone: (count: number) => (count === 1 ? "1 message deleted" : `${count} messages deleted`),
   revoked: "Device revoked",
   neverConnectedNote: "This device never finished pairing.",
   removeDevice: "Remove",

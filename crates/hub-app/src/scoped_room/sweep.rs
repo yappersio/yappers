@@ -133,11 +133,7 @@
 //! sweep (an old epoch's seal a slow history pull brought): its channels'
 //! keys are sealed to the account's other devices a few seconds later, the
 //! own account's devices alone, and seals arriving meanwhile join that pass
-//! ([`own_seal_channels`], [`ScopedRoomUseCases::seal_own_devices`]). A
-//! change of the own account's devices also states, at once, the loss of
-//! each device it revoked once this device has caught up on the room (ADR
-//! 0055 plan slice S37g,
-//! [`ScopedRoomUseCases::complete_caught_up_device_losses`]).
+//! ([`own_seal_channels`], [`ScopedRoomUseCases::seal_own_devices`]).
 //!
 //! # Who seals a changed account's devices
 //!
@@ -504,7 +500,6 @@ pub(super) fn sweep_trigger(
                 | DecodedRoomScopedControlAction::RoleUpdated(_)
                 | DecodedRoomScopedControlAction::RoleDeleted(_)
                 | DecodedRoomScopedControlAction::AdminRemoved(_)
-                | DecodedRoomScopedControlAction::DeviceRevoked(_)
                 | DecodedRoomScopedControlAction::OwnershipTransferred(_),
                 None,
             ) => (SweptChannels::Every, true),
@@ -881,7 +876,6 @@ async fn watch_room(
                 source_retry = true;
                 match changed {
                     Ok(account_id) if Some(account_id) == own => {
-                        complete_device_losses(&app, &device, room_id);
                         let accounts = Some(BTreeSet::from([account_id]));
                         let target = SweepTarget::devices_of(accounts, true);
                         due = Some(join_due(due.take(), target, 0, account_id.into_bytes()));
@@ -1057,24 +1051,6 @@ fn attest_checkpoints(
         {
             tracing::warn!(room = ?room_id, ?error, "scoped checkpoint: attesting it failed");
         }
-    }
-}
-
-/// ADR 0055 plan slice S37g: states what the own account's revoked devices
-/// owe `room_id` as `device`, should it have caught up on the room already
-/// ([`ScopedRoomUseCases::complete_caught_up_device_losses`]); else the
-/// next equal digest from a peer of another account does. A failure is
-/// logged: that digest retries it.
-fn complete_device_losses(app: &Arc<HubApp>, device: &DeviceKeyBundle, room_id: RoomId) {
-    let Some(now_ms) = current_time_ms() else {
-        tracing::warn!(room = ?room_id, "scoped sweep: the local clock is unavailable");
-        return;
-    };
-    if let Err(error) = app
-        .scoped_rooms()
-        .complete_caught_up_device_losses(device, room_id, now_ms)
-    {
-        tracing::warn!(room = ?room_id, ?error, "scoped sweep: stating the device losses failed");
     }
 }
 
@@ -1702,8 +1678,7 @@ fn unreached_revocations(
         let Some(author_account_id) = revocation_author(store, scopes, revocation_id)? else {
             continue;
         };
-        let own_chains =
-            author_account_id == subject_account_id && state.device_loss(revocation_id).is_none();
+        let own_chains = author_account_id == subject_account_id;
         let reached = own_chains
             || state
                 .channel_access(author_account_id, channel_id)

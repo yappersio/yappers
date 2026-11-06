@@ -761,7 +761,7 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
     assert_eq!(running.get(&space), Some(&2), "two windows in flight");
     assert_eq!(pulls_written(&mut frames), 2);
 
-    probe.end(&owner.app, room_id, peer, &owner.device, space, 256, false);
+    probe.end(&owner.app, room_id, peer, space, 256, false);
     probe
         .advance(&owner.app, room_id, &queue)
         .expect("advance the pulls");
@@ -771,7 +771,7 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
         "a window replaces it"
     );
     assert_eq!(pulls_written(&mut frames), 1);
-    probe.end(&owner.app, room_id, peer, &owner.device, space, 12, true);
+    probe.end(&owner.app, room_id, peer, space, 12, true);
     probe
         .advance(&owner.app, room_id, &queue)
         .expect("advance the pulls");
@@ -781,7 +781,7 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
         "no window follows the last"
     );
     assert_eq!(pulls_written(&mut frames), 0);
-    probe.end(&owner.app, room_id, peer, &owner.device, space, 0, true);
+    probe.end(&owner.app, room_id, peer, space, 0, true);
     assert!(
         probe
             .parks(owner.app.store(), &channel_scope)
@@ -798,8 +798,8 @@ async fn pulls_run_the_space_first_and_at_most_four_with_two_windows_each() {
     assert_eq!(pulls_written(&mut frames), 8);
 
     for topic in running.keys() {
-        probe.end(&owner.app, room_id, peer, &owner.device, *topic, 1, true);
-        probe.end(&owner.app, room_id, peer, &owner.device, *topic, 0, true);
+        probe.end(&owner.app, room_id, peer, *topic, 1, true);
+        probe.end(&owner.app, room_id, peer, *topic, 0, true);
     }
     probe
         .advance(&owner.app, room_id, &queue)
@@ -2015,7 +2015,7 @@ async fn an_empty_end_that_is_not_complete_gives_the_pull_up() {
     assert_eq!(probe.running().get(&space), Some(&2));
     assert!(probe.parks(owner.app.store(), &space_scope).expect("park"));
 
-    probe.end(&owner.app, room_id, peer, &owner.device, space, 0, false);
+    probe.end(&owner.app, room_id, peer, space, 0, false);
     assert!(probe.running().is_empty(), "the pull was given up");
     assert!(!probe.parks(owner.app.store(), &space_scope).expect("park"));
     assert!(!owner.app.scoped_room_runtime.caught_up(room_id, space));

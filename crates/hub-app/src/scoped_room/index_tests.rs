@@ -848,7 +848,6 @@ fn a_hold_writes_no_rows_and_a_snapshot_ignores_what_arrived_during_it() {
             channel_id,
             member.account_id(),
             &BTreeSet::from([incarnation]),
-            None,
         )
         .expect("read the snapshot")
     };

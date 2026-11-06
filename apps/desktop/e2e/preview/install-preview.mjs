@@ -148,6 +148,11 @@ export function installPreviewBackend({ scenario, delayMs, liveClock, crowd, voi
     // Screen sharing answers at once: a frame is pushed every few tens of milliseconds, and a
     // read latency in front of each would be a stalled encoder, not a slow network.
     if (command.startsWith("screen_share_")) return scoped.invoke(command, args);
+    // The device-message cleanup (count, then delete): twelve messages in any window.
+    if (command === "count_device_messages" || command === "delete_device_messages") {
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      return 12;
+    }
     if (restore.handles(command)) return restore.invoke(command, args);
     if (pairing.handles(command)) return pairing.invoke(command, args);
     if (deadhand.handles(command)) return deadhand.invoke(command, args);

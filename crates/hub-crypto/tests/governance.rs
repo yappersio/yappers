@@ -167,6 +167,7 @@ fn root_governance_constructors_reject_invalid_stable_endpoint_and_freeze_points
                 None,
                 GovernanceRefs::new(vec![fixture.authorize_id]).unwrap(),
                 1,
+                1,
             )
             .unwrap_err(),
         CryptoError::InvalidProtocolBody
@@ -183,6 +184,7 @@ fn root_governance_constructors_reject_invalid_stable_endpoint_and_freeze_points
             None,
             GovernanceRefs::new(vec![fixture.authorize_id]).unwrap(),
             1,
+            1,
         )
         .unwrap();
     verify_root_governance(fixture.root.account_id(), &revoke).unwrap();
@@ -198,6 +200,7 @@ fn root_governance_constructors_reject_invalid_stable_endpoint_and_freeze_points
             SparseMerkleRoot::from_bytes([9; 32]),
             None,
             GovernanceRefs::new(vec![fixture.authorize_id]).unwrap(),
+            1,
             1,
         )
         .unwrap();

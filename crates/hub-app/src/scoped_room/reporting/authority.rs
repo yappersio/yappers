@@ -96,22 +96,11 @@ pub(super) fn key_at(
     if !member_at_creation {
         return Err(ReportError::Denied);
     }
-    let losses: Vec<_> = state
-        .device_losses()
-        .filter(|(_, loss)| {
-            loss.subject_account_id == account
-                && loss.device_id == device
-                && loss.device_generation == generation
-        })
-        .collect();
-    let active = authority
-        .current_manifest()
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .any(|d| d.device_id == device && d.device_generation == generation);
-    if (!active && losses.is_empty()) || losses.iter().any(|(id, _)| !before_end(*id)) {
+    // ADR 0062: a removed device's report counts only from before its removal.
+    if authority
+        .device_removed_at(device, generation)
+        .is_some_and(|removed_at| at >= removed_at)
+    {
         return Err(ReportError::Denied);
     }
     authority

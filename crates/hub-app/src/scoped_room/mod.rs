@@ -120,6 +120,8 @@ mod denial_tests;
 // count and which attachments each message references, derived once from
 // what it decrypts and kept beside the content index.
 mod derived;
+mod device_cleanup;
+pub use device_cleanup::ScopedDeviceMessage;
 // OR-3: shows content dated ahead of this device's clock once it is due,
 // beside each scoped session runtime.
 mod due_content;

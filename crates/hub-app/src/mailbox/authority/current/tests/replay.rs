@@ -69,6 +69,7 @@ async fn an_authentic_older_snapshot_with_an_inflated_counter_cannot_roll_back_c
                 .max()
                 .unwrap()
                 + 1,
+            1,
         )
         .unwrap();
     super::union::install(&app, account, revoke);
