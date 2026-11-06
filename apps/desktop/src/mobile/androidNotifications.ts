@@ -1,3 +1,4 @@
+import { newestArrivals } from "../app/notifications/newestArrival";
 import { inboxPreferencesStore } from "../app/notifications/inboxPreferences";
 import { groupDataSnapshot, subscribeGroupData } from "../features/groups/groupData";
 import { requestAndroidNative } from "../shared/platform/androidNative";
@@ -149,6 +150,18 @@ function targetReady(session: Session, target: NoticeTarget): boolean {
     (list.status === "ready" || list.status === "refreshing")
   );
 }
+/**
+ * A tap on the content-free push hint (m12): once the mailbox fetch settles, open the newest
+ * conversation it brought; nothing new, and the app stays where it was.
+ */
+function openNewestArrival(session: Session) {
+  void newestArrivals.settled().then((target) => {
+    if (target === null || !ownsSession(session)) return;
+    if (!session.pending.some((held) => encodeNoticeTarget(held) === encodeNoticeTarget(target)))
+      session.pending.push(target);
+    void drain(session);
+  });
+}
 async function drain(session: Session) {
   if (session.draining) {
     session.drainAgain = true;
@@ -166,6 +179,10 @@ async function drain(session: Session) {
     for (const click of clicks) {
       if (typeof click !== "object" || click === null || click.accountId !== session.accountId)
         continue;
+      if (click.newest === true) {
+        openNewestArrival(session);
+        continue;
+      }
       const target = parseNoticeTarget(click.target);
       if (
         target !== null &&

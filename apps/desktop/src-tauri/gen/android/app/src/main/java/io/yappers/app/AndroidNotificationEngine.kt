@@ -94,6 +94,13 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
           // The ready, unlocked WebView drains clicks after catch-up and on resume.
           if (!context.optBoolean("locked", true) && !context.isNull("accountId") &&
             activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) ColdPushNotifications.clearMessage(activity)
+          // A tap on the content-free cold hint names no conversation: the webview opens the
+          // newest one its mailbox fetch brings (m12), for whichever account is unlocked.
+          val newestUntil = storage.getLong("queuedNewest", 0)
+          if (newestUntil > 0 && !context.optBoolean("locked", true) && !context.isNull("accountId")) {
+            storage.edit().remove("queuedNewest").apply()
+            if (newestUntil > System.currentTimeMillis()) clicks.put(JSONObject().put("accountId", context.getString("accountId")).put("newest", true))
+          }
           val held = queued
           if (held != null && !context.optBoolean("locked", true) && !context.isNull("accountId")) {
             queued = null
@@ -289,6 +296,9 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
       else -> null
     }
   } catch (_: Exception) { null }
+
+  /** The cold hint was tapped; held ten minutes so an unlock in between still routes. */
+  fun queueNewest() { storage.edit().putLong("queuedNewest", System.currentTimeMillis() + 10 * 60 * 1000L).apply() }
 
   /** Explicit activity intent carries only an unguessable owned receipt token. */
   fun acceptIntent(intent: Intent): Boolean {

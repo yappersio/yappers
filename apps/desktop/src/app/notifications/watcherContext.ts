@@ -16,6 +16,7 @@ import type {
 } from "./notificationPreferences";
 import type { NotificationSounds } from "./notificationSounds";
 import type { Notice, NotificationCopy } from "./notificationText";
+import type { NoticeTarget } from "./noticeTarget";
 import type { OpenConversation } from "./openConversation";
 import type { OsNotifier } from "./osNotifier";
 import type { TaskbarBadge } from "./taskbarBadge";
@@ -63,6 +64,8 @@ export interface NotificationEngineDeps {
    * announced it or it is old news (`awayNews.ts`). Such news is kept silent.
    */
   awayNews?(createdAtMs: number, arrivedAtMs: number | null, runStartedAtMs: number): boolean;
+  /** Mobile only: away news that would have notified, for a tap on the push hint (m12). */
+  awayArrival?(target: NoticeTarget, createdAtMs: number): void;
   notifier: OsNotifier;
   sounds: NotificationSounds;
   badge: TaskbarBadge;
@@ -95,5 +98,10 @@ export interface WatcherContext {
   /** Runs `load` unless one for `key` is running: then it asks for one more run after it. */
   coalesce(key: string, load: () => Promise<void>): Promise<void>;
   /** A message's delivery, made silent when it is away or catch-up news (m2, m12). */
-  messageDelivery(delivery: Delivery | null, createdAtMs: number, arrivedAtMs: number | null): Delivery | null;
+  messageDelivery(
+    delivery: Delivery | null,
+    createdAtMs: number,
+    arrivedAtMs: number | null,
+    target: NoticeTarget,
+  ): Delivery | null;
 }

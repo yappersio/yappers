@@ -242,6 +242,11 @@ class MainActivity : TauriActivity() {
   private external fun nativeNetworkChanged()
 
   private fun acceptNotificationIntent(source: Intent) {
+    if (source.action == ColdPushNotifications.OPEN_NEWEST) {
+      notificationEngine?.queueNewest()
+      activeWebView?.evaluateJavascript("window.dispatchEvent(new Event('hub:notification-click'))", null)
+      return
+    }
     if (source.action == ColdPushNotifications.OPEN) {
       val token = source.getStringExtra(AndroidNotificationEngine.TOKEN_EXTRA) ?: ""
       if (ColdPushNotifications.beginAccept(this, token)) pendingColdAnswer = token

@@ -4,6 +4,7 @@ import { inboxCopy } from "./inboxCopy";
 import { playsLocalNotificationSound } from "./notificationDeliveryPolicy";
 import { createInboxDeliverySink } from "./inboxDeliverySink";
 import { createAwayWindows } from "./awayNews";
+import { newestArrivals } from "./newestArrival";
 import { logoNotification as inboxLogoNotice } from "../../shared/ui/brand/logoMotionSignals";
 // The notification engine on the real app (plan slice T5): the stores, bridge calls and outputs
 // `createNotificationEngine` takes, wired to the desktop. The only module of the feature that
@@ -81,6 +82,7 @@ export function createDesktopNotificationEngine(
     awayNews: away
       ? (createdAtMs, arrivedAtMs, runStartedAtMs) => away.isAway(createdAtMs, arrivedAtMs, runStartedAtMs)
       : undefined,
+    awayArrival: away ? (target, createdAtMs) => newestArrivals.note(target, createdAtMs) : undefined,
     environment,
     preferences: notificationPreferencesStore,
     queryStore: scopedSpaceQueryStore,
@@ -134,6 +136,7 @@ export function createDesktopNotificationEngine(
           mobile: isMobileRuntime(),
         }),
       );
+      newestArrivals.reset();
       engine.start(accountId);
     },
     stop() {
