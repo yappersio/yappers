@@ -958,17 +958,18 @@
     color: var(--hub-text-disabled);
   }
 
-  /* .ch: 32 px, margin 1 10 (collapsing into a 33 px pitch), padding 0 8 0 12, radius 9 */
+  /* .ch: 32 px, margin 1 10 (collapsing into a 33 px pitch), padding 0 12, radius 9 */
   .hub-scope-channel-list.hub-part-rows {
     gap: 1px;
     padding-block-start: 1px;
   }
 
+  /* Counts and voice flags end under the "+", as far in as the rows' ink starts (#87). */
   .hub-scope-channel-row.hub-part-link {
     gap: 10px;
     block-size: 32px;
     margin: 0 10px;
-    padding: 0 8px 0 12px;
+    padding: 0 12px;
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);
@@ -1355,7 +1356,7 @@
     gap: 10px;
     block-size: 34px;
     margin-block: 0;
-    padding: 0 24px 0 10px;
+    padding: 0 7px 0 10px;
     border-radius: var(--hub-radius-row);
     color: var(--hub-text-secondary);
     font: var(--hub-type-nav-item);

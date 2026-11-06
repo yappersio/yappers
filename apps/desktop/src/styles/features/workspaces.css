@@ -13,7 +13,9 @@
      keyboard moves focus through its controls. */
   .workspace-material.is-focused::before { box-shadow:inset 0 0 0 var(--hub-line-width,1px) color-mix(in srgb,var(--hub-focus-ring) 55%,transparent); }
   .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"]))::before { box-shadow:inset 0 0 0 var(--hub-focus-width,2px) var(--hub-focus-ring); }
-  .workspace-window { z-index:2; display:flex; flex-direction:column; overflow:hidden; min-height:0; background:none; outline:none; container-type:inline-size; }
+  /* Each window is its own layout and paint island: a new frame (the column folding, #110) re-lays
+     out that window alone. */
+  .workspace-window { z-index:2; display:flex; flex-direction:column; overflow:hidden; min-height:0; background:none; outline:none; container-type:inline-size; contain:layout paint style; }
   .workspace-material.is-floating { z-index:var(--workspace-floating-layer,30); box-shadow:var(--hub-shadow-float); }
   .workspace-window.is-floating { z-index:calc(var(--workspace-floating-layer,30) + 1); }
   .workspace-material.is-moving,.workspace-material.is-moving.is-focused { z-index:80; box-shadow:var(--hub-shadow-float); }

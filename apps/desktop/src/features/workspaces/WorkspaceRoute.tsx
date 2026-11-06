@@ -93,6 +93,9 @@ export function WorkspaceRoute(props: Props) {
   const stage = useRef<HTMLDivElement | null>(null);
   const [bounds, setBounds] = useState<WorkspaceRect>({ x: 0, y: 0, width: 1200, height: 800 });
   const [gap, setGap] = useState(8);
+  // The handlers the windows hold read the stage's size here, so a new size (the column folding,
+  // a window resize) re-renders no window (#110).
+  const geometry = useRef({ bounds, gap }); geometry.current = { bounds, gap };
   const [menu, setMenu] = useState<MenuSession | null>(null);
   const [picker, setPicker] = useState<{ anchor: HTMLElement | null; direction: WorkspaceDirection; anchorId?: string; dockEdge?: WorkspaceDockEdge } | null>(null);
   const [pickerQuery, setPickerQuery] = useState("");
@@ -166,6 +169,7 @@ export function WorkspaceRoute(props: Props) {
   const openPicker = useCallback((anchor: HTMLElement | null, direction: WorkspaceDirection = "auto", anchorId?: string, dockEdge?: WorkspaceDockEdge) => { if (!isCurrentOwner(owner)) return; setMenu(null); setPickerQuery(""); setPicker({ anchor, direction, anchorId, dockEdge }); }, [isCurrentOwner, owner]);
   const openSource = useCallback((source: WorkspaceSource, sourceTitle?: string, direction?: WorkspaceDirection, anchorId?: string, trigger?: HTMLElement, dockEdge?: WorkspaceDockEdge) => {
     if (!isCurrentOwner(owner)) return false;
+    const { bounds, gap } = geometry.current;
     const from = trigger?.getBoundingClientRect(), stageRect = stage.current?.getBoundingClientRect();
     pendingOrigin.current = from && stageRect ? { x: from.left - stageRect.left, y: from.top - stageRect.top, width: from.width, height: from.height } : null;
     const id = workspaceStore.addWindow(source, { workspaceId: owner.workspaceId, title: sourceTitle, direction: direction ?? nextDirection.current, anchorId, dockEdge, bounds, gap });
@@ -173,7 +177,7 @@ export function WorkspaceRoute(props: Props) {
     if (!id) { toast.show({ tone: "info", title: text.limit, owner: "workspace" }); return false; }
     if (from && stageRect) origins.current.rects.set(id, { x: from.left - stageRect.left, y: from.top - stageRect.top, width: from.width, height: from.height });
     nextDirection.current = "auto"; setPicker(null); setMenu(null); focusWindow(id, true); return true;
-  }, [bounds, gap, focusWindow, text.limit, isCurrentOwner, owner]);
+  }, [focusWindow, text.limit, isCurrentOwner, owner]);
   const openConversationSource = useCallback((source: ConversationSource) => openSource(source), [openSource]);
   const selectWorkspace = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
@@ -190,26 +194,27 @@ export function WorkspaceRoute(props: Props) {
     workspaceStore.closeWindow(id, before.id);
     setMenu(null);
     requestAnimationFrame(() => { if (!isCurrentOwner(owner)) return; const next = workspaceStore.getSnapshot().document.workspaces[owner.workspaceId].focusedId; if (next) focusWindow(next, true); else stage.current?.focus(); });
-    toast.show({ tone: "info", title: text.close, owner: "workspace", action: { label: locale === "tr" ? "Geri al" : "Undo", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.updateWorkspace(owner.workspaceId, current => current.windows[id] ? current : insertWindow(current, before.windows[id], { bounds, gap })); } } });
-  }, [bounds, gap, focusWindow, locale, text.close, isCurrentOwner, owner]);
+    toast.show({ tone: "info", title: text.close, owner: "workspace", action: { label: locale === "tr" ? "Geri al" : "Undo", onAction: () => { if (isCurrentOwner(owner)) workspaceStore.updateWorkspace(owner.workspaceId, current => current.windows[id] ? current : insertWindow(current, before.windows[id], geometry.current)); } } });
+  }, [focusWindow, locale, text.close, isCurrentOwner, owner]);
   const promote = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
     const before = activeWorkspace.current;
-    const next = before.promoted?.id === id ? restorePromotion(before) : promoteWindow(before, id, bounds, gap);
+    const next = before.promoted?.id === id ? restorePromotion(before) : promoteWindow(before, id, geometry.current.bounds, geometry.current.gap);
     if (next === before && Object.keys(before.windows).length > 1) toast.show({ tone: "info", title: text.noPromotion, owner: "workspace" });
     else commit(next);
     setMenu(null); focusWindow(id, true);
-  }, [bounds, gap, commit, focusWindow, text.noPromotion, isCurrentOwner, owner]);
+  }, [commit, focusWindow, text.noPromotion, isCurrentOwner, owner]);
   const toggleWindowFloating = useCallback((id: string) => {
     if (!isCurrentOwner(owner)) return;
     gestures.cancel();
-    workspaceStore.updateWorkspace(owner.workspaceId, current => toggleFloating(current, id, bounds));
+    workspaceStore.updateWorkspace(owner.workspaceId, current => toggleFloating(current, id, geometry.current.bounds));
     setMenu(null); focusWindow(id, true);
-  }, [bounds, gestures.cancel, focusWindow, isCurrentOwner, owner]);
+  }, [gestures.cancel, focusWindow, isCurrentOwner, owner]);
   const showInspector = useCallback((id: string, kind: "members" | "pins" | "files", trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; focusWindow(id); setMenu(null); setAppearance(null); setInspector({ id, kind, trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, focusWindow, isCurrentOwner, owner]);
   const closeInspector = useCallback(() => { if (!isCurrentOwner(owner)) return; const trigger = inspector?.trigger; setInspector(null); requestAnimationFrame(() => { if (isCurrentOwner(owner) && trigger?.isConnected) trigger.focus(); }); }, [inspector, isCurrentOwner, owner]);
   const showAppearance = useCallback((trigger: HTMLElement | null) => { if (!isCurrentOwner(owner)) return; setMenu(null); setInspector(null); setAppearance({ sessionId: allocateAppearanceSessionId(), trigger }); requestAnimationFrame(() => { if (isCurrentOwner(owner)) contextColumn.reveal(); }); }, [contextColumn, isCurrentOwner, owner]);
   const closeAppearance = useCallback(() => { const trigger = appearance?.trigger; setAppearance(null); requestAnimationFrame(() => { if (isCurrentOwner(owner) && trigger?.isConnected) trigger.focus(); }); }, [appearance, isCurrentOwner, owner]);
+  const showMembers = useCallback((id: string, trigger: HTMLElement) => showInspector(id, "members", trigger), [showInspector]);
   const showMenu = useCallback((id: string | undefined, event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>) => {
     event.preventDefault(); event.stopPropagation(); gestures.cancel();
     if (!isCurrentOwner(owner)) return;
@@ -412,7 +417,7 @@ export function WorkspaceRoute(props: Props) {
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
         {/* Keep mounted frames in identity order: moving keyed DOM nodes interrupts their native animations. */}
-        {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={(windowId, trigger) => showInspector(windowId, "members", trigger)} />; })}
+        {Object.keys(gestures.presentation.windows).filter(id => gestures.projection.rects.has(id)).map(id => { const item = gestures.presentation.windows[id]; const rect = gestures.projection.rects.get(id); if (!item || !rect) return null; const meta = metadata.get(sourceKey(item.source)); return <WorkspaceWindow key={`${workspace.id}:${id}`} window={item} title={meta?.title ?? item.title ?? text.unavailable} subtitle={meta?.subtitle} focused={workspace.focusedId === id} floating={Boolean(gestures.presentation.floating[id])} floatingLayer={floatingLayers.get(id)} moving={gestures.movingId === id} {...props} text={text} onFocus={focusWindow} onMove={gestures.move} onPromote={promote} onToggleFloating={toggleWindowFloating} onClose={closeWindow} onMenu={showMenu} onOpenSource={openConversationSource} onMembers={showMembers} />; })}
         {gestures.guide && <WorkspaceDropGuide rect={gestures.guide.rect} zone={gestures.guide.intent.zoneRect} label={dropLabel}
           kind={gestures.guide.intent.target.kind} edge={gestures.guide.intent.target.edge} />}
         {!gestures.active && gestures.projection.splits.map(split => <button key={split.id} type="button" className={`workspace-separator is-${split.axis}`} role="separator" aria-label={split.axis === "x" ? text.resizeColumn : text.resizeRow} aria-orientation={split.axis === "x" ? "vertical" : "horizontal"} aria-valuenow={Math.round(split.ratio * 100)} aria-valuemin={Math.round(split.min / split.span * 100)} aria-valuemax={Math.round(split.max / split.span * 100)} style={split.axis === "x" ? { left: split.rect.x + split.cut + (workspace.gaps ? gap / 2 : 0) - 5, top: split.rect.y, width: 10, height: split.rect.height } : { left: split.rect.x, top: split.rect.y + split.cut + (workspace.gaps ? gap / 2 : 0) - 5, height: 10, width: split.rect.width }} onPointerDown={event => gestures.split(split, event)} onKeyDown={event => { if (event.key.startsWith("Arrow")) { event.preventDefault(); event.stopPropagation(); editSplit(split, event.key === "ArrowLeft" || event.key === "ArrowUp" ? -.05 : .05); } }} onContextMenu={event => { event.preventDefault(); setMenu({ split: split.id, anchor: event.currentTarget, position: { x: event.clientX, y: event.clientY } }); }} />)}

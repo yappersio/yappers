@@ -254,7 +254,8 @@
   :root:has(.mobile-shell) :is(.inbox-toolbar, .inbox-group) {
     padding-inline: var(--hub-space-4);
   }
-  :root:has(.mobile-shell) .inbox-unread-dot { inset-inline-start: var(--hub-space-1-5); }
+  /* The dot keeps the desktop's gap before the icon. */
+  :root:has(.mobile-shell) .inbox-unread-dot { inset-inline-start: var(--hub-space-1); }
   @media (max-width: 360px) {
     :root:has(.mobile-shell) .inbox-title { -webkit-line-clamp: 3; }
   }

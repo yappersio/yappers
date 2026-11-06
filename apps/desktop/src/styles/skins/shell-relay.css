@@ -1221,10 +1221,10 @@
   content: none;
 }
 
+/* It fills the card inside its edge, so both its sides stop on the card's border alike. */
 .hub-exp-relay .hub-scope-space-peek.hub-part-root {
   display: grid;
   gap: 6px;
-  width: 256px;
   padding: 0 0 12px;
   background: var(--hub-surface-chrome-solid);
   --hub-cut-tl: 0px;
