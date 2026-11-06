@@ -322,6 +322,272 @@ async fn a_restored_device_that_removed_the_creator_device_still_takes_its_space
     let _ = restored_runtime.shutdown().await;
 }
 
+/// A Space the account created is recorded in its directory hinting at nobody; once a member
+/// joined, the next upkeep restates the record with that member, so the account's other
+/// devices have someone to fetch the Space from.
+#[tokio::test(start_paused = true)]
+async fn an_account_created_spaces_record_hints_at_a_member_once_one_joined() {
+    let owner = Device::create("t63-hints-owner").await;
+    let member = Device::create("t63-hints-member").await;
+    let base = test_now_ms();
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base)
+        .expect("create space")
+        .room_id;
+    record_directory(&owner);
+    assert!(
+        bootstrap(&owner, room_id).is_empty(),
+        "nobody to hint at yet"
+    );
+    register(&owner, &member, room_id);
+    register(&member, &owner, room_id);
+    admit(&owner, &member, room_id, base + 20);
+    record_directory(&owner);
+    assert_eq!(bootstrap(&owner, room_id), vec![member.account_id()]);
+    // Restated once: a record that hints at someone is kept as it is.
+    assert_eq!(record_directory(&owner), 0);
+}
+
+/// The account's old device created a Space before its member joined, then restated its
+/// record with that member; a device restored from the seed, the old device gone for good,
+/// dials that member and takes the Space.
+#[tokio::test(start_paused = true)]
+async fn a_restored_device_takes_an_account_created_space_from_its_restated_hint() {
+    let seed = fresh_seed();
+    let old = Device::import("t63-restated-old", &seed).await;
+    let restored = Device::import("t63-restated-new", &seed).await;
+    let member = Device::create("t63-restated-member").await;
+    pair(&old, &restored);
+    let base = test_now_ms();
+    let rooms = old.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&old.device, "Space", base)
+        .expect("create space")
+        .room_id;
+    record_directory(&old);
+    register(&old, &member, room_id);
+    register(&member, &old, room_id);
+    admit(&old, &member, room_id, base + 20);
+    record_directory(&old);
+    sync_account_core(&old, &restored);
+    assert!(bootstrap(&restored, room_id).contains(&member.account_id()));
+    assert!(holds_nothing(&restored, room_id));
+
+    // The old device stays offline: nothing listens at its endpoint.
+    let network = MemoryNetwork::new();
+    let restored_runtime = spawn_runtime(&restored, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    wait_for(|| {
+        governance::state(&restored.app, room_id)
+            .is_ok_and(|state| state.is_member(member.account_id()))
+    })
+    .await;
+    assert!(lists_space(&restored, room_id));
+    let _ = member_runtime.shutdown().await;
+    let _ = restored_runtime.shutdown().await;
+}
+
+/// The account's old device created a Space, recorded it hinting at nobody, and went for good
+/// before any upkeep could restate the record once a member joined. A device restored from the
+/// seed (a double wipe: no sibling left to ask) still takes the Space: with no member to dial
+/// it dials the account's friends, and the friend who is a member brings the Space.
+#[tokio::test(start_paused = true)]
+async fn a_restored_device_takes_an_unhinted_account_created_space_from_a_friend() {
+    let seed = fresh_seed();
+    let old = Device::import("t63-friend-old", &seed).await;
+    let restored = Device::import("t63-friend-new", &seed).await;
+    let (member_seed, stranger_seed) = (fresh_seed(), fresh_seed());
+    let member = Device::import("t63-friend-member", &member_seed).await;
+    let stranger = Device::import("t63-friend-stranger", &stranger_seed).await;
+    pair(&old, &restored);
+    let base = test_now_ms();
+    let rooms = old.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&old.device, "Space", base)
+        .expect("create space")
+        .room_id;
+    record_directory(&old);
+    register(&old, &member, room_id);
+    register(&member, &old, room_id);
+    admit(&old, &member, room_id, base + 20);
+    sync_account_core(&old, &restored);
+    assert!(bootstrap(&restored, room_id).is_empty(), "nobody is hinted");
+    assert!(holds_nothing(&restored, room_id));
+    // The backup brought the friends back: a member, and a friend outside the Space.
+    for (device, words) in [
+        (&restored, &seed),
+        (&member, &member_seed),
+        (&stranger, &stranger_seed),
+    ] {
+        let operations = device
+            .app
+            .current_manifest_authority(device.account_id())
+            .unwrap()
+            .operations()
+            .to_vec();
+        crate::friend_test_support::install_local(
+            &device.app,
+            &AccountMnemonic::import(words).unwrap(),
+            &device.device,
+            &operations,
+        );
+    }
+    befriend(&restored, &stranger);
+    befriend(&restored, &member);
+    let friends =
+        crate::account_restore::friends::accepted_contacts(&restored.app, restored.account_id())
+            .unwrap_or_default();
+    assert!(
+        friends.contains(&member.account_id()) && friends.contains(&stranger.account_id()),
+        "{friends:?}"
+    );
+
+    // The old device stays offline: nothing listens at its endpoint.
+    let network = MemoryNetwork::new();
+    let restored_runtime = spawn_runtime(&restored, &network);
+    let stranger_runtime = spawn_runtime(&stranger, &network);
+    // The member only answers: in a large Space nobody dials a member's new device, so the
+    // restored device's own dial is what must find the member.
+    let member_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&member.app),
+        member.identity,
+        Arc::clone(&member.device),
+        MemoryNetwork::new().dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    wait_for(|| {
+        governance::state(&restored.app, room_id)
+            .is_ok_and(|state| state.is_member(member.account_id()))
+    })
+    .await;
+    assert!(lists_space(&restored, room_id));
+    assert!(
+        holds_nothing(&stranger, room_id),
+        "a friend outside the Space learns nothing of it"
+    );
+    let _ = member_runtime.shutdown().await;
+    let _ = stranger_runtime.shutdown().await;
+    let _ = restored_runtime.shutdown().await;
+}
+
+/// This device's signed hub card, naming its account's current manifest.
+fn card(device: &Device) -> hub_core::hub_card::HubCard {
+    let authority = device
+        .app
+        .current_manifest_authority(device.account_id())
+        .unwrap();
+    let mut operations = authority.operations().to_vec();
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    device
+        .device
+        .sign_hub_card(hub_core::hub_card::HubCardUnsigned {
+            ext: Default::default(),
+            version: WireVersion::new(),
+            account_id: device.account_id(),
+            rotation_epoch: 1,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.device.generation(),
+            signer_public_key: device.device.signing_key().public_key(),
+            iroh_endpoint_id: device.endpoint_id(),
+            route: None,
+            manifest_id: authority.manifest().manifest_id,
+            manifest_generation: authority.manifest().id_body.generation,
+            inline_manifest_proof: Some(
+                hub_core::manifest::ManifestProofBytes::new(
+                    encode_canonical_body(&hub_core::manifest::ManifestGovernanceProof {
+                        ext: Default::default(),
+                        version: WireVersion::new(),
+                        manifest: hub_core::codec::CanonicalBytes::from_value(
+                            &(authority.manifest().clone()),
+                        )
+                        .unwrap(),
+                        governance_operations: hub_core::manifest::GovernanceProofOperations::new(
+                            operations,
+                        )
+                        .unwrap(),
+                        checkpoint: None,
+                    })
+                    .unwrap(),
+                )
+                .unwrap(),
+            ),
+        })
+        .unwrap()
+}
+
+/// `requester` asks `accepter`'s account for friendship and `accepter` accepts: both see each
+/// other as accepted contacts.
+fn befriend(requester: &Device, accepter: &Device) {
+    let authority = |device: &Device| {
+        device
+            .app
+            .current_manifest_authority(device.account_id())
+            .unwrap()
+    };
+    crate::friend_test_support::know_peer(&requester.app, &accepter.app);
+    let requested = requester
+        .app
+        .friend_authoring()
+        .request(
+            Arc::clone(&requester.device),
+            authority(requester),
+            &card(requester),
+            &card(accepter),
+            hub_core::friend::FriendDisplayName::new("Peer".to_owned()).unwrap(),
+            test_now_ms(),
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    crate::friend_test_support::install_peer_card(
+        &accepter.app,
+        &card(requester),
+        authority(requester).operations(),
+    );
+    crate::friend_test_support::admit_request(
+        &accepter.app,
+        &accepter.device,
+        &requested.request,
+        authority(requester).operations(),
+        test_now_ms(),
+    )
+    .unwrap();
+    let accepted = accepter
+        .app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&accepter.device),
+            authority(accepter),
+            &card(accepter),
+            requester.account_id(),
+            requested.request_id,
+            test_now_ms(),
+            &mut hub_crypto::OsEntropy,
+        )
+        .unwrap();
+    let decision = &accepted.decision.authority;
+    let mut pages =
+        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(decision).unwrap();
+    accepted
+        .authority_plan
+        .for_each_page(|page| pages.accept_page(page).unwrap())
+        .unwrap();
+    pages.accept_eof().unwrap();
+    crate::FriendRequestIngress::new_with_authority(
+        Arc::clone(&requester.app),
+        Arc::clone(&requester.device),
+        authority(requester),
+    )
+    .unwrap()
+    .receive_with_finalized_authority(
+        hub_net::AuthenticatedTransportPeer::from_endpoint_id(accepter.endpoint_id()),
+        hub_net::FriendControlBody::decision(accepted.decision.clone()),
+        &pages.finalize().unwrap(),
+    )
+    .unwrap();
+}
+
 async fn write(send: &mut hub_net::ScopedSendStream, kind: RoomScopedFrameKind) {
     let body = encode_canonical_body(&RoomScopedFrame {
         version: WireVersion::new(),

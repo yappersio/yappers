@@ -133,6 +133,17 @@ impl HubApp {
             self.publish_state_invalidation(local, [crate::StateInvalidationScope::BackupBuddies]);
     }
 
+    /// #58/#59: whether this device holds its backups back -- restored from the recovery words,
+    /// its backup search still open -- so a backup to the buddies has nothing to do yet: its
+    /// still empty account is never sealed, let alone handed out.
+    pub fn backups_held_back_for_restore(&self) -> bool {
+        self.store()
+            .local_identity()
+            .ok()
+            .flatten()
+            .is_some_and(|identity| self.restore_backup_search_open(identity))
+    }
+
     /// Keeps `file` -- a backup this account's unlocked root just sealed -- as the newest copy
     /// this device hands out to its buddies. #58/#59: a device restored from the recovery
     /// words hands out nothing while its backup search is open, so its still empty account
