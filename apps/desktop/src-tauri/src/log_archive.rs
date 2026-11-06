@@ -112,7 +112,9 @@ pub async fn diagnostics_archive(
     report: String,
 ) -> Result<tauri::ipc::Response, DiagnosticsArchiveError> {
     if report.len() > MAX_REPORT_BYTES {
-        return Err(DiagnosticsArchiveError::new("save_logs_diagnostics_too_large"));
+        return Err(DiagnosticsArchiveError::new(
+            "save_logs_diagnostics_too_large",
+        ));
     }
     let archive = tokio::task::spawn_blocking(move || {
         let logs = crate::log_capture::export_snapshot()?;

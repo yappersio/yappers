@@ -84,7 +84,10 @@ fn a_diagnostics_report_rides_in_its_own_redacted_file() {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes.into_inner())).unwrap();
     assert_eq!(zip.len(), 3);
     let mut text = String::new();
-    zip.by_name("diagnostics.txt").unwrap().read_to_string(&mut text).unwrap();
+    zip.by_name("diagnostics.txt")
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
     assert!(text.starts_with("Diagnostics\n"));
     assert!(!text.contains("short-test-token"));
     assert!(zip.by_name("app.log").is_ok());
