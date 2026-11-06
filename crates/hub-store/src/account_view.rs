@@ -2425,6 +2425,15 @@ impl From<crate::peer_governance::PeerGovernanceStoreError> for AccountViewCheck
     }
 }
 
+/// Test-only: a write of `account_id`'s account-view evidence that changes none of it, which drops
+/// the stored view as every evidence write does.
+#[cfg(any(test, feature = "test-support"))]
+pub fn touch_account_evidence_for_test(store: &Store, account_id: AccountId) {
+    let write = store.database().begin_write().unwrap();
+    crate::account_evidence::touch_in_write(&write, account_id).unwrap();
+    write.commit().unwrap();
+}
+
 /// Installs trusted projection fixtures with the same certificate/fences as real publication.
 #[cfg(any(test, feature = "test-support"))]
 pub fn install_account_checkpoint_for_test(store: &Store, checkpoint: &AccountViewCheckpoint) {
