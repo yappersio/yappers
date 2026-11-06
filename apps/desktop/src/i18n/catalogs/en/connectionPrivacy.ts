@@ -9,7 +9,7 @@ export const connectionPrivacyMessages = {
   "private": "Private",
   "privateIp": "Hides your IP from others",
   "privateRelay": "Always via a Yappers relay",
-  "privateSpeed": "Calls and files can be slower",
+  "privateSpeed": "Calls and screen shares may lose quality and FPS; files may be slower",
   "privateDefaults": "Previews and wake-up push start off",
   "footer": "You can change this later in Settings → Privacy.",
   "device": "This device’s connection",

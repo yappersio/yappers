@@ -18,8 +18,8 @@ export function HomePanel({
   children,
 }: {
   id: string;
-  /** Which panel: Home's code, attention and devices; the Devices page's map and connections. */
-  panel: "code" | "attention" | "devices" | "device-map" | "connections";
+  /** Which panel: Home's code, attention, recent activity and devices; the Devices page's map and connections. */
+  panel: "code" | "attention" | "recent" | "devices" | "device-map" | "connections";
   icon: ReactNode;
   title: string;
   /** A count or a link at the header's end. */

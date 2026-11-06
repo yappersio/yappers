@@ -26,7 +26,6 @@ import {
 } from "../../state/utility/utilityStore";
 import { personCallLinesNow } from "../calls/callImpact";
 import { deviceDisplayName } from "../devices/deviceModel";
-import { initialFriendRequestSession } from "./friendRequestSession";
 import { buildPeopleLibrary, countIncomingFriendRequests } from "./peopleModel";
 import { PeopleList, type PeopleCollection } from "./PeopleList";
 import { PeopleNav } from "./PeopleNav";
@@ -75,10 +74,7 @@ export function PeopleLibrary({
   const [highlightedContactId, setHighlightedContactId] = useState<string | null>(null);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
   const context = useContextColumn();
-  const sessionAccountId = usePeopleSessionStore((state) => state.accountId);
-  const storedRequestSession = usePeopleSessionStore((state) => state.request);
   const relationship = usePeopleSessionStore((state) => state.relationship);
-  const requestSession = sessionAccountId === accountId ? storedRequestSession : initialFriendRequestSession;
   const openModal = useUtilityStore((state) => state.openModal);
   const confirm = useConfirm();
   const memberNames = useKnownMemberNames();
@@ -251,7 +247,6 @@ export function PeopleLibrary({
         library={library}
         query={query}
         onQueryChange={setQuery}
-        requestSession={requestSession}
         relationship={relationship}
         highlightedContactId={highlightedContactId}
         onHighlightChange={setHighlightedContactId}

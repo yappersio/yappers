@@ -1249,6 +1249,15 @@
   transition: box-shadow var(--hub-motion-control) var(--hub-ease-standard);
 }
 
+/* No art: a slim header, the avatar and name at the tile's top (test 0.0.1 #55). */
+.hub-scope-spaces-dashboard.hub-part-space-link[data-art="none"] {
+  min-block-size: 0;
+}
+
+.hub-scope-spaces-dashboard.hub-part-space-link[data-art="none"] > .hub-part-identity {
+  padding-block-start: var(--hub-space-3);
+}
+
 .hub-scope-spaces-dashboard.hub-part-banner {
   position: absolute;
   inset: 0;

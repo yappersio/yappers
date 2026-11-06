@@ -15,6 +15,7 @@ import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
 import { parseMailboxRouteText, type MailboxRouteTextError } from "./mailboxSettingsModel";
 import { mailboxSwitchCopy } from "./mailboxSwitchCopy";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 export type MailboxApplyError = { kind: "invalid"; error: MailboxRouteTextError } | { kind: "refused"; code: string };
 
@@ -57,7 +58,8 @@ export function MailboxSettingsView({ settings, loading, loadError, onRetry, onC
 }) {
   const { messages, locale } = useI18n();
   const text = messages.mailbox;
-  return <SettingsPage titleId="mailbox-title" title={text.title} description={text.description}>
+  return <SettingsPage titleId="mailbox-title" title={text.title} description={text.description}
+    info={<HubTermTip term="mailbox" />}>
     {loading && <p role="status">{messages.common.loading}</p>}
     {loadError !== null && <SettingsResult tone="error">{text.loadError}
       <HubButton type="button" variant="secondary" onClick={onRetry}>{messages.common.retry}</HubButton>

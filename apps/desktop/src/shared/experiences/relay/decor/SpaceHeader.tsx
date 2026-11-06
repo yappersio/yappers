@@ -20,6 +20,7 @@ import { SpaceHeaderIcon } from "../../../../features/scopedSpaces/SpaceHeaderIc
 import { SpaceHeaderPhoto } from "../../../../features/scopedSpaces/SpaceHeaderPhoto";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import type { SpaceHeaderProps } from "../../../theme/decorSlots";
+import { catalogImage } from "../../../ui/art/catalogModel";
 import { usePlaceArt } from "../../../ui/art/usePlaceArt";
 import { useAmbientLoop } from "../../../ui/motion/ambientPolicy";
 import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
@@ -50,8 +51,11 @@ export function PlaceCanvas({ place, part, portal = false }: { place: SpaceHeade
     if (element === null || key === null) return;
     const box = element.getBoundingClientRect();
     const frame = portal ? { w: window.innerWidth - box.left, h: window.innerHeight - box.top } : undefined;
-    drawCover(element, key, PLACE_FOCUS.x, PLACE_FOCUS.y, frame);
-  }, [key, size, portal]);
+    // A card of its own (the Home greeting) crops around the artwork's own focal point (test
+    // 0.0.1 #34); the portal frame keeps the jump's framing.
+    const focus = portal ? PLACE_FOCUS : catalogImage(place.id).focus;
+    drawCover(element, key, focus.x, focus.y, frame);
+  }, [key, size, portal, place.id]);
   return <canvas ref={canvas} {...anatomyProps("canvas", {
 "data-scope": "relay-place",
 "data-part": part,

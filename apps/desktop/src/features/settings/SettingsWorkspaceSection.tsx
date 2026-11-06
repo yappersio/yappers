@@ -10,8 +10,8 @@ import { useWorkspaceShortcutState, workspaceShortcutStore } from "../workspaces
 import { SettingsGroup, SettingsPage, SettingsRow } from "./SettingsPage";
 
 const COPY = {
-  en: { title: "Workspaces", keys: "Keyboard shortcuts", detail: "Choose the keys you use while a Workspace is open.", record: "Set shortcut", listening: "Press a key combination", clear: "Clear shortcut", reset: "Reset shortcuts", saved: "Shortcut saved", failed: "Couldn’t save shortcut", conflict: "That shortcut is already in use.", reserved: "Choose another key combination.", voice: "That shortcut is used for push-to-talk." },
-  tr: { title: "Çalışma alanları", keys: "Klavye kısayolları", detail: "Çalışma alanında kullanacağın tuşları seç.", record: "Kısayol ata", listening: "Tuş birleşimine bas", clear: "Kısayolu kaldır", reset: "Kısayolları sıfırla", saved: "Kısayol kaydedildi", failed: "Kısayol kaydedilemedi", conflict: "Bu kısayol zaten kullanılıyor.", reserved: "Başka bir tuş birleşimi seç.", voice: "Bu kısayol bas konuş için kullanılıyor." },
+  en: { title: "Canvas", keys: "Keyboard shortcuts", detail: "Choose the keys you use while the Canvas is open.", record: "Set shortcut", listening: "Press a key combination", clear: "Clear shortcut", reset: "Reset shortcuts", saved: "Shortcut saved", failed: "Couldn’t save shortcut", conflict: "That shortcut is already in use.", reserved: "Choose another key combination.", voice: "That shortcut is used for push-to-talk." },
+  tr: { title: "Kanvas", keys: "Klavye kısayolları", detail: "Kanvas açıkken kullanacağın tuşları seç.", record: "Kısayol ata", listening: "Tuş birleşimine bas", clear: "Kısayolu kaldır", reset: "Kısayolları sıfırla", saved: "Kısayol kaydedildi", failed: "Kısayol kaydedilemedi", conflict: "Bu kısayol zaten kullanılıyor.", reserved: "Başka bir tuş birleşimi seç.", voice: "Bu kısayol bas konuş için kullanılıyor." },
 } as const;
 
 export function SettingsWorkspaceSection({ accountId }: { accountId: string }) {

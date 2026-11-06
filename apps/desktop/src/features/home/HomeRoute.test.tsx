@@ -160,9 +160,9 @@ describe("HomeRoute hero", () => {
 });
 
 describe("HomeRoute attention", () => {
-  it("shows nothing needs you when there is no attention item", () => {
+  it("draws no attention panel when nothing needs you (test 0.0.1 #37)", () => {
     const html = render(null, [], devices(), backend());
-    expect(html).toContain("Nothing needs you");
+    expect(html).not.toContain('data-panel="attention"');
   });
 
   it("surfaces pending relationships with a Review link to People", () => {
@@ -195,7 +195,7 @@ describe("HomeRoute attention", () => {
     // deriveHomeAttention (frozen) still emits a "refreshing" item; the status
     // pill owns that state (design-system 10.10), so HomeAttention filters it.
     expect(html).not.toContain("Refreshing canonical state");
-    expect(html).toContain("Nothing needs you");
+    expect(html).not.toContain('data-panel="attention"');
   });
 });
 

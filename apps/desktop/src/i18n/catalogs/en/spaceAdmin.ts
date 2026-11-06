@@ -96,6 +96,7 @@ export const spaceAdminMessages = {
   offline: "Offline",
   lastSeen: (ago: string) => `Last seen ${ago}`,
   lastSeenNow: "Last seen just now",
+  lastSeenNowShort: "now",
   pathDirect: "direct",
   pathRelayed: "via relay",
   linkDirect: "Direct",

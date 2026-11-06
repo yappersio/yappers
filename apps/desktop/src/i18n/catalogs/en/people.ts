@@ -54,7 +54,6 @@ export const peopleMessages = {
   removeFriendDetail:
     "You'll no longer be friends. Either of you can send a new request.",
   removeFriendNotFriend: "This person isn't your friend anymore.",
-  dismissOutcome: "Dismiss",
   relationshipError: (code: string) =>
     commandErrorMessage("en", code, "people.relationshipError"),
   /** The collections' designed empty states (THEME2): a short title, one true line. */
@@ -69,74 +68,15 @@ export const peopleMessages = {
   noSearchResults: "No matching people in this group.",
   profileRequiredForRequest:
     "Set an account profile before sending a friend request.",
-  requestPending: "Sending request…",
-  requestPendingDetail:
-    "It may wait on this device until the network is ready.",
-  requestFailed: "Couldn't send the request",
-  requestOutcomeTitle: (
-    kind:
-      | "direct_verified"
-      | "mailbox_submitted"
-      | "deferred" | "direct_only"
-      | "retry_later"
-      | "degraded",
-  ): string => {
-    switch (kind) {
-      case "direct_verified":
-        return "Request delivered";
-      case "mailbox_submitted":
-        return "Request in their mailbox";
-      case "direct_only":
-        return "Waiting for your friend";
-      case "deferred":
-        return "Request queued";
-      case "retry_later":
-        return "They can't take requests right now";
-      case "degraded":
-        return "Request needs attention";
-    }
-  },
-  requestOutcomeDetail: (
-    kind:
-      | "direct_verified"
-      | "mailbox_submitted"
-      | "deferred" | "direct_only"
-      | "retry_later"
-      | "degraded",
-  ): string => {
-    switch (kind) {
-      case "direct_verified":
-        return "They received your request.";
-      case "mailbox_submitted":
-        return "Waiting in their mailbox; not confirmed yet.";
-      case "direct_only":
-        return "Your friend needs to be online. Keep Yappers open; we will retry.";
-      case "deferred":
-        return "This device will try again. Keep Yappers running.";
-      case "retry_later":
-        return "Their request list is full. Yappers sends yours again later.";
-      case "degraded":
-        return "Some request details couldn't be checked. See below.";
-    }
-  },
-  durableOutboxPending: "A request is still waiting on this device.",
-  requestIssue: (
-    issue:
-      | "receipt_unverified"
-      | "delivery_state_degraded"
-      | "network_refresh_failed"
-      | "friend_invite_preparation_failed",
-  ): string => {
-    switch (issue) {
-      case "receipt_unverified":
-        return "Delivery wasn't confirmed.";
-      case "delivery_state_degraded":
-        return "Delivery state couldn't be read.";
-      case "network_refresh_failed":
-        return "Couldn't refresh the network state.";
-      case "friend_invite_preparation_failed":
-        return "Couldn't prepare the friend invite.";
-    }
+  requestNotice: {
+    queued: {
+      title: "Request not sent yet",
+      detail: "It goes out once you're online. Keep Yappers open.",
+    },
+    retry_later: {
+      title: "They can't take requests now",
+      detail: "Yappers sends yours again later.",
+    },
   },
   sendRequest: "Send request",
   sendingRequest: "Sending…",

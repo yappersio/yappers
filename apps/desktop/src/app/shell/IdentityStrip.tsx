@@ -208,7 +208,7 @@ export function IdentityStrip({ accountId, profile, online }: IdentityStripProps
           label={text.settings}
           icon={<Settings size={15} aria-hidden="true" />}
           onClick={() =>
-            void navigate(buildSettingsRoute("appearance"), { state: productLocationState(accountId) })
+            void navigate(buildSettingsRoute("profile"), { state: productLocationState(accountId) })
           }
         />
       </div>

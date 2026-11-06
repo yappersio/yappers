@@ -41,6 +41,7 @@ import {
   SettingsRow,
   SettingsSaveBar,
 } from "./SettingsPage";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 export function ContentContributionSection() {
   const session = useCurrentSession();
@@ -191,7 +192,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
         <form data-scope="settings-contribution" data-part="form" aria-busy={saving || undefined} onSubmit={(event) => void save(event)}
           className="hub-has-scope hub-scope-settings-contribution hub-has-part hub-part-form"
         >
-          <SettingsGroup title={text.sharingTitle}>
+          <SettingsGroup title={text.sharingTitle} info={<HubTermTip term="contribution" />}>
             {/* HubSwitch already renders its own label and description (it is
                 a complete, self-labeled row by design); SettingsRow would
                 only repeat that text, so it is placed directly. */}
@@ -214,6 +215,7 @@ function BoundContentContribution({ session }: { session: CurrentSession }) {
           <SettingsGroup title={text.resources}>
             <SettingsRow
               label={text.cacheSize}
+              info={<HubTermTip term="cache" />}
               description={text.cacheSizeDetail(
                 formatBytes(settings.ciphertextBytes, localeTag, messages.common.units),
               )}

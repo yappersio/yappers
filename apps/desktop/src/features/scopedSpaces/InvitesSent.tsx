@@ -38,6 +38,7 @@ import { cancelScopedInviteAction } from "./scopedMemberActions";
 import { scopedSpaceQueryStore } from "./scopedSpaceQueryStore";
 import { sentInvites, sentInvitesAuthority, sentInvitesBinding, type SentInvite } from "./sentInvites";
 import { createSentInvitesQuery, type SentInvitesState } from "./sentInvitesQuery";
+import { clockTimeFormat } from "../../i18n/format";
 
 export interface InvitesSentProps {
   spaceId: string;
@@ -289,11 +290,10 @@ function SentInviteRow({
   const share = messages.inviteFlow.share;
   const copy = useCopyAction(share.copied);
   const remaining = remainingTime(invite.expiresAtMs, nowMs);
-  const until = new Intl.DateTimeFormat(
-    localeTag,
+  const until = (
     remaining.unit === "days" || remaining.unit === "expired"
-      ? { month: "short", day: "numeric" }
-      : { hour: "numeric", minute: "2-digit" },
+      ? new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric" })
+      : clockTimeFormat(localeTag)
   ).format(invite.expiresAtMs);
   const state =
     invite.state === "available" || invite.state === "unknown"

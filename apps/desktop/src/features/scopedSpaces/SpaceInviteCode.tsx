@@ -24,6 +24,7 @@ import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { useScopedSpaceQuery } from "./scopedSpaceQueryStore";
 import { inviteDialogJoinLinkAction } from "./scopedSpaceSettingsActions";
 import { useLocalAccountId } from "./useInviteFlow";
+import { clockTimeFormat } from "../../i18n/format";
 
 /** The QR's size beside the code in the invite dialog. */
 const INVITE_QR_SIZE = 104;
@@ -378,11 +379,10 @@ export function SpaceInviteCode({
   const code = state.code;
   const generation = generationRef.current;
   const remaining = remainingTime(code.expiresAtMs, Date.now());
-  const until = new Intl.DateTimeFormat(
-    localeTag,
+  const until = (
     remaining.unit === "days" || remaining.unit === "expired"
-      ? { month: "short", day: "numeric" }
-      : { hour: "numeric", minute: "2-digit" },
+      ? new Intl.DateTimeFormat(localeTag, { month: "short", day: "numeric" })
+      : clockTimeFormat(localeTag)
   ).format(code.expiresAtMs);
   return (
     <InviteCodeView

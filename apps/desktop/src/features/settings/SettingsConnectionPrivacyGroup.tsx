@@ -9,6 +9,7 @@ import { ConnectionPrivacyCards } from "../connectionPrivacy/ConnectionPrivacyCa
 import { connectionPrivacyStore, loadConnectionPrivacy, saveConnectionPrivacy, useConnectionPrivacy } from "../connectionPrivacy/connectionPrivacyStore";
 import { applyBehindRestartWarning, singleFlight, useNetworkRestartGuard } from "./networkRestart";
 import { SettingsGroup } from "./SettingsPage";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 
 export function SettingsConnectionPrivacyGroup() {
   const { messages, locale } = useI18n();
@@ -39,7 +40,7 @@ export function SettingsConnectionPrivacyGroup() {
       } finally { if (mounted.current) setBusy(false); }
     });
   }
-  return <SettingsGroup title={copy.device}>
+  return <SettingsGroup title={copy.device} info={<HubTermTip term="privateMode" />}>
     <span id={labelId} className="hub-visually-hidden">{copy.device}</span>
     <ConnectionPrivacyCards labelledBy={labelId} value={settings?.connectionPrivacy ?? "standard"} onChange={choice => void change(choice)} disabled={busy || settings === null} />
     {error !== null && <HubButton onClick={() => void loadConnectionPrivacy()}>{messages.common.retry}</HubButton>}

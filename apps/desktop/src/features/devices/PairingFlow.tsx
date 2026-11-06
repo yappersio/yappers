@@ -9,10 +9,12 @@ import { useAppearance } from "../../shared/theme/useAppearance";
 import type { ExperienceId } from "../../shared/theme/experiences";
 import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
 import { MobileQrScanButton } from "../../mobile/MobileQrScanButton";
+import { classifyScannedQr } from "../../mobile/qrScanModel";
 import { IOSQrScanButton } from "../../shared/platform/IOSQrScanButton";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 
@@ -37,6 +39,7 @@ export function PairDeviceModal({
   const [manual, setManual] = useState(!mobile);
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [invalidCode, setInvalidCode] = useState(false);
   const [approved, setApproved] = useState(false);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const formId = useId();
@@ -47,15 +50,28 @@ export function PairDeviceModal({
     onClose();
   }
 
-  async function submit(event: FormEvent) {
+  function submit(event: FormEvent) {
     event.preventDefault();
-    const pairingCode = payload.trim();
+    void approve(payload);
+  }
+
+  /**
+   * Approves `code` (test 0.0.1 #81): a malformed code says so at once; a well-formed one stays in
+   * the locked field while "Connecting..." runs, so the press is answered before the network is.
+   */
+  async function approve(code: string) {
+    const pairingCode = code.trim();
     if (pairingCode === "" || busy) return;
+    if (classifyScannedQr(pairingCode, "pair") === null) {
+      setErrorCode(null);
+      setInvalidCode(true);
+      return;
+    }
     const operation = beginModalAsyncOperation(sessionId);
     if (operation === null) return;
-    setPayload("");
     setBusy(true);
     setErrorCode(null);
+    setInvalidCode(false);
     try {
       const response = await approvePairing(pairingCode);
       if (
@@ -67,6 +83,7 @@ export function PairDeviceModal({
         return;
       }
       onSnapshot(response.snapshot);
+      setPayload("");
       setApproved(true);
     } catch (error) {
       setErrorCode(commandErrorCode(error));
@@ -81,7 +98,16 @@ export function PairDeviceModal({
       <HubTextArea
         ref={fieldRef}
         value={payload}
-        onChange={(event) => setPayload(event.target.value)}
+        readOnly={busy}
+        aria-invalid={invalidCode || errorCode !== null || undefined}
+        onChange={(event) => {
+          const next = event.target.value;
+          setPayload(next);
+          setInvalidCode(false);
+          setErrorCode(null);
+          // A whole code pasted or typed in goes at once: no extra press, no silent wait.
+          if (classifyScannedQr(next, "pair") !== null) void approve(next);
+        }}
         maxLength={2_048}
         rowsMin={mobile ? 2 : 3}
         rowsMax={mobile ? 4 : 8}
@@ -103,11 +129,11 @@ export function PairDeviceModal({
       contentProps={{ "data-pairing-sheet": mobile ? "" : undefined }}
       title={!approved ? messages.devices.pairNewDevice : messages.devices.pairingApproved}
       feedback={
-        errorCode === null ? undefined : (
-          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" data-selectable=""
+        errorCode === null && !invalidCode ? undefined : (
+          <p data-scope="dialog" data-part="feedback-notice" data-tone="danger" data-selectable="" role="alert"
             className="hub-has-scope hub-scope-dialog hub-has-part hub-part-feedback-notice"
           >
-            {messages.devices.error(errorCode)}
+            {errorCode === null ? messages.devices.pairingCodeInvalid : messages.devices.error(errorCode)}
           </p>
         )
       }
@@ -143,14 +169,22 @@ export function PairDeviceModal({
         <form id={formId} noValidate data-scope="dialog" data-part="form" onSubmit={(event) => void submit(event)}
           className="hub-has-scope hub-scope-dialog hub-has-part hub-part-form"
         >
-          <MobileQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
-          <IOSQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); }} />
+          <MobileQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); void approve(value); }} />
+          <IOSQrScanButton autoStart primary kind="pair" targetKey={`${accountId}:${sessionId}`} disabled={busy} onValue={(value) => { setPayload(value); setErrorCode(null); void approve(value); }} />
           <p>{messages.devices.pairingAuthorityExplanation}</p>
           {mobile ? <HubDisclosure open={manual} onOpenChange={open => {
             flushSync(() => setManual(open)); if (open) fieldRef.current?.focus({ preventScroll: true });
           }} trigger={messages.devices.pairingEnterCode}>
             {codeField}
           </HubDisclosure> : codeField}
+          {busy && (
+            <p data-scope="pairing-approve" data-part="progress" data-type="body" role="status"
+              className="hub-has-scope hub-scope-pairing-approve hub-has-part hub-part-progress"
+            >
+              <HubSpinner size={16} />
+              {messages.devices.pairingConnecting}
+            </p>
+          )}
         </form>
       ) : (
         <div className="device-governance-result" role="status">

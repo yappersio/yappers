@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { personPresenceLabel, type PersonPresence } from "./personPresence";
+import { personPresenceLabel, shortLastSeen, type PersonPresence } from "./personPresence";
 const en = { online: "Online", offline: "Offline", lastSeen: (ago: string) => `Last seen ${ago}`, lastSeenNow: "Last seen just now" };
 const tr = { online: "Çevrimiçi", offline: "Çevrimdışı", lastSeen: (ago: string) => `Son görülme ${ago}`, lastSeenNow: "Az önce görüldü" };
 const now = 1_800_000_000_000;
@@ -30,5 +30,16 @@ describe("one privacy-aware person wording", () => {
     expect(personPresenceLabel(value, null, now, "en", en).label).toBe("Offline");
     expect(personPresenceLabel({ ...value, lastSeenMs: now + 5_000 }, null, now, "en", en).label)
       .toBe("Offline · Last seen just now");
+  });
+});
+describe("the short last seen of an offline list row", () => {
+  it("is a short relative time, now under a minute, and nothing without a time", () => {
+    expect(shortLastSeen(now, now - 30_000, "en", "now")).toBe("now");
+    expect(shortLastSeen(now, now - 2 * 3_600_000, "en", "now")).toBe(
+      new Intl.RelativeTimeFormat("en", { numeric: "always", style: "narrow" }).format(-2, "hour"));
+    expect(shortLastSeen(now, now - 3 * 86_400_000, "tr", "şimdi")).toBe(
+      new Intl.RelativeTimeFormat("tr", { numeric: "always", style: "narrow" }).format(-3, "day"));
+    expect(shortLastSeen(now, null, "en", "now")).toBeNull();
+    expect(shortLastSeen(now, -1, "en", "now")).toBeNull();
   });
 });

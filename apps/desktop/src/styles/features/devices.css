@@ -464,3 +464,12 @@
   flex-direction: column;
   gap: var(--hub-space-3);
 }
+
+/* Pairing approval in progress (test 0.0.1 #81): the spinner and "Connecting..." under the code. */
+.hub-scope-pairing-approve.hub-part-progress {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin: 0;
+  color: var(--hub-text-secondary);
+}

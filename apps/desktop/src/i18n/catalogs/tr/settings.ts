@@ -123,6 +123,10 @@ export const settingsMessages: MessageCatalog["settings"] = {
   },
   profileTitle: "Profil",
 
+  profileAccountId: "Hesap kimliğin",
+  profileAccountIdCopy: "Hesap kimliğini kopyala",
+  profileAccountIdCopied: "Hesap kimliği kopyalandı",
+  profileAccountIdCopyFailed: "Kopyalanamadı. Kimliği seçip kopyala.",
   profileBanner: "Kapak",
   profileSaved: "Profil bu cihaza kaydedildi.",
   profileSavedOffline: "Tekrar çevrimiçi olunca paylaşılır.",

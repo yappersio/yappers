@@ -6,7 +6,7 @@
 // timelines and member lists).
 
 import { Ban, Fingerprint, History, Link2, TriangleAlert, UserCheck, UserX, UsersRound } from "lucide-react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../../bridge/backend";
 import type { AccountHint } from "../../../features/people/accountRelations";
@@ -32,15 +32,19 @@ const part = (name: string) => ({
   className: `hub-has-scope hub-scope-account-identity hub-has-part hub-part-${name}`,
 });
 
-/** `accountId`'s hints and code, the hints read for the decision `context` names. */
+/**
+ * `accountId`'s hints and code, the hints read for the decision `context` names. `trailing` is a
+ * profile's own chip (the "Trusted" tag), an `<li>` or nothing, right after the friendship hint.
+ */
 export function AccountIdentity({
   accountId,
   spaceId = null,
   linkOperationId = null,
   claimedName = null,
-}: { accountId: string } & AccountHintContext) {
+  trailing = null,
+}: { accountId: string; trailing?: ReactNode } & AccountHintContext) {
   const hints = useAccountHints(accountId, { spaceId, linkOperationId, claimedName });
-  return <AccountIdentityView accountId={accountId} hints={hints} />;
+  return <AccountIdentityView accountId={accountId} hints={hints} trailing={trailing} />;
 }
 
 /** A confirmation's `details` about `accountId`: its identity first, then whatever else it asks (`rest`). */
@@ -57,19 +61,27 @@ export function accountIdentityDetails(
   );
 }
 
-function AccountIdentityView({ accountId, hints }: { accountId: string; hints: readonly AccountHint[] }) {
+function AccountIdentityView({ accountId, hints, trailing }: {
+  accountId: string;
+  hints: readonly AccountHint[];
+  trailing: ReactNode;
+}) {
   const { messages } = useI18n();
   const text = messages.people.identity;
   return (
     <div {...part("root")}>
-      {hints.length > 0 && (
+      {(hints.length > 0 || trailing !== null) && (
         <ul {...part("hints")} aria-label={text.hintsLabel}>
           {hints.map((hint) => (
-            <li key={hint.kind} {...part("hint")} data-kind={hint.kind} data-tone={hintTone(hint)}>
-              {hintIcon(hint)}
-              <span {...part("hint-text")}>{hintWords(hint, text)}</span>
-            </li>
+            <Fragment key={hint.kind}>
+              <li {...part("hint")} data-kind={hint.kind} data-tone={hintTone(hint)}>
+                {hintIcon(hint)}
+                <span {...part("hint-text")}>{hintWords(hint, text)}</span>
+              </li>
+              {hint.kind === "friend" && trailing}
+            </Fragment>
           ))}
+          {!hints.some((hint) => hint.kind === "friend") && trailing}
         </ul>
       )}
       <AccountCode accountId={accountId} />

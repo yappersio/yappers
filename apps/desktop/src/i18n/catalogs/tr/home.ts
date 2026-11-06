@@ -86,7 +86,8 @@ export const homeMessages: MessageCatalog["home"] = {
     }
   },
   attention: "Bakman gerekenler",
-  attentionEmpty: "Bakman gereken bir şey yok.",
+  recentTitle: "Son hareketler",
+  recentNew: "Yeni",
   reviewAction: "İncele",
   settingsAction: "Ayarlar",
   viewActivityAction: "Etkinliği göster",

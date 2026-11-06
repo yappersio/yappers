@@ -2,7 +2,7 @@ import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { memberMenuItems, relationItem, type MemberRowContext } from "./memberRowActions";
 export { memberMenuItems, relationItem } from "./memberRowActions";
 export type { MemberRowContext } from "./memberRowActions";
-import { personPresenceLabel } from "../../shared/presence/personPresence";
+import { personPresenceLabel, shortLastSeen } from "../../shared/presence/personPresence";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import { MobileMemberRoles } from "../../mobile/MobileMemberRoles";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
@@ -111,13 +111,23 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
       : null;
 
   let status = "";
+  // Under the "Offline" heading an offline row says only when it was last seen, short; the full
+  // time is its tooltip (test 0.0.1 #28).
+  let statusDetail: string | null = null;
   if (view.isLocal) {
     status = context.hidingSelf ? admin.thisDeviceHidden : admin.thisDevice;
   } else {
     const friend = context.relationOf(view.accountId) === "accepted" ? presenceOf(view.accountId) : null;
     const scoped = view.presence === "unknown" ? null : { state: view.presence, hidden: false, lastSeenMs: view.lastSeenMs };
     const evidence = friend?.presence !== null && friend?.presence !== undefined && friend.presence.state !== "unknown" ? friend.presence : scoped;
-    if (evidence !== null) status = personPresenceLabel(evidence, friend?.chosenStatus ?? null, context.nowMs, localeTag, admin).label;
+    if (evidence !== null) {
+      const shown = personPresenceLabel(evidence, friend?.chosenStatus ?? null, context.nowMs, localeTag, admin);
+      const seenMs = evidence.hidden ? null : evidence.lastSeenMs;
+      const short = shown.dot === "offline" ? shortLastSeen(context.nowMs, seenMs, localeTag, admin.lastSeenNowShort) : null;
+      status = shown.dot === "offline" ? short ?? "" : shown.label;
+      if (short !== null && seenMs !== null) statusDetail = admin.lastSeen(
+        new Intl.DateTimeFormat(localeTag, { dateStyle: "medium", timeStyle: "short" }).format(seenMs));
+    }
   }
 
   const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
@@ -252,7 +262,7 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
           )}
           {status !== "" && (
             <HubTooltip kind="description" content={[
-              status,
+              statusDetail ?? status,
               path === null ? null : path === "direct" ? admin.pathDirect : admin.pathRelayed,
               path !== null && view.rttMs !== null ? admin.rtt(view.rttMs) : null,
             ].filter(Boolean).join(" · ")}>

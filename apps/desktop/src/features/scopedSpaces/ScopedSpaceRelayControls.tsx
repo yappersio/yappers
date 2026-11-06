@@ -17,6 +17,7 @@ import { HubSkeleton, HubSkeletonGroup } from "../../shared/ui/primitive/HubSkel
 import { HubSwitch } from "../../shared/ui/primitive/HubSwitch";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { spaceRelayTrustRow } from "./spaceRelayTrustModel";
+import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
 import "./ScopedSpaceRelayControls.css";
 
 export function ScopedSpaceRelayControls({ spaceId, spaceName, canEdit, mobile = false }: {
@@ -29,7 +30,7 @@ export function ScopedSpaceRelayControls({ spaceId, spaceName, canEdit, mobile =
       <Network size={22} aria-hidden="true" /><span>{text.title}</span><ChevronRight size={20} aria-hidden="true" />
     </button> : <div data-scope="space-settings" data-part="setting" className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting">
       <span data-scope="space-settings" data-part="setting-text" className="hub-has-scope hub-scope-space-settings hub-has-part hub-part-setting-text">
-        <b>{text.title}</b><span>{text.priority}</span>
+        <b>{text.title}<HubTermTip term="spaceRelays" /></b>
       </span>
       <HubButton variant="secondary" size="sm" onClick={() => setOpen(true)} data-space-relays-open="">
         {canEdit ? text.change : text.view}

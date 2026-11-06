@@ -13,6 +13,17 @@ export function formatNumber(
   return new Intl.NumberFormat(localeTag, { maximumFractionDigits }).format(value);
 }
 
+/**
+ * The hour and minute of a clock time in the language's own style ("2:32 PM", "14:32"): a 24-hour
+ * clock always writes two hour digits ("00:11"; test 0.0.1 #31), a 12-hour one writes the hour as
+ * the locale does. `timeZone` is an IANA name; left out, the device's own zone.
+ */
+export function clockTimeFormat(localeTag: string, timeZone?: string): Intl.DateTimeFormat {
+  const cycle = new Intl.DateTimeFormat(localeTag, { hour: "numeric" }).resolvedOptions().hourCycle;
+  const hour = cycle === "h23" || cycle === "h24" ? "2-digit" : "numeric";
+  return new Intl.DateTimeFormat(localeTag, { hour, minute: "2-digit", timeZone });
+}
+
 export function formatDateTime(value: number | null, localeTag: string): string {
   if (value === null) return "—";
   const date = new Date(value);
