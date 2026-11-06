@@ -101,7 +101,7 @@ pub async fn scoped_move_channel_and_sync(
     after_channel_id: Option<String>,
     before_channel_id: Option<String>,
     state: State<'_, DesktopState>,
-) -> Result<ScopedOperationResponse, CommandError> {
+) -> Result<crate::state::ScopedMoveAndSyncResponse, CommandError> {
     state
         .scoped_move_channel_and_sync(
             space_id,

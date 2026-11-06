@@ -243,9 +243,9 @@ pub use scoped_space_settings::{
     ScopedApproveJoinRequestResponse, ScopedCreateCategoryResponse, ScopedDenyJoinRequestResponse,
     ScopedFetchSpaceAvatarResponse, ScopedHistoryPolicyResponse, ScopedJoinGuardResponse,
     ScopedJoinLinkResponse, ScopedJoinLinksResponse, ScopedJoinPolicyResponse,
-    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedOperationResponse,
-    ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse, ScopedRedeemJoinLinkResponse,
-    ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
+    ScopedJoinRequestCountsResponse, ScopedMessageSearchResponse, ScopedMoveAndSyncResponse,
+    ScopedOperationResponse, ScopedPendingJoinRequestsResponse, ScopedPendingJoinsResponse,
+    ScopedRedeemJoinLinkResponse, ScopedSpaceAvatarImageResponse, ScopedSpaceRelaysResponse,
 };
 pub(crate) use scoped_spaces::ScopedErrorKind;
 pub use scoped_spaces::{

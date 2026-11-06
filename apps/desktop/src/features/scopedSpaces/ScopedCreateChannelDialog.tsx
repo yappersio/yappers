@@ -6,6 +6,7 @@ import { buildSpaceChannelRoute, productLocationState } from "../../app/router/r
 import type { ScopedChannelGrantee } from "../../bridge/scopedChannelAccessBridge";
 import type { ScopedRoleSummary } from "../../bridge/scopedRolesBridge";
 import type { ScopedCategorySummary, ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
+import { toast } from "../../shared/ui/overlay/toast";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubFormDialog, type FormSubmitResult } from "../../shared/ui/overlay/HubFormDialog";
 import { HubSelect } from "../../shared/ui/overlay/HubSelect";
@@ -153,6 +154,7 @@ export function ScopedCreateChannelDialog({
           case "created":
             dispatch({ kind: "created", channelId: attempt.channelId });
             if (attempt.categoryError === null) {
+              if (attempt.unsynced) toast.show({ tone: "info", title: messages.createForms.channelNotSyncedToast });
               finish(attempt.channelId);
               return { ok: true };
             }

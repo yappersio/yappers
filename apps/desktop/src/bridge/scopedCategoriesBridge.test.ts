@@ -103,8 +103,10 @@ describe("scopedMoveChannel", () => {
   });
 
   it("scopedMoveChannelAndSync moves and syncs in one command", async () => {
-    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID });
-    await scopedMoveChannelAndSync(SPACE_ID, CHANNEL_ID, CATEGORY_ID, OTHER_CHANNEL_ID, null);
+    vi.mocked(invoke).mockResolvedValue({ operationId: OPERATION_ID, synced: false });
+    await expect(
+      scopedMoveChannelAndSync(SPACE_ID, CHANNEL_ID, CATEGORY_ID, OTHER_CHANNEL_ID, null),
+    ).resolves.toEqual({ operationId: OPERATION_ID, synced: false });
     expect(invoke).toHaveBeenCalledWith("scoped_move_channel_and_sync", {
       spaceId: SPACE_ID,
       channelId: CHANNEL_ID,
@@ -115,6 +117,17 @@ describe("scopedMoveChannel", () => {
     await expect(scopedMoveChannelAndSync(SPACE_ID, CHANNEL_ID, null as never, null, null)).rejects.toThrow(
       "categoryId is invalid",
     );
+  });
+
+  it.each([
+    ["a missing synced", { operationId: OPERATION_ID }],
+    ["a non-boolean synced", { operationId: OPERATION_ID, synced: 1 }],
+    ["an extra key", { operationId: OPERATION_ID, synced: true, extra: 1 }],
+  ])("scopedMoveChannelAndSync rejects %s", async (_label, response) => {
+    vi.mocked(invoke).mockResolvedValue(response);
+    await expect(
+      scopedMoveChannelAndSync(SPACE_ID, CHANNEL_ID, CATEGORY_ID, null, null),
+    ).rejects.toThrow();
   });
 
   it("pre-validates a malformed categoryId before invoking", async () => {

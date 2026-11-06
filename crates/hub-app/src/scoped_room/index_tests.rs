@@ -3896,3 +3896,95 @@ fn a_sync_reconciles_stored_profiles_and_a_move_changes_nothing() {
         "the category's deny reaches the stored reaction"
     );
 }
+
+/// ADR 0061 review G4: a move into a category whose sync the rules refuse
+/// (the category allows a bit the mover lacks) still moves the channel; the
+/// answer says it was not synced, and the channel keeps its own.
+#[test]
+fn a_refused_sync_leaves_the_move_to_stand_alone() {
+    use super::{ScopedChannelNeighbors, roles::ScopedRoleLook};
+    use hub_core::{
+        room_permission_controls::RoomPermissionOverrideTarget, room_permissions::RoomPermissions,
+    };
+    let owner = TestAccount::create("61-g4-owner");
+    let member = TestAccount::create("61-g4-member");
+    let (room_id, channel_id) = room_with_member(&owner, &member, &[]);
+    let rooms = owner.app.scoped_rooms();
+    let role = rooms
+        .define_role(
+            owner.device(),
+            room_id,
+            "mods",
+            RoomPermissions::MANAGE_ROLES.union(RoomPermissions::MANAGE_CHANNELS),
+            ScopedRoleLook {
+                color: None,
+                badge: None,
+                hoist: false,
+            },
+            1_100,
+        )
+        .unwrap();
+    rooms
+        .assign_role(owner.device(), room_id, role, member.account_id(), 1_110)
+        .unwrap();
+    let category = rooms
+        .create_category(owner.device(), room_id, "pins", 1_120)
+        .unwrap();
+    rooms
+        .set_category_permission_override(
+            owner.device(),
+            room_id,
+            category,
+            RoomPermissionOverrideTarget::Everyone,
+            RoomPermissions::PIN_MESSAGES,
+            RoomPermissions::NONE,
+            1_130,
+        )
+        .unwrap();
+    import_governance(&owner, &member, room_id, channel_id);
+    let (_, synced) = member
+        .app
+        .scoped_rooms()
+        .move_channel_and_sync(
+            member.device(),
+            room_id,
+            channel_id,
+            category,
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_200,
+        )
+        .expect("the move stands alone");
+    assert!(!synced, "the mover lacks pin_messages");
+    let state = governance::state(&member.app, room_id).unwrap();
+    assert_eq!(
+        state
+            .channel_placement(channel_id)
+            .and_then(|placement| placement.category_id),
+        Some(category)
+    );
+    assert_eq!(state.channel_permission_source(channel_id), None);
+    // The owner, holding every bit, moves and syncs in one batch.
+    let (_, synced) = rooms
+        .move_channel_and_sync(
+            owner.device(),
+            room_id,
+            channel_id,
+            category,
+            ScopedChannelNeighbors {
+                after: None,
+                before: None,
+            },
+            1_300,
+        )
+        .unwrap();
+    assert!(synced);
+    assert_eq!(
+        governance::state(&owner.app, room_id)
+            .unwrap()
+            .channel_permission_source(channel_id),
+        Some(category)
+    );
+}

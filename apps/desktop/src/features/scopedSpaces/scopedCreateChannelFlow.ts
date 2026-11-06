@@ -159,7 +159,13 @@ export type CreateChannelAttempt =
   /** No channel was made: the dialog's feedback line. */
   | { kind: "failed"; message: string }
   /** The channel exists; a failed category move carries the words for the feedback line. */
-  | { kind: "created"; channelId: string; categoryError: string | null };
+  | {
+      kind: "created";
+      channelId: string;
+      categoryError: string | null;
+      /** The channel was moved into its category but did not take the category's permissions, though they were asked for. */
+      unsynced: boolean;
+    };
 
 /** The ids of `categoryId`'s channels, in the order the cached channel list shows them. */
 function categoryChannelIds(spaceId: string, categoryId: string): string[] {
@@ -199,18 +205,18 @@ export async function attemptCreateChannel(
     if (!made.ok) return { kind: "failed", message: text.errorMessage(made.errorCode) };
     channelId = made.channelId;
   }
-  if (state.categoryId === null) return { kind: "created", channelId, categoryError: null };
-  const move = syncWithCategory ? moveAndSyncScopedChannelAction : moveScopedChannelAction;
-  const moved = await move(
-    scopedSpaceQueryStore,
-    spaceId,
+  if (state.categoryId === null) return { kind: "created", channelId, categoryError: null, unsynced: false };
+  const neighbors = scopedChannelMoveToCategoryNeighbors(
+    categoryChannelIds(spaceId, state.categoryId),
     channelId,
-    state.categoryId,
-    scopedChannelMoveToCategoryNeighbors(categoryChannelIds(spaceId, state.categoryId), channelId),
   );
+  const moved = syncWithCategory
+    ? await moveAndSyncScopedChannelAction(scopedSpaceQueryStore, spaceId, channelId, state.categoryId, neighbors)
+    : await moveScopedChannelAction(scopedSpaceQueryStore, spaceId, channelId, state.categoryId, neighbors);
   return {
     kind: "created",
     channelId,
+    unsynced: syncWithCategory && moved.ok && "synced" in moved && !moved.synced,
     categoryError: moved.ok
       ? null
       : messages.createForms.categorySaveFailed(text.errorMessage(moved.errorCode)),

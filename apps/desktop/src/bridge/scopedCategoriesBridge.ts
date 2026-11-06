@@ -20,6 +20,7 @@ import {
   assertOptionalScopedId,
   assertScopedCursor,
   assertScopedId,
+  assertBoolean,
   exactKeys,
   parseScopedOperationResponse,
   record,
@@ -112,7 +113,9 @@ export async function scopedMoveChannel(
 /**
  * `scopedMoveChannel` into `categoryId`, and in the same batch the channel follows that category's
  * permissions when the local account holds `manage_roles` (0.0.1 test #39); without it, the move
- * alone. `categoryId` is a category here, never `null`.
+ * alone. `categoryId` is a category here, never `null`. `synced` is false when the sync was
+ * not made -- no `manage_roles`, or the Space's rules refused it (the creator lacks a bit the
+ * category allows) -- while the move itself went through.
  */
 export async function scopedMoveChannelAndSync(
   spaceId: string,
@@ -120,7 +123,7 @@ export async function scopedMoveChannelAndSync(
   categoryId: string,
   afterChannelId: string | null,
   beforeChannelId: string | null,
-): Promise<ScopedOperationResponse> {
+): Promise<ScopedMoveAndSyncResponse> {
   assertScopedId(spaceId, "spaceId");
   assertScopedId(channelId, "channelId");
   assertScopedId(categoryId, "categoryId");
@@ -132,7 +135,18 @@ export async function scopedMoveChannelAndSync(
     categoryId,
     afterChannelId,
     beforeChannelId,
-  }).then(parseScopedOperationResponse);
+  }).then((value) => {
+    const response = record(value, "Scoped move-and-sync response");
+    exactKeys(response, ["operationId", "synced"], "Scoped move-and-sync response");
+    assertScopedId(response.operationId, "operationId");
+    assertBoolean(response.synced, "Scoped move-and-sync synced");
+    return { operationId: response.operationId, synced: response.synced };
+  });
+}
+
+export interface ScopedMoveAndSyncResponse {
+  operationId: string;
+  synced: boolean;
 }
 
 export async function scopedSearchMessages(

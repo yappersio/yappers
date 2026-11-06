@@ -6913,11 +6913,17 @@ fn bundle_membership_proof_rejects_a_signed_same_sequence_alternate_branch() {
     );
 }
 
+/// A dishonest author's rewrite of a record's named authority.
+type NameRewrite = Box<dyn Fn(Vec<RoomOperationId>) -> Vec<RoomOperationId>>;
+
 // P-ROLE-PERMISSIONS-2: these fixtures sign the actual drafted header and
 // decode it back from the signed bytes; no out-of-band derived header is used.
 struct SignedPermissionStory<'a> {
     story: Story<'a>,
     evaluator: GovernanceEvaluator,
+    /// ADR 0061 review G1/G2: rewrites the named authority of the next
+    /// record, as a dishonest author would.
+    names: Option<NameRewrite>,
 }
 impl<'a> SignedPermissionStory<'a> {
     fn new(cast: &'a [Author], seed: u64, mask: RoomPermissions) -> Self {
@@ -6971,7 +6977,11 @@ impl<'a> SignedPermissionStory<'a> {
             evaluator.verdict(story.genesis),
             Some(&GovernanceVerdict::Effective)
         );
-        Self { story, evaluator }
+        Self {
+            story,
+            evaluator,
+            names: None,
+        }
     }
     fn control(
         &mut self,
@@ -6980,6 +6990,27 @@ impl<'a> SignedPermissionStory<'a> {
         control: RoomScopedControlAction,
     ) -> RoomOperationId {
         self.story.tick();
+        // A channel record is anchored under the Space's newest record, as
+        // an honest client anchors the heads it holds (ADR 0061 reads a
+        // category's overrides through the anchor).
+        let creation = matches!(
+            control.decode().unwrap(),
+            hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelCreated(_)
+        );
+        let space = super::space_scope(self.story.room());
+        let newest = self
+            .story
+            .history()
+            .iter()
+            .rev()
+            .find(|operation| operation.unsigned.id_body.scope == space)
+            .map(|operation| operation.unsigned.operation_id);
+        let control = match newest {
+            Some(newest) if channel.is_some() && !creation => {
+                control.anchored(space_anchor(vec![newest]))
+            }
+            _ => control,
+        };
         let mut draft = channel.map_or_else(
             || self.story.builder.space_draft(&control),
             |channel| self.story.builder.channel_draft(channel, &control),
@@ -7007,6 +7038,11 @@ impl<'a> SignedPermissionStory<'a> {
                 action: &action,
             })
             .unwrap();
+        let mut header = header;
+        if let Some(names) = self.names.take() {
+            header.authority =
+                BoundedVec::new(names(header.authority.as_slice().to_vec())).unwrap();
+        }
         draft.payload =
             encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
                 header,
@@ -7563,6 +7599,16 @@ fn signed_concurrent_overrides_intersect_allow_and_union_deny_in_every_arrival_o
             },
         )
         .unwrap();
+        let space = super::space_scope(history.story.room());
+        let newest = history
+            .story
+            .history()
+            .iter()
+            .rev()
+            .find(|operation| operation.unsigned.id_body.scope == space)
+            .map(|operation| operation.unsigned.operation_id)
+            .unwrap();
+        let control = control.anchored(space_anchor(vec![newest]));
         let mut draft = history.story.builder.channel_draft(channel, &control);
         let (seq, _) = history.story.next(author, &draft.scope);
         let action = control.decode().unwrap();
@@ -7610,7 +7656,11 @@ fn signed_concurrent_overrides_intersect_allow_and_union_deny_in_every_arrival_o
     }
     assert!(
         ids.iter()
-            .all(|id| history.evaluator.verdict(*id) == Some(&GovernanceVerdict::Effective))
+            .all(|id| history.evaluator.verdict(*id) == Some(&GovernanceVerdict::Effective)),
+        "{:?}",
+        ids.iter()
+            .map(|id| history.evaluator.verdict(*id))
+            .collect::<Vec<_>>()
     );
     let state = history.evaluator.current_state();
     let merged = state
@@ -8263,14 +8313,14 @@ fn a_sync_and_a_later_override_settle_in_every_arrival_order() {
         RoomPermissions::ATTACH_FILES,
         RoomPermissions::STREAM,
     );
-    // A later category edit M could not make voids nothing of M's.
+    // A later category edit within M's own bits voids nothing of M's.
     let other = history.channel();
     let synced = history.sync(2, other, Some(category));
     history.category_override(
         0,
         category,
         Target::Everyone,
-        RoomPermissions::PIN_MESSAGES,
+        RoomPermissions::ATTACH_FILES,
         RoomPermissions::NONE,
     );
     let expected: Vec<_> = [kept, allowed, synced]
@@ -8461,4 +8511,255 @@ fn as_of_judging_is_walk_free_and_survives_pruning() {
             .current_state()
             .channel_permissions(MEMBER, channel)
     );
+}
+
+/// ADR 0061 review G1: a sync naming no override version is still refused
+/// for a bit the category gives that its author lacks.
+#[test]
+fn a_sync_naming_nothing_is_refused_for_a_bit_its_author_lacks() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 767, plain_member_bits());
+    let member = history.join(2);
+    history.role_for(RoomPermissions::MANAGE_ROLES, &[(MEMBER, member)]);
+    let category = history.category();
+    history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    let channel = history.channel();
+    let version_ids: Vec<RoomOperationId> = history
+        .story
+        .history()
+        .iter()
+        .filter(|operation| {
+            matches!(
+                decode_room_scoped_control_action(operation),
+                Ok(Action::CategoryPermissionOverrideSet(_)
+                    | Action::ChannelPermissionOverrideSet(_))
+            )
+        })
+        .map(|operation| operation.unsigned.operation_id)
+        .collect();
+    history.names = Some(Box::new(move |names: Vec<RoomOperationId>| {
+        names
+            .into_iter()
+            .filter(|id| !version_ids.contains(id))
+            .collect()
+    }));
+    let sync = history.sync(2, channel, Some(category));
+    assert_eq!(
+        history.evaluator.verdict(sync),
+        Some(&GovernanceVerdict::NoEffect(
+            ScopedRejectReason::RoleGrantExceedsAuthor
+        ))
+    );
+    assert_eq!(history.source(channel), None);
+}
+
+/// ADR 0061 review G2: naming a replaced version gains nothing, for an
+/// override (A) or a sync (B): the bits are read off the versions in the
+/// record's past, never off its names.
+#[test]
+fn naming_a_replaced_version_gains_nothing() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 768, plain_member_bits());
+    let member = history.join(2);
+    history.role_for(RoomPermissions::MANAGE_ROLES, &[(MEMBER, member)]);
+    // A: V1 allowed stream, V2 took it back; M names V1 in V2's place.
+    let channel = history.channel();
+    let v1 = history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    let v2 = history.override_(
+        0,
+        channel,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+    );
+    history.names = Some(Box::new(move |names: Vec<RoomOperationId>| {
+        let mut names: Vec<RoomOperationId> = names.into_iter().filter(|id| *id != v2).collect();
+        names.push(v1);
+        names
+    }));
+    let regained = history.override_(
+        2,
+        channel,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    assert!(!history.evaluator.verdict(regained).unwrap().is_effective());
+    assert!(!history.member_holds(channel, RoomPermissions::STREAM));
+    // B: the category's current version allows stream, an old one nothing;
+    // M names the old one.
+    let category = history.category();
+    let old = history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+    );
+    let current = history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    let other = history.channel();
+    history.names = Some(Box::new(move |names: Vec<RoomOperationId>| {
+        let mut names: Vec<RoomOperationId> =
+            names.into_iter().filter(|id| *id != current).collect();
+        names.push(old);
+        names
+    }));
+    let sync = history.sync(2, other, Some(category));
+    assert!(!history.evaluator.verdict(sync).unwrap().is_effective());
+    assert_eq!(history.source(other), None);
+}
+
+/// ADR 0061 review G3: two moderators syncing one channel concurrently to
+/// two categories never judge each other, so every arrival order reaches
+/// the same verdicts and the same permissions.
+#[test]
+fn concurrent_syncs_by_two_moderators_converge_in_every_arrival_order() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mask = plain_member_bits().union(RoomPermissions::ATTACH_FILES);
+    let mut history = SignedPermissionStory::new(&cast, 769, mask);
+    let member = history.join(2);
+    let third = history.join(4);
+    history.role_for(
+        RoomPermissions::MANAGE_ROLES,
+        &[(MEMBER, member), (THIRD, third)],
+    );
+    let first = history.category();
+    let second = history.category();
+    history.category_override(
+        0,
+        first,
+        Target::Everyone,
+        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::NONE,
+    );
+    history.category_override(
+        0,
+        second,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::ATTACH_FILES,
+    );
+    let channel = history.channel();
+    // Both drafts are made before either is signed: concurrent.
+    let space = super::space_scope(history.story.room());
+    let newest = history
+        .story
+        .history()
+        .iter()
+        .rev()
+        .find(|operation| operation.unsigned.id_body.scope == space)
+        .map(|operation| operation.unsigned.operation_id)
+        .unwrap();
+    let mut drafts = Vec::new();
+    for (author, category) in [(2, first), (4, second)] {
+        let control = RoomScopedControlAction::channel_permission_sync_set(
+            &hub_core::room_permission_controls::RoomChannelPermissionSyncSetAction {
+                version: WireVersion::new(),
+                category_id: Some(category),
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+        .anchored(space_anchor(vec![newest]));
+        let mut draft = history.story.builder.channel_draft(channel, &control);
+        let (seq, _) = history.story.next(author, &draft.scope);
+        let action = control.decode().unwrap();
+        let signer = &cast[author];
+        let header = history
+            .evaluator
+            .draft_header(&crate::GovernanceDraft {
+                scope: draft.scope,
+                author_account_id: signer.account,
+                author_device_id: signer.key.device_id(),
+                author_device_generation: signer.key.generation(),
+                author_seq: seq,
+                action: &action,
+            })
+            .unwrap();
+        draft.payload =
+            encode_canonical_body(&hub_core::room_scoped_governance::GovernanceRecord {
+                header,
+                action: control,
+            })
+            .unwrap();
+        let parents = history
+            .story
+            .history()
+            .iter()
+            .filter(|operation| operation.unsigned.id_body.scope == draft.scope)
+            .map(|operation| operation.unsigned.operation_id)
+            .collect();
+        drafts.push((author, draft, parents));
+    }
+    let mut syncs = Vec::new();
+    for (author, draft, parents) in drafts {
+        history.story.tick();
+        let id = history.story.sign(author, draft, parents, None);
+        let operation = history.story.history().last().unwrap().clone();
+        history.evaluator.insert(vec![
+            GovernanceInput::from_operation(Arc::new(operation)).unwrap(),
+        ]);
+        syncs.push(id);
+    }
+    let expected: Vec<_> = syncs
+        .iter()
+        .map(|id| history.evaluator.verdict(*id).cloned())
+        .collect();
+    assert!(
+        expected
+            .iter()
+            .all(|verdict| verdict == &Some(GovernanceVerdict::Effective)),
+        "{expected:?}"
+    );
+    let permissions = history
+        .evaluator
+        .current_state()
+        .channel_permissions(THIRD, channel);
+    let inputs = history.inputs();
+    let mut random = SplitMix64(769);
+    for round in 0..8 {
+        let mut evaluator = if round == 0 {
+            let mut reversed = inputs.clone();
+            reversed.reverse();
+            let mut evaluator = GovernanceEvaluator::new(history.story.room(), NOW_MS);
+            for input in reversed {
+                evaluator.insert(vec![input]);
+            }
+            evaluator
+        } else {
+            evaluate_shuffled(&inputs, &mut random)
+        };
+        let got: Vec<_> = syncs
+            .iter()
+            .map(|id| evaluator.verdict(*id).cloned())
+            .collect();
+        assert_eq!(got, expected, "arrival order {round}");
+        assert_eq!(
+            evaluator
+                .current_state()
+                .channel_permissions(THIRD, channel),
+            permissions
+        );
+    }
 }

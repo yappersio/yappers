@@ -2529,13 +2529,15 @@ impl ScopedRoomUseCases {
             false,
             now_ms,
         )
+        .map(|(operation_id, _)| operation_id)
     }
 
     /// [`Self::move_channel`] into `category_id`, with a sync of the
     /// channel's permissions to it in the same batch (ADR 0061: a channel
     /// created in a category starts synced) when the local account holds
-    /// `manage_roles`; without it the move alone is made and the channel
-    /// keeps its own permissions.
+    /// `manage_roles`. Without it, or when the Space's rules refuse the sync
+    /// (review G4), the move alone is made and the channel keeps its own
+    /// permissions; the answer says whether the sync was made.
     pub fn move_channel_and_sync(
         &self,
         device: &DeviceKeyBundle,
@@ -2544,7 +2546,7 @@ impl ScopedRoomUseCases {
         category_id: RoomCategoryId,
         neighbors: ScopedChannelNeighbors,
         now_ms: u64,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
+    ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
         self.move_channel_with(
             device,
             room_id,
@@ -2566,7 +2568,7 @@ impl ScopedRoomUseCases {
         neighbors: ScopedChannelNeighbors,
         sync: bool,
         now_ms: u64,
-    ) -> Result<RoomOperationId, ScopedRoomError> {
+    ) -> Result<(RoomOperationId, bool), ScopedRoomError> {
         let owner = self.room_owner(room_id)?;
         let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
 
@@ -2615,6 +2617,7 @@ impl ScopedRoomUseCases {
         let manages_roles = state
             .permission_of(account_id)
             .is_some_and(|held| held.contains(RoomPermissions::MANAGE_ROLES));
+        let mut synced = false;
         if sync && let Some(category) = category_id.filter(|_| manages_roles) {
             let action = hub_core::room_permission_controls::RoomChannelPermissionSyncSetAction {
                 version: WireVersion::new(),
@@ -2622,7 +2625,7 @@ impl ScopedRoomUseCases {
                 ext: Default::default(),
             };
             let control = RoomScopedControlAction::channel_permission_sync_set(&action)?;
-            let signed = governance::sign(
+            match governance::sign(
                 &self.app,
                 device,
                 authoring::channel_scope(room_id, channel_id),
@@ -2630,9 +2633,17 @@ impl ScopedRoomUseCases {
                 &control,
                 &batch,
                 now_ms,
-            )?;
-            batch.push(signed);
-            scopes.push(StateInvalidationScope::SpaceList);
+            ) {
+                Ok(signed) => {
+                    batch.push(signed);
+                    scopes.push(StateInvalidationScope::SpaceList);
+                    synced = true;
+                }
+                // A sync the rules refuse (a bit its author lacks) leaves the
+                // move to stand alone.
+                Err(ScopedRoomError::Rejected(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
 
         let mut authorities = BTreeMap::new();
@@ -2645,7 +2656,7 @@ impl ScopedRoomUseCases {
         // changed" reasoning for also publishing `SpaceChannel`.
         self.commit_operations(room_id, batch, Vec::new(), &authorities, scopes)?;
 
-        Ok(operation_id)
+        Ok((operation_id, synced))
     }
 
     /// Issues `TARGET_INVITE_CREATED` for `target_account_id` and returns an

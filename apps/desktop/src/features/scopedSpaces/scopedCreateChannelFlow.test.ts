@@ -73,7 +73,7 @@ beforeEach(() => {
   scopedSpaceQueryStore.getState().reset();
   create.mockReset().mockResolvedValue({ ok: true, channelId: CHANNEL_ID });
   move.mockReset().mockResolvedValue({ ok: true });
-  sync.mockReset().mockResolvedValue({ ok: true });
+  sync.mockReset().mockResolvedValue({ ok: true, synced: true });
 });
 
 describe("channelNameError", () => {
@@ -279,7 +279,7 @@ describe("attemptCreateChannel", () => {
       null,
     );
     expect(move).not.toHaveBeenCalled();
-    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
   });
 
   it("makes a voice channel when the kind says so", async () => {
@@ -389,7 +389,7 @@ describe("attemptCreateChannel", () => {
       beforeChannelId: null,
     });
     expect(create.mock.invocationCallOrder[0]).toBeLessThan(move.mock.invocationCallOrder[0]);
-    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
   });
 
   it("moves into a category that has no channel yet as its first", async () => {
@@ -416,6 +416,7 @@ describe("attemptCreateChannel", () => {
       kind: "created",
       channelId: CHANNEL_ID,
       categoryError: FORM.categorySaveFailed(TEXT.errorMessage("scoped_internal")),
+      unsynced: false,
     });
   });
 
@@ -428,7 +429,7 @@ describe("attemptCreateChannel", () => {
     );
     expect(create).not.toHaveBeenCalled();
     expect(move).toHaveBeenCalledTimes(1);
-    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null });
+    expect(attempt).toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: false });
   });
 
   it("moves and syncs in one call when the creator manages roles, never as two", async () => {
@@ -456,6 +457,20 @@ describe("attemptCreateChannel", () => {
       kind: "created",
       channelId: CHANNEL_ID,
       categoryError: FORM.categorySaveFailed(TEXT.errorMessage("scoped_internal")),
+      unsynced: false,
     });
+  });
+
+  it("reports a channel that was moved but not synced, so the dialog can say so", async () => {
+    sync.mockResolvedValue({ ok: true, synced: false });
+    await expect(
+      attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true),
+    ).resolves.toEqual({ kind: "created", channelId: CHANNEL_ID, categoryError: null, unsynced: true });
+  });
+
+  it("reports nothing unsynced for a plain move, or a synced one", async () => {
+    const plain = await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, false);
+    const synced = await attemptCreateChannel(filled({ categoryId: TRIPS }), SPACE_ID, enCatalog, true);
+    expect([plain, synced].map((attempt) => attempt.kind === "created" && attempt.unsynced)).toEqual([false, false]);
   });
 });

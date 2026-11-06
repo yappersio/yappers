@@ -70,6 +70,16 @@ const SCOPED_CONTENT_STAGING_DIRECTORY: &str = "scoped-content-staging";
 // `Serialize`, the same way every `scoped_spaces.rs` response already
 // works).
 
+/// ADR 0061 (review G4): a move into a category and whether its sync was
+/// made with it; `synced` is false when the mover lacks `manage_roles` or
+/// the Space's rules refuse the sync, and the move stands alone.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScopedMoveAndSyncResponse {
+    operation_id: String,
+    synced: bool,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScopedCreateCategoryResponse {
@@ -819,7 +829,7 @@ impl DesktopState {
         category_id: String,
         after_channel_id: Option<String>,
         before_channel_id: Option<String>,
-    ) -> Result<ScopedOperationResponse, DesktopStateError> {
+    ) -> Result<ScopedMoveAndSyncResponse, DesktopStateError> {
         let room_id = parse_scoped_room_id(&space_id)?;
         let channel_id = parse_scoped_channel_id(&channel_id)?;
         let category_id = parse_scoped_category_id(&category_id)?;
@@ -843,9 +853,10 @@ impl DesktopState {
             ScopedChannelNeighbors { after, before },
             now,
         );
-        let operation_id = result.map_err(map_scoped_room_error)?;
-        Ok(ScopedOperationResponse {
+        let (operation_id, synced) = result.map_err(map_scoped_room_error)?;
+        Ok(ScopedMoveAndSyncResponse {
             operation_id: encode_id(operation_id.as_bytes()),
+            synced,
         })
     }
 

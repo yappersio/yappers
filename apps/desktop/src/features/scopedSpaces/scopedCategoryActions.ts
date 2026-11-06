@@ -89,16 +89,16 @@ export async function moveScopedChannelAction(
   }
 }
 
-/** `moveScopedChannelAction` into a category, with the channel following that category's permissions in the same batch (needs `manage_roles`). */
+/** `moveScopedChannelAction` into a category, with the channel following that category's permissions in the same batch (needs `manage_roles`); `synced` is false when only the move was made. */
 export async function moveAndSyncScopedChannelAction(
   store: ScopedSpaceQueryStore,
   spaceId: string,
   channelId: string,
   categoryId: string,
   neighbors: ScopedChannelMoveNeighbors,
-): Promise<ScopedActionResult> {
+): Promise<{ ok: true; synced: boolean } | { ok: false; errorCode: string }> {
   try {
-    await scopedMoveChannelAndSync(
+    const { synced } = await scopedMoveChannelAndSync(
       spaceId,
       channelId,
       categoryId,
@@ -106,7 +106,7 @@ export async function moveAndSyncScopedChannelAction(
       neighbors.beforeChannelId,
     );
     await fetchScopedSpaceChannels(store, spaceId);
-    return { ok: true };
+    return { ok: true, synced };
   } catch (error) {
     return { ok: false, errorCode: commandErrorCode(error) };
   }

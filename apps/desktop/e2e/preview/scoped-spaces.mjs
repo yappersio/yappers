@@ -428,13 +428,15 @@ export function spaceHandlers(context) {
       if (args.categoryId === null) refuse("scoped_invalid_input");
       handlers.scoped_move_channel(args);
       const held = permissionsOf(space, context.localAccountId());
+      let synced = false;
       if (held.includes("manage_roles")) {
+        synced = true;
         const channel = context.channel(space, args.channelId);
         const target = category(space, args.categoryId);
         channel.permissionSource = { categoryId: target.categoryId, name: target.name };
         channel.permissionOverrides = [];
       }
-      return operation("move", scope.space(space.spaceId));
+      return { ...operation("move", scope.space(space.spaceId)), synced };
     },
     scoped_set_space_avatar(args) {
       const space = context.memberSpace(args.spaceId);
