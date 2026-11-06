@@ -68,6 +68,8 @@ pub struct Watcher {
     index: Mutex<HashMap<String, Location>>,
     dirty: Mutex<Dirty>,
     targets: Mutex<Targets>,
+    /// The delivery ids a `delivery` invalidation named: what makes the UI reread a tick (m12).
+    deliveries: Mutex<std::collections::HashSet<String>>,
     wake: Notify,
 }
 
@@ -82,6 +84,7 @@ impl Watcher {
                 ..Dirty::default()
             }),
             targets: Mutex::new(Targets::default()),
+            deliveries: Mutex::new(std::collections::HashSet::new()),
             wake: Notify::new(),
         }
     }
@@ -100,6 +103,14 @@ impl Watcher {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Whether a `delivery` invalidation named `delivery_id`.
+    pub fn delivery_invalidated(&self, delivery_id: &str) -> bool {
+        self.deliveries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(delivery_id)
     }
 
     pub fn mark_all(&self) {
@@ -198,6 +209,18 @@ impl Watcher {
                         dirty
                             .channels
                             .insert((space.to_owned(), channel.to_owned()));
+                    }
+                }
+                Some("delivery") => {
+                    if let Some(delivery) = str_field(scope, "deliveryId") {
+                        let mut deliveries = self
+                            .deliveries
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if deliveries.len() >= 4_096 {
+                            deliveries.clear();
+                        }
+                        deliveries.insert(delivery.to_owned());
                     }
                 }
                 Some("spaceList" | "space") => dirty.spaces = true,

@@ -199,11 +199,19 @@ pub fn router(gateway: Arc<Gateway>) -> Router {
 }
 
 fn refuse(status: StatusCode, reason: &'static str) -> Response {
+    eprintln!(
+        "push: wake batch refused status={} reason={reason}",
+        status.as_u16()
+    );
     (status, reason).into_response()
 }
 
 /// `429` asking the mailbox to come back after `wait`.
 fn retry_after(wait: Duration, reason: &'static str) -> Response {
+    eprintln!(
+        "push: wake batch deferred reason={reason} wait_ms={}",
+        wait.as_millis()
+    );
     let seconds = wait.as_secs().saturating_add(1).to_string();
     (
         StatusCode::TOO_MANY_REQUESTS,
@@ -316,6 +324,18 @@ async fn wake(State(gateway): State<Arc<Gateway>>, body: Bytes) -> Response {
             results[index] = result;
         }
     }
+    // One line per batch: the counts, never a token or a mailbox key (m12).
+    let count = |kind: PushWakeResult| results.iter().filter(|result| **result == kind).count();
+    eprintln!(
+        "push: wake batch listed_mailbox={} wakes={} sent={} gone={} rate_limited={} retry={} rejected={}",
+        gateway.mailbox_rates.contains_key(&mailbox),
+        results.len(),
+        count(PushWakeResult::SENT),
+        count(PushWakeResult::GONE),
+        count(PushWakeResult::RATE_LIMITED),
+        count(PushWakeResult::RETRY),
+        count(PushWakeResult::REJECTED),
+    );
     let Ok(results) = BoundedVec::new(results) else {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, "results");
     };

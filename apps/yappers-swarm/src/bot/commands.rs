@@ -121,6 +121,9 @@ pub async fn dispatch(bot: &Arc<Bot>, cmd: &str, args: Value) -> CmdResult {
                 .await?,
         )?),
         "dm_activity" => Ok(to_json(&bot.state.recent_activity().await?)?),
+        "delivery_invalidated" => {
+            Ok(json!({"invalidated": bot.watcher.delivery_invalidated(&a.str("deliveryId")?)}))
+        }
         "coverage_expired_request" => swarm_hooks::expired_request(&bot.state, &a.str("code")?)
             .await
             .map_err(|e| CmdError::new("expiry_fixture", e)),

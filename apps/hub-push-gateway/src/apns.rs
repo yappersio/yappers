@@ -148,6 +148,7 @@ impl Apns {
         // A refused provider token is renewed once.
         for renew in [false, true] {
             let Some(token) = self.provider_token(renew).await else {
+                eprintln!("push: apns wake not sent: no provider token");
                 return PushWakeResult::RETRY;
             };
             let mut builder = self
@@ -159,6 +160,7 @@ impl Apns {
                 builder = builder.header(*name, value);
             }
             let Ok(response) = builder.send().await else {
+                eprintln!("push: apns wake not sent: request failed");
                 return PushWakeResult::RETRY;
             };
             let status = response.status().as_u16();
@@ -170,6 +172,12 @@ impl Apns {
             if status == 403 && reason.as_deref() == Some("ExpiredProviderToken") && !renew {
                 continue;
             }
+            // Status and Apple's reason only: never the token (m12).
+            eprintln!(
+                "push: apns status={status} reason={} class={}",
+                reason.as_deref().unwrap_or("-"),
+                class.0
+            );
             return result_of(status, reason.as_deref());
         }
         PushWakeResult::RETRY

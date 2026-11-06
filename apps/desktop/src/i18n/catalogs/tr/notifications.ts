@@ -28,7 +28,7 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
 
   mobileCallChannelName: "Gelen aramalar",
   backgroundConnection: "Arka planda bağlı kal",
-  backgroundConnectionDescription: "Yappers kapalıyken de mesajlar ve aramalar gelir. Daha fazla pil kullanır.",
+  backgroundConnectionDescription: "Yappers arka plandayken mesajlar daha hızlı gelir. Sürekli bir bildirim gösterir ve daha fazla pil kullanır.",
   batteryOptimized: "Android, pil tasarrufu için Yappers'ı arka planda durdurabilir.",
   batteryOptimizedAction: "İzin ver",
 
@@ -81,6 +81,8 @@ export const notificationsMessages: MessageCatalog["notifications"] = {
   toast: {
     newMessage: "Yeni mesaj",
     newMention: "Yeni bahsetme",
+    newMessages: (count: string): string => `${count} yeni mesaj`,
+    summaryBody: (count: string, text: string): string => `${count} yeni mesaj \u{00b7} ${text}`,
     channelTitle: (spaceName: string, channelName: string): string =>
       `${spaceName} \u{203a} #${channelName}`,
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,

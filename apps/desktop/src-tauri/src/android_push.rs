@@ -97,6 +97,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeToken(
         .push_registration()
         .is_ok_and(|r| r.snapshot().enabled)
     {
+        tracing::info!("push: FCM token ignored, push is off");
         return;
     }
     let Ok(token) = env.get_string(&token) else {
@@ -125,6 +126,7 @@ pub extern "system" fn Java_io_yappers_app_AndroidPushBridge_nativeWake(
         .push_registration()
         .is_ok_and(|r| r.snapshot().enabled)
     {
+        tracing::info!("push: FCM wake ignored, push is off");
         return 1;
     }
     // The service callback owns this worker thread. Keep it alive until the bounded fetch ends;

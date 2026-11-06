@@ -29,7 +29,17 @@ pub async fn push_native_enable(app: &AppHandle) -> Result<(), PushAttemptError>
     if !native_available(app) {
         return Err(PushAttemptError::Unsupported(PushUnsupported::NoNativePush));
     }
-    app.state::<NativePushAdapter>().0.enable().await
+    let result = app.state::<NativePushAdapter>().0.enable().await;
+    match result {
+        Ok(()) => tracing::info!("push: native push enabled, token requested"),
+        Err(PushAttemptError::Unsupported(reason)) => {
+            tracing::warn!(reason = reason.reason(), "push: native push unavailable")
+        }
+        Err(PushAttemptError::Retry) => {
+            tracing::info!("push: native push answered late; will retry")
+        }
+    }
+    result
 }
 pub async fn push_native_disable(app: &AppHandle) -> Result<(), PushUnsupported> {
     if !native_available(app) {
@@ -51,7 +61,8 @@ impl PushHost for Host {
         issued_at_ms: u64,
     ) -> PushFuture<'_, Result<Option<LastPushRegistration>, PushAttemptError>> {
         Box::pin(async move {
-            tokio::time::timeout(Duration::from_secs(30), async {
+            let clearing = tokens.is_none();
+            let result = tokio::time::timeout(Duration::from_secs(30), async {
                 let state = self.0.state::<DesktopState>();
                 let (generation, _, context) = state.push_network_context().await;
                 let context = context.ok_or(PushAttemptError::Retry)?;
@@ -66,18 +77,35 @@ impl PushHost for Host {
                 }
             })
             .await
-            .unwrap_or(Err(PushAttemptError::Retry))
+            .unwrap_or(Err(PushAttemptError::Retry));
+            match &result {
+                Ok(Some(_)) => tracing::info!("push: mailbox accepted this device's push token"),
+                Ok(None) => tracing::info!("push: mailbox cleared this device's push token"),
+                Err(PushAttemptError::Unsupported(reason)) => tracing::warn!(
+                    reason = reason.reason(),
+                    clearing,
+                    "push: mailbox registration is unsupported"
+                ),
+                Err(PushAttemptError::Retry) => {
+                    tracing::warn!(clearing, "push: mailbox registration failed; will retry")
+                }
+            }
+            result
         })
     }
     fn changed(&self, snapshot: PushSnapshot) {
+        let response = PushSettingsResponse::from(snapshot);
+        tracing::info!(
+            enabled = snapshot.enabled,
+            state = response.state_name(),
+            reason = response.reason_name().unwrap_or("-"),
+            "push: registration state"
+        );
         #[cfg(target_os = "android")]
         if !snapshot.enabled {
             tauri::async_runtime::spawn(crate::android_push::suspend_delivery());
         }
-        let _ = self.0.emit(
-            "push-settings-changed",
-            PushSettingsResponse::from(snapshot),
-        );
+        let _ = self.0.emit("push-settings-changed", response);
     }
 }
 

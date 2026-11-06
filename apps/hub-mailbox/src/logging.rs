@@ -2,7 +2,12 @@
 use tracing::{Level, Metadata};
 use tracing_subscriber::{filter::filter_fn, prelude::*};
 
+use hub_mailbox::PUSH_DISPATCH_TARGET;
+
 fn allowed(metadata: &Metadata<'_>) -> bool {
+    if metadata.target() == PUSH_DISPATCH_TARGET {
+        return *metadata.level() <= Level::INFO;
+    }
     *metadata.level() <= Level::WARN
         && ["hub_mailbox", "hub_mailbox_store"].iter().any(|target| {
             metadata.target() == *target
@@ -57,6 +62,8 @@ mod tests {
             tracing::warn!(target: "hub_mailbox::mailbox", "custody warning");
             tracing::warn!(target: "hub_mailbox_store::clock", "clock warning");
             tracing::info!(target: "hub_mailbox", "private detail");
+            tracing::info!(target: PUSH_DISPATCH_TARGET, "dispatch counts");
+            tracing::debug!(target: PUSH_DISPATCH_TARGET, "dispatch debug");
             tracing::warn!(target: "iroh::endpoint", "endpoint-id address");
             tracing::error!(target: "hub_net::endpoint", "endpoint-id address");
             tracing::warn!(target: "hub_mailbox_other", "unrelated target");
@@ -64,7 +71,9 @@ mod tests {
         let bytes = output.0.lock().unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         assert!(text.contains("custody warning") && text.contains("clock warning"));
+        assert!(text.contains("dispatch counts"));
         for private in [
+            "dispatch debug",
             "private detail",
             "endpoint-id",
             "address",
