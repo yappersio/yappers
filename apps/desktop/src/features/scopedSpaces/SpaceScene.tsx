@@ -118,7 +118,6 @@ import { groupScopedChannels, scopedListPhase } from "./scopedSpaceViewModel";
 import { callChatChannel, landingChannel, rememberChannel,
   rememberedChannel } from "./spaceLanding";
 import { scopedRefreshVisible } from "./scopedRefreshPolicy";
-import { useStageContextControls } from "../../app/shell/StageFrame";
 import { scopedMemberNames, type ScopedAuthorNaming } from "./scopedTimelineAdapter";
 import { anatomyClass, anatomyProps } from "../../shared/ui/anatomy";
 import { SceneHostsContext, ScenePresentation } from "./SceneActivity";
@@ -314,9 +313,8 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const searchOpen = shownId !== null && searchOpenFor === shownId;
   const voiceContext = useVoiceContextMode();
   const resolved = resolveScenePanel(panel, channel?.channelType ?? null, voiceContext);
-  // The route owns its panel buttons (`useStageContextControls`), so the title bar's generic
-  // toggle steps aside here; the wiring also clears a column left hidden by an earlier,
-  // unrelated visit.
+  // The route's own panel buttons (Members, shared content) and the title bar's toggle work the
+  // same column; the wiring also clears a column left hidden by an earlier, unrelated visit.
   const contextColumn = useContextColumn();
   const membersShown = resolved === "members" && contextColumn.shown;
 
@@ -786,7 +784,6 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   );
 
   const textChannel = channel !== null && channel.channelType === "text" ? channel : null;
-  useStageContextControls(active && textChannel !== null);
   let stageHeader: ReactNode = null;
   if (textChannel !== null) {
     stageHeader = (

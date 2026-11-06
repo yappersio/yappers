@@ -1,7 +1,7 @@
 // The stage (design-system 9.2, 9.6, 7.6): the route's content in place (the
 // router's Outlet), with the stage header the routes fill through
 // `StageHeaderSlot` (the context column's toggle lives in the title bar,
-// `HeaderContextToggle`), then the notice slot `StageNoticeSlot` fills (reserved while the route declares
+// `HeaderActivityToggle`), then the notice slot `StageNoticeSlot` fills (reserved while the route declares
 // notices with `useStageNotices`). The stage
 // is the query container `hub-stage`. It publishes its rectangle -- to the
 // toast viewport (its bottom-end corner, raised above a composer) and to
@@ -12,7 +12,6 @@ import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type Ref
 
 import { setSheetAnchor } from "../../shared/ui/overlay/HubSheet";
 import { setToastAnchor } from "../../shared/ui/overlay/toast";
-import type { ContextMode } from "./ContextColumn";
 import { mountHost } from "./NavColumn";
 import { useStageHeaderPresent } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
@@ -52,7 +51,6 @@ function createDeclaration() {
 
 const composerDeclaration = createDeclaration();
 const noticeDeclaration = createDeclaration();
-const contextControlsDeclaration = createDeclaration();
 
 /** Call from a route whose stage shows a composer while `present` holds. */
 export function useStageComposer(present: boolean): void {
@@ -62,21 +60,6 @@ export function useStageComposer(present: boolean): void {
 /** Call from a route whose stage can show a notice (`StageNoticeSlot`) while `present` holds. */
 export function useStageNotices(present: boolean): void {
   noticeDeclaration.useDeclare(present);
-}
-
-/** A route with its own Members/shared-content controls needs no generic side-panel toggle. */
-export function useStageContextControls(present: boolean): void {
-  contextControlsDeclaration.useDeclare(present);
-}
-
-/** Whether the route on the stage toggles the context column with controls of its own. */
-export function useStageContextControlsPresent(): boolean {
-  return contextControlsDeclaration.usePresent();
-}
-
-/** Whether the title bar shows the generic side-panel toggle (0.0.1 test #35). */
-export function contextToggleVisible(mode: ContextMode, routeOwnsControls: boolean): boolean {
-  return !routeOwnsControls && mode !== "none";
 }
 
 // ---------------------------------------------------------------------------
