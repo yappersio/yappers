@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createScopedSpaceQueryStore,
   MAX_SCOPED_QUERY_ENTRIES,
+  sameShownEntry,
   type ScopedChannelAccessEntry,
   type ScopedSpaceListEntry,
   type ScopedSpaceRolesEntry,
@@ -306,5 +307,41 @@ describe("scoped query store background refresh lifecycle", () => {
     store.getState().replace("messages:space:channel", { ...entry, status: "refreshing" });
     expect(store.getState().entries["messages:space:channel"].status).toBe("loadingMore");
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe("sameShownEntry", () => {
+  it("draws a quiet background read over the same data like the settled entry", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    const spaces = readyList().spaces;
+    store.getState().replace("spaceList", readyList(spaces));
+    const settled = store.getState().entries.spaceList;
+    store.getState().replace("spaceList", { ...readyList(spaces), status: "refreshing", requestGeneration: 2 });
+    const quiet = store.getState().entries.spaceList;
+    expect(quiet).toMatchObject({ status: "refreshing", refreshVisible: false });
+    expect(sameShownEntry(settled, quiet)).toBe(true);
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(sameShownEntry(quiet, store.getState().entries.spaceList)).toBe(false);
+  });
+
+  it("keeps the data of a read that brings back what is held", () => {
+    const store = createScopedSpaceQueryStore();
+    store.getState().replace("spaceList", readyList());
+    const held = store.getState().entries.spaceList;
+    store.getState().replace("spaceList", { ...readyList(), requestGeneration: 2 });
+    const read = store.getState().entries.spaceList;
+    expect(read).not.toBe(held);
+    expect(read.kind === "spaceList" && held.kind === "spaceList" && read.spaces === held.spaces).toBe(true);
+    expect(sameShownEntry(held, read)).toBe(true);
+  });
+
+  it("tells new data, a new status and another kind apart", () => {
+    const settled = readyList();
+    expect(sameShownEntry(settled, readyList([]))).toBe(false);
+    expect(sameShownEntry(settled, { ...settled, status: "error", errorCode: "x" })).toBe(false);
+    expect(sameShownEntry(settled, { ...settled, status: "refreshing" })).toBe(false);
+    expect(sameShownEntry(settled, null)).toBe(false);
+    expect(sameShownEntry(null, null)).toBe(true);
   });
 });

@@ -71,6 +71,7 @@ import {
   lastOf,
   type TimelineGroupInfo,
 } from "./timeline/TimelineParts";
+import { localDayKey } from "./messageGrouping";
 import {
   HIGHLIGHT_MS,
   HeightCache,
@@ -265,6 +266,11 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
   groupCount.current = groups.length;
   const total = useMemo(() => groups.reduce((sum, group) => sum + messageCount(group), 0), [groups, messageCount]);
   const windowed = policy.windowing === "always" || shouldWindow(total);
+  // Each group's day once per data change, not once per scroll render; `today` moves the
+  // "Today" and "Yesterday" labels on at midnight.
+  const today = localDayKey(Date.now());
+  const days = useMemo(() => (dayOf === undefined ? null : groups.map((group) => dayOf(group))),
+    [dayOf, groups, today]);
 
   // Heights are cached per experience and width bucket (6.46). Estimates read the rendered
   // scope; measurements are written under the live one, read when they are taken.
@@ -1078,9 +1084,8 @@ export function HubTimeline<G>(props: HubTimelineProps<G>) {
                 }
                 const group = groups[slice.index];
                 const key = groupKey(group);
-                const previous = slice.index > 0 ? groups[slice.index - 1] : undefined;
-                const day = dayOf?.(group);
-                const opensDay = day !== undefined && (previous === undefined || dayOf?.(previous).key !== day.key);
+                const day = days?.[slice.index];
+                const opensDay = day !== undefined && (slice.index === 0 || days?.[slice.index - 1].key !== day.key);
                 const dayLabel = opensDay ? day.label : null;
                 const dayDetail = opensDay ? (day.detail ?? null) : null;
                 const arriving =

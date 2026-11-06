@@ -11,7 +11,7 @@ import { useLocation, useNavigate } from "react-router";
 import type { AppSnapshot, ProfileSnapshot } from "../bridge/backend";
 import type { ScopedSpaceSummary } from "../bridge/scopedSpacesBridge";
 import { buildMessagesClassicRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
-import { ContextColumnContext, DEFAULT_OPT_INS, RegionHostsContext, ScenePlacementContext, ShellDrawerContext, ShellMetricsContext, useContextColumnSuspended, useSlotLabel, useSlotUserText, type RegionHosts } from "../app/shell/RegionSlots";
+import { ContextColumnContext, DEFAULT_OPT_INS, RegionHostsContext, ScenePlacementContext, ShellDrawerContext, ShellMetricsContext, useContextColumnSuspended, useSlotLabel, useSlotUserText, type RegionHosts, type ShellDrawer } from "../app/shell/RegionSlots";
 import { mountHost } from "../app/shell/NavColumn";
 import { NavFooter } from "../app/shell/NavFooter";
 import { useScopedVoiceStore } from "../features/scopedSpaces/scopedVoiceStore";
@@ -197,11 +197,23 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
       : path.startsWith("/people") ? productRoutePaths.people : buildMessagesClassicRoute(null));
   }
 
-  const context = {
-    mode: contextLabel === null ? "none" as const : "overlay" as const,
-    shown: drawer.side === "right" && !suspended, suspended,
-    reveal: () => drawer.setSide("right"), hide: () => drawer.setSide(null),
-  };
+  // Context values keep their identity while nothing they carry changes, so the shell's readers
+  // (every panel and slot) do not re-render with each shell render.
+  const contextMode = contextLabel === null ? "none" as const : "overlay" as const;
+  const contextShown = drawer.side === "right" && !suspended;
+  const setSide = drawer.setSide;
+  const context = useMemo(() => ({
+    mode: contextMode, shown: contextShown, suspended,
+    reveal: () => setSide("right"), hide: () => setSide(null),
+  }), [contextMode, contextShown, setSide, suspended]);
+  const drawerLatest = useRef({ go, voiceChannel });
+  drawerLatest.current = { go, voiceChannel };
+  const drawerOpen = drawer.side === "left";
+  const shellDrawer = useMemo<ShellDrawer>(() => ({ open: drawerOpen, setOpen: (open, focus) => {
+    const { go: navigateTo, voiceChannel: voice } = drawerLatest.current;
+    if (open && focus === "voice" && voice) navigateTo(buildSpaceChannelRoute(voice.spaceId, voice.channelId));
+    else setSide(open ? "left" : null);
+  } }), [drawerOpen, setSide]);
   const controls = [
     { id: "people", path: productRoutePaths.people, label: copy.tabs.people, Icon: Users },
     { id: "messages", path: buildMessagesClassicRoute(null), label: copy.tabs.chats, Icon: MessageCircle },
@@ -210,10 +222,7 @@ export function MobileShell({ accountId, profile, backend, spaces, listStatus }:
   ].filter(item => !lite || item.id !== "spaces");
 
   return <ShellMetricsContext.Provider value={metrics}>
-    <ShellDrawerContext.Provider value={{ open: drawer.side === "left", setOpen: (open, focus) => {
-      if (open && focus === "voice" && voiceChannel) go(buildSpaceChannelRoute(voiceChannel.spaceId, voiceChannel.channelId));
-      else drawer.setSide(open ? "left" : null);
-    } }}>
+    <ShellDrawerContext.Provider value={shellDrawer}>
     <ContextColumnContext.Provider value={context}>
     <RegionHostsContext.Provider value={hosts}>
     <MobileHeaderSearchContext.Provider value={searchControl}>

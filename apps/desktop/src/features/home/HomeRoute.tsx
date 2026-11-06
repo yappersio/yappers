@@ -1,5 +1,5 @@
 import { ArrowLeftRight, ArrowRight, PenLine, UserPlus } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import { ContextSlot } from "../../app/shell/RegionSlots";
 import { useHomePlace, type PlaceRef } from "../../state/appearance/spaceArtStore";
@@ -56,9 +56,10 @@ function greetingPeriod(hour: number): GreetingPeriod {
  * and under it one row of panels: your friend code, what needs you and your
  * devices; the context column's `ContextCard` slot followed by recent
  * network activity. The hero carries only the greeting and one action, so no
- * look ever clips or crowds it; the code has its own panel.
+ * look ever clips or crowds it; the code has its own panel. Memoised: a snapshot revision that
+ * changes none of its props (structurally shared) does not re-render Home.
  */
-export function HomeRoute({
+export const HomeRoute = memo(function HomeRoute({
   accountId,
   profile,
   contacts,
@@ -209,7 +210,7 @@ export function HomeRoute({
       </ContextSlot>
     </>
   );
-}
+});
 
 /** The context column: the `ContextCard` slot, then recent network activity (design-system 10.10). */
 function HomeContext({

@@ -1,5 +1,5 @@
 import { anatomyProps } from "../anatomy";
-import type { HTMLAttributes, ReactNode } from "react";
+import { memo, type HTMLAttributes, type ReactNode } from "react";
 import { MicOff, Radio, VolumeX } from "lucide-react";
 
 import { usePersonPhoto } from "../../../state/photos/personPhotos";
@@ -90,9 +90,10 @@ function isLegacyAvatarSize(size: HubAvatarSize): size is LegacyAvatarSize {
  * initials stay the fallback while it loads or fails. Initials follow the
  * name's own language (`userTextLocale`, like Space codes), never the UI
  * locale, so a cached avatar never changes when the UI language does. The
- * speaking ring is P1A's `SpeakingRing` decor slot.
+ * speaking ring is P1A's `SpeakingRing` decor slot. Memoised: a list or nav that re-renders
+ * does not re-render avatars whose props did not change.
  */
-export function HubAvatar({
+export const HubAvatar = memo(function HubAvatar({
   seed,
   name,
   image,
@@ -161,4 +162,4 @@ export function HubAvatar({
       )}
     </span>
   );
-}
+});

@@ -7,6 +7,36 @@ import {
 } from "../../features/scopedSpaces/scopedSpaceQueryRuntime";
 import type { InboxItem } from "./inboxModel";
 
+/**
+ * The query and conversation keys `inboxContexts` reads for `items`, so a reader can select
+ * those entries alone (`pickEntries`) instead of re-rendering on every cache change.
+ */
+export function inboxContextKeys(
+  items: readonly InboxItem[],
+  accountId: string,
+): { queries: readonly string[]; conversations: readonly string[] } {
+  const queries = new Set([SCOPED_SPACE_LIST_KEY]);
+  const conversations = new Set<string>();
+  for (const { source } of items) {
+    if (source.type === "channel") queries.add(scopedChannelsKey(source.space));
+    else if (source.type === "direct") conversations.add(conversationKey(accountId, source.peer));
+  }
+  return { queries: [...queries], conversations: [...conversations] };
+}
+
+/** The entries of `record` under `keys` (absent ones left out): a `useShallow` selection. */
+export function pickEntries<Entry>(
+  record: Readonly<Record<string, Entry>>,
+  keys: readonly string[],
+): Record<string, Entry> {
+  const picked: Record<string, Entry> = {};
+  for (const key of keys) {
+    const entry = record[key];
+    if (entry !== undefined) picked[key] = entry;
+  }
+  return picked;
+}
+
 /** Index only the source keys used by this inbox, once per owner/cache change. */
 export function inboxContexts(
   items: readonly InboxItem[],

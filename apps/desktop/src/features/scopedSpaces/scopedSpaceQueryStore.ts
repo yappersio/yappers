@@ -15,9 +15,8 @@
 // readers release their leases when React pauses their effects.
 // Background reads stay refreshing internally; their visible indicator waits one second.
 
-import { useLayoutEffect } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useStore } from "zustand";
-import { useShallow } from "zustand/react/shallow";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { ScopedChannelAccessGrant } from "../../bridge/scopedChannelAccessBridge";
@@ -35,6 +34,7 @@ import type {
   ScopedSpaceSummary,
   ScopedSyncingSpace,
 } from "../../bridge/scopedSpacesBridge";
+import { shareStructure } from "../../state/structuralShare";
 import { SCOPED_SPACE_LIST_KEY } from "./scopedSpaceQueryRuntime";
 import { createScopedRefreshPolicy } from "./scopedRefreshPolicy";
 
@@ -209,7 +209,9 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
       replace: (key, entry) =>
         set((state) => {
           const order = [...state.order.filter((candidate) => candidate !== key), key];
-          const entries = { ...state.entries, [key]: refresh.prepare(key, entry) };
+          // A read that brings back what is already held keeps its identity (`sameShownEntry`).
+          const shared = shareStructure(state.entries[key], entry);
+          const entries = { ...state.entries, [key]: refresh.prepare(key, shared) };
           if (order.length <= MAX_SCOPED_QUERY_ENTRIES) {
             return { entries, order };
           }
@@ -267,17 +269,58 @@ export function createScopedSpaceQueryStore(): ScopedSpaceQueryStore {
 
 export const scopedSpaceQueryStore = createScopedSpaceQueryStore();
 
+/** The status a reader draws: a quiet background read draws as the settled data it keeps. */
+function shownStatus(entry: ScopedQueryEntry): ScopedQueryStatus {
+  return entry.status === "refreshing" && entry.refreshVisible === false ? "ready" : entry.status;
+}
+
+const UNSHOWN_FIELDS = new Set(["status", "refreshVisible", "requestGeneration"]);
+
+/**
+ * Whether a reader draws `a` and `b` alike: the same data (by identity) and the same shown
+ * status. A quiet background read's marker over shown data (`scopedRefreshPolicy.ts`) and its
+ * request generation change nothing a reader draws; fetchers read the store, not the readers.
+ */
+export function sameShownEntry(a: ScopedQueryEntry | null, b: ScopedQueryEntry | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.kind !== b.kind || shownStatus(a) !== shownStatus(b)) return false;
+  const left = a as unknown as Record<string, unknown>;
+  const right = b as unknown as Record<string, unknown>;
+  const fields = Object.keys(left).filter((field) => !UNSHOWN_FIELDS.has(field));
+  return fields.length === Object.keys(right).filter((field) => !UNSHOWN_FIELDS.has(field)).length &&
+    fields.every((field) => field in right && Object.is(left[field], right[field]));
+}
+
+/** `useShallow` for query entries: the previous entries while a reader would draw them alike. */
+function useShownEntries<Selected extends (ScopedQueryEntry | null)[]>(
+  select: (state: ScopedSpaceQueryState) => Selected,
+): (state: ScopedSpaceQueryState) => Selected {
+  const previous = useRef<Selected | undefined>(undefined);
+  return (state) => {
+    const next = select(state);
+    const kept = previous.current;
+    if (kept !== undefined && kept.length === next.length &&
+      next.every((entry, index) => sameShownEntry(kept[index], entry))) return kept;
+    previous.current = next;
+    return next;
+  };
+}
+
 export function useScopedSpaceQuery(
   accountId: string,
   key: string,
 ): ScopedQueryEntry | null {
   useLayoutEffect(() => scopedSpaceQueryStore.getState().retain(accountId, key), [accountId, key]);
-  return useStore(scopedSpaceQueryStore, (state) =>
-    state.accountId === accountId ? (state.entries[key] ?? null) : null,
-  );
+  const [entry] = useStore(scopedSpaceQueryStore, useShownEntries((state) =>
+    [state.accountId === accountId ? (state.entries[key] ?? null) : null],
+  ));
+  return entry;
 }
 
-/** Several entries at once, in the order of `keys`; the list only changes when one of its entries does. */
+/**
+ * Several entries at once, in the order of `keys`; the list only changes when a reader would
+ * draw one of its entries differently (`sameShownEntry`).
+ */
 export function useScopedSpaceQueries(
   accountId: string,
   keys: readonly string[],
@@ -291,7 +334,7 @@ export function useScopedSpaceQueries(
   }, [accountId, signature]);
   return useStore(
     scopedSpaceQueryStore,
-    useShallow((state) =>
+    useShownEntries((state) =>
       keys.map((key) => (state.accountId === accountId ? (state.entries[key] ?? null) : null)),
     ),
   );

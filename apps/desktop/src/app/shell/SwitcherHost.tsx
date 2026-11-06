@@ -75,6 +75,7 @@ import { usePrepareSpace } from "./usePortalPrepare";
 import { useShellMetrics } from "./RegionSlots";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
 import { useScopedJoins } from "../../features/scopedSpaces/scopedJoins";
+import { shareStructure } from "../../state/structuralShare";
 
 /** A pointer that moves this far from its press starts a reorder drag (px). */
 const DRAG_THRESHOLD_PX = 6;
@@ -106,6 +107,9 @@ export function useSwitcherItems({
   const voiceSpaceId = useScopedVoiceStore((state) => state.voice?.channel?.spaceId ?? null);
   const keys = useMemo(() => spaces.map((space) => scopedChannelsKey(space.spaceId)), [spaces]);
   const entries = useScopedSpaceQueries(accountId, keys);
+  // A rebuild that changes no item keeps the previous items, so the switcher and its readers
+  // (the shell's shortcuts, the dashboard) do not re-render.
+  const previous = useRef<SwitcherData | null>(null);
   return useMemo(() => {
     const facts = new Map<string, SpaceFacts>();
     spaces.forEach((space, index) => {
@@ -127,7 +131,8 @@ export function useSwitcherItems({
       places: (spaceId) => placeForLook(art[spaceId]??null,spaceId,look),
       codes,
     });
-    return { items, status: listStatus, errorCode };
+    previous.current = shareStructure(previous.current, { items, status: listStatus, errorCode });
+    return previous.current;
   }, [art, look,dock, entries, listStatus, errorCode, spaces, syncing, syncingName, voiceSpaceId]);
 }
 

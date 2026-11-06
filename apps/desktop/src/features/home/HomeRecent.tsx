@@ -4,7 +4,7 @@ import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
 import { inboxActorPeer, resolveInboxActor } from "../../app/notifications/inboxActor";
-import { inboxContexts } from "../../app/notifications/inboxContext";
+import { inboxContextKeys, inboxContexts, pickEntries } from "../../app/notifications/inboxContext";
 import { inboxUnread, type InboxItem } from "../../app/notifications/inboxModel";
 import { inboxPreferencesStore } from "../../app/notifications/inboxPreferences";
 import {
@@ -24,7 +24,7 @@ import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationStore, type ConversationEntry } from "../messages/conversationStore";
-import { memberNamesFromEntries, selectMemberEntries } from "../people/personName";
+import { memberNamesFromLists, selectMemberLists } from "../people/personName";
 import { scopedSpaceQueryStore, type ScopedQueryEntry } from "../scopedSpaces/scopedSpaceQueryStore";
 import { HomePanel } from "./HomePanel";
 
@@ -55,12 +55,6 @@ export function HomeRecent({ accountId }: { accountId: string }) {
     const account = state.loadState.kind === "ready" ? state.loadState.snapshot.account : null;
     return account?.state === "ready" && account.accountId === accountId ? account.contacts : noContacts;
   });
-  const entries = useStore(scopedSpaceQueryStore, (state) =>
-    state.accountId === accountId ? state.entries : noQueries);
-  const conversations = useStore(conversationStore, (state) =>
-    state.accountId === accountId && showContent ? state.entries : noConversations);
-  const memberEntries = useStore(scopedSpaceQueryStore, useShallow((state) =>
-    selectMemberEntries(state.accountId === accountId ? state.entries : noQueries)));
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -73,11 +67,20 @@ export function HomeRecent({ accountId }: { accountId: string }) {
       !(item.kind === "friendRequest" && item.outcome === null))
     .sort((a, b) => b.at - a.at)
     .slice(0, RECENT_ROWS), [items, preferences]);
+  // Only the entries the rows' contexts read: the rest of the caches change without Home.
+  const keys = useMemo(() => inboxContextKeys(recent, accountId), [recent, accountId]);
+  const entries = useStore(scopedSpaceQueryStore, useShallow((state) =>
+    state.accountId === accountId ? pickEntries(state.entries, keys.queries) : noQueries));
+  const conversations = useStore(conversationStore, useShallow((state) =>
+    state.accountId === accountId && showContent ? pickEntries(state.entries, keys.conversations)
+      : noConversations));
+  const memberLists = useStore(scopedSpaceQueryStore, useShallow((state) =>
+    selectMemberLists(state.accountId === accountId ? state.entries : noQueries)));
   const contexts = useMemo(() => inboxContexts(recent, entries, conversations, accountId, showContent),
     [recent, entries, conversations, accountId, showContent]);
   const contactsById = useMemo(() => new Map(contacts.map((contact) => [contact.accountId, contact])),
     [contacts]);
-  const members = useMemo(() => memberNamesFromEntries(memberEntries), [memberEntries]);
+  const members = useMemo(() => memberNamesFromLists(memberLists), [memberLists]);
 
   if (recent.length === 0) return null;
   const unknownActor = messages.notifications.toast.unknownActor;

@@ -9,6 +9,7 @@ import { MentionEnvironmentProvider } from "../messageBody/mentionEnvironment";
 import { SpaceReplyJumpProvider } from "../messageBody/replyJump";
 
 import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
+import { scopedTimeFormat } from "./scopedTimelineAdapter";
 
 // The note a message held for review wears in the timeline (test round 1, T34b), seen through the
 // row: only a message with a review carries it, and the row says who is reading it.
@@ -57,7 +58,7 @@ function render(props: Partial<ScopedMessageRowProps> = {}, locale: "en" | "tr" 
               channelName="general"
               message={message()}
               localAccountId={LOCAL_ACCOUNT_ID}
-              time={{ label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" }}
+              timeFormat={scopedTimeFormat("en")}
               editing={false}
               highlighted={false}
               canDeleteOthers={false}

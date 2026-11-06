@@ -6,7 +6,9 @@ import { publishWorkspaceJump } from "../workspaces/sources/workspaceJumps";
 import { Copy, Flag, Info, Pencil, Pin, PinOff, Reply, SmilePlus, Trash2 } from "lucide-react";
 import { canReportSpace, openReport, scopedMessageReport } from "../reporting/reportStore";
 import { EmojiGlyph } from "../../shared/ui/EmojiGlyph";
-import { useCallback, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  memo, useCallback, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode,
+} from "react";
 
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -52,8 +54,8 @@ export interface ScopedMessageRowProps {
   channelName: string;
   message: ScopedMessage;
   localAccountId: string;
-  /** The row's own time, shown in the gutter of a continuation row. */
-  time: { label: string; dateTime: string };
+  /** Formats the row's own time, shown in the gutter of a continuation row. */
+  timeFormat: Intl.DateTimeFormat;
   editing: boolean;
   highlighted: boolean;
   /** The reader holds `delete_others_messages`: Delete on other people's messages too. */
@@ -99,14 +101,16 @@ export interface ScopedMessageRowProps {
  * sending tick and no actions; a failed one says so under its text with
  * Retry and Discard. The confirmed message takes the same row (the timeline
  * keeps its key), with the same tick box, so nothing moves.
+ *
+ * Memoised: the timeline re-renders a group without re-rendering its unchanged rows.
  */
-export function ScopedMessageRow({
+export const ScopedMessageRow = memo(function ScopedMessageRow({
   spaceId,
   channelId,
   channelName,
   message,
   localAccountId,
-  time,
+  timeFormat,
   editing,
   highlighted,
   canDeleteOthers,
@@ -140,6 +144,10 @@ export function ScopedMessageRow({
   const [infoOpen, setInfoOpen] = useState(false);
   const rowRef = useRef<HTMLElement | null>(null);
   const { messageId } = message;
+  const time = useMemo(() => ({
+    label: timeFormat.format(message.createdAtMs),
+    dateTime: new Date(message.createdAtMs).toISOString(),
+  }), [message.createdAtMs, timeFormat]);
   // The text as the row draws it (markup, links, mentions) and the cards under it, and the line a
   // reply quotes above it (the reader's own pending message included).
   const body = useMessageBody(
@@ -558,7 +566,7 @@ export function ScopedMessageRow({
       )}
     </>
   );
-}
+});
 
 /**
  * A message the send queue still holds, as the row it will be once

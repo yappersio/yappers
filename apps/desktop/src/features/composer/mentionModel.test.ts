@@ -97,6 +97,16 @@ describe("who a query points at", () => {
     expect(mentionMatches(people, "caner").map((person) => person.name)).toEqual(["Caner Yilmaz", "Mert Caner"]);
   });
 
+  it("keeps only the best few, in the order a whole sort gives", () => {
+    const many = Array.from({ length: 40 }, (_, index) =>
+      candidate(`Can ${String.fromCharCode(122 - (index % 26))}${index}`, index % 3 === 0 ? true : null));
+    const names = mentionMatches(many, "can", 5).map((person) => person.name);
+    const whole = mentionMatches(many, "can", many.length).map((person) => person.name);
+    expect(whole).toHaveLength(many.length);
+    expect(names).toEqual(whole.slice(0, 5));
+    expect(mentionMatches(many, "can", 0)).toEqual([]);
+  });
+
   it("matches across a space, ignoring case", () => {
     expect(mentionMatches(people, "Caner Y").map((person) => person.name)).toEqual(["Caner Yilmaz"]);
     expect(mentionMatches(people, "MERT c").map((person) => person.name)).toEqual(["Mert Caner"]);

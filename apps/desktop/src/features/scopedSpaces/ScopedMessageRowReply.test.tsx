@@ -7,6 +7,7 @@ import { I18nProvider } from "../../i18n/I18nProvider";
 import { byRole } from "../../test/markup";
 
 import { ScopedMessageRow, type ScopedMessageRowProps } from "./ScopedMessageRow";
+import { scopedTimeFormat } from "./scopedTimelineAdapter";
 
 // Whether a composer takes replies for the row's channel is the store's state, which a server
 // render does not read: it is set here.
@@ -49,7 +50,7 @@ function render(props: Partial<ScopedMessageRowProps> = {}, locale: "en" | "tr" 
           channelName="general"
           message={message()}
           localAccountId={LOCAL_ACCOUNT_ID}
-          time={{ label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" }}
+          timeFormat={scopedTimeFormat("en")}
           editing={false}
           highlighted={false}
           canDeleteOthers={false}
