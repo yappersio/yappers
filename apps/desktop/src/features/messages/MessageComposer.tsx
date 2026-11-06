@@ -33,6 +33,7 @@ import { useReplyStrip } from "../composer/useReplyStrip";
 import { directSendKey, directSendQueue, sendDirectFiles } from "./directSendQueue";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
 import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
+import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { dmTray, dmTrayKey, useDmTray } from "./dmTrayStore";
 import { DmTypingLine } from "./DmTypingLine";
@@ -175,6 +176,7 @@ export function MessageComposer({
   async function addFiles(sources: PastedSource[]): Promise<AddOutcome> {
     return report(await addPastedFiles(sources, adder));
   }
+  usePerfReportDelivery(key, addFiles);
 
   const onPaste = useComposerPaste({
     value: draft,
@@ -207,6 +209,13 @@ export function MessageComposer({
       void attachDiagnostics(confirm, composerText.sendDiagnostics, messages.diagnostics.saveLogsFailed,
         locale, addFiles)
         .then((outcome) => { if (outcome !== "cancelled" && outcome.kind === "added") clearSubmitted(generation); })
+        .finally(() => { asking.current = false; });
+      return;
+    }
+    if (isPerfDiagnostics(draft)) {
+      if (asking.current) return;
+      asking.current = true;
+      void startPerfDiagnostics(confirm, composerText.perfDiagnostics, key, () => clearSubmitted(generation))
         .finally(() => { asking.current = false; });
       return;
     }

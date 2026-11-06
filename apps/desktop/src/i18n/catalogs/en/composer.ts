@@ -60,6 +60,17 @@ export const composerMessages = {
     description: "The app's report and recent log join the message as one file. Keys and message text are never in it.",
     confirmLabel: "Add file",
   },
+  // The hidden "/perf-diags" (test 0.0.1, m6): a timed tour of every look, its report in the tray.
+  perfDiagnostics: {
+    title: "Measure how smoothly the app moves?",
+    description: "For about two minutes the app goes through every look and its main pages on its own, then adds a report to this chat. It holds no names or messages.",
+    confirmLabel: "Start",
+    progressTitle: "Measuring",
+    cancel: "Stop",
+    cancelled: "Measuring stopped",
+    saved: "Report saved",
+    failed: "Couldn't finish the measurement",
+  },
   filesNotWhileEditing: "Files can't be added while you edit a message.",
   dropTitle: (count: number) =>
     count === 1 ? "Drop the file to add it to your message" : `Drop ${count} files to add them to your message`,

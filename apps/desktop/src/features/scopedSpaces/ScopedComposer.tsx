@@ -25,6 +25,7 @@ import type { ComposerCounter } from "../../shared/ui/composite/sendMorphModel";
 import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { askAboutUnstrippedPhotos } from "../composer/unstrippedPhotos";
 import { attachDiagnostics, isSendDiagnostics } from "../composer/sendDiagnostics";
+import { isPerfDiagnostics, startPerfDiagnostics, usePerfReportDelivery } from "../composer/perfDiagnostics";
 import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { AttachmentTray } from "../../shared/ui/viewer/AttachmentTray";
 import { trayProblem } from "../../shared/ui/viewer/trayModel";
@@ -349,7 +350,7 @@ export function ScopedComposer({
   // A reply asked for while an edit is open ends the edit first, as Escape would, after asking if the
   // edit holds changes. One question at a time: a second reply meanwhile is answered by the same one.
   const asking = useRef(false);
-  // The hidden "/send-diags" is asking or making its file; another submit of it waits.
+  // The hidden "/send-diags" or "/perf-diags" is asking or working; another submit of it waits.
   const diagnosing = useRef(false);
   useEffect(() => {
     const open = latest.current.editing;
@@ -473,6 +474,7 @@ export function ScopedComposer({
     }
     return report(await addPastedFiles(sources, adder));
   }
+  usePerfReportDelivery(replyKey, addFiles);
 
   async function dropFiles(paths: string[]) {
     if (readOnly) return;
@@ -573,6 +575,20 @@ export function ScopedComposer({
         if (outcome !== "cancelled" && outcome.kind === "added" && lifetime.current(revision)) {
           setValue((current) => (current === submitted ? "" : current));
         }
+      } finally {
+        diagnosing.current = false;
+      }
+      return;
+    }
+    if (editing === null && isPerfDiagnostics(submitted)) {
+      if (diagnosing.current) return;
+      diagnosing.current = true;
+      try {
+        // The tour leaves the channel at once: the kept draft is emptied as well as the input.
+        await startPerfDiagnostics(confirm, composerText.perfDiagnostics, replyKey, () => {
+          keepDraft(spaceId, channelId, "");
+          setValue((current) => (current === submitted ? "" : current));
+        });
       } finally {
         diagnosing.current = false;
       }

@@ -33,6 +33,7 @@ import type { ScopedSpaceSummary } from "../../bridge/scopedSpacesBridge";
 import { toggleActiveCallFlag } from "../../features/calls/callShortcuts";
 import { DmCallChip } from "../../features/messages/calls/DmCallChip";
 import { MirrorRevokedToast } from "../../features/scopedSpaces/ScopedMirrorControl";
+import { PerfTourHost } from "../../features/perfDiagnostics/PerfTourHost";
 import { useI18n } from "../../i18n/I18nProvider";
 
 import { appliedAppearanceStore } from "../../shared/theme/applyAppearance";
@@ -866,6 +867,7 @@ export function ShellFrame({ accountId, profile, backend, spaces, listStatus }: 
             </DockMotionContext.Provider>
             <ShortcutsDialog />
             <CommandSurface />
+            <PerfTourHost accountId={accountId} />
             <RelayStatusToast />
             <MirrorRevokedToast />
             <HealthNotice />
