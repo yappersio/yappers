@@ -55,11 +55,6 @@ export function readAppearanceWithState(storage: Storage | null = browserStorage
   return { document: parsed, fresh: false };
 }
 
-/** The stored document, or the defaults; synchronous and never throws. */
-export function readAppearance(storage?: Storage): AppearanceDocument {
-  return readAppearanceWithState(storage ?? browserStorage()).document;
-}
-
 /** Writes the document; false when storage refused it (the caller keeps it in memory). */
 export function writeAppearance(
   document: AppearanceDocument,

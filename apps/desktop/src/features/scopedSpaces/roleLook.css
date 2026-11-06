@@ -107,10 +107,6 @@
     margin: 0;
     color: var(--hub-warning-ink);
   }
-  .hub-scope-icon-field.hub-part-error {
-    margin: 0;
-    color: var(--hub-danger-ink);
-  }
 
   /* A channel's Icon section in its settings, headed like the Access section beside it. */
   .hub-scope-channel-icon.hub-part-root {

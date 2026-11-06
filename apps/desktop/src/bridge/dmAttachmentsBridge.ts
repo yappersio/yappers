@@ -65,22 +65,6 @@ import {
 
 export type { DmAttachmentSnapshot, DmAttachmentState } from "./backend";
 
-/** Every stable error code particular to a DM file command (`DmAttachmentErrorKind`). */
-export type DmAttachmentErrorCode =
-  | "dm_attachment_invalid_input"
-  | "dm_attachment_not_found"
-  | "dm_attachment_not_downloaded"
-  | "dm_attachment_preview_too_large"
-  | "dm_attachment_text_too_long"
-  | "dm_attachment_contact_unavailable"
-  | "dm_attachment_sender_unreachable"
-  | "dm_attachment_sender_device_gone"
-  | "dm_attachment_transfer_failed"
-  | "dm_attachment_network_unavailable"
-  | "dm_attachment_storage_unavailable"
-  | "dm_attachment_corrupt"
-  | "dm_attachment_internal";
-
 /** The longest caption a DM with files carries, in UTF-8 bytes (`DIRECT_MESSAGE_ATTACHMENTS_TEXT_BYTES`). */
 export const DM_ATTACHMENTS_TEXT_BYTES = 8 * 1024;
 

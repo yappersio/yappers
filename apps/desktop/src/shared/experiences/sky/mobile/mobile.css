@@ -27,7 +27,6 @@
     .mobile-sky-light { background:linear-gradient(var(--sky-world-grade),var(--sky-world-grade)),var(--sky-world-light); }
     .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home) { background:transparent; }
     .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
-    .mobile-dm-surface { background:transparent; }
     .mobile-shell .hub-scope-empty-state.hub-part-root { padding:16px; border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-panel); background:var(--hub-surface-reading-solid); }
     .mobile-sky-hero { --hub-text-primary:var(--hub-home-welcome-ink); color:var(--hub-home-welcome-ink); --hub-text-secondary:var(--hub-home-welcome-secondary); position:relative; isolation:isolate; display:grid; align-items:center; min-block-size:144px; flex:none; overflow:hidden; border-radius:var(--mobile-radius-panel); box-shadow:var(--sky-window-ring); }
     .mobile-sky-hero-window { position:absolute; inset:0; block-size:100%; border-radius:inherit; overflow:hidden; }

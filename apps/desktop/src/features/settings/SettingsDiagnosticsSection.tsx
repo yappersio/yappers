@@ -17,7 +17,7 @@ export function SettingsDiagnosticsSection({
   accountId: string;
   revision: number;
 }) {
-  const { locale, messages } = useI18n(),
+  const { locale } = useI18n(),
     text = inboxCopy(locale);
   const navigate = useNavigate();
   const count = useActivityStore((s) => s.recent.items?.filter(activityNeedsAttention).length ?? 0);

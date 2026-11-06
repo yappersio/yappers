@@ -29,11 +29,6 @@ export function scaleRect(rect: Rect, zoom: number): Rect {
   };
 }
 
-/** A viewport point (pointer coordinates) in zoomed CSS pixels. */
-export function scalePoint(point: { x: number; y: number }, zoom: number): { x: number; y: number } {
-  return zoom === 1 ? point : { x: point.x / zoom, y: point.y / zoom };
-}
-
 export const hubFloatingPlatform: Platform = {
   ...platform,
   async getElementRects(args) {

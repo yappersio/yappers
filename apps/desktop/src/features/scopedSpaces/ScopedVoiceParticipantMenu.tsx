@@ -36,7 +36,8 @@ import {
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 
 import { useScopedMemberMenuItems } from "./ScopedMemberContextMenu";
-import { opensContextMenu, relationItem } from "./ScopedMemberRow";
+import { opensContextMenu } from "./ScopedMemberRow";
+import { relationItem } from "./memberRowActions";
 import { memberRelationActions, useMemberRelation, type MemberRelation } from "./memberRelation";
 import {
   DEFAULT_PEER_VOLUME,

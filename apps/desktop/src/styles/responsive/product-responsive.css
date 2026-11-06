@@ -6,14 +6,6 @@
  */
 
 @media (max-width: 760px) {
-  .product-view > .friends-main {
-    padding: 24px 22px 40px;
-  }
-
-  .product-view > .home-surface {
-    padding: var(--hub-space-4);
-  }
-
   .activity-route {
     padding: var(--hub-space-6);
   }
@@ -21,57 +13,11 @@
   .settings-route {
     padding: var(--hub-space-6);
   }
-
-  .settings-surface {
-    grid-template-columns: 190px minmax(0, 1fr);
-  }
-
-  .settings-pane {
-    padding: var(--hub-space-6);
-  }
-
-}
-
-@media (max-width: 900px) {
-  .devices-route-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .home-identity-zone {
-    min-height: 0;
-    flex-direction: column;
-  }
-
-  .identity-constellation {
-    padding-right: 0;
-  }
-
 }
 
 @media (max-width: 640px) {
   .content {
     padding: 12px;
-  }
-
-  .workspace {
-    min-height: 280px;
-  }
-
-  .settings-field-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .messages-appearance-inspector {
-    top: 2vh;
-    right: 2vh;
-    bottom: 2vh;
-    left: auto;
-    width: calc(100vw - 4vh);
-    max-height: none;
-    border: 1px solid var(--hub-border-material);
-    border-radius: var(--hub-radius-panel);
-    background: var(--hub-material-solid-fill);
-    box-shadow: var(--hub-depth-floating);
   }
 
   .activity-route {
@@ -87,190 +33,11 @@
     padding: var(--hub-space-4);
   }
 
-  .settings-surface {
-    display: block;
-    width: 100%;
-    overflow: hidden;
-    border-radius: var(--hub-radius-row);
-  }
-
-  .settings-navigator {
-    min-width: 0;
-    overflow: hidden;
-    border-right: 0;
-    border-bottom: 1px solid var(--hub-border-quiet);
-  }
-
-  .settings-navigator-wide {
-    display: none;
-  }
-
-  .settings-navigator-compact {
-    display: block;
-  }
-
-  .settings-navigator-compact > summary {
-    min-height: var(--hub-control-large);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--hub-space-3);
-    padding-inline: var(--hub-space-4);
-    color: var(--hub-text-primary);
-    cursor: pointer;
-    list-style: none;
-  }
-
-  .settings-navigator-compact > summary::-webkit-details-marker {
-    display: none;
-  }
-
-  .settings-navigator-compact > summary > span {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--hub-space-2);
-  }
-
-  .settings-navigator-compact[open] > summary > svg {
-    transform: rotate(180deg);
-  }
-
-  .settings-navigator-overlay {
-    position: fixed;
-    z-index: var(--hub-layer-inspector);
-    inset: 2vh;
-    overflow-y: auto;
-    border: 1px solid var(--hub-border-material);
-    border-radius: var(--hub-radius-panel);
-    background: var(--hub-material-floating-fill);
-    box-shadow: var(--hub-depth-inspector);
-    backdrop-filter: var(--hub-material-filter-floating);
-  }
-
-  .settings-pane {
-    min-width: 0;
-    max-width: 100%;
-    overflow: visible;
-    padding: var(--hub-space-4);
-  }
-
-  .settings-profile-form {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--hub-space-5);
-  }
-
-  .settings-profile-preview {
-    min-height: 200px;
-  }
-
-  .settings-control-row {
-    align-items: start;
-    flex-direction: column;
-  }
-
-  .settings-control-row select {
-    width: 100%;
-  }
-
-  .activity-route-filters {
-    align-items: stretch;
-  }
-
-  .activity-route-filters > label:not(.activity-attention-filter) {
-    flex: 1 1 140px;
-  }
-
-  .activity-route-filters select {
-    width: 100%;
-  }
-
-  .activity-route-stream {
-    overflow: visible;
-  }
-
-  .activity-route-stream .activity-scroll {
-    max-height: none;
-    overflow: visible;
-  }
-
-  .product-view > .friends-main {
-    padding: 20px 16px 36px;
-  }
-
   .devices-route {
     padding: var(--hub-space-5) var(--hub-space-4) var(--hub-space-8);
   }
 
-  .device-field-map {
-    min-height: 0;
-  }
-
   .device-ledger-list button {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
-  }
-
-  .device-field-all {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .device-field-archive {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .device-ledger-endpoint {
-    display: none;
-  }
-
-  .devices-header {
-    align-items: stretch;
-    flex-direction: column;
-  }
-
-  .people-search {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .people-tabs {
-    gap: 0;
-  }
-
-  .people-tabs button {
-    gap: 2px;
-    padding-inline: var(--hub-space-1);
-  }
-
-  .people-tabs small {
-    display: none;
-  }
-
-  .people-search small {
-    grid-column: 1;
-  }
-
-  .contact-list li {
-    grid-template-columns: 34px minmax(0, 1fr);
-  }
-
-  .contact-actions {
-    grid-column: 2;
-    justify-content: flex-start;
-  }
-
-  .onboarding-workspace,
-  .onboarding,
-  .backup-flow {
-    padding: 20px;
-  }
-
-  .seed-grid,
-  .verify-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .spinner,
-  .button-spinner {
-    animation: none;
   }
 }

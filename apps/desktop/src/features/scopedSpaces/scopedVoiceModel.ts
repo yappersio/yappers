@@ -5,7 +5,6 @@
 
 import type {
   ScopedVoiceLink,
-  ScopedVoiceParticipant,
   ScopedVoiceSpeakers,
 } from "../../bridge/scopedVoiceBridge";
 
@@ -88,14 +87,4 @@ export function scopedVoiceToggledFlags(
   }
   if (current.deafened) return { muted: false, deafened: false };
   return { muted: !current.muted, deafened: false };
-}
-
-/** Participants in a stable reading order: this device first, then by how long each has taken part. */
-export function orderedScopedVoiceParticipants(
-  participants: readonly ScopedVoiceParticipant[],
-): ScopedVoiceParticipant[] {
-  return [...participants].sort((left, right) => {
-    if (left.isLocal !== right.isLocal) return left.isLocal ? -1 : 1;
-    return left.sinceMs - right.sinceMs;
-  });
 }

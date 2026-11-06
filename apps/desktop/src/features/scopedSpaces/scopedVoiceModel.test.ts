@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import type { ScopedVoiceParticipant } from "../../bridge/scopedVoiceBridge";
-
 import {
-  orderedScopedVoiceParticipants,
   scopedVoiceDeviceKey,
   scopedVoiceLinkNotice,
   scopedVoiceSpeakingKeys,
@@ -15,21 +12,6 @@ const CHANNEL_ID = "2".repeat(64);
 const OTHER_CHANNEL_ID = "3".repeat(64);
 const ACCOUNT_ID = "4".repeat(64);
 const DEVICE_ID = "5".repeat(64);
-
-function participant(overrides: Partial<ScopedVoiceParticipant> = {}): ScopedVoiceParticipant {
-  return { video: false,
-    accountId: ACCOUNT_ID,
-    displayName: null,
-    deviceId: DEVICE_ID,
-    muted: false,
-    deafened: false,
-    sinceMs: 10,
-    isLocal: false,
-    link: null,
-    blocked: false,
-    ...overrides,
-  };
-}
 
 describe("scopedVoiceSpeakingKeys", () => {
   const speakers = {
@@ -113,14 +95,5 @@ describe("scopedVoiceToggledFlags", () => {
       muted: false,
       deafened: false,
     });
-  });
-});
-
-describe("orderedScopedVoiceParticipants", () => {
-  it("puts this device first, then the others by how long they have taken part", () => {
-    const early = participant({ deviceId: "6".repeat(64), sinceMs: 1 });
-    const late = participant({ deviceId: "7".repeat(64), sinceMs: 30 });
-    const local = participant({ deviceId: "8".repeat(64), sinceMs: 20, isLocal: true });
-    expect(orderedScopedVoiceParticipants([late, local, early])).toEqual([local, early, late]);
   });
 });

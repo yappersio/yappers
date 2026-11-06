@@ -25,8 +25,7 @@
 // changed, per the brief's "never re-run the full matrix after each edit".
 //
 // This reuses `product-shell-mock.mjs`'s fixture (`installTauriMock`,
-// `mockState`), the same one `plan-007-settings-smoke.mjs` and the other
-// smoke scripts already drive, and the plain "spawn vite, poll until it
+// `mockState`), the same one the smoke scripts already drive, and the plain "spawn vite, poll until it
 // answers" preview-server bootstrap they all share -- `capture.mjs`'s own
 // server/browser handling, generalised for a headless audit rather than a
 // screenshot: reuse in spirit (the same matrix, the same fixture, the same

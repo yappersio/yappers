@@ -81,7 +81,6 @@
   .hub-exp-pixel .mobile-pixel-switch-cover { position: absolute; inset: 0; background: var(--pixel-roof-900); }
   .hub-exp-pixel .mobile-pixel-switch-cover canvas { width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; opacity: .7; }
   .hub-exp-pixel .mobile-pixel-switch-sign { position: absolute; inset-inline: 24px; inset-block-start: 36%; display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 20px 12px; background: var(--pixel-cream); color: var(--pixel-plate-ink); border: var(--hub-px) solid var(--pixel-roof-900); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-6); text-align: center; overflow-wrap: anywhere; font: var(--hub-type-page-title); font-stretch: var(--hub-type-page-title-stretch); letter-spacing: var(--hub-type-page-title-tracking); }
-  .hub-exp-pixel .mobile-backdrop-card { border-width: 2px; border-radius: 0; box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-7); }
   .hub-exp-pixel .mobile-emoji-sheet { border-block-start: 2px solid var(--hub-line-strong); border-radius: 0; box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-8); }
   .hub-exp-pixel .mobile-profile-header { border: 2px solid var(--hub-line-strong); box-shadow: var(--hub-shadow-shared-experiences-pixel-mobile-mobile-7); }
   .mobile-space-art-pixel .hub-scope-switcher.hub-part-thumb { position: static; inset: auto; transform: none; display: grid; place-items: center; }

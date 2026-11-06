@@ -80,10 +80,6 @@ export function setOnboardingPath(path: OnboardingPath): void {
   journeyPath = path;
 }
 
-export function onboardingPath(): OnboardingPath {
-  return journeyPath;
-}
-
 /** A back control that asked before leaving was answered no: the next card enters forward again. */
 export function cancelBackMotion(): void {
   backPending = false;

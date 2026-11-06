@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { enCatalog } from "../../../i18n/catalogs/en";
 import { trCatalog } from "../../../i18n/catalogs/tr";
 import { LOOKS } from "../../theme/experiences";
-import { getThemePack, packFonts } from "../../theme/packRegistry";
+import { packFonts } from "../../theme/packRegistry";
 import { catalogImage, LOOK_DEFAULT_IMAGE } from "../../ui/art/catalogModel";
 import { catalogLabel } from "../../ui/art/catalogChoices";
 

@@ -29,7 +29,6 @@ import {
   useScopedSpacesInvalidationOwner,
 } from "../../features/scopedSpaces/useScopedSpacesInvalidationOwner";
 import { useScopedVoiceOwner } from "../../features/scopedSpaces/useScopedVoiceOwner";
-import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { PortalHost } from "../../shared/ui/portal/PortalHost";
 import { UtilityLayer } from "../../shared/utility/UtilityLayer";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -124,14 +123,7 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
 
   useEffect(() => {
     let cancelled = false;
-    // The Dock holds Spaces only (D12 as amended); the accepted people keep
-    // the ordinary inbox preferences.
-    const eligibleRefs: PersistedEntityRef[] = account.contacts
-      .filter((contact) => contact.state === "accepted")
-      .map((contact) => ({
-        kind: "contact",
-        accountId: contact.accountId,
-      }));
+    // The Dock holds Spaces only (D12 as amended).
     void (async () => {
       await uiLayoutStore.getState().hydrate(account.accountId);
       if (cancelled || uiLayoutStore.getState().accountId !== account.accountId) {
@@ -139,12 +131,12 @@ function ReadyDesktopShell({ backend, account, revision }: ReadyDesktopShellProp
       }
       void (await uiLayoutStore
         .getState()
-        .reconcile(eligibleRefs, spaceList.authoritativeIds ?? undefined));
+        .reconcile(spaceList.authoritativeIds ?? undefined));
     })();
     return () => {
       cancelled = true;
     };
-  }, [account.accountId, account.contacts, spaceList.authoritativeIds]);
+  }, [account.accountId, spaceList.authoritativeIds]);
 
   if (locationAccountId !== account.accountId) {
     return (

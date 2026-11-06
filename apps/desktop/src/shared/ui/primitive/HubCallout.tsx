@@ -7,8 +7,6 @@ export interface HubCalloutProps extends HTMLAttributes<HTMLElement> {
   tone?: HubCalloutTone;
   icon?: ReactNode;
   title: string;
-  /** A dismiss control beside the title, independent of the detail's height. */
-  headerAction?: ReactNode;
   actions?: ReactNode;
   children?: ReactNode;
 }
@@ -18,7 +16,7 @@ export interface HubCalloutProps extends HTMLAttributes<HTMLElement> {
  * a region's notice slot, a dialog's feedback slot), never inserted above
  * content being read (design-system 8.1).
  */
-export function HubCallout({ tone = "info", icon, title, headerAction, actions, children, className, ...props }: HubCalloutProps) {
+export function HubCallout({ tone = "info", icon, title, actions, children, className, ...props }: HubCalloutProps) {
   return (
     <section
       {...anatomyProps("section", {
@@ -26,7 +24,6 @@ export function HubCallout({ tone = "info", icon, title, headerAction, actions, 
 "data-scope": "callout",
 "data-part": "root",
 "data-tone": tone,
-"data-header-action": headerAction === undefined ? undefined : "",
 ...(props)
 })}
     >
@@ -38,11 +35,6 @@ export function HubCallout({ tone = "info", icon, title, headerAction, actions, 
       <strong data-scope="callout" data-part="title" data-type="row-title" className="hub-has-scope hub-scope-callout hub-has-part hub-part-title">
         {title}
       </strong>
-      {headerAction !== undefined && (
-        <div data-scope="callout" data-part="header-action" className="hub-has-scope hub-scope-callout hub-has-part hub-part-header-action">
-          {headerAction}
-        </div>
-      )}
       {children !== undefined && children !== null && <div data-scope="callout" data-part="body" data-type="body" className="hub-has-scope hub-scope-callout hub-has-part hub-part-body">
         {children}
       </div>}

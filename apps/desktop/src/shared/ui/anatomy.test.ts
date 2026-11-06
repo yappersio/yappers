@@ -2,7 +2,7 @@ import { createElement, createRef, type Ref } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
-import { anatomyClass, anatomyProps, encodeAnatomyAtom, setAnatomy, syncAnatomy } from "./anatomy";
+import { anatomyClass, anatomyProps, encodeAnatomyAtom, syncAnatomy } from "./anatomy";
 
 function element(initial: Record<string, string> = {}) {
   const attributes = new Map(Object.entries(initial));
@@ -101,17 +101,5 @@ describe("anatomy class hooks", () => {
     node.setAttribute("class", "replacement");
     syncAnatomy(node);
     expect(node.getAttribute("class")).toBe("replacement hub-has-scope hub-scope-world hub-has-part hub-part-copy");
-  });
-
-  it("handles part-only elements, retags, and removal without stale scope tokens", () => {
-    const node = element({ class: "legacy" });
-    setAnatomy(node, undefined, "ghost");
-    expect(node.getAttribute("data-scope")).toBeNull();
-    expect(node.getAttribute("class")).toBe("legacy hub-has-part hub-part-ghost");
-    setAnatomy(node, "scene", "root");
-    expect(node.getAttribute("class")).toBe("legacy hub-has-scope hub-scope-scene hub-has-part hub-part-root");
-    setAnatomy(node, null, null);
-    expect(node.getAttribute("class")).toBe("legacy");
-    expect(node.getAttribute("data-part")).toBeNull();
   });
 });

@@ -393,8 +393,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Private, read-only and announcement channels (S36c, owner decisions 32 and 34).
   privateChannel: "Özel kanal",
   channelGranteesLegend: "Kimler okuyup yazabilir",
-  channelGranteesLoading: "Üyeler ve roller yükleniyor…",
-  channelGranteesEmpty: "Henüz seçilebilecek bir rol ya da başka bir üye yok.",
   granteeEveryone: "Herkes",
   granteeDeletedRole: "Silinmiş rol",
   granteeYou: (name: string) => `${name} (sen)`,
@@ -425,8 +423,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   editAccessTitle: (name: string) => `${name} i\u00e7in eri\u015fim`,
   saveAccess: "Kaydet",
   editAccessNeedsAnotherGrant: "Bu kuralı düzenlemeden önce kendin için başka bir erişim kuralı bırak.",
-  editAccessRegrantFailed: (message: string) =>
-    `Eski kural kaldırıldı ama yenisi eklenemedi. ${message} Tekrar kaydet.`,
   addAccessHistoryLabel: "Önceki mesajları görebilir",
 
   // A channel's permission rules (7f): what a role or everyone may add, attach, pin or stream here.
@@ -605,11 +601,8 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   pendingJoinCancelDescription: "Aynı kod ya da bağlantıyla tekrar isteyebilirsin.",
   joinRequestSent: "İstek gönderildi",
   joinRequestSentDetail: "Onay beklerken Space listende görünür.",
-  joinAnswered: (name: string) => `${name} Space'ine artık girebilirsin`,
   joinDeclined: (name: string) => `${name} Space'i isteğini reddetti`,
   openSpace: "Aç",
-  joinRequestsArrived: (count: number, name: string) =>
-    count === 1 ? `${name} Space'inde bir katılma isteği bekliyor` : `${name} Space'inde ${count} katılma isteği bekliyor`,
   joinRequestsReview: "İncele",
   joinRequestsTitle: "Katılma istekleri",
   joinRequestsCount: (count: number) => `${count} katılma isteği`,
@@ -640,7 +633,6 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   createCategory: "Kategori oluştur",
   categoriesEmpty: "Henüz kategori yok.",
   categoryChannelCount: (count: number) => `${count} kanal`,
-  renameCategoryLabel: (name: string) => `${name} adını değiştir`,
   archiveCategory: "Arşivle",
   moveChannelUp: "Kanalı yukarı taşı",
   moveChannelDown: "Kanalı aşağı taşı",

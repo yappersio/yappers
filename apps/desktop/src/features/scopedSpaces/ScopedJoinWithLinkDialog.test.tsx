@@ -3,9 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { I18nProvider } from "../../i18n/I18nProvider";
 import { enCatalog } from "../../i18n/catalogs/en";
-import { trCatalog } from "../../i18n/catalogs/tr";
 import type { Locale } from "../../i18n/types";
-import { byRole, parseMarkup, textContent } from "../../test/markup";
+import { byRole } from "../../test/markup";
 
 import {
   attemptScopedJoin,

@@ -13,8 +13,8 @@ import { useConfirm } from "../../shared/ui/overlay/useConfirm";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { useBackupBuddyCopy } from "./backupBuddyCopy";
-import { buddyProtection, protectingFriends } from "./backupBuddyModel";
-import { backupBuddyStore, openBackupBuddy, refreshBackupBuddies } from "./backupBuddyStore";
+import { buddyProtection } from "./backupBuddyModel";
+import { backupBuddyStore, refreshBackupBuddies } from "./backupBuddyStore";
 import "./backupBuddies.css";
 
 /** The only trust flow; every entry point opens this account-bound host. */

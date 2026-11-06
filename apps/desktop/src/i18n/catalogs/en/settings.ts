@@ -74,9 +74,6 @@ export const settingsMessages = {
   accountBackupBuddyWaiting: "Waiting for them to trust you back",
   accountBackupBuddyTrustsYou: "Trusts you",
   accountBackupBuddyHolding: (size: string) => `You keep their backup (${size})`,
-  accountBackupStopTitle: (name: string) => `Stop trusting ${name}?`,
-  accountBackupStopDescription: "You stop keeping their backup, and they stop keeping yours.",
-  accountBackupStopConfirm: "Stop trusting",
   accountBackupBuddyFailed: (code: string) =>
     commandErrorMessage("en", code, "settings.accountBackupBuddyFailed"),
   accountBackupBackUpNow: "Back up now",
@@ -179,7 +176,6 @@ export const settingsMessages = {
 
   homePlace: "Home place",
 
-  autoTunedNote: "Chosen for this device's graphics.",
   keepChanges: "Keep changes",
   cancelPreview: "Cancel preview",
   /** The bar that keeps a previewed look (THEME2). */

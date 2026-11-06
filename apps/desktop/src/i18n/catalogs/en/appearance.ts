@@ -77,7 +77,6 @@ export const appearanceMessages = {
   title: "Appearance",
   description: "How Yappers looks on this device.",
   onlyThisDevice: "Only on this device",
-  autoTunedNote: "Chosen for this device's graphics",
   keepChanges: "Keep changes",
   cancelPreview: "Cancel",
   saveFailed: "Appearance could not be saved on this device.",

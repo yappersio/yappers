@@ -39,8 +39,7 @@ h3,
 h4,
 h5,
 h6,
-.brand,
-.brand-lockup strong {
+.brand {
   font-family: var(--hub-font-display);
 }
 

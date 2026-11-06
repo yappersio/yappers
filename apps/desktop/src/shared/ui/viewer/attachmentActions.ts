@@ -2,7 +2,7 @@ import type { MessageCatalog } from "../../../i18n/types";
 import type { Locale } from "../../../i18n/locale";
 import { revealSavedAttachment } from "../../../bridge/attachmentSafetyBridge";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
-import { attachmentMetadataKey, attachmentMetadataSnapshot, attachmentNeedsSaveConfirm, dangerousAttachmentName, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata, inspectedAttachmentDangerous } from "../../files/attachmentSafety";
+import { attachmentMetadataKey, attachmentMetadataSnapshot, attachmentNeedsSaveConfirm, visibleAttachmentName, type AttachmentSafety, type ExpectedAttachmentMetadata, inspectedAttachmentDangerous } from "../../files/attachmentSafety";
 import type { Confirm } from "../overlay/useConfirm";
 import { PREVIEW_MAX_BYTES, type ViewerSource } from "./previewContent";
 

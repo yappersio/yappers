@@ -10,7 +10,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import type { AppSnapshot, ProfileSnapshot } from "../bridge/backend";
 import type { ScopedSpaceSummary } from "../bridge/scopedSpacesBridge";
-import { buildMessagesClassicRoute, buildSettingsRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
+import { buildMessagesClassicRoute, buildSpaceChannelRoute, productLocationState, productRoutePaths } from "../app/router/routeDescriptors";
 import { ContextColumnContext, DEFAULT_OPT_INS, RegionHostsContext, ScenePlacementContext, ShellDrawerContext, ShellMetricsContext, useContextColumnSuspended, useSlotLabel, useSlotUserText, type RegionHosts, type ShellDrawer } from "../app/shell/RegionSlots";
 import { mountHost } from "../app/shell/NavColumn";
 import { NavFooter } from "../app/shell/NavFooter";
@@ -54,7 +54,7 @@ function createHosts(): RegionHosts {
 }
 
 /** A platform shell around the same feature routes, query owners and region slots as desktop. */
-export function MobileShell({ accountId, profile, backend, spaces, listStatus }: {
+export function MobileShell({ accountId, profile, spaces, listStatus }: {
   accountId: string; profile: ProfileSnapshot | null; backend: AppSnapshot["backend"];
   spaces: readonly ScopedSpaceSummary[]; listStatus: "ready" | "loading" | "error";
 }) {

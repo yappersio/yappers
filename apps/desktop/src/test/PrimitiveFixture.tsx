@@ -55,7 +55,6 @@ import { HubTabs } from "../shared/ui/primitive/HubTabs";
 import { HubTextArea } from "../shared/ui/primitive/HubTextArea";
 import { HubTextField } from "../shared/ui/primitive/HubTextField";
 import { HubToolbar } from "../shared/ui/primitive/HubToolbar";
-import "./primitiveFixture.css";
 
 /** How long the gallery's simulated persisted toggles stay busy. */
 const SIMULATED_ROUND_TRIP_MS = 1500;

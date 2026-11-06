@@ -706,11 +706,6 @@
     gap: 0;
   }
 
-  /* `.me__txt` is two lines: the name and where you are; the node id stays in the profile. */
-  [data-layout="lens"] .hub-scope-identity-strip.hub-part-node {
-    display: none;
-  }
-
   /* `.fbtn`: 32 x 32, radius 8, ink-2, 17 px glyphs. */
   [data-layout="lens"] .hub-scope-identity-strip.hub-part-actions .hub-scope-icon-button.hub-part-root {
     width: 32px;
@@ -794,11 +789,7 @@
 
   /* ---------------------------------------------------------------------------------------- */
   /* The channel start (`.intro`): an 84 px lens, "Welcome to #name" in Display 24/30, the     */
-  /* promise in 14/21 ink-3; the timeline head's own sentence gives way to it.                  */
-
-  .hub-scope-space-channel.hub-part-start-text {
-    display: none;
-  }
+  /* promise in 14/21 ink-3.                                                                   */
 
   .hub-scope-channel-start.hub-part-root {
     display: flex;
@@ -844,23 +835,6 @@
     border-radius: 50%;
     background: var(--lens-glass);
     box-shadow: var(--lens-glass-rim);
-  }
-
-  .hub-scope-channel-start.hub-part-title {
-    margin: 0;
-    color: var(--hub-text-primary);
-    font: var(--hub-type-page-title);
-    font-stretch: var(--hub-type-page-title-stretch);
-    letter-spacing: var(--hub-type-page-title-tracking);
-  }
-
-  .hub-scope-channel-start.hub-part-text {
-    max-width: 520px;
-    margin: 0;
-    color: var(--hub-text-tertiary);
-    font: var(--hub-type-body);
-    font-stretch: var(--hub-type-body-stretch);
-    letter-spacing: var(--hub-type-body-tracking);
   }
 
   /* ---------------------------------------------------------------------------------------- */

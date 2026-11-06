@@ -27,8 +27,6 @@ export const experienceHorizonMessages: MessageCatalog["experienceHorizon"] = {
     notConfigured: "Kurulmadı",
     devices: (count: number) => `${count} cihaz`,
     thisDevice: "Yalnızca bu cihaz",
-    mailboxReady: "Posta kutusuna ulaşılıyor",
-    mailboxDown: "Posta kutusuna ulaşılamıyor",
     storage: "Depolamada sorun var",
   },
   linkMap: {

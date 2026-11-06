@@ -24,8 +24,6 @@ export type AccountHint =
   | { kind: "bannedBefore" }
   | { kind: "removedBefore" };
 
-export type AccountHintKind = AccountHint["kind"];
-
 /** A Space of the reader's, as the Space list names it. */
 export interface KnownSpace {
   spaceId: string;

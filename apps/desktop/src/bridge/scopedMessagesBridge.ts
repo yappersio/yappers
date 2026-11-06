@@ -40,9 +40,6 @@ import {
 
 export type { ScopedOperationResponse, ScopedOperationsResponse };
 
-/** The most reactors one `scoped_message_reactors` answer lists (the backend clamps to it). */
-export const SCOPED_MESSAGE_REACTORS_MAX = 100;
-
 export interface ScopedMessagePageResponse {
   messages: ScopedMessage[];
   nextCursor: string | null;

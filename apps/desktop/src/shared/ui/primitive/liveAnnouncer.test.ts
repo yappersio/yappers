@@ -8,7 +8,6 @@ import {
   announce,
   announceMessage,
   clearAnnouncement,
-  clearLiveAnnouncements,
   flushPending,
   liveAnnouncerStore,
   registerLiveRegion,
@@ -51,10 +50,9 @@ describe("announce (pure reducer): dedup", () => {
 
   it("announces again once the window has elapsed", () => {
     const first = announce(INITIAL_LIVE_ANNOUNCER_STATE, { priority: "polite", message: "3 new messages", dedupeKey: "unread" }, 0, true);
-    const cleared = clearLiveAnnouncements(first);
-    const second = announce(cleared, { priority: "polite", message: "4 new messages", dedupeKey: "unread" }, LIVE_ANNOUNCER_DEDUP_MS, true);
+    const second = announce(first, { priority: "polite", message: "4 new messages", dedupeKey: "unread" }, LIVE_ANNOUNCER_DEDUP_MS, true);
     expect(second.polite).toBe("4 new messages");
-    expect(second).not.toBe(cleared);
+    expect(second).not.toBe(first);
   });
 
   it("a custom dedupeKey dedupes even when the message text differs", () => {

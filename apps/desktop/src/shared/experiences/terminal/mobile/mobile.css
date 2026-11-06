@@ -33,7 +33,5 @@
       margin: var(--hub-space-2) var(--hub-space-4) var(--hub-space-4); }
     .mobile-shell .hub-scope-composer.hub-part-bar {
       border: 0; box-shadow: none; }
-    .mobile-context-drawer {
-      border-inline-start: var(--hub-line-width) solid var(--hub-line-subtle); }
   }
 }

@@ -23,20 +23,6 @@
   background: var(--hub-bg-window);
 }
 
-.product-view > .friends-main {
-  width: min(100%, 1120px);
-  min-height: 100%;
-  margin: 0 auto;
-  padding: var(--hub-space-6);
-}
-
-.product-view > .home-surface {
-  width: min(100%, var(--hub-layout-route-max));
-  min-height: 100%;
-  margin: 0 auto;
-  padding: var(--hub-space-5) var(--hub-space-6);
-}
-
 /* ---------------------------------------------------------------------- */
 /* Root and default layout (9.2, 9.9): the strip across the top, then nav,
  * stage and, while docked, the context column. */

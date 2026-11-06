@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { characterLength, clampCharacters, clampUtf8Bytes, utf8ByteLength } from "./textLimits";
+import { characterLength, clampUtf8Bytes, utf8ByteLength } from "./textLimits";
 
 describe("text limits", () => {
   it("counts Turkish letters as two bytes and one character", () => {
@@ -24,9 +24,4 @@ describe("text limits", () => {
     expect(clampUtf8Bytes(name, 100)).toBe("ş".repeat(50));
   });
 
-  it("clamps to a character limit without splitting a surrogate pair", () => {
-    expect(clampCharacters("😀😀😀", 2)).toBe("😀😀");
-    expect(clampCharacters("abc", 5)).toBe("abc");
-    expect(clampCharacters("abc", 0)).toBe("");
-  });
 });

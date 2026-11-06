@@ -34,15 +34,3 @@ export function clampUtf8Bytes(text: string, maxBytes: number): string {
   }
   return text.slice(0, end);
 }
-
-/** The longest start of `text` with at most `maxCharacters` characters. */
-export function clampCharacters(text: string, maxCharacters: number): string {
-  let count = 0;
-  let end = 0;
-  for (const character of text) {
-    if (count === maxCharacters) return text.slice(0, end);
-    count += 1;
-    end += character.length;
-  }
-  return text;
-}

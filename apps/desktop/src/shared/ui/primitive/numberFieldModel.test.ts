@@ -4,7 +4,6 @@ import {
   clampNumberFieldValue,
   formatNumberFieldValue,
   initialNumberFieldState,
-  isNumberFieldOutOfRange,
   numberFieldDisplayText,
   numberFieldReducer,
   numberFieldRepeatDelayMs,
@@ -64,14 +63,6 @@ describe("clampNumberFieldValue / snapNumberFieldValue", () => {
   it("is a no-op when step is 0", () => {
     const noStep: NumberFieldConfig = { min: 0, max: 100, step: 0, decimalSeparator: "." };
     expect(snapNumberFieldValue(7.3, noStep)).toBe(7.3);
-  });
-});
-
-describe("isNumberFieldOutOfRange", () => {
-  it("flags only values outside [min, max]", () => {
-    expect(isNumberFieldOutOfRange(-1, CONFIG)).toBe(true);
-    expect(isNumberFieldOutOfRange(101, CONFIG)).toBe(true);
-    expect(isNumberFieldOutOfRange(50, CONFIG)).toBe(false);
   });
 });
 

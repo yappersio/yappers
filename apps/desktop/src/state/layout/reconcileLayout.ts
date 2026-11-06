@@ -14,7 +14,6 @@ import {
 
 export function reconcileLayoutEligibility(
   document: UiLayoutDocument,
-  eligibleRefs: readonly PersistedEntityRef[],
   authoritativeSpaceIds?: readonly string[],
 ): UiLayoutDocument {
   // The Dock holds Spaces and Space groups only (owner decision D12, amended

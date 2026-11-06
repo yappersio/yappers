@@ -7,7 +7,7 @@ it("indexes each immutable contact and presence array once, never scans per memb
   const contacts = Array.from({ length: 5_000 }, (_, i) => ({
     get accountId() { reads++; return String(i); }, state: "accepted",
   } as ContactSnapshot));
-  const index = contactIndex(contacts);
+  contactIndex(contacts);
   expect(reads).toBe(5_000);
   for (let i = 0; i < 5_000; i++) expect(contactIndex(contacts).get(String(i))).toBe(contacts[i]);
   expect(reads).toBe(5_000);

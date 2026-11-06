@@ -79,7 +79,6 @@
 
 @layer hub.mobile-skins {
   .mobile-shell[data-platform="mobile"] .mobile-header { position: relative; }
-  .mobile-shell[data-platform="mobile"] .mobile-header-leading-space { display: none; }
   .mobile-shell[data-platform="mobile"] .mobile-header > .hub-scope-icon-button:last-child,
   .mobile-shell[data-platform="mobile"] .mobile-header-action-space { margin-inline-start: auto; }
 }

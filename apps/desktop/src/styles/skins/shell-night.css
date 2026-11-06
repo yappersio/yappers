@@ -1101,11 +1101,6 @@
   color: var(--hub-text-primary);
 }
 
-/* The Night block is the whole beginning (its title says what the timeline head's sentence says). */
-.hub-exp-night .hub-scope-space-channel.hub-part-start-text {
-  display: none;
-}
-
 .hub-exp-night .hub-scope-empty-art.hub-part-image {
   display: block;
   width: 100%;

@@ -9,10 +9,6 @@ export const backedRouteTargets = [
   { kind: "settings", path: "/settings", placement: "anchored" },
 ] as const;
 
-export const backedUtilityTargets = [
-  { kind: "network-activity", slot: "inspector" },
-] as const;
-
 export type BackedRouteKind = (typeof backedRouteTargets)[number]["kind"];
 
 export function backedRoutePath(kind: BackedRouteKind): string {

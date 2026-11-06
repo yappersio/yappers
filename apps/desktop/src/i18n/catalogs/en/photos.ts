@@ -93,6 +93,4 @@ export const photosMessages = {
   spaceReplaceDetail:
     "Someone just changed it. Yours replaces theirs for everyone.",
   spaceReplaceConfirm: "Replace icon",
-  spaceNotAllowed: "You can't change this Space's icon.",
-  spaceGone: "This Space is not available any more.",
 } as const;

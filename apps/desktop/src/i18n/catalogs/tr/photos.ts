@@ -91,6 +91,4 @@ export const photosMessages: MessageCatalog["photos"] = {
   spaceReplaceDetail:
     "Biri az önce değiştirdi. Seninki herkes için onunkinin yerine geçer.",
   spaceReplaceConfirm: "Simgeyi değiştir",
-  spaceNotAllowed: "Bu Space'in simgesini değiştiremezsin.",
-  spaceGone: "Bu Space artık yok.",
 };

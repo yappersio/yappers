@@ -21,7 +21,7 @@ import { windowSizeStore } from "../../../ui/portal/worldBakeQueue";
 import { HubButton } from "../../../ui/primitive/HubButton";
 import { HubSkeleton } from "../../../ui/primitive/HubSkeleton";
 import { HubTooltip } from "../../../ui/primitive/HubTooltip";
-import { CRANE, DOOR, SCAFFOLD, type LandmarkSprite } from "../art/sprites";
+import { CRANE, DOOR, type LandmarkSprite } from "../art/sprites";
 import {
   BLINK_KEYS,
   BLINK_MS,

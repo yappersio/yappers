@@ -16,7 +16,6 @@ import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import {
   settingsGroupIds,
   settingsSectionsOf,
-  type SettingsGroupId,
   type SettingsSectionId,
 } from "./settingsSections";
 

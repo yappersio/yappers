@@ -261,39 +261,40 @@ try {
 }
 
 async function createReadyAccount(page) {
-  await page.getByRole("heading", { name: "Your Yappers account" }).waitFor();
-  await page
-    .getByRole("button", { name: "Create new account", exact: true })
-    .click();
-  await page
-    .getByRole("heading", { name: "Back up your seed words", exact: true })
-    .waitFor();
-  const seedWords = await page.locator(".seed-grid li strong").allTextContents();
+  // Current onboarding (the same anatomy spaces-runtime-smoke.mjs drives): experience and
+  // privacy, create, skip the optional password, the backup words shown and three checked,
+  // the profile, then ready.
+  const card = (step) =>
+    page.locator(`[data-scope="onboarding-card"][data-step="${step}"]:not([inert])`);
+  const primary = (step) =>
+    card(step).locator('[data-part="actions"] button[data-variant="primary"]');
+  for (const step of ["experience", "connection-privacy"]) {
+    await card(step).waitFor();
+    await primary(step).click();
+  }
+  await card("account").locator('[data-scope="onboarding"][data-kind="create"] button').click();
+  await card("password").locator('[data-part="actions"] button:not([type="submit"])').click();
+  const wordNodes = card("backup").locator('[data-scope="onboarding"][data-part="word"]');
+  await wordNodes.first().waitFor();
+  const seedWords = await wordNodes.allTextContents();
   assert.ok(seedWords.length >= 12, "backend did not return account mnemonic");
   const rootSeed = seedWords.join(" ");
-  await page.getByRole("button", { name: "I backed them up" }).click();
-  const verificationFields = page.locator(".verify-grid label");
-  for (let index = 0; index < (await verificationFields.count()); index += 1) {
-    const field = verificationFields.nth(index);
-    const label = await field.locator("span").innerText();
-    const position = Number.parseInt(label.match(/\d+/u)?.[0] ?? "", 10);
-    assert.ok(
-      Number.isInteger(position) && position > 0 && position <= seedWords.length,
-      `invalid verification label: ${label}`,
-    );
-    await field.locator("input").fill(seedWords[position - 1]);
+  const backup = await page.evaluate(() =>
+    window.__TAURI_INTERNALS__.invoke("resume_account_backup"),
+  );
+  backup.backupWords = "";
+  await primary("backup").click();
+  const inputs = card("backup").locator('[data-part="verify-grid"] input');
+  await inputs.first().waitFor();
+  for (let index = 0; index < (await inputs.count()); index += 1) {
+    await inputs.nth(index).fill(seedWords[backup.verificationPositions[index]]);
   }
-  await page
-    .getByRole("button", { name: "Verify and continue", exact: true })
-    .click();
+  await primary("backup").click();
   seedWords.fill("");
-  await page
-    .getByRole("heading", { name: "Set up your profile", exact: true })
-    .waitFor();
   // The display name is required: onboarding never ends without one.
-  await page.getByLabel("Display name", { exact: true }).fill("Onboarding");
-  await page.getByRole("button", { name: "Save profile", exact: true }).click();
-  await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
+  await card("profile").locator('input[autocomplete="name"]').fill("Onboarding");
+  await primary("profile").click();
+  await primary("ready").click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   return rootSeed;
 }

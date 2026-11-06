@@ -1,12 +1,11 @@
 // Small pure view-model helpers shared by the scoped Space rail, channel
 // sidebar, timeline and message rows (ADR 0055 plan slice S7b2b): list
 // loading/empty/error/ready phase resolution, channel-category grouping,
-// unread-count ceiling display, chronological message ordering and the
+// unread-count ceiling display and the
 // interim account-id-prefix author label. No React, no store or bridge
 // imports -- everything here is a plain function over already-fetched data,
 // so it is testable without mocking anything.
 
-import type { ScopedMessage } from "../../bridge/scopedMessageDto";
 import type {
   ScopedCategorySummary,
   ScopedChannelSummary,
@@ -114,13 +113,6 @@ export function scopedGroupUnreadCount(
     (total, channel) => (channel.channelId === activeChannelId ? total : total + channel.unreadCount),
     0,
   );
-}
-
-/** Reorders a newest-first message page (the store's own order) into chronological, oldest-first reading order for the timeline. */
-export function chronologicalScopedMessages(
-  messages: readonly ScopedMessage[],
-): ScopedMessage[] {
-  return [...messages].reverse();
 }
 
 /** Interim author display until profiles are wired up: the leading hex chars of the author's account id. */

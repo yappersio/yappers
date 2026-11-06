@@ -1,4 +1,4 @@
-import { activateInbox, flushInboxWrites, inboxStore } from "./inboxStore";
+import { activateInbox, flushInboxWrites } from "./inboxStore";
 import { refreshInboxSources, startInboxSources } from "./inboxSources";
 import { InboxCentre } from "./InboxCentre";
 import { BackupBuddyFlow } from "../../features/backup/BackupBuddyFlow";

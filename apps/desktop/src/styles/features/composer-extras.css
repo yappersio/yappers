@@ -257,19 +257,6 @@
   white-space: nowrap;
 }
 
-.hub-scope-emoji-picker.hub-part-section {
-  display: grid;
-  gap: var(--hub-space-1);
-}
-
-.hub-scope-emoji-picker.hub-part-section-label {
-  color: var(--hub-text-tertiary);
-  font: var(--hub-type-section-label);
-  font-stretch: var(--hub-type-section-label-stretch);
-  letter-spacing: var(--hub-type-section-label-tracking);
-  text-transform: var(--hub-type-section-label-case);
-}
-
 .hub-scope-emoji-picker.hub-part-grid {
   display: grid;
   grid-template-columns: repeat(8, minmax(0, 1fr));

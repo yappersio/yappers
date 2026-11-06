@@ -28,14 +28,6 @@ export function revokeNote(
   return device.status === "pending" ? "remove" : "revoke";
 }
 
-export function canRevokeDevice(
-  device: DeviceSnapshot,
-  isAdmin: boolean,
-): boolean {
-  const note = revokeNote(device, isAdmin);
-  return note === "revoke" || note === "remove";
-}
-
 export function revokeResponseMatchesTarget(
   response: DeviceRevokeResponse,
   target: DeviceTarget,

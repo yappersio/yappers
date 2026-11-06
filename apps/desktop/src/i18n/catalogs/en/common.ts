@@ -91,7 +91,6 @@ export const commonMessages = {
     kibibyte: "KB",
     mebibyte: "MB",
     gibibyte: "GB",
-    gibibyteLong: "GiB",
     mebibytesPerSecond: "MiB/s",
     day: "days",
   },

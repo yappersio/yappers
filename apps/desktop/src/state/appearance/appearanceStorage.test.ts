@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { APPEARANCE_STORAGE_KEY, DEFAULT_APPEARANCE, type AppearanceDocument } from "./appearanceSchema";
-import { readAppearance, readAppearanceWithState, writeAppearance } from "./appearanceStorage";
+import { readAppearanceWithState, writeAppearance } from "./appearanceStorage";
 
 class MemoryStorage implements Storage {
   readonly items = new Map<string, string>();
@@ -42,14 +42,13 @@ describe("appearance storage", () => {
     const storage = new MemoryStorage();
     writeAppearance(relay, storage);
     expect(readAppearanceWithState(storage)).toEqual({ document: relay, fresh: false });
-    expect(readAppearance(storage)).toEqual(relay);
   });
 
   it("replaces an invalid or oversized document with the defaults and writes them back", () => {
     for (const stored of ["{not json", JSON.stringify({ ...relay, extra: true }), `${" ".repeat(2_050)}{}`]) {
       const storage = new MemoryStorage();
       storage.setItem(APPEARANCE_STORAGE_KEY, stored);
-      expect(readAppearance(storage)).toEqual(DEFAULT_APPEARANCE);
+      expect(readAppearanceWithState(storage).document).toEqual(DEFAULT_APPEARANCE);
       expect(storage.getItem(APPEARANCE_STORAGE_KEY)).toBe(JSON.stringify(DEFAULT_APPEARANCE));
     }
   });
@@ -58,6 +57,6 @@ describe("appearance storage", () => {
     const storage = new MemoryStorage();
     storage.failWrites = true;
     expect(writeAppearance(relay, storage)).toBe(false);
-    expect(readAppearance(storage)).toEqual(DEFAULT_APPEARANCE);
+    expect(readAppearanceWithState(storage).document).toEqual(DEFAULT_APPEARANCE);
   });
 });

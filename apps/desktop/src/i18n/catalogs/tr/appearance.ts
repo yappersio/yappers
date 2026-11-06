@@ -75,7 +75,6 @@ export const appearanceMessages: MessageCatalog["appearance"] = {
   title: "Görünüm",
   description: "Yappers bu cihazda nasıl görünsün.",
   onlyThisDevice: "Yalnızca bu cihazda",
-  autoTunedNote: "Bu cihazın ekran kartına göre seçildi",
   keepChanges: "Değişiklikleri koru",
   cancelPreview: "Vazgeç",
   saveFailed: "Görünüm bu cihaza kaydedilemedi.",

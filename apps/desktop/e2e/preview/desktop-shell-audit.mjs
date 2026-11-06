@@ -81,7 +81,7 @@ function collectHeaderLayout() {
   const switcher = document.querySelector('[data-region="switcher"]');
   if (!header) throw new Error("Preview has no desktop header");
   const all = [...document.querySelectorAll(
-    'header[data-region="banner"] button,header[data-region="banner"] a[href],header[data-region="banner"] [data-scope="voice-chip"][data-part="root"],header[data-region="banner"] [data-scope="dm-call-chip"][data-part="root"]',
+    'header[data-region="banner"] button,header[data-region="banner"] a[href],header[data-region="banner"] [data-scope="voice-chip"][data-part="root"]',
   ), ...(switcher ? [...switcher.querySelectorAll("button,a[href]")]
     .filter(node => node.getBoundingClientRect().top < header.getBoundingClientRect().bottom) : [])];
   const nodes = [...new Set(all)].filter(node => !node.closest("[inert],[data-far]") &&
@@ -134,7 +134,7 @@ function collectHeaderLayout() {
   const logicalWidth = shell.clientWidth;
   if (logicalWidth >= 900 && switcher?.dataset.presentation === "menu") issues.push({ kind: "dock-replaced" });
   const brand = header.querySelector('[data-scope="shell"][data-part="brand"]');
-  const search = header.querySelector('[data-scope="search-pill"][data-part="root"]');
+  const search = header.querySelector('[data-shell-part="search"]');
   if (brand && search && logicalWidth >= 900 && !document.documentElement.classList.contains("hub-exp-pixel")) {
     const a = brand.getBoundingClientRect(), b = search.getBoundingClientRect();
     if (Math.abs((a.top+a.bottom)/2-(b.top+b.bottom)/2) > 8)

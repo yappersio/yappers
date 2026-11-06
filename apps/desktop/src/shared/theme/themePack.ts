@@ -218,25 +218,6 @@ export function definePack<L extends LookId>(pack: ThemePack<L>): ThemePack<L> {
 // ---------------------------------------------------------------------------
 // Default kits: neutral, token-coloured, no raw colours and no motion.
 
-/** Colours by reference to the look's tokens, so a pack without palettes still reads. */
-export const DEFAULT_PACK_PALETTE: PackPalette = {
-  spaceAccents: [
-    "var(--hub-accent)",
-    "var(--hub-attention)",
-    "var(--hub-info)",
-    "var(--hub-positive)",
-    "var(--hub-warning)",
-  ],
-  people: [
-    { a: "var(--hub-accent)", b: "var(--hub-accent-pressed)", ink: "var(--hub-text-on-accent)" },
-    {
-      a: "var(--hub-attention)",
-      b: "var(--hub-attention-ink)",
-      ink: "var(--hub-badge-attention-fg)",
-    },
-  ],
-};
-
 function blankSvg(w: number, h: number): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"></svg>`;
 }
@@ -273,7 +254,3 @@ export const DEFAULT_PORTAL_KIT: PortalKit = {
     return Promise.resolve({ element, play: () => [], dispose: () => element.remove() });
   },
 };
-
-export const defaultArtKit = (): Promise<ArtKit> => Promise.resolve(DEFAULT_ART_KIT);
-export const defaultDecorKit = (): Promise<DecorKit> => Promise.resolve({});
-export const defaultPortalKit = (): Promise<PortalKit> => Promise.resolve(DEFAULT_PORTAL_KIT);

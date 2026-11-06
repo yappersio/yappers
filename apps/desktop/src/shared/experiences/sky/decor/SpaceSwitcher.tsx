@@ -116,7 +116,6 @@ function SyncRing({ turning }: { turning: boolean }) {
 }
 
 function SwitcherEntry({ props, index }: { props: SpaceSwitcherProps; index: number }) {
-  const { messages } = useI18n();
   const bindings = useSwitcherItem(props, index);
   // The peek places its nub under this window.
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);

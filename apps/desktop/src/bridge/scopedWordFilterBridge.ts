@@ -130,26 +130,6 @@ export function isScopedWordFilterEntryText(text: string): boolean {
   );
 }
 
-/** An entry as a list shows it: its text, a prefix one with a trailing `*`. */
-export function scopedWordFilterEntryLabel(entry: ScopedWordFilterEntry): string {
-  return entry.matchMode === "prefix" ? `${entry.text}*` : entry.text;
-}
-
-/**
- * The entry a person typed, `salak*` naming a prefix one, with `action`:
- * `null` for a text the protocol does not admit once trimmed.
- */
-export function scopedWordFilterEntryFromLabel(
-  label: string,
-  action: ScopedWordFilterAction,
-): ScopedWordFilterEntry | null {
-  const trimmed = label.trim();
-  const prefix = trimmed.endsWith("*");
-  const text = (prefix ? trimmed.slice(0, -1) : trimmed).trim();
-  if (!isScopedWordFilterEntryText(text)) return null;
-  return { text, matchMode: prefix ? "prefix" : "word", action };
-}
-
 function parseEntry(value: unknown): ScopedWordFilterEntry {
   const entry = record(value, "Scoped word filter entry");
   exactKeys(entry, ["text", "matchMode", "action"], "Scoped word filter entry");

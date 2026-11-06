@@ -5,22 +5,12 @@ import type {
   DeviceSnapshot,
 } from "../../bridge/backend";
 import {
-  canRevokeDevice,
   revokeNote,
   revokeProjectionDegraded,
   revokeResponseMatchesTarget,
 } from "./governanceModel";
 
 describe("device governance model", () => {
-  it("allows revoke only for an exact active remote generation with admin", () => {
-    expect(canRevokeDevice(device("active", false), true)).toBe(true);
-    expect(canRevokeDevice(device("active", true), true)).toBe(false);
-    expect(canRevokeDevice(device("revoked", false), true)).toBe(false);
-    expect(canRevokeDevice(device("inactive", false), true)).toBe(false);
-    expect(canRevokeDevice(device("conflict", false), true)).toBe(false);
-    expect(canRevokeDevice(device("active", false), false)).toBe(false);
-  });
-
   it("names why the panel offers no revoke button", () => {
     expect(revokeNote(device("active", false), true)).toBe("revoke");
     // The device in use never revokes itself, admin or not.
@@ -37,7 +27,6 @@ describe("device governance model", () => {
   it("offers a pending device for removal, through the same revocation", () => {
     const pending = device("pending", false);
     expect(revokeNote(pending, true)).toBe("remove");
-    expect(canRevokeDevice(pending, true)).toBe(true);
     expect(revokeNote(pending, false)).toBe("needs-admin");
     // An active device signed its own activation: it revokes, never "removes".
     expect(revokeNote(device("active", false), true)).toBe("revoke");

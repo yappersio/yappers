@@ -1,13 +1,8 @@
 import { RECENT_MESSAGE_MS } from "./channelMessages";
 import type { ScopedMessage } from "../../bridge/scopedMessageDto";
-import type { ScopedChannelSummary } from "../../bridge/scopedSpacesBridge";
 import type { InboxEvent } from "./inboxModel";
 import { channelMessageCursor } from "./inboxModel";
 import { mentionsAny } from "./mentions";
-
-export function backfillCandidates(channels: readonly ScopedChannelSummary[]) {
-  return channels.filter((channel) => channel.channelType === "text" && channel.unreadCount > 0);
-}
 
 /** A bounded unread catch-up, independent of the peer's authored age; never ordinary messages. */
 export function backfillMentions(input: {

@@ -8,7 +8,7 @@ import {
   type DmCallOutcome,
 } from "../../../bridge/dmCallsBridge";
 import { I18nProvider } from "../../../i18n/I18nProvider";
-import { byRole, hasPart, isPressed, parseMarkup, textContent } from "../../../test/markup";
+import { byRole, isPressed, parseMarkup, textContent } from "../../../test/markup";
 
 import { DmCallButtonView } from "./DmCallButton";
 import { DmCallIncomingCard } from "./DmCallIncomingCard";
@@ -17,7 +17,6 @@ import { DmCallPanel, DmCallPanelContainer } from "./DmCallPanel";
 import { dmCallDisplay, type DmHeldStage, type DmCallButtonState } from "./dmCallModel";
 
 const PEER = "a".repeat(64);
-const ME = "b".repeat(64);
 const CALL_ID = "c".repeat(32);
 const ACCEPT_AIKO = "Accept the call from Aiko Tanaka";
 const DECLINE_AIKO = "Decline the call from Aiko Tanaka";

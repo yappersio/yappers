@@ -72,7 +72,6 @@ export const voiceMessages = {
   kickerVoice: "Voice",
   participantsError: "Who is in this channel couldn't be loaded.",
   rttShort: (ms: number) => `${ms} ms`,
-  rttAfterDot: (ms: number) => ` \u00b7 ${ms} ms`,
   pathSelf: "This device",
   pathDirect: "Direct",
   pathDirectRtt: (ms: number) => `Direct \u00b7 ${ms} ms`,

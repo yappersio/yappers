@@ -1,15 +1,13 @@
 import { MoreHorizontal, UserPlus } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useStore } from "zustand";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useI18n } from "../i18n/I18nProvider";
-import { appliedAppearanceStore } from "../shared/theme/applyAppearance";
 import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
 import { HubSearchField } from "../shared/ui/primitive/HubSearchField";
 import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
-import { AccountIdentity, useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
+import { useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
 import type { MemberListItem, MemberView } from "../features/scopedSpaces/memberSections";
 import { useRoleColor } from "../features/scopedSpaces/useRoleColor";
 import { MobileMenuSheet } from "./MobileMenu";
@@ -67,7 +65,6 @@ function MemberHeading({ item }: { item: MemberListItem }) {
 }
 function MobileMemberRow({ view, onOpen, actionsOf, onHeld }: { view: MemberView; onOpen(view: MemberView): void; actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onHeld(accountId: string, held: boolean): void }) {
   const { messages } = useI18n();
-  const look = useStore(appliedAppearanceStore, state => state.effective.look);
   const [menu, setMenu] = useState(false), [roles, setRoles] = useState(false);
   const row = useRef<HTMLDivElement>(null);
   const held = useRef(onHeld); held.current = onHeld;

@@ -39,10 +39,6 @@
     --hub-shadow-skins-voice-9: 0 0 0 4px var(--hub-surface-reading-solid);
 }
 
-.hub-exp-night .hub-scope-voice-tile.hub-part-relay-badge {
-
-    --hub-shadow-skins-voice-9: 0 0 0 4px var(--hub-surface-reading-solid);
-}
 .hub-exp-night .hub-scope-voice-tile.hub-part-state,
 .hub-exp-night .hub-scope-voice-tile.hub-part-relay-chip {
 

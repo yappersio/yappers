@@ -83,8 +83,6 @@ export const SCREEN_SHARE_ERROR_CODES = [
   "screen_share_capture_failed",
 ] as const;
 
-export type ScreenShareErrorCode = (typeof SCREEN_SHARE_ERROR_CODES)[number];
-
 /** The size presets, smallest first; "source" is the display's own size, up to 1440p. */
 export const SHARE_RESOLUTIONS = ["p720", "p1080", "p1440", "source"] as const;
 export type ShareResolution = (typeof SHARE_RESOLUTIONS)[number];

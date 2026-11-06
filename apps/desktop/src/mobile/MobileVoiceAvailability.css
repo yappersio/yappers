@@ -1,4 +1,3 @@
 @layer hub.mobile {
-  .mobile-call-bar .hub-scope-voice-chip.hub-part-name { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; min-inline-size: 0; block-size: auto; min-block-size: 48px; }
   .mobile-voice-availability { display: block; white-space: normal; font: var(--hub-type-caption); color: var(--hub-text-secondary); text-align: start; }
 }

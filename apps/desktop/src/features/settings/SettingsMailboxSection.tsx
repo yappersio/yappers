@@ -13,11 +13,9 @@ import { HubField } from "../../shared/ui/primitive/HubField";
 import { HubRadioGroup } from "../../shared/ui/primitive/HubRadioGroup";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 import { SettingsGroup, SettingsPage, SettingsResult, SettingsRow } from "./SettingsPage";
-import { parseMailboxRouteText, type MailboxRouteTextError } from "./mailboxSettingsModel";
+import { parseMailboxRouteText } from "./mailboxSettingsModel";
 import { mailboxSwitchCopy } from "./mailboxSwitchCopy";
 import { HubTermTip } from "../../shared/ui/primitive/HubInfoTip";
-
-export type MailboxApplyError = { kind: "invalid"; error: MailboxRouteTextError } | { kind: "refused"; code: string };
 
 /** Mailbox administration is offered only inside this deliberately opened Settings section. */
 export function SettingsMailboxSection() {

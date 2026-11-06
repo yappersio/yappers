@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import { enCatalog } from "../../../i18n/catalogs/en";
 import { I18nProvider } from "../../../i18n/I18nProvider";
 import type { Locale } from "../../../i18n/types";
-import { detectFileKind } from "../../files/fileKind";
 import { byRole, hasPart } from "../../../test/markup";
 
 import { ViewerBody, viewerFileInfo, viewerNote, type ViewerBodyProps } from "./AttachmentViewer";

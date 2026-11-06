@@ -329,13 +329,3 @@ export function commandErrorMessage(locale: Locale, code: unknown, context?: str
   const contextual = context === undefined ? null : contextualErrorCopy(locale, context, safeCode, date);
   return contextual ?? errorText(locale, presentCommandError(locale, safeCode));
 }
-
-// These successful diagnostic responses carry low-level failure families, not a diagnosis or
-// recovery action. Diagnostics deliberately retains these raw fields (including bare words
-// such as "connect" and "store"); do not interpret them as same-named command failures.
-export const unclassifiedDiagnosticFields = [
-  "get_network_diagnostic.networkFailure",
-  "get_account_sync_diagnostic.report.lastPeerGovernanceFailure",
-  "get_account_sync_diagnostic.report.lastDeviceSyncFailure",
-  "get_account_sync_diagnostic.report.lastCatalogFailure",
-] as const;

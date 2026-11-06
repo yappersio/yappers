@@ -482,16 +482,7 @@
   color: var(--hub-state-danger-text);
 }
 
-/* -- Appearance: home place thumbnails and the portal Play preview -- */
-
-img.hub-scope-settings-page.hub-part-home-place-thumb,
-span.hub-scope-settings-page.hub-part-home-place-thumb {
-  width: 28px;
-  height: 18px;
-  border-radius: var(--hub-radius-technical);
-  object-fit: cover;
-  background: var(--hub-surface-sunken);
-}
+/* -- Appearance: the portal Play preview -- */
 
 .hub-scope-settings-page.hub-part-portal-preview {
   display: flex;
@@ -772,35 +763,6 @@ span.hub-scope-settings-page.hub-part-home-place-thumb {
 }
 
 .hub-scope-settings-network.hub-part-server-link-result[data-tone="error"] {
-  color: var(--hub-state-danger-text);
-}
-
-/* -- Mailbox: the pasted route -- */
-
-.hub-scope-settings-mailbox.hub-part-form .hub-scope-text-area.hub-part-input {
-  font-family: var(--hub-font-mono);
-  overflow-wrap: anywhere;
-}
-
-/* The route's Test button and what its last test said, below the field. */
-.hub-scope-settings-mailbox.hub-part-route-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hub-space-2) var(--hub-space-3);
-}
-
-.hub-scope-settings-mailbox.hub-part-route-test {
-  min-width: 0;
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.hub-scope-settings-mailbox.hub-part-route-test[data-tone="success"] {
-  color: var(--hub-accent-primary);
-}
-
-.hub-scope-settings-mailbox.hub-part-route-test[data-tone="error"] {
   color: var(--hub-state-danger-text);
 }
 

@@ -93,8 +93,7 @@ try {
   await page.getByRole("button", { name: "Save profile", exact: true }).click();
   await page.getByRole("button", { name: "Enter Yappers", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  assert.equal(await page.locator(".seed-grid").count(), 0);
-  assert.equal(await page.locator(".backup-flow").count(), 0);
+  assert.equal(await page.locator('[data-scope="onboarding"][data-part="word-grid"]').count(), 0);
   assert.ok(
     !(await page.locator("body").innerText()).includes(phrase),
     "confirmed mnemonic must leave the DOM",
@@ -224,7 +223,7 @@ try {
   const restarted = await startApp(primaryDataDir, "forced-restart");
   browser = restarted.browser;
   await restarted.page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  assert.equal(await restarted.page.locator(".seed-grid").count(), 0);
+  assert.equal(await restarted.page.locator('[data-scope="onboarding"][data-part="word-grid"]').count(), 0);
   assert.ok(!(await restarted.page.locator("body").innerText()).includes(phrase));
   await assertLayout(restarted.page);
   await restarted.page.screenshot({ path: path.join(artifacts, "restart.png") });
@@ -258,8 +257,7 @@ async function runExistingSmoke() {
     installed = await startApp(primaryDataDir, "installed-reinstall");
     browser = installed.browser;
     await installed.page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-    assert.equal(await installed.page.locator(".seed-grid").count(), 0);
-    assert.equal(await installed.page.locator(".backup-flow").count(), 0);
+    assert.equal(await installed.page.locator('[data-scope="onboarding"][data-part="word-grid"]').count(), 0);
     await assertLayout(installed.page);
     await installed.page.screenshot({ path: path.join(artifacts, "installed-reinstall.png") });
     await assertNoPageErrors(installed, "installed-reinstall");

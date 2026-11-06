@@ -4,11 +4,10 @@ import {
   backedRouteKind,
   backedRoutePath,
   backedRouteTargets,
-  backedUtilityTargets,
 } from "./backedTargetRegistry";
 
 describe("backed target registry", () => {
-  it("registers only exited product routes and utilities", () => {
+  it("registers only exited product routes", () => {
     expect(backedRouteTargets.map((target) => target.kind)).toEqual([
       "home",
       "people",
@@ -19,13 +18,7 @@ describe("backed target registry", () => {
       "activity",
       "settings",
     ]);
-    expect(backedUtilityTargets.map((target) => target.kind)).toEqual([
-      "network-activity",
-    ]);
     expect(JSON.stringify(backedRouteTargets)).not.toMatch(/files|apps/i);
-    expect(JSON.stringify(backedUtilityTargets)).not.toMatch(
-      /spaces|files|apps|messages/i,
-    );
   });
 
   it("round trips registered routes only", () => {

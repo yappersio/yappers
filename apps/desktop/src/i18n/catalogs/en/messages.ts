@@ -1,9 +1,6 @@
 import { commandErrorMessage } from "../../commandErrors";
 export const messagesMessages = {
-  mobileUnreadAtLeast: (count: number) => `At least ${count} unread messages`,
   mobileNameUnavailable: "Name unavailable",
-  mobilePin: "Pin",
-  mobileUnpin: "Unpin",
   // Direct-message navigation.
   navLabel: "Messages",
   directMessages: "Direct messages",

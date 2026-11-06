@@ -11,21 +11,17 @@
     .mobile-lens-header-picture { inline-size:100%; block-size:100%; object-fit:cover; }
     .mobile-shell[data-platform="mobile"] .mobile-header-search { --hub-text-body:var(--m-card-body); --hub-text-primary:var(--m-card-ink); --hub-text-secondary:var(--m-card-secondary); --hub-text-placeholder:var(--m-card-secondary); --hub-focus-ring:var(--hub-accent); }
     .mobile-lens-header-scale { position:absolute; inset-inline:8px; inset-block-end:0; block-size:3px; z-index:var(--hub-layer-local-raised); opacity:.5; background:repeating-linear-gradient(90deg,var(--lens-mark-glyph) 0 1px,transparent 1px 8px); }
-    .mobile-lens-picture { position: absolute; inset: 0; }
-    .mobile-lens-picture img { inline-size: 100%; block-size: 100%; object-fit: cover; }
 
     /* One sheet, with the frame visible on all four sides. Chat keeps opaque paper. */
     .mobile-lens-backdrop, .mobile-lens-backdrop img { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; }
-    .mobile-lens-reading-glass { opacity:.9; }
     .mobile-shell[data-channel="open"] .mobile-stage::after { content:""; position:absolute; inset-block:12px; inset-inline-end:0; inline-size:4px; pointer-events:none; background:repeating-linear-gradient(180deg,var(--hub-line-strong) 0 1px,transparent 1px 8px); }
     .mobile-main-list { position:relative; z-index:var(--hub-layer-local-raised); }
-    .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home,.mobile-dm-surface,.mobile-channel-view,.mobile-message-view,.hub-scope-timeline.hub-part-viewport) { background:transparent; }
+    .mobile-shell :is(.mobile-stage-content,.mobile-main-list,.mobile-home,.hub-scope-timeline.hub-part-viewport) { background:transparent; }
     .mobile-shell .hub-scope-empty-state.hub-part-root { padding:16px; border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-control); background:color-mix(in srgb,var(--hub-surface-reading-solid) 95%,transparent); }
     .mobile-home { padding:12px; gap:12px; }
     .mobile-home-section { padding:12px; border:1px solid var(--hub-line-default); border-radius:var(--mobile-radius-control); background:color-mix(in srgb,var(--hub-surface-reading-solid) 94%,transparent); }
     .mobile-home-section :is(.mobile-home-dm,.mobile-home-row) { border-radius:0; box-shadow:none; background:transparent; border-block-end:1px solid var(--hub-line-default); padding-inline:0; }
     .mobile-home-section :is(.mobile-home-dm,.mobile-home-row):last-child { border-block-end:0; }
-    .mobile-dm-link > .hub-scope-avatar { box-shadow:var(--lens-drop); outline:2px solid var(--hub-line-strong); outline-offset:2px; }
     .mobile-navigation-marker { border: 0; border-radius: 0; clip-path: none; background:transparent; box-shadow:none; }
     .mobile-navigation-bed { inset:0 0 auto; block-size:8px; opacity:.8; }
     .mobile-lens-navigation-dial { display:block; inline-size:calc(100% + 8px); block-size:7px; background:repeating-linear-gradient(90deg,var(--hub-line-strong) 0 1px,transparent 1px 8px); }
@@ -74,7 +70,6 @@
     &[data-hub-material="solid"] {
 
       .mobile-home-section, .mobile-shell .hub-scope-empty-state.hub-part-root { background:var(--hub-surface-reading-solid); }
-      .mobile-lens-reading-glass { display:none; }
     }
   }
   .hub-exp-lens .mobile-lens-switch-cover { position: absolute; inset: 0; background: var(--hub-surface-chrome-solid); }

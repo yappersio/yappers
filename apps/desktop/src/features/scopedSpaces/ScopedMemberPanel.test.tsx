@@ -8,7 +8,6 @@ import type { ScopedPermission } from "../../bridge/scopedRolesBridge";
 import type { ScopedSpaceMember } from "../../bridge/scopedSpacesBridge";
 import { SCOPED_PERMISSIONS } from "../../bridge/scopedValidation";
 import { I18nProvider } from "../../i18n/I18nProvider";
-import { accountFingerprint } from "../../shared/format/accountFingerprint";
 import type { ExperienceId } from "../../shared/theme/experiences";
 
 import { MeshFoot, ScopedMemberPanel } from "./ScopedMemberPanel";
@@ -79,7 +78,6 @@ const SPACE_ID = "a".repeat(64);
 const OWNER_ACCOUNT_ID = "b".repeat(64);
 const LOCAL_ACCOUNT_ID = "c".repeat(64);
 const OTHER_ACCOUNT_ID = "d".repeat(64);
-const BANNED_ACCOUNT_ID = "e".repeat(64);
 const ADMIN_ACCOUNT_ID = "7".repeat(64);
 const MODERATORS_ROLE_ID = "9".repeat(64);
 const HELPERS_ROLE_ID = "8".repeat(64);

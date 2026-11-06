@@ -134,7 +134,7 @@ async function assertLayout(page, width) {
     viewport: innerWidth,
     documentWidth: document.documentElement.scrollWidth,
     composer: document
-      .querySelector(".message-composer")
+      .querySelector('[data-scope="composer"][data-part="root"]')
       ?.getBoundingClientRect()
       .toJSON(),
   }));

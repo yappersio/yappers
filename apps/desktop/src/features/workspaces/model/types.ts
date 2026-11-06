@@ -31,7 +31,6 @@ export interface Workspace extends WorkspaceArrangement {
   gaps: boolean;
   promoted?: { id: string; previous: WorkspaceArrangement };
 }
-export type WorkspaceRecord = Workspace;
 export interface WorkspaceTemplate { id: string; name: string; workspace: Workspace }
 export interface WorkspaceDocument {
   version: 1;
