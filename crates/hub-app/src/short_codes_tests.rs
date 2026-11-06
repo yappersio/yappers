@@ -730,7 +730,7 @@ async fn the_permanent_friend_code_round_trips_and_rotates() {
     } = bob
         .app
         .short_codes()
-        .resolve(&registry, &format!(" {text} "), u64::MAX)
+        .resolve(&registry, &format!(" {text} "), NOW_MS)
         .await
         .unwrap()
     else {
@@ -868,7 +868,7 @@ async fn a_space_code_stands_for_its_link_until_it_expires_or_is_revoked() {
     assert_eq!(
         bob.app
             .short_codes()
-            .resolve(&registry, &kept.code.encode(), u64::MAX - 1)
+            .resolve(&registry, &kept.code.encode(), NOW_MS + 30 * DAY_MS)
             .await,
         Ok(ResolvedShortCode::SpaceJoin {
             link_text: join_link_text(0x15)

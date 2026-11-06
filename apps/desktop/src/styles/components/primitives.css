@@ -1508,6 +1508,12 @@
   color: var(--hub-text-primary);
   user-select: text;
 }
+/* A whole code: never cut, broken after its colon when the line is short. */
+.hub-scope-copy-field.hub-part-value[data-format="code"] {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .hub-scope-copy-field.hub-part-message {
   grid-column: 1 / -1;
   min-block-size: 1lh;

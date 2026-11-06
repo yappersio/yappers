@@ -65,6 +65,14 @@
 //! 16-byte secret set before. No checksum: a mistyped code names records that
 //! do not exist, and the fixed length catches a cut paste.
 //!
+//! A lookup code's ticket expires [`LOOKUP_TICKET_LIFETIME_MS`] after each
+//! publish and is republished with a new expiry while the code lives. Anyone
+//! holding a code can re-sign its captured records (the record keys derive
+//! from the fingerprint), but not change the signed expiry, so a replayed
+//! ticket of a rotated or revoked code dies within that window. Rotating a
+//! code also writes [`RETIRED_CODE_RECORD`] over its record 0 at once, which a
+//! resolver reads as no record.
+//!
 //! ## Derivation
 //!
 //! Every key comes from BLAKE3 `derive_key`. A short code's record `i`'s
@@ -147,6 +155,21 @@ pub const SHORT_CODE_MAX_TICKET_BYTES: usize = SHORT_CODE_MAX_CHUNKS * (SHORT_CO
 pub const SHORT_CODE_MAX_INPUT_CHARS: usize = 32;
 /// The longest a short code may live: as long as a Space invite.
 pub const SHORT_CODE_MAX_LIFETIME_MS: u64 = 7 * DAY_MS;
+/// How long a lookup code's sealed ticket stands, from its publish: its
+/// publisher republishes it well inside this window with a new expiry, so a
+/// ticket somebody captured and replays stops opening at most this long after
+/// its code was rotated or revoked.
+pub const LOOKUP_TICKET_LIFETIME_MS: u64 = 7 * DAY_MS;
+/// The record a publisher writes over record 0 of a code it retired: a chunk
+/// count of zero, which no ticket has. A resolver reads it as "no record".
+pub const RETIRED_CODE_RECORD: [u8; 1] = [0];
+
+/// Whether `first_chunk` is a retired code's record ([`RETIRED_CODE_RECORD`]).
+#[must_use]
+pub fn is_retired_code_record(first_chunk: &[u8]) -> bool {
+    first_chunk == RETIRED_CODE_RECORD
+}
+
 /// What a lookup code's text starts with, and its link spelling's prefix.
 pub use hub_core::friend_code::{PERMANENT_CODE_LINK_PREFIX, PERMANENT_CODE_PREFIX};
 mod permanent;

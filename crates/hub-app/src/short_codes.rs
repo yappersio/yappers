@@ -104,10 +104,10 @@ use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
 };
 use hub_crypto::{
-    DeviceKeyBundle, OsEntropy, PermanentCode, SHORT_CODE_CHARS, SHORT_CODE_LABEL_BYTES,
-    SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES, SHORT_CODE_SECRET_BYTES, ShortCode,
-    ShortCodePublisher, ShortCodeSecret, ShortTicket, ShortTicketKind, generate_code_secret,
-    seal_permanent_ticket, seal_short_ticket,
+    DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, RETIRED_CODE_RECORD,
+    SHORT_CODE_CHARS, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES,
+    SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket,
+    ShortTicketKind, generate_code_secret, seal_permanent_ticket, seal_short_ticket,
 };
 use hub_net::short_code_registry::{ShortCodeLookup, ShortCodeRegistry, publish_all};
 use tokio::time::Instant;
@@ -441,9 +441,27 @@ impl<'app> ShortCodes<'app> {
         permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)
     }
 
-    /// A new permanent friend code, with `invite` published under it; the
-    /// old one is no longer republished and lapses at the relay.
+    /// A new permanent friend code, with `invite` published under it. The
+    /// old one is no longer republished, its record 0 is overwritten at once
+    /// with [`RETIRED_CODE_RECORD`] so resolvers find no record, and a ticket
+    /// of it somebody replays expires within [`LOOKUP_TICKET_LIFETIME_MS`].
     pub async fn rotate_permanent_friend_code(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        invite: &FriendInvite,
+        now_ms: u64,
+    ) -> Result<PermanentCode, ShortCodeUseError> {
+        let retired = self.current_permanent_friend_code()?;
+        let rotated = self
+            .rotate_permanent_secret(registry, invite, now_ms)
+            .await?;
+        if let Some(retired) = retired.filter(|retired| *retired != rotated) {
+            retire_code(registry, &retired).await;
+        }
+        Ok(rotated)
+    }
+
+    async fn rotate_permanent_secret(
         &self,
         registry: &dyn ShortCodeRegistry,
         invite: &FriendInvite,
@@ -683,6 +701,10 @@ impl<'app> ShortCodes<'app> {
                 else {
                     return Ok(false);
                 };
+                let ticket = ShortTicket {
+                    expires_at_ms: Some(now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS)),
+                    ..ticket
+                };
                 let chunks =
                     seal_permanent_ticket(&code, &secret, publisher, &ticket, &mut OsEntropy)?;
                 publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
@@ -831,7 +853,7 @@ impl<'app> ShortCodes<'app> {
                 }
             }
         };
-        publish_space(registry, &publisher, &kept).await?;
+        publish_space(registry, &publisher, &kept, now_ms).await?;
         let shared = space_short_code(&kept);
         self.update(|book| {
             book.space
@@ -1158,7 +1180,7 @@ impl<'app> ShortCodes<'app> {
             }
         }
         for kept in &space {
-            match publish_space(registry, &publisher, kept).await {
+            match publish_space(registry, &publisher, kept, now_ms).await {
                 Ok(()) => report.published += 1,
                 Err(error) => {
                     tracing::warn!(kind = ?kept.kind, ?error, "short codes: a republish failed");
@@ -1376,17 +1398,42 @@ fn write_held(
     Ok(())
 }
 
-/// Publishes the Space code `kept`, sealed afresh by `publisher`.
+/// Writes [`RETIRED_CODE_RECORD`] over the retired code `code`'s record 0,
+/// so resolvers find no record at once rather than when the relay lets it
+/// lapse. A failed write is only logged: the code is no longer republished,
+/// and its ticket expires within [`LOOKUP_TICKET_LIFETIME_MS`] anyway.
+async fn retire_code(registry: &dyn ShortCodeRegistry, code: &PermanentCode) {
+    if let Err(error) = publish_all(
+        registry,
+        &[(&*code.record_seed(0), &RETIRED_CODE_RECORD[..])],
+    )
+    .await
+    {
+        tracing::warn!(
+            ?error,
+            "short codes: a retired code's record was not overwritten"
+        );
+    }
+}
+
+/// Publishes the Space code `kept`, sealed afresh by `publisher` as of
+/// `now_ms`: its ticket expires with the code, and at most
+/// [`LOOKUP_TICKET_LIFETIME_MS`] from now (see `hub_crypto::short_code`).
 async fn publish_space(
     registry: &dyn ShortCodeRegistry,
     publisher: &ShortCodePublisher,
     kept: &KeptSpaceCode,
+    now_ms: u64,
 ) -> Result<(), ShortCodeUseError> {
+    let window = now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
     let ticket = ShortTicket {
         kind: kept.kind,
         ticket: &kept.ticket,
         label: None,
-        expires_at_ms: kept.expires_at_ms,
+        expires_at_ms: Some(
+            kept.expires_at_ms
+                .map_or(window, |expiry| expiry.min(window)),
+        ),
         friend_request_work_bits: 0,
     };
     let chunks =

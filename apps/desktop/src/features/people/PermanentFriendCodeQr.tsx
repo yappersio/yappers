@@ -101,6 +101,7 @@ export function PermanentFriendCodeQr({
         copyLabel={messages.ui.copyField.copy}
         copiedLabel={messages.ui.copyField.copied}
         failedLabel={messages.ui.copyField.failed}
+        format="code"
       />
       <p data-scope="short-code" data-part="caption" data-type="caption"
         className="hub-has-scope hub-scope-short-code hub-has-part hub-part-caption"

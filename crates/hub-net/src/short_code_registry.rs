@@ -1487,6 +1487,71 @@ mod tests {
         );
     }
 
+    /// A rotated code's record 0 is overwritten with the retired-code record:
+    /// a lookup reads it as no record, even while another relay still holds
+    /// the older ticket.
+    #[tokio::test]
+    async fn a_retired_code_reads_as_no_record_over_an_older_ticket() {
+        use hub_crypto::{
+            OsEntropy, PermanentCode, RETIRED_CODE_RECORD, ShortCodePublisher, ShortTicket,
+            ShortTicketKind, seal_permanent_ticket,
+        };
+        let publisher = ShortCodePublisher::generate(&mut OsEntropy).unwrap();
+        let secret = [0x41; 16];
+        let code = PermanentCode::bind(&publisher.public_key(), &secret);
+        let chunks = seal_permanent_ticket(
+            &code,
+            &secret,
+            &publisher,
+            &ShortTicket {
+                kind: ShortTicketKind::FriendInvite,
+                ticket: b"invite",
+                label: None,
+                expires_at_ms: Some(10_000),
+                friend_request_work_bits: 0,
+            },
+            &mut OsEntropy,
+        )
+        .unwrap();
+        assert_eq!(chunks.len(), 1);
+        let ticket = short_code_packet(&code.record_seed(0), &chunks[0]).unwrap();
+        let ours = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
+        ours.store(&ticket);
+        theirs.store(&ticket);
+        assert!(
+            registry
+                .resolve_ticket(ShortCodeLookup::Permanent(&code), 1_000)
+                .await
+                .is_ok()
+        );
+
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let retired = short_code_packet(&code.record_seed(0), &RETIRED_CODE_RECORD).unwrap();
+        assert!(retired.more_recent_than(&ticket));
+        theirs.store(&retired);
+        assert_eq!(
+            registry
+                .resolve_ticket(ShortCodeLookup::Permanent(&code), 1_000)
+                .await
+                .unwrap_err(),
+            ShortCodeLookupError::NotFound
+        );
+        let memory = MemoryShortCodeRegistry::default();
+        memory
+            .publish(&code.record_seed(0), &RETIRED_CODE_RECORD)
+            .await
+            .unwrap();
+        assert_eq!(
+            memory
+                .resolve_ticket(ShortCodeLookup::Permanent(&code), 1_000)
+                .await
+                .unwrap_err(),
+            ShortCodeLookupError::NotFound
+        );
+    }
+
     #[tokio::test]
     async fn a_lookup_finds_no_record_only_when_every_relay_answered_none() {
         let ours = FakeRelay::new(Health::Up);

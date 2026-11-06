@@ -2,7 +2,7 @@
 use super::*;
 use hub_crypto::{
     OpenedShortTicket, PermanentCode, SHORT_CODE_MAX_CHUNKS, ShortCode, ShortCodeError,
-    open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
+    is_retired_code_record, open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
 };
 use zeroize::Zeroizing;
 
@@ -50,6 +50,9 @@ pub(super) async fn single<R: ShortCodeRegistry + ?Sized>(
         .resolve(&code.seed(0))
         .await?
         .ok_or(ShortCodeLookupError::NotFound)?;
+    if is_retired_code_record(&first) {
+        return Err(ShortCodeLookupError::NotFound);
+    }
     let count = short_ticket_chunk_count(&first)?;
     let mut chunks = vec![first];
     for index in 1..count {
@@ -76,6 +79,14 @@ fn candidate<'a>(
     let mut packets = packets;
     let head = packets.next()??;
     let first = short_code_payload(head).ok()?;
+    // A retired code's record stands as no record, and still wins over an
+    // older ticket another relay holds.
+    if is_retired_code_record(&first) {
+        return Some(Candidate {
+            head: head.clone(),
+            ticket: Err(ShortCodeLookupError::NotFound),
+        });
+    }
     let count = short_ticket_chunk_count(&first).ok()?;
     let mut chunks = vec![first];
     for packet in packets.take(count - 1) {
@@ -124,7 +135,7 @@ fn record(
         return Err(ShortCodeRegistryError::Corrupt.into());
     }
     let payload = short_code_payload(&packet)?;
-    if index == 0 {
+    if index == 0 && !is_retired_code_record(&payload) {
         *required = (*required).max(short_ticket_chunk_count(&payload)?);
     }
     packets[source][index] = Some(packet);
