@@ -162,20 +162,24 @@ fn ticket<'a>(
         friend_request_work_bits: 0,
     }
 }
-/// Seals exact discovery under the lookup code `code`, which `publisher` and `secret` make.
+/// Seals exact discovery under the lookup code `code`, which `publisher` and `secret` make,
+/// as of `now`: the ticket expires `hub_crypto::LOOKUP_TICKET_LIFETIME_MS` on.
 pub fn seal_permanent(
     code: &FriendCode,
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     discovery: &FriendDiscovery,
+    now: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, CodeError> {
     let exact = CanonicalBytes::from_value(discovery)?;
+    let expiry = now.saturating_add(hub_crypto::LOOKUP_TICKET_LIFETIME_MS);
     Ok(hub_crypto::seal_permanent_ticket(
         &lookup(code),
         secret,
         publisher,
-        &ticket(&exact, None),
+        &ticket(&exact, Some(expiry)),
+        now,
         entropy,
     )?)
 }

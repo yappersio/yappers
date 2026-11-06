@@ -43,6 +43,8 @@ use super::{ResolvedShortCode, ShortCodeUseError, ticket_binary};
 use crate::{
     AccountContactState, CurrentManifestAuthority, HubApp, ScopedEndpointHint, ScopedJoinLink,
 };
+#[path = "short_codes_tests/lifecycle.rs"]
+mod lifecycle;
 #[path = "short_codes_tests/replicas.rs"]
 mod replicas;
 
@@ -250,6 +252,9 @@ async fn failed_republish_backoff_is_bounded_and_success_restores_periodic_refre
     registry.failures_left.store(0, Ordering::Release);
     tokio::time::advance(super::SHORT_CODE_RETRY_MAX).await;
     registry.wait_for_attempts(10).await;
+    // The relay loses the record: the periodic pass reads it back and
+    // publishes it again (a fresh ticket that reads back is left alone).
+    registry.inner.clear();
     let periodic_due = registry.attempts.lock().unwrap()[0] + super::SHORT_CODE_REPUBLISH_EVERY;
     tokio::time::advance(
         periodic_due - tokio::time::Instant::now() - std::time::Duration::from_secs(1),
@@ -349,6 +354,8 @@ async fn failed_discovery_updates_do_not_age_or_starve_a_space_retry() {
         .code;
     let friend_seed = *friend.record_seed(0);
     let space_seed = *space.record_seed(0);
+    // The relay lost the Space code's record: the first pass publishes it.
+    registry.inner.clear();
     registry.unreachable_seeds.lock().unwrap().push(space_seed);
     let (sender, receiver) = tokio::sync::watch::channel(Arc::clone(&alice.device));
     let cancel = tokio_util::sync::CancellationToken::new();

@@ -12,12 +12,28 @@ use hub_store::{
 
 use crate::{AccountDeviceList, DeviceManagementError, HubApp, ShortCodeUseError};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Its `Debug` hides the friend code: a code is a bearer secret.
+#[derive(Clone, PartialEq, Eq)]
 pub struct AccountProjection {
     pub manifest_id: Option<ManifestId>,
     pub profile: Option<AccountProfile>,
     pub friend_code: Option<String>,
     pub contacts: Vec<AccountContact>,
+}
+
+impl std::fmt::Debug for AccountProjection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AccountProjection")
+            .field("manifest_id", &self.manifest_id)
+            .field("profile", &self.profile)
+            .field(
+                "friend_code",
+                &self.friend_code.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("contacts", &self.contacts)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -30,6 +30,10 @@ pub enum ShortCodeUseError {
     /// The existing chunk or payload bound was exceeded.
     #[error("the ticket is too large for a short code")]
     TooLarge,
+    /// The invite's or the link's codes were revoked while this one was
+    /// published; it is retired, not kept.
+    #[error("the code was revoked while it was made")]
+    Revoked,
     /// The local bound on shared Space codes was reached.
     #[error("this device already shares as many Space codes as it may")]
     TooManyCodes,

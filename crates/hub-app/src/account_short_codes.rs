@@ -271,6 +271,16 @@ impl AccountShortCodeClient {
             .await?)
     }
 
+    /// Writes the retirement of the codes that left this device's book and
+    /// wait for one (see `crate::short_codes`); returns how many were written.
+    pub async fn retire_pending(&self, now_ms: u64) -> Result<usize, AccountShortCodeError> {
+        Ok(self
+            .app
+            .short_codes()
+            .retire_pending(self.registry.as_ref(), now_ms)
+            .await?)
+    }
+
     /// What the code `input` names stands for.
     pub async fn resolve(
         &self,

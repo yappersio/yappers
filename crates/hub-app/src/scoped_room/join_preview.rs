@@ -397,6 +397,7 @@ fn code_error_status(error: ShortCodeUseError) -> ScopedJoinPreviewStatus {
         | ShortCodeUseError::Unreadable
         | ShortCodeUseError::Unbound
         | ShortCodeUseError::TicketMalformed
+        | ShortCodeUseError::Revoked
         | ShortCodeUseError::TooLarge => ScopedJoinPreviewStatus::Invalid,
         ShortCodeUseError::Expired => ScopedJoinPreviewStatus::Expired,
         ShortCodeUseError::Unreachable

@@ -83,14 +83,26 @@
 //! Failed passes retry after one second, backing off to one minute. A code
 //! nobody republishes lapses at the relay. Rotating a friend code keeps only
 //! the new one, and revoking a Space code, or cancelling the invite or
-//! revoking the join link it stands for, stops its republishing.
+//! revoking the join link it stands for, stops its republishing. A lookup code
+//! that leaves the book this way is also retired at once: a ticket only this
+//! device can sign, written over its record 0, which resolvers read as no
+//! record (`lifecycle`). A lookup ticket expires
+//! `hub_crypto::LOOKUP_TICKET_LIFETIME_MS` after it is sealed and is resealed
+//! once less than five days of it are left; meanwhile each pass reads the code
+//! back and rewrites it if the registry no longer answers it with this
+//! device's ticket. Every change to the book is made whole under its lock, and
+//! the friend codes are published and changed under one friend lock, so a
+//! rotation and a concurrent ask or pass never undo one another.
 //!
 //! ## Threat model
 //!
 //! See `hub_crypto::short_code`: a short code holds 50 bits, each guess a
 //! lookup at a rate-limited relay; a lookup code holds 128. Every record is
 //! ciphertext under a key only the code gives, signed by this device's
-//! publisher key, which the code itself binds.
+//! publisher key, which the code itself binds. Anyone holding a code can write
+//! its records: a holder can withhold a code until this device rewrites them,
+//! and against a relay that keeps the packet with the newest timestamp, until
+//! the code is rotated or revoked.
 
 use std::{
     io::Write,
@@ -104,8 +116,8 @@ use hub_core::{
     ids::{AccountId, RoomId, RoomOperationId},
 };
 use hub_crypto::{
-    DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, RETIRED_CODE_RECORD,
-    SHORT_CODE_CHARS, SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES,
+    DeviceKeyBundle, LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, SHORT_CODE_CHARS,
+    SHORT_CODE_LABEL_BYTES, SHORT_CODE_MAX_CHUNKS, SHORT_CODE_MAX_TICKET_BYTES,
     SHORT_CODE_SECRET_BYTES, ShortCode, ShortCodePublisher, ShortCodeSecret, ShortTicket,
     ShortTicketKind, generate_code_secret, seal_permanent_ticket, seal_short_ticket,
 };
@@ -123,7 +135,9 @@ use crate::{
 
 mod book;
 mod error;
+mod lifecycle;
 pub use error::ShortCodeUseError;
+use lifecycle::{Lifecycle, PERMANENT_HELD_FOR_MS, Retirement, space_ticket_expiry};
 mod payload;
 use payload::{discovery_invite, invite_body_error, ticket_binary, ticket_text};
 mod republisher;
@@ -185,8 +199,8 @@ const MAX_BOOK_BYTES: usize = BOOK_MAGIC.len()
         * (1 + SHORT_CODE_SECRET_BYTES + 1 + 8 + 32 + 32 + 2 + SHORT_CODE_MAX_TICKET_BYTES);
 
 /// One short code this device shares: the code, the secret it was bound
-/// with, and when it expires.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// with, and when it expires. Its `Debug` hides the code and the secret.
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct KeptShort {
     code: ShortCode,
     secret: ShortCodeSecret,
@@ -214,8 +228,9 @@ impl KeptShort {
     }
 }
 
-/// The friend invite this device shares and the codes standing for it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The friend invite this device shares and the codes standing for it. Its
+/// `Debug` hides the codes and their secrets.
+#[derive(Clone, PartialEq, Eq)]
 struct FriendCodes {
     /// The invite's binary form.
     ticket: Vec<u8>,
@@ -228,8 +243,8 @@ struct FriendCodes {
 }
 
 /// One Space code this device shares: a lookup code of this device's
-/// publisher and `secret`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// publisher and `secret`. Its `Debug` hides the secret.
+#[derive(Clone, PartialEq, Eq)]
 struct KeptSpaceCode {
     code: PermanentCode,
     secret: ShortCodeSecret,
@@ -246,6 +261,37 @@ struct KeptSpaceCode {
 impl KeptSpaceCode {
     fn is_live(&self, now_ms: u64) -> bool {
         self.expires_at_ms.is_none_or(|expiry| now_ms < expiry)
+    }
+}
+
+impl std::fmt::Debug for KeptShort {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("KeptShort")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for FriendCodes {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("FriendCodes")
+            .field("ticket_bytes", &self.ticket.len())
+            .field("permanent", &self.permanent.is_some())
+            .field("short", &self.short)
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for KeptSpaceCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("KeptSpaceCode")
+            .field("code", &self.code)
+            .field("kind", &self.kind)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .finish_non_exhaustive()
     }
 }
 
@@ -302,9 +348,13 @@ pub(crate) struct ShortCodeState {
     registry: Mutex<Option<Arc<dyn ShortCodeRegistry>>>,
     /// What the registry holds of each friend code, read from disk once.
     held: Mutex<Option<[Option<HeldRecords>; 2]>>,
-    /// One publish of each friend code at a time: a second publish of the
-    /// same code waits for the first and then finds it held.
-    lanes: [tokio::sync::Mutex<()>; 2],
+    /// Held from reading the friend codes through publishing them to keeping
+    /// what changed: one ask, rotation or pass at a time, so none writes back
+    /// a copy another changed meanwhile; a second publish of the same code
+    /// waits for the first and then finds it held.
+    friend: tokio::sync::Mutex<()>,
+    /// Retirements, forgotten Space codes and sealed tickets (`lifecycle`).
+    lifecycle: Lifecycle,
 }
 
 /// What a code stands for, as [`ShortCodes::resolve`] opens it.
@@ -442,33 +492,31 @@ impl<'app> ShortCodes<'app> {
     }
 
     /// A new permanent friend code, with `invite` published under it. The
-    /// old one is no longer republished, its record 0 is overwritten at once
-    /// with [`RETIRED_CODE_RECORD`] so resolvers find no record, and a ticket
-    /// of it somebody replays expires within [`LOOKUP_TICKET_LIFETIME_MS`].
+    /// old one is no longer republished and is retired at once: its record 0
+    /// is overwritten with a retirement signed by this device, which
+    /// resolvers read as no record; a ticket of it somebody replays expires
+    /// within [`LOOKUP_TICKET_LIFETIME_MS`] anyway. The whole rotation holds
+    /// the friend lock, so no concurrent ask or pass publishes the old code
+    /// again or writes it back.
     pub async fn rotate_permanent_friend_code(
         &self,
         registry: &dyn ShortCodeRegistry,
         invite: &FriendInvite,
         now_ms: u64,
     ) -> Result<PermanentCode, ShortCodeUseError> {
-        let retired = self.current_permanent_friend_code()?;
-        let rotated = self
-            .rotate_permanent_secret(registry, invite, now_ms)
-            .await?;
-        if let Some(retired) = retired.filter(|retired| *retired != rotated) {
-            retire_code(registry, &retired).await;
-        }
-        Ok(rotated)
-    }
-
-    async fn rotate_permanent_secret(
-        &self,
-        registry: &dyn ShortCodeRegistry,
-        invite: &FriendInvite,
-        now_ms: u64,
-    ) -> Result<PermanentCode, ShortCodeUseError> {
+        let _friend = self.app.short_code_state().friend.lock().await;
+        let retired = {
+            let book = self.book()?;
+            book.as_ref().and_then(|book| {
+                let secret = book.friend.as_ref()?.permanent?;
+                Some(Retirement {
+                    code: permanent_code(book.publisher.as_ref()?, book.friend.as_ref()?)?,
+                    secret,
+                })
+            })
+        };
         let (friend, publisher) = self
-            .share_friend(
+            .share_friend_locked(
                 registry,
                 invite,
                 now_ms,
@@ -479,7 +527,14 @@ impl<'app> ShortCodes<'app> {
                 },
             )
             .await?;
-        permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)
+        let rotated = permanent_code(&publisher, &friend).ok_or(ShortCodeUseError::Storage)?;
+        if let Some(retired) = retired.filter(|retired| retired.code != rotated) {
+            self.app.short_code_state().lifecycle.retire([retired]);
+            if let Err(error) = self.retire_pending(registry, now_ms).await {
+                tracing::warn!(?error, "short codes: the rotated code was not retired yet");
+            }
+        }
+        Ok(rotated)
     }
 
     /// The kept short friend code, if any is live at `now_ms`.
@@ -519,6 +574,22 @@ impl<'app> ShortCodes<'app> {
         form: FriendCodeForm,
         change: impl FnOnce(&mut FriendCodes, &ShortCodePublisher) -> Result<(), ShortCodeUseError>,
     ) -> Result<(FriendCodes, ShortCodePublisher), ShortCodeUseError> {
+        let _friend = self.app.short_code_state().friend.lock().await;
+        self.share_friend_locked(registry, invite, now_ms, form, change)
+            .await
+    }
+
+    /// [`Self::share_friend`] with the friend lock held: the codes are read
+    /// under it, and only what this call changed is kept, merged into the
+    /// book as it stands then.
+    async fn share_friend_locked(
+        &self,
+        registry: &dyn ShortCodeRegistry,
+        invite: &FriendInvite,
+        now_ms: u64,
+        form: FriendCodeForm,
+        change: impl FnOnce(&mut FriendCodes, &ShortCodePublisher) -> Result<(), ShortCodeUseError>,
+    ) -> Result<(FriendCodes, ShortCodePublisher), ShortCodeUseError> {
         let text = invite.encode();
         let ticket = ticket_binary(ShortTicketKind::FriendInvite, &text)?;
         let account = invite.discovery().map_err(invite_body_error)?.account_id;
@@ -531,6 +602,7 @@ impl<'app> ShortCodes<'app> {
             permanent: None,
             short: None,
         });
+        let before = friend.clone();
         if friend.ticket != ticket {
             friend.ticket = ticket;
         }
@@ -546,6 +618,7 @@ impl<'app> ShortCodes<'app> {
                 work_bits,
                 now_ms,
                 FRIEND_CODE_HELD_FOR_MS,
+                false,
             )
             .await?;
         if published {
@@ -553,7 +626,19 @@ impl<'app> ShortCodes<'app> {
                 .note_friend_request_work_published(work_bits, now_ms);
         }
         let kept = friend.clone();
-        self.update(|book| book.friend = Some(kept))?;
+        self.update(|book| match &mut book.friend {
+            Some(current) => {
+                current.ticket = kept.ticket;
+                current.label = kept.label;
+                if kept.permanent != before.permanent {
+                    current.permanent = kept.permanent;
+                }
+                if kept.short != before.short {
+                    current.short = kept.short;
+                }
+            }
+            None => book.friend = Some(kept),
+        })?;
         Ok((friend, publisher))
     }
 
@@ -567,6 +652,7 @@ impl<'app> ShortCodes<'app> {
         form: FriendCodeForm,
         now_ms: u64,
     ) -> Result<bool, ShortCodeUseError> {
+        let _friend = self.app.short_code_state().friend.lock().await;
         let (publisher, friend) = {
             let book = self.book()?;
             let Some(book) = book.as_ref() else {
@@ -589,6 +675,7 @@ impl<'app> ShortCodes<'app> {
                 work_bits,
                 now_ms,
                 FRIEND_CODE_HELD_FOR_MS,
+                false,
             )
             .await?;
         if published {
@@ -645,9 +732,12 @@ impl<'app> ShortCodes<'app> {
 
     /// Publishes the `form` code of `friend`, sealed by `publisher` with
     /// `work_bits` asked of a stranger's request, unless the registry took
-    /// the same records within the last `held_for_ms` (`0`: always);
-    /// `false` when there was nothing to publish. One publish of each code
-    /// runs at a time, so one that waited for another finds it held.
+    /// the same records within the last `held_for_ms` (`0`: always; the
+    /// permanent code stands held until five days of its ticket are left);
+    /// `false` when there was nothing to publish. With `read_back`, a held
+    /// permanent code is read back and published again when the registry no
+    /// longer answers it with this device's ticket. The caller holds the
+    /// friend lock.
     #[allow(clippy::too_many_arguments)]
     async fn publish_friend_form(
         &self,
@@ -658,17 +748,34 @@ impl<'app> ShortCodes<'app> {
         work_bits: u8,
         now_ms: u64,
         held_for_ms: u64,
+        read_back: bool,
     ) -> Result<bool, ShortCodeUseError> {
         let Some(fingerprint) = friend_fingerprint(form, publisher, friend, work_bits) else {
             return Ok(false);
         };
-        let _lane = self.app.short_code_state().lanes[form.index()].lock().await;
-        let held = self.held()[form.index()];
-        if held.is_some_and(|held| {
+        let held_for_ms = match form {
+            FriendCodeForm::Permanent if held_for_ms != 0 => held_for_ms.max(PERMANENT_HELD_FOR_MS),
+            _ => held_for_ms,
+        };
+        let held = self.held()[form.index()].is_some_and(|held| {
             held.fingerprint == fingerprint
-                && now_ms.saturating_sub(held.published_at_ms) < held_for_ms
-        }) {
-            return Ok(false);
+                && held.published_at_ms <= now_ms
+                && now_ms - held.published_at_ms < held_for_ms
+        });
+        if held {
+            let overwritten = read_back
+                && form == FriendCodeForm::Permanent
+                && match permanent_code(publisher, friend) {
+                    Some(code) => {
+                        !self
+                            .reads_back(registry, &code, ShortTicketKind::FriendInvite, now_ms)
+                            .await
+                    }
+                    None => false,
+                };
+            if !overwritten {
+                return Ok(false);
+            }
         }
         let ticket = ShortTicket {
             kind: ShortTicketKind::FriendInvite,
@@ -701,12 +808,19 @@ impl<'app> ShortCodes<'app> {
                 else {
                     return Ok(false);
                 };
+                let ticket_now = self.ticket_now(now_ms);
                 let ticket = ShortTicket {
-                    expires_at_ms: Some(now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS)),
+                    expires_at_ms: Some(ticket_now.saturating_add(LOOKUP_TICKET_LIFETIME_MS)),
                     ..ticket
                 };
-                let chunks =
-                    seal_permanent_ticket(&code, &secret, publisher, &ticket, &mut OsEntropy)?;
+                let chunks = seal_permanent_ticket(
+                    &code,
+                    &secret,
+                    publisher,
+                    &ticket,
+                    ticket_now,
+                    &mut OsEntropy,
+                )?;
                 publish_chunks(registry, |index| code.record_seed(index), &chunks).await?;
             }
         }
@@ -784,7 +898,10 @@ impl<'app> ShortCodes<'app> {
     /// (`None`: until revoked): the kept code of the same invite or join link
     /// when there is one, standing for `link_text` from now on, else a new
     /// one. Refused [`ShortCodeUseError::TooManyCodes`] once
-    /// [`MAX_SPACE_CODES`] live codes are kept.
+    /// [`MAX_SPACE_CODES`] live codes are kept, and
+    /// [`ShortCodeUseError::Revoked`] when the invite's or the link's codes
+    /// were revoked while it was published: the code is then retired, not
+    /// kept.
     pub async fn create_space_code(
         &self,
         registry: &dyn ShortCodeRegistry,
@@ -853,13 +970,31 @@ impl<'app> ShortCodes<'app> {
                 }
             }
         };
-        publish_space(registry, &publisher, &kept, now_ms).await?;
+        let lifecycle = &self.app.short_code_state().lifecycle;
+        let forget_seq = lifecycle.forget_seq();
+        let ticket_now = self.ticket_now(now_ms);
+        publish_space(registry, &publisher, &kept, ticket_now).await?;
+        lifecycle.note_sealed(kept.code, space_ticket_expiry(&kept, ticket_now));
         let shared = space_short_code(&kept);
+        let mut revoked = false;
+        let keep = kept.clone();
         self.update(|book| {
+            if lifecycle.forgotten_since(forget_seq, room_id, operation_id) {
+                revoked = true;
+                return;
+            }
             book.space
-                .retain(|held| held.is_live(now_ms) && held.code != kept.code);
-            book.space.push(kept);
+                .retain(|held| held.is_live(now_ms) && held.code != keep.code);
+            book.space.push(keep);
         })?;
+        if revoked {
+            lifecycle.drop_sealed(&kept.code);
+            lifecycle.retire([Retirement::of_space(&kept)]);
+            if let Err(error) = self.retire_pending(registry, now_ms).await {
+                tracing::warn!(?error, "short codes: a revoked code was not retired yet");
+            }
+            return Err(ShortCodeUseError::Revoked);
+        }
         Ok(shared)
     }
 
@@ -882,34 +1017,58 @@ impl<'app> ShortCodes<'app> {
             .unwrap_or_default())
     }
 
-    /// Stops republishing the Space code `code`; returns whether it was
-    /// kept. It lapses at the relay.
+    /// Stops sharing the Space code `code`; returns whether it was kept. Its
+    /// retirement waits for [`Self::retire_pending`], which the republisher
+    /// also runs each pass.
     pub fn revoke_space_code(&self, code: &PermanentCode) -> Result<bool, ShortCodeUseError> {
-        self.forget_space_codes(|kept| kept.code == *code)
+        self.forget_space_codes(|kept| kept.code == *code, None)
     }
 
-    /// Stops republishing every Space code standing for the invite or the
-    /// join link `operation_id` of `room_id`, as cancelling the invite or
-    /// revoking the link asks; returns whether one was kept.
+    /// Stops sharing every Space code standing for the invite or the join
+    /// link `operation_id` of `room_id`, as cancelling the invite or revoking
+    /// the link asks; returns whether one was kept. As
+    /// [`Self::revoke_space_code`], the codes wait for their retirement.
     pub fn forget_invite(
         &self,
         room_id: RoomId,
         operation_id: RoomOperationId,
     ) -> Result<bool, ShortCodeUseError> {
-        self.forget_space_codes(|kept| kept.room_id == room_id && kept.operation_id == operation_id)
+        self.forget_space_codes(
+            |kept| kept.room_id == room_id && kept.operation_id == operation_id,
+            Some((room_id, operation_id)),
+        )
     }
 
+    /// Drops the Space codes `matches` picks, logs them forgotten (and
+    /// `also`, so a create in flight for it keeps nothing) under the book's
+    /// lock, and queues their retirement.
     fn forget_space_codes(
         &self,
         matches: impl Fn(&KeptSpaceCode) -> bool,
+        also: Option<(RoomId, RoomOperationId)>,
     ) -> Result<bool, ShortCodeUseError> {
-        let mut forgot = false;
+        let lifecycle = &self.app.short_code_state().lifecycle;
+        let mut gone = Vec::new();
         self.update(|book| {
-            let before = book.space.len();
-            book.space.retain(|kept| !matches(kept));
-            forgot = book.space.len() != before;
+            book.space.retain(|kept| {
+                let forget = matches(kept);
+                if forget {
+                    gone.push(kept.clone());
+                }
+                !forget
+            });
+            for kept in &gone {
+                lifecycle.note_forgotten(kept.room_id, kept.operation_id);
+            }
+            if let Some((room_id, operation_id)) = also {
+                lifecycle.note_forgotten(room_id, operation_id);
+            }
         })?;
-        Ok(forgot)
+        for kept in &gone {
+            lifecycle.drop_sealed(&kept.code);
+        }
+        lifecycle.retire(gone.iter().map(Retirement::of_space));
+        Ok(!gone.is_empty())
     }
 
     /// Whether this device keeps any code to republish.
@@ -1033,6 +1192,7 @@ impl<'app> ShortCodes<'app> {
         now_ms: u64,
     ) -> Result<ResolvedShortCode, ShortCodeUseError> {
         let input = input.trim();
+        let now_ms = self.ticket_now(now_ms);
         let opened = if PermanentCode::is_code_text(input) {
             let code = PermanentCode::parse(input)?;
             registry
@@ -1062,6 +1222,8 @@ impl<'app> ShortCodes<'app> {
                 ScopedJoinLink::parse(&text).map_err(|_| ShortCodeUseError::TicketMalformed)?;
                 Ok(ResolvedShortCode::SpaceJoin { link_text: text })
             }
+            // The lookup reads a retirement as no record already.
+            ShortTicketKind::Retired => Err(ShortCodeUseError::NotFound),
         }
     }
 
@@ -1091,7 +1253,6 @@ impl<'app> ShortCodes<'app> {
         let selected = |key: KeptKey| only.is_none_or(|keys| keys.contains(&key));
         let mut report = ShortCodeRepublishReport::default();
         let mut failed_keys = Vec::new();
-        let mut renewal = Ok(());
         let rooms: Vec<RoomId> = self.book()?.as_ref().map_or_else(Vec::new, |book| {
             book.space.iter().map(|kept| kept.room_id).collect()
         });
@@ -1100,31 +1261,97 @@ impl<'app> ShortCodes<'app> {
             .filter(|room_id| crate::scoped_room::departed_here(self.app, *room_id))
             .collect();
         let closed_links = self.closed_join_links(now_ms)?;
+        let lifecycle = &self.app.short_code_state().lifecycle;
+        let mut pruned = Vec::new();
         self.update(|book| {
-            let before = book.space.len();
             book.space.retain(|kept| {
-                kept.is_live(now_ms)
+                let keep = kept.is_live(now_ms)
                     && !departed.contains(&kept.room_id)
-                    && !closed_links.contains(&(kept.room_id, kept.operation_id))
-            });
-            report.expired = before - book.space.len();
-            if !selected(KeptKey::Friend) {
-                return;
-            }
-            if let (Some(publisher), Some(friend)) = (&book.publisher, &mut book.friend)
-                && friend.short.is_some_and(|short| short.is_due(now_ms))
-            {
-                match new_friend_short(publisher, now_ms) {
-                    Ok(short) => {
-                        friend.short = Some(short);
-                        report.renewed_friend_code = true;
-                    }
-                    Err(error) => renewal = Err(error),
+                    && !closed_links.contains(&(kept.room_id, kept.operation_id));
+                if !keep {
+                    pruned.push(kept.clone());
                 }
+                keep
+            });
+            for kept in &pruned {
+                lifecycle.note_forgotten(kept.room_id, kept.operation_id);
             }
         })?;
-        renewal?;
-        let (publisher, friend, space) = {
+        report.expired = pruned.len();
+        for kept in &pruned {
+            lifecycle.drop_sealed(&kept.code);
+        }
+        lifecycle.retire(pruned.iter().map(Retirement::of_space));
+        if let Err(error) = self.retire_pending(registry, now_ms).await {
+            tracing::warn!(?error, "short codes: retiring codes failed");
+        }
+        let may_skip = held_for_ms != 0;
+        if selected(KeptKey::Friend) {
+            let _friend = self.app.short_code_state().friend.lock().await;
+            let mut renewal = Ok(());
+            self.update(|book| {
+                if let (Some(publisher), Some(friend)) = (&book.publisher, &mut book.friend)
+                    && friend.short.is_some_and(|short| short.is_due(now_ms))
+                {
+                    match new_friend_short(publisher, now_ms) {
+                        Ok(short) => {
+                            friend.short = Some(short);
+                            report.renewed_friend_code = true;
+                        }
+                        Err(error) => renewal = Err(error),
+                    }
+                }
+            })?;
+            renewal?;
+            let (publisher, friend) = {
+                let book = self.book()?;
+                let book = book.as_ref();
+                (
+                    book.and_then(|book| book.publisher.clone()),
+                    book.and_then(|book| book.friend.clone()),
+                )
+            };
+            if let (Some(publisher), Some(friend)) = (publisher, friend) {
+                let work_bits = friend_account(&friend).map_or(0, |account| {
+                    self.app.friend_request_work_to_publish(account)
+                });
+                let mut failed = false;
+                // The short code first: it is the one Home shows.
+                for form in FriendCodeForm::BOTH {
+                    let published = self
+                        .publish_friend_form(
+                            registry,
+                            form,
+                            &publisher,
+                            &friend,
+                            work_bits,
+                            now_ms,
+                            held_for_ms,
+                            may_skip,
+                        )
+                        .await;
+                    match published {
+                        Ok(published) => report.published += usize::from(published),
+                        Err(error) => {
+                            tracing::warn!(
+                                ?error,
+                                ?form,
+                                "short codes: a friend code republish failed"
+                            );
+                            failed = true;
+                        }
+                    }
+                }
+                if failed {
+                    report.failed += 1;
+                    failed_keys.push(KeptKey::Friend);
+                } else {
+                    self.app
+                        .note_friend_request_work_published(work_bits, now_ms);
+                }
+            }
+        }
+        let (publisher, space) = {
             let book = self.book()?;
             let Some(book) = book.as_ref() else {
                 return Ok((report, failed_keys));
@@ -1132,56 +1359,24 @@ impl<'app> ShortCodes<'app> {
             let Some(publisher) = book.publisher.clone() else {
                 return Ok((report, failed_keys));
             };
-            let friend = book.friend.clone().filter(|_| selected(KeptKey::Friend));
             let space: Vec<KeptSpaceCode> = book
                 .space
                 .iter()
                 .filter(|kept| selected(KeptKey::Space(kept.code)))
                 .cloned()
                 .collect();
-            (publisher, friend, space)
+            (publisher, space)
         };
-        if let Some(friend) = &friend {
-            let work_bits = friend_account(friend).map_or(0, |account| {
-                self.app.friend_request_work_to_publish(account)
-            });
-            let mut failed = false;
-            // The short code first: it is the one Home shows.
-            for form in FriendCodeForm::BOTH {
-                let published = self
-                    .publish_friend_form(
-                        registry,
-                        form,
-                        &publisher,
-                        friend,
-                        work_bits,
-                        now_ms,
-                        held_for_ms,
-                    )
-                    .await;
-                match published {
-                    Ok(published) => report.published += usize::from(published),
-                    Err(error) => {
-                        tracing::warn!(
-                            ?error,
-                            ?form,
-                            "short codes: a friend code republish failed"
-                        );
-                        failed = true;
-                    }
-                }
-            }
-            if failed {
-                report.failed += 1;
-                failed_keys.push(KeptKey::Friend);
-            } else {
-                self.app
-                    .note_friend_request_work_published(work_bits, now_ms);
-            }
-        }
         for kept in &space {
-            match publish_space(registry, &publisher, kept, now_ms).await {
-                Ok(()) => report.published += 1,
+            // A code revoked since the list was read is not published again.
+            if !self.keeps_space_code(&kept.code)? {
+                continue;
+            }
+            match self
+                .refresh_space(registry, &publisher, kept, now_ms, may_skip)
+                .await
+            {
+                Ok(published) => report.published += usize::from(published),
                 Err(error) => {
                     tracing::warn!(kind = ?kept.kind, ?error, "short codes: a republish failed");
                     report.failed += 1;
@@ -1398,46 +1593,30 @@ fn write_held(
     Ok(())
 }
 
-/// Writes [`RETIRED_CODE_RECORD`] over the retired code `code`'s record 0,
-/// so resolvers find no record at once rather than when the relay lets it
-/// lapse. A failed write is only logged: the code is no longer republished,
-/// and its ticket expires within [`LOOKUP_TICKET_LIFETIME_MS`] anyway.
-async fn retire_code(registry: &dyn ShortCodeRegistry, code: &PermanentCode) {
-    if let Err(error) = publish_all(
-        registry,
-        &[(&*code.record_seed(0), &RETIRED_CODE_RECORD[..])],
-    )
-    .await
-    {
-        tracing::warn!(
-            ?error,
-            "short codes: a retired code's record was not overwritten"
-        );
-    }
-}
-
-/// Publishes the Space code `kept`, sealed afresh by `publisher` as of
-/// `now_ms`: its ticket expires with the code, and at most
-/// [`LOOKUP_TICKET_LIFETIME_MS`] from now (see `hub_crypto::short_code`).
+/// Publishes the Space code `kept`, sealed afresh by `publisher` as of the
+/// network-adjusted `ticket_now`: its ticket expires with the code, and at
+/// most [`LOOKUP_TICKET_LIFETIME_MS`] from now (see `hub_crypto::short_code`).
 async fn publish_space(
     registry: &dyn ShortCodeRegistry,
     publisher: &ShortCodePublisher,
     kept: &KeptSpaceCode,
-    now_ms: u64,
+    ticket_now: u64,
 ) -> Result<(), ShortCodeUseError> {
-    let window = now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
     let ticket = ShortTicket {
         kind: kept.kind,
         ticket: &kept.ticket,
         label: None,
-        expires_at_ms: Some(
-            kept.expires_at_ms
-                .map_or(window, |expiry| expiry.min(window)),
-        ),
+        expires_at_ms: Some(space_ticket_expiry(kept, ticket_now)),
         friend_request_work_bits: 0,
     };
-    let chunks =
-        seal_permanent_ticket(&kept.code, &kept.secret, publisher, &ticket, &mut OsEntropy)?;
+    let chunks = seal_permanent_ticket(
+        &kept.code,
+        &kept.secret,
+        publisher,
+        &ticket,
+        ticket_now,
+        &mut OsEntropy,
+    )?;
     publish_chunks(registry, |index| kept.code.record_seed(index), &chunks).await
 }
 
@@ -1447,7 +1626,9 @@ const fn space_short_code(kept: &KeptSpaceCode) -> SpaceShortCode {
         room_id: kept.room_id,
         invite_operation_id: match kept.kind {
             ShortTicketKind::SpaceInvite => Some(kept.operation_id),
-            ShortTicketKind::FriendInvite | ShortTicketKind::SpaceJoin => None,
+            ShortTicketKind::FriendInvite
+            | ShortTicketKind::SpaceJoin
+            | ShortTicketKind::Retired => None,
         },
         expires_at_ms: kept.expires_at_ms,
     }

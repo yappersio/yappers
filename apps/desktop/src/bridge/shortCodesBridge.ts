@@ -219,7 +219,7 @@ export async function spaceShortCodes(spaceId: string): Promise<SpaceShortCode[]
   return invoke<unknown>("space_short_codes", { spaceId }).then(parseSpaceShortCodes);
 }
 
-/** Stops republishing a Space code, so it dies within minutes; false when it was not shared. */
+/** Stops sharing a Space code and retires it: it reads as not found once the retirement is written (at once while the network runs). False when it was not shared. */
 export async function revokeSpaceShortCode(code: string): Promise<boolean> {
   assertCode(code, LOOKUP_CODE_PATTERN, "code");
   return invoke<unknown>("revoke_space_short_code", { code }).then(parseRevokeResponse);

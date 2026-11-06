@@ -1449,6 +1449,7 @@ impl DesktopState {
         {
             tracing::warn!(?error, "the revoked join link's code was not forgotten");
         }
+        self.retire_forgotten_codes().await;
         Ok(ScopedOperationResponse::new(operation_id))
     }
 

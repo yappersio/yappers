@@ -65,13 +65,32 @@
 //! 16-byte secret set before. No checksum: a mistyped code names records that
 //! do not exist, and the fixed length catches a cut paste.
 //!
-//! A lookup code's ticket expires [`LOOKUP_TICKET_LIFETIME_MS`] after each
-//! publish and is republished with a new expiry while the code lives. Anyone
-//! holding a code can re-sign its captured records (the record keys derive
-//! from the fingerprint), but not change the signed expiry, so a replayed
-//! ticket of a rotated or revoked code dies within that window. Rotating a
-//! code also writes [`RETIRED_CODE_RECORD`] over its record 0 at once, which a
-//! resolver reads as no record.
+//! ## Replay, retirement and who may write a code's records
+//!
+//! The record keys derive from the fingerprint, so anyone holding a code can
+//! write its records: re-sign a captured ticket, write garbage, or date a
+//! record in the future. What a holder cannot do is make a ticket that opens:
+//! that takes the publisher's signing key. So:
+//! - every lookup ticket carries a signed expiry at most
+//!   [`LOOKUP_TICKET_LIFETIME_MS`] past the publisher's clock, which
+//!   [`open_permanent_ticket`] enforces (with `ALLOWED_CLOCK_SKEW_MS` for the
+//!   publisher's clock); the publisher reseals well inside that window, so a
+//!   replayed ticket of a rotated or revoked code stops opening within it;
+//! - a retired code gets a [`ShortTicketKind::Retired`] ticket over its record
+//!   0 ([`seal_retirement`]): sealed and signed like any ticket, so only the
+//!   publisher can retire a code. It carries the code's secret, as every
+//!   ticket does: a holder already reads that secret in every ticket, and it
+//!   lets nobody sign;
+//! - a resolver takes, among the records the relays hold, the ticket that opens
+//!   and was signed last (the latest signed expiry), never an unopened record
+//!   or a packet dated past its own clock and skew, so a holder's garbage or
+//!   replay never hides a valid ticket or a retirement.
+//!
+//! A holder who writes garbage to every relay can still withhold a code until
+//! its publisher rewrites the records: the publisher reads its codes back each
+//! republish pass and rewrites any it finds overwritten, but a relay that keeps
+//! the packet with the newest timestamp may keep refusing it. A code whose
+//! holders cannot be trusted not to do so is rotated (or revoked).
 //!
 //! ## Derivation
 //!
@@ -115,8 +134,10 @@
 //! A code is a bearer secret for reading: anyone who learns it can read the
 //! ticket. Prefer the 128-bit lookup code shared by QR/link for sensitive
 //! invitations. A code holder can also derive its record keys and overwrite the
-//! records, withholding the ticket until republished, but cannot substitute a
-//! different publisher's ticket. The relay sees ciphertext, record sizes and
+//! records, withholding the ticket until its publisher rewrites them (and,
+//! against a relay that keeps the packet with the newest timestamp, until the
+//! code is rotated or revoked; see "Replay, retirement and who may write a
+//! code's records"), but cannot substitute a different publisher's ticket. The relay sees ciphertext, record sizes and
 //! timing; captured records permit offline code guessing as described above.
 
 use argon2::{Algorithm, Argon2, Block, Params, Version};
@@ -160,15 +181,8 @@ pub const SHORT_CODE_MAX_LIFETIME_MS: u64 = 7 * DAY_MS;
 /// ticket somebody captured and replays stops opening at most this long after
 /// its code was rotated or revoked.
 pub const LOOKUP_TICKET_LIFETIME_MS: u64 = 7 * DAY_MS;
-/// The record a publisher writes over record 0 of a code it retired: a chunk
-/// count of zero, which no ticket has. A resolver reads it as "no record".
-pub const RETIRED_CODE_RECORD: [u8; 1] = [0];
-
-/// Whether `first_chunk` is a retired code's record ([`RETIRED_CODE_RECORD`]).
-#[must_use]
-pub fn is_retired_code_record(first_chunk: &[u8]) -> bool {
-    first_chunk == RETIRED_CODE_RECORD
-}
+/// What a retirement ticket ([`ShortTicketKind::Retired`]) carries.
+const RETIRED_TICKET: &[u8] = b"retired";
 
 /// What a lookup code's text starts with, and its link spelling's prefix.
 pub use hub_core::friend_code::{PERMANENT_CODE_LINK_PREFIX, PERMANENT_CODE_PREFIX};
@@ -211,6 +225,9 @@ pub enum ShortTicketKind {
     SpaceInvite,
     /// A `yapjoin1:` Space join link's binary form.
     SpaceJoin,
+    /// The code is retired: a resolver reads it as no record (see the
+    /// module doc).
+    Retired,
 }
 
 impl ShortTicketKind {
@@ -219,6 +236,7 @@ impl ShortTicketKind {
             Self::FriendInvite => 1,
             Self::SpaceInvite => 2,
             Self::SpaceJoin => 3,
+            Self::Retired => 4,
         }
     }
 
@@ -227,6 +245,7 @@ impl ShortTicketKind {
             1 => Some(Self::FriendInvite),
             2 => Some(Self::SpaceInvite),
             3 => Some(Self::SpaceJoin),
+            4 => Some(Self::Retired),
             _ => None,
         }
     }
@@ -492,10 +511,18 @@ pub fn seal_permanent_ticket(
     secret: &ShortCodeSecret,
     publisher: &ShortCodePublisher,
     ticket: &ShortTicket<'_>,
+    now_ms: u64,
     entropy: &mut impl EntropySource,
 ) -> Result<Vec<Vec<u8>>, ShortCodeError> {
     if PermanentCode::bind(&publisher.public_key(), secret) != *code {
         return Err(ShortCodeError::Unbound);
+    }
+    let latest = now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS);
+    if ticket
+        .expires_at_ms
+        .is_none_or(|expiry| expiry <= now_ms || expiry > latest)
+    {
+        return Err(ShortCodeError::Malformed);
     }
     seal(
         CodeForm::Permanent,
@@ -634,14 +661,43 @@ pub fn open_permanent_ticket(
     if PermanentCode::bind(&opened.publisher, &opened.secret) != *code {
         return Err(ShortCodeError::Unbound);
     }
-    if opened
-        .ticket
-        .expires_at_ms
-        .is_some_and(|expiry| now_ms >= expiry)
-    {
+    let expiry = opened.ticket.expires_at_ms.ok_or(ShortCodeError::Unbound)?;
+    let latest = now_ms
+        .saturating_add(LOOKUP_TICKET_LIFETIME_MS)
+        .saturating_add(ALLOWED_CLOCK_SKEW_MS);
+    if expiry > latest {
+        return Err(ShortCodeError::Unbound);
+    }
+    if now_ms >= expiry {
         return Err(ShortCodeError::Expired);
     }
     Ok(opened.ticket)
+}
+
+/// Seals the retirement of the lookup code `code` (see the module doc): a
+/// [`ShortTicketKind::Retired`] ticket `publisher` signs as of `now_ms`, to
+/// write over the code's record 0. Refused as [`seal_permanent_ticket`] is.
+pub fn seal_retirement(
+    code: &PermanentCode,
+    secret: &ShortCodeSecret,
+    publisher: &ShortCodePublisher,
+    now_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<Vec<Vec<u8>>, ShortCodeError> {
+    seal_permanent_ticket(
+        code,
+        secret,
+        publisher,
+        &ShortTicket {
+            kind: ShortTicketKind::Retired,
+            ticket: RETIRED_TICKET,
+            label: None,
+            expires_at_ms: Some(now_ms.saturating_add(LOOKUP_TICKET_LIFETIME_MS)),
+            friend_request_work_bits: 0,
+        },
+        now_ms,
+        entropy,
+    )
 }
 
 /// What the signature covers, beside the code form.

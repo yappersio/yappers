@@ -1487,18 +1487,44 @@ mod tests {
         );
     }
 
-    /// A rotated code's record 0 is overwritten with the retired-code record:
-    /// a lookup reads it as no record, even while another relay still holds
-    /// the older ticket.
+    /// A record of `seed`'s key carrying `payload`, signed as of `at`: what
+    /// a code holder can make for any time it likes.
+    fn forged_packet(
+        seed: &[u8; 32],
+        payload: &[u8],
+        at: iroh_dns::pkarr::Timestamp,
+    ) -> SignedPacket {
+        let honest = short_code_packet(seed, payload).unwrap();
+        let encoded = honest.encoded_packet();
+        let mut message = format!("3:seqi{}e1:v{}:", at.as_micros(), encoded.len()).into_bytes();
+        message.extend_from_slice(encoded);
+        let key = iroh::SecretKey::from_bytes(seed);
+        let signature = key.sign(&message);
+        let packet = SignedPacket::from_parts_unchecked(
+            key.public().as_bytes(),
+            &signature.to_bytes(),
+            at,
+            encoded,
+        )
+        .unwrap();
+        SignedPacket::from_bytes(packet.as_bytes()).expect("a validly signed forged packet")
+    }
+
+    /// M4: the records a code holder can write (garbage, a future-dated
+    /// packet, a record that opens to nothing) never hide a valid ticket from
+    /// another relay; a retirement only its publisher can sign wins over the
+    /// older ticket and reads as no record.
     #[tokio::test]
-    async fn a_retired_code_reads_as_no_record_over_an_older_ticket() {
+    async fn only_a_signed_retirement_or_a_valid_ticket_wins_the_lookup() {
         use hub_crypto::{
-            OsEntropy, PermanentCode, RETIRED_CODE_RECORD, ShortCodePublisher, ShortTicket,
-            ShortTicketKind, seal_permanent_ticket,
+            LOOKUP_TICKET_LIFETIME_MS, OsEntropy, PermanentCode, ShortCodePublisher, ShortTicket,
+            ShortTicketKind, seal_permanent_ticket, seal_retirement,
         };
+        let now = hub_core::time::unix_now_ms_saturating();
         let publisher = ShortCodePublisher::generate(&mut OsEntropy).unwrap();
         let secret = [0x41; 16];
         let code = PermanentCode::bind(&publisher.public_key(), &secret);
+        let lookup = || ShortCodeLookup::Permanent(&code);
         let chunks = seal_permanent_ticket(
             &code,
             &secret,
@@ -1507,47 +1533,68 @@ mod tests {
                 kind: ShortTicketKind::FriendInvite,
                 ticket: b"invite",
                 label: None,
-                expires_at_ms: Some(10_000),
+                expires_at_ms: Some(now + LOOKUP_TICKET_LIFETIME_MS),
                 friend_request_work_bits: 0,
             },
+            now,
             &mut OsEntropy,
         )
         .unwrap();
         assert_eq!(chunks.len(), 1);
-        let ticket = short_code_packet(&code.record_seed(0), &chunks[0]).unwrap();
+        let seed = code.record_seed(0);
+        let ticket = short_code_packet(&seed, &chunks[0]).unwrap();
+
+        // Newer garbage on one relay does not hide the ticket on the other.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let garbage = short_code_packet(&seed, &[1, 7, 7, 7]).unwrap();
+        assert!(garbage.more_recent_than(&ticket));
         let ours = FakeRelay::new(Health::Up);
         let theirs = FakeRelay::new(Health::Up);
         let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
         ours.store(&ticket);
-        theirs.store(&ticket);
-        assert!(
-            registry
-                .resolve_ticket(ShortCodeLookup::Permanent(&code), 1_000)
-                .await
-                .is_ok()
-        );
+        theirs.store(&garbage);
+        let opened = registry.resolve_ticket(lookup(), now).await.unwrap();
+        assert_eq!(opened.kind, ShortTicketKind::FriendInvite);
 
-        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-        let retired = short_code_packet(&code.record_seed(0), &RETIRED_CODE_RECORD).unwrap();
-        assert!(retired.more_recent_than(&ticket));
-        theirs.store(&retired);
+        // A future-dated packet is ignored, even one carrying the valid ticket.
+        let far = iroh_dns::pkarr::Timestamp::from_micros((now + 365 * 86_400_000) * 1_000);
+        let forged = forged_packet(&seed, &chunks[0], far);
+        let empty = FakeRelay::new(Health::Up);
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&empty, &theirs]);
+        theirs.store(&forged);
         assert_eq!(
-            registry
-                .resolve_ticket(ShortCodeLookup::Permanent(&code), 1_000)
-                .await
-                .unwrap_err(),
+            registry.resolve_ticket(lookup(), now).await.unwrap_err(),
             ShortCodeLookupError::NotFound
         );
+
+        // An unsigned retirement (the old one-byte record) is ignored.
+        let unsigned = short_code_packet(&seed, &[0]).unwrap();
+        let theirs = FakeRelay::new(Health::Up);
+        let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
+        theirs.store(&unsigned);
+        assert!(registry.resolve_ticket(lookup(), now).await.is_ok());
+
+        // A signed retirement wins over the older ticket, whichever relay
+        // holds which, and reads as no record.
+        let retirement =
+            seal_retirement(&code, &secret, &publisher, now + 1, &mut OsEntropy).unwrap();
+        let retired = short_code_packet(&seed, &retirement[0]).unwrap();
+        for (first, second) in [(&ticket, &retired), (&retired, &ticket)] {
+            let ours = FakeRelay::new(Health::Up);
+            let theirs = FakeRelay::new(Health::Up);
+            let registry = PkarrShortCodeRegistry::over_simulated(&[&ours, &theirs]);
+            ours.store(first);
+            theirs.store(second);
+            assert_eq!(
+                registry.resolve_ticket(lookup(), now).await.unwrap_err(),
+                ShortCodeLookupError::NotFound
+            );
+        }
         let memory = MemoryShortCodeRegistry::default();
-        memory
-            .publish(&code.record_seed(0), &RETIRED_CODE_RECORD)
-            .await
-            .unwrap();
+        memory.publish(&seed, &retirement[0]).await.unwrap();
         assert_eq!(
-            memory
-                .resolve_ticket(ShortCodeLookup::Permanent(&code), 1_000)
-                .await
-                .unwrap_err(),
+            memory.resolve_ticket(lookup(), now).await.unwrap_err(),
             ShortCodeLookupError::NotFound
         );
     }

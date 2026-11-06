@@ -1840,8 +1840,8 @@ impl DesktopState {
             now,
         );
         let cancellation_operation_id = result.map_err(map_scoped_room_error)?;
-        // Plan slice FF1: a short code of the cancelled invite is no longer
-        // republished, so it lapses at the relay.
+        // Plan slice FF1: a code of the cancelled invite is no longer
+        // republished, and is retired at once.
         if let Err(error) = self
             .app
             .short_codes()
@@ -1852,6 +1852,7 @@ impl DesktopState {
                 "the cancelled invite's short code was not forgotten"
             );
         }
+        self.retire_forgotten_codes().await;
         Ok(ScopedCancelInviteResponse {
             cancellation_operation_id: encode_id(cancellation_operation_id.as_bytes()),
         })

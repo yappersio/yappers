@@ -31,8 +31,15 @@ fn current_direct_and_permanent_codes_roundtrip_exact_signed_discovery() {
     assert_eq!(verified.exact().as_bytes(), invite.discovery_bytes());
     let publisher = ShortCodePublisher::from_seed([18; 32].into());
     let code = friend_code(&publisher, [19; 16]);
-    let chunks =
-        seal_permanent(&code, &[19; 16], &publisher, &discovery, &mut Entropy(20)).unwrap();
+    let chunks = seal_permanent(
+        &code,
+        &[19; 16],
+        &publisher,
+        &discovery,
+        1000,
+        &mut Entropy(20),
+    )
+    .unwrap();
     let opened = open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| {
         Some(owner_service().public_key())
     })
@@ -56,7 +63,17 @@ fn current_direct_and_permanent_codes_roundtrip_exact_signed_discovery() {
         ))
         .is_err()
     );
-    assert!(seal_permanent(&code, &[20; 16], &publisher, &discovery, &mut Entropy(21)).is_err());
+    assert!(
+        seal_permanent(
+            &code,
+            &[20; 16],
+            &publisher,
+            &discovery,
+            1000,
+            &mut Entropy(21)
+        )
+        .is_err()
+    );
     assert!(open_permanent(f.peer.account(), &code.encode(), &chunks, 1000, |_| None).is_ok());
 }
 
@@ -75,9 +92,10 @@ fn retained_lookup_work_metadata_does_not_replace_canonical_discovery_or_root_ch
             kind: ShortTicketKind::FriendInvite,
             ticket: exact.as_bytes(),
             label: Some("unchanged lookup name"),
-            expires_at_ms: None,
+            expires_at_ms: Some(1000 + hub_crypto::LOOKUP_TICKET_LIFETIME_MS),
             friend_request_work_bits: 9,
         },
+        1000,
         &mut Entropy(47),
     )
     .unwrap();

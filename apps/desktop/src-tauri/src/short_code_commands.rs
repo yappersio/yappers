@@ -90,9 +90,10 @@ pub async fn revoke_space_short_code(
     code: String,
     state: State<'_, DesktopState>,
 ) -> Result<RevokeSpaceShortCodeResponse, CommandError> {
-    // Code review P5 #5: on a runtime worker, never the UI thread; the store read hands the
-    // worker's other tasks on.
-    hub_app::run_store_work(|| state.revoke_space_short_code(code)).map_err(Into::into)
+    state
+        .revoke_space_short_code(code)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]

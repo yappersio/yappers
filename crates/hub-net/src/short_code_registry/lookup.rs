@@ -1,8 +1,16 @@
 //! A code's independently replicated records form one authenticated sealed ticket.
+//!
+//! Anyone holding a code can write its records (`hub_crypto::short_code`, "Replay,
+//! retirement and who may write a code's records"), so the records a relay hands back are
+//! ranked by what they prove, not by their packet time: a ticket that opens beats any that
+//! does not, and among those that open the one signed last (the latest signed expiry) wins.
+//! A packet dated past the reader's clock and the allowed skew is ignored. A retirement
+//! ([`ShortTicketKind::Retired`]) that wins reads as no record.
 use super::*;
+use hub_core::limits::ALLOWED_CLOCK_SKEW_MS;
 use hub_crypto::{
     OpenedShortTicket, PermanentCode, SHORT_CODE_MAX_CHUNKS, ShortCode, ShortCodeError,
-    is_retired_code_record, open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
+    ShortTicketKind, open_permanent_ticket, open_short_ticket, short_ticket_chunk_count,
 };
 use zeroize::Zeroizing;
 
@@ -50,9 +58,6 @@ pub(super) async fn single<R: ShortCodeRegistry + ?Sized>(
         .resolve(&code.seed(0))
         .await?
         .ok_or(ShortCodeLookupError::NotFound)?;
-    if is_retired_code_record(&first) {
-        return Err(ShortCodeLookupError::NotFound);
-    }
     let count = short_ticket_chunk_count(&first)?;
     let mut chunks = vec![first];
     for index in 1..count {
@@ -63,7 +68,25 @@ pub(super) async fn single<R: ShortCodeRegistry + ?Sized>(
                 .ok_or(ShortCodeLookupError::NotFound)?,
         );
     }
-    code.open(&chunks, now)
+    settle(code.open(&chunks, now))
+}
+
+/// A lookup's answer: a retirement that won reads as no record.
+fn settle(
+    ticket: Result<OpenedShortTicket, ShortCodeLookupError>,
+) -> Result<OpenedShortTicket, ShortCodeLookupError> {
+    match ticket {
+        Ok(opened) if opened.kind == ShortTicketKind::Retired => {
+            Err(ShortCodeLookupError::NotFound)
+        }
+        other => other,
+    }
+}
+
+/// Whether `packet` is dated past `now_ms` and the allowed clock skew: a
+/// holder's forged packet, which no relay answer may let win.
+fn future_dated(packet: &SignedPacket, now_ms: u64) -> bool {
+    packet.timestamp().as_micros() / 1_000 > now_ms.saturating_add(ALLOWED_CLOCK_SKEW_MS)
 }
 
 struct Candidate {
@@ -79,14 +102,6 @@ fn candidate<'a>(
     let mut packets = packets;
     let head = packets.next()??;
     let first = short_code_payload(head).ok()?;
-    // A retired code's record stands as no record, and still wins over an
-    // older ticket another relay holds.
-    if is_retired_code_record(&first) {
-        return Some(Candidate {
-            head: head.clone(),
-            ticket: Err(ShortCodeLookupError::NotFound),
-        });
-    }
     let count = short_ticket_chunk_count(&first).ok()?;
     let mut chunks = vec![first];
     for packet in packets.take(count - 1) {
@@ -112,14 +127,29 @@ fn consider(
         Err(ShortCodeLookupError::Ticket(ShortCodeError::Unreadable))
     ) {
         *failure = ShortCodeError::Unreadable.into();
-    } else if best
-        .as_ref()
-        .is_none_or(|old| next.head.more_recent_than(&old.head))
-    {
+    } else if best.as_ref().is_none_or(|old| beats(&next, old)) {
         *best = Some(next);
     }
 }
 
+/// Whether `next` outranks `old` (see the module doc): an opened ticket beats
+/// one that did not open; between two opened ones the later signed expiry
+/// wins, the newer packet on a tie; between two that did not open, the newer
+/// packet.
+fn beats(next: &Candidate, old: &Candidate) -> bool {
+    match (&next.ticket, &old.ticket) {
+        (Ok(_), Err(_)) => true,
+        (Err(_), Ok(_)) => false,
+        (Ok(new), Ok(kept)) => match new.expires_at_ms.cmp(&kept.expires_at_ms) {
+            std::cmp::Ordering::Greater => true,
+            std::cmp::Ordering::Less => false,
+            std::cmp::Ordering::Equal => next.head.more_recent_than(&old.head),
+        },
+        (Err(_), Err(_)) => next.head.more_recent_than(&old.head),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn record(
     packets: &mut [Vec<Option<SignedPacket>>],
     required: &mut usize,
@@ -127,6 +157,7 @@ fn record(
     index: usize,
     key: iroh::PublicKey,
     answer: Result<Option<SignedPacket>, ShortCodeRegistryError>,
+    now: u64,
 ) -> Result<bool, ShortCodeLookupError> {
     let Some(packet) = answer? else {
         return Ok(false);
@@ -134,8 +165,11 @@ fn record(
     if packet.public_key() != key {
         return Err(ShortCodeRegistryError::Corrupt.into());
     }
+    if future_dated(&packet, now) {
+        return Ok(false);
+    }
     let payload = short_code_payload(&packet)?;
-    if index == 0 && !is_retired_code_record(&payload) {
+    if index == 0 {
         *required = (*required).max(short_ticket_chunk_count(&payload)?);
     }
     packets[source][index] = Some(packet);
@@ -186,7 +220,7 @@ pub(super) async fn replicas(
             }
         };
         let (source, index, key, answer) = answer;
-        match record(&mut packets, &mut required, source, index, key, answer) {
+        match record(&mut packets, &mut required, source, index, key, answer, now) {
             Ok(false) => continue,
             Ok(true) => {}
             Err(error) => {
@@ -217,5 +251,5 @@ pub(super) async fn replicas(
             grace.get_or_insert_with(|| Instant::now() + RESOLVE_GRACE);
         }
     }
-    best.map_or(Err(failure), |best| best.ticket)
+    settle(best.map_or(Err(failure), |best| best.ticket))
 }

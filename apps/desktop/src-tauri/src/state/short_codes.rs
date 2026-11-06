@@ -43,7 +43,7 @@ use super::{DesktopState, DesktopStateError, encode_id, now_ms};
 const SPACE_JOIN_CODE_LIFETIME_MS: u64 = ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS;
 
 /// The short friend code, as shown: `XXXXX-XXXXX`.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FriendShortCodeResponse {
     code: String,
@@ -51,7 +51,7 @@ pub struct FriendShortCodeResponse {
 
 /// The permanent friend code: `YAPPERS:` and 26 base32 characters, shared
 /// by QR, link or copy.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PermanentFriendCodeResponse {
     code: String,
@@ -59,7 +59,7 @@ pub struct PermanentFriendCodeResponse {
 
 /// A local peek for the identity strip. The account echo binds a delayed answer to its reader;
 /// absence never generates a code or starts the network.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CurrentFriendShortCodeResponse {
     account_id: String,
@@ -67,7 +67,7 @@ pub struct CurrentFriendShortCodeResponse {
 }
 
 /// A Space code this device shares.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SpaceShortCodeDto {
     /// As shown: `YAPPERS:` and 26 base32 characters.
@@ -169,6 +169,7 @@ fn map_short_code_use_error(error: ShortCodeUseError) -> DesktopStateError {
         ShortCodeUseError::Unreachable => DesktopStateError::CodeUnreachable,
         ShortCodeUseError::TooManyCodes => DesktopStateError::SpaceCodesFull,
         ShortCodeUseError::TicketMalformed
+        | ShortCodeUseError::Revoked
         | ShortCodeUseError::TooLarge
         | ShortCodeUseError::Storage
         | ShortCodeUseError::EntropyUnavailable
@@ -376,8 +377,10 @@ impl DesktopState {
         })
     }
 
-    /// Stops republishing the Space code `code`, which then lapses.
-    pub fn revoke_space_short_code(
+    /// Stops sharing the Space code `code` and retires it: once the
+    /// retirement is written (at once while the network runs, else at the
+    /// republisher's next pass) the code reads as not found.
+    pub async fn revoke_space_short_code(
         &self,
         code: String,
     ) -> Result<RevokeSpaceShortCodeResponse, DesktopStateError> {
@@ -387,7 +390,23 @@ impl DesktopState {
             .short_codes()
             .revoke_space_code(&code)
             .map_err(map_short_code_use_error)?;
+        self.retire_forgotten_codes().await;
         Ok(RevokeSpaceShortCodeResponse { revoked })
+    }
+
+    /// Writes the retirement of the Space codes just forgotten, through the
+    /// running network; without it the republisher writes them at its next
+    /// pass.
+    pub(super) async fn retire_forgotten_codes(&self) {
+        let Ok(client) = self.short_code_client().await else {
+            return;
+        };
+        let Ok(now) = now_ms() else {
+            return;
+        };
+        if let Err(error) = client.retire_pending(now).await {
+            tracing::warn!(?error, "short codes: forgotten codes were not retired yet");
+        }
     }
 
     async fn resolve_code(&self, code: &str) -> Result<ResolvedShortCode, DesktopStateError> {
@@ -587,5 +606,41 @@ mod tests {
             Err(DesktopStateError::ShortCodeFailed)
         ));
         assert_eq!(std::fs::read(path).unwrap(), old);
+    }
+}
+
+impl std::fmt::Debug for FriendShortCodeResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("FriendShortCodeResponse")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PermanentFriendCodeResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("PermanentFriendCodeResponse")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for CurrentFriendShortCodeResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("CurrentFriendShortCodeResponse")
+            .finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for SpaceShortCodeDto {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // A code is a bearer secret.
+        formatter
+            .debug_struct("SpaceShortCodeDto")
+            .finish_non_exhaustive()
     }
 }
