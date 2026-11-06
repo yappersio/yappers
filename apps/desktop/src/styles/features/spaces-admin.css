@@ -1484,7 +1484,10 @@
 }
 .hub-scope-pending-joins.hub-part-row[data-status="declined"] .hub-part-status { color: var(--hub-danger-ink); }
 
-/* #36: "3 join requests · Review" above a Space's channels and members for its approvers. */
+/* #36: "3 join requests · Review" above a Space's channels and members for its approvers. Over the
+ * channel list its icon starts where the list's first ink does (the section label or its chevron)
+ * and Review ends where the list's "+" does (0.0.1 test #87): each look names those two insets of
+ * its own list (`--hub-channel-list-ink-start`, `--hub-channel-list-ink-end`). */
 .hub-scope-join-requests-notice.hub-part-root {
   display: flex;
   align-items: center;
@@ -1495,6 +1498,18 @@
   background: var(--hub-surface-accent-muted);
   color: var(--hub-text-primary);
   font: var(--hub-type-caption);
+}
+.hub-scope-shell.hub-part-nav .hub-scope-join-requests-notice.hub-part-root {
+  padding-inline: var(--hub-channel-list-ink-start, var(--hub-space-3))
+    var(--hub-channel-list-ink-end, var(--hub-space-3));
+}
+/* The Space header's trailing keys end on the same column edge as the list's "+" (#87): each look
+ * names how far its header's last glyph stands in from that edge (`--hub-space-nav-end-offset`). */
+.hub-scope-shell.hub-part-nav .hub-scope-space-nav.hub-part-header :is(
+  .hub-scope-space-nav.hub-part-actions > *,
+  .hub-scope-space-header.hub-part-root .hub-scope-icon-button.hub-part-root
+) {
+  translate: var(--hub-space-nav-end-offset, 0px) 0;
 }
 .hub-scope-join-requests-notice.hub-part-text { flex: 1 1 auto; min-inline-size: 0; overflow-wrap: anywhere; }
 .hub-scope-join-requests-notice.hub-part-root > svg { flex: none; }

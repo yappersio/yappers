@@ -318,11 +318,12 @@
   display: none;
 }
 
-/* The bird flies on the bar's centre line, the line the dock and the Space signs share (#36). */
+/* The bird flies on the bar's control line, the centre of the dock plate, the search and the
+ * drawer toggle (#36, #90). */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-wordmark.hub-part-mark {
   position: absolute;
   left: 50%;
-  top: 50%;
+  top: var(--pixel-bar-line);
   transform: translate(-50%, -50%);
   transition: transform var(--hub-motion-micro) steps(2, jump-end);
 }
@@ -360,11 +361,14 @@
     var(--hub-shadow-skins-shell-pixel-1);
 }
 
-/* Below 900 px the drawer toggle stands at the bar's start and the dome steps aside for it. */
+/* Below 900 px the drawer toggle stands at the bar's start, on the control line, and the dome
+ * steps aside for it. */
 .hub-exp-pixel [data-layout="pixel"] .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"] {
   position: absolute;
-  top: 29px;
+  top: var(--hub-space-4);
   left: 0;
+  inline-size: var(--hub-control-md);
+  block-size: var(--hub-control-md);
   z-index: var(--hub-layer-local-raised);
   border-radius: 0;
   color: var(--hub-text-on-chrome);
@@ -1833,9 +1837,18 @@
   visibility: hidden;
 }
 
-/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71), and the line every control
+ * of the bar sits on: the dock plate's centre, 16 px down the skyline (#90). */
 .hub-exp-pixel {
+  --pixel-bar-line: calc(var(--hub-space-4) + var(--hub-control-md) / 2);
   --hub-titlebar-hit-radius: 0;
   --hub-titlebar-hit-hover: var(--pixel-dock-hover);
   --hub-titlebar-hit-ink: var(--pixel-cream);
+}
+
+/* The channel list's ink insets, which the join-requests notice over it shares (#87). */
+.hub-exp-pixel {
+  --hub-channel-list-ink-start: 18px;
+  --hub-space-nav-end-offset: 3px;
+  --hub-channel-list-ink-end: 17px;
 }

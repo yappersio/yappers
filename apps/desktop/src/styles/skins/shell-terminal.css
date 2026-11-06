@@ -296,3 +296,10 @@
 .hub-exp-terminal {
   --hub-titlebar-hit-radius: 0;
 }
+
+/* The channel list's ink insets, which the join-requests notice over it shares (#87). */
+.hub-exp-terminal {
+  --hub-channel-list-ink-start: 21px;
+  --hub-space-nav-end-offset: 12px;
+  --hub-channel-list-ink-end: 23px;
+}

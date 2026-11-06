@@ -907,8 +907,9 @@
     box-shadow: none;
   }
 
-  /* The context sheet floats as a card as tall as its content (`.sheet--members`), never past the
-     window: a taller one keeps its header and footer and scrolls its body. */
+  /* The context sheet is one full-height column, as every look's side panel is (owner rule,
+     2026-10-24; 0.0.1 test #104): a short panel keeps its rows at the top over empty column, and a
+     long one keeps its header and footer and scrolls its body. */
   .hub-scope-shell.hub-part-context {
     grid-area: 3 / 6 / 4 / 7;
     display: flex;
@@ -917,7 +918,7 @@
   }
 
   .hub-scope-shell.hub-part-context > .hub-scope-sheet.hub-part-content {
-    flex: 0 1 auto;
+    flex: 1 1 auto;
     height: auto;
     min-height: 0;
     border-radius: var(--hub-radius-panel);
@@ -1545,4 +1546,11 @@
 .hub-exp-sky {
   --hub-titlebar-hit-radius: var(--hub-radius-pill);
   --hub-titlebar-hit-hover: var(--sky-glass-strong);
+}
+
+/* The channel list's ink insets, which the join-requests notice over it shares (#87). */
+.hub-exp-sky {
+  --hub-channel-list-ink-start: 16px;
+  --hub-space-nav-end-offset: 6px;
+  --hub-channel-list-ink-end: 17px;
 }

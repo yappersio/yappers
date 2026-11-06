@@ -2417,3 +2417,8 @@
 .hub-exp-horizon {
   --hub-titlebar-hit-hover: var(--hub-action-ghost-bg-hover);
 }
+
+/* The Space header's trailing keys end on the channel list's column edge (#87). */
+.hub-exp-horizon {
+  --hub-space-nav-end-offset: 7px;
+}

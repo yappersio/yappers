@@ -6,8 +6,11 @@ import { getThemePack } from "../../theme/packRegistry";
 import { useLogoMotion } from "./useLogoMotion";
 
 // Rest-pose painted bounds: vector (8,22)-(124,118), pixel (0,2)-(16,16).
-// Equal viewBox margins centre both silhouettes without look-specific translations.
-const VECTOR_VIEWBOX = "6 20 120 100";
+// The vector bird is centred optically, not by its box (0.0.1 test #103): its round body sits
+// left of the box and its thin beak reaches right, so the view centres 5 units right of and
+// 3 above the box's centre (61, 73), with room for the beak's tip. The pixel bird's grid keeps
+// its box centre.
+const VECTOR_VIEWBOX = "-2 20.5 126 105";
 const PIXEL_VIEWBOX = "0 1 16 16";
 
 /** One approved silhouette; look tokens paint it. It adds no accessible words. */

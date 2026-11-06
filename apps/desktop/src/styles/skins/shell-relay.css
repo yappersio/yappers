@@ -1870,3 +1870,10 @@
   --hub-titlebar-hit-radius: 0;
   --hub-titlebar-hit-hover: var(--hub-surface-hover);
 }
+
+/* The channel list's ink insets, which the join-requests notice over it shares (#87). */
+.hub-exp-relay {
+  --hub-channel-list-ink-start: 12px;
+  --hub-space-nav-end-offset: 4px;
+  --hub-channel-list-ink-end: 15px;
+}
