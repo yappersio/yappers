@@ -8,18 +8,18 @@ export const experienceNightMessages: MessageCatalog["experienceNight"] = {
   },
   service: {
     title: {
-      good: "Hizmet normal",
-      delays: "Gecikmeler",
-      suspended: "Hizmet durdu",
+      good: "Bağlantı stabil",
+      delays: "Bağlantı yavaş",
+      suspended: "Bağlantı yok",
     },
     detail: {
-      ready: "Ağ bu cihazda çalışıyor.",
+      ready: "Bağlantı sorunsuz çalışıyor.",
       storage: "Depolamada sorun var; buradakiler okunabilir.",
-      starting: "Ağ bu cihazda başlıyor.",
-      waiting_for_account: "Ağ, bu cihazda hesap açılınca başlar.",
-      unconfigured: "Ağ bu cihazda kurulmadı.",
-      stopped: "Ağ bu cihazda durdu.",
-      error: "Ağ bu cihazda bir hata bildirdi.",
+      starting: "Bağlanıyor…",
+      waiting_for_account: "Hesabın açılınca bağlanır.",
+      unconfigured: "Bağlantı kurulmadı.",
+      stopped: "Bağlantı durdu.",
+      error: "Bağlantıda bir hata oldu.",
     },
   },
   linkMap: {
