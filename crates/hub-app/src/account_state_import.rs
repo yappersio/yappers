@@ -279,7 +279,8 @@ impl HubApp {
     /// A trusted friend's copy pulled on a working device: adopted as
     /// [`Self::adopt_account_backup`] does, under the same latest-state rules, but only what this
     /// device lacks joins (`merge`). Its counts are of what it added, and its preferences always
-    /// come back: the caller fills only the settings this device has not set.
+    /// come back: the caller fills only the settings this device has not set. It writes no
+    /// journal row, so nothing waits for [`Self::finish_account_backup_adoption`].
     pub fn merge_account_backup(
         &self,
         root: &RootVaultSession,
@@ -366,7 +367,11 @@ impl HubApp {
                 .own_account_backup_versions()
                 .observe_signed_floor(owner, &verified)?;
         }
-        self.store().account_backup_adoptions().begin(owner, blob)?;
+        // A merge keeps no journal row: it is idempotent and its copy waits in memory, so an
+        // interrupted merge never resumes as a restore (whose friends and settings are unfiltered).
+        if mode == AdoptionMode::Restore {
+            self.store().account_backup_adoptions().begin(owner, blob)?;
+        }
         // #58/#59: this device's state now builds on this copy; its next backup names it.
         self.store()
             .own_account_backup_versions()
@@ -384,7 +389,21 @@ impl HubApp {
         });
         let mut lanes_merged = 0;
         let mut lanes_left = 0;
-        for relationship in snapshot.relationships.as_slice() {
+        // A merge takes the relationship records of the friends it brings back only: a pair this
+        // device holds newer records of (a removal since the copy, say) gets nothing from it.
+        let merged_relationships =
+            snapshot
+                .relationships
+                .as_slice()
+                .iter()
+                .filter(|relationship| {
+                    returning.as_ref().is_none_or(|returning| {
+                        returning
+                            .friends
+                            .contains(&relationship.descriptor.peer_account)
+                    })
+                });
+        for relationship in merged_relationships {
             let lanes = relationship
                 .records
                 .as_slice()

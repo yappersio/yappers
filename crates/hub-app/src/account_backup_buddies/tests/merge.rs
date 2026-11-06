@@ -38,6 +38,24 @@ fn friends_of(app: &HubApp, account: AccountId) -> BTreeSet<AccountId> {
         .collect()
 }
 
+/// The stored relationship document of `local` with `peer`, as bytes.
+fn relationship_document(app: &HubApp, local: AccountId, peer: AccountId) -> Option<Vec<u8>> {
+    let descriptor = hub_store::RelationshipDocumentDescriptor::new(
+        hub_core::document::RelationshipDocumentIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            owner_account: local,
+            peer_account: peer,
+            generation: 1,
+        },
+    )
+    .unwrap();
+    app.store()
+        .documents()
+        .get_relationship(&descriptor)
+        .unwrap()
+        .map(|stored| stored.bytes)
+}
+
 fn friend_ids(preview: &crate::AccountBackupMergePreview) -> Vec<AccountId> {
     preview
         .friends
@@ -80,6 +98,9 @@ async fn a_friends_copy_lists_and_merges_only_what_this_device_lacks() {
         .unwrap();
     assert_eq!((merged.contacts, merged.spaces), (1, 1));
     assert_eq!(merged.preferences, Some(preferences()));
+    // Review M1: a merge keeps no journal row, so an interruption never resumes it as a restore.
+    assert!(target.pending_account_backup_adoption().unwrap().is_none());
+    assert!(!target.readopt_begun_restore_backup(&target_root).unwrap());
     let listed = listed_spaces(&target);
     assert!(
         listed.contains(&only_here),
@@ -128,10 +149,18 @@ async fn a_friend_removed_after_the_copy_stays_removed_and_is_not_listed() {
         preview.friends.is_empty(),
         "the removal is newer than the copy"
     );
+    let pair = relationship_document(&owner, local, friend_server.account());
+    assert!(pair.is_some());
     let merged = owner
         .merge_account_backup(&owner_root, copy.bytes())
         .unwrap();
     assert_eq!(merged.contacts, 0);
+    assert_eq!(
+        relationship_document(&owner, local, friend_server.account()),
+        pair,
+        "the removed friend's pair takes no record from the copy"
+    );
+    assert!(owner.pending_account_backup_adoption().unwrap().is_none());
     assert!(!friends_of(&owner, local).contains(&friend_server.account()));
     assert!(
         owner

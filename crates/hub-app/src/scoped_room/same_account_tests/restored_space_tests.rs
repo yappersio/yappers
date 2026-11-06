@@ -322,6 +322,73 @@ async fn a_restored_device_that_removed_the_creator_device_still_takes_its_space
     let _ = restored_runtime.shutdown().await;
 }
 
+/// A Space the account created is recorded in its directory hinting at nobody; once a member
+/// joined, the next upkeep restates the record with that member, so the account's other
+/// devices have someone to fetch the Space from.
+#[tokio::test(start_paused = true)]
+async fn an_account_created_spaces_record_hints_at_a_member_once_one_joined() {
+    let owner = Device::create("t63-hints-owner").await;
+    let member = Device::create("t63-hints-member").await;
+    let base = test_now_ms();
+    let room_id = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base)
+        .expect("create space")
+        .room_id;
+    record_directory(&owner);
+    assert!(
+        bootstrap(&owner, room_id).is_empty(),
+        "nobody to hint at yet"
+    );
+    register(&owner, &member, room_id);
+    register(&member, &owner, room_id);
+    admit(&owner, &member, room_id, base + 20);
+    record_directory(&owner);
+    assert_eq!(bootstrap(&owner, room_id), vec![member.account_id()]);
+    // Restated once: a record that hints at someone is kept as it is.
+    assert_eq!(record_directory(&owner), 0);
+}
+
+/// The account's old device created a Space before its member joined, then restated its
+/// record with that member; a device restored from the seed, the old device gone for good,
+/// dials that member and takes the Space.
+#[tokio::test(start_paused = true)]
+async fn a_restored_device_takes_an_account_created_space_from_its_restated_hint() {
+    let seed = fresh_seed();
+    let old = Device::import("t63-restated-old", &seed).await;
+    let restored = Device::import("t63-restated-new", &seed).await;
+    let member = Device::create("t63-restated-member").await;
+    pair(&old, &restored);
+    let base = test_now_ms();
+    let rooms = old.app.scoped_rooms();
+    let room_id = rooms
+        .create_space(&old.device, "Space", base)
+        .expect("create space")
+        .room_id;
+    record_directory(&old);
+    register(&old, &member, room_id);
+    register(&member, &old, room_id);
+    admit(&old, &member, room_id, base + 20);
+    record_directory(&old);
+    sync_account_core(&old, &restored);
+    assert!(bootstrap(&restored, room_id).contains(&member.account_id()));
+    assert!(holds_nothing(&restored, room_id));
+
+    // The old device stays offline: nothing listens at its endpoint.
+    let network = MemoryNetwork::new();
+    let restored_runtime = spawn_runtime(&restored, &network);
+    let member_runtime = spawn_runtime(&member, &network);
+    wait_for(|| {
+        governance::state(&restored.app, room_id)
+            .is_ok_and(|state| state.is_member(member.account_id()))
+    })
+    .await;
+    assert!(lists_space(&restored, room_id));
+    let _ = member_runtime.shutdown().await;
+    let _ = restored_runtime.shutdown().await;
+}
+
 async fn write(send: &mut hub_net::ScopedSendStream, kind: RoomScopedFrameKind) {
     let body = encode_canonical_body(&RoomScopedFrame {
         version: WireVersion::new(),

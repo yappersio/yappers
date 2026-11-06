@@ -398,6 +398,13 @@ async fn point_route_work_is_flat_at_64_and_512_signed_contacts_and_idle_touches
     // Routes signed during the 64 pass could expire during the 512 pass's idle
     // passes under load; this test measures point work, not expiry.
     fixture.unrouted = true;
+    // The fixture's friends hold no profile cards: the network start would ask each for its
+    // card (0.0.1 test #58), and those background sends are not the point work measured here.
+    fixture
+        .app
+        .profile_card_asks
+        .paused
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     let local = fixture.identity.account_id();
     let mut costs = Vec::new();
     for count in [64, 512] {
@@ -1084,7 +1091,9 @@ async fn late_owned_removal_is_not_lost_behind_an_ordinary_pending_prefix_and_te
         .unwrap(),
         Some(Some(removal.envelope.delivery_id))
     );
-    assert_eq!(book.work.removal_rows, 102);
+    // 101 ordinary deliveries, the removal, and the profile-card request the network start
+    // queues for this friend, whose card this device does not hold (0.0.1 test #58).
+    assert_eq!(book.work.removal_rows, 103);
     fixture.app.notify_network_route_peer_changed(local, peer);
     runtime.reconcile_routes().await.unwrap();
     assert!(!runtime.route_reconcile.states.contains_key(&peer));
