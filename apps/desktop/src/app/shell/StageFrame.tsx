@@ -1,23 +1,20 @@
 // The stage (design-system 9.2, 9.6, 7.6): the route's content in place (the
 // router's Outlet), with the stage header the routes fill through
-// `StageHeaderSlot` and the details toggle of the context column, then the
-// notice slot `StageNoticeSlot` fills (reserved while the route declares
+// `StageHeaderSlot` (the context column's toggle lives in the title bar,
+// `HeaderContextToggle`), then the notice slot `StageNoticeSlot` fills (reserved while the route declares
 // notices with `useStageNotices`). The stage
 // is the query container `hub-stage`. It publishes its rectangle -- to the
 // toast viewport (its bottom-end corner, raised above a composer) and to
 // overlay sheets (they start below the title strip) -- from a ResizeObserver,
 // never per frame, and signals a travel's arrival when no route claims it.
 
-import { PanelRightClose, PanelRightOpen } from "lucide-react";
 import { useLayoutEffect, useRef, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 
-import { useI18n } from "../../i18n/I18nProvider";
 import { setSheetAnchor } from "../../shared/ui/overlay/HubSheet";
 import { setToastAnchor } from "../../shared/ui/overlay/toast";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import type { ContextMode } from "./ContextColumn";
 import { mountHost } from "./NavColumn";
-import { useShellMetrics, useStageHeaderPresent } from "./RegionSlots";
+import { useStageHeaderPresent } from "./RegionSlots";
 import { useShellArrivalFallback } from "./spaceTravel";
 
 // ---------------------------------------------------------------------------
@@ -67,17 +64,19 @@ export function useStageNotices(present: boolean): void {
   noticeDeclaration.useDeclare(present);
 }
 
-/** A route with its own Members/shared-content controls needs no generic side-panel arrow. */
+/** A route with its own Members/shared-content controls needs no generic side-panel toggle. */
 export function useStageContextControls(present: boolean): void {
   contextControlsDeclaration.useDeclare(present);
 }
 
-export function stageContextToggleVisible(
-  mode: ContextMode,
-  policy: "always" | "overlay",
-  routeOwnsControls: boolean,
-): boolean {
-  return !routeOwnsControls && mode !== "none" && (mode !== "docked" || policy !== "overlay");
+/** Whether the route on the stage toggles the context column with controls of its own. */
+export function useStageContextControlsPresent(): boolean {
+  return contextControlsDeclaration.usePresent();
+}
+
+/** Whether the title bar shows the generic side-panel toggle (0.0.1 test #35). */
+export function contextToggleVisible(mode: ContextMode, routeOwnsControls: boolean): boolean {
+  return !routeOwnsControls && mode !== "none";
 }
 
 // ---------------------------------------------------------------------------
@@ -88,7 +87,6 @@ export interface StageFrameProps {
   noticeHost: HTMLElement | null;
   stageRef: RefObject<HTMLElement | null>;
   contentRef: RefObject<HTMLDivElement | null>;
-  context: { mode: ContextMode; shown: boolean; toggle(): void };
   children: ReactNode;
 }
 
@@ -98,14 +96,10 @@ export function StageFrame({
   noticeHost,
   stageRef,
   contentRef,
-  context,
   children,
 }: StageFrameProps) {
-  const { messages } = useI18n();
-  const { contextToggle } = useShellMetrics();
   const composer = composerDeclaration.usePresent();
   const notices = noticeDeclaration.usePresent();
-  const contextControls = contextControlsDeclaration.usePresent();
   const header = useStageHeaderPresent();
   const composerRef = useRef(composer);
   composerRef.current = composer;
@@ -137,24 +131,6 @@ export function StageFrame({
     };
   }, [stageRef, composer]);
 
-  const text = messages.shell.context;
-  // An experience whose concept toggles the docked column with its own button
-  // keeps the shell's toggle for the overlay only (`ShellMetrics.contextToggle`).
-  const toggle =
-    !stageContextToggleVisible(context.mode, contextToggle, contextControls) ? null : (
-      <HubIconButton
-        size={header ? "sm" : "xs"}
-        data-shell-part="context-toggle"
-        label={context.shown ? text.hide : text.show}
-        pressed={context.shown}
-        aria-controls={context.mode === "docked" ? "hub-shell-context" : undefined}
-        icon={
-          context.shown ? <PanelRightClose size={16} aria-hidden="true" /> : <PanelRightOpen size={16} aria-hidden="true" />
-        }
-        onClick={context.toggle}
-      />
-    );
-
   return (
     <main
       ref={stageRef}
@@ -174,9 +150,6 @@ export function StageFrame({
         <div ref={mountHost(headerHost)} data-scope="shell" data-part="stage-header-host"
           className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-host"
         />
-        {toggle !== null && <div data-scope="shell" data-part="stage-header-end"
-          className="hub-has-scope hub-scope-shell hub-has-part hub-part-stage-header-end"
-        >{toggle}</div>}
       </div>
       <div
         ref={mountHost(noticeHost)}

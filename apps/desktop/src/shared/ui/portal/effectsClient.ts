@@ -8,12 +8,18 @@
 import type { EffectsWorker } from "../../theme/themePack";
 import { runBake, type BakeRecipe, type BakeSurface } from "./bakeRecipes";
 import { createBakeSurfaceScope, releaseBakeSurface } from "./bakeSurfaceScope";
-import type { EffectsRequest, EffectsResponse, WorkerProgramRef } from "./workerRuntime";
+import type { DecodeRequest, EffectsRequest, EffectsResponse, WorkerProgramRef } from "./workerRuntime";
 
 declare module "../../theme/themePack" {
   interface EffectsWorker {
     /** True when the worker runs with OffscreenCanvas 2D. */
     supported(): Promise<boolean>;
+    /**
+     * Decodes, crops, resizes and softens a picture in the worker, so no frame of the main thread
+     * pays for a full-size decode (0.0.1 test #54); rejects where the worker is missing, and the
+     * caller decodes itself.
+     */
+    decode(request: DecodeRequest): Promise<ImageBitmap>;
     /** Bakes a recipe; the inputs are transferred (consumed): pass clones, never cached bitmaps. */
     bake(recipe: BakeRecipe, inputs: ImageBitmap[]): Promise<ImageBitmap>;
     /** Encodes a bitmap as WebP (consumed) for the persistent art cache. */
@@ -23,7 +29,7 @@ declare module "../../theme/themePack" {
   }
 }
 
-export type { WorkerProgramRef };
+export type { DecodeRequest, WorkerProgramRef };
 
 export interface WorkerCanvasInput {
   width: number;
@@ -142,6 +148,12 @@ export function createEffectsClient(createWorker: () => Worker | null): EffectsW
 
   return {
     supported,
+    async decode(request) {
+      if (!(await supported())) throw new Error("no effects worker");
+      const response = await send((id) => ({ type: "decode", id, ...request }));
+      if (response.type !== "bitmap") throw new Error("decode: unexpected response");
+      return response.bitmap;
+    },
     async bake(recipe, inputs) {
       if (!(await supported())) return bakeOnMainThread(recipe, inputs);
       const response = await send((id) => ({ type: "bake", id, recipe, inputs }), inputs, () => {

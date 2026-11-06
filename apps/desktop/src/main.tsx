@@ -2,9 +2,9 @@
 // (GameIcon, the icon picker), which reach the browser before `styles/index.css`; the first
 // layer statement the browser reads fixes the order of every layer, so it must be this one.
 import "./styles/layers.css";
-// macOS WKWebView has no requestIdleCallback; the polyfill adds it before the app mounts.
-// The script path skips the package's looser typings, so lib.dom's IdleDeadline types stay.
-import "requestidlecallback-polyfill/index.js";
+// macOS WKWebView has no requestIdleCallback: idle work gets the rest of each drawn frame there,
+// never the whole frame (0.0.1 test #54). Installed before any module schedules idle work.
+import "./shared/browser/idleCallbackInstall";
 import { mountDesktopApp } from "./app/mountDesktopApp";
 import { installVoiceDeviceChangeWake } from "./bridge/scopedVoiceBridge";
 import { loadScopedVoiceKeyLayout } from "./features/scopedSpaces/scopedVoiceKeyBinding";

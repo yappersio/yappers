@@ -5,7 +5,7 @@ import type { MessageCatalog } from "../../types";
 
 export const shellMessages: MessageCatalog["shell"] = {
   routes: {
-    workspaces: "Çalışma alanları",
+    workspaces: "Kanvas",
     home: "Ana sayfa",
     people: "Kişiler",
     messages: "Mesajlar",

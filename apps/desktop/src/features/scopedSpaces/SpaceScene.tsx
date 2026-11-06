@@ -308,10 +308,9 @@ const SpaceSceneBody = memo(function SpaceSceneBody({
   const searchOpen = shownId !== null && searchOpenFor === shownId;
   const voiceContext = useVoiceContextMode();
   const resolved = resolveScenePanel(panel, channel?.channelType ?? null, voiceContext);
-  // Relay hides the shell's own toggle while the column is docked
-  // (--hub-context-toggle: overlay), so this button is the only way to show
-  // or hide it there; every look shares the wiring, which also clears a
-  // column left hidden by an earlier, unrelated visit.
+  // The route owns its panel buttons (`useStageContextControls`), so the title bar's generic
+  // toggle steps aside here; the wiring also clears a column left hidden by an earlier,
+  // unrelated visit.
   const contextColumn = useContextColumn();
   const membersShown = resolved === "members" && contextColumn.shown;
 

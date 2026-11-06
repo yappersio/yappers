@@ -394,7 +394,6 @@ describe("stage frame", () => {
         noticeHost={null}
         stageRef={createRef()}
         contentRef={createRef()}
-        context={{ mode: "none", shown: false, toggle: () => undefined }}
       >
         <p>Routed view</p>
       </StageFrame>,

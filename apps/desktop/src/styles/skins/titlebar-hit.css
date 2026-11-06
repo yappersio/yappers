@@ -1,0 +1,82 @@
+/* One hover and press box for every control in the title bar (0.0.1 test #71): the system
+ * navigation's items (named or icon-only), "More", the search, Downloads and the side-panel
+ * toggle share one height, padding, radius and fill per look; an icon-only control is a square at
+ * that height. A look sets only the tokens (`--hub-titlebar-hit`, `-radius`, `-hover`,
+ * `-pressed`); its own selected-page mark stays its own. The window's caption buttons keep the
+ * full strip height and flush edge of #24. Loaded after the look skins (completion.css). */
+header.hub-scope-shell.hub-part-titlebar {
+  --_hit: var(--hub-titlebar-hit, var(--hub-header-control-h));
+  --_hit-radius: var(--hub-titlebar-hit-radius, var(--hub-radius-control));
+  --_hit-hover: var(--hub-titlebar-hit-hover, var(--hub-chrome-hover));
+  --_hit-pressed: var(--hub-titlebar-hit-pressed, var(--hub-chrome-pressed));
+}
+
+header.hub-scope-shell.hub-part-titlebar :is(
+  .hub-scope-sysnav[data-fit-axis="horizontal"], [data-shell-part="search"],
+  [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+) {
+  block-size: var(--_hit);
+  align-self: center;
+}
+
+/* The named items: the box's height, the shared side padding. */
+header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizontal"]
+  .hub-scope-sysnav.hub-part-item {
+  min-inline-size: var(--_hit);
+  block-size: var(--_hit);
+  padding-inline: var(--hub-space-2);
+  border-radius: var(--_hit-radius);
+}
+
+/* The icon-only items and buttons: a square at the box's height. */
+header.hub-scope-shell.hub-part-titlebar :is(
+  .hub-scope-sysnav[data-fit-axis="horizontal"][data-nav-mode="icons"] .hub-scope-sysnav.hub-part-item,
+  .hub-scope-sysnav[data-fit-axis="horizontal"] .hub-scope-sysnav.hub-part-item[data-kind="settings"],
+  .hub-scope-sysnav[data-fit-axis="horizontal"] [data-destination="overflow"] > .hub-scope-icon-button,
+  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+) {
+  inline-size: var(--_hit);
+  min-inline-size: var(--_hit);
+  block-size: var(--_hit);
+  padding: 0;
+  border-radius: var(--_hit-radius);
+}
+
+header.hub-scope-shell.hub-part-titlebar :is(
+  .hub-scope-sysnav[data-fit-axis="horizontal"] [data-destination="overflow"] > .hub-scope-icon-button,
+  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+)::before {
+  border-radius: var(--_hit-radius);
+  box-shadow: none;
+}
+
+header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizontal"]
+  .hub-scope-sysnav.hub-part-item:hover,
+header.hub-scope-shell.hub-part-titlebar :is(
+  .hub-scope-sysnav[data-fit-axis="horizontal"] [data-destination="overflow"] > .hub-scope-icon-button,
+  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+):is(:hover:not(:disabled), [data-pressed])::before {
+  background: var(--_hit-hover);
+}
+
+header.hub-scope-shell.hub-part-titlebar .hub-scope-sysnav[data-fit-axis="horizontal"]
+  .hub-scope-sysnav.hub-part-item:active,
+header.hub-scope-shell.hub-part-titlebar :is(
+  .hub-scope-sysnav[data-fit-axis="horizontal"] [data-destination="overflow"] > .hub-scope-icon-button,
+  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+):active:not(:disabled)::before {
+  background: var(--_hit-pressed);
+}
+
+header.hub-scope-shell.hub-part-titlebar :is(
+  [data-shell-part="search"], [data-shell-part="downloads"]:not([data-running]),
+  [data-shell-part="context-toggle"]
+) {
+  color: var(--hub-titlebar-hit-ink, var(--hub-text-secondary));
+}
+
+header.hub-scope-shell.hub-part-titlebar :is(
+  [data-shell-part="search"], [data-shell-part="downloads"], [data-shell-part="context-toggle"]
+):hover:not(:disabled) {
+  color: var(--hub-text-primary);
+}

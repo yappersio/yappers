@@ -299,7 +299,6 @@
        tooltips (test round 1). */
     --hub-sysnav-labels-from: 1440;
     --_dock-w: var(--hub-layout-ornament-w);
-    --hub-context-toggle: overlay;
     /* C18 owner rest-state rule: reserve Members at1060px when at least320px of chat fits.
        The shared docking policy also needs its explicit Horizon standard-width opt-in. */
     --hub-context-stage-min: 320px;
@@ -2412,4 +2411,9 @@
   .hub-exp-horizon .hub-scope-switcher[data-presentation="empty"] > .hub-part-list {
     align-items: flex-start;
   }
+}
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+.hub-exp-horizon {
+  --hub-titlebar-hit-hover: var(--hub-action-ghost-bg-hover);
 }

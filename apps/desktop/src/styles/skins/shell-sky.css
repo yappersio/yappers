@@ -1540,3 +1540,9 @@
   inline-size: var(--hub-space-5);
   block-size: var(--hub-space-5);
 }
+
+/* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
+.hub-exp-sky {
+  --hub-titlebar-hit-radius: var(--hub-radius-pill);
+  --hub-titlebar-hit-hover: var(--sky-glass-strong);
+}

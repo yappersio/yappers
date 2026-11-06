@@ -33,6 +33,12 @@ describe("where the call strip shows", () => {
     expect(callStripShown("/workspaces", voice, true)).toBe(true);
   });
 
+  it("steps aside while a canvas window shows the call's own room, unless expanded", () => {
+    expect(callStripShown("/workspaces", voice, true, true)).toBe(false);
+    expect(callStripShown("/home", voice, false, true)).toBe(false);
+    expect(callStripShown("/workspaces", { ...voice, expanded: true }, true, true)).toBe(true);
+  });
+
   it("keeps a DM call in its conversation and an expanded strip anywhere", () => {
     expect(callStripShown(dm.target, dm, false)).toBe(true);
     expect(callStripShown("/people", { ...dm, expanded: true }, false)).toBe(true);

@@ -54,8 +54,7 @@
   .workspace-corner[data-resize-axis="x"] { cursor:ew-resize; }
   .workspace-corner[data-resize-axis="y"] { cursor:ns-resize; }
   .workspace-corner:hover,.workspace-corner:focus-visible { opacity:1; outline-offset:-2px; }
-  .workspace-context-hud { position:absolute; z-index:85; right:12px; bottom:12px; display:flex; align-items:center; gap:6px; }
-  .workspace-context-hud button { min-height:27px; background:var(--hub-surface-overlay); box-shadow:var(--hub-shadow-raised); }
+  .workspace-context-hud { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
   .workspace-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   .workspace-nav-heading { display:flex; align-items:center; justify-content:space-between; min-width:0; gap:8px; }
   .workspace-nav-heading h2 { margin:0; color:var(--hub-text-tertiary); }
@@ -86,7 +85,8 @@
   .hub-exp-pixel .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])) { border-style:var(--hub-focus-style,solid); border-color:var(--hub-focus-ring); }
   .hub-exp-relay .workspace-material.is-focused:has(+ .workspace-window :focus-visible:not(input,textarea,[contenteditable="true"])) { border-style:var(--hub-focus-style,solid); --_line:var(--hub-focus-ring); border-color:transparent; }
   .hub-exp-pixel .workspace-material:is(.is-floating,.is-moving),.hub-exp-relay .workspace-material:is(.is-floating,.is-moving) { background:var(--hub-surface-reading-solid); }
-  .hub-exp-relay .workspace-material,.hub-exp-relay .workspace-window { --hub-cut-tl:var(--hub-cut-m); --hub-cut-tr:0px; --hub-cut-br:var(--hub-cut-m); --hub-cut-bl:0px; clip-path:var(--hub-cut-clip); }
+  /* Relay's windows are cut, never rounded: a radius would nick the square corners of the frame (#78). */
+  .hub-exp-relay .workspace-material,.hub-exp-relay .workspace-window { --hub-cut-tl:var(--hub-cut-m); --hub-cut-tr:0px; --hub-cut-br:var(--hub-cut-m); --hub-cut-bl:0px; clip-path:var(--hub-cut-clip); border-radius:0; }
   @container(max-width:340px) { .workspace-window-subtitle { display:none; }.workspace-window-header { gap:5px; padding-inline:7px; }.workspace-window-actions { gap:0; }.workspace-window-actions button { width:22px; min-width:22px; } }
   @media(prefers-reduced-motion:reduce) { .workspace-route * { animation:none; transition:none; scroll-behavior:auto; } }
   @media(forced-colors:active) { .workspace-material { background:Canvas; border:1px solid CanvasText; backdrop-filter:none; }.workspace-material.is-focused { border:2px solid Highlight; }.workspace-corner::after { border-color:Highlight; } }
@@ -107,7 +107,7 @@
      and the route keeps a rail with the toggle that brings it back. */
   .hub-scope-shell.hub-part-root[data-nav-collapsed] > .hub-scope-shell.hub-part-layout[data-layout] { --_nav-w:0px; }
   .hub-scope-shell.hub-part-root[data-nav-collapsed] .hub-scope-shell.hub-part-nav:not([data-drawer]) { display:none; }
-  .workspace-nav-rail { flex:none; display:flex; flex-direction:column; align-items:center; padding-inline-end:var(--hub-shell-gutter); }
+  .workspace-nav-rail { flex:none; display:flex; flex-direction:column; align-items:center; gap:var(--hub-space-1); padding-inline-end:var(--hub-shell-gutter); }
   .workspace-route .workspace-window-body {
     --hub-layout-msg-avatar:24px;
     --hub-layout-msg-gap:9px;
@@ -168,8 +168,11 @@
   }
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="bar"] svg { width:16px; height:16px; }
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="footer"] { min-block-size:0; padding:0 4px; }
-  /* A one-line placeholder wider than a narrow window is clipped, never scrolled sideways under a scrollbar. */
+  /* A one-line placeholder wider than a narrow window is clipped, never scrolled sideways under a
+     scrollbar, and fades out at its end instead of a hard cut (a text area has no ellipsis, #78). */
   :root .workspace-route .workspace-window-body [data-scope="composer"] [data-scope="text-area"][data-part="input"] { overflow-x:hidden; }
+  :root .workspace-route .workspace-window-body [data-scope="composer"] [data-scope="text-area"][data-part="input"]:placeholder-shown {
+    mask-image:linear-gradient(to right,#000 calc(100% - 24px),transparent); }
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="root"]:not([data-counter-near]) [data-scope="composer"][data-part="counter"] { display:none; }
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="context"],
   .workspace-route .workspace-window-body [data-scope="composer"][data-part="feedback"] { transition:opacity 120ms var(--hub-ease-standard); }
@@ -186,6 +189,18 @@
   .workspace-route .workspace-window-body .workspace-voice-controls { display:flex; align-items:center; justify-content:center; flex:none; gap:7px; margin-top:auto; }
   .workspace-route .workspace-window-body .workspace-voice-controls button { min-width:32px; min-height:32px; width:32px; height:32px; padding:6px; }
   .workspace-route .workspace-window-body .workspace-voice-controls svg { width:16px; height:16px; }
+  /* An empty room centres its line and Join in the window, the button at a readable width (#50). */
+  .workspace-route .workspace-window-body .workspace-voice[data-crowd="empty"] { justify-content:center; align-items:center; }
+  .workspace-route .workspace-window-body .workspace-voice[data-crowd="empty"] > .hub-scope-button.hub-part-root { inline-size:min(100%, 240px); }
+  /* A small window: one row of faces with their speaking rings, names on hover (#30). */
+  .workspace-route .workspace-window-body .workspace-voice-faces { display:flex; flex-wrap:wrap; justify-content:center; align-content:center; gap:var(--hub-space-2);
+    flex:0 1 auto; min-block-size:0; margin:auto 0; padding:var(--hub-space-1); overflow:auto; list-style:none; }
+  .workspace-route .workspace-window-body .workspace-voice-face[data-state] { opacity:.72; }
+  /* Every other empty window (pins, files, a search) centres its empty state too: the panels
+     between the window and the state stack as one filling column. */
+  .workspace-route .workspace-window-body .workspace-source-tool :has([data-scope="empty-state"][data-part="root"]) {
+    display:flex; flex-direction:column; flex:1 1 auto; min-block-size:0; }
+  .workspace-route .workspace-window-body .workspace-source-tool [data-scope="empty-state"][data-part="root"] { margin-block:auto; }
 }
 
 @layer hub.a11y {

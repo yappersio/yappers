@@ -1,13 +1,15 @@
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from "react";
 import { useNavigate, useParams } from "react-router";
-import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowLeftRight, Columns3, Grid2X2, Keyboard, Layers, MoreHorizontal, PanelLeftClose, PanelLeftOpen, PanelTop, Plus, Save, Search, Trash2, X } from "lucide-react";
 import { NavSlot, ContextSlot, useCollapseNavColumn, useContextColumn } from "../../app/shell/RegionSlots";
 import { usePublishWorkspaceConversation } from "../../app/notifications/workspaceConversation";
+import { usePublishVisibleVoiceWindows } from "./state/visibleVoiceWindows";
 import { buildWorkspaceRoute, productLocationState } from "../../app/router/routeDescriptors";
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
+import { HubBadge } from "../../shared/ui/primitive/HubBadge";
 import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubContextMenuLayer, HubMenu, type HubMenuEntry } from "../../shared/ui/primitive/HubMenu";
 import { HubDialog } from "../../shared/ui/overlay/HubDialog";
@@ -151,6 +153,7 @@ export function WorkspaceRoute(props: Props) {
   const focusedSource = ready && workspace.focusedId && gestures.projection.visible.includes(workspace.focusedId) ? workspace.windows[workspace.focusedId]?.source ?? null : null;
   useWorkspaceOnScreen(focusedSource);
   usePublishWorkspaceConversation(focusedSource);
+  usePublishVisibleVoiceWindows(ready ? gestures.projection.visible.flatMap(id => workspace.windows[id]?.source ?? []) : []);
   const metadata = useMemo(() => new Map(catalogue.items.map(item => [sourceKey(item.source), item])), [catalogue.items]);
   const title = (id: string) => { const item = workspace.windows[id]; return item ? metadata.get(sourceKey(item.source))?.title ?? item.title ?? text.unavailable : text.unavailable; };
   const openPicker = useCallback((anchor: HTMLElement | null, direction: WorkspaceDirection = "auto", anchorId?: string, dockEdge?: WorkspaceDockEdge) => { if (!isCurrentOwner(owner)) return; setMenu(null); setPickerQuery(""); setPicker({ anchor, direction, anchorId, dockEdge }); }, [isCurrentOwner, owner]);
@@ -349,12 +352,18 @@ export function WorkspaceRoute(props: Props) {
 
   if (isMobileRuntime()) return <p className="workspace-desktop-only">{text.desktopOnly}</p>;
   if (!ready) return null;
+  // The parked windows and the arrange mode live in the column (or its rail), never over a window's
+  // composer (#78).
+  const parkedItems = gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }));
+  const parkedLabel = `${parkedItems.length} ${text.parked}`;
+  const endArrange = arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>;
   return <WorkspaceProfileProvider key={workspace.id} accountId={props.accountId} contacts={props.contacts}>
     <NavSlot label={text.workspaces} header={<div className="workspace-nav-heading"><h2 data-type="section-label">{text.workspaces}</h2><span className="workspace-nav-tools"><HubMenu label={text.layout} items={workspaceItems} trigger={{ kind: "icon", icon: <MoreHorizontal size={16} />, size: "compact" }} /><HubIconButton size="compact" label={text.hideColumn} pressed icon={<PanelLeftClose size={16} aria-hidden="true" />} onClick={toggleNav} /></span></div>}>
       <nav className="workspace-nav" aria-label={text.workspaces}>
         <div className="workspace-name" data-type="section-label" data-user-text="">{workspace.name}</div>
         <div className="workspace-slots">{state.document.order.map((id, index) => <button type="button" key={id} aria-current={id === workspace.id ? "page" : undefined} aria-label={`${index + 1}: ${state.document.workspaces[id].name}`} onClick={() => selectWorkspace(id)} data-type="meta">{index + 1}</button>)}</div>
         <HubTextField className="workspace-source-search" leading={<Search size={15} aria-hidden="true" />} value={navQuery} onChange={event => setNavQuery(event.target.value)} placeholder={text.searchSources} aria-label={text.searchSources} />
+        {(parkedItems.length > 0 || arrange) && <div className="workspace-context-hud">{parkedItems.length > 0 && <HubMenu label={parkedLabel} items={parkedItems} />}{endArrange}</div>}
         {navList}
       </nav>
     </NavSlot>
@@ -365,6 +374,10 @@ export function WorkspaceRoute(props: Props) {
       {navCollapsed && <div className="workspace-nav-rail">
         <HubIconButton size="sm" label={text.showColumn} pressed={false} aria-controls="hub-shell-nav"
           icon={<PanelLeftOpen size={16} aria-hidden="true" />} onClick={toggleNav} />
+        {parkedItems.length > 0 && <HubMenu label={parkedLabel} items={parkedItems}
+          trigger={{ kind: "icon", icon: <Layers size={16} />, badge: <HubBadge kind="count" value={parkedItems.length} /> }} />}
+        {arrange && <HubIconButton size="sm" label={`${text.arrange} · Esc`} pressed icon={<Grid2X2 size={16} aria-hidden="true" />}
+          onClick={() => { setArrange(false); setResizeMode(false); }} />}
       </div>}
       <div ref={stage} className={`workspace-stage${gestures.active ? " is-manipulating" : ""}`} style={{ cursor: gestures.cursor }} role="region" tabIndex={0} aria-label={`${text.workspaces}: ${workspace.name}`} aria-description={Object.keys(workspace.windows).length ? undefined : text.workspaceEmpty}
         onKeyDown={handleKeyboard}>
@@ -391,7 +404,6 @@ export function WorkspaceRoute(props: Props) {
           });
         })}
       </div>
-      {(gestures.projection.parked.length > 0 || arrange) && <div className="workspace-context-hud">{gestures.projection.parked.length > 0 && <HubMenu label={`${gestures.projection.parked.length} ${text.parked}`} items={gestures.projection.parked.map(id => ({ id, label: title(id), onSelect: () => focusWindow(id, true) }))} />}{arrange && <HubButton variant="quiet" size="xs" onClick={() => { setArrange(false); setResizeMode(false); }}>{text.arrange} · Esc</HubButton>}</div>}
       <span className="workspace-sr" aria-live="polite">{announcement}</span>
     </main>
     {inspector && workspace.windows[inspector.id] && <ContextSlot title={text[inspector.kind]}><WorkspaceSourceInspector source={workspace.windows[inspector.id].source} accountId={props.accountId} contacts={props.contacts} onSnapshot={props.onSnapshot} kind={inspector.kind} onClose={closeInspector} onOpenSource={openConversationSource} /></ContextSlot>}

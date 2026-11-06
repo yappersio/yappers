@@ -112,7 +112,7 @@ export const settingsMessages: MessageCatalog["settings"] = {
   sectionDevices: "Cihazlar",
   sectionDiagnostics: "Tanılama",
   sectionAbout: "Hakkında",
-  sectionWorkspaces: "Çalışma alanları",
+  sectionWorkspaces: "Kanvas",
   sectionVoice: "Ses",
   languageSectionTitle: "Dil",
   languagePickerLabel: "Uygulama dili",
