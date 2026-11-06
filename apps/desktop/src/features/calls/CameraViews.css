@@ -60,7 +60,8 @@
     inset: 0;
   }
   .hub-camera-self[data-mirrored] { transform: scaleX(-1); }
-  .hub-camera-peer {
+  .hub-camera-peer,
+  .hub-camera-self-host {
     position: absolute;
     inset: 0;
   }

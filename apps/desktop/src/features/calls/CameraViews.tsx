@@ -71,27 +71,49 @@ export function PeerCameraPicture({ name, camera }: { name: string; camera: Came
   </span>;
 }
 
+/** This device's camera picture: one video element per capture stream, kept while it lasts. */
+let selfVideo: { stream: MediaStream; video: HTMLVideoElement } | null = null;
+
+function selfVideoFor(stream: MediaStream): HTMLVideoElement {
+  if (selfVideo?.stream === stream) return selfVideo.video;
+  if (selfVideo !== null) selfVideo.video.srcObject = null;
+  const video = document.createElement("video");
+  video.className = "hub-camera-self";
+  video.muted = true;
+  video.playsInline = true;
+  video.autoplay = true;
+  video.disablePictureInPicture = true;
+  video.srcObject = stream;
+  selfVideo = { stream, video };
+  return video;
+}
+
 /**
  * This device's camera as its own card's face: the one video element of the local picture,
- * mirrored while it faces the person. Capture belongs to the call's lifetime, not to this view.
+ * mirrored while it faces the person. The element lives as long as the capture stream, so the
+ * card enlarged, gone full screen and back shows the same element, never a new one. Capture
+ * belongs to the call's lifetime, not to this view.
  */
 export function SelfCameraPicture() {
   const { messages } = useI18n();
   const share = useShareState();
-  const ref = useRef<HTMLVideoElement>(null);
+  const host = useRef<HTMLSpanElement>(null);
   const stream = isCameraShare(share) ? share.preview : null;
+  const mirrored = share.facing === "user";
+  const label = messages.screenShare.selfCameraLabel;
   useEffect(() => {
-    const video = ref.current;
-    if (video === null) return undefined;
-    video.srcObject = stream;
-    if (stream !== null) void video.play().catch(() => undefined);
+    const slot = host.current;
+    if (slot === null || stream === null) return undefined;
+    const video = selfVideoFor(stream);
+    video.setAttribute("aria-label", label);
+    video.toggleAttribute("data-mirrored", mirrored);
+    slot.append(video);
+    void video.play().catch(() => undefined);
     return () => {
-      video.srcObject = null;
+      if (video.parentElement === slot) video.remove();
     };
-  }, [stream]);
-  return <video ref={ref} className="hub-camera-self" muted playsInline autoPlay
-    disablePictureInPicture aria-label={messages.screenShare.selfCameraLabel}
-    data-mirrored={share.facing === "user" ? "" : undefined} />;
+  }, [stream, mirrored, label]);
+  return <span ref={host} className="hub-camera-self-host" />;
 }
 
 /**
