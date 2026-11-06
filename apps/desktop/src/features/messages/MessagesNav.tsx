@@ -1,4 +1,6 @@
 import { ChatList } from "../groups/ChatList";
+import { GroupNavSection } from "../groups/GroupNavSection";
+import { useGroupsCopy } from "../groups/groupsCopy";
 import { usePersonPresenceLookup } from "../../shared/presence/contactPresenceStore";
 import { isMobileRuntime } from "../../shared/platform/mobileRuntime";
 import "../../mobile/MobileMessages.css";
@@ -21,38 +23,41 @@ export { directMessageEntries, pinnedContactIds } from "./messagesNavModel";
 export type { DirectMessageEntry } from "./messagesNavModel";
 import { HubContextMenu } from "../../shared/ui/primitive/HubMenu";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
-import type { UiLayoutDocument } from "../../state/layout/schema";
+import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { openWorkspaceLabel, openWorkspaceSource } from "../workspaces/openWorkspaceSource";
 
 export type MessagesNavActive =
   | { type: "classic"; peerAccountId: string | null }
-;
+  | { type: "group"; groupId: string | null };
 
 /**
- * The Messages route's navigation column (design-system 9.6, 10.9): "Direct
- * messages" -- accepted friends with a search. A normal click opens the
- * inbox through the peer portal; an explicit context action opens a Workspace view.
+ * The Messages drawer (design-system 9.6, 10.9): one search over "Direct messages" -- accepted
+ * friends -- and "Groups", the same two sections and rows whichever conversation is open (test
+ * 0.0.1 #73). A normal click on a friend opens the inbox through the peer portal; an explicit
+ * context action opens a Workspace view.
  */
 export function MessagesNav({
   accountId,
-  document,
   contacts,
   active,
 }: {
   accountId: string;
-  /** The account's layout document (the route renders only once it is hydrated). */
-  document: UiLayoutDocument;
   contacts: readonly ContactSnapshot[];
   active: MessagesNavActive;
 }) {
   const { locale, localeTag, messages } = useI18n();
   const navigate = useNavigate();
   const text = messages.messages;
+  const groupsCopy = useGroupsCopy();
+  const document = useUiLayoutStore((state) => state.document);
   const mobile = isMobileRuntime();
   const presenceOf = usePersonPresenceLookup(accountId);
   const [query, setQuery] = useState("");
   const peerTravel = usePeerTravel();
-  const pinned = useMemo(() => pinnedContactIds(document), [document]);
+  const pinned = useMemo(
+    () => (document?.accountId === accountId ? pinnedContactIds(document) : []),
+    [accountId, document],
+  );
   const entries = useMemo(
     () => directMessageEntries(contacts, pinned, query, localeTag),
     [contacts, localeTag, pinned, query],
@@ -77,6 +82,15 @@ export function MessagesNav({
     <NavSlot label={text.navLabel}>
       {mobile ? <ChatList accountId={accountId} contacts={contacts} /> :
       <div data-scope="messages-nav" data-part="root" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-root">
+        <div data-scope="messages-nav" data-part="search" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-search">
+          <HubSearchField
+            value={query}
+            onValueChange={setQuery}
+            label={groupsCopy.search}
+            placeholder={groupsCopy.search}
+            clearLabel={messages.ui.searchField.clear}
+          />
+        </div>
         <section
           data-scope="messages-nav"
           data-part="section"
@@ -98,20 +112,6 @@ export function MessagesNav({
               </span>
             )}
           </div>
-          {(acceptedCount > 0 || mobile) && (
-            <div data-scope="messages-nav" data-part="search" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-search">
-              <HubSearchField
-                value={query}
-                onValueChange={setQuery}
-                label={text.searchPeople}
-                placeholder={text.searchPeople}
-                clearLabel={messages.ui.searchField.clear}
-                resultCountLabel={
-                  query.trim() === "" ? undefined : messages.ui.searchField.resultCount(entries.length)
-                }
-              />
-            </div>
-          )}
           {acceptedCount === 0 ? (
             <p data-scope="messages-nav" data-part="note" data-type="caption" className="hub-has-scope hub-scope-messages-nav hub-has-part hub-part-note">
               {text.noAcceptedPeopleNav}{" "}
@@ -169,8 +169,9 @@ export function MessagesNav({
             </ul>
           )}
         </section>
-      <ChatList accountId={accountId} contacts={contacts} groupsOnly />
-        </div>}
+        <GroupNavSection accountId={accountId} contacts={contacts} query={query}
+          activeGroupId={active.type === "group" ? active.groupId : null} />
+      </div>}
     </NavSlot>
   );
 }

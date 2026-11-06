@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { AppSnapshot, ContactSnapshot } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { useGroupsCopy } from "../../groups/groupsCopy";
 import { placeOfSpace } from "../../../app/shell/spaceTravel";
 import { HubTimelinePolicyContext } from "../../../shared/ui/composite/HubTimeline";
 import { HubButton } from "../../../shared/ui/primitive/HubButton";
@@ -82,6 +83,7 @@ function DirectContent({ accountId, contacts, canonicalRevision, onSnapshot, foc
 
 function ChannelContent({ source, accountId, contacts, focused, searchQuery = "", onSearchCount, onSearchClose }: WorkspaceSourceContentProps) {
   const { messages, localeTag } = useI18n();
+  const groupCopy = useGroupsCopy();
   const data = useWorkspaceScopedData(accountId, source);
   const { spaceId, channelId, channel, group, space, members, roles, localName } = data;
   const key = scopedChannelMessagesKey(spaceId, channelId);
@@ -123,6 +125,6 @@ function ChannelContent({ source, accountId, contacts, focused, searchQuery = ""
   if (query) return <div className="workspace-source-tool"><ScopedChannelSearchPanel spaceId={spaceId} channelId={channelId} channelName={group?.name ?? channel.name} naming={naming} onClose={() => onSearchClose?.()} onJump={messageId => jump({ messageId })} onReturnToField={() => {}} />{onSearchClose && <HubButton size="sm" onClick={onSearchClose}>{localeTag.startsWith("tr") ? "Sohbete dön" : "Back to chat"}</HubButton>}</div>;
   const isGroup = source.kind === "group";
   return <SpaceReplyJumpProvider value={operation => jump({ createOperationId: operation })}>
-    <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: group.name } : channel} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={shownMembers} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
+    <ScopedChannelView accountId={accountId} spaceId={spaceId} spaceName={data.name} group={isGroup} composerPlaceholder={isGroup ? groupCopy.messagePlaceholder : undefined} place={placeOfSpace(spaceId)} channel={isGroup && group ? { ...channel, name: group.name } : channel} entry={entry} localName={localName} contacts={contacts} ownerAccountId={space?.ownerAccountId ?? null} members={shownMembers} roles={roles?.kind === "roles" ? roles.roles : null} canDeleteOthers={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.permissions.includes("delete_others_messages")} canPin={isGroup ? Boolean(group?.isOwner || group?.isAdmin) : data.capabilities.pin} canAttachFiles={isGroup ? group?.updateRequired === false : data.capabilities.attachFiles} canReact={isGroup ? group?.updateRequired === false : data.permissions.includes("add_reactions")} highlightId={highlight} onHighlightEnd={() => setHighlight(null)} composerRef={composer} readEnabled={focused} placement="panel" />
   </SpaceReplyJumpProvider>;
 }

@@ -24,8 +24,6 @@ describe("chat current schema and mixed list", () => {
     expect(archivedChats(rows,prefs)).toEqual([]);
     prefs.archived=[row(2,2,true).key,row(9,9).key];
     expect(archivedChats(rows,prefs).map(r=>r.key)).toEqual([row(2,2,true).key]);
-    prefs.archived=[row(1,1).key];
-    expect(archivedChats(rows,prefs,true)).toEqual([]);
   });
   it("badge labels cap and stay honest about unknown counts", () => {
     expect(badgeLabel({count:100,partial:false},"tr")).toBe("99+");

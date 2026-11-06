@@ -54,6 +54,12 @@ export const composerMessages = {
     description: (names: string) => `${names} may still show where and when it was taken.`,
     confirmLabel: "Send anyway",
   },
+  // The hidden "/send-diags" (test 0.0.1 #68): the diagnostics and the log as one file in the tray.
+  sendDiagnostics: {
+    title: "Add your diagnostics to this chat?",
+    description: "The app's report and recent log join the message as one file. Keys and message text are never in it.",
+    confirmLabel: "Add file",
+  },
   filesNotWhileEditing: "Files can't be added while you edit a message.",
   dropTitle: (count: number) =>
     count === 1 ? "Drop the file to add it to your message" : `Drop ${count} files to add them to your message`,

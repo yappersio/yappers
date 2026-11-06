@@ -56,6 +56,11 @@ export interface SharedContentPanelProps<Row extends SharedRow<unknown, unknown>
   renderRow(row: Row, layout: "tile" | "row"): ReactNode;
   /** Rows the panel never shows (`SharedContentOptions.hidden`: the same predicate). */
   hidden?(row: Row): boolean;
+  /**
+   * One kind only, inside another surface's own tabs (the group info dialog, test 0.0.1 #74): the
+   * search and that kind's list, with no header, Back or tabs of the panel's own.
+   */
+  kind?: SharedContentKind;
   /** Back to the column's own view (a DM's profile, a channel's members); Escape does the same. */
   onBack(): void;
 }
@@ -67,6 +72,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   content,
   renderRow,
   hidden,
+  kind,
   onBack,
 }: SharedContentPanelProps<Row>) {
   const { messages } = useI18n();
@@ -75,14 +81,15 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
   const active = useStore(content.store, (state) => state.active);
   const query = useStore(content.store, (state) => state.query);
   useContextEscape(() => {
+    if (kind !== undefined) return false;
     onBack();
     return true;
   });
 
-  // The first tab reads its first page as the panel opens.
+  // The first tab (or the one kind shown) reads its first page as the panel opens.
   useEffect(() => {
-    content.select(content.store.getState().active);
-  }, [content]);
+    content.select(kind ?? content.store.getState().active);
+  }, [content, kind]);
 
   const labels: Record<SharedContentKind, string> = { media: text.media, files: text.files, links: text.links };
   const back = (
@@ -94,6 +101,26 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
       onClick={onBack}
     />
   );
+
+  const search = (
+    <div data-scope="shared-content" data-part="search" className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-search">
+      <HubSearchField
+        value={query}
+        onValueChange={content.setQuery}
+        clearLabel={text.clearSearch}
+        label={text.searchLabel(active)}
+        placeholder={text.searchPlaceholder(active)}
+      />
+    </div>
+  );
+  if (kind !== undefined) {
+    return (
+      <section data-scope="shared-content" data-part="root" data-shared-scope={scope} data-embedded="" aria-label={labels[kind]} className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-root">
+        {search}
+        <SharedKindList kind={kind} scope={scope} content={content} renderRow={renderRow} hidden={hidden} />
+      </section>
+    );
+  }
 
   return (
     <section data-scope="shared-content" data-part="root" data-shared-scope={scope} aria-labelledby={titleId} className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-root">
@@ -107,15 +134,7 @@ export function SharedContentPanel<Row extends SharedRow<unknown, unknown>>({
           {withUserText(title, titleName)}
         </h2>
       </header>
-      <div data-scope="shared-content" data-part="search" className="hub-has-scope hub-scope-shared-content hub-has-part hub-part-search">
-        <HubSearchField
-          value={query}
-          onValueChange={content.setQuery}
-          clearLabel={text.clearSearch}
-          label={text.searchLabel(active)}
-          placeholder={text.searchPlaceholder(active)}
-        />
-      </div>
+      {search}
       <HubTabs
         label={text.tabsLabel}
         closeLabel={() => ""}

@@ -24,20 +24,20 @@ import { useAddPerson } from "../people/useAddPerson";
 import { MobileTabHeader, useMobileTab } from "../../mobile/MobileTabHeader";
 import "./groups.css";
 
-export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:string; contacts:readonly ContactSnapshot[]; groupsOnly?:boolean }) {
+export function ChatList({ accountId, contacts }: { accountId:string; contacts:readonly ContactSnapshot[] }) {
   const navigate=useNavigate();
   const mobile=isMobileRuntime();
   const copy=useGroupsCopy(), {localeTag,messages}=useI18n();
   const addPerson=useAddPerson(accountId);
   // The phone's Chats tab puts the title, search and "+" in the shared tab bar; in a drawer the list keeps its own.
-  const tabBar=useMobileTab()==="messages" && !groupsOnly;
+  const tabBar=useMobileTab()==="messages";
   const prefs=useChatPreferences(accountId), data=useGroups(accountId), rows=useChatRows(accountId,contacts);
   const [query,setQuery]=useState(""), [archived,setArchived]=useState(false), [create,setCreate]=useState(false);
   const hits=useGroupSearch(accountId,data.groups,query);
-  const archivedRows=archivedChats(rows,prefs,groupsOnly);
+  const archivedRows=archivedChats(rows,prefs);
   // Unarchiving or deleting the last archived chat leaves the archive for the main list.
   if(archived && archivedRows.length===0) setArchived(false);
-  const shown=useMemo(()=>{const searchable=rows.map(row=>row.key.startsWith("group:") && hits[row.key.slice(6)] ? {...row,preview:hits[row.key.slice(6)]} : row);return orderedChats(groupsOnly ? searchable.filter(r=>r.key.startsWith("group:")) : searchable,prefs,query,localeTag,archived);},[rows,prefs,query,localeTag,archived,groupsOnly,hits]);
+  const shown=useMemo(()=>{const searchable=rows.map(row=>row.key.startsWith("group:") && hits[row.key.slice(6)] ? {...row,preview:hits[row.key.slice(6)]} : row);return orderedChats(searchable,prefs,query,localeTag,archived);},[rows,prefs,query,localeTag,archived,hits]);
   const root=useRef<HTMLElement>(null), body=useRef<HTMLUListElement>(null), scroll=useRef<HTMLElement|null>(null);
   const [origin,setOrigin]=useState(0), [,rebind]=useState(0);
   const virtual=shown.length>60;
@@ -48,15 +48,15 @@ export function ChatList({ accountId, contacts, groupsOnly=false }: { accountId:
   const archivedBadge=badgeLabel({count:archivedRows.reduce((n,r)=>n+(r.unread ?? 0),0),partial:archivedRows.some(r=>r.partial||r.unread===null)},localeTag);
   const newItems=[{id:"direct",label:copy.newChat,onSelect:()=>void navigate("/people",{state:productLocationState(accountId)})},{id:"group",label:copy.create,onSelect:()=>setCreate(true)},
     {id:"person",label:messages.people.addFriend,onSelect:addPerson}];
-  return <section ref={root} className="group-chat-list" aria-label={groupsOnly ? copy.groups : copy.chats}>
+  return <section ref={root} className="group-chat-list" aria-label={copy.chats}>
     {tabBar && <MobileTabHeader tab="messages" search={{label:copy.search,clearLabel:copy.close,value:query,onValueChange:setQuery}}
       action={<HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={24}/>}} items={newItems}/>}/>}
-    {(!tabBar || archived) && <div className="group-list-toolbar"><strong data-type="section-label">{archived ? copy.archived : groupsOnly ? copy.groups : copy.chats}</strong>{!tabBar && <HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={16}/>,size:"compact"}} items={newItems}/>}</div>}
+    {(!tabBar || archived) && <div className="group-list-toolbar"><strong data-type="section-label">{archived ? copy.archived : copy.chats}</strong>{!tabBar && <HubMenu label={copy.newChat} trigger={{kind:"icon",icon:<Plus size={16}/>,size:"compact"}} items={newItems}/>}</div>}
     {!tabBar && <HubSearchField label={copy.search} placeholder={copy.search} clearLabel={copy.close} value={query} onValueChange={setQuery} />}
     {archivedRows.length>0 && <HubButton icon={archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>} onClick={()=>setArchived(!archived)}>{archived ? copy.back : copy.archived}{!archived && archivedBadge!==null ? ` · ${archivedBadge}` : ""}</HubButton>}
     {data.errorCode && <p role="alert">{copy.failed}</p>}
     {data.loading && <p aria-live="polite">{copy.syncing}</p>}
-    {!data.loading && shown.length===0 && <p className="group-list-empty" data-type="caption">{query ? copy.noMatch : groupsOnly ? copy.noGroups : copy.emptyHint}</p>}
+    {!data.loading && shown.length===0 && <p className="group-list-empty" data-type="caption">{query ? copy.noMatch : copy.emptyHint}</p>}
     {shown.length>0 && <ul ref={body} className="group-chat-rows" style={virtual ? {position:"relative",height:list.getTotalSize()} : undefined}>{(virtual ? list.getVirtualItems().map(item=>({row:shown[item.index],item})) : shown.map(row=>({row,item:null}))).map(({row,item})=> {
       const group=row.key.startsWith("group:"), id=row.key.slice(group ? 6 : 3), pinned=prefs.pinned.includes(row.key), mute=prefs.muted.includes(row.key);
       const info=group ? data.groups.find(g=>g.groupId===id) : null;

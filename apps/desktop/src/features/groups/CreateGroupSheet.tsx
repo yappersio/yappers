@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { commandErrorCode } from "../../bridge/commandErrors";
-import { createGroup, inviteToGroup, listGroups, updateGroupInfo, type CreatedGroup } from "../../bridge/groupsBridge";
+import { createGroup, listGroups, updateGroupInfo, type CreatedGroup, type GroupInvitation } from "../../bridge/groupsBridge";
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { useCurrentSession } from "../../state/session/currentSession";
 import { HubFileTrigger } from "../../shared/ui/primitive/HubFileTrigger";
@@ -17,6 +17,8 @@ import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { inviteCandidates, personNameOf, searchCandidates } from "../scopedSpaces/inviteCandidates";
 import { Check, X } from "lucide-react";
+import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
+import { deliverGroupInvitation, sendGroupInvite, type GroupInviteOutcome } from "./groupInvites";
 import { HubTextField } from "../../shared/ui/primitive/HubTextField";
 import { HubSearchField } from "../../shared/ui/primitive/HubSearchField";
 import { useGroupsCopy } from "./groupsCopy";
@@ -29,6 +31,8 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
   const [query,setQuery]=useState(""), [name,setName]=useState(""), [description,setDescription]=useState("");
   const [busy,setBusy]=useState(false), [error,setError]=useState<string|null>(null), [result,setResult]=useState<CreatedGroup|null>(null), [uncertain,setUncertain]=useState(false);
   const [file,setFile]=useState<File|null>(null), [avatar,setAvatar]=useState<string|null>(null);
+  // #73: each picked friend's invite goes out as a DM the moment the group exists.
+  const [sent,setSent]=useState<Readonly<Record<string,"sending"|GroupInviteOutcome|"failed">>>({});
   const live=useRef(true); useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
   const session=useCurrentSession();
   useEffect(()=>{if(!session?.current())onClose();},[session?.epoch]);
@@ -49,6 +53,7 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
       const created=await createGroup(name.trim(),selected);
       if (!current()) return;
       setResult(created); setStep("result"); refreshGroups();
+      void Promise.all(created.invitations.map(invitation=>deliver(invitation.accountId,()=>deliverGroupInvitation(invitation))));
       if(avatar){try{await scopedSetSpaceAvatar(created.group.groupId,avatar);}catch{if(current())setError(copy.failed);}}
       if (description.trim()) {
         try { await updateGroupInfo(created.group.groupId,null,description.trim()); }
@@ -67,13 +72,13 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
       } catch { if (current()) setError(copy.chooseExisting); }
     } finally { if (current()) setBusy(false); }
   }
-  async function retry(account:string) {
-    if (!result || busy) return;
-    setBusy(true);
-    try { const invitation=await inviteToGroup(result.group.groupId,account); if(current()) setResult(r=>r ? {...r,invitations:r.invitations.map(i=>i.accountId===account ? invitation : i)} : r); }
-    catch { if(current()) setError(copy.failedInvite); }
-    finally { if(current()) setBusy(false); }
+  async function deliver(account:string,send:()=>Promise<GroupInviteOutcome>) {
+    setSent(held=>({...held,[account]:"sending"}));
+    let outcome:"sending"|GroupInviteOutcome|"failed";
+    try { outcome=await send(); } catch { outcome="failed"; }
+    if(current()) setSent(held=>({...held,[account]:outcome}));
   }
+  const status=(invitation:GroupInvitation)=>sent[invitation.accountId] ?? (invitation.failed ? "failed" : "sending");
   return <><HubDialog open title={step==="result" ? copy.created : copy.create} closeLabel={copy.close} onClose={onClose} dismissLocked={busy} size="md" contentProps={{ "data-mobile-page": "" }} feedback={error ? <p role="alert">{error}</p> : null}
     footer={step==="result" && result ? <HubButton variant="primary" onClick={()=>{ const id=result.group.groupId; onClose(); void navigate(`/messages/groups/${id}`,{state:productLocationState(accountId)}); }}>{copy.open}</HubButton>
       : <><HubButton onClick={step==="people" ? onClose : ()=>setStep("people")} disabled={busy}>{step==="people" ? copy.cancel : copy.back}</HubButton><HubButton variant="primary" disabled={busy || (step==="details" && (!valid || uncertain))} onClick={step==="people" ? ()=>setStep("details") : ()=>void submit()}>{busy ? copy.creating : step==="people" ? copy.next : copy.create}</HubButton></>}>
@@ -98,7 +103,8 @@ export function CreateGroupSheet({ accountId, contacts, onClose }: { accountId:s
       })}</div></div>
     : step==="details" ? <div className="group-form"><HubField label={copy.name}><HubTextField value={name} onChange={e=>setName(e.target.value)} maxLength={128} autoFocus /></HubField>
       <HubField label={copy.description}><HubTextArea value={description} onChange={e=>setDescription(e.target.value)} maxLength={1024} rowsMin={3} /></HubField><HubFileTrigger label={avatar ? copy.photoSelected : copy.photo} accept={PHOTO_ACCEPT} disabled={busy} onFiles={files=>{if(files[0])setFile(files[0]);}}/><p>{selected.length}/49</p></div>
-    : <div className="group-created"><strong>{result?.group.name}</strong>{result?.invitations.map(i=><div key={i.accountId} className="group-invite-result"><HubAvatar seed={i.accountId} name={personName(i.accountId)} size="sm" standalone={false} /><span>{personName(i.accountId)}</span><span>{i.failed ? copy.failedInvite : i.pendingApproval ? copy.pending : copy.invited}</span>
-      {i.failed ? <HubButton disabled={busy} onClick={()=>void retry(i.accountId)}>{copy.retry}</HubButton> : i.linkText ? <HubButton onClick={()=>void navigator.clipboard.writeText(i.linkText!).catch(()=>setError(copy.failed))}>{copy.copyInvite}</HubButton> : null}</div>)}</div>}
+    : <div className="group-created"><strong>{result?.group.name}</strong>{result?.invitations.map(i=>{const state=status(i);return <div key={i.accountId} className="group-invite-result"><HubAvatar seed={i.accountId} name={personName(i.accountId)} size="sm" standalone={false} /><span>{personName(i.accountId)}</span>
+      {state==="sending" ? <HubSpinner size={16} label={copy.sending} /> : <span>{state==="sent" ? copy.invited : state==="pending" ? copy.pending : copy.failedInvite}</span>}
+      {state==="failed" && result && <HubButton size="sm" onClick={()=>void deliver(i.accountId,()=>sendGroupInvite(result.group.groupId,i.accountId))}>{copy.retry}</HubButton>}</div>;})}</div>}
   </HubDialog><PhotoCropDialog open={file!==null} file={file} title={copy.photo} applyLabel={copy.save} spec={spaceIconSpec} onFileChange={setFile} onClose={()=>setFile(null)} onApply={async photo=>{const result=encodeScopedSpaceAvatar(photo.bytes,photo.mediaType);if(result.kind!=="valid")return{ok:false,message:copy.failed};setAvatar(result.avatarBase64);setFile(null);return{ok:true};}}/></>;
 }

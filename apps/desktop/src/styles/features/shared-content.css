@@ -22,6 +22,15 @@
   min-height: 0;
 }
 
+/* One kind inside another surface's tabs (the group info dialog): the search, then the list. */
+.hub-scope-shared-content.hub-part-root[data-embedded] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.hub-scope-shared-content.hub-part-root[data-embedded] > .hub-scope-shared-content.hub-part-search {
+  padding-inline: 0;
+}
+
 /* One header: Back, then the title. Back sits at the column's start edge. */
 .hub-scope-shared-content > .hub-scope-space-search.hub-part-header {
   padding-inline-start: var(--hub-space-2);

@@ -12,6 +12,7 @@ import { isMobileRuntime } from "../shared/platform/mobileRuntime";
 import { invoke } from "@tauri-apps/api/core";
 
 import { saveViaAndroidPicker } from "../mobile/androidAttachmentActions";
+import { BridgeValidationError } from "./commandErrors";
 import { assertNonEmptyString, exactKeys, record } from "./scopedValidation";
 import type { LookId } from "../shared/theme/experiences";
 import type { Locale } from "../i18n/types";
@@ -30,6 +31,18 @@ export interface LogExportInput {
 /** The backend alone reads log files, redacts them, and chooses the export destination. */
 export async function exportLogs(input: LogExportInput): Promise<SavedFile | null> {
   return invoke<unknown>("export_logs", { input }).then(parseSavedFile);
+}
+
+/**
+ * The diagnostics `report` and the recent logs as one redacted ZIP, as bytes for a chat attachment
+ * (the hidden `/send-diags`): nothing is written to disk and no dialog opens.
+ */
+export async function diagnosticsArchive(input: LogExportInput, report: string): Promise<Uint8Array> {
+  const value = await invoke<unknown>("diagnostics_archive", { input, report });
+  if (!(value instanceof ArrayBuffer) || value.byteLength === 0) {
+    throw new BridgeValidationError("Diagnostics archive response is invalid");
+  }
+  return new Uint8Array(value);
 }
 
 function parseSavedFile(value: unknown): SavedFile | null {

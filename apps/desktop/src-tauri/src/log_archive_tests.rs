@@ -22,7 +22,7 @@ fn archive_content_scan_removes_messages_keys_and_tokens_from_every_log() {
     let logs =
         ["app.2.log", "app.1.log", "app.log"].map(|name| (name.to_owned(), fixture.to_owned()));
     let mut bytes = Cursor::new(Vec::new());
-    write_archive(&mut bytes, &input(), &logs).unwrap();
+    write_archive(&mut bytes, &input(), &logs, None).unwrap();
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes.into_inner())).unwrap();
     assert_eq!(zip.len(), 4);
     for index in 0..zip.len() {
@@ -73,4 +73,19 @@ fn export_metadata_rejects_free_text_and_unknown_fields() {
     ] {
         assert!(serde_json::from_str::<LogExportInput>(json).is_err());
     }
+}
+
+#[test]
+fn a_diagnostics_report_rides_in_its_own_redacted_file() {
+    let logs = [("app.log".to_owned(), "INFO hub_app: ready\n".to_owned())];
+    let report = "Diagnostics\n  relay token=short-test-token\n";
+    let mut bytes = Cursor::new(Vec::new());
+    write_archive(&mut bytes, &input(), &logs, Some(report)).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes.into_inner())).unwrap();
+    assert_eq!(zip.len(), 3);
+    let mut text = String::new();
+    zip.by_name("diagnostics.txt").unwrap().read_to_string(&mut text).unwrap();
+    assert!(text.starts_with("Diagnostics\n"));
+    assert!(!text.contains("short-test-token"));
+    assert!(zip.by_name("app.log").is_ok());
 }

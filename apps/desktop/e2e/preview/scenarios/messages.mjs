@@ -62,7 +62,7 @@ export const MESSAGES_SCENARIOS = [
   { id: "mobile-group-invite-controls", world: "default", route: "/messages", steps: [
     { kind: "seed-group-controls" },
     { kind: "click-target", selector: '[data-chat-identity]' },
-    { kind: "click-target", selector: '[data-conversation-action=invite]' },
+    { kind: "click-target", selector: '[data-group-card="link"]' },
     { kind: "wait-for", selector: '[role="spinbutton"]' },
     { kind: "scroll-target", selector: '[role="spinbutton"]' },
   ] },

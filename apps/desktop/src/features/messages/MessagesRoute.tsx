@@ -101,6 +101,13 @@ export function MessagesRoute({
   if (context.kind === "shared" && !sharedOpen) {
     setContext(PROFILE);
   }
+  // The column's toggle always opens the profile (test 0.0.1 #72): hiding the column ends a panel
+  // that had replaced the profile (Appearance), so the next opening shows the profile again.
+  const [columnWasShown, setColumnWasShown] = useState(contextColumn.shown);
+  if (columnWasShown !== contextColumn.shown) {
+    setColumnWasShown(contextColumn.shown);
+    if (!contextColumn.shown && context.kind !== "profile") setContext(PROFILE);
+  }
 
   // A keyboard navigation lands on the stage heading (8.3); a click leaves focus where it was.
   useEffect(() => {
@@ -195,7 +202,7 @@ export function MessagesRoute({
   if (eligibility.kind === "selection") {
     return (
       <>
-        <MessagesNav accountId={accountId} document={document} contacts={contacts} active={{ type: "classic", peerAccountId: null }} />
+        <MessagesNav accountId={accountId} contacts={contacts} active={{ type: "classic", peerAccountId: null }} />
         <StageHeaderSlot>
           <div data-scope="messages-header" data-part="root" data-view="chooser" className="hub-has-scope hub-scope-messages-header hub-has-part hub-part-root">
             <h1
@@ -222,7 +229,6 @@ export function MessagesRoute({
   return (
     <>
       <MessagesNav
-        document={document}
         accountId={accountId}
         contacts={contacts}
         active={{ type: "classic", peerAccountId: contact.accountId }}
