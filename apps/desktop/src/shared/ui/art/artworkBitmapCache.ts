@@ -1,3 +1,5 @@
+import { memoryScaledBudget } from "../../browser/deviceMemory";
+
 /** Leased native bitmaps. Keys are transient caller identities, never stored formats. */
 export interface BitmapLease {
   /** Readiness alone does not keep a fulfilled value alive after release. */
@@ -168,5 +170,16 @@ export function createArtworkBitmapCache<Key = string>(options: BitmapCacheOptio
   };
 }
 
-/** Shared sized outputs only; full source masters have a separate zero-idle cache. */
-export const artworkBitmaps = createArtworkBitmapCache({ maxEntries: 48, budgetBytes: 8 * 1024 * 1024 });
+/**
+ * Shared sized outputs only; full source masters have a separate zero-idle cache. Less on a device
+ * that reports little memory; a hidden app keeps none it does not use.
+ */
+export const artworkBitmaps = createArtworkBitmapCache({
+  maxEntries: 48, budgetBytes: memoryScaledBudget(8 * 1024 * 1024),
+});
+
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) artworkBitmaps.clear();
+  });
+}

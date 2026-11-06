@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createEffectsClient } from "./effectsClient";
+import { WORKER_IDLE_MS, createEffectsClient } from "./effectsClient";
 import type { EffectsRequest, EffectsResponse } from "./workerRuntime";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -74,7 +74,9 @@ function worker() {
   const sent: EffectsRequest[] = [];
   const emit = (data: EffectsResponse) => listeners.forEach(listener => listener({ data }));
   let rejectSend = false;
+  let terminated = false;
   const instance = {
+    terminate() { terminated = true; },
     addEventListener(type: string, listener: (event: { data: EffectsResponse }) => void) {
       if (type === "message") listeners.push(listener);
     },
@@ -85,7 +87,10 @@ function worker() {
       else if (message.type === "attach") queueMicrotask(() => emit({ type: "attached", id: message.id }));
     },
   };
-  return { instance: instance as unknown as Worker, sent, emit, fail: () => { rejectSend = true; } };
+  return {
+    instance: instance as unknown as Worker, sent, emit, fail: () => { rejectSend = true; },
+    terminated: () => terminated,
+  };
 }
 
 describe("effects synchronous send ownership", () => {
@@ -132,5 +137,36 @@ describe("effects synchronous send ownership", () => {
     expect(offscreen).toEqual({ width: 0, height: 0 });
     expect([host.width, host.height]).toEqual([30, 15]);
     expect(input.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("effects worker idle end", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("ends the worker once idle with no canvas attached, and starts a new one on demand", async () => {
+    vi.useFakeTimers();
+    const made: Array<ReturnType<typeof worker>> = [];
+    const client = createEffectsClient(() => {
+      const h = worker();
+      made.push(h);
+      return h.instance;
+    });
+    const host = () => ({ width: 30, height: 15, transferControlToOffscreen: () => ({ width: 30, height: 15 }) }) as unknown as HTMLCanvasElement;
+    const ref = { experience: "pixel", program: "space" } as const;
+    const input = { width: 30, height: 15, dpr: 1 };
+    const attached = await client.attach(host(), ref, input);
+    vi.advanceTimersByTime(WORKER_IDLE_MS * 2);
+    expect(made[0].terminated()).toBe(false);
+    attached.dispose();
+    vi.advanceTimersByTime(WORKER_IDLE_MS - 1);
+    expect(made[0].terminated()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(made[0].terminated()).toBe(true);
+    const again = await client.attach(host(), ref, input);
+    expect(made).toHaveLength(2);
+    expect(made[1].sent.at(-1)?.type).toBe("attach");
+    again.dispose();
+    again.dispose();
+    expect(made[1].sent.filter(message => message.type === "dispose")).toHaveLength(1);
   });
 });

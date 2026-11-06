@@ -58,6 +58,23 @@ function clippedRunWithin(control: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/**
+ * Runs `read` after `ms`, just past the paint of the frame then in flight: its layout is done, so
+ * the read forces none (a pointer resting while a page or a panel moves in is the common case).
+ */
+function readAfter(ms: number, read: () => void): () => void {
+  let frame = 0;
+  let timer = window.setTimeout(() => {
+    frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(read, 0);
+    });
+  }, ms);
+  return () => {
+    window.clearTimeout(timer);
+    cancelAnimationFrame(frame);
+  };
+}
+
 function fullText(element: HTMLElement): string {
   return (element.textContent ?? "").replace(/\s+/gu, " ").trim();
 }
@@ -67,7 +84,7 @@ export function TruncationTooltipHost() {
   // Kept after close, so the tooltip's exit plays with its text.
   const [text, setText] = useState("");
   const shown = useRef<HTMLElement | null>(null);
-  const timer = useRef<number | null>(null);
+  const pending = useRef<(() => void) | null>(null);
   const root = useLayerRoot("tooltip");
   const floating = useHubFloating("tooltip", {
     open: run !== null,
@@ -95,17 +112,17 @@ export function TruncationTooltipHost() {
 
   useEffect(() => {
     const clearTimer = () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      timer.current = null;
+      pending.current?.();
+      pending.current = null;
     };
     // The clipped run is measured once the pointer rests, never per `pointerover`: content
     // scrolling under a still pointer fires those by the dozen, and each measure reads layout.
     const settleLater = (target: EventTarget | null, ms: number) => {
       clearTimer();
-      timer.current = window.setTimeout(() => {
-        timer.current = null;
+      pending.current = readAfter(ms, () => {
+        pending.current = null;
         setRun(clippedRunFrom(target));
-      }, ms);
+      });
     };
     const onPointerOver = (event: PointerEvent) => {
       if (event.pointerType !== "mouse") return;

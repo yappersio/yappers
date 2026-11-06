@@ -2,10 +2,24 @@
 import { isRendered } from "../../browser/isRendered";
 const rasterVisibility = { opacityProperty: true, visibilityProperty: true };
 const MEDIA = "iframe,video,audio,object,embed";
-/** Prune hidden tabs and offscreen branches, keeping one flow box per omitted branch. */
+type Edges = Pick<DOMRect, "left" | "top" | "right" | "bottom">;
+const beyond = (box: Edges, clip: Edges) => box.bottom < clip.top || box.top > clip.bottom ||
+  box.right < clip.left || box.left > clip.right;
+/**
+ * Prune hidden tabs and branches out of sight (off the root, or scrolled out of a scroller's
+ * box), keeping one flow box per omitted branch.
+ */
 function* painted(root: HTMLElement) {
   const bounds = root.getBoundingClientRect(), cut = new WeakSet<Node>();
   const boxes = new WeakMap<Node, DOMRect>(), hidden = new WeakSet<Node>(); boxes.set(root, bounds);
+  // What each element's children can show through: the root, narrowed by every clipping scroller.
+  const clips = new WeakMap<Node, Edges>(); clips.set(root, bounds);
+  const clipOf = (node: Element, box: DOMRect, outer: Edges): Edges => {
+    if (node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth) return outer;
+    if (getComputedStyle(node).overflow.split(" ").every(value => value === "visible")) return outer;
+    return { left: Math.max(outer.left, box.left), top: Math.max(outer.top, box.top),
+      right: Math.min(outer.right, box.right), bottom: Math.min(outer.bottom, box.bottom) };
+  };
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
     acceptNode(node) {
       if (cut.has(node.parentNode!)) return NodeFilter.FILTER_REJECT;
@@ -14,10 +28,14 @@ function* painted(root: HTMLElement) {
       const empty = !box.width || !box.height;
       if (empty && getComputedStyle(node).display === "none") return NodeFilter.FILTER_REJECT;
       if (!empty && !isRendered(node)) return NodeFilter.FILTER_REJECT;
+      const outer = clips.get(node.parentNode!) ?? bounds;
+      clips.set(node, outer);
       if (node.matches(MEDIA)) cut.add(node);
       else if (empty) return NodeFilter.FILTER_ACCEPT;
-      else if (box.bottom < bounds.top || box.top > bounds.bottom ||
-          box.right < bounds.left || box.left > bounds.right) cut.add(node);
+      // A positioned box may escape its scroller's clip: only the root's bounds cut it then.
+      else if (beyond(box, outer) && (beyond(box, bounds) ||
+          !/absolute|fixed/.test(getComputedStyle(node).position))) cut.add(node);
+      else clips.set(node, clipOf(node, box, outer));
       if (hidden.has(node.parentNode!) || !isRendered(node, rasterVisibility)) hidden.add(node);
       return NodeFilter.FILTER_ACCEPT;
     },

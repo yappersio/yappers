@@ -194,7 +194,7 @@ export function createRebuildDirector(options: RebuildOptions): PortalDirector {
       const found = await pictures(req, area, ctx, options.waitForPictures);
       const unpin = found.map((picture) => (picture === null ? () => undefined : textures.pin(picture.key)));
       const canvas = canvasLayer(ctx, area);
-      const input = () => ({ width: canvas.width, height: canvas.height, dpr: ctx.viewport.dpr });
+      const input = () => ({ width: canvas.width, height: canvas.height, dpr: 1 });
       let worker: WorkerCanvas;
       try {
         worker = await ctx.worker.attach(canvas, refOf(options.program, area, [req.from.place, req.to.place], found), { ...input(), bitmaps: await clones(found) });
@@ -225,7 +225,7 @@ export function createRebuildDirector(options: RebuildOptions): PortalDirector {
           return bitmap === null ? [] : [bitmap];
         });
         const params = refOf(options.program, area, [req.from.place, req.to.place], found).params ?? {};
-        const frame = program.create({ width: next.width, height: next.height, dpr: ctx.viewport.dpr, params, bitmaps });
+        const frame = program.create({ width: next.width, height: next.height, dpr: 1, params, bitmaps });
         frame(context as unknown as OffscreenCanvasRenderingContext2D, ms);
         next.style.visibility = "visible";
         canvas.style.visibility = "hidden";

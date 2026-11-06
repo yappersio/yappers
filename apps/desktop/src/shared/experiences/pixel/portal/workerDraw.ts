@@ -174,8 +174,17 @@ function givenMosaic(params: WorkerDrawInput["params"], side: "a" | "b", cols: n
   };
 }
 
-/** The 25, 50 and 75 % dither masks (4 px dots on an 8 px tile) as clip paths over one block. */
-function ditherPaths(size: number, k: number): Record<25 | 50 | 75, Path2D> {
+function surface(size: number): OffscreenCanvasRenderingContext2D {
+  const ctx = new OffscreenCanvas(size, size).getContext("2d");
+  if (ctx === null) throw new Error("no OffscreenCanvas 2D");
+  return ctx;
+}
+
+/**
+ * The 25, 50 and 75 % dither masks (4 px dots on an 8 px tile) over one block, drawn once: a
+ * dithered block is painted on a scratch block and cut by its mask, never clipped by a path.
+ */
+function ditherMasks(size: number, k: number): Record<25 | 50 | 75, OffscreenCanvas> {
   const tile = 8 * k;
   const q = 4 * k;
   const paths = { 25: new Path2D(), 50: new Path2D(), 75: new Path2D() };
@@ -189,7 +198,12 @@ function ditherPaths(size: number, k: number): Record<25 | 50 | 75, Path2D> {
       paths[75].rect(x, y + q, q, q);
     }
   }
-  return paths;
+  const mask = (path: Path2D) => {
+    const ctx = surface(size);
+    ctx.fill(path);
+    return ctx.canvas;
+  };
+  return { 25: mask(paths[25]), 50: mask(paths[50]), 75: mask(paths[75]) };
 }
 
 /** Everything a frame needs, precomputed from the input. */
@@ -252,7 +266,11 @@ function setup(input: WorkerDrawInput) {
     }
   }
   const size = Math.ceil(BLOCK_PX * k) + 1;
-  return { k, a, b, cols, fineCols, fineRows, blocks, masks: ditherPaths(size, k) };
+  return {
+    k, a, b, cols, fineCols, fineRows, blocks, masks: ditherMasks(size, k), scratch: surface(size),
+    /** The block states and sparks of the frame on the canvas: an unchanged pose is not redrawn. */
+    pose: "",
+  };
 }
 
 type Setup = ReturnType<typeof setup>;
@@ -337,14 +355,24 @@ function voidCell(ctx: OffscreenCanvasRenderingContext2D, s: Setup, block: Block
   ctx.fillRect(block.x + 22 * s.k, block.y + 22 * s.k, 4 * s.k, 4 * s.k);
 }
 
-/** Draws `paint` through a dither mask over the block. */
-function dithered(ctx: OffscreenCanvasRenderingContext2D, s: Setup, block: Block, mask: 25 | 50 | 75, paint: () => void): void {
-  ctx.save();
-  ctx.translate(block.x, block.y);
-  ctx.clip(s.masks[mask]);
-  ctx.translate(-block.x, -block.y);
-  paint();
-  ctx.restore();
+/** Draws `paint` (given the context to draw on) through a dither mask over the block. */
+function dithered(
+  ctx: OffscreenCanvasRenderingContext2D,
+  s: Setup,
+  block: Block,
+  mask: 25 | 50 | 75,
+  paint: (target: OffscreenCanvasRenderingContext2D) => void,
+): void {
+  const scratch = s.scratch;
+  scratch.setTransform(1, 0, 0, 1, 0, 0);
+  scratch.clearRect(0, 0, scratch.canvas.width, scratch.canvas.height);
+  scratch.setTransform(1, 0, 0, 1, -block.x, -block.y);
+  paint(scratch);
+  scratch.setTransform(1, 0, 0, 1, 0, 0);
+  scratch.globalCompositeOperation = "destination-in";
+  scratch.drawImage(s.masks[mask], 0, 0);
+  scratch.globalCompositeOperation = "source-over";
+  ctx.drawImage(scratch.canvas, block.x, block.y);
 }
 
 /** One block in `state` (the mockup's `.pc` state classes). */
@@ -355,16 +383,16 @@ function drawBlock(ctx: OffscreenCanvasRenderingContext2D, s: Setup, block: Bloc
     case "gone":
       return;
     case "in25":
-      return dithered(ctx, s, block, 25, () => sharp(ctx, a, block));
+      return dithered(ctx, s, block, 25, (target) => sharp(target, a, block));
     case "in50":
-      return dithered(ctx, s, block, 50, () => sharp(ctx, a, block));
+      return dithered(ctx, s, block, 50, (target) => sharp(target, a, block));
     case "in75":
-      return dithered(ctx, s, block, 75, () => sharp(ctx, a, block));
+      return dithered(ctx, s, block, 75, (target) => sharp(target, a, block));
     case "a1":
       return sharp(ctx, a, block);
     case "a2":
       sharp(ctx, a, block);
-      return dithered(ctx, s, block, 50, () => fineMosaic(ctx, s, a, block));
+      return dithered(ctx, s, block, 50, (target) => fineMosaic(target, s, a, block));
     case "a3":
       return fineMosaic(ctx, s, a, block);
     case "a4":
@@ -391,15 +419,15 @@ function drawBlock(ctx: OffscreenCanvasRenderingContext2D, s: Setup, block: Bloc
       return fineMosaic(ctx, s, b, block);
     case "b6":
       sharp(ctx, b, block);
-      return dithered(ctx, s, block, 50, () => fineMosaic(ctx, s, b, block));
+      return dithered(ctx, s, block, 50, (target) => fineMosaic(target, s, b, block));
     case "b7":
       return sharp(ctx, b, block);
     case "o75":
-      return dithered(ctx, s, block, 75, () => sharp(ctx, b, block));
+      return dithered(ctx, s, block, 75, (target) => sharp(target, b, block));
     case "o50":
-      return dithered(ctx, s, block, 50, () => sharp(ctx, b, block));
+      return dithered(ctx, s, block, 50, (target) => sharp(target, b, block));
     case "o25":
-      return dithered(ctx, s, block, 25, () => sharp(ctx, b, block));
+      return dithered(ctx, s, block, 25, (target) => sharp(target, b, block));
   }
 }
 
@@ -425,61 +453,86 @@ function drawSpark(ctx: OffscreenCanvasRenderingContext2D, s: Setup, spark: Spar
 
 const ELEVATED: ReadonlySet<BlockState> = new Set(["a6", "b1", "b2", "b3"]);
 
+/**
+ * Whether the frame posed by `pose` differs from the one on the canvas (and is now the one): the
+ * states are discrete steps, so most animation frames repeat the last one and draw nothing.
+ */
+function posed(s: Setup, pose: string): boolean {
+  if (pose === s.pose) return false;
+  s.pose = pose;
+  return true;
+}
+
+/** A spark's step of its flight and of its fade (`drawSpark`'s), the only things that move it. */
+function sparkStep(p: number): string {
+  const fade = p < 0.6 ? 0 : 1 + Math.floor(((p - 0.6) / 0.4) * SPARK_STEPS);
+  return `${Math.floor(p * SPARK_STEPS)}.${fade}`;
+}
+
 /** The full rebuild's frame at `ms` of its timeline. */
 function rebuildFrame(ctx: OffscreenCanvasRenderingContext2D, s: Setup, ms: number): void {
   const t = ms / PORTAL_MS;
-  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  const raised: Array<[Block, BlockState]> = [];
-  for (const block of s.blocks) {
-    const state = blockState(block.timing, t);
-    if (ELEVATED.has(state)) raised.push([block, state]);
-    else drawBlock(ctx, s, block, state);
-  }
-  for (const [block, state] of raised) drawBlock(ctx, s, block, state);
-  let live = 0;
-  for (const block of s.blocks) {
-    for (const spark of block.sparks) {
+  const states = s.blocks.map((block) => blockState(block.timing, t));
+  const sparks: Array<[Spark, number]> = [];
+  let pose = states.join();
+  sparks: for (const [index, block] of s.blocks.entries()) {
+    for (const [at, spark] of block.sparks.entries()) {
       const p = (ms - spark.at) / SPARK_MS;
       if (p < 0 || p >= 1) continue;
-      if (live >= SPARK_POOL) return;
-      live += 1;
-      drawSpark(ctx, s, spark, p);
+      if (sparks.length >= SPARK_POOL) break sparks;
+      sparks.push([spark, p]);
+      pose += `|${index}.${at}.${sparkStep(p)}`;
     }
   }
+  if (!posed(s, pose)) return;
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  const raised: Array<[Block, BlockState]> = [];
+  s.blocks.forEach((block, index) => {
+    const state = states[index];
+    if (ELEVATED.has(state)) raised.push([block, state]);
+    else drawBlock(ctx, s, block, state);
+  });
+  for (const [block, state] of raised) drawBlock(ctx, s, block, state);
+  for (const [spark, p] of sparks) drawSpark(ctx, s, spark, p);
+}
+
+/** A block's state in the quick portal at `ms`, its own offsets compressed into the quick timeline. */
+function quickState(block: Block, ms: number): BlockState {
+  const { a0, d0 } = block.timing;
+  const inAt = Math.min(70, a0 * 400);
+  const outAt = 360 + Math.min(60, (d0 - 0.63) * 160);
+  if (ms < inAt) return "none";
+  if (ms < inAt + 10) return "in25";
+  if (ms < inAt + 20) return "in50";
+  if (ms < inAt + 30) return "in75";
+  if (ms < 100) return "a1";
+  if (ms < 150) return "a2";
+  if (ms < 200) return "a3";
+  if (ms < 250) return "b6";
+  if (ms < 300) return "b5";
+  if (ms < 340) return "b6";
+  if (ms < outAt) return "b7";
+  if (ms < outAt + 20) return "o75";
+  if (ms < outAt + 40) return "o50";
+  if (ms < outAt + 60) return "o25";
+  return "gone";
 }
 
 /** The quick portal's frame: dither in by 100, mosaic over to the new place by 300, dither out by 480. */
 function quickFrame(ctx: OffscreenCanvasRenderingContext2D, s: Setup, ms: number): void {
+  // 200 to 250: the new mosaic dithers in over the old one, on every block.
+  const mixing = ms >= 200 && ms < 250;
+  const states = mixing ? [] : s.blocks.map((block) => quickState(block, ms));
+  if (!posed(s, mixing ? "mix" : states.join())) return;
   ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
-  for (const block of s.blocks) {
-    const { a0, d0 } = block.timing;
-    // The block's own offsets, compressed into the quick timeline.
-    const inAt = Math.min(70, a0 * 400);
-    const outAt = 360 + Math.min(60, (d0 - 0.63) * 160);
-    let state: BlockState;
-    if (ms < inAt) state = "none";
-    else if (ms < inAt + 10) state = "in25";
-    else if (ms < inAt + 20) state = "in50";
-    else if (ms < inAt + 30) state = "in75";
-    else if (ms < 100) state = "a1";
-    else if (ms < 150) state = "a2";
-    else if (ms < 200) state = "a3";
-    else if (ms < 250) state = "b6";
-    else if (ms < 300) state = "b5";
-    else if (ms < 340) state = "b6";
-    else if (ms < outAt) state = "b7";
-    else if (ms < outAt + 20) state = "o75";
-    else if (ms < outAt + 40) state = "o50";
-    else if (ms < outAt + 60) state = "o25";
-    else state = "gone";
-    // 200 to 250: the new mosaic dithers in over the old one.
-    if (ms >= 200 && ms < 250) {
+  s.blocks.forEach((block, index) => {
+    if (mixing) {
       fineMosaic(ctx, s, s.a, block);
-      dithered(ctx, s, block, 50, () => fineMosaic(ctx, s, s.b, block));
+      dithered(ctx, s, block, 50, (target) => fineMosaic(target, s, s.b, block));
     } else {
-      drawBlock(ctx, s, block, state);
+      drawBlock(ctx, s, block, states[index]);
     }
-  }
+  });
 }
 
 function program(revealAt: number, duration: number, draw: (ctx: OffscreenCanvasRenderingContext2D, s: Setup, ms: number) => void): WorkerProgram {

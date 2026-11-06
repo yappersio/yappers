@@ -67,7 +67,7 @@ export function InlineAttachmentBody({ source, kind, preview, requested, playabl
           aria-label={messages.viewer.open(displayFileName(source.fileName))} onClick={onOpen}
           className="hub-has-scope hub-scope-inline-attachment hub-has-part hub-part-image-open"
         >
-          <img src={preview.url} alt={displayFileName(source.fileName)} onError={onFailed} />
+          <img src={preview.url} alt={displayFileName(source.fileName)} decoding="async" onError={onFailed} />
         </button>
       ) : (
         <div data-scope="inline-attachment" data-part="placeholder" aria-hidden="true"
