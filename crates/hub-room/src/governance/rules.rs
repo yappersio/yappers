@@ -1357,6 +1357,14 @@ impl<'a> Ctx<'a> {
         channel: RoomChannelId,
         subject: SubjectId,
     ) -> (RoomPermissions, RoomPermissions) {
+        // A deleted role's target matches nobody (review H5).
+        let target = match subject {
+            SubjectId::Override(_, target) | SubjectId::CategoryOverride(_, target) => target,
+            _ => return (RoomPermissions::NONE, RoomPermissions::NONE),
+        };
+        if !self.target_active(target) {
+            return (RoomPermissions::NONE, RoomPermissions::NONE);
+        }
         let versions: Vec<NodeId> = self
             .subject(subject)
             .iter()
@@ -1374,7 +1382,7 @@ impl<'a> Ctx<'a> {
                 SubjectId::Override(..) => self
                     .graph
                     .contains(self.graph.past_frontier(node), *version),
-                _ => self.anchor_holds(node, *version),
+                _ => self.anchor_head_holds(node, *version),
             })
             .collect();
         let mut allow = None;
@@ -1436,7 +1444,8 @@ impl<'a> Ctx<'a> {
         (allow_kept, deny_kept)
     }
 
-    /// ADR 0061: every target any version of `bucket` names.
+    /// ADR 0061: every target any version of `bucket` names, a deleted
+    /// role's aside (review H5).
     fn layer_targets(
         &self,
         bucket: Watch,
@@ -1444,7 +1453,41 @@ impl<'a> Ctx<'a> {
         self.bucket(bucket)
             .iter()
             .filter_map(|node| override_pair(&self.record(*node).action).map(|(target, ..)| target))
+            .filter(|target| self.target_active(*target))
             .collect()
+    }
+
+    /// Whether an override target matches anyone: everyone, or a role no
+    /// deletion ended, as [`Self::override_layer_of`] marks a layer active.
+    fn target_active(
+        &self,
+        target: hub_core::room_permission_controls::RoomPermissionOverrideTarget,
+    ) -> bool {
+        use hub_core::room_permission_controls::RoomPermissionOverrideTarget;
+        match target {
+            RoomPermissionOverrideTarget::Role { role_id } => self.deletions(role_id).is_empty(),
+            RoomPermissionOverrideTarget::Everyone => true,
+            RoomPermissionOverrideTarget::Unknown { .. } => false,
+        }
+    }
+
+    /// ADR 0061 (review H3): whether a Space record lies under the anchor of
+    /// the channel record `node`: one of its anchor's heads is it or holds it
+    /// in its causal past. Each head's past is derived once and kept, so the
+    /// check per version is a sequence lookup, not a walk.
+    fn anchor_head_holds(&self, node: NodeId, version: NodeId) -> bool {
+        self.record(node)
+            .anchor_heads()
+            .any(|head| match self.lookup(head) {
+                Some(head) => {
+                    head == version || self.graph.contains(self.graph.past_frontier(head), version)
+                }
+                None => self
+                    .graph
+                    .stubs
+                    .get(&head)
+                    .is_some_and(|stub| self.graph.stub_holds(stub, version)),
+            })
     }
 
     /// A channel's effective genesis.
@@ -2056,6 +2099,11 @@ impl<'a> Ctx<'a> {
                 // category's overrides.
                 Action::CategoryPermissionOverrideSet(_) if record.channel().is_some() => {
                     overrides.push(named)
+                }
+                // ADR 0061: the channel's latest sync, named as a hint so
+                // finding it in the record's past is one step.
+                Action::ChannelPermissionSyncSet(_)
+                    if record.channel().is_some() && record.channel() == named_record.channel() => {
                 }
                 Action::RoleDefined(_) => versions.push((*named_id, named)),
                 Action::RoleUpdated(update) => versions.push((update.role_id, named)),
@@ -3139,13 +3187,12 @@ impl<'a> Ctx<'a> {
                 if !verdict.is_effective() {
                     return Ok(verdict);
                 }
-                // ADR 0061 (review G1/G2): the author holds every bit the
+                // ADR 0061 (review G1/G2/H1): the author holds every bit the
                 // switch newly allows, over every target either layer has a
-                // version for (read from the buckets, never from names).
-                // Before: what applied as the sync stood. After: for a
-                // category, its current versions and those the sync had seen
-                // together (Space-scope, so no loop), over-estimating to fail
-                // closed; for the channel's own, the versions in its past.
+                // version for (read from the buckets, never from names),
+                // both layers taken as the sync stood: the versions in its
+                // past and under its anchor, newer ones it had not seen as
+                // losses.
                 let current = super::state::inherited_category_at(self, node, channel);
                 let bucket = |source: Option<RoomCategoryId>| match source {
                     Some(category) => Watch::CategoryOverridesOf(category),
@@ -3160,36 +3207,15 @@ impl<'a> Ctx<'a> {
                         let before = self
                             .as_of_layer(node, channel, override_subject(channel, target, current))
                             .0;
-                        let after = match sync.category_id {
-                            Some(category) => {
-                                let subject = SubjectId::CategoryOverride(category, target);
-                                let versions = self.override_versions_of(subject);
-                                versions
-                                    .iter()
-                                    .filter(|version| {
-                                        !versions.iter().any(|other| {
-                                            other != *version
-                                                && self.dominates(*other, subject, **version)
-                                        })
-                                    })
-                                    .filter_map(|version| {
-                                        override_pair(&self.record(*version).action)
-                                            .map(|(_, allow, _)| allow)
-                                    })
-                                    .fold(
-                                        self.as_of_layer(node, channel, subject).0,
-                                        |bits, allow| bits.union(allow),
-                                    )
-                            }
-                            None => {
-                                self.as_of_layer(
-                                    node,
-                                    channel,
-                                    SubjectId::Override(channel, target),
-                                )
-                                .0
-                            }
-                        };
+                        // Review H1: the layer it switches to as the sync
+                        // stood too, so a later edit never voids it.
+                        let after = self
+                            .as_of_layer(
+                                node,
+                                channel,
+                                override_subject(channel, target, sync.category_id),
+                            )
+                            .0;
                         bits.union(after.difference(before))
                     });
                 if !standing.holds(added) {

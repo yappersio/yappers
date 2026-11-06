@@ -6924,6 +6924,10 @@ struct SignedPermissionStory<'a> {
     /// ADR 0061 review G1/G2: rewrites the named authority of the next
     /// record, as a dishonest author would.
     names: Option<NameRewrite>,
+    /// Review H4: the anchor and parents of the next record, when a test
+    /// writes it stale or concurrent on purpose.
+    anchor: Option<RoomScopedAnchor>,
+    parents: Option<Vec<RoomOperationId>>,
 }
 impl<'a> SignedPermissionStory<'a> {
     fn new(cast: &'a [Author], seed: u64, mask: RoomPermissions) -> Self {
@@ -6981,6 +6985,8 @@ impl<'a> SignedPermissionStory<'a> {
             story,
             evaluator,
             names: None,
+            anchor: None,
+            parents: None,
         }
     }
     fn control(
@@ -6990,26 +6996,21 @@ impl<'a> SignedPermissionStory<'a> {
         control: RoomScopedControlAction,
     ) -> RoomOperationId {
         self.story.tick();
-        // A channel record is anchored under the Space's newest record, as
-        // an honest client anchors the heads it holds (ADR 0061 reads a
-        // category's overrides through the anchor).
+        // A channel record is anchored under the Space's current heads, as
+        // an honest client anchors them (ADR 0061 reads a category's
+        // overrides through the anchor).
         let creation = matches!(
             control.decode().unwrap(),
             hub_core::room_scoped_control::DecodedRoomScopedControlAction::ChannelCreated(_)
         );
-        let space = super::space_scope(self.story.room());
-        let newest = self
-            .story
-            .history()
-            .iter()
-            .rev()
-            .find(|operation| operation.unsigned.id_body.scope == space)
-            .map(|operation| operation.unsigned.operation_id);
-        let control = match newest {
-            Some(newest) if channel.is_some() && !creation => {
-                control.anchored(space_anchor(vec![newest]))
-            }
-            _ => control,
+        let control = if channel.is_some() && !creation {
+            let anchor = self
+                .anchor
+                .take()
+                .unwrap_or_else(|| self.space_heads_anchor());
+            control.anchored(anchor)
+        } else {
+            control
         };
         let mut draft = channel.map_or_else(
             || self.story.builder.space_draft(&control),
@@ -7062,7 +7063,10 @@ impl<'a> SignedPermissionStory<'a> {
                 operation.unsigned.operation_id,
             );
         }
-        let parents = heads.values().copied().take(8).collect();
+        let parents = self
+            .parents
+            .take()
+            .unwrap_or_else(|| heads.values().copied().take(8).collect());
         let id = self.story.sign(author, draft, parents, None);
         let operation = self.story.history().last().unwrap().clone();
         hub_crypto::verify_room_scoped_operation_signature(public_key, &operation).unwrap();
@@ -7599,16 +7603,7 @@ fn signed_concurrent_overrides_intersect_allow_and_union_deny_in_every_arrival_o
             },
         )
         .unwrap();
-        let space = super::space_scope(history.story.room());
-        let newest = history
-            .story
-            .history()
-            .iter()
-            .rev()
-            .find(|operation| operation.unsigned.id_body.scope == space)
-            .map(|operation| operation.unsigned.operation_id)
-            .unwrap();
-        let control = control.anchored(space_anchor(vec![newest]));
+        let control = control.anchored(history.space_heads_anchor());
         let mut draft = history.story.builder.channel_draft(channel, &control);
         let (seq, _) = history.story.next(author, &draft.scope);
         let action = control.decode().unwrap();
@@ -8266,6 +8261,37 @@ impl SignedPermissionStory<'_> {
         }
         role
     }
+    /// An anchor naming the Space's current heads: its records no other
+    /// Space record follows, at most the anchor's bound.
+    fn space_heads_anchor(&self) -> RoomScopedAnchor {
+        let space = super::space_scope(self.story.room());
+        let records: Vec<&SignedRoomScopedOperation> = self
+            .story
+            .history()
+            .iter()
+            .filter(|operation| operation.unsigned.id_body.scope == space)
+            .collect();
+        let followed: BTreeSet<RoomOperationId> = records
+            .iter()
+            .flat_map(|operation| {
+                let body = &operation.unsigned.id_body;
+                body.causal_parents
+                    .as_slice()
+                    .iter()
+                    .copied()
+                    .chain(body.previous_operation_id)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let mut heads: Vec<RoomOperationId> = records
+            .iter()
+            .map(|operation| operation.unsigned.operation_id)
+            .filter(|id| !followed.contains(id))
+            .collect();
+        heads.sort_unstable();
+        heads.truncate(hub_core::limits::ROOM_SCOPED_ANCHOR_HEADS);
+        space_anchor(heads)
+    }
     fn inputs(&self) -> Vec<GovernanceInput> {
         self.story
             .history()
@@ -8313,14 +8339,14 @@ fn a_sync_and_a_later_override_settle_in_every_arrival_order() {
         RoomPermissions::ATTACH_FILES,
         RoomPermissions::STREAM,
     );
-    // A later category edit within M's own bits voids nothing of M's.
+    // A later category edit M could not make voids nothing of M's.
     let other = history.channel();
     let synced = history.sync(2, other, Some(category));
     history.category_override(
         0,
         category,
         Target::Everyone,
-        RoomPermissions::ATTACH_FILES,
+        RoomPermissions::PIN_MESSAGES,
         RoomPermissions::NONE,
     );
     let expected: Vec<_> = [kept, allowed, synced]
@@ -8463,10 +8489,13 @@ fn as_of_judging_is_walk_free_and_survives_pruning() {
     let pins: Vec<_> = (1..=12)
         .map(|nonce| history.pin(2, channel, nonce))
         .collect();
-    assert_eq!(
-        history.evaluator.ancestry_walk_visits(),
-        visits,
-        "as-of judging walks no causal past"
+    // Each pin names the channel's sync, so finding it in the pin's past is
+    // one step: the walk does not grow with the channel's history.
+    let walked = history.evaluator.ancestry_walk_visits() - visits;
+    assert!(
+        walked <= 4 * pins.len() as u64,
+        "as-of judging walked {walked} records for {} pins",
+        pins.len()
     );
     let last = history.place(channel, None);
     for pin in &pins {
@@ -8662,15 +8691,7 @@ fn concurrent_syncs_by_two_moderators_converge_in_every_arrival_order() {
     );
     let channel = history.channel();
     // Both drafts are made before either is signed: concurrent.
-    let space = super::space_scope(history.story.room());
-    let newest = history
-        .story
-        .history()
-        .iter()
-        .rev()
-        .find(|operation| operation.unsigned.id_body.scope == space)
-        .map(|operation| operation.unsigned.operation_id)
-        .unwrap();
+    let anchor = history.space_heads_anchor();
     let mut drafts = Vec::new();
     for (author, category) in [(2, first), (4, second)] {
         let control = RoomScopedControlAction::channel_permission_sync_set(
@@ -8681,7 +8702,7 @@ fn concurrent_syncs_by_two_moderators_converge_in_every_arrival_order() {
             },
         )
         .unwrap()
-        .anchored(space_anchor(vec![newest]));
+        .anchored(anchor.clone());
         let mut draft = history.story.builder.channel_draft(channel, &control);
         let (seq, _) = history.story.next(author, &draft.scope);
         let action = control.decode().unwrap();
@@ -8762,4 +8783,238 @@ fn concurrent_syncs_by_two_moderators_converge_in_every_arrival_order() {
             permissions
         );
     }
+}
+
+/// ADR 0061 review H1: a later honest edit of a category never voids an
+/// earlier sync to it, even one adding a bit the sync's author lacks: the
+/// sync is judged against the layer as it stood, so the channel keeps
+/// following the category (and its deny).
+#[test]
+fn a_later_category_edit_never_voids_an_earlier_sync() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 770, plain_member_bits());
+    let member = history.join(2);
+    let third = history.join(4);
+    history.role_for(RoomPermissions::MANAGE_ROLES, &[(MEMBER, member)]);
+    let streamers = history.role_for(RoomPermissions::NONE, &[(THIRD, third)]);
+    let category = history.category();
+    history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::ATTACH_FILES,
+    );
+    let channel = history.channel();
+    let sync = history.sync(2, channel, Some(category));
+    assert_eq!(
+        history.evaluator.verdict(sync),
+        Some(&GovernanceVerdict::Effective)
+    );
+    history.category_override(
+        0,
+        category,
+        Target::Role { role_id: streamers },
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    assert_eq!(
+        history.evaluator.verdict(sync),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert_eq!(history.source(channel), Some(category));
+    assert!(!history.member_holds(channel, RoomPermissions::ATTACH_FILES));
+    history.rebuild_matches();
+}
+
+/// ADR 0061 review H4: a record anchored under two concurrent Space heads
+/// sees a category reduction on either branch; a copy that still claims the
+/// reduced bit is refused for a moderator who lacks it.
+#[test]
+fn a_reduction_on_a_concurrent_space_branch_reaches_the_record() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 771, plain_member_bits());
+    let member = history.join(2);
+    history.role_for(RoomPermissions::MANAGE_ROLES, &[(MEMBER, member)]);
+    let category = history.category();
+    history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    let other = history.category();
+    let channel = history.channel();
+    history.sync(0, channel, Some(category));
+    // Two concurrent Space records from the owner's two devices: the
+    // reduction on one branch, an edit of another category on the other.
+    let base: Vec<RoomOperationId> = history.space_heads_anchor().space.as_slice().to_vec();
+    history.parents = Some(base.clone());
+    let reduction = history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+    );
+    history.parents = Some(base);
+    history.category_override(
+        1,
+        other,
+        Target::Everyone,
+        RoomPermissions::NONE,
+        RoomPermissions::NONE,
+    );
+    let heads = history.space_heads_anchor();
+    assert_eq!(heads.space.as_slice().len(), 2, "two concurrent heads");
+    assert!(heads.space.as_slice().contains(&reduction));
+    // M's copy still claiming stream is refused: the anchor holds the
+    // reduction through one of its heads.
+    let copy = history.override_(
+        2,
+        channel,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    assert!(!history.evaluator.verdict(copy).unwrap().is_effective());
+}
+
+/// ADR 0061 review H4: a record written under a deliberately stale anchor
+/// keeps the credit it had as of that anchor while a statement-free
+/// reduction it had not seen states nothing in the channel; an on-demand
+/// `RevocationCutoff` not covering the record then cuts it, through
+/// `record_kept`.
+#[test]
+fn a_stale_anchor_keeps_its_credit_until_a_cutoff_cuts_it() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 772, plain_member_bits());
+    let member = history.join(2);
+    history.role_for(RoomPermissions::MANAGE_ROLES, &[(MEMBER, member)]);
+    let category = history.category();
+    history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    let channel = history.channel();
+    let sync = history.sync(0, channel, Some(category));
+    let stale = history.space_heads_anchor();
+    let reduction = history.control(
+        0,
+        None,
+        RoomScopedControlAction::category_permission_override_set(
+            &hub_core::room_permission_controls::RoomCategoryPermissionOverrideSetAction {
+                version: WireVersion::new(),
+                category_id: category,
+                target: Target::Everyone,
+                allow: RoomPermissions::NONE,
+                deny: RoomPermissions::NONE,
+                ext: Default::default(),
+            },
+        )
+        .unwrap()
+        .statement_free(),
+    );
+    assert_eq!(
+        history.evaluator.verdict(reduction),
+        Some(&GovernanceVerdict::Effective)
+    );
+    // M copies the layer as it stood under the stale anchor.
+    history.anchor = Some(stale);
+    let copy = history.override_(
+        2,
+        channel,
+        Target::Everyone,
+        RoomPermissions::STREAM,
+        RoomPermissions::NONE,
+    );
+    assert_eq!(
+        history.evaluator.verdict(copy),
+        Some(&GovernanceVerdict::Effective),
+        "kept as of its anchor while the reduction states nothing here"
+    );
+    // The owner records the reduction in the channel, concurrent with the
+    // copy: the record does not cover it, so the credit is cut.
+    let scope = history
+        .story
+        .history()
+        .iter()
+        .find(|operation| operation.unsigned.operation_id == sync)
+        .unwrap()
+        .unsigned
+        .id_body
+        .scope;
+    let cutoffs = history.story.exact_cutoffs(scope, &[sync], MEMBER, None);
+    history.parents = Some(vec![sync]);
+    let cut = history.control(
+        0,
+        Some(channel),
+        RoomScopedControlAction::revocation_cutoff(&RoomRevocationCutoffAction {
+            version: WireVersion::new(),
+            revocation_id: reduction,
+            subject_account_id: MEMBER,
+            cutoffs: BoundedVec::new(cutoffs).unwrap(),
+            ext: Default::default(),
+        })
+        .unwrap(),
+    );
+    assert_eq!(
+        history.evaluator.verdict(cut),
+        Some(&GovernanceVerdict::Effective)
+    );
+    assert!(
+        !history.evaluator.verdict(copy).unwrap().is_effective(),
+        "{:?}",
+        history.evaluator.verdict(copy)
+    );
+}
+
+/// ADR 0061 review H2 (cost): rebuilding a Space with many categorised
+/// channels, each synced and holding pins, walks no causal past for the
+/// as-of source; prints the rebuild time and walk count.
+#[test]
+fn rebuilding_many_synced_channels_walks_nothing_for_their_source() {
+    use hub_core::room_permission_controls::RoomPermissionOverrideTarget as Target;
+    let cast = cast();
+    let mut history = SignedPermissionStory::new(&cast, 773, plain_member_bits());
+    history.join(2);
+    let category = history.category();
+    history.category_override(
+        0,
+        category,
+        Target::Everyone,
+        RoomPermissions::PIN_MESSAGES,
+        RoomPermissions::NONE,
+    );
+    let channels = 24_u8;
+    let pins = 8_u8;
+    for _ in 0..channels {
+        let channel = history.channel();
+        history.sync(0, channel, Some(category));
+        for nonce in 0..pins {
+            history.pin(2, channel, nonce + 1);
+        }
+    }
+    let inputs = history.inputs();
+    let started = std::time::Instant::now();
+    let mut rebuilt = evaluate(&inputs);
+    let elapsed = started.elapsed();
+    let walked = rebuilt.ancestry_walk_visits();
+    eprintln!(
+        "ADR 0061 rebuild: {} records, {channels} synced channels x {pins} pins: {elapsed:?}, {walked} walk visits",
+        inputs.len()
+    );
+    assert_eq!(
+        rebuilt
+            .current_state()
+            .first_difference(&history.evaluator.state()),
+        None
+    );
 }

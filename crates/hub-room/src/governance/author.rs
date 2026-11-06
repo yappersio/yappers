@@ -766,6 +766,11 @@ fn draft_authority(ctx: &Ctx<'_>, draft: &GovernanceDraft<'_>) -> Vec<RoomOperat
             }
             _ => {}
         }
+        // The channel's latest sync, as a hint: judging finds it in the
+        // record's past at the first step.
+        if let Some(sync) = super::state::permission_sync(ctx, channel) {
+            authority.push(graph.nodes[sync].id());
+        }
         for subject in subjects {
             let versions = ctx.override_versions_of(subject);
             authority.extend(

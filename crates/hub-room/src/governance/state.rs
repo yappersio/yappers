@@ -1012,9 +1012,9 @@ pub(in crate::governance) fn inherited_category(
 /// ADR 0061: the category whose overrides applied in `channel` as of
 /// `node`: the one named by the latest effective sync record strictly in
 /// `node`'s causal past (review G3: a concurrent sync never counts, so two
-/// concurrent syncs never judge each other). `node`'s past is derived once
-/// and kept ([`super::graph::Graph::past_frontier`]); the check per sync is
-/// a sequence lookup.
+/// concurrent syncs never judge each other). The walk stops below each
+/// sync's depth (review H2), and an honest record names the channel's
+/// latest sync, so it is found at the first step.
 pub(in crate::governance) fn inherited_category_at(
     ctx: &Ctx<'_>,
     node: NodeId,
@@ -1026,7 +1026,14 @@ pub(in crate::governance) fn inherited_category_at(
         matches!(
             ctx.graph().nodes[sync].action,
             Action::ChannelPermissionSyncSet(_)
-        ) && ctx.graph().contains(ctx.graph().past_frontier(node), sync)
+        ) && {
+            // An honest record names the sync (or follows it): one step.
+            let record = &ctx.graph().nodes[node];
+            let id = ctx.graph().nodes[sync].id();
+            record.header.authority.as_slice().contains(&id)
+                || record.parents().contains(&id)
+                || ctx.graph().reaches(node, sync)
+        }
     })?;
     synced_to(ctx, seen)
 }
