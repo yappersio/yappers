@@ -123,10 +123,14 @@ function readBudget(nav: HTMLElement, middle: HTMLElement, dock: HTMLElement | n
   return middle.getBoundingClientRect().width / scale - reserved(middle);
 }
 
-/** What changes a destination's width without a content change: look, density and fonts. */
-function styleKey(nav: HTMLElement): string {
+/**
+ * What a destination's width depends on: its words and counts, and the look, density and fonts.
+ * A route change that only moves the current page keeps it, so the probe is not built again.
+ */
+function widthsKey(nav: HTMLElement): string {
   const nodes = [...nav.querySelectorAll('a, button, [data-part="label"]')];
-  return [document.documentElement.className,
+  const counts = [...nav.querySelectorAll<HTMLElement>("[data-nav-count]")].map(node => node.dataset.navCount);
+  return [nav.textContent, counts.join(), document.documentElement.className,
     getComputedStyle(nav).getPropertyValue("--hub-nav-icon-size"),
     ...nodes.map(node => {
       const css = getComputedStyle(node);
@@ -148,7 +152,7 @@ export function useHorizontalNavFit(
 ): Fit {
   const [fit, setFit] = useState<Fit>(FULL);
   const restoreFocus = useRef<string | null>(null);
-  const invalidate = useRef(() => {});
+  const remeasure = useRef(() => {});
   const measuredContent = useRef(content);
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
@@ -167,7 +171,7 @@ export function useHorizontalNavFit(
     // this nav too, so the node found here stays the one to measure.
     const dock = header.querySelector<HTMLElement>('[data-region="switcher"]');
     let widths: ReturnType<typeof readNavWidths> | null = null;
-    let widthsKey = "";
+    let measuredKey = "";
     let floor = 0, preferred = 0, allIcons = 0;
     let floorKey = "";
     let observed: Element | null = null;
@@ -190,8 +194,8 @@ export function useHorizontalNavFit(
       if (!header.clientWidth) return;
       reshaped();
       const scale = header.getBoundingClientRect().width / header.offsetWidth || 1;
-      const key = styleKey(nav);
-      if (!widths || key !== widthsKey) [widths, widthsKey] = [readNavWidths(nav, scale), key];
+      const key = widthsKey(nav);
+      if (!widths || key !== measuredKey) [widths, measuredKey] = [readNavWidths(nav, scale), key];
       const names = namesFirst();
       const docked = dock !== null && inFlow(dock);
       if (docked) {
@@ -253,10 +257,10 @@ export function useHorizontalNavFit(
     const media = [matchMedia("(forced-colors: active)"), matchMedia("(prefers-contrast: more)")];
     document.fonts.addEventListener("loadingdone", restyled);
     media.forEach(query => query.addEventListener("change", restyled));
-    invalidate.current = () => { widths = null; measure(); };
+    remeasure.current = measure;
     measure();
     return () => {
-      invalidate.current = () => {};
+      remeasure.current = () => {};
       resize.disconnect();
       dockContent.disconnect();
       document.fonts.removeEventListener("loadingdone", restyled);
@@ -267,7 +271,7 @@ export function useHorizontalNavFit(
   useLayoutEffect(() => {
     if (measuredContent.current === content) return;
     measuredContent.current = content;
-    invalidate.current();
+    remeasure.current();
   }, [content]);
   return enabled ? fit : FULL;
 }

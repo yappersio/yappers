@@ -64,6 +64,17 @@ export function useStageNotices(present: boolean): void {
 
 // ---------------------------------------------------------------------------
 
+/** Where toasts and an overlay sheet anchor: beside the stage, a sheet's header on its row. */
+function publishStageAnchors(rect: DOMRect, composer: boolean): void {
+  setToastAnchor({
+    right: Math.max(0, window.innerWidth - rect.right),
+    bottom: Math.max(0, window.innerHeight - rect.bottom),
+    width: rect.width,
+    composer,
+  });
+  setSheetAnchor({ top: rect.top });
+}
+
 export interface StageFrameProps {
   pathname: string;
   headerHost: HTMLElement | null;
@@ -88,31 +99,30 @@ export function StageFrame({
   composerRef.current = composer;
   useShellArrivalFallback(pathname);
 
+  // The stage's box, read only where layout is already done (a resize observation): a commit
+  // never measures it. A composer coming or going republishes the box last read.
+  const stageBox = useRef<DOMRect | null>(null);
   useLayoutEffect(() => {
     const stage = stageRef.current;
     if (stage === null) return undefined;
-    const publish = () => {
-      const rect = stage.getBoundingClientRect();
-      setToastAnchor({
-        right: Math.max(0, window.innerWidth - rect.right),
-        bottom: Math.max(0, window.innerHeight - rect.bottom),
-        width: rect.width,
-        composer: composerRef.current,
-      });
-      // An overlay sheet starts where the stage does, so its header shares the stage header's row.
-      setSheetAnchor({ top: rect.top });
+    const read = () => {
+      stageBox.current = stage.getBoundingClientRect();
+      publishStageAnchors(stageBox.current, composerRef.current);
     };
-    publish();
-    const observer = new ResizeObserver(publish);
+    const observer = new ResizeObserver(read);
     observer.observe(stage);
-    window.addEventListener("resize", publish);
+    window.addEventListener("resize", read);
     return () => {
       observer.disconnect();
-      window.removeEventListener("resize", publish);
+      window.removeEventListener("resize", read);
+      stageBox.current = null;
       setToastAnchor(null);
       setSheetAnchor(null);
     };
-  }, [stageRef, composer]);
+  }, [stageRef]);
+  useLayoutEffect(() => {
+    if (stageBox.current !== null) publishStageAnchors(stageBox.current, composer);
+  }, [composer]);
 
   return (
     <main
