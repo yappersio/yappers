@@ -9,6 +9,7 @@ import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import type { HubMenuEntry } from "../shared/ui/primitive/HubMenu";
 import { useNotFriendMark } from "../shared/ui/identity/AccountIdentity";
 import type { MemberListItem, MemberView } from "../features/scopedSpaces/memberSections";
+import { memberRolePills, RolePills } from "../features/scopedSpaces/RolePills";
 import { useRoleColor } from "../features/scopedSpaces/useRoleColor";
 import { MobileMenuSheet } from "./MobileMenu";
 import { MobileSelectionSheet } from "./MobileSelectionSheet";
@@ -65,8 +66,8 @@ function MemberHeading({ item }: { item: MemberListItem }) {
   return <h3 className="mobile-members-heading">{item.role?.name ?? messages.spaceAdmin.sections[item.section as keyof typeof messages.spaceAdmin.sections]}
     <span>{item.count}</span></h3>;
 }
-/** One member as the desktop list draws it (test 0.0.1 #131): the avatar as tall as the name's line
- * and the status line together, the standing inline after the name. */
+/** One member as the desktop list draws it (test 0.0.1 #131, #145): the avatar as tall as the name's
+ * line and the line under it, the member's pills there, or their status without any. */
 function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld }: { view: MemberView; onOpen(view: MemberView): void; statusOf(view: MemberView): string; actionsOf(view: MemberView, viewRoles: () => void): HubMenuEntry[]; onHeld(accountId: string, held: boolean): void }) {
   const { messages } = useI18n();
   const [menu, setMenu] = useState(false), [roles, setRoles] = useState(false);
@@ -77,8 +78,7 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld }: { view: 
   const name = view.nameKind === "id" ? messages.messages.mobileNameUnavailable : view.name;
   const named = { ...view, name };
   const notFriend = useNotFriendMark(view.accountId, view.nameKind === "member" ? view.name : null);
-  const role = view.isOwner ? messages.scopedSpaces.ownerBadge : view.isAdmin ? messages.scopedSpaces.adminBadge : view.roles[0]?.name;
-  const additional = view.isOwner || view.isAdmin ? view.roles.length : Math.max(0, view.roles.length - 1);
+  const pills = memberRolePills(view, messages.scopedSpaces);
   const color = useRoleColor(view.look.color);
   return <><div ref={row} className="mobile-member-row" tabIndex={-1} data-scope="space-members" data-part="row" data-account-id={view.accountId} data-actions-open={menu || roles || undefined}>
     <button type="button" className="mobile-member-avatar" aria-label={messages.messages.openProfile(name)} onClick={() => onOpen(view)}>
@@ -92,13 +92,10 @@ function MobileMemberRow({ view, onOpen, statusOf, actionsOf, onHeld }: { view: 
         }}>
         <span className="mobile-member-name" style={{ color }}>{name}</span>{notFriend}
       </button>
-      {role && <span className="mobile-member-role">{role}</span>}
-      {role && additional > 0 && <span className="mobile-member-more-slot"><button type="button" className="mobile-member-role-more"
-        aria-label={messages.scopedSpaces.memberRolesLabel(name)} onClick={() => setRoles(true)}><span className="mobile-member-role">+{additional}</span></button></span>}
     </span>
-    <span className="mobile-member-status">
-      <span>{statusOf(view)}</span>{view.isLocal && <span>{messages.spaceAdmin.youSuffix}</span>}
-    </span>
+    {pills.length > 0
+      ? <RolePills pills={pills} moreLabel={messages.scopedSpaces.moreRoles} tabIndex={0} />
+      : <span className="mobile-member-status">{statusOf(view)}</span>}
     </div>
     <HubIconButton label={messages.scopedSpaces.memberActions(name)} icon={<MoreHorizontal aria-hidden="true" />} onClick={() => setMenu(true)} />
   </div>

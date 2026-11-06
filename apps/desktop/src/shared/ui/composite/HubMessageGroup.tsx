@@ -5,7 +5,7 @@
 // language (design-system 3.6). The group hands its author and time element
 // ids to its rows, which are named "author, time" from them.
 
-import { createContext, useId, useMemo, type HTMLAttributes, type ReactNode } from "react";
+import { createContext, useCallback, useId, useMemo, type HTMLAttributes, type ReactNode } from "react";
 
 import { HubTooltip } from "../primitive/HubTooltip";
 import { HubAvatar } from "../primitive/HubAvatar";
@@ -86,6 +86,7 @@ export function HubMessageGroup({
   const authorId = useId();
   const timeId = useId();
   const ids = useMemo(() => ({ authorId, timeId }), [authorId, timeId]);
+  const lead = useCallback((group: HTMLElement | null) => { if (group !== null) measureLead(group); }, []);
   if (isMobileRuntime()) return <MobileChatGroup author={author} time={time} own={own} onOpenAuthor={onOpenAuthor} menuProps={menuProps}
     headerId={headerId} authorId={authorId} timeId={timeId}>
     <MessageGroupContext.Provider value={ids}><MobileMessageGroupBody>{children}</MobileMessageGroupBody></MessageGroupContext.Provider>
@@ -97,6 +98,9 @@ export function HubMessageGroup({
       data-scope="message-group"
       data-part="group"
       data-own={own ? "" : undefined}
+      ref={lead}
+      onPointerEnter={(event) => measureLead(event.currentTarget)}
+      onFocus={(event) => measureLead(event.currentTarget)}
       className="hub-has-scope hub-scope-message-group hub-has-part hub-part-group"
     >
       <div data-scope="message-group" data-part="avatar"
@@ -173,4 +177,15 @@ export function HubMessageGroup({
       </div>
     </div>
   );
+}
+
+/**
+ * How far the group's first row starts below the group's top (`--hub-message-lead`): that row's
+ * hover and highlight reach up over the header by it, so a message and its header light as one
+ * band (test 0.0.1 #141). Read when the group mounts and again when the pointer or focus enters
+ * it, never per frame.
+ */
+function measureLead(group: HTMLElement) {
+  const first = group.querySelector<HTMLElement>(':scope > [data-part="rows"] > [data-part="row"]');
+  if (first !== null) group.style.setProperty("--hub-message-lead", `${first.offsetTop}px`);
 }

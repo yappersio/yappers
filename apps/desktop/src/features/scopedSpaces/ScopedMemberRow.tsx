@@ -23,6 +23,7 @@ import { ScopedMemberHeldRoles, ScopedMemberRolesControl } from "./ScopedMemberR
 import { ScopedRoleBadge, roleNameStyle } from "./ScopedRoleName";
 import { useRoleColor } from "./useRoleColor";
 import type { MemberView } from "./memberSections";
+import { memberRolePills, RolePills } from "./RolePills";
 import { canManageScopedMemberRoles } from "./scopedRoleModel";
 import { openPersonProfile } from "../profile/PersonProfileModal";
 
@@ -32,13 +33,12 @@ export function opensContextMenu(key: string, shiftKey: boolean): boolean {
 }
 
 /**
- * One member in the members panel (design-system 10.4; test 0.0.1 #131): the
- * avatar with its presence dot, as tall as the two lines beside it; the name
- * as the panel knows it with the member's standing inline after it (Owner,
- * Admin, else their first role); one muted line saying what presence proved
- * (this device, online, when they were last seen), "(you)" on the reader's
- * own row, with this device's path and round trip in its tooltip; and the
- * row's tools: Manage roles and More (remove, ban, Admin, the owner's Transfer
+ * One member in the members panel (design-system 10.4; test 0.0.1 #131, #145):
+ * the avatar with its presence dot, as tall as the two lines beside it, whose
+ * tooltip says what presence proved with this device's path and round trip;
+ * the name as the panel knows it; under it the member's pills (Owner or Admin,
+ * the mirror mark, their roles, as many as fit, then "+N"), or with none the
+ * presence line (online, when they were last seen); and the row's tools: Manage roles and More (remove, ban, Admin, the owner's Transfer
  * ownership; Leave Space on your own row), shown on hover and focus; More's
  * items open as a context menu too (right click, the Menu key or Shift+F10
  * on the row). Every part renders in every experience;
@@ -81,15 +81,15 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
   const items = memberMenuItems(view, context, messages, () => setRolesShown(true));
   // An offline member's name is dimmed like the rest of the row, so it wears no role colour.
   const nameColor = useRoleColor(view.presence === "offline" ? null : view.look.color);
-  const tag = view.isOwner
-    ? { kind: "owner", label: text.ownerBadge }
-    : view.isAdmin
-      ? { kind: "admin", label: text.adminBadge }
-      : null;
-
+  const pills = memberRolePills(view, text);
   const { status, detail: statusDetail } = memberStatus(view, context, presenceOf, localeTag, admin);
-
   const path = view.path === "direct" || view.path === "relayed" ? view.path : null;
+  // What presence proved, with this device's path and round trip: the avatar's tooltip.
+  const statusLine = [
+    statusDetail ?? status,
+    path === null ? null : path === "direct" ? admin.pathDirect : admin.pathRelayed,
+    path !== null && view.rttMs !== null ? admin.rtt(view.rttMs) : null,
+  ].filter(Boolean).join(" \u00b7 ");
   const tabIndex = tabbable ? 0 : -1;
 
   function openMenuFromPointer(event: MouseEvent<HTMLElement>) {
@@ -145,12 +145,14 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
             : { position: "absolute", top: 0, insetInline: 0, height, transform: `translateY(${offset}px)` }),
         }} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-row"
       >
-        <span data-scope="space-members" data-part="avatar" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-avatar">
-          <HubAvatar seed={view.accountId} name={view.name} size="lg" standalone={false} />
-          {view.presence !== "unknown" && (
-            <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-presence" />
-          )}
-        </span>
+        <HubTooltip kind="description" content={statusLine}>
+          <span data-scope="space-members" data-part="avatar" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-avatar">
+            <HubAvatar seed={view.accountId} name={view.name} size="lg" standalone={false} />
+            {view.presence !== "unknown" && (
+              <span data-scope="space-members" data-part="presence" data-presence={view.presence} aria-hidden="true" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-presence" />
+            )}
+          </span>
+        </HubTooltip>
         <span data-scope="space-members" data-part="text" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-text">
           <span data-scope="space-members" data-part="name" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-name">
             <span
@@ -170,61 +172,16 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
                 color={nameColor}
               />
             )}
-            {(tag !== null || view.roles.length > 0 || view.mirror === true) && (
-              <span data-scope="space-members" data-part="role-chips" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chips">
-                {tag !== null && (
-                  <span data-scope="space-members" data-part="role-chip" data-role={tag.kind} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
-                    {tag.label}
-                  </span>
-                )}
-                {view.mirror === true && (
-                  <HubTooltip kind="description" content={text.mirrorBadgeHelp}><span data-scope="space-members" data-part="role-chip" data-role="role" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip">
-                    {text.mirrorBadge}
-                  </span></HubTooltip>
-                )}
-                {view.roles.slice(0, 1).map((role) => (
-                  <span
-                    key={role.roleId}
-                    data-scope="space-members"
-                    data-part="role-chip"
-                    data-role="role"
-                    data-user-text=""
-                    className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-chip"
-                  >
-                    {role.name}
-                  </span>
-                ))}
-                {view.roles.length > 1 && (
-                  <button
-                    type="button"
-                    data-scope="space-members"
-                    data-part="role-more"
-                    aria-label={text.memberRolesLabel(view.name)}
-                    tabIndex={tabIndex}
-                    onClick={() => setRolesShown(true)} className="hub-has-scope hub-scope-space-members hub-has-part hub-part-role-more"
-                  >
-                    +{view.roles.length - 1}
-                  </button>
-                )}
-              </span>
-            )}
           </span>
-          <HubTooltip kind="description" content={[
-            statusDetail ?? status,
-            path === null ? null : path === "direct" ? admin.pathDirect : admin.pathRelayed,
-            path !== null && view.rttMs !== null ? admin.rtt(view.rttMs) : null,
-          ].filter(Boolean).join(" · ")}>
+          {pills.length > 0 ? (
+            <RolePills pills={pills} moreLabel={text.moreRoles} tabIndex={tabIndex} />
+          ) : (
             <span data-scope="space-members" data-part="sub" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub">
               <span data-scope="space-members" data-part="sub-status" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-sub-status">
                 {status}
               </span>
-              {view.isLocal && (
-                <span data-scope="space-members" data-part="you" className="hub-has-scope hub-scope-space-members hub-has-part hub-part-you">
-                  {admin.youSuffix}
-                </span>
-              )}
             </span>
-          </HubTooltip>
+          )}
         </span>
         <MemberTools view={view} items={items} tabIndex={tabIndex} context={context} />
       </div>
@@ -253,8 +210,8 @@ export const ScopedMemberRow = memo(function ScopedMemberRow({
 });
 
 /**
- * A member's status line: this device on the reader's own row, else what presence proved (a
- * friend's own status first). Under the "Offline" heading an offline row says only when it was
+ * A member's status line: on the reader's own row only whether it shows as online (or hides its
+ * status; #145), else what presence proved (a friend's own status first). Under the "Offline" heading an offline row says only when it was
  * last seen, short; the full time is its `detail`, for the tooltip (test 0.0.1 #28).
  */
 export function memberStatus(
@@ -265,7 +222,8 @@ export function memberStatus(
   admin: MessageCatalog["spaceAdmin"],
 ): { status: string; detail: string | null } {
   if (view.isLocal) {
-    return { status: context.hidingSelf ? admin.thisDeviceHidden : admin.thisDevice, detail: null };
+    const status = context.hidingSelf ? admin.ownStatusHidden : view.presence === "online" ? admin.online : "";
+    return { status, detail: null };
   }
   const friend = context.relationOf(view.accountId) === "accepted" ? presenceOf(view.accountId) : null;
   const scoped = view.presence === "unknown" ? null : { state: view.presence, hidden: false, lastSeenMs: view.lastSeenMs };

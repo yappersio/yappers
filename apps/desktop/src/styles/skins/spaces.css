@@ -248,12 +248,6 @@
     }
 
 
-    /* The editing sheet: an inset, rounded outline, as the channel sheet's own corners */
-    .hub-scope-message-row.hub-part-row[data-editing] {
-      outline-offset: -3px;
-      border-radius: var(--hub-radius-md);
-    }
-
     .hub-scope-message-row.hub-part-gutter {
       justify-content: center;
       margin-inline-start: -22px;
@@ -783,10 +777,6 @@
       margin-inline-start: 1px;
       vertical-align: -3px;
       color: var(--night-text-lo, var(--hub-text-tertiary));
-    }
-
-    .hub-scope-message-row.hub-part-row[data-editing] {
-      outline-offset: -3px;
     }
 
     /* .composer-wrap: the typing line's 26 px above the composer, which starts and ends on the
@@ -2180,10 +2170,6 @@
       color: var(--hub-text-tertiary);
     }
 
-    .hub-scope-message-row.hub-part-row[data-editing] {
-      outline-offset: -3px;
-    }
-
     /* The file strip (test 0.0.1 #105): .att-file.pfs, raised and framed in ink-900; the tower tile
        framed in its own colour */
     .hub-scope-attachment-card.hub-part-root {
@@ -2716,10 +2702,6 @@
       font-stretch: var(--hub-type-micro-stretch);
       letter-spacing: var(--hub-type-micro-tracking);
       text-transform: var(--hub-type-micro-case);
-    }
-
-    .hub-scope-message-row.hub-part-row[data-editing] {
-      outline-offset: -3px;
     }
 
     /* The file strip (test 0.0.1 #105): .att-file flat on ink-3; the lime-ringed tile; the

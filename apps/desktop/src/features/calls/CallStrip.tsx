@@ -16,31 +16,11 @@ export function CallStrip({ model, auxiliary, talk, localSpeaking }: {
   model: CallStripModel; auxiliary?: ReactNode; talk?: ReactNode; localSpeaking?: boolean;
 }) {
   const { messages } = useI18n(), camera = useCamera();
-  const elapsed = useMobileCallElapsed(model.sinceMs), mobile = isMobileRuntime();
-  const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
-  const shown = model.people.slice(0, 4);
+  const mobile = isMobileRuntime();
   const flagsDisabled = model.busy || model.flagsDisabled;
   return <section className="call-strip" data-call-strip="" data-mobile={mobile || undefined}
     aria-label={model.name} data-expanded={model.expanded}>
-    <button type="button" className="call-strip-summary"
-      aria-description={shown.map(person => [person.name,
-        person.video ? messages.screenShare.camera
-          : person.live ? messages.screenShare.screen : null,
-      ].filter(Boolean).join(", ")).join("; ")}
-      onClick={model.expanded ? model.collapse : model.expand}
-      aria-expanded={model.expanded}>
-      <span className="call-strip-people" aria-hidden="true">
-        {shown.map(person => <CallAvatar key={person.key} person={person}
-          scope={model.scope} dm={dm} localSpeaking={localSpeaking} />)}
-        {model.people.length > 4 && <span>+{model.people.length - 4}</span>}
-      </span>
-      <span className="call-strip-label"><strong dir="auto">{model.name}</strong>
-        <small>{model.status}{elapsed && <> {" \u00b7 "}
-          <time aria-label={`${messages.calls.inCall} ${elapsed}`}>{elapsed}</time>
-        </>}</small>
-      </span>
-      {model.expanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
-    </button>
+    <CallSummary model={model} localSpeaking={localSpeaking} named />
     {auxiliary && <div className="call-strip-auxiliary">{auxiliary}</div>}
     {mobile && <div className="call-strip-actions" role="group"
       aria-label={messages.voice.callControls}>
@@ -57,4 +37,39 @@ export function CallStrip({ model, auxiliary, talk, localSpeaking }: {
     </div>}
     {talk && <div className="call-strip-ptt">{talk}</div>}
   </section>;
+}
+
+/**
+ * The call's summary, one button that expands or collapses its stage: the people (four, then
+ * +N), the call's name where the page does not say it already (`named`), its state and how long
+ * it has run. The strip over another page wears it, and so does the call's own place
+ * (`CallPlaceBar`).
+ */
+export function CallSummary({ model, localSpeaking, named }: {
+  model: CallStripModel; localSpeaking?: boolean; named: boolean;
+}) {
+  const { messages } = useI18n();
+  const elapsed = useMobileCallElapsed(model.sinceMs);
+  const dm = useDmCallSpeakers(model.scope.kind === "dm" ? model.scope.callId : "");
+  const shown = model.people.slice(0, 4);
+  return <button type="button" className="call-strip-summary"
+    aria-label={named ? undefined : model.name}
+    aria-description={shown.map(person => [person.name,
+      person.video ? messages.screenShare.camera
+        : person.live ? messages.screenShare.screen : null,
+    ].filter(Boolean).join(", ")).join("; ")}
+    onClick={model.expanded ? model.collapse : model.expand}
+    aria-expanded={model.expanded}>
+    <span className="call-strip-people" aria-hidden="true">
+      {shown.map(person => <CallAvatar key={person.key} person={person}
+        scope={model.scope} dm={dm} localSpeaking={localSpeaking} />)}
+      {model.people.length > 4 && <span>+{model.people.length - 4}</span>}
+    </span>
+    <span className="call-strip-label">{named && <strong dir="auto">{model.name}</strong>}
+      <small>{model.status}{elapsed && <> {" \u00b7 "}
+        <time aria-label={`${messages.calls.inCall} ${elapsed}`}>{elapsed}</time>
+      </>}</small>
+    </span>
+    {model.expanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+  </button>;
 }

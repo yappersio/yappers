@@ -292,6 +292,7 @@ export const scopedSpacesMessages = {
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Admin",
   memberRolesLabel: (name: string) => `Roles held by ${name}`,
+  moreRoles: (names: string) => `More roles: ${names}`,
   memberMenuLabel: "Member actions",
   memberRolesMenu: "Roles",
   memberRoleFailed: (roleName: string) => `Could not change ${roleName}`,

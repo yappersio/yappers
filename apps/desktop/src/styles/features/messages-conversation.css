@@ -61,9 +61,14 @@
   }
 }
 
-/* A DM call's surface sits above the conversation, which stays the surface's direct child. */
+/* A DM call's surface sits above the conversation, which stays the surface's direct child; on a
+ * desktop the call's own row heads it (0.0.1 test #140). */
 .hub-scope-messages-surface.hub-part-root:has(> .call-expansion) {
   grid-template-rows: auto minmax(0, 1fr);
+}
+
+.hub-scope-messages-surface.hub-part-root:has(> .call-place-bar) {
+  grid-template-rows: auto auto minmax(0, 1fr);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -264,7 +269,8 @@
   display: contents;
 }
 
-/* An own DM edited in place: the field, then Cancel and Save at its end. */
+/* An own DM edited in place, in the message's own column: the field, then a compact line naming
+ * the keys before Cancel and Save. */
 .hub-scope-messages-timeline.hub-part-editor {
   display: grid;
   gap: var(--hub-space-1);
@@ -279,8 +285,13 @@
 
 .hub-scope-messages-timeline.hub-part-editor-actions {
   display: flex;
-  justify-content: flex-end;
-  gap: var(--hub-space-3);
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-tertiary);
+  font: var(--hub-type-caption);
+  font-stretch: var(--hub-type-caption-stretch);
+  letter-spacing: var(--hub-type-caption-tracking);
 }
 
 /* A DM a newer Yappers wrote: a system line, as a call's. */

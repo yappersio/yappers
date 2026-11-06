@@ -269,6 +269,7 @@ export const scopedSpacesMessages: MessageCatalog["scopedSpaces"] = {
   // Roles and the Admin class (S36b, owner decision 30).
   adminBadge: "Yönetici",
   memberRolesLabel: (name: string) => `${name} için roller`,
+  moreRoles: (names: string) => `Diğer roller: ${names}`,
   memberMenuLabel: "Üye işlemleri",
   memberRolesMenu: "Roller",
   memberRoleFailed: (roleName: string) => `${roleName} rolü değiştirilemedi`,

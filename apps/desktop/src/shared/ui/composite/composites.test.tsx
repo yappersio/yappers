@@ -255,7 +255,7 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     expect(part(html, "message-row", "edited").parent?.attrs["data-part"]).toBe("paragraph");
   });
 
-  it("marks own, editing and highlighted rows and shows the edited marker", () => {
+  it("marks own, editing and highlighted rows, the edited marker, no tick while editing", () => {
     const html = render(
       <HubMessageRow
         messageKey="m1"
@@ -276,7 +276,7 @@ describe.each(LOCALES)("HubMessageRow (%s)", (locale) => {
     expect(edited.tag).toBe("bdi");
     expect(text(edited)).toBe(copy.edited);
     expect(hasPart(html, "message-row", "toolbar")).toBe(true);
-    expect(byRole(html, "img", copy.sent)).not.toBeNull();
+    expect(byRole(html, "img", copy.sent)).toBeNull();
   });
 
   it("reserves the gutter even when empty", () => {

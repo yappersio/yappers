@@ -2402,6 +2402,12 @@
   display: none;
 }
 
+/* In the call the call's own row clocks it (0.0.1 test #140); the header says it once, out of it. */
+.hub-exp-relay .hub-scope-shell.hub-part-root:has(.call-place-bar)
+  .hub-scope-voice-stage.hub-part-header-live {
+  display: none;
+}
+
 /* "LIVE . 00:42:18", then the rule before the tools (`.chh-clock`, `.sep`). */
 .hub-exp-relay .hub-scope-voice-stage.hub-part-header-live {
   display: inline-flex;
