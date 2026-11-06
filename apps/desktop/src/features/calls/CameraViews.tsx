@@ -11,7 +11,9 @@ import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubSpinner } from "../../shared/ui/primitive/HubSpinner";
 
 import { flipCamera, isCameraShare } from "../screenShare/cameraActions";
+import { shareController } from "../screenShare/shareController";
 import { useCamera } from "./cameraHooks";
+import { createKeptElement } from "./keptElement";
 import type { CameraWatch } from "./callMediaModel";
 import { callMediaRuntime } from "./callMediaRuntime";
 import { StreamCanvas } from "./StreamStage";
@@ -71,12 +73,11 @@ export function PeerCameraPicture({ name, camera }: { name: string; camera: Came
   </span>;
 }
 
-/** This device's camera picture: one video element per capture stream, kept while it lasts. */
-let selfVideo: { stream: MediaStream; video: HTMLVideoElement } | null = null;
-
-function selfVideoFor(stream: MediaStream): HTMLVideoElement {
-  if (selfVideo?.stream === stream) return selfVideo.video;
-  if (selfVideo !== null) selfVideo.video.srcObject = null;
+/**
+ * This device's camera picture: one video element per capture stream, kept while that stream is
+ * the live camera's and released (its stream let go) the moment it is not.
+ */
+const selfVideos = createKeptElement((stream: MediaStream) => {
   const video = document.createElement("video");
   video.className = "hub-camera-self";
   video.muted = true;
@@ -84,9 +85,15 @@ function selfVideoFor(stream: MediaStream): HTMLVideoElement {
   video.autoplay = true;
   video.disablePictureInPicture = true;
   video.srcObject = stream;
-  selfVideo = { stream, video };
   return video;
-}
+}, (video) => {
+  video.srcObject = null;
+  video.remove();
+});
+shareController.subscribe(() => {
+  const share = shareController.getState();
+  selfVideos.keepOnly(isCameraShare(share) ? share.preview : null);
+});
 
 /**
  * This device's camera as its own card's face: the one video element of the local picture,
@@ -104,7 +111,7 @@ export function SelfCameraPicture() {
   useEffect(() => {
     const slot = host.current;
     if (slot === null || stream === null) return undefined;
-    const video = selfVideoFor(stream);
+    const video = selfVideos.take(stream);
     video.setAttribute("aria-label", label);
     video.toggleAttribute("data-mirrored", mirrored);
     slot.append(video);

@@ -28,24 +28,35 @@ import { useWatchHealthCause, useWatchState } from "../screenShare/useScreenShar
 import { watchController, watchStageShown, type WatchController,
   type WatchEnded, type WatchPhase } from "../screenShare/watchController";
 import { syncAnatomy, anatomyProps } from "../../shared/ui/anatomy";
+import { createKeptElement, type KeptElement } from "./keptElement";
 
 /** The shape of a picture before it is known: what a screen mostly is. */
 export const DEFAULT_RATIO = 16 / 9;
 
-/** Each watch's one canvas, kept while that watch (`session`) lasts. */
-const sessionCanvases = new WeakMap<WatchController, { session: number; canvas: HTMLCanvasElement }>();
+/** Each controller's one canvas, kept while its watch (`session`) lasts and released with it. */
+const sessionCanvases = new WeakMap<WatchController, KeptElement<number, HTMLCanvasElement>>();
 
 /** The canvas of `session`, made and handed to the decode worker once. */
 function sessionCanvas(controller: WatchController, session: number): HTMLCanvasElement {
-  const kept = sessionCanvases.get(controller);
-  if (kept?.session === session) return kept.canvas;
-  const canvas = document.createElement("canvas");
-  canvas.setAttribute("data-scope", "stream-stage");
-  canvas.setAttribute("data-part", "canvas");
-  syncAnatomy(canvas);
-  controller.attachCanvas(canvas, session);
-  sessionCanvases.set(controller, { session, canvas });
-  return canvas;
+  let kept = sessionCanvases.get(controller);
+  if (kept === undefined) {
+    const canvases = createKeptElement((watch: number) => {
+      const canvas = document.createElement("canvas");
+      canvas.setAttribute("data-scope", "stream-stage");
+      canvas.setAttribute("data-part", "canvas");
+      syncAnatomy(canvas);
+      controller.attachCanvas(canvas, watch);
+      return canvas;
+    }, (canvas) => canvas.remove());
+    // A watch that ended (or gave way to the next) lets its canvas go: the worker draws to the next.
+    controller.subscribe(() => {
+      const state = controller.getState();
+      canvases.keepOnly(state.phase === "idle" ? null : state.session);
+    });
+    sessionCanvases.set(controller, canvases);
+    kept = canvases;
+  }
+  return kept.take(session);
 }
 
 /**
