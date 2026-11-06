@@ -328,7 +328,6 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
           row,
           status,
           { label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" },
-          "inline",
           enCatalog.scopedSpaces,
           {
             composer: enCatalog.composer,
@@ -377,7 +376,6 @@ describe("a pending row (a send the queue still holds, MC3 finding F2)", () => {
       row,
       { state: "failed", errorCode: "scoped_network_unavailable", confirmationId: null },
       { label: "12:00", dateTime: "2023-11-14T22:13:20.000Z" },
-      "inline",
       enCatalog.scopedSpaces,
       {
         composer: enCatalog.composer,

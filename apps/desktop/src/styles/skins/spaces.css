@@ -274,14 +274,6 @@
       letter-spacing: var(--hub-type-meta-tracking);
     }
 
-    /* .mstatus: right 22, bottom 5 */
-    .hub-scope-message-row.hub-part-meta {
-      position: absolute;
-      inset-block-end: 5px;
-      inset-inline-end: 22px;
-      padding: 0;
-    }
-
     /* .cfoot: the reserved footer line sits in the bottom gutter; the composer starts and ends on
        the messages' avatar inset (0.0.1 test #108). */
     .hub-scope-space-composer.hub-part-root {
@@ -787,7 +779,7 @@
     }
 
     /* .tick: 16 px, 6 after the text, in text-lo; delivered in neon */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -3px;
       color: var(--night-text-lo, var(--hub-text-tertiary));
@@ -1221,7 +1213,7 @@
     }
 
     .hub-scope-message-row.hub-part-row {
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: minmax(0, 1fr);
       column-gap: 0;
       max-inline-size: 700px;
       padding: 2px 10px;
@@ -1244,7 +1236,7 @@
     }
 
     /* .tick: 6 after the text, lowered 3, in ink-3 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -3px;
       color: var(--hub-text-tertiary);
@@ -1713,7 +1705,7 @@
     }
 
     /* .tick: 7 after the text, lowered 3, in text-3 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 2px;
       vertical-align: -3px;
       color: var(--hub-text-tertiary);
@@ -2182,7 +2174,7 @@
     }
 
     /* .tick: 6 after the text, lowered 2, in ink-400 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       margin-inline-start: 1px;
       vertical-align: -2px;
       color: var(--hub-text-tertiary);
@@ -2701,7 +2693,7 @@
     }
 
     /* .st: the tick and "SENT" (micro caps), 8 after the text, lowered 3 */
-    .hub-scope-message-row.hub-part-meta[data-placement="inline"] {
+    .hub-scope-message-row.hub-part-meta {
       gap: 5px;
       align-items: center;
       margin-inline-start: 3px;
@@ -2710,11 +2702,10 @@
       white-space: nowrap;
     }
 
-    /* The state in words on the newest message only (#mLast), and only where the tick runs on in
-       the text's line: the end column (a message of files only) has room for the tick alone. */
+    /* The state in words on the newest message only (#mLast). */
     .hub-scope-timeline.hub-part-item:last-child
       .hub-scope-message-row.hub-part-row:last-child
-      .hub-scope-message-row.hub-part-meta[data-placement="inline"]
+      .hub-scope-message-row.hub-part-meta
       .hub-scope-space-message.hub-part-tick-label {
       display: inline;
     }

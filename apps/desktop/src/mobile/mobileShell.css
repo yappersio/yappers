@@ -28,6 +28,8 @@
   .mobile-shell[data-platform="mobile"] .mobile-header[data-search="open"] .mobile-header-search { flex: 1; background: var(--hub-surface-reading-solid); border-radius: var(--mobile-radius-control); }
   .mobile-shell[data-platform="mobile"] .mobile-header-search [data-mobile-host="mobileSearch"] { inline-size: 100%; block-size: 48px; min-inline-size: 0; }
   /* MobileTabHeader reveals search from its icon side with clipping and opacity. */
+  /* No Space yet: the Spaces tab's "+" wears the look's accent (0.0.1 test #116). */
+  .mobile-shell[data-platform="mobile"] [data-mobile-action="space-actions"][data-empty] { color: var(--hub-accent); background: color-mix(in srgb, var(--hub-accent) 14%, transparent); border-radius: var(--mobile-radius-control); }
   .mobile-shell[data-platform="mobile"] .mobile-tab-search { display: flex; align-items: center; inline-size: 100%; min-inline-size: 0; block-size: 100%; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-root { position: static; display: flex; inline-size: 100%; min-inline-size: 0; block-size: 48px; min-block-size: 48px; max-block-size: 48px; margin: 0; padding: 0; }
   .mobile-shell[data-platform="mobile"] .mobile-header-search .hub-scope-space-search-field.hub-part-trigger { display: grid; place-items: center; inline-size: 48px; min-inline-size: 48px; block-size: 48px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--mobile-header-ink, var(--hub-text-body)); }

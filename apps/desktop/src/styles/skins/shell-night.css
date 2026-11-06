@@ -1604,11 +1604,6 @@
   inset: var(--hub-space-0-5) var(--hub-space-0-5) auto auto;
 }
 
-.hub-exp-night .hub-scope-switcher[data-presentation="empty"] [data-action] {
-  inline-size: max-content;
-  padding-inline: var(--hub-space-2);
-}
-
 /* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */
 .hub-exp-night {
   --hub-titlebar-hit-radius: var(--night-radius-nav);

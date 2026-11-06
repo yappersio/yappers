@@ -964,7 +964,7 @@ async function capture(browser, group, options, defects, notes) {
           const root = document.querySelector('[data-region="switcher"]');
           if (!root) return null;
           const boxes = [];
-          for (const node of root.querySelectorAll('[data-switcher-item],[data-part="label"],[data-dock-action-name]')) {
+          for (const node of root.querySelectorAll('[data-switcher-item],[data-part="label"]')) {
             if (node.closest('[data-far]') || !node.checkVisibility({ opacityProperty:true })) continue;
             const r = node.getBoundingClientRect();
             let left=r.left, right=r.right, top=r.top, bottom=r.bottom;

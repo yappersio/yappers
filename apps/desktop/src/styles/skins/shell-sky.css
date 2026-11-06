@@ -338,17 +338,15 @@
   /* The glass material (the mockup's `.glass`): the baked copy of the world shows through
      the translucent paper (WorldBackdrop's glass layer). */
 
-  :is(
-      .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark,
-      .hub-scope-sysnav.hub-part-root,
-      .hub-scope-window-controls.hub-part-root
-    ) {
+  :is(.hub-scope-sysnav.hub-part-root, .hub-scope-window-controls.hub-part-root) {
     border: var(--hub-line-width) solid var(--sky-line-glass);
     background: var(--hub-surface-chrome);
     box-shadow: var(--sky-shadow-glass);
   }
 
-  /* The home window (`.gbtn.home-btn`). */
+  /* The home window (`.gbtn.home-btn`): the logo stands on the sky at the header's control
+     height, and the glass comes with hover and focus, as on the other glass buttons (0.0.1 test
+     #130: a white disc at rest read as a stray button). */
   .hub-scope-shell.hub-part-brand {
     gap: var(--hub-space-2);
     padding-inline-end: 0;
@@ -359,13 +357,19 @@
     place-items: center;
     width: var(--hub-header-control-h);
     height: var(--hub-header-control-h);
+    border: var(--hub-line-width) solid transparent;
     border-radius: var(--hub-radius-avatar);
     color: var(--hub-text-secondary);
     transition: transform var(--hub-motion-control) var(--hub-ease-standard);
   }
 
-  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:hover {
+  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:is(:hover, :focus-visible) {
+    border-color: var(--sky-line-glass);
     background: var(--sky-glass-strong);
+    box-shadow: var(--sky-shadow-glass);
+  }
+
+  .hub-scope-shell.hub-part-titlebar a.hub-scope-shell.hub-part-wordmark:hover {
     transform: translateY(-1px);
   }
 
@@ -977,7 +981,6 @@
   --sky-header-material: var(--sky-glass-strong);
 }
 :root:is([data-hub-material="solid"], [data-hub-material="tinted"]).hub-exp-sky :is(
-  .hub-scope-shell.hub-part-titlebar .hub-scope-shell.hub-part-wordmark,
   .hub-scope-shell.hub-part-brand [data-shell-part="drawer-toggle"],
   .hub-scope-sysnav.hub-part-root, .hub-scope-window-controls.hub-part-root,
   .hub-scope-status-pill.hub-part-root
@@ -1515,23 +1518,6 @@
     position: absolute;
     max-width: none;
   }
-}
-
-.hub-exp-sky .hub-scope-switcher[data-presentation="empty"] [data-switcher-item] {
-  border-radius: var(--hub-radius-pill);
-  background: var(--hub-surface-chrome);
-}
-
-.hub-exp-sky .hub-scope-switcher[data-presentation="empty"] .hub-part-thumb {
-  position: static;
-  border: 0;
-  inline-size: 100%;
-  block-size: 100%;
-}
-
-.hub-exp-sky [data-presentation="empty"] .hub-part-thumb-frame {
-  inline-size: var(--hub-space-5);
-  block-size: var(--hub-space-5);
 }
 
 /* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */

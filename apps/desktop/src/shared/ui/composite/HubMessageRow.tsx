@@ -10,10 +10,10 @@ import { anatomyProps } from "../anatomy";
 // an overlay at the row's top-end corner and takes no space; it mounts with the row's first
 // pointer or focus and then stays, so a timeline renders none of its rows' buttons and pickers
 // up front; the gutter (the
-// group's avatar column) shows a continuation row's time on hover and the
-// meta column holds the delivery tick, both in fixed boxes, so no state
-// change moves the text. With `metaPlacement="inline"` the tick instead
-// follows the text (after the edited marker), as some concepts draw it. Own-message actions live only in the toolbar
+// group's avatar column) shows a continuation row's time on hover. The
+// delivery tick sits on the content's last line in a fixed box, so no state
+// change moves the text (0.0.1 test #120): after the text (and its edited
+// marker), or beside the last file when the message carries files. Own-message actions live only in the toolbar
 // and the context menu, both supplied by the owner. A marker line above the
 // body (a pinned message) and a reaction bar under it are the owner's too.
 //
@@ -58,8 +58,6 @@ export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "c
   own: boolean;
   /** A `HubDeliveryTick`, or nothing. */
   tick?: ReactNode;
-  /** Where the tick sits: its own column at the row's end (default), or inline after the text. */
-  metaPlacement?: "end" | "inline";
   /** A `HubToolbar` of message actions, shown on hover and focus. */
   toolbar?: ReactNode;
   /** A layer the toolbar opened (a picker) is open: the toolbar stays shown. */
@@ -86,7 +84,6 @@ export function HubMessageRow({
   edited,
   own,
   tick,
-  metaPlacement = "end",
   toolbar,
   actionsOpen = false,
   marker,
@@ -106,20 +103,19 @@ export function HubMessageRow({
 
   const timeId = useId();
   const mainId = useId();
-  const metaId = useId();
   const nameIds = [group?.authorId, time !== undefined ? timeId : group?.timeId].filter(
     (id): id is string => id !== undefined,
   );
   const inlineMeta =
-    (metaPlacement === "inline" || isMobileRuntime()) && tick !== undefined && tick !== null ? (
-      <span id={metaId} data-scope="message-row" data-part="meta" data-placement="inline" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
+    tick !== undefined && tick !== null ? (
+      <span data-scope="message-row" data-part="meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
         {isMobileRuntime() && time && <time className="mobile-inline-message-time" dateTime={time.dateTime}>{time.label}</time>}
         {tick}
       </span>
     ) : null;
   if (isMobileRuntime()) return <MobileChatRow {...mobilePress} {...articleProps} tabIndex={0} time={time} timeId={timeId}
     aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
-    aria-describedby={tick === undefined || tick === null ? mainId : `${mainId} ${metaId}`}
+    aria-describedby={mainId}
     data-scope="message-row" data-part="row" data-key={messageKey} data-kind={content.kind}
     data-own={own || undefined} data-editing={editing || undefined} data-highlighted={highlighted || undefined}
     data-actions-open={actionsOpen || undefined} data-mentioned={mentioned || undefined}>
@@ -134,7 +130,7 @@ export function HubMessageRow({
 
       tabIndex={0}
       aria-labelledby={nameIds.length > 0 ? nameIds.join(" ") : undefined}
-      aria-describedby={tick === undefined || tick === null ? mainId : `${mainId} ${metaId}`}
+      aria-describedby={mainId}
       {...anatomyProps("article", {
 ...(articleProps),
 "data-scope": "message-row",
@@ -145,7 +141,6 @@ export function HubMessageRow({
 "data-editing": editing ? "" : undefined,
 "data-highlighted": highlighted ? "" : undefined,
 "data-mentioned": mentioned ? "" : undefined,
-"data-meta": metaPlacement === "inline" ? "inline" : undefined,
 "data-actions-open": actionsOpen ? "" : undefined,
 "onPointerEnter": (event: PointerEvent<HTMLElement>) => {
         articleProps.onPointerEnter?.(event);
@@ -174,11 +169,6 @@ export function HubMessageRow({
         <MessageRowBody content={content} edited={edited} inlineMeta={inlineMeta} />
         {reactions}
       </div>
-      {metaPlacement === "end" && (
-        <div id={metaId} data-scope="message-row" data-part="meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
-          {tick}
-        </div>
-      )}
       {!isMobileRuntime() && showToolbar && (
         <div data-scope="message-row" data-part="toolbar" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-toolbar">
           {toolbar}
@@ -195,7 +185,7 @@ function MessageRowBody({
 }: {
   content: MessageRowContent;
   edited: ReactNode;
-  /** The inline tick, after the text (or after the attachments without text). */
+  /** The tick, after the text, or beside the last file when the message has files. */
   inlineMeta: ReactNode;
 }) {
   const editedMarker =
@@ -208,16 +198,19 @@ function MessageRowBody({
   switch (content.kind) {
     case "available": {
       const hasText = content.text !== null && content.text.length > 0;
-      const attachmentMeta = !hasText && content.attachments !== undefined && inlineMeta !== null;
+      // The files come last: the tick sits on their last line, by the last file.
+      const attachmentMeta = content.attachments !== undefined && inlineMeta !== null;
+      const textMeta = attachmentMeta ? null : inlineMeta;
+      const attachmentEdited = !hasText && attachmentMeta;
       // What follows the last line of text, on that line. A real space before each part, so the
       // text and the marker never run together when read out.
       const trailing =
-        editedMarker === null && inlineMeta === null ? null : (
+        editedMarker === null && textMeta === null ? null : (
           <>
             {editedMarker === null ? null : " "}
             {editedMarker}
-            {inlineMeta === null ? null : " "}
-            {inlineMeta}
+            {textMeta === null ? null : " "}
+            {textMeta}
           </>
         );
       return (
@@ -241,11 +234,13 @@ function MessageRowBody({
           )}
           {content.attachments !== undefined && (
             <div data-scope="message-row" data-part="attachments" data-inline-meta={attachmentMeta ? "" : undefined} className="hub-has-scope hub-scope-message-row hub-has-part hub-part-attachments">
-              {attachmentMeta ? (
-                <div data-scope="message-row" data-part="attachment-cards" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-attachment-cards">{content.attachments}</div>
-              ) : content.attachments}
-              {attachmentMeta && editedMarker}
-              {attachmentMeta && inlineMeta}
+              {content.attachments}
+              {attachmentMeta && (
+                <span data-scope="message-row" data-part="attachment-meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-attachment-meta">
+                  {attachmentEdited && editedMarker}
+                  {inlineMeta}
+                </span>
+              )}
             </div>
           )}
           {!hasText &&
@@ -256,7 +251,7 @@ function MessageRowBody({
                 {content.emptyLabel}
               </p>
             )}
-          {!hasText && !attachmentMeta && editedMarker}
+          {!hasText && !attachmentEdited && editedMarker}
           {!hasText && !attachmentMeta && inlineMeta}
         </>
       );

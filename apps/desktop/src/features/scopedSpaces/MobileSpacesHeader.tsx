@@ -1,4 +1,4 @@
-import { ArrowDownUp, LogIn, Plus } from "lucide-react";
+import { ArrowDownUp, Link2, Plus } from "lucide-react";
 import { useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -18,13 +18,15 @@ export interface MobileSpacesHeaderProps {
   onSortChange(sort: ScopedDashboardSort): void;
   onCreate(): void;
   onJoin(): void;
+  /** No Space yet: "+" wears the look's accent, where a new person starts (0.0.1 test #116). */
+  empty?: boolean;
 }
 
 /**
  * The phone's Spaces tab tools in the shared app bar: search, sort and "+" (Create, Join). The same
  * bar with or without Spaces (0.0.1 mobile m9: a fresh account must still reach Create and Join).
  */
-export function MobileSpacesHeader({ query, onQueryChange, sort, onSortChange, onCreate, onJoin }: MobileSpacesHeaderProps) {
+export function MobileSpacesHeader({ query, onQueryChange, sort, onSortChange, onCreate, onJoin, empty = false }: MobileSpacesHeaderProps) {
   const { messages } = useI18n();
   const text = messages.scopedSpaces;
   const mobileCopy = useMobileCopy();
@@ -39,9 +41,9 @@ export function MobileSpacesHeader({ query, onQueryChange, sort, onSortChange, o
       icon={<ArrowDownUp size={22} />} data-mobile-action="space-sort" /> }} />
     <HubMenu label={mobileCopy.spaceActions} items={[
       { id: "create", label: text.createSpace, icon: <Plus size={22} />, onSelect: onCreate },
-      { id: "join", label: text.joinWithLinkTitle, icon: <LogIn size={22} />, onSelect: onJoin },
+      { id: "join", label: text.joinWithLinkTitle, icon: <Link2 size={22} />, onSelect: onJoin },
     ]} trigger={{ kind: "custom", render: props => <HubIconButton {...props} label={mobileCopy.spaceActions}
-      icon={<Plus size={24} />} data-mobile-action="space-actions" /> }} />
+      icon={<Plus size={24} />} data-mobile-action="space-actions" data-empty={empty ? "" : undefined} /> }} />
   </>} />;
 }
 
@@ -50,5 +52,5 @@ export function EmptyMobileSpacesHeader({ onCreate, onJoin }: { onCreate(): void
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<ScopedDashboardSort>("activity");
   return <MobileSpacesHeader query={query} onQueryChange={setQuery} sort={sort} onSortChange={setSort}
-    onCreate={onCreate} onJoin={onJoin} />;
+    onCreate={onCreate} onJoin={onJoin} empty />;
 }

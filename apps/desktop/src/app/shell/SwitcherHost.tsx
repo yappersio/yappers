@@ -260,7 +260,7 @@ export function SwitcherHost({ accountId, data, render }: { accountId: string; d
   const names = useMemo(() => items.map((item) => itemName(item)), [items]);
   const joinCounts = useScopedJoins((state) => state.read?.counts);
   const joinRequestCounts = useMemo(() => new Map((joinCounts ?? []).map((entry) => [entry.spaceId, entry.count])), [joinCounts]);
-  const dockActions = useDockActions(root, hasSpaces, `${fitContent}:${currentId}`);
+  const dockActions = useDockActions(root, `${fitContent}:${currentId}`);
   const currentIndex = items.findIndex((item) => item.id === currentId);
   const keyboard = useSwitcherKeyboard(names, Math.max(currentIndex, 0), locale);
 

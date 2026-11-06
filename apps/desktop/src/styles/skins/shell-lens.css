@@ -341,7 +341,7 @@
 
   /* `.lens`: 42 px (the current one 50), a 2 px metal ring, the lens drop; it lifts on hover and
    * presses to 0.94 on the spring. */
-  [data-layout="lens"] [data-presentation="dock"]
+  [data-layout="lens"] :is([data-presentation="dock"], [data-presentation="empty"])
     .hub-scope-switcher.hub-part-item {
     --_lens: 42px;
     display: block;
@@ -1318,16 +1318,6 @@
       border-color: Highlight;
     }
   }
-}
-
-.hub-exp-lens .hub-scope-switcher[data-presentation="empty"] [data-switcher-item][data-action] {
-  padding-inline: var(--hub-space-2);
-  border-radius: var(--hub-radius-control);
-}
-
-.hub-exp-lens [data-presentation="empty"] .hub-scope-switcher.hub-part-thumb-frame {
-  inline-size: var(--hub-space-5);
-  block-size: var(--hub-space-5);
 }
 
 /* The title bar's one control box (titlebar-hit.css, 0.0.1 test #71). */

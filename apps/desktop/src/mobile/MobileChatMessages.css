@@ -24,11 +24,9 @@
   .mobile-chat-row:is([data-mobile-pressed], [data-actions-open], [data-highlighted]) { background: var(--hub-surface-pressed); }
   .mobile-chat-row .hub-scope-message-row.hub-part-body { font: var(--hub-type-body); font-stretch: var(--hub-type-body-stretch); letter-spacing: var(--hub-type-body-tracking); min-inline-size: 0; overflow-wrap: anywhere; }
   .mobile-chat-row .hub-scope-message-markup.hub-part-paragraph { margin-block: 0; }
-  .mobile-chat-row .hub-scope-message-row.hub-part-meta[data-placement="inline"] { display: inline-flex; vertical-align: baseline; margin-inline-start: 4px; inline-size: auto; block-size: auto; white-space: nowrap; }
+  .mobile-chat-row .hub-scope-message-row.hub-part-meta { display: inline-flex; vertical-align: baseline; margin-inline-start: 4px; inline-size: auto; block-size: auto; white-space: nowrap; }
   .mobile-inline-message-time { margin-inline-end: 4px; font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch); letter-spacing: var(--hub-type-caption-tracking); color: var(--hub-text-tertiary); }
-  .mobile-chat-row .hub-scope-message-row:is(.hub-part-attachments, .hub-part-attachment-cards, .hub-part-embeds) { inline-size: 100%; min-inline-size: 0; max-inline-size: 100%; }
+  .mobile-chat-row .hub-scope-message-row:is(.hub-part-attachments, .hub-part-embeds) { inline-size: 100%; min-inline-size: 0; max-inline-size: 100%; }
   .mobile-chat-row .hub-scope-message-row.hub-part-attachments > * { min-inline-size: 0; max-inline-size: 100%; }
-  .mobile-chat-row .hub-scope-message-row.hub-part-attachments[data-inline-meta] { flex-wrap: wrap; }
-  .mobile-chat-row .hub-scope-message-row.hub-part-attachments[data-inline-meta] > .hub-part-attachment-cards { flex: 1 1 100%; }
   .mobile-chat-group :is(.hub-scope-role-badge, .hub-scope-role-badge [data-part="label"]) { text-transform: none; letter-spacing: normal; }
 }

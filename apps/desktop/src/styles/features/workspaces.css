@@ -68,9 +68,14 @@
   .workspace-nav-heading { display:flex; align-items:center; justify-content:space-between; min-width:0; gap:8px; }
   .workspace-nav-heading h2 { margin:0; color:var(--hub-text-tertiary); }
   .workspace-nav { display:flex; flex-direction:column; min-height:0; padding:var(--hub-space-2) var(--hub-space-2) var(--hub-space-4); gap:var(--hub-space-2); }
-  /* The canvases' strip (#111): one scrolling row under the heading, the look's own hover and
-     selected fills (the sidebar rows'), every item one control height; "+" at its end. */
-  .workspace-strip { display:flex; align-items:center; gap:2px; min-width:0; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; padding-block:2px; }
+  /* The canvases' strip (#111, #122): one row under the heading that scrolls sideways (the wheel
+     too, useCanvasStrip), its edges fading where there is more, "+" pinned after it; the look's
+     own hover and selected fills (the sidebar rows'), every item one control height. */
+  .workspace-strip-row { display:flex; align-items:center; gap:2px; min-width:0; }
+  .workspace-strip { display:flex; flex:0 1 auto; align-items:center; gap:2px; min-width:0; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; padding-block:2px; }
+  .workspace-strip[data-scroll-before] { mask-image:linear-gradient(to right, transparent, #000 var(--hub-space-6)); }
+  .workspace-strip[data-scroll-after] { mask-image:linear-gradient(to left, transparent, #000 var(--hub-space-6)); }
+  .workspace-strip[data-scroll-before][data-scroll-after] { mask-image:linear-gradient(to right, transparent, #000 var(--hub-space-6), #000 calc(100% - var(--hub-space-6)), transparent); }
   .workspace-strip::-webkit-scrollbar { display:none; }
   .workspace-strip-item { display:inline-flex; flex:none; align-items:center; gap:var(--hub-space-1-5); min-inline-size:var(--hub-control-sm); block-size:var(--hub-control-sm); padding-inline:var(--hub-space-2); border:0; border-radius:var(--hub-radius-control); background:none; color:var(--hub-text-secondary); cursor:pointer; justify-content:center; }
   .workspace-strip-item:hover { background:var(--hub-surface-hover); color:var(--hub-text-primary); }

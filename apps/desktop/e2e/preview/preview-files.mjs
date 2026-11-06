@@ -312,10 +312,23 @@ export function previewBoundedImage(fileName, bytes) {
   return previewFileBytes(fileName);
 }
 
+/**
+ * The native thumbnail of an image (hub-app's `attachment_thumbnail`): at most 256 px along its
+ * longer edge, never upscaled. A name carrying `<w>x<h>` (`strip-1800x90.png`) gives the source's
+ * size, so the preview shows small, wide and tall pictures; any other is a 1600 x 1000 photo.
+ */
 export function previewThumbnail(fileName, bytes) {
   if (bytes > 8 * 1_048_576 || !/\.(png|jpe?g|jpe|jfif|pjpeg)$/i.test(fileName)) return null;
-  return { bytesBase64: btoa(String.fromCharCode(...previewPng(fileName, 128, 80))),
-    mimeType: "image/png", width: 128, height: 80 };
+  const named = /(\d+)x(\d+)/.exec(fileName);
+  const [sourceWidth, sourceHeight] = named === null ? [1_600, 1_000] : [Number(named[1]), Number(named[2])];
+  const scale = Math.min(1, 256 / sourceWidth, 256 / sourceHeight);
+  const width = Math.max(1, Math.round(sourceWidth * scale));
+  const height = Math.max(1, Math.round(sourceHeight * scale));
+  const png = previewPng(fileName, width, height);
+  let binary = "";
+  // In slices: one call spreading a whole picture's bytes would pass too many arguments.
+  for (let at = 0; at < png.length; at += 8_192) binary += String.fromCharCode(...png.subarray(at, at + 8_192));
+  return { bytesBase64: btoa(binary), mimeType: "image/png", width, height };
 }
 
 export function previewSafety(fileName) {

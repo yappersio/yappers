@@ -86,7 +86,7 @@ export function collectHeaderContent() {
   }
   const empty = '[data-presentation="empty"] [data-switcher-item]';
   for (const button of header.querySelectorAll(empty)) {
-    const label = button.querySelector('[data-dock-action-name], [data-part="label"]');
+    const label = button.querySelector('[data-part="label"]');
     const glyph = button.querySelector('[data-part="thumb-frame"], svg');
     if (!label || !glyph || !visible(label)) continue;
     const text = rect(label), icon = rect(glyph), control = rect(button);

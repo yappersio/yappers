@@ -65,9 +65,10 @@
   .hub-scope-switcher.hub-part-voice { inset-block-end: 0; }
   .hub-scope-switcher.hub-part-item[data-join-requests]::before {
     inset-block-start: var(--hub-space-1); inset-inline-start: var(--hub-space-1); }
-  .hub-scope-switcher.hub-part-actions .hub-part-item,
-  .hub-scope-switcher[data-presentation="empty"] .hub-part-item {
-    block-size: var(--hub-header-control-h); flex-direction: row; }
+  /* "+" and its join are square header controls, not Space-wide tiles (0.0.1 test #116). */
+  .hub-scope-switcher.hub-part-actions .hub-part-item[data-switcher-item] {
+    inline-size: var(--hub-header-control-h); block-size: var(--hub-header-control-h);
+    justify-content: center; padding: 0; }
   .hub-scope-switcher .hub-part-item:hover {
     background-image: var(--terminal-checker);
     background-size: var(--hub-space-1) var(--hub-space-1); }

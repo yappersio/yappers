@@ -2,23 +2,28 @@
   /*
    * The voice room's content edges (`--voice-room-inset`, and `--voice-room-inset-end` where the
    * header ends on the shell's own control; each look's in skins/voice.css): the call bar's
-   * content, the grid, a focused picture and the strip all start and end on the stage header's. The call bar spans the stage as the header does, out of the notice
-   * slot's own padding.
+   * content, the grid, a focused picture and the strip all start and end on the stage header's.
    */
   .call-strip {
     display:flex;
     align-items:center;
     gap:var(--hub-space-2);
     min-inline-size:0;
-    /* The notice slot's own block padding below the bar would double the room's one gap. */
-    margin-inline:calc(-1 * var(--hub-space-3));
-    margin-block-end:calc(-1 * var(--hub-space-2));
     padding-block:var(--hub-space-1);
     padding-inline:var(--voice-room-inset,var(--hub-space-2))
       var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
     color:var(--hub-text-body);
     background:var(--hub-surface-reading-solid);
     border-block-end:1px solid var(--hub-line-default);
+  }
+  /* Over the stage the call bar is the page frame's own first row (0.0.1 test #126): the frame's
+   * surface, radius and edges, with one divider under it; never a second panel laid over the
+   * frame's corners. The notice slot gives it its whole width. */
+  .hub-scope-shell.hub-part-notice:has(.call-strip) {
+    padding:0;
+  }
+  .hub-scope-shell.hub-part-notice .call-strip {
+    background:transparent;
   }
   .call-strip-summary {
     display:flex;
