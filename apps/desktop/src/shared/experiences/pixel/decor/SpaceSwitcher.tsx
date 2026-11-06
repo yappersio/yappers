@@ -2,12 +2,12 @@ import { anatomyProps } from "../../../ui/anatomy";
 // Natural sign widths keep names readable without changing the skyline art.
 // Per-entry horizon positions follow scroll; create and join remain pinned.
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { useStore } from "zustand";
 
 import type { SwitcherItem, SwitcherSpaceItem } from "../../../../app/shell/switcherModel";
 import { useSwitcherItem } from "../../../../app/shell/useSwitcherItem";
-import { switcherSections, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
+import { switcherSections, useShownInSwitcher, useSwitcherScroller } from "../../../../app/shell/useSwitcherScroller";
 import { useSpaceIconUrl } from "../../../../features/scopedSpaces/spaceImages";
 import { useI18n } from "../../../../i18n/I18nProvider";
 import { FolderArtGlyph, folderTintStyle } from "../../../../features/dock/FolderArt";
@@ -74,7 +74,8 @@ function actionCentres(items: readonly SwitcherItem[]): { xs: number[]; width: n
 // ---------------------------------------------------------------------------
 // The lit cells' stepped blink and the equaliser (ambient).
 
-function useLitCells(ref: RefObject<Element | null>) {
+function LitCells({ host }: { host: Element }) {
+  const ref = useMemo(() => ({ current: host }), [host]);
   useAmbientLoop("beacon", ref, (element, mode) => {
     const slow = mode === "slow";
     const loops: Animation[] = [];
@@ -88,18 +89,23 @@ function useLitCells(ref: RefObject<Element | null>) {
     }
     return loops;
   });
+  return null;
 }
 
-/** A landmark sprite whose lit cells blink (a loop only where it has lit cells). */
-function LandmarkArt({ sprite, still = false }: { sprite: LandmarkSprite; still?: boolean }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  useLitCells(ref);
+/**
+ * A landmark sprite whose lit cells blink (a loop only where it has lit cells, and only while the
+ * street shows it: a scrolled-away landmark stands still).
+ */
+const LandmarkArt = memo(function LandmarkArt({ sprite, still = false }: { sprite: LandmarkSprite; still?: boolean }) {
+  const [element, setElement] = useState<HTMLSpanElement | null>(null);
+  const shown = useShownInSwitcher(still ? null : element);
   return (
-    <span ref={still ? undefined : ref} data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
+    <span ref={setElement} data-scope="switcher" data-part="thumb" className="hub-has-scope hub-scope-switcher hub-has-part hub-part-thumb">
       <PixelSprite sprite={sprite} />
+      {!still && shown && element !== null && <LitCells host={element} />}
     </span>
   );
-}
+});
 
 /**
  * A Space's uploaded icon (test round 1, T9) as a small square on its sign. Pixel City draws a
@@ -108,7 +114,7 @@ function LandmarkArt({ sprite, still = false }: { sprite: LandmarkSprite; still?
 function IconChip({ spaceId }: { spaceId: string }) {
   const url = useSpaceIconUrl(spaceId);
   if (url === null) return null;
-  return <img data-scope="switcher" data-part="icon" src={url} alt="" draggable={false} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-icon" />;
+  return <img data-scope="switcher" data-part="icon" src={url} alt="" decoding="async" draggable={false} className="hub-has-scope hub-scope-switcher hub-has-part hub-part-icon" />;
 }
 
 function LiveBars() {
@@ -389,8 +395,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
     },
     [baseOf, start],
   );
-  const contentKey = useMemo(() => ({ items, status, width }), [items, status, width]);
-  useSwitcherScroller(list, { orientation, currentId, contentKey, onScroll: restand });
+  useSwitcherScroller(list, { orientation, currentId, onScroll: restand });
   const buildings = useBarBuildings(props.accountId, items.filter((item): item is SwitcherSpaceItem => item.kind === "space"));
 
   return (

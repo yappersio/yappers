@@ -1,6 +1,8 @@
 // The bitmap texture cache (design-system 5.3.4). Keys are
 // `(look, kind, placeKey, width, height, dpr)`; owned decoded pixels have a
-// 64 MiB desktop / 32 MiB mobile budget. Pinned textures stay, and full
+// 64 MiB desktop / 32 MiB mobile budget, less on a device that reports little
+// memory, and are trimmed to a quarter of it when the app is hidden. Pinned
+// textures stay, and full
 // worlds plus their derived copies share an explicit two-group LRU. The
 // cache keeps its bitmaps: a layer shows one by `draw()` into a 2D canvas or
 // through a `bitmaprenderer` canvas fed with `cloneForRenderer()`, never by
@@ -8,6 +10,7 @@
 // transfer would detach it). On an experience switch every texture of
 // another look is released once its holders finish.
 
+import { deviceMemory, memoryScaledBudget } from "../../browser/deviceMemory";
 import type { LookId } from "../../theme/experiences";
 import type { TextureCache } from "../../theme/themePack";
 
@@ -32,6 +35,8 @@ declare module "../../theme/themePack" {
     pin(key: string): () => void;
     /** Releases every texture of a look other than `look` (the experience switch). */
     releaseExcept(look: LookId): void;
+    /** Evicts the least recently used unpinned textures down to `bytes` (the app hidden). */
+    trim(bytes: number): void;
     /** Owned decoded bytes, including originals retired under active pins. */
     bytes(): number;
     /** Called on put/release and final deferred disposal; returns the unsubscribe function. */
@@ -73,9 +78,12 @@ export type TexturePlatform = "desktop" | "mobile";
 export const TEXTURE_BUDGET_BYTES = 64 * 1024 * 1024;
 export const MOBILE_TEXTURE_BUDGET_BYTES = 32 * 1024 * 1024;
 const WORLD_GROUP_LIMIT = 2;
+/** The share of its budget the cache keeps while the app is hidden. */
+const HIDDEN_BUDGET_SHARE = 0.25;
 
-export function textureBudgetForPlatform(platform: TexturePlatform): number {
-  return platform === "mobile" ? MOBILE_TEXTURE_BUDGET_BYTES : TEXTURE_BUDGET_BYTES;
+/** The platform's budget, scaled down where the device reports little memory (`deviceMemory`). */
+export function textureBudgetForPlatform(platform: TexturePlatform, memory: number | null = null): number {
+  return memoryScaledBudget(platform === "mobile" ? MOBILE_TEXTURE_BUDGET_BYTES : TEXTURE_BUDGET_BYTES, memory);
 }
 
 /** Platform evidence only; window size and pointer capability are not a device classification. */
@@ -93,6 +101,8 @@ export interface TextureMetadata {
 export interface TextureCacheOptions {
   budgetBytes?: number;
   platform?: TexturePlatform;
+  /** The device's memory in GiB (`navigator.deviceMemory`), when it reports one. */
+  memory?: number | null;
   /** Copies a bitmap (`createImageBitmap`); injected by tests. */
   clone?: (bitmap: ImageBitmap) => Promise<ImageBitmap>;
 }
@@ -109,7 +119,7 @@ export function bitmapBytes(bitmap: { width: number; height: number }): number {
 }
 
 export function createTextureCache(options: TextureCacheOptions = {}): TextureCache {
-  const budget = options.budgetBytes ?? textureBudgetForPlatform(options.platform ?? "desktop");
+  const budget = options.budgetBytes ?? textureBudgetForPlatform(options.platform ?? "desktop", options.memory);
   const clone = options.clone ?? ((bitmap: ImageBitmap) => createImageBitmap(bitmap));
   // Map order is recency order: the first entry is the least recently used.
   const entries = new Map<string, Entry>();
@@ -177,7 +187,7 @@ export function createTextureCache(options: TextureCacheOptions = {}): TextureCa
     }
   };
 
-  const evict = (keep: string) => {
+  const evict = (keep: string, limit = budget) => {
     const keepGroup = entries.get(keep)?.worldGroup;
     for (const group of groups.keys()) {
       if (groups.size <= WORLD_GROUP_LIMIT) break;
@@ -185,7 +195,7 @@ export function createTextureCache(options: TextureCacheOptions = {}): TextureCa
       dropGroup(group);
     }
     for (const [key, entry] of entries) {
-      if (owned <= budget) return;
+      if (owned <= limit) return;
       if (key === keep || protectedEntry(key, entry)) continue;
       if (entry.worldGroup === undefined) drop(key, entry);
       else if (entry.worldGroup !== keepGroup) dropGroup(entry.worldGroup);
@@ -299,6 +309,11 @@ export function createTextureCache(options: TextureCacheOptions = {}): TextureCa
       }
       if (changed) notify();
     },
+    trim(bytes) {
+      const beforeBytes = owned;
+      evict("", bytes);
+      if (owned !== beforeBytes) notify();
+    },
     bytes: () => owned,
     subscribe(listener) {
       listeners.add(listener);
@@ -307,7 +322,16 @@ export function createTextureCache(options: TextureCacheOptions = {}): TextureCa
   };
 }
 
+const appPlatform = texturePlatformForAgent(typeof navigator === "undefined" ? undefined : navigator);
+const appBudget = textureBudgetForPlatform(appPlatform, deviceMemory());
+
 /** The app's one texture cache. */
-export const textures: TextureCache = createTextureCache({
-  platform: texturePlatformForAgent(typeof navigator === "undefined" ? undefined : navigator),
-});
+export const textures: TextureCache = createTextureCache({ budgetBytes: appBudget });
+
+// A hidden app keeps only its most recent textures: the system may reclaim a background webview's
+// memory, and what is gone is baked again on the way back.
+if (typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) textures.trim(appBudget * HIDDEN_BUDGET_SHARE);
+  });
+}

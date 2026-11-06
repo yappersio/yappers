@@ -117,7 +117,7 @@ function SpaceLens({ item }: { item: SwitcherSpaceItem }) {
           {item.code}
         </span>
       ) : (
-        <img data-scope="horizon-beacon" data-part="picture" src={picture} alt="" draggable={false} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-picture" />
+        <img data-scope="horizon-beacon" data-part="picture" src={picture} alt="" decoding="async" draggable={false} className="hub-has-scope hub-scope-horizon-beacon hub-has-part hub-part-picture" />
       )}
     </span>
   );

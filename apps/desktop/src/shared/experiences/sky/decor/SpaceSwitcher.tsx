@@ -3,7 +3,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // activation and scrolling; pinned actions stay outside the scrolling row.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { useI18n } from "../../../../i18n/I18nProvider";
@@ -228,8 +228,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const { items, currentId, orientation, status } = props;
   const currentIndex = currentId === null ? -1 : items.findIndex((item) => item.id === currentId);
   const { places, actions } = switcherSections(items);
-  const contentKey = useMemo(() => ({ items, status }), [items, status]);
-  useSwitcherScroller(list, { orientation, currentId, contentKey });
+  useSwitcherScroller(list, { orientation, currentId });
 
   // A change of the current window moves the windows after it: they glide there instead. The
   // shift is known without reading layout (the current window's box is 6 px wider). The pinned

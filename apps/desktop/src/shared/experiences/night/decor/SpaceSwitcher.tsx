@@ -21,7 +21,7 @@ import { anatomyProps } from "../../../ui/anatomy";
 // bakes at idle, so a travel never waits for it.
 
 import { Link2, Plus, RotateCcw } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
 import { useStore } from "zustand";
 
 import type { SwitcherItem } from "../../../../app/shell/switcherModel";
@@ -220,8 +220,7 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const windowSize = useSyncExternalStore(windowSizeStore.subscribe, windowSizeStore.getSnapshot, windowSizeStore.getSnapshot);
   const positions = useRef(new Map<string, number>());
   const { places, actions } = switcherSections(items);
-  const contentKey = useMemo(() => ({ items, status }), [items, status]);
-  useSwitcherScroller(list, { orientation, currentId, contentKey });
+  useSwitcherScroller(list, { orientation, currentId });
 
   // A badge came, went or changed: the stations after it glide from where they were (FLIP).
   const badges = items.map(badgeOf).join("|");

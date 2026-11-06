@@ -15,7 +15,7 @@ export function LinkPlayerPoster({ title, provider, glyph, thumbnail = null, lab
       className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-play"
     >
       {thumbnail !== null && <img data-scope="link-embed" data-part="poster-image"
-        src={thumbnail} alt="" draggable={false}
+        src={thumbnail} alt="" decoding="async" loading="lazy" draggable={false}
         className="hub-has-scope hub-scope-link-embed hub-has-part hub-part-poster-image"
       />}
       <span data-scope="link-embed" data-part="provider-glyph" aria-hidden="true"

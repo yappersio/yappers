@@ -152,10 +152,9 @@ export function SpaceSwitcher(props: SpaceSwitcherProps) {
   const list = useRef<HTMLUListElement>(null);
   const { items, currentId, orientation, status } = props;
   const { places, actions } = switcherSections(items);
-  const contentKey = useMemo(() => ({ items, status }), [items, status]);
   const wholeItems = getThemePack(appliedAppearanceStore.getState().effective.experience)
     .headerDockPriority === "names";
-  useSwitcherScroller(list, { orientation, currentId, contentKey,
+  useSwitcherScroller(list, { orientation, currentId,
     onScroll: wholeItems ? scroller => {
       const bounds = scroller.getBoundingClientRect();
       const entries = [...scroller.children].map(node => ({ node,

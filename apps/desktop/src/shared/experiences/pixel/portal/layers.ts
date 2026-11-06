@@ -110,17 +110,22 @@ function layer(doc: Document, tag: string, part: string): HTMLElement {
   return element;
 }
 
-/** The canvas the worker draws on, over the covered area, one pixel per device pixel. */
+/**
+ * The canvas the worker draws on, over the covered area: one pixel per CSS pixel, scaled up to the
+ * screen's pixels without smoothing. Every block, cell, dot and bevel lies on whole CSS pixels, so
+ * the mosaic shows as drawn at any density, at a fraction of the pixels a frame fills.
+ */
 export function canvasLayer(ctx: PortalContext, area: Area): HTMLCanvasElement {
   const canvas = ctx.root.ownerDocument.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(area.w * ctx.viewport.dpr));
-  canvas.height = Math.max(1, Math.round(area.h * ctx.viewport.dpr));
+  canvas.width = Math.max(1, Math.round(area.w));
+  canvas.height = Math.max(1, Math.round(area.h));
   canvas.setAttribute(PORTAL_LAYER_ATTRIBUTE, "");
   canvas.setAttribute("aria-hidden", "true");
   canvas.dataset.scope = "pixel-portal";
   canvas.dataset.part = "canvas";
   syncAnatomy(canvas);
-  Object.assign(canvas.style, { left: `${area.x}px`, top: `${area.y}px`, width: `${area.w}px`, height: `${area.h}px` });
+  Object.assign(canvas.style, { left: `${area.x}px`, top: `${area.y}px`, width: `${area.w}px`, height: `${area.h}px`,
+    imageRendering: "pixelated" });
   ctx.root.append(canvas);
   return canvas;
 }

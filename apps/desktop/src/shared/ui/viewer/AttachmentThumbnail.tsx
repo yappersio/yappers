@@ -77,7 +77,7 @@ export function AttachmentThumbnail({ identity: sourceIdentity, fileName, mediaT
     <span ref={root} data-scope="attachment-thumbnail" data-part="root" aria-hidden="true"
       className="hub-has-scope hub-scope-attachment-thumbnail hub-has-part hub-part-root"
     >
-      {url !== null && !failed && visible && observed.current ? <img src={url} alt="" onError={() => {
+      {url !== null && !failed && visible && observed.current ? <img src={url} alt="" decoding="async" onError={() => {
         attempt.current.terminal = true; releaseImageUrl(url); setUrl(null); setFailed(true);
       }} /> : children}
     </span>

@@ -83,7 +83,9 @@ export class PageEffects {
     this.current = effect;
     if (before) {
       edge.append(before); cover.append(edge); this.host.append(cover);
-      restoreSnapshot(before);
+      // Scrolled once the caller's commit is done, so the copy is laid out with the new page in
+      // one pass rather than forced on its own before the commit changes anything.
+      queueMicrotask(() => { if (!ended) restoreSnapshot(before); });
     }
     return effect;
   }
