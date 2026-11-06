@@ -217,6 +217,37 @@ describe("scoped query store background refresh lifecycle", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("tells no subscriber of a quiet marker over shown data, only of its result or reveal", () => {
+    vi.useFakeTimers();
+    const store = createScopedSpaceQueryStore();
+    const shown = readyList([]);
+    store.getState().replace("spaceList", shown);
+    const notified = vi.fn();
+    store.subscribe(notified);
+    store.getState().replace("spaceList", { ...shown, status: "refreshing", requestGeneration: 2 });
+    expect(notified).not.toHaveBeenCalled();
+    // Fetch actions still read the marker's generation.
+    expect(store.getState().entries.spaceList).toMatchObject({ status: "refreshing", refreshVisible: false, requestGeneration: 2 });
+    vi.advanceTimersByTime(SCOPED_REFRESH_DELAY_MS);
+    expect(notified).toHaveBeenCalledOnce();
+    expect(store.getState().entries.spaceList).toMatchObject({ status: "refreshing", refreshVisible: true, requestGeneration: 2 });
+    store.getState().replace("spaceList", { ...shown, requestGeneration: 2 });
+    expect(notified).toHaveBeenCalledTimes(2);
+  });
+
+  it("tells subscribers of a marker that changes what is shown or leaves an error", () => {
+    const store = createScopedSpaceQueryStore();
+    const shown = readyList([]);
+    store.getState().replace("spaceList", { ...shown, status: "error", errorCode: "failed" });
+    const notified = vi.fn();
+    store.subscribe(notified);
+    store.getState().replace("spaceList", { ...shown, status: "refreshing", requestGeneration: 2 });
+    expect(notified).toHaveBeenCalledOnce();
+    store.getState().replace("spaceList", { ...shown, requestGeneration: 2 });
+    store.getState().replace("spaceList", { ...shown, spaces: [], status: "refreshing", requestGeneration: 3 });
+    expect(notified).toHaveBeenCalledTimes(3);
+  });
+
   it("reveals a slow refresh after one second without reordering cached keys", () => {
     vi.useFakeTimers();
     const store = createScopedSpaceQueryStore();

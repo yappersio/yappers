@@ -614,6 +614,16 @@ export function installTauriMock(initial) {
             readThroughCreatedAtMs: null,
           };
         }
+        case "get_dm_summary_pages": {
+          const configured = conversationPages.find((entry) => entry.beforeSeq === null);
+          return args.peerAccountIds.map((peerAccountId) => ({
+            peerAccountId,
+            page: configured === undefined
+              ? { revision: snapshot.revision, messages: [], nextBeforeSeq: null, readThroughSeq: null, readThroughCreatedAtMs: null }
+              : { ...structuredClone(configured.response), revision: snapshot.revision },
+            errorCode: null,
+          }));
+        }
         case "mark_conversation_read":
           conversationReadCalls.push({
             peerAccountId: args.peerAccountId,

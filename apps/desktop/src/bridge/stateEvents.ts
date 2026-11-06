@@ -50,20 +50,63 @@ export function needsSnapshot(currentRevision: number, eventRevision: number): b
   return eventRevision > currentRevision;
 }
 
-export function listenForInvalidations(
-  onInvalidated: (event: AppInvalidatedEvent) => void,
-): Promise<UnlistenFn> {
-  return listen<unknown>(STATE_CHANGED_EVENT, (event) => {
-    let parsed: AppInvalidatedEvent;
-    try { parsed = parseInvalidation(event.payload); }
-    catch (error) {
-      if (error instanceof BridgeValidationError) {
-        console.error("Invalidation dropped", error);
-        return;
-      }
-      throw error;
+type InvalidationHandler = (event: AppInvalidatedEvent) => void;
+
+/**
+ * Every subscriber shares one native `app-state-changed` listener, which parses each payload once
+ * and hands it on in subscription order. It is listened to while anyone subscribes.
+ */
+const handlers = new Set<{ run: InvalidationHandler }>();
+let shared: Promise<UnlistenFn> | null = null;
+/** The native unlistener once `shared` resolved, so the last unsubscription stops it at once. */
+let sharedStop: UnlistenFn | null = null;
+
+function dispatch(payload: unknown): void {
+  let parsed: AppInvalidatedEvent;
+  try { parsed = parseInvalidation(payload); }
+  catch (error) {
+    if (error instanceof BridgeValidationError) {
+      console.error("Invalidation dropped", error);
+      return;
     }
-    onInvalidated(parsed);
+    throw error;
+  }
+  for (const handler of [...handlers]) {
+    // A handler that throws must not keep the event from the ones after it.
+    try { handler.run(parsed); }
+    catch (error) { queueMicrotask(() => { throw error; }); }
+  }
+}
+
+function stopShared(): void {
+  const stopping = shared, stop = sharedStop;
+  shared = null;
+  sharedStop = null;
+  if (stop !== null) stop();
+  else void stopping?.then((unlisten) => unlisten(), () => undefined);
+}
+
+function startShared(): Promise<UnlistenFn> {
+  const started = listen<unknown>(STATE_CHANGED_EVENT, (event) => dispatch(event.payload));
+  void started.then((unlisten) => { if (shared === started) sharedStop = unlisten; }, () => undefined);
+  return started;
+}
+
+export function listenForInvalidations(onInvalidated: InvalidationHandler): Promise<UnlistenFn> {
+  const handler = { run: onInvalidated };
+  handlers.add(handler);
+  const started = shared ?? (shared = startShared());
+  let stopped = false;
+  const unlisten: UnlistenFn = () => {
+    if (stopped) return;
+    stopped = true;
+    handlers.delete(handler);
+    if (handlers.size === 0 && shared === started) stopShared();
+  };
+  return started.then(() => unlisten, (error: unknown) => {
+    handlers.delete(handler);
+    if (shared === started) shared = null;
+    throw error;
   });
 }
 
@@ -123,4 +166,13 @@ function parseScope(value: unknown): InvalidationScope {
     else assertScopedId(scope[field], field);
   }
   return scope as unknown as InvalidationScope;
+}
+
+/**
+ * A full event that may carry news from elsewhere: an overflow or a lag. A full event after this
+ * device's own command changed only what that command did, which a reader of one Space, the
+ * message clock or the mirror never shows.
+ */
+export function fullFromElsewhere(event: AppInvalidatedEvent): boolean {
+  return event.full && event.fullCause !== "command";
 }

@@ -3,7 +3,7 @@ import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
 import { commandErrorCode } from "../../bridge/commandErrors";
 import { readMirrorSpaces, writeMirrorLimit, writeMirrorSpace, type MirrorSpaceStatus } from "../../bridge/scopedMirrorBridge";
-import { listenForInvalidations } from "../../bridge/stateEvents";
+import { fullFromElsewhere, listenForInvalidations } from "../../bridge/stateEvents";
 import { matchesSessionIdentity, nativeSessionKey, type NativeSessionBinding } from "../../bridge/sessionBinding";
 import { currentSessions } from "../../state/session/currentSession";
 import { deviceRevocationState } from "../devices/deviceRevocationState";
@@ -55,7 +55,7 @@ function hold() {
     const session = currentSessions.subscribe(synchronize), native = deviceRevocationState.subscribe(synchronize);
     let alive = true, unlisten: (() => void) | null = null;
     void listenForInvalidations(event => {
-      if (event.full || event.scopes.some(scope => scope.kind === "mirror")) refreshStatus();
+      if (fullFromElsewhere(event) || event.scopes.some(scope => scope.kind === "mirror")) refreshStatus();
     }).then(stop => { if (alive) unlisten = stop; else stop(); }, () => undefined);
     release = () => { session(); native(); alive = false; unlisten?.(); };
     synchronize();

@@ -8,7 +8,7 @@
 
 use tauri::{AppHandle, State};
 
-use crate::commands::{CommandError, RemoveSpaceAttachmentSelectionFileResponse, emit_revision};
+use crate::commands::{CommandError, RemoveSpaceAttachmentSelectionFileResponse, emit_dm_result};
 use crate::state::{
     AttachmentDownloadProgress, DesktopState, DesktopStateError,
     DiscardSpaceAttachmentSelectionResponse, DmAttachmentSelectionRef, DmExportAttachmentResponse,
@@ -104,16 +104,7 @@ pub async fn dm_send_attachments(
     let result = state
         .dm_send_attachments(peer_account_id, text, reply_to, attachment_selection)
         .await;
-    match result {
-        Ok(response) => {
-            emit_revision(&app, response.revision());
-            Ok(response)
-        }
-        Err(error) => {
-            emit_revision(&app, state.revision());
-            Err(error.into())
-        }
-    }
+    emit_dm_result(&app, &state, result)
 }
 
 #[tauri::command]

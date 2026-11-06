@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { commandErrorCode, getConversationPage, type ContactSnapshot, type ConversationPageResponse } from "../../bridge/backend";
+import { commandErrorCode, type ContactSnapshot, type ConversationPageResponse } from "../../bridge/backend";
+import { getDmSummaryPages } from "../../bridge/dmSummaryBridge";
 import { listenForInvalidations } from "../../bridge/stateEvents";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import { conversationKey, conversationStore } from "./conversationStore";
 import { acceptDmSummary, type DmSummary } from "./dmSummaryModel";
-import { CatchUpQueue, CATCH_UP_READS } from "./catchUpQueue";
+import { CatchUpQueue } from "./catchUpQueue";
 import { SummaryCatchUp, SummaryFreshness, recentSummaryPeers } from "./dmSummaryRefresh";
 
 interface Cache { accountId: string | null; entries: Readonly<Record<string, DmSummary>>; }
@@ -17,6 +18,37 @@ const protectedUntil = new Map<string, number>();
 const visiblePeers = new Map<string, number>();
 /** Counts every notice that could change a summary, also while no screen shows the dmSummaryStore. */
 const freshness = new SummaryFreshness();
+/**
+ * The rows read at once. They go to the backend together, in one `get_dm_summary_pages` call that
+ * answers each with only what a row shows, so a list of friends costs a few calls, not one page of
+ * fifty DMs per friend.
+ */
+const SUMMARY_READS = 16;
+type SummaryWaiter = { resolve(page: ConversationPageResponse): void; reject(error: unknown): void };
+const summaryBatch = new Map<string, SummaryWaiter[]>();
+function summaryPage(peerAccountId: string): Promise<ConversationPageResponse> {
+  return new Promise((resolve, reject) => {
+    const waiting = summaryBatch.get(peerAccountId);
+    if (waiting) waiting.push({ resolve, reject });
+    else summaryBatch.set(peerAccountId, [{ resolve, reject }]);
+    // Every read the queue starts in this turn joins the same call.
+    if (summaryBatch.size === 1 && !waiting) queueMicrotask(flushSummaryPages);
+  });
+}
+function flushSummaryPages() {
+  const taken = new Map(summaryBatch);
+  summaryBatch.clear();
+  if (taken.size === 0) return;
+  getDmSummaryPages([...taken.keys()]).then(rows => {
+    for (const row of rows) {
+      for (const waiter of taken.get(row.peerAccountId) ?? []) {
+        if (row.page !== null) waiter.resolve(row.page); else waiter.reject({ code: row.errorCode });
+      }
+      taken.delete(row.peerAccountId);
+    }
+    for (const waiters of taken.values()) for (const waiter of waiters) waiter.reject({ code: "message_history_failed" });
+  }, error => { for (const waiters of taken.values()) for (const waiter of waiters) waiter.reject(error); });
+}
 /** Visible rows (`ensure`) go first, then the newest conversations, which the list shows on top. */
 const reads = new CatchUpQueue(
   peerAccountId => {
@@ -26,7 +58,7 @@ const reads = new CatchUpQueue(
   },
   peerAccountId => visiblePeers.has(peerAccountId) || (protectedUntil.get(peerAccountId) ?? 0) > Date.now() ? Number.MAX_SAFE_INTEGER
     : dmSummaryStore.getState().entries[peerAccountId]?.updatedAt ?? 0,
-  CATCH_UP_READS, 8,
+  SUMMARY_READS, 8,
 );
 const catchUp = new SummaryCatchUp(
   freshness, reads,
@@ -64,7 +96,7 @@ function load(accountId: string, peerAccountId: string): Promise<void> {
     peerAccountId, preview: null, updatedAt: null, unread: 0, unreadPartial: true, hasHistory: false,
     status: "loading", errorCode: null, revision: -1,
   } } });
-  const request = getConversationPage(peerAccountId, null).then(page => {
+  const request = summaryPage(peerAccountId).then(page => {
     if (captured !== epoch) return;
     accept(accountId, peerAccountId, page);
     if (!dmSummaryStore.getState().entries[peerAccountId]) return;

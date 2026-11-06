@@ -68,6 +68,18 @@ impl PacketDeliveryResponse {
     pub const fn revision(&self) -> u64 {
         self.revision
     }
+
+    /// The peer's account id, lowercase hex.
+    #[must_use]
+    pub fn peer_account_id(&self) -> &str {
+        &self.peer_account_id
+    }
+
+    /// The new delivery's id, lowercase hex.
+    #[must_use]
+    pub fn delivery_id(&self) -> &str {
+        &self.delivery_id
+    }
 }
 
 #[derive(Debug, Serialize)]
