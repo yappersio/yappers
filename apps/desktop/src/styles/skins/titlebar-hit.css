@@ -89,3 +89,54 @@ header.hub-scope-shell.hub-part-titlebar :is(
 ):hover:not(:disabled) {
   color: var(--hub-text-primary);
 }
+
+/* The window's caption buttons (0.0.1 test #148), in every look whose title bar is taller than the
+ * native strip: on the header's centre line, each in the title bar's one control box; close turns
+ * the look's close colour on hover inside its own box. A thin divider stands before them, so the
+ * app's controls and the window's read as two aligned groups. Open Sky keeps its own glass pill. */
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-window-controls.hub-part-root:not(:is(.hub-exp-sky *)) {
+  position: relative;
+  align-self: center;
+  align-items: center;
+  gap: var(--hub-space-0-5);
+  block-size: var(--_hit);
+  margin: 0 var(--hub-space-3) 0 var(--hub-space-2);
+  padding-inline-start: var(--hub-space-2);
+}
+
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-window-controls.hub-part-root:not(:is(.hub-exp-sky *))::before {
+  content: "";
+  position: absolute;
+  inset-block: 25%;
+  inset-inline-start: 0;
+  border-inline-start: var(--hub-line-width, 1px) solid var(--hub-line-default);
+}
+
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize, .hub-part-close):not(
+    :is(.hub-exp-sky *)) {
+  inline-size: var(--_hit);
+  block-size: var(--_hit);
+  border-radius: var(--_hit-radius);
+  background: transparent;
+}
+
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):not(
+    :is(.hub-exp-sky *)):hover {
+  background: var(--_hit-hover);
+}
+
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-window-controls:is(.hub-part-minimize, .hub-part-maximize):not(
+    :is(.hub-exp-sky *)):active {
+  background: var(--_hit-pressed);
+}
+
+header.hub-scope-shell.hub-part-titlebar
+  .hub-scope-window-controls.hub-part-close:not(:is(.hub-exp-sky *)):hover {
+  color: var(--hub-window-close-hover-fg);
+  background: var(--hub-window-close-hover);
+}

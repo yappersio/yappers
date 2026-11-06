@@ -298,21 +298,18 @@
   color: var(--hub-text-secondary);
 }
 
-.hub-scope-space-members.hub-part-you {
-  flex: none;
-}
-
 .hub-scope-space-members.hub-part-role-chips {
+  position: relative;
   display: flex;
-  flex: none;
   align-items: center;
   gap: 4px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .hub-scope-space-members.hub-part-role-chip,
 .hub-scope-space-members.hub-part-role-more {
-  flex: 0 1 auto;
+  flex: none;
   min-width: 0;
   max-width: 120px;
   overflow: hidden;
@@ -333,22 +330,23 @@
   text-transform: none;
 }
 
-.hub-scope-space-members.hub-part-role-chip:is([data-role="owner"], [data-role="admin"]),
-.hub-scope-space-members.hub-part-role-more {
-  flex: none;
-}
-
-.hub-scope-space-members.hub-part-role-more {
-  border: 0;
-  cursor: pointer;
-}
-
 .hub-scope-space-members.hub-part-role-more:focus-visible {
   outline: var(--hub-focus-width) var(--hub-focus-style) var(--hub-focus-ring);
   outline-offset: var(--hub-focus-offset);
 }
 
-/* The status line; the path and round trip are in its tooltip. */
+/* Every pill measured once, out of sight (`RolePills`): the line shows only those that fit. */
+.hub-scope-space-members.hub-part-role-probe {
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: 0;
+  display: flex;
+  gap: inherit;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The status line of a member with no pills; the path and round trip are in the avatar's tooltip. */
 .hub-scope-space-members.hub-part-sub {
   display: flex;
   align-items: center;

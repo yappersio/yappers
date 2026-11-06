@@ -176,8 +176,8 @@
   .group-info-tabs > .hub-scope-tabs.hub-part-content:not([hidden]) { min-block-size: 0; overflow-y: auto;
     overscroll-behavior: contain; padding-block-end: var(--hub-space-3); }
   .group-info-drawer .group-info-tabs > .hub-scope-tabs.hub-part-content:not([hidden]) { min-block-size: 50dvh; }
-  /* A member's row as a Space's member list draws it (test 0.0.1 #131): the avatar as tall as the
-     name's line and the status line together, the role inline after the name. */
+  /* A member's row as a Space's member list draws it (test 0.0.1 #131, #145): the avatar as tall
+     as the name's line and the line under it, the role there, or the status without one. */
   .group-member-list { --member-avatar: 38px; display: grid; gap: var(--hub-space-0-5); }
   .group-member-list > li { display: flex; align-items: center; gap: var(--hub-space-3); min-block-size: var(--hub-layout-person-h);
     padding-inline: var(--hub-space-1); border-radius: var(--hub-radius-row); }
@@ -189,7 +189,7 @@
     font: var(--hub-type-row-title); font-stretch: var(--hub-type-row-title-stretch); letter-spacing: var(--hub-type-row-title-tracking); }
   .group-member-name { display: flex; align-items: center; gap: var(--hub-space-1-5); min-inline-size: 0; }
   .group-member-name > span { min-inline-size: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .group-member-name > .hub-scope-badge { flex: none; }
+  .group-member-role { display: flex; min-inline-size: 0; }
   .group-member-copy > small, .group-person-name > small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
     color: var(--hub-text-secondary); font: var(--hub-type-caption); font-stretch: var(--hub-type-caption-stretch);
     letter-spacing: var(--hub-type-caption-tracking); }

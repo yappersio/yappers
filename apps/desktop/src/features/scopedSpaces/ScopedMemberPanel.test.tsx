@@ -252,15 +252,15 @@ describe("ScopedMemberPanel", () => {
     expect(html).not.toContain('data-part="sync-card"');
     expect(html).not.toContain(locale==="en"?"No live links right now":"Şu an canlı bağlantı yok");
   });
-  it("names every member, marks the owner, and the reader's own row as You on this device", () => {
+  it("names every member, marks the owner, and adds no (you) or This device to the reader's row", () => {
     const html = render(false);
     expect(html).toContain(OWNER_ACCOUNT_ID.slice(0, 12));
     expect(html).toContain(OTHER_ACCOUNT_ID.slice(0, 12));
     expect(html).not.toContain(`>${LOCAL_ACCOUNT_ID.slice(0, 12)}<`);
     expect(rowOf(html, OWNER_ACCOUNT_ID.slice(0, 12))).toMatch(/<span(?=[^>]*data-role="owner")[^>]*>Owner<\/span>/);
     const own = rowOf(html, "You");
-    expect(own).toContain("(you)");
-    expect(own).toContain("This device");
+    expect(own).not.toContain("(you)");
+    expect(own).not.toContain("This device");
   });
 
   it("claims no one online before presence answers: one Members group, no presence dots", () => {

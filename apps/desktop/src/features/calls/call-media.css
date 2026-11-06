@@ -25,6 +25,21 @@
   .hub-scope-shell.hub-part-notice .call-strip {
     background:transparent;
   }
+  /* The call's own row in its own place (0.0.1 test #140): a section of the conversation or the
+   * voice channel, on their surface, the room's edges, one quiet divider under it. */
+  .call-place-bar {
+    display:flex;
+    flex:none;
+    align-items:center;
+    min-inline-size:0;
+    padding-inline:var(--voice-room-inset,var(--hub-space-2))
+      var(--voice-room-inset-end,var(--voice-room-inset,var(--hub-space-2)));
+    color:var(--hub-text-body);
+    border-block-end:1px solid var(--hub-line-subtle);
+  }
+  .call-place-bar .call-strip-summary {
+    min-block-size:var(--hub-control-md);
+  }
   .call-strip-summary {
     display:flex;
     align-items:center;
@@ -294,7 +309,7 @@
     block-size:100%;
     min-block-size:0;
   }
-  .call-chat-layout > :not(.call-expansion) {
+  .call-chat-layout > :not(.call-expansion, .call-place-bar) {
     flex:1;
     min-block-size:120px;
   }

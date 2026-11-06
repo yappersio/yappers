@@ -477,30 +477,19 @@ button.hub-scope-message-group.hub-part-author:hover {
   opacity: 1;
 }
 
-/* The hover unit (#54): a group's header belongs to its first message. Hovering the header or the
- * first message lights both as one full-width band (the header's own layer sits in the group's
- * first grid row, edge to edge); a follow-up message lights only its own row. */
+/* The hover unit (#54, #141): a group's header belongs to its first message. That row's fill and
+ * highlight reach up over the header (`--hub-message-lead`, the first row's offset in the group,
+ * which HubMessageGroup reads), so hovering the header or the message lights one band with the
+ * row's own edges and radius; a follow-up message lights only its own row. */
 .hub-scope-message-group.hub-part-group {
   isolation: isolate;
 }
 
-.hub-scope-message-group.hub-part-group::before {
-  content: "";
-  position: relative;
-  z-index: var(--hub-layer-local-behind);
-  grid-column: 1 / -1;
-  grid-row: 1;
-  margin-inline: calc(-1 * var(--hub-message-pad-inline));
-  margin-block-start: calc(-1 * var(--hub-space-3));
-  background: var(--hub-message-row-hover, var(--hub-surface-hover));
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--hub-motion-micro) var(--hub-ease-standard);
+.hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::before,
+.hub-scope-message-group.hub-part-rows > .hub-scope-message-row.hub-part-row:first-child::after {
+  inset-block-start: calc(-1 * var(--hub-message-lead, 0px));
 }
 
-.hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
-    :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
-  )::before,
 .hub-scope-message-group.hub-part-group:is(:hover, :focus-within):not(
     :has(> .hub-part-rows > .hub-part-row:not(:first-child):is(:hover, :focus-within))
   )
@@ -514,10 +503,14 @@ button.hub-scope-message-group.hub-part-author:hover {
   transition-duration: 0s;
 }
 
-/* The static editing ring (8.2 C); keyboard focus draws its own ring over it. */
-.hub-scope-message-row.hub-part-row[data-editing] {
-  outline: var(--hub-focus-width) solid var(--hub-editing-ring);
-  outline-offset: calc(-1 * var(--hub-focus-width));
+/* The message being edited (8.2 C, test 0.0.1 #146): the row's own band, tinted in the look's
+ * editing colour, with a thin bar on its start edge, as comparable apps mark it; never a frame, so
+ * nothing is left behind when the edit ends. */
+.hub-scope-message-row.hub-part-row[data-editing]::after {
+  border-inline-start: var(--hub-editing-bar, 2px) solid var(--hub-editing-ring);
+  background: color-mix(in srgb, var(--hub-editing-ring) 12%, transparent);
+  opacity: 1;
+  transition-duration: 0s;
 }
 
 /* Focus is the outline alone (no filter ring: a filter on a list item repaints the whole row). */

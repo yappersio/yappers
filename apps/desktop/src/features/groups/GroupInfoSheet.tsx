@@ -141,9 +141,9 @@ export function GroupInfoSheet({ accountId, info, contacts, members, localName, 
         <span className="group-member-copy">
           <span className="group-member-name">
             <span data-user-text="" dir="auto">{nameOf(member)}</span>
-            {role !== null && <HubBadge kind="label" tone="accent" value={role} />}
           </span>
-          <small dir="auto">{member.isLocal ? copy.you : shown?.label ?? ""}</small>
+          {role !== null ? <span className="group-member-role"><HubBadge kind="label" tone="accent" value={role} /></span>
+            : <small dir="auto">{member.isLocal ? messages.spaceAdmin.online : shown?.label ?? ""}</small>}
         </span>
         {items.length > 0 && <HubMenu label={copy.memberActions(nameOf(member))} items={items}
           trigger={{ kind: "icon", icon: <MoreHorizontal size={18} /> }} />}

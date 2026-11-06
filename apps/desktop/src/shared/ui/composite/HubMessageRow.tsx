@@ -68,7 +68,7 @@ export interface HubMessageRowProps extends Omit<HTMLAttributes<HTMLElement>, "c
   reply?: ReactNode;
   /** The reaction bar under the body and attachments. */
   reactions?: ReactNode;
-  /** The message is being edited in the composer (a static ring). */
+  /** The message is being edited: the row's tinted band and start-edge bar, never a frame (#146). */
   editing?: boolean;
   /** A jump-to-message highlight (2 s, owned by the timeline). */
   highlighted?: boolean;
@@ -106,8 +106,9 @@ export function HubMessageRow({
   const nameIds = [group?.authorId, time !== undefined ? timeId : group?.timeId].filter(
     (id): id is string => id !== undefined,
   );
+  // While the message is edited its field takes the line; the tick and the time come back after.
   const inlineMeta =
-    tick !== undefined && tick !== null ? (
+    !editing && tick !== undefined && tick !== null ? (
       <span data-scope="message-row" data-part="meta" className="hub-has-scope hub-scope-message-row hub-has-part hub-part-meta">
         {isMobileRuntime() && time && <time className="mobile-inline-message-time" dateTime={time.dateTime}>{time.label}</time>}
         {tick}

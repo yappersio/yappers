@@ -10,6 +10,8 @@ const primitives = new Set([
   // Call presentation is shared by phone and desktop, owned by the calls feature.
   "features/calls/CallJoinActions.tsx",
   "features/calls/CallStrip.tsx",
+  // A member's role pills are one presentation on every member list, phone and desktop (#145).
+  "features/scopedSpaces/RolePills.tsx",
   "features/dock/FolderArt.tsx",
   "features/profile/ProfileBannerArt.tsx",
   // The motion benchmark's host renders nothing; both shells lend it their navigation.

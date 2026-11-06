@@ -11,6 +11,7 @@ import { useCallMedia, useCallMediaStage } from "./useCallMedia";
 import { callMediaRuntime } from "./callMediaRuntime";
 import type { CameraWatch } from "./callMediaModel";
 import { useCallStrip, type CallStripModel } from "./useCallStrip";
+import { CallSummary } from "./CallStrip";
 import { callLayout, callListed } from "./callPeopleModel";
 import { CallFocusCard, CallParticipant } from "./CallParticipant";
 import { CallStageHandle } from "./CallStageHandle";
@@ -39,12 +40,27 @@ export function CallSurface() {
     return () => { cancelAnimationFrame(frame); if (timer !== null) clearTimeout(timer); };
   }, [expanded]);
   useCallMediaStage(model?.key ?? null, expanded);
-  return model && <div className="call-expansion" data-call-expansion="" data-expanded={open}
-    inert={!expanded || undefined} aria-hidden={!expanded || undefined}
-    onTransitionEnd={event => {
-      if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
-    }}>
-    <div className="call-expansion-inner">{mounted && <CallStage model={model} />}</div>
+  return model && <>
+    {!isMobileRuntime() && <CallPlaceBar model={model} />}
+    <div className="call-expansion" data-call-expansion="" data-expanded={open}
+      inert={!expanded || undefined} aria-hidden={!expanded || undefined}
+      onTransitionEnd={event => {
+        if (!expanded && event.target === event.currentTarget.firstElementChild) setMounted(false);
+      }}>
+      <div className="call-expansion-inner">{mounted && <CallStage model={model} />}</div>
+    </div>
+  </>;
+}
+
+/**
+ * The call's own row in its own place (0.0.1 test #140): the conversation, the group chat or the
+ * voice channel already says whose call it is, so the row shows the people, the state and the
+ * time, and expands or collapses the stage under it. Collapsed, it is the place's compact way
+ * back into the call; the strip over other pages never shows here.
+ */
+function CallPlaceBar({ model }: { model: CallStripModel }) {
+  return <div className="call-place-bar" data-call-place="" data-expanded={model.expanded}>
+    <CallSummary model={model} named={false} />
   </div>;
 }
 

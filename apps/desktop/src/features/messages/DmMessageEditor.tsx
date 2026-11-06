@@ -5,6 +5,7 @@ import { commandErrorCode, editDirectMessage } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { toast } from "../../shared/ui/overlay/toast";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubKbd } from "../../shared/ui/primitive/HubKbd";
 import { HubTextArea } from "../../shared/ui/primitive/HubTextArea";
 
 /**
@@ -28,6 +29,7 @@ export function DmMessageEditor({
 }) {
   const { messages } = useI18n();
   const text = messages.messages;
+  const keys = messages.scopedSpaces;
   const [draft, setDraft] = useState(initial);
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
@@ -93,9 +95,14 @@ export function DmMessageEditor({
         data-part="editor-actions"
         className="hub-has-scope hub-scope-messages-timeline hub-has-part hub-part-editor-actions"
       >
+        {/* A desktop names the keys before each action ("Esc Cancel . Enter Save"); a phone has
+            no keys, only the two buttons. */}
+        {!isMobileRuntime() && <HubKbd keys={[keys.keyEscape]} />}
         <HubButton variant={isMobileRuntime() ? "secondary" : "link"} size={isMobileRuntime() ? "md" : "xs"} disabled={busy} onClick={onDone}>
           {text.cancelEdit}
         </HubButton>
+        {!isMobileRuntime() && <span aria-hidden="true">{"\u00b7"}</span>}
+        {!isMobileRuntime() && <HubKbd keys={[keys.keyEnter]} />}
         <HubButton variant={isMobileRuntime() ? "primary" : "link"} size={isMobileRuntime() ? "md" : "xs"} busy={busy} onClick={() => void save()}>
           {text.saveEdit}
         </HubButton>
