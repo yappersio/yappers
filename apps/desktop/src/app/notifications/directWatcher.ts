@@ -67,7 +67,9 @@ export function createDirectWatcher(context: WatcherContext): Watcher {
       if (fresh !== newest && !invite && !fresh.replyTo?.mentionsReader) continue;
       const id = `direct:${peerAccountId}:${fresh.archiveSeq}`;
       context.deliver(
-        fresh === newest ? delivery : { toast: false, sound: null },
+        fresh === newest
+          ? context.messageDelivery(delivery, fresh.createdAtMs, fresh.admittedAtMs)
+          : { toast: false, sound: null },
         {
           ...directNotice(copy, {
             sender: actor || copy.unknownActor,

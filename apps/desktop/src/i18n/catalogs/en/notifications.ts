@@ -22,8 +22,8 @@ export const notificationsMessages = {
   mobileHiddenBody: "You have new activity in Yappers.",
   mobileSilentChannelName: "Silent messages and friend requests",
   mobileCallChannelName: "Incoming calls",
-  backgroundConnection: "Background connection",
-  backgroundConnectionDescription: "Messages and calls arrive while Yappers is closed. Uses more battery.",
+  backgroundConnection: "Stay connected in the background",
+  backgroundConnectionDescription: "Faster delivery while Yappers is in the background. Keeps a notification showing and uses more battery.",
   batteryOptimized: "Android may stop Yappers in the background to save battery.",
   batteryOptimizedAction: "Allow",
   mobilePermissionLoading: "Checking system notification permission…",
@@ -84,6 +84,8 @@ export const notificationsMessages = {
   toast: {
     newMessage: "New message",
     newMention: "New mention",
+    newMessages: (count: string): string => `${count} new messages`,
+    summaryBody: (count: string, text: string): string => `${count} new messages \u{00b7} ${text}`,
     channelTitle: (spaceName: string, channelName: string): string =>
       `${spaceName} \u{203a} #${channelName}`,
     channelOnlyTitle: (channelName: string): string => `#${channelName}`,

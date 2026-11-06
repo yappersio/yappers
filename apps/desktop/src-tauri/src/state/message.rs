@@ -68,26 +68,37 @@ impl ConversationPageResponse {
     /// the account already read is never told of (D4-02).
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub(crate) fn newest_unread_incoming(&self) -> Option<(u64, &str)> {
+        self.unread_incoming()
+            .max_by_key(|message| message.admitted_at_ms)
+            .map(|message| (message.admitted_at_ms, message.text.as_str()))
+    }
+
+    /// How many unread incoming DMs of the page reached this device from `from_ms` on: the
+    /// count a background summary tells (m12, "3 new messages").
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn unread_incoming_since(&self, from_ms: u64) -> usize {
+        self.unread_incoming()
+            .filter(|message| message.admitted_at_ms >= from_ms)
+            .count()
+    }
+
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn unread_incoming(&self) -> impl Iterator<Item = &ConversationMessageSnapshot> {
         let read_seq = self
             .read_through_seq
             .as_deref()
             .and_then(|seq| seq.parse::<u64>().ok());
-        self.messages
-            .iter()
-            .filter(|message| {
-                matches!(message.direction, ConversationDirectionSnapshot::Incoming)
-                    && read_seq.is_none_or(|through| {
-                        message
-                            .archive_seq
-                            .parse::<u64>()
-                            .is_ok_and(|seq| seq > through)
-                    })
-                    && self
-                        .read_through_created_at_ms
-                        .is_none_or(|through| message.created_at_ms > through)
-            })
-            .max_by_key(|message| message.admitted_at_ms)
-            .map(|message| (message.admitted_at_ms, message.text.as_str()))
+        let read_created = self.read_through_created_at_ms;
+        self.messages.iter().filter(move |message| {
+            matches!(message.direction, ConversationDirectionSnapshot::Incoming)
+                && read_seq.is_none_or(|through| {
+                    message
+                        .archive_seq
+                        .parse::<u64>()
+                        .is_ok_and(|seq| seq > through)
+                })
+                && read_created.is_none_or(|through| message.created_at_ms > through)
+        })
     }
 }
 

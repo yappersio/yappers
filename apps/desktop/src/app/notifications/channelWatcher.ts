@@ -167,7 +167,9 @@ export function createChannelWatcher(context: WatcherContext): Watcher {
         memberNames: scopedMemberNames(members?.kind === "members" ? members.members : []),
       });
       context.deliver(
-        message === subject ? messageDelivery : { toast: false, sound: null },
+        message === subject
+          ? context.messageDelivery(messageDelivery, message.createdAtMs, message.receivedAtMs ?? null)
+          : { toast: false, sound: null },
         {
           ...channelNotice(deps.environment.copy(), {
             spaceName: group?.name ?? space?.name ?? null,

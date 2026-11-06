@@ -27,8 +27,9 @@ import java.util.UUID
 
 /**
  * Local OS delivery from the running Hub process. The webview asks for notifications while it
- * runs; while it is paused Rust asks through `AndroidBackgroundPlugin` (#3), and the background
- * connection service keeps the process running for that. One notification per conversation, so
+ * runs; while it is paused Rust asks through `AndroidBackgroundPlugin` (#3) for as long as Android
+ * keeps the process; FCM push wakes it after that, and the opt-in background connection service
+ * keeps it running. One notification per conversation, so
  * a later one (the webview's after a resume) replaces it.
  */
 class AndroidNotificationEngine(private val activity: ComponentActivity) {
@@ -106,11 +107,12 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
           reply(ok(JSONObject()))
         }
         "notifications.clear" -> { clear(); reply(ok(JSONObject())) }
-        // The background connection (#3): on by default; the webview starts it for a running
-        // session and turns it off from Settings. It starts only from here, in the foreground.
+        // The opt-in background connection (#3, m13): off by default, since FCM push wakes the app
+        // like other messengers do. Only the Settings switch turns it on; the webview then starts it
+        // for a running session. It starts only from here, in the foreground.
         "background.status" -> reply(ok(backgroundStatus()))
         "background.set" -> {
-          storage.edit().putBoolean("backgroundEnabled", args.optBoolean("enabled", true)).apply()
+          storage.edit().putBoolean("backgroundEnabled", args.optBoolean("enabled", false)).apply()
           applyBackground(); reply(ok(backgroundStatus()))
         }
         "background.session" -> { sessionActive = args.optBoolean("active", false); applyBackground(); reply(ok(backgroundStatus())) }
@@ -124,7 +126,7 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     return true
   }
 
-  private fun backgroundEnabled() = storage.getBoolean("backgroundEnabled", true)
+  private fun backgroundEnabled() = storage.getBoolean("backgroundEnabled", false)
   private fun applyBackground() {
     if (backgroundEnabled() && sessionActive) AndroidConnectionService.start(activity) else AndroidConnectionService.stop(activity)
   }
@@ -263,7 +265,8 @@ class AndroidNotificationEngine(private val activity: ComponentActivity) {
     val builder = NotificationCompat.Builder(activity, channel).setSmallIcon(R.drawable.ic_notification)
       .setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(true)
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(public).setCategory(NotificationCompat.CATEGORY_MESSAGE)
-      .setOnlyAlertOnce(call != null || silent)
+      // One notice per conversation (m12): its first post alerts, a catch-up's updates stay silent.
+      .setOnlyAlertOnce(true)
     if (call != null) {
       builder.setCategory(NotificationCompat.CATEGORY_CALL).setPriority(NotificationCompat.PRIORITY_MAX).setOngoing(true).setTimeoutAfter(RING_TIMEOUT_MS)
       val native = activity.getSystemService(NotificationManager::class.java)

@@ -314,6 +314,32 @@ impl DeliveryRetry<'_> {
                 }
             }
         }
+        // One line per copy, never an id (m12): where offline delivery stops in a log export.
+        if committed {
+            tracing::info!(
+                stores = actions.len(),
+                "mailbox copy: acknowledged by the mailbox"
+            );
+            // The sender's tick reads custody from the delivery projection: reread it now, or
+            // the screen keeps the clock until the peer's receipt (m12).
+            let _ = self.app.publish_state_invalidation(
+                key.account,
+                [crate::StateInvalidationScope::Delivery {
+                    peer_account_id: envelope.to_account,
+                    delivery_id: envelope.delivery_id,
+                }],
+            );
+        } else if refused {
+            tracing::info!(
+                stores = actions.len(),
+                "mailbox copy: refused by the mailbox"
+            );
+        } else {
+            tracing::info!(
+                stores = actions.len(),
+                "mailbox copy: not stored yet; will retry"
+            );
+        }
         Ok(if committed {
             MailboxMaintenance::Acknowledged
         } else if refused {

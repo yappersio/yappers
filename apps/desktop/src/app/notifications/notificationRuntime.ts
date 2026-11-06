@@ -3,6 +3,7 @@ import { installInboxDelivery, publishInboxEvent } from "./inboxPublisher";
 import { inboxCopy } from "./inboxCopy";
 import { playsLocalNotificationSound } from "./notificationDeliveryPolicy";
 import { createInboxDeliverySink } from "./inboxDeliverySink";
+import { createAwayWindows } from "./awayNews";
 import { logoNotification as inboxLogoNotice } from "../../shared/ui/brand/logoMotionSignals";
 // The notification engine on the real app (plan slice T5): the stores, bridge calls and outputs
 // `createNotificationEngine` takes, wired to the desktop. The only module of the feature that
@@ -66,7 +67,20 @@ export function createDesktopNotificationEngine(
     },
   };
   let owner: string | null = null;
+  // Mobile: what came while the app was hidden or closed was announced natively (m2).
+  const away = isMobileRuntime() ? createAwayWindows() : null;
+  const visibility = () => {
+    if (document.visibilityState === "visible") away?.shown(Date.now());
+    else away?.hidden(Date.now());
+  };
+  if (away) {
+    if (document.visibilityState !== "visible") away.hidden(Date.now());
+    document.addEventListener("visibilitychange", visibility);
+  }
   const engine = createNotificationEngine({
+    awayNews: away
+      ? (createdAtMs, arrivedAtMs, runStartedAtMs) => away.isAway(createdAtMs, arrivedAtMs, runStartedAtMs)
+      : undefined,
     environment,
     preferences: notificationPreferencesStore,
     queryStore: scopedSpaceQueryStore,

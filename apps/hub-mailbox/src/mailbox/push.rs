@@ -115,6 +115,7 @@ pub(super) async fn flush_turn_with(
             Some(u32::try_from(wait.min(Duration::from_secs(60)).as_millis()).unwrap_or(60_000)),
         ),
     };
+    log_dispatch(&results, retry);
     let store = service.shared.store()?;
     let sample = (service.shared.config.clock)().ok_or(PushAdapterError::Clock)?;
     let count = claims.len();
@@ -134,4 +135,36 @@ pub(super) async fn flush_turn_with(
         // Keep later batches behind that admission delay as well.
         retry_after: retry.map(|wait| Duration::from_millis(u64::from(wait).max(1_000))),
     })
+}
+
+/// One line per dispatched batch: counts only, never a slot, token or account (m12). A whole-batch
+/// refusal or gateway failure is a warning, since every wake in it waits for a retry.
+fn log_dispatch(results: &[PushWakeResult], retry: Option<u32>) {
+    let count = |kind: PushWakeResult| results.iter().filter(|result| **result == kind).count();
+    let (sent, gone, rate_limited, retried, rejected) = (
+        count(PushWakeResult::SENT),
+        count(PushWakeResult::GONE),
+        count(PushWakeResult::RATE_LIMITED),
+        count(PushWakeResult::RETRY),
+        count(PushWakeResult::REJECTED),
+    );
+    if let Some(retry_ms) = retry {
+        tracing::warn!(
+            target: crate::PUSH_DISPATCH_TARGET,
+            wakes = results.len(),
+            retry_ms,
+            "mailbox push: gateway did not take the batch; wakes wait for a retry"
+        );
+    } else {
+        tracing::info!(
+            target: crate::PUSH_DISPATCH_TARGET,
+            wakes = results.len(),
+            sent,
+            gone,
+            rate_limited,
+            retried,
+            rejected,
+            "mailbox push: wakes dispatched"
+        );
+    }
 }

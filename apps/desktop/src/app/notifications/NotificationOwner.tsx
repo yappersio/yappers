@@ -51,6 +51,8 @@ function backgroundCopy(
   return {
     newMessage: toast.newMessage,
     newMention: toast.newMention,
+    newMessages: toast.newMessages("{count}"),
+    summaryBody: toast.summaryBody("{count}", "{text}"),
     channelTitle: toast.channelTitle("{space}", "{channel}"),
     channelOnlyTitle: toast.channelOnlyTitle("{channel}"),
     channelBody: toast.channelBody("{sender}", "{text}"),

@@ -215,6 +215,7 @@ impl Fcm {
         let mut rejected = None;
         for renew in [false, true] {
             let Some(token) = self.access_token(rejected.as_deref()).await else {
+                eprintln!("push: fcm wake not sent: no OAuth access token");
                 return PushWakeResult::RETRY;
             };
             let Ok(response) = self
@@ -225,6 +226,7 @@ impl Fcm {
                 .send()
                 .await
             else {
+                eprintln!("push: fcm wake not sent: request failed");
                 return PushWakeResult::RETRY;
             };
             let status = response.status().as_u16();
@@ -243,6 +245,11 @@ impl Fcm {
                             .find_map(|detail| detail["errorCode"].as_str().map(str::to_owned))
                     })
                 });
+            // Status and Google's error code only: never the token (m12).
+            eprintln!(
+                "push: fcm status={status} error={}",
+                error_code.as_deref().unwrap_or("-")
+            );
             return result_of(status, error_code.as_deref());
         }
         PushWakeResult::RETRY
