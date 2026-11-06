@@ -96,7 +96,10 @@
 //! for the content judge the ownership counts as an Admin appointment the
 //! transfer removed. A denial of an owner it faces -- the owner of the
 //! latest link it had seen, or of a later link whose frontier does not hold
-//! it, so a lagging chain's kick of the new owner meets the owner too; a
+//! it under an incarnation it had seen, so a lagging chain's kick of the
+//! new owner meets the owner too, while a denial that had not seen that
+//! incarnation races it as it races any join -- the transfer resting on the
+//! join, the denial cuts it (see Cuts and ranking); a
 //! leave, only the owner it had seen, since a leave racing a transfer to its
 //! author voids the transfer -- and a role assigned to the owner the assignment had seen through its read of
 //! `OWNER`, have no effect; Admin appointments and removals and the Space's

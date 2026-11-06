@@ -1579,9 +1579,15 @@ impl<'a> Ctx<'a> {
     /// Whether `node`, a denial, faces `account` as the Space's owner (plan
     /// slice S38), judged against the ownership chain: `account` owns the
     /// latest link the denial had seen, or a later one whose frontier does
-    /// not hold the denial -- a denial from a chain that never saw a transfer
-    /// to its subject meets the new owner all the same, while one a later
-    /// transfer had seen was judged by that transfer.
+    /// not hold the denial and whose incarnation the denial had seen -- a
+    /// denial from a chain that never saw a transfer to its subject meets
+    /// the new owner all the same, while one a later transfer had seen was
+    /// judged by that transfer. A denial that had not seen the incarnation a
+    /// transfer hands the Space over under races that incarnation as it
+    /// races any join (see [`Ctx::join_standing`]), and the transfer rests
+    /// on it: judging the denial by that transfer would let the transfer
+    /// keep alive the very incarnation it rests on, a cycle two devices may
+    /// settle apart.
     fn owner_facing(&self, node: NodeId, account: AccountId) -> bool {
         let chain = self.ownership_chain();
         let seen = chain
@@ -1596,8 +1602,14 @@ impl<'a> Ctx<'a> {
             .enumerate()
             .skip(seen)
             .take_while(|(index, link)| *index == seen || !self.frontier_contains(**link, node))
-            .any(|(_, link)| {
-                ownership_of(self.graph, *link).is_some_and(|(owner, _)| owner == account)
+            .any(|(index, link)| {
+                ownership_of(self.graph, *link).is_some_and(|(owner, membership)| {
+                    owner == account
+                        && (index == seen
+                            || self
+                                .lookup(membership)
+                                .is_some_and(|membership| self.seen_by(node, membership)))
+                })
             })
     }
 

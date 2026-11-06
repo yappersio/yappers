@@ -4281,6 +4281,117 @@ fn new_owner_cannot_be_denied() {
     assert!(!state.is_member(OWNER));
 }
 
+/// MEMBER (`member`) and THIRD have joined; the owner invites MEMBER again
+/// while `kicker` -- its author lagging, having seen THIRD's join only --
+/// kicks MEMBER's first incarnation. MEMBER's other device accepts the new
+/// invite, which the kick had not seen, and the owner hands the Space over
+/// under that acceptance. Returns the kick, the acceptance and the transfer.
+fn kick_racing_a_transfer_under_a_rejoin(
+    story: &mut Story<'_>,
+    kicker: usize,
+) -> (RoomOperationId, RoomOperationId, RoomOperationId) {
+    let (member, third) = join_both(story);
+    let invite = story.invite(0, MEMBER, vec![third]);
+    let kick = story.deny(
+        kicker,
+        RoomScopedDenialKind::GRANT_REVOKED,
+        MEMBER,
+        Some(member),
+        vec![third],
+    );
+    let rejoin = story.accept(3, invite, vec![invite]);
+    let transfer = story.transfer(0, MEMBER, rejoin, vec![rejoin]);
+    (kick, rejoin, transfer)
+}
+
+/// Inserting each of `late` alone after every other record of `story`
+/// settles exactly as inserting the story at once: whichever of two records
+/// racing in a cycle arrives last, the same one stands.
+fn assert_late_arrivals_settle_alike(story: &Story<'_>, late: &[RoomOperationId]) {
+    let inputs = story.inputs();
+    let records = Records::of(story.history());
+    let expected = outcome(&evaluate(&inputs));
+    for last in late {
+        let (last, early): (Vec<GovernanceInput>, Vec<GovernanceInput>) = inputs
+            .iter()
+            .cloned()
+            .partition(|input| input.operation.unsigned.operation_id == *last);
+        let mut evaluator = GovernanceEvaluator::new(story.room(), NOW_MS);
+        evaluator.insert(early);
+        evaluator.insert(last);
+        let differing = outcome_differences(&records, &expected, &outcome(&evaluator));
+        assert!(differing.is_empty(), "{}", differing.join("\n"));
+    }
+}
+
+/// Plan slice S38 (0.0.1 convergence fix): a kick that had not seen the
+/// incarnation a transfer hands the Space over under does not meet the new
+/// owner: it races that incarnation as it races any join, leaving the
+/// rejoin after it stale, and the transfer resting on the rejoin has no
+/// effect. Judging the kick by the transfer instead let the transfer keep
+/// alive the rejoin it rests on -- two settlements, one per arrival order.
+#[test]
+fn a_kick_racing_a_rejoin_voids_the_transfer_under_it_in_every_order() {
+    let cast = cast();
+    let mut story = Story::new(&cast, 47, member_bits());
+    let (kick, rejoin, transfer) = kick_racing_a_transfer_under_a_rejoin(&mut story, 4);
+    let evaluator = assert_order_independent(&story, 47);
+    assert_late_arrivals_settle_alike(&story, &[kick, transfer]);
+    assert_eq!(verdict(&evaluator, kick), GovernanceVerdict::Effective);
+    assert_eq!(
+        verdict(&evaluator, rejoin),
+        no_effect(ScopedRejectReason::StaleInviteAfterDenial)
+    );
+    assert_eq!(
+        verdict(&evaluator, transfer),
+        no_effect(ScopedRejectReason::IneffectiveReference)
+    );
+    assert_eq!(evaluator.owner(), Some(OWNER));
+}
+
+/// The same race with the kick signed by the owner's other device while
+/// members cannot kick: the transfer takes the kick's ownership, and the
+/// kick, through the rejoin, the transfer's incarnation -- a cycle of cuts
+/// ranking settles in every order, voiding both at the owner's precedence,
+/// so the rejoin stands and the founder keeps the Space.
+#[test]
+fn an_owner_kick_racing_its_own_transfer_under_a_rejoin_is_ranked() {
+    let cast = cast();
+    let bits = member_bits().difference(RoomPermissions::KICK);
+    let mut story = Story::new(&cast, 48, bits);
+    let (kick, rejoin, transfer) = kick_racing_a_transfer_under_a_rejoin(&mut story, 1);
+    let evaluator = assert_order_independent(&story, 48);
+    assert_late_arrivals_settle_alike(&story, &[kick, transfer]);
+    assert_eq!(evaluator.cut_component_size(kick), 2);
+    assert_eq!(evaluator.cut_component_size(transfer), 2);
+    assert!(!verdict(&evaluator, kick).is_effective());
+    assert!(!verdict(&evaluator, transfer).is_effective());
+    assert_eq!(verdict(&evaluator, rejoin), GovernanceVerdict::Effective);
+    assert_eq!(evaluator.owner(), Some(OWNER));
+}
+
+/// The random owners history of seed 10, where a kick raced a transfer
+/// under a rejoin it had not seen, settles alike in every order.
+#[test]
+fn owners_seed_10_settles_alike_in_every_order() {
+    let cast = cast();
+    let (room, history) = random_mixed_history(&cast, 10, true, true, true, true);
+    let state = reduce_scoped_space(room, &history).unwrap();
+    let derivation = derive(&history, &state);
+    let records = Records::of(&history);
+    let expected = outcome(&evaluate(&derivation.inputs));
+    let mut reversed = derivation.inputs.clone();
+    reversed.reverse();
+    let differing = outcome_differences(&records, &expected, &outcome(&evaluate(&reversed)));
+    assert!(differing.is_empty(), "{}", differing.join("\n"));
+    let mut rng = SplitMix64(10 * 1_000 + 7);
+    for _ in 0..3 {
+        let shuffled = outcome(&evaluate_shuffled(&derivation.inputs, &mut rng));
+        let differing = outcome_differences(&records, &expected, &shuffled);
+        assert!(differing.is_empty(), "{}", differing.join("\n"));
+    }
+}
+
 /// Plan slice S38: the Space goes from its founder to MEMBER and on to
 /// THIRD. The founder, having handed it over, transfers no more, nor does
 /// MEMBER appoint after its own transfer; THIRD owns it and appoints the

@@ -1370,8 +1370,10 @@ impl ScopedSpaceState {
     /// Whether the denial at `place` faces `account` as the Space's owner
     /// (ADR 0055 plan slice S38), judged against the chain the fold knows:
     /// `account` owns the latest link the denial had seen, or a later one
-    /// that had not seen the denial -- a denial from a chain that never saw a
-    /// transfer to its subject meets the new owner all the same.
+    /// that had not seen the denial under an incarnation the denial had seen
+    /// -- a denial from a chain that never saw a transfer to its subject
+    /// meets the new owner all the same, while one that had not seen the new
+    /// owner's incarnation races it as it races any join.
     fn owner_facing(&self, place: &ScopedSpacePlace, account: AccountId) -> bool {
         let chain = self.ownership_chain(self.known_transfers());
         let seen = chain
@@ -1391,7 +1393,16 @@ impl ScopedSpaceState {
                         .place
                         .is_none_or(|link_place| !link_place.has_seen(place))
             })
-            .any(|(_, link)| link.owner == account)
+            .any(|(index, link)| {
+                link.owner == account
+                    && (index == seen
+                        || self
+                            .admitted
+                            .get(&link.membership_operation_id)
+                            .is_some_and(|membership| {
+                                place.has_seen_operation(&membership.unsigned.id_body)
+                            }))
+            })
     }
 
     /// Whom the operation at `place` had seen own the Space (ADR 0055 plan

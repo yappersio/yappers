@@ -478,8 +478,11 @@ fn cuts(graph: &Graph, cutter: NodeId, cut: NodeId) -> bool {
 /// author's device, its author's ownership -- but from another transfer of
 /// that ownership, which the conflict order decides instead (plan slice
 /// S38) -- or, only `through_record`, as a channel's record of it, an access
-/// grant. A denial of a transfer's new owner is no cut: only one in the
-/// transfer's own causal past counts against it.
+/// grant. A denial of a transfer's new owner cuts the transfer only when it
+/// had not seen the incarnation the transfer hands the Space over under:
+/// it races that join, on which the transfer rests. Any other denial of the
+/// new owner is no cut: only one in the transfer's own causal past counts
+/// against it.
 fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool) -> bool {
     let record = &graph.nodes[cut];
     let body = record.body();
@@ -508,10 +511,27 @@ fn takes_source(graph: &Graph, taker: NodeId, cut: NodeId, through_record: bool)
     match &graph.nodes[taker].action {
         Action::Denial(denial) => {
             let subject = denial.subject_account_id;
-            subject == body.author_account_id
+            let author_taken = subject == body.author_account_id
                 && denial
                     .grant_operation_id
-                    .is_none_or(|membership| stands_on(subject, membership))
+                    .is_none_or(|membership| stands_on(subject, membership));
+            // A transfer to the subject under an incarnation the denial had
+            // not seen rests on a join the denial races (see
+            // `Ctx::join_standing`): the denial takes it as it takes the
+            // join.
+            let handover_raced = match &record.action {
+                Action::OwnershipTransferred(transfer) => {
+                    transfer.new_owner_account_id == subject
+                        && graph
+                            .get(transfer.new_owner_membership_operation_id)
+                            .zip(graph.nodes[taker].frontier.as_ref())
+                            .is_some_and(|(membership, frontier)| {
+                                !graph.contains(frontier, membership)
+                            })
+                }
+                _ => false,
+            };
+            author_taken || handover_raced
         }
         Action::RoleUnassigned(unassignment) => {
             authority.contains(&unassignment.assignment_operation_id)
